@@ -64,30 +64,36 @@ results = parser.get_test_results("TEST-001")
 stress_data = results['Engineering Stress']  # Complete stress information
 ```
 
-### **PyQt6 Form Generation** 📋
-Automatic form schema generation optimized for different widget types:
+### **GUI-Agnostic Schema Generation** 📋
+Raw schema generation that any GUI framework can interpret:
 
 ```python
-# Get structured schema for form generation
-schema = manager.get_form_schema("Specimen")
+# Get structured schema (not GUI-specific)
+schema = manager.get_class_schema("Specimen")
 
-# Schema organized by widget types:
+# Schema organized by property types:
 schema = {
-    'selectors': [      # ComboBox widgets
-        {'name': 'hasMaterial', 'options': ['Al6061', 'SS316', ...], 'widget_type': 'combobox'}
+    'object_properties': [      # Links to other classes/individuals
+        {'name': 'hasMaterial', 'range_class': 'Material', 'available_values': ['Al6061', 'SS316']}
     ],
-    'measurements': [   # SpinBox + Unit ComboBox pairs
-        {'name': 'OriginalLength', 'units': ['mm', 'inch', 'm'], 'widget_type': 'measurement'}
+    'measurement_properties': [ # Value + unit pairs
+        {'name': 'OriginalLength', 'available_units': ['mm', 'inch', 'm'], 'data_type': 'float'}
     ],
-    'properties': [     # Other form fields
-        {'name': 'hasDate', 'widget_type': 'date'}
+    'data_properties': [        # Simple data fields
+        {'name': 'hasDate', 'data_type': 'date'}
     ]
 }
 
-# Direct widget population
-material_combo.addItems(schema['selectors'][0]['options'])
-unit_combo.addItems(schema['measurements'][0]['units'])
+# Get specific data for selectors
+selectors = manager.get_selector_data("Specimen")
+# Returns: {'hasMaterial': ['Al6061', 'SS316', ...], 'hasSpecimenRole': [...]}
+
+# Get measurement schema
+measurements = manager.get_measurement_schema("Specimen")
+# Returns: {"OriginalLength": {"property_path": ["hasDimension"], "units": [...]}}
 ```
+
+**Note**: The actual PyQt6 widget creation happens in `dynamat/gui/forms.py` using the `OntologyFormGenerator` class, which interprets these schemas for PyQt6 widgets.
 
 ## Specialized System Components
 
@@ -244,19 +250,29 @@ builder.apply_template(template)
 builder = ExperimentalRDFBuilder()
 specimen_uri = builder.start_specimen_session("SPN-AL001", "Al6061")
 
-# 2. Form generation (automatic from ontology)
-schema = manager.get_form_schema("Specimen")
-# GUI creates forms based on schema
+# 2. Schema generation (ontology module)
+schema = manager.get_class_schema("Specimen")
 
-# 3. Data entry (user fills forms)
-builder.add_measurement(measurement_from_gui)
-builder.add_selector_choice(selection_from_gui)
+# 3. Form generation (GUI module) 
+from dynamat.gui.forms import OntologyFormGenerator
+form_generator = OntologyFormGenerator()
+specimen_form = form_generator.create_class_form("Specimen", on_change_callback)
 
-# 4. Test session
+# 4. Data entry (user fills forms, callbacks update builder)
+def on_form_change(widget_type, property_name, value):
+    if widget_type == 'measurement':
+        builder.add_measurement(
+            MeasurementEntry(property_name, value['value'], value['unit'], ["hasDimension"]),
+            "SPN-AL001"
+        )
+    elif widget_type == 'selector':
+        builder.add_selector_choice("SPN-AL001", property_name, value)
+
+# 5. Test session
 test_uri = builder.start_test_session("TEST-001", "SHPBTest", "SPN-AL001")
 builder.add_test_condition("StrikerVelocity", 15.5)
 
-# 5. Validation and finalization
+# 6. Validation and finalization
 if builder.validate_completeness()['is_complete']:
     builder.finalize_experiment(Path("SPN-AL001_TEST_001.ttl"))
 ```
@@ -281,19 +297,27 @@ strength_comparison = query_builder.compare_materials(
 ✅ **Multi-file experiment handling** - Correlates specimen + activity + data files  
 ✅ **Unique URI management** - Prevents conflicts when loading multiple experiments  
 ✅ **Single-call data extraction** - No nested traversals required  
-✅ **PyQt6-optimized schemas** - Automatic form generation with appropriate widgets  
+✅ **GUI-agnostic schemas** - Supports any GUI framework (PyQt6, Tkinter, web, etc.)  
 ✅ **Domain-specific queries** - No SPARQL knowledge required  
 ✅ **Temporal RDF building** - GUI → validation → final TTL workflow  
 ✅ **Backward compatibility** - Handle ontology evolution gracefully  
 ✅ **Template support** - Reusable configurations for common setups  
 ✅ **Validation workflow** - Structured approach supporting GUI development  
+✅ **Modular architecture** - Clean separation between ontology and GUI concerns  
 
 ## Implementation Notes
 
 The system provides clean separation between:
-- **Reading**: Core ontology (manager) vs experimental data (parsers)
-- **Querying**: Domain-specific methods without SPARQL exposure
-- **Writing**: Temporal RDF building with validation workflow
-- **Evolution**: Backward compatibility and gap filling for ontology changes
+- **Ontology Module**: Core ontology operations (reading, querying, schema generation)
+- **GUI Module**: Widget creation and form generation (`dynamat/gui/forms.py`)
+- **Data Module**: Experimental data creation and management
+- **Analysis Module**: Domain-specific queries and comparisons
 
-This architecture supports both single-experiment focused work and multi-experiment comparative analysis while maintaining data integrity and user-friendly interfaces.
+**Module Responsibilities:**
+- `ontology/manager.py`: Provides GUI-agnostic schemas and ontology access
+- `gui/forms.py`: Converts schemas to PyQt6 widgets and forms  
+- `ontology/parsers.py`: Reads experimental TTL files with multi-file support
+- `ontology/query_builder.py`: Domain queries without SPARQL exposure
+- `ontology/experiment_builder.py`: Creates new experimental data with validation
+
+This architecture supports both single-experiment focused work and multi-experiment comparative analysis while maintaining data integrity and framework-agnostic design.
