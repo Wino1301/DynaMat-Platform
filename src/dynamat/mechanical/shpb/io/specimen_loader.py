@@ -310,7 +310,7 @@ class SpecimenLoader:
                 OPTIONAL {{ <{material_uri}> dyn:hasAlloyDesignation ?alloyDesignation }}
             }}
             """
-            material_results = self.query_builder.sparql.execute_query(material_query)
+            material_results = self.sparql.execute_query(material_query)
             if material_results:
                 specimen_data['material']['materialName'] = str(material_results[0].get('materialName', ''))
                 specimen_data['material']['materialCode'] = str(material_results[0].get('materialCode', ''))

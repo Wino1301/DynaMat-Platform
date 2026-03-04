@@ -133,6 +133,7 @@ def calculate_strain_verification(
     final_length: float | None,
     final_length_unc: float | None = None,
     specimen_length_unc: float | None = None,
+    strain_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute SVC: epsilon_signal / epsilon_measured.
 
@@ -175,11 +176,15 @@ def calculate_strain_verification(
 
     svc = eps_signal / eps_measured
 
-    # Uncertainty
+    # Uncertainty: combine strain_rel_unc (numerator) with caliper uncertainty (denominator)
     uncertainty = None
-    if final_length_unc is not None or specimen_length_unc is not None:
-        # Propagate through eps_measured = |L_f - L_i| / L_i
+    has_dim_unc = final_length_unc is not None or specimen_length_unc is not None
+    if has_dim_unc or strain_rel_unc > 0:
         rel_unc_sq = 0.0
+        # Numerator (ε_signal) uncertainty from StressStrainCalculator
+        if strain_rel_unc > 0:
+            rel_unc_sq += strain_rel_unc**2
+        # Denominator (ε_measured) uncertainty from caliper dimensions
         delta_l = abs(final_length - specimen_length)
         if delta_l > 0:
             if final_length_unc is not None:

@@ -221,6 +221,8 @@ def calculate_inertia_contribution(
     specimen_density: float | None,
     specimen_diameter: float,
     specimen_length: float,
+    stress_rel_unc: float = 0.0,
+    strain_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute ISC: max inertia stress contribution within science window.
 
@@ -287,7 +289,13 @@ def calculate_inertia_contribution(
     isc_ratio = sigma_inertia_mpa[valid] / stress[valid]
     isc_max = float(np.max(isc_ratio))
 
+    # Propagate uncertainty: σ_inertia ∝ ε̈ (strain_rel_unc), σ_measured (stress_rel_unc)
+    uncertainty = None
+    if stress_rel_unc > 0 or strain_rel_unc > 0:
+        uncertainty = isc_max * math.sqrt(strain_rel_unc**2 + stress_rel_unc**2)
+
     return MetricValue(
         name="ISC", value=isc_max, unit=None,
         assessment=T.assess_isc(isc_max), stage=4, category="Conservation",
+        uncertainty=uncertainty,
     )

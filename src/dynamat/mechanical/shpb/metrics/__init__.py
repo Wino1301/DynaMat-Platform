@@ -97,6 +97,9 @@ def evaluate_all(
     specimen_diameter_unc: float | None = None,
     final_length_unc: float | None = None,
     final_diameter_unc: float | None = None,
+    # Propagated relative uncertainties from StressStrainCalculator
+    stress_rel_unc: float = 0.0,   # δσ/σ = 2*(Δd/d)
+    strain_rel_unc: float = 0.0,   # δε/ε = Δh/h
 ) -> MetricsResult:
     """Evaluate all 29 contextual validity metrics for an SHPB test.
 
@@ -185,6 +188,7 @@ def evaluate_all(
         add(calculate_inertia_contribution(
             strain_rate_1w, stress_1w, time, science_window,
             specimen_density, specimen_diameter, specimen_length,
+            stress_rel_unc, strain_rel_unc,
         ))
         stages_completed = 5
 
@@ -197,6 +201,7 @@ def evaluate_all(
             aligned_incident, aligned_reflected, aligned_transmitted,
             stress_1w, strain_1w, specimen_area, specimen_length,
             bar_area, bar_wave_speed, bar_elastic_modulus, time,
+            stress_rel_unc, strain_rel_unc,
         )
         add(e_bal_metric)
 
@@ -214,17 +219,20 @@ def evaluate_all(
         e_trs = e_ctx.get('E_trs', 0.0)
         w_spec = e_ctx.get('W_spec', 0.0)
 
-        add(calculate_energy_absorption(e_inc, w_spec, material_class))
+        add(calculate_energy_absorption(e_inc, w_spec, material_class,
+                                        stress_rel_unc, strain_rel_unc))
 
         kei_metric = calculate_kinetic_energy_index(
             aligned_incident, aligned_reflected, aligned_transmitted,
             bar_wave_speed, specimen_density, specimen_area, specimen_length, w_spec,
+            stress_rel_unc, strain_rel_unc,
         )
         add(kei_metric)
 
         add(calculate_damage_onset(
             aligned_incident, aligned_reflected, aligned_transmitted,
             strain_1w, bar_area, bar_wave_speed, bar_elastic_modulus, time,
+            strain_rel_unc,
         ))
 
         # KE_residual for SPC
@@ -237,6 +245,7 @@ def evaluate_all(
         add(calculate_stress_power_consistency(
             stress_1w, strain_1w, specimen_area, specimen_length,
             e_inc, e_ref, e_trs, ke_residual,
+            stress_rel_unc, strain_rel_unc,
         ))
         stages_completed = 6
 
@@ -249,6 +258,8 @@ def evaluate_all(
         add(check_tail_truncation(aligned_transmitted, pulse_end_idx))
         add(calculate_adiabatic_temperature_rise(
             stress_1w, strain_1w, specimen_density, specimen_specific_heat,
+            stress_rel_unc=stress_rel_unc,
+            strain_rel_unc=strain_rel_unc,
         ))
         stages_completed = 7
 
@@ -269,6 +280,7 @@ def evaluate_all(
         add(calculate_strain_verification(
             strain_1w, specimen_length, final_length,
             final_length_unc, specimen_length_unc,
+            strain_rel_unc,
         ))
     stages_completed = 8
 

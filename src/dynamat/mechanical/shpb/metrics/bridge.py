@@ -163,6 +163,10 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     # Determine material class from rdf:type
     material_class = _infer_material_class(material, specimen)
 
+    # Propagated relative uncertainties from StressStrainCalculator
+    stress_rel_unc = results.get('relative_uncertainty_stress', 0.0) or 0.0
+    strain_rel_unc = results.get('relative_uncertainty_strain', 0.0) or 0.0
+
     import numpy as np
     return {
         'raw_signals': raw_signals,
@@ -204,6 +208,8 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         'specimen_diameter_unc': _get_unc(f'{DYN}hasOriginalDiameter'),
         'final_length_unc': _get_unc(f'{DYN}hasFinalLength'),
         'final_diameter_unc': _get_unc(f'{DYN}hasFinalDiameter'),
+        'stress_rel_unc': stress_rel_unc,
+        'strain_rel_unc': strain_rel_unc,
     }
 
 
