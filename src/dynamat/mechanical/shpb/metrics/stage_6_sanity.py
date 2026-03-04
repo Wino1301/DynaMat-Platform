@@ -116,6 +116,8 @@ def calculate_adiabatic_temperature_rise(
     specimen_density: float | None,
     specimen_specific_heat: float | None,
     taylor_quinney_beta: float = T.TAYLOR_QUINNEY_BETA,
+    stress_rel_unc: float = 0.0,
+    strain_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute ATR: estimated adiabatic temperature rise (K).
 
@@ -159,8 +161,13 @@ def calculate_adiabatic_temperature_rise(
     rho_kg_m3 = specimen_density * 1000.0
     delta_t = taylor_quinney_beta * plastic_work_pa / (rho_kg_m3 * specimen_specific_heat)
 
+    # Combine work integral uncertainty with Taylor-Quinney β uncertainty (~10%)
+    beta_rel_unc = 0.1
+    work_rel = math.sqrt(stress_rel_unc**2 + strain_rel_unc**2)
+    total_rel = math.sqrt(work_rel**2 + beta_rel_unc**2)
+
     return MetricValue(
         name="ATR", value=delta_t, unit="unit:K",
         assessment=T.assess_atr(delta_t), stage=6, category="DeformationMode",
-        uncertainty=delta_t * 0.1,  # ~10% uncertainty from beta assumption
+        uncertainty=delta_t * total_rel,
     )

@@ -44,6 +44,8 @@ def calculate_energy_balance(
     bar_wave_speed: float,
     bar_elastic_modulus: float,
     time: np.ndarray,
+    stress_rel_unc: float = 0.0,
+    strain_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute E_bal: (E_ref + E_trs + W_spec) / E_inc.
 
@@ -82,10 +84,17 @@ def calculate_energy_balance(
 
     e_bal = (e_ref + e_trs + w_spec) / e_inc
 
+    # Only W_spec carries calculator uncertainty; wave energies from raw pulses
+    uncertainty = None
+    if stress_rel_unc > 0 or strain_rel_unc > 0:
+        work_rel = math.sqrt(stress_rel_unc**2 + strain_rel_unc**2)
+        uncertainty = (w_spec * work_rel) / e_inc if e_inc > 0 else None
+
     return MetricValue(
         name="E_bal", value=e_bal, unit=None,
         assessment=T.assess_e_bal(e_bal), stage=5, category="Conservation",
         context={"E_inc": e_inc, "E_ref": e_ref, "E_trs": e_trs, "W_spec": w_spec},
+        uncertainty=uncertainty,
     )
 
 
@@ -152,6 +161,8 @@ def calculate_energy_absorption(
     e_inc: float,
     w_spec: float,
     material_class: str | None = None,
+    stress_rel_unc: float = 0.0,
+    strain_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute EAE: W_specimen / E_incident.
 
@@ -176,10 +187,17 @@ def calculate_energy_absorption(
     else:
         assessment = "NoReferenceRange"
 
+    # EAE = W_spec/E_inc — only numerator (W_spec) has calculator uncertainty
+    uncertainty = None
+    if stress_rel_unc > 0 or strain_rel_unc > 0:
+        work_rel = math.sqrt(stress_rel_unc**2 + strain_rel_unc**2)
+        uncertainty = eae * work_rel
+
     return MetricValue(
         name="EAE", value=eae, unit=None,
         assessment=assessment, stage=5, category="Conservation",
         context={"material_class": material_class},
+        uncertainty=uncertainty,
     )
 
 
@@ -192,6 +210,8 @@ def calculate_kinetic_energy_index(
     specimen_area: float,
     specimen_length: float,
     w_spec: float,
+    stress_rel_unc: float = 0.0,
+    strain_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute KEI: KE_residual / W_specimen.
 
@@ -219,9 +239,16 @@ def calculate_kinetic_energy_index(
 
     kei = abs(ke / w_spec) if w_spec != 0 else float('nan')
 
+    # KEI = KE/W_spec — only denominator (W_spec) has calculator uncertainty
+    uncertainty = None
+    if stress_rel_unc > 0 or strain_rel_unc > 0:
+        work_rel = math.sqrt(stress_rel_unc**2 + strain_rel_unc**2)
+        uncertainty = kei * work_rel
+
     return MetricValue(
         name="KEI", value=kei, unit=None,
         assessment=T.assess_kei(kei), stage=5, category="Conservation",
+        uncertainty=uncertainty,
     )
 
 
@@ -234,6 +261,7 @@ def calculate_damage_onset(
     bar_wave_speed: float,
     bar_elastic_modulus: float,
     time: np.ndarray,
+    strain_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute DOR (Damage Onset Ratio) from EPR analysis.
 
@@ -309,9 +337,12 @@ def calculate_damage_onset(
         if running_std[i] > 0 and abs(dr_ds[i + window - 1] - running_mean[i]) > 2 * running_std[i]:
             dor_idx = i + window - 1
             dor_strain = float(strain[dor_idx])
+            # DOR is an absolute strain value — scales with strain_rel_unc
+            uncertainty = dor_strain * strain_rel_unc if strain_rel_unc > 0 else None
             return MetricValue(
                 name="DOR", value=dor_strain, unit=None,
                 assessment="DamageOnsetDetected", stage=5, category="Conservation",
+                uncertainty=uncertainty,
             )
 
     return MetricValue(
@@ -329,6 +360,8 @@ def calculate_stress_power_consistency(
     e_ref: float,
     e_trs: float,
     ke_residual: float,
+    stress_rel_unc: float = 0.0,
+    strain_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute SPC: W_A / W_B.
 
@@ -356,7 +389,14 @@ def calculate_stress_power_consistency(
 
     spc = w_a / w_b
 
+    # SPC = W_A/W_B — only W_A (stress-strain integral) has calculator uncertainty
+    uncertainty = None
+    if stress_rel_unc > 0 or strain_rel_unc > 0:
+        work_rel = math.sqrt(stress_rel_unc**2 + strain_rel_unc**2)
+        uncertainty = spc * work_rel
+
     return MetricValue(
         name="SPC", value=spc, unit=None,
         assessment=T.assess_spc(spc), stage=5, category="Conservation",
+        uncertainty=uncertainty,
     )

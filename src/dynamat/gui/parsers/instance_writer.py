@@ -108,13 +108,23 @@ class InstanceWriter:
             raise
 
     def _validate_instance_graph(self, graph: Graph, skip_validation: bool = False) -> ValidationResult:
-        """Validate RDF instance graph with SHACL shapes."""
+        """Validate RDF instance graph with SHACL shapes.
+
+        Builds a temporary validation graph that includes rdf:type triples
+        from the ontology for any URIs referenced in the data graph.  This
+        lets sh:class constraints (e.g. ``sh:class dqv:Metric``) resolve
+        without merging the full ontology (which would trigger shapes on
+        every template individual).
+        """
         if skip_validation:
             logger.debug("SHACL validation skipped (skip_validation=True)")
             return ValidationResult(conforms=True, raw_report="Validation skipped")
 
+        # Build validation graph with injected type declarations
+        validation_graph = self._build_validation_graph(graph)
+
         logger.info("Running SHACL validation on instance graph...")
-        validation_result = self.validator.validate(graph)
+        validation_result = self.validator.validate(validation_graph)
 
         # Log validation summary
         if validation_result.conforms:
@@ -123,6 +133,29 @@ class InstanceWriter:
             logger.warning(f"SHACL validation found issues: {validation_result.get_summary()}")
 
         return validation_result
+
+    def _build_validation_graph(self, data_graph: Graph) -> Graph:
+        """Create a validation-only graph with referenced type declarations.
+
+        Copies data_graph and adds ``?uri rdf:type ?type`` triples from the
+        ontology for every URI that appears as an object in the data graph.
+        The original data_graph is NOT modified, so saved output stays clean.
+        """
+        ont_graph = getattr(self.ontology, 'graph', None)
+        if not ont_graph:
+            return data_graph
+
+        val_graph = Graph()
+        for triple in data_graph:
+            val_graph.add(triple)
+
+        # Inject rdf:type triples for referenced URIs
+        for _s, _p, o in data_graph:
+            if isinstance(o, URIRef):
+                for _, _, type_uri in ont_graph.triples((o, RDF.type, None)):
+                    val_graph.add((o, RDF.type, type_uri))
+
+        return val_graph
 
     def _convert_to_rdf_value(self, value: Any) -> Union[URIRef, Literal]:
         """Convert Python/form value to RDF value.
