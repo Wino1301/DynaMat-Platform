@@ -1,0 +1,25 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+
+# ══════════════════════════════════════════════════════════════════
+# Information Object Properties
+# ══════════════════════════════════════════════════════════════════
+# Properties applicable to InformationObject subclasses.
+# Both are domain-free — SHACL shapes enforce per-class usage.
+# ══════════════════════════════════════════════════════════════════
+
+dyn:isActive rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "Active"@en ;
+    gui:hasDisplayName "Active" ;
+    rdfs:comment "Whether this entity is the current active version. Domain-free — applicable to any versioned resource (parameter cards, configurations, templates). SHACL shapes enforce per-class usage." .
+
+dyn:isTemplate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "Is Template"@en ;
+    gui:hasDisplayName "Is Template" ;
+    rdfs:comment "Whether this entity is a reusable template configuration. Domain-free — SHACL shapes enforce per-class usage." .
