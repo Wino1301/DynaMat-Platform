@@ -60,3 +60,83 @@ dyn:QuantityValueShape a sh:NodeShape ;
         sh:message "Standard uncertainty must be a positive xsd:double when present" ;
         sh:severity sh:Violation ;
     ] .
+
+
+# =============================================================================
+# DynaMat Platform - Bounds QuantityValue SHACL Shape
+# =============================================================================
+#
+# Validates bounds blank nodes used for JC parameter bounds (e.g., A ∈ [50, 800] MPa).
+# These are bare BNodes (NO rdf:type qudt:QuantityValue) carrying qudt:lowerBound
+# and qudt:upperBound. Targeted via sh:targetSubjectsOf so they never conflict
+# with the existing QuantityValueShape (which targets qudt:QuantityValue class).
+#
+# Platform extension note: qudt:lowerBound and qudt:upperBound have a formal QUDT
+# domain of QuantityKindDimensionVector, not QuantityValue. We reuse these
+# predicates on bare BNodes as a pragmatic extension for parameter bounds.
+# =============================================================================
+
+dyn:BoundsQuantityValueShape a sh:NodeShape ;
+    sh:targetSubjectsOf qudt:lowerBound ;
+    rdfs:comment "Validates bounds blank nodes with qudt:lowerBound and qudt:upperBound" ;
+
+    # Required: lower bound
+    sh:property [
+        sh:path qudt:lowerBound ;
+        sh:datatype xsd:double ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Lower Bound" ;
+        sh:message "Bounds node must have exactly one qudt:lowerBound of type xsd:double" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # Required: upper bound
+    sh:property [
+        sh:path qudt:upperBound ;
+        sh:datatype xsd:double ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Upper Bound" ;
+        sh:message "Bounds node must have exactly one qudt:upperBound of type xsd:double" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # Optional: unit
+    sh:property [
+        sh:path qudt:unit ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Unit" ;
+        sh:message "Bounds unit must be a QUDT unit IRI when present" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # Optional: quantity kind
+    sh:property [
+        sh:path qudt:hasQuantityKind ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Quantity Kind" ;
+        sh:message "Bounds quantity kind must be a QUDT quantity kind IRI when present" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # SPARQL constraint: lowerBound < upperBound
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "qudt:lowerBound must be strictly less than qudt:upperBound" ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "qudt" ;
+                sh:namespace "http://qudt.org/schema/qudt/"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            SELECT $this WHERE {
+                $this qudt:lowerBound ?lb .
+                $this qudt:upperBound ?ub .
+                FILTER (?lb >= ?ub)
+            }
+        """ ;
+    ] .
