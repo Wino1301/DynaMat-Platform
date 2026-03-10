@@ -206,6 +206,16 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:order 3 ;
     ] ;
 
+    sh:property [
+        sh:path dyn:hasTaylorQuinneyCoefficient ;
+        sh:node dyn:QuantityValueShape ;
+        sh:maxCount 1 ;
+        sh:name "Taylor-Quinney Coefficient" ;
+        sh:description "Fraction of plastic work converted to heat" ;
+        sh:group "ThermalProperties" ;
+        sh:order 4 ;
+    ] ;
+
     # Data Properties - Alloy and Composition
     sh:property [
         sh:path dyn:hasAlloyDesignation ;
