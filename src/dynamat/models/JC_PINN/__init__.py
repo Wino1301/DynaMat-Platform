@@ -27,6 +27,24 @@ def __getattr__(name):
         "ModelAssessor": ".assessment",
         "HessianUncertainty": ".uncertainty",
         "SurfaceGenerator": ".surfaces",
+        # Forward solver (model_io)
+        "MaterialProperties": ".model_io",
+        "BarConfig": ".model_io",
+        "SpecimenGeometry": ".model_io",
+        "PulseShaperConfig": ".model_io",
+        "load_constitutive_model": ".model_io",
+        "material_from_dataset": ".model_io",
+        # Forward solver (forward_solver)
+        "ConstitutivePredictionResult": ".forward_solver",
+        "SHPBPredictionResult": ".forward_solver",
+        "constitutive_predict": ".forward_solver",
+        "shpb_predict": ".forward_solver",
+        # Ensemble
+        "EnsembleConfig": ".ensemble",
+        "EnsembleRunner": ".ensemble",
+        "EnsembleResult": ".ensemble",
+        "SeedResult": ".ensemble",
+        "EnsembleTTLWriter": ".ensemble_writer",
     }
     if name in _lazy:
         import importlib
