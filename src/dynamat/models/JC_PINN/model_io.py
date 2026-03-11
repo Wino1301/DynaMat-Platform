@@ -74,7 +74,7 @@ def load_constitutive_model(
     from .jc_layer import JCParameterLayer
 
     checkpoint_path = Path(checkpoint_path)
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
 
     # Architecture from config or defaults
     if config is not None:
