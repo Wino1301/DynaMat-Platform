@@ -69,10 +69,13 @@ class CalibrationTTLWriter:
         g.add((activity_uri, DYN.hasSeed,
                Literal(data.get("seed", 42), datatype=XSD.integer)))
 
-        # Timestamp
+        # PROV-O timestamps (SHACL requires prov:startedAtTime)
         ts = data.get("timestamp", datetime.now().isoformat())
-        g.add((activity_uri, DYN.hasAnalysisTimestamp,
+        g.add((activity_uri, PROV.startedAtTime,
                Literal(ts, datatype=XSD.dateTime)))
+        if "end_timestamp" in data:
+            g.add((activity_uri, PROV.endedAtTime,
+                   Literal(data["end_timestamp"], datatype=XSD.dateTime)))
 
         # PROV-O: used tests
         for test_uri in data.get("test_uris", []):
