@@ -1,5 +1,7 @@
 """JC-PINN neural network: maps (ε, ε̇, T*) → σ̂ (always positive)."""
 
+from typing import Dict, List
+
 import torch
 import torch.nn as nn
 
@@ -31,6 +33,10 @@ class JCPINNNetwork(nn.Module):
         layers.append(out_act())
 
         self.net = nn.Sequential(*layers)
+
+        # Activation hook state
+        self._activation_stats: List[Dict[str, float]] = []
+        self._hooks: List[torch.utils.hooks.RemovableHook] = []
 
     def set_normalization(self, eps_range, edot_range, Tstar_range):
         """Store input ranges for normalization.
@@ -75,3 +81,55 @@ class JCPINNNetwork(nn.Module):
             x = (x - self._input_min) / self._input_range
         out = self.net(x)  # (N, 1)
         return out.squeeze(-1)
+
+    # ------------------------------------------------------------------
+    # Activation hooks for network health diagnostics
+    # ------------------------------------------------------------------
+
+    def register_activation_hooks(self):
+        """Register forward hooks on activation layers to capture stats.
+
+        Hooks record mean, std, and fraction saturated (|val| > 0.95)
+        for each tanh activation layer.  Call clear_activation_stats()
+        before each forward pass, then get_activation_stats() after.
+        """
+        self.remove_activation_hooks()
+        self._activation_stats = []
+
+        layer_idx = 0
+        for i, module in enumerate(self.net):
+            if isinstance(module, (nn.Tanh, nn.ReLU, nn.SiLU)):
+                tag = layer_idx  # capture for closure
+                layer_idx += 1
+
+                def hook_fn(mod, inp, out, _tag=tag):
+                    with torch.no_grad():
+                        vals = out.detach()
+                        self._activation_stats.append({
+                            "layer_idx": _tag,
+                            "act_mean": vals.mean().item(),
+                            "act_std": vals.std().item(),
+                            "frac_saturated": (vals.abs() > 0.95).float().mean().item(),
+                        })
+
+                h = module.register_forward_hook(hook_fn)
+                self._hooks.append(h)
+
+    def get_activation_stats(self) -> List[Dict[str, float]]:
+        """Return activation stats collected during the last forward pass."""
+        return list(self._activation_stats)
+
+    def clear_activation_stats(self):
+        """Clear stored activation stats before the next forward pass."""
+        self._activation_stats = []
+
+    def remove_activation_hooks(self):
+        """Remove all registered activation hooks."""
+        for h in self._hooks:
+            h.remove()
+        self._hooks = []
+        self._activation_stats = []
+
+    def get_linear_layers(self) -> List[nn.Linear]:
+        """Return all Linear layers in order (for per-layer gradient norms)."""
+        return [m for m in self.net if isinstance(m, nn.Linear)]

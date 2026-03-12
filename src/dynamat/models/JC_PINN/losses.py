@@ -47,26 +47,29 @@ def compute_energy_loss(
     time: torch.Tensor,
     W_spec: torch.Tensor,
     g_ebal: float = 1.0,
-    V_s: Optional[float] = None,
+    V_s: float = 1.0,
 ) -> torch.Tensor:
     """Energy balance loss: predicted vs observed specific work.
 
-    W_pred = ∫ σ̂ · |ε̇| dt  (trapezoidal)
-    W_spec = ∫ σ_obs · |ε̇| dt  (precomputed)
+    W_pred = V_s · ∫ σ̂ · |ε̇| dt  (trapezoidal, scaled by specimen volume)
+    W_spec = ∫ σ_obs · |ε̇| dt  (precomputed, same V_s scaling expected)
+
+    The relative-squared-error form is kept for numerical stability
+    (W values span orders of magnitude depending on specimen size).
 
     Args:
         sigma_nn: NN stress predictions (N,).
         edot: Strain rate (N,).
         time: Time array in seconds (N,).
         W_spec: Observed specific work (scalar tensor).
-        g_ebal: Energy balance weight.
-        V_s: Specimen volume in m³ (unused for now, placeholder).
+        g_ebal: Energy balance gating weight from g(E_bal).
+        V_s: Specimen volume in m³.
     """
     integrand = sigma_nn * torch.abs(edot)
     # Trapezoidal integration
     dt = time[1:] - time[:-1]
     avg_integrand = 0.5 * (integrand[1:] + integrand[:-1])
-    W_pred = torch.sum(avg_integrand * dt)
+    W_pred = V_s * torch.sum(avg_integrand * dt)
 
     return g_ebal * ((W_pred - W_spec) / (torch.abs(W_spec) + 1e-8)) ** 2
 

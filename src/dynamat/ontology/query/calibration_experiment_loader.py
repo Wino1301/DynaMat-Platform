@@ -48,6 +48,13 @@ class TestData:
     # Per-test weight (placeholder — 1.0 until DQV gating exists)
     w_test: float = 1.0
 
+    # Observed specific work W_spec = ∫ σ·|ε̇| dt  (Pa·/s·s = Pa, SI)
+    W_spec: float = 0.0
+
+    # Energy balance metric (1.0 = full trust, <1 = degraded)
+    # TODO: populate from DQV card when gating is ready
+    E_bal: float = 1.0
+
     # Equilibrium metrics (if available)
     fbc_plateau: Optional[float] = None
 
@@ -269,6 +276,10 @@ class CalibrationExperimentLoader:
                 # Specimen volume (for energy loss)
                 vol_m3 = self._get_specimen_volume(specimen_uri)
 
+                # Observed specific work: W_spec = ∫ σ·|ε̇| dt  (SI: Pa)
+                integrand_si = stress * 1e6 * np.abs(strain_rate)  # MPa→Pa
+                W_spec = float(np.trapz(integrand_si, time_s))
+
                 td = TestData(
                     test_uri=test_uri,
                     specimen_uri=specimen_uri,
@@ -281,6 +292,8 @@ class CalibrationExperimentLoader:
                     T_star=T_star,
                     w_point=w_point,
                     w_test=1.0,
+                    W_spec=W_spec,
+                    E_bal=1.0,
                     fbc_plateau=fbc_plateau,
                     specimen_volume_m3=vol_m3,
                 )
