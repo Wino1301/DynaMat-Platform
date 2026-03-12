@@ -3,7 +3,7 @@
 import csv
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +37,16 @@ class TrainingLogger:
 
     GRAD_COLS = [
         "epoch",
-        "grad_norm_nn", "grad_norm_jc",
-        "grad_max_nn", "grad_max_jc",
+        "grad_phi_total", "grad_delta_total",
+        "grad_L_data_phi", "grad_L_phys_phi",
+        "grad_L_phys_delta", "grad_L_energy_phi",
+        "grad_W1", "grad_W2", "grad_W3", "grad_Wout",
     ]
 
     HEALTH_COLS = [
-        "epoch",
-        "sig_A", "sig_B", "sig_n", "sig_C", "sig_m",
-        "weight_norm_mean", "weight_norm_max",
+        "epoch", "layer",
+        "act_mean", "act_std", "frac_saturated",
+        "weight_norm", "weight_update_ratio",
     ]
 
     def __init__(self, output_dir: Path):
@@ -78,15 +80,26 @@ class TrainingLogger:
         self._epoch_file.flush()
 
     def log_gradients(self, metrics: Dict):
-        """Write one row to gradient_norms.csv."""
+        """Write one row to gradient_norms.csv.
+
+        Per-loss gradient columns (grad_L_data_phi, etc.) are only populated
+        at diagnostic epochs; DictWriter writes empty strings for missing keys.
+        """
         row = {k: metrics.get(k, "") for k in self.GRAD_COLS}
         self._grad_writer.writerow(row)
         self._grad_file.flush()
 
-    def log_health(self, metrics: Dict):
-        """Write one row to network_health.csv."""
-        row = {k: metrics.get(k, "") for k in self.HEALTH_COLS}
-        self._health_writer.writerow(row)
+    def log_health(self, rows: Union[Dict, List[Dict]]):
+        """Write one or more rows to network_health.csv.
+
+        Args:
+            rows: A single dict (legacy) or list of dicts (one per layer).
+        """
+        if isinstance(rows, dict):
+            rows = [rows]
+        for row_data in rows:
+            row = {k: row_data.get(k, "") for k in self.HEALTH_COLS}
+            self._health_writer.writerow(row)
         self._health_file.flush()
 
     def close(self):

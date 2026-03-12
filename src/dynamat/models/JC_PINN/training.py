@@ -109,6 +109,12 @@ class JCPINNTrainer:
         # Logger
         self.logger = TrainingLogger(self.output_dir)
 
+        # Activation hooks for network health (Gap #3)
+        self.network.register_activation_hooks()
+
+        # Snapshot of weight norms for update-ratio computation (Gap #3)
+        self._prev_weight_norms = self._snapshot_weight_norms()
+
         # Convergence tracking
         self._history: List[Dict] = []
         self._best_data_loss = float("inf")
@@ -135,6 +141,9 @@ class JCPINNTrainer:
             # Shuffle test order
             test_indices = np.random.permutation(len(self._test_tensors))
 
+            # Clear activation stats before the forward passes for this epoch
+            self.network.clear_activation_stats()
+
             total_loss = torch.tensor(0.0, device=self.device)
             L_data_acc = torch.tensor(0.0, device=self.device)
             L_phys_acc = torch.tensor(0.0, device=self.device)
@@ -151,6 +160,7 @@ class JCPINNTrainer:
                 if phase >= 3 and lambdas["energy"] > 0:
                     L_e = compute_energy_loss(
                         sigma_nn, td["strain_rate"], td["time"], td["W_spec"],
+                        g_ebal=td["g_ebal"], V_s=td["V_s"],
                     )
                     L_energy_acc = L_energy_acc + L_e
 
@@ -184,9 +194,28 @@ class JCPINNTrainer:
                 + lambdas["reg"] * L_reg_norm
             )
 
+            # --- Per-loss diagnostic gradients (Gap #2, before main backward) ---
+            is_diagnostic = (epoch > 0
+                             and epoch % self.cfg.convergence_check_interval == 0)
+            diag_grads = {}
+            if is_diagnostic:
+                diag_grads = self._compute_diagnostic_gradients(
+                    L_data_mean, L_phys, L_energy_mean, lambdas,
+                )
+
             # Backward + step
             self.optimizer.zero_grad()
             total_loss.backward()
+
+            # Capture gradient norms after backward, before step clears them
+            grad_metrics = {
+                "epoch": epoch,
+                "grad_phi_total": self._grad_norm(self.network.parameters()),
+                "grad_delta_total": self._grad_norm(self.jc_layer.parameters()),
+                **self._per_layer_grad_norms(),
+                **diag_grads,
+            }
+
             self.optimizer.step()
 
             # --- Logging ---
@@ -221,25 +250,11 @@ class JCPINNTrainer:
                 "converged": converged,
             }
             self.logger.log_epoch(metrics)
+            self.logger.log_gradients(grad_metrics)
 
-            # Log gradient norms
-            grad_nn = self._grad_norm(self.network.parameters())
-            grad_jc = self._grad_norm(self.jc_layer.parameters())
-            self.logger.log_gradients({
-                "epoch": epoch,
-                "grad_norm_nn": grad_nn,
-                "grad_norm_jc": grad_jc,
-                "grad_max_nn": self._grad_max(self.network.parameters()),
-                "grad_max_jc": self._grad_max(self.jc_layer.parameters()),
-            })
-
-            # Log network health
-            self.logger.log_health({
-                "epoch": epoch,
-                **{f"sig_{k}": v for k, v in jc_sig.items()},
-                "weight_norm_mean": self._weight_norm_mean(),
-                "weight_norm_max": self._weight_norm_max(),
-            })
+            # --- Network health: per-layer rows (Gap #3) ---
+            health_rows = self._build_health_rows(epoch)
+            self.logger.log_health(health_rows)
 
             self._history.append(metrics)
 
@@ -340,10 +355,12 @@ class JCPINNTrainer:
 
         for test in self.dataset.tests:
             w = test.w_point
-            # Precompute observed specific work for energy loss
-            integrand = test.stress * 1e6 * np.abs(test.strain_rate)  # MPa→Pa
-            dt = np.diff(test.time, prepend=test.time[0])
-            W_spec = float(np.sum(0.5 * (integrand[1:] + integrand[:-1]) * np.diff(test.time)))
+
+            # Specimen volume (for energy loss V_s scaling)
+            V_s = test.specimen_volume_m3 if test.specimen_volume_m3 else 1.0
+
+            # Energy balance gating weight: g(E_bal) = exp(-((E_bal - 1) / 0.03)^2)
+            g_ebal = math.exp(-((test.E_bal - 1.0) / 0.03) ** 2)
 
             td = {
                 "stress": torch.tensor(test.stress, dtype=torch.float32, device=self.device),
@@ -353,7 +370,9 @@ class JCPINNTrainer:
                 "time": torch.tensor(test.time, dtype=torch.float32, device=self.device),
                 "w_point": torch.tensor(w, dtype=torch.float32, device=self.device),
                 "w_test": test.w_test,
-                "W_spec": torch.tensor(W_spec, dtype=torch.float32, device=self.device),
+                "W_spec": torch.tensor(test.W_spec, dtype=torch.float32, device=self.device),
+                "V_s": V_s,
+                "g_ebal": g_ebal,
             }
             self._test_tensors.append(td)
             self._total_data_points += len(test.stress)
@@ -458,10 +477,118 @@ class JCPINNTrainer:
                 mx = max(mx, p.grad.data.abs().max().item())
         return mx
 
-    def _weight_norm_mean(self) -> float:
-        norms = [p.data.norm().item() for p in self.network.parameters()]
-        return sum(norms) / max(len(norms), 1)
+    def _per_layer_grad_norms(self) -> Dict[str, float]:
+        """Per-layer gradient norms for Linear layers (Gap #2).
 
-    def _weight_norm_max(self) -> float:
-        norms = [p.data.norm().item() for p in self.network.parameters()]
-        return max(norms) if norms else 0.0
+        Returns dict with keys grad_W1, grad_W2, grad_W3, grad_Wout.
+        """
+        linears = self.network.get_linear_layers()
+        result = {}
+        names = [f"grad_W{i+1}" for i in range(len(linears) - 1)] + ["grad_Wout"]
+        for name, layer in zip(names, linears):
+            if layer.weight.grad is not None:
+                result[name] = layer.weight.grad.data.norm(2).item()
+            else:
+                result[name] = 0.0
+        return result
+
+    def _compute_diagnostic_gradients(
+        self,
+        L_data: torch.Tensor,
+        L_phys: torch.Tensor,
+        L_energy: torch.Tensor,
+        lambdas: Dict[str, float],
+    ) -> Dict[str, float]:
+        """Per-loss gradient decomposition (periodic diagnostic, Gap #2).
+
+        Requires separate backward passes per loss component. Called only at
+        convergence_check_interval epochs to avoid paying 4x backward cost
+        every epoch.
+        """
+        result = {}
+
+        def _nn_grad_norm_from(loss_tensor):
+            self.optimizer.zero_grad()
+            if loss_tensor.requires_grad and loss_tensor.item() != 0.0:
+                loss_tensor.backward(retain_graph=True)
+                return self._grad_norm(self.network.parameters())
+            return 0.0
+
+        def _jc_grad_norm_from(loss_tensor):
+            self.optimizer.zero_grad()
+            if loss_tensor.requires_grad and loss_tensor.item() != 0.0:
+                loss_tensor.backward(retain_graph=True)
+                return self._grad_norm(self.jc_layer.parameters())
+            return 0.0
+
+        # grad_L_data_phi — data loss gradient on NN
+        result["grad_L_data_phi"] = _nn_grad_norm_from(L_data)
+
+        # grad_L_phys_phi — physics loss gradient on NN
+        result["grad_L_phys_phi"] = _nn_grad_norm_from(L_phys)
+
+        # grad_L_phys_delta — physics loss gradient on JC params
+        result["grad_L_phys_delta"] = _jc_grad_norm_from(L_phys)
+
+        # grad_L_energy_phi — energy loss gradient on NN
+        if lambdas["energy"] > 0:
+            result["grad_L_energy_phi"] = _nn_grad_norm_from(L_energy)
+        else:
+            result["grad_L_energy_phi"] = 0.0
+
+        # Clean up — zero grads so the next epoch starts fresh
+        self.optimizer.zero_grad()
+        return result
+
+    # ------------------------------------------------------------------
+    # Network health utilities (Gap #3)
+    # ------------------------------------------------------------------
+
+    def _snapshot_weight_norms(self) -> Dict[int, float]:
+        """Snapshot ||W|| for each Linear layer (for update-ratio)."""
+        return {
+            i: layer.weight.data.norm(2).item()
+            for i, layer in enumerate(self.network.get_linear_layers())
+        }
+
+    def _build_health_rows(self, epoch: int) -> List[Dict]:
+        """Build per-layer health rows from activation stats and weights."""
+        linears = self.network.get_linear_layers()
+        act_stats = self.network.get_activation_stats()
+
+        # Compute weight update ratios against previous snapshot
+        current_norms = self._snapshot_weight_norms()
+
+        rows = []
+        # Layer names: W1, W2, W3, Wout
+        layer_names = [f"W{i+1}" for i in range(len(linears) - 1)] + ["Wout"]
+
+        for i, (name, layer) in enumerate(zip(layer_names, linears)):
+            w_norm = layer.weight.data.norm(2).item()
+            prev_norm = self._prev_weight_norms.get(i, w_norm)
+            if prev_norm > 0:
+                update_ratio = abs(w_norm - prev_norm) / prev_norm
+            else:
+                update_ratio = 0.0
+
+            row = {
+                "epoch": epoch,
+                "layer": name,
+                "weight_norm": w_norm,
+                "weight_update_ratio": update_ratio,
+            }
+
+            # Match activation stats to this layer's activation
+            # act_stats list has one entry per activation layer (3 hidden),
+            # no entry for output Linear.
+            if i < len(act_stats):
+                row["act_mean"] = act_stats[i].get("act_mean", "")
+                row["act_std"] = act_stats[i].get("act_std", "")
+                row["frac_saturated"] = act_stats[i].get("frac_saturated", "")
+
+            rows.append(row)
+
+        # Update snapshot for next epoch
+        self._prev_weight_norms = current_norms
+
+        return rows
