@@ -226,7 +226,7 @@ class RawDataPage(BaseSHPBPage):
             self.logger.warning(f"Could not load strain gauges: {e}")
 
     def _restore_gauge_selection(self) -> None:
-        """Restore gauge combo selections from state."""
+        """Restore gauge combo selections from state, or reset to placeholder."""
         inc_uri = self.state.gauge_mapping.get('incident', '')
         tra_uri = self.state.gauge_mapping.get('transmitted', '')
 
@@ -238,6 +238,8 @@ class RawDataPage(BaseSHPBPage):
                 idx = combo.findData(uri)
                 if idx >= 0:
                     combo.setCurrentIndex(idx)
+            else:
+                combo.setCurrentIndex(0)
 
     def _save_gauge_selection(self) -> None:
         """Save gauge combo selections to state."""

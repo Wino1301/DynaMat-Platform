@@ -350,10 +350,40 @@ class ResultsPage(BaseSHPBPage):
         """Initialize page when it becomes current."""
         super().initializePage()
 
+        # Clear stale visual state from any previous analysis run
+        self._clear_display()
+
         # If results already calculated, show them
         if self.state.has_results():
             self._build_trust_card()
             self._update_plots()
+
+    def _clear_display(self) -> None:
+        """Reset trust card, characteristic labels, and all plots."""
+        # Reset characteristic labels
+        for key in self.char_labels:
+            self.char_labels[key].setText("--")
+
+        # Reset trust card to placeholder
+        if self._trust_card_layout:
+            while self._trust_card_layout.count():
+                item = self._trust_card_layout.takeAt(0)
+                widget = item.widget()
+                if widget:
+                    widget.deleteLater()
+            placeholder = QLabel("Press 'Calculate Results' to evaluate metrics.")
+            placeholder.setStyleSheet("color: gray; padding: 20px;")
+            placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._trust_card_layout.addWidget(placeholder)
+            self._trust_card_layout.addStretch()
+
+        # Clear all plots
+        for plot in [self.stress_strain_plot, self.strain_rate_plot,
+                     self.stress_time_plot, self.strain_time_plot,
+                     self.displacement_plot, self.force_plot]:
+            if plot:
+                plot.clear()
+                plot.refresh()
 
     def validatePage(self) -> bool:
         """Validate before allowing Next."""
