@@ -178,8 +178,10 @@ def evaluate_all(
     science_window = None
     if not critical_failure:
         logger.debug("Stage 4: Science window metrics")
-        # Use 1-wave stress for window computation
-        science_window = compute_science_window(stress_1w, pulse_start_idx, pulse_end_idx)
+        # Use 1-wave stress for window computation.
+        # stress_1w is already a processed/aligned array (0-indexed),
+        # so use its full extent rather than raw-signal pulse_windows.
+        science_window = compute_science_window(stress_1w, 0, len(stress_1w))
 
         add(calculate_plateau_fbc(stress_1w, stress_3w, science_window))
         add(calculate_strain_rate_cv(strain_rate_1w, science_window))
@@ -255,7 +257,7 @@ def evaluate_all(
     if not critical_failure:
         logger.debug("Stage 6: Global sanity")
         add(calculate_transmitted_snr(raw_signals, pulse_start_idx, pulse_end_idx))
-        add(check_tail_truncation(aligned_transmitted, pulse_end_idx))
+        add(check_tail_truncation(aligned_transmitted, len(aligned_transmitted)))
         add(calculate_adiabatic_temperature_rise(
             stress_1w, strain_1w, specimen_density, specimen_specific_heat,
             stress_rel_unc=stress_rel_unc,

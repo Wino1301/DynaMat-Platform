@@ -97,12 +97,6 @@ dyn:QualityMeasurementShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:assessment ;
-        sh:maxCount 1 ;
-        sh:datatype xsd:string ;
-    ] ;
-
-    sh:property [
         sh:path qudt:unit ;
         sh:maxCount 1 ;
     ] ;

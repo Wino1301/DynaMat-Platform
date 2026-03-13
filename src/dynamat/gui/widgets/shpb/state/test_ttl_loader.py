@@ -424,11 +424,6 @@ class TestTTLLoader:
             result['computed_on'] = str(obj)
             break
 
-        for obj in self._graph.objects(bnode, DYN.assessment):
-            if isinstance(obj, Literal):
-                result['assessment'] = str(obj)
-            break
-
         for obj in self._graph.objects(bnode, QUDT.unit):
             result['unit'] = str(obj)
             break

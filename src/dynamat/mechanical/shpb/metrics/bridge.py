@@ -39,7 +39,6 @@ def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[st
             'metric': f"dyn:Metric_{name}",
             'value': metric.value,
             'computed_on': test_uri,
-            'assessment': metric.assessment,
         }
         if metric.unit:
             m['unit'] = metric.unit
@@ -113,13 +112,14 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     specimen_diameter = extract_numeric_value(specimen.get(f'{DYN}hasOriginalDiameter')) or 0.0
     specimen_area = extract_numeric_value(specimen.get(f'{DYN}hasOriginalCrossSection')) or 0.0
 
-    # Specimen material properties (from material sub-dict or direct keys)
-    material = specimen.get('material', {})
-    specimen_density = _get_material_prop(material, specimen, 'hasDensity')
-    specimen_wave_speed = _get_material_prop(material, specimen, 'hasWaveSpeed')
-    specimen_elastic_modulus = _get_material_prop(material, specimen, 'hasElasticModulus')
-    specimen_poissons_ratio = _get_material_prop(material, specimen, 'hasPoissonsRatio')
-    specimen_specific_heat = _get_material_prop(material, specimen, 'hasSpecificHeat')
+    # Specimen material properties via SPARQL lookup on material individual
+    material_uri = specimen.get(f'{DYN}hasMaterial')
+    mat_props = _lookup_material_properties(material_uri, ontology_manager)
+    specimen_density = mat_props['density']
+    specimen_wave_speed = mat_props['wave_speed']
+    specimen_elastic_modulus = mat_props['elastic_modulus']
+    specimen_poissons_ratio = mat_props['poissons_ratio']
+    specimen_specific_heat = mat_props['specific_heat']
 
     # Aligned pulses (prefer tapered if available, else aligned)
     pulses = state.tapered_pulses if state.tapered_pulses else state.aligned_pulses
@@ -146,6 +146,11 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
             arr = state.get_raw_signal(sig_type)
             if arr is not None:
                 raw_signals[sig_type] = arr
+        # Reflected pulse shares the incident bar gauge channel — if no
+        # separate reflected column exists, reuse the incident raw signal
+        # so FSR_ref / SCD can assess the same physical channel.
+        if 'reflected' not in raw_signals and 'incident' in raw_signals:
+            raw_signals['reflected'] = raw_signals['incident']
 
     # Pulse boundaries from detection
     pulse_start_idx = 0
@@ -157,7 +162,7 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         pulse_end_idx = inc_window[1]
 
     # Post-test dimensions (may be None)
-    final_length = extract_numeric_value(specimen.get(f'{DYN}hasFinalLength'))
+    final_length = extract_numeric_value(specimen.get(f'{DYN}hasFinalHeight'))
     final_diameter = extract_numeric_value(specimen.get(f'{DYN}hasFinalDiameter'))
 
     # Uncertainty extraction
@@ -167,8 +172,8 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
             return val.get('uncertainty')
         return None
 
-    # Determine material class from rdf:type
-    material_class = _infer_material_class(material, specimen)
+    # Determine material class from rdf:type via ontology
+    material_class = _infer_material_class(material_uri, ontology_manager)
 
     # Propagated relative uncertainties from StressStrainCalculator
     stress_rel_unc = results.get('relative_uncertainty_stress', 0.0) or 0.0
@@ -215,7 +220,7 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         'material_class': material_class,
         'specimen_length_unc': _get_unc(f'{DYN}hasOriginalHeight'),
         'specimen_diameter_unc': _get_unc(f'{DYN}hasOriginalDiameter'),
-        'final_length_unc': _get_unc(f'{DYN}hasFinalLength'),
+        'final_length_unc': _get_unc(f'{DYN}hasFinalHeight'),
         'final_diameter_unc': _get_unc(f'{DYN}hasFinalDiameter'),
         'stress_rel_unc': stress_rel_unc,
         'strain_rel_unc': strain_rel_unc,
@@ -240,51 +245,71 @@ def _lookup_bar_density(material_uri: str | None, ontology_manager) -> float:
     return 8.0825  # Default C350
 
 
-def _get_material_prop(material_dict: dict, specimen_dict: dict, prop_name: str):
-    """Get material property from material sub-dict or specimen dict."""
-    from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+def _lookup_material_properties(material_uri: str | None, ontology_manager) -> dict:
+    """Look up specimen material properties from material individual via SPARQL."""
+    props = {
+        'density': None,
+        'wave_speed': None,
+        'elastic_modulus': None,
+        'poissons_ratio': None,
+        'specific_heat': None,
+    }
+    if not material_uri or not ontology_manager:
+        return props
 
-    # Try material sub-dict first
-    val = material_dict.get(prop_name)
-    if val is not None:
-        return extract_numeric_value(val)
+    try:
+        from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
+        loader = SpecimenLoader(ontology_manager)
+        prop_map = {
+            'density': 'hasDensity',
+            'wave_speed': 'hasWaveSpeed',
+            'elastic_modulus': 'hasElasticModulus',
+            'poissons_ratio': 'hasPoissonsRatio',
+            'specific_heat': 'hasSpecificHeat',
+        }
+        for key, prop_name in prop_map.items():
+            val = loader.get_individual_property(material_uri, prop_name)
+            if val is not None:
+                props[key] = float(val) if not isinstance(val, float) else val
+    except Exception as e:
+        logger.debug(f"Could not look up material properties: {e}")
 
-    # Try full URI key in specimen dict
-    val = specimen_dict.get(f'{DYN}{prop_name}')
-    if val is not None:
-        return extract_numeric_value(val)
-
-    return None
+    return props
 
 
-def _infer_material_class(material_dict: dict, specimen_dict: dict) -> str | None:
-    """Infer material class from rdf:type or material name."""
-    # Check for rdf:type info
-    types = material_dict.get('types', [])
-    if isinstance(types, list):
-        for t in types:
-            t_lower = str(t).lower()
-            if 'aluminium' in t_lower or 'aluminum' in t_lower:
-                return 'metal'
-            if 'steel' in t_lower:
-                return 'metal'
+def _infer_material_class(material_uri: str | None, ontology_manager) -> str | None:
+    """Infer material class from material individual's rdf:type in the ontology."""
+    if not material_uri or not ontology_manager:
+        return None
+
+    try:
+        from rdflib import URIRef
+
+        graph = ontology_manager.graph
+
+        # Normalize URI
+        if material_uri.startswith('dyn:'):
+            uri = f"{DYN}{material_uri.replace('dyn:', '')}"
+        elif not material_uri.startswith('http'):
+            uri = f"{DYN}{material_uri}"
+        else:
+            uri = material_uri
+
+        subj = URIRef(uri)
+        RDF_TYPE = URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
+
+        for _, _, obj in graph.triples((subj, RDF_TYPE, None)):
+            t_lower = str(obj).lower()
+            for keyword in ('metal', 'aluminium', 'aluminum', 'steel', 'copper', 'titanium'):
+                if keyword in t_lower:
+                    return 'metal'
             if 'polymer' in t_lower:
                 return 'polymer'
             if 'ceramic' in t_lower:
                 return 'ceramic'
             if 'composite' in t_lower:
                 return 'composite'
-
-    # Fallback: check material name/code
-    for key in ['hasMaterialName', 'hasMaterialCode', 'name']:
-        name = material_dict.get(key, '')
-        if name:
-            name_lower = str(name).lower()
-            if any(kw in name_lower for kw in ['al', 'aluminum', 'aluminium']):
-                return 'metal'
-            if any(kw in name_lower for kw in ['steel', 'ss', 'maraging']):
-                return 'metal'
-            if any(kw in name_lower for kw in ['copper', 'cu']):
-                return 'metal'
+    except Exception as e:
+        logger.debug(f"Could not infer material class: {e}")
 
     return None
