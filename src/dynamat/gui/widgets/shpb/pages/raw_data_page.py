@@ -283,7 +283,7 @@ class RawDataPage(BaseSHPBPage):
             property_uri=f"{DYN_NS}hasADCFullScale",
             quantity_kind="http://qudt.org/vocab/quantitykind/Voltage",
         )
-        adc_fullscale.setValue(20.0)
+        adc_fullscale.setValue(10.0)
         adc_fullscale.setRange(0.1, 100.0)
         adc_fullscale.setDecimals(1)
         form.addRow("ADC Full-Scale Range:", adc_fullscale)
@@ -291,7 +291,7 @@ class RawDataPage(BaseSHPBPage):
         # ADC Bits (xsd:integer — plain QSpinBox)
         adc_bits = QSpinBox()
         adc_bits.setRange(8, 32)
-        adc_bits.setValue(14)
+        adc_bits.setValue(16)
         adc_bits.setSuffix(" bits")
         form.addRow("ADC Resolution:", adc_bits)
 
@@ -302,8 +302,8 @@ class RawDataPage(BaseSHPBPage):
             property_uri=f"{DYN_NS}hasTriggerThreshold",
             quantity_kind="http://qudt.org/vocab/quantitykind/Voltage",
         )
-        trigger.setValue(100.0)
-        trigger.setRange(0.0, 50000.0)
+        trigger.setRange(-50000.0, 50000.0)
+        trigger.setValue(-300.0)
         trigger.setDecimals(1)
         form.addRow("Trigger Threshold:", trigger)
 
@@ -516,6 +516,32 @@ class RawDataPage(BaseSHPBPage):
                 gauge_ref = URIRef(tra_gauge)
                 g.add((equipment_node, DYN.hasTransmissionStrainGauge, gauge_ref))
                 g.add((gauge_ref, RDF.type, DYN.StrainGauge))
+
+            # DAQChannelConfig instances (per-channel, per-test)
+            daq = self.state.daq_config or {}
+            for channel, link_prop, suffix in [
+                ('incident', DYN.hasIncidentDAQConfig, '_val_incident_daq'),
+                ('transmitted', DYN.hasTransmissionDAQConfig, '_val_transmitted_daq'),
+            ]:
+                cfg = daq.get(channel, {})
+                if not cfg:
+                    continue
+                daq_form: Dict = {}
+                fs = cfg.get('adc_full_scale')
+                if fs is not None:
+                    daq_form[f"{DYN_NS}hasADCFullScale"] = fs
+                bits = cfg.get('adc_bits')
+                if bits is not None:
+                    daq_form[f"{DYN_NS}hasADCBits"] = bits
+                trig = cfg.get('trigger_threshold')
+                if trig is not None:
+                    daq_form[f"{DYN_NS}hasTriggerThreshold"] = trig
+
+                if daq_form:
+                    daq_ref = writer.create_single_instance(
+                        g, daq_form, f"{DYN_NS}DAQChannelConfig", suffix
+                    )
+                    g.add((equipment_node, link_prop, daq_ref))
 
             return g
 

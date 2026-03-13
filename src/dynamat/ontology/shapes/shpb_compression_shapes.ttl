@@ -219,6 +219,10 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasSegmentationParams ; sh:maxCount 1 ; sh:class dyn:SegmentationParams ] ;
     sh:property [ sh:path dyn:hasPulseDetectionParams ; sh:class dyn:PulseDetectionParams ] ;
 
+    # DAQ channel configuration (per-test, per-channel sub-instances)
+    sh:property [ sh:path dyn:hasIncidentDAQConfig ; sh:maxCount 1 ; sh:class dyn:DAQChannelConfig ] ;
+    sh:property [ sh:path dyn:hasTransmissionDAQConfig ; sh:maxCount 1 ; sh:class dyn:DAQChannelConfig ] ;
+
     # Analysis metadata
     sh:property [ sh:path dyn:hasAnalysisTimestamp ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
     sh:property [ sh:path dyn:hasCenteredSegmentPoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
@@ -390,6 +394,49 @@ dyn:SegmentationParamsShape a sh:NodeShape ;
         sh:severity sh:Violation ;
     ] .
 
+
+
+#################################################################
+#    DAQChannelConfig Shape (Per-channel DAQ configuration)
+#################################################################
+
+dyn:DAQChannelConfigShape a sh:NodeShape ;
+    sh:targetClass dyn:DAQChannelConfig ;
+    rdfs:comment "Validation rules for per-channel DAQ configuration instances" ;
+
+    # =========================================================================
+    # REQUIRED FIELDS (needed for SCD, BQI, FSR metrics)
+    # =========================================================================
+
+    sh:property [
+        sh:path dyn:hasADCFullScale ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:node dyn:QuantityValueShape ;
+        sh:message "ADC full-scale range is required for signal clipping detection" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasADCBits ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 8 ;
+        sh:maxInclusive 32 ;
+        sh:message "ADC resolution must be between 8 and 32 bits" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # =========================================================================
+    # OPTIONAL (useful for BQI but not required for SCD/FSR)
+    # =========================================================================
+
+    sh:property [
+        sh:path dyn:hasTriggerThreshold ;
+        sh:maxCount 1 ;
+        sh:node dyn:QuantityValueShape ;
+        sh:message "Trigger threshold should be specified for baseline quality metrics" ;
+        sh:severity sh:Warning ;
+    ] .
 
 
 #################################################################
