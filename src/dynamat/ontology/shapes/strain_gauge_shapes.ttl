@@ -19,26 +19,26 @@ dyn:StrainGaugeShape a sh:NodeShape ;
     rdfs:comment "Validation rules for strain gauge individuals" ;
 
     # =========================================================================
-    # REQUIRED (must be present for analysis)
+    # CARDINALITY + STRUCTURE (no minCount — gauge individuals live in the
+    # ontology graph and are only referenced by URI in test graphs, so a
+    # partial validation graph won't contain the property assertions)
     # =========================================================================
 
     sh:property [
         sh:path dyn:hasGaugeFactor ;
-        sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:node dyn:QuantityValueShape ;
         sh:name "Gauge Factor" ;
-        sh:message "Strain gauge must have exactly one gauge factor (QuantityValue)" ;
+        sh:message "Gauge factor must be a single QuantityValue when present" ;
         sh:severity sh:Violation ;
     ] ;
 
     sh:property [
         sh:path dyn:hasGaugeResistance ;
-        sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:node dyn:QuantityValueShape ;
         sh:name "Gauge Resistance" ;
-        sh:message "Strain gauge must have exactly one gauge resistance (QuantityValue)" ;
+        sh:message "Gauge resistance must be a single QuantityValue when present" ;
         sh:severity sh:Violation ;
     ] ;
 
