@@ -43,38 +43,110 @@ STAGE_NAMES = {
     7: "Post-Test Validation",
 }
 
-# Assessment → color classification for metric value badges
-_GREEN_ASSESSMENTS = frozenset({
-    'HighTrust', 'Excellent', 'GoodSNR', 'NearOptimalGeometry',
-    'VolumeConserved', 'UniformDeformation', 'NegligibleInertia',
-    'EnergyConserved', 'MomentumConserved', 'TestComplete',
-    'PulsesSeparated', 'AdequateReverberations', 'InternallyConsistent',
-    'DispersionNegligible', 'NoSecondaryReflectionRisk',
-    'NegligibleThermalEffect', 'AcceptableStrainAgreement', 'WellMatched',
-})
-_AMBER_ASSESSMENTS = frozenset({
-    'Acceptable', 'AcceptableSNR', 'ModerateInertia', 'MinorResidualMotion',
-    'Borderline', 'AcceptableConsistency', 'ModerateThermalSoftening',
-    'MinorNonUniformity', 'DispersionCorrectionRecommended',
-    'LatePulseContaminationRisk', 'ModeratelyMismatched',
-})
-_ORANGE_ASSESSMENTS = frozenset({
-    'Marginal', 'FrictionRisk', 'InertiaRisk', 'BarrelingDetected',
-    'IncompleteDeformation', 'SpecimenDominant', 'DamageOnsetDetected',
-})
+# Assessment string → display tier mapping
+# Tier labels: Pass, Acceptable, Failed, Critical, Skipped
+_ASSESSMENT_TIER = {
+    # Pass — metric within optimal range
+    'NoClipping': 'Pass',
+    'PulsesSeparated': 'Pass',
+    'Good': 'Pass',
+    'GoodUtilization': 'Pass',
+    'HighTrust': 'Pass',
+    'Excellent': 'Pass',
+    'NearOptimalGeometry': 'Pass',
+    'WellMatched': 'Pass',
+    'DispersionNegligible': 'Pass',
+    'NoSecondaryReflectionRisk': 'Pass',
+    'EquilibriumAchieved': 'Pass',
+    'ElasticDataValid': 'Pass',
+    'AdequateReverberations': 'Pass',
+    'NegligibleInertia': 'Pass',
+    'EnergyConserved': 'Pass',
+    'MomentumConserved': 'Pass',
+    'TestComplete': 'Pass',
+    'NoDamageDetected': 'Pass',
+    'InternallyConsistent': 'Pass',
+    'GoodSNR': 'Pass',
+    'NoResidual': 'Pass',
+    'NegligibleThermalEffect': 'Pass',
+    'VolumeConserved': 'Pass',
+    'UniformDeformation': 'Pass',
+    'AcceptableStrainAgreement': 'Pass',
+    'ExpectedRange': 'Pass',
+    # Acceptable — not optimal but within tolerance
+    'Acceptable': 'Acceptable',
+    'AcceptableSNR': 'Acceptable',
+    'LowUtilization': 'Acceptable',
+    'ModerateInertia': 'Acceptable',
+    'MinorResidualMotion': 'Acceptable',
+    'Borderline': 'Acceptable',
+    'YieldNearEquilibrium': 'Acceptable',
+    'AcceptableConsistency': 'Acceptable',
+    'ModerateThermalSoftening': 'Acceptable',
+    'MinorNonUniformity': 'Acceptable',
+    'DispersionCorrectionRecommended': 'Acceptable',
+    'LatePulseContaminationRisk': 'Acceptable',
+    'ModeratelyMismatched': 'Acceptable',
+    'NoReferenceRange': 'Acceptable',
+    # Failed — outside acceptable range
+    'Marginal': 'Failed',
+    'Poor': 'Failed',
+    'NearClipping': 'Failed',
+    'VeryLowUtilization': 'Failed',
+    'BaselineProblem': 'Failed',
+    'DriftProblem': 'Failed',
+    'FrictionRisk': 'Failed',
+    'InertiaRisk': 'Failed',
+    'HighlyMismatched': 'Failed',
+    'SpecimenDominant': 'Failed',
+    'DispersionCorrectionRequired': 'Failed',
+    'SecondaryReflectionOverlap': 'Failed',
+    'EquilibriumNotAchieved': 'Failed',
+    'YieldBeforeEquilibrium': 'Failed',
+    'InsufficientReverberations': 'Failed',
+    'SignificantTrend': 'Failed',
+    'SignificantNoise': 'Failed',
+    'SignificantDisagreement': 'Failed',
+    'SignificantInertia': 'Failed',
+    'EnergyImbalance': 'Failed',
+    'MomentumImbalance': 'Failed',
+    'OutsideExpectedRange': 'Failed',
+    'IncompleteDeformation': 'Failed',
+    'SignificantResidualMotion': 'Failed',
+    'DamageOnsetDetected': 'Failed',
+    'Inconsistent': 'Failed',
+    'LowSNR': 'Failed',
+    'TailTruncated': 'Failed',
+    'SignificantThermalSoftening': 'Failed',
+    'BarrelingDetected': 'Failed',
+    'AnomalousContraction': 'Failed',
+    'VolumeDeviation': 'Failed',
+    'SignalOverestimates': 'Failed',
+    'SignalUnderestimates': 'Failed',
+    # Critical — Stage 0 failure, invalidates downstream analysis
+    'CriticalFail': 'Critical',
+}
+
+# Display tier → color
+_TIER_COLORS = {
+    'Pass': '#2e7d32',
+    'Acceptable': '#f9a825',
+    'Failed': '#c62828',
+    'Critical': '#6a1b9a',
+    'Skipped': '#757575',
+}
 
 
-def _assessment_color(assessment: str) -> str:
-    """Map assessment string to hex color."""
+def _display_tier(assessment: str) -> str:
+    """Map assessment string to display tier label."""
     if not assessment or assessment == 'Skipped':
-        return '#757575'
-    if assessment in _GREEN_ASSESSMENTS:
-        return '#2e7d32'
-    if assessment in _AMBER_ASSESSMENTS:
-        return '#f9a825'
-    if assessment in _ORANGE_ASSESSMENTS:
-        return '#e65100'
-    return '#c62828'
+        return 'Skipped'
+    return _ASSESSMENT_TIER.get(assessment, 'Failed')
+
+
+def _tier_color(tier: str) -> str:
+    """Map display tier to hex color."""
+    return _TIER_COLORS.get(tier, '#c62828')
 
 
 class ResultsPage(BaseSHPBPage):
@@ -95,6 +167,39 @@ class ResultsPage(BaseSHPBPage):
 
         self.calculator: Optional[StressStrainCalculator] = None
         self._trust_card_layout: Optional[QVBoxLayout] = None
+        self._metric_tooltips: Dict[str, str] = self._load_metric_tooltips()
+
+    def _load_metric_tooltips(self) -> Dict[str, str]:
+        """Load metric labels and descriptions from ontology dqv:Metric individuals.
+
+        Queries skos:prefLabel and rdfs:comment for all dyn:Metric_* individuals
+        in a single SPARQL call and builds tooltip strings keyed by metric name.
+        """
+        tooltips = {}
+        try:
+            graph = self.ontology_manager.graph
+            results = graph.query("""
+                PREFIX dyn: <https://dynamat.utep.edu/ontology#>
+                PREFIX dqv: <http://www.w3.org/ns/dqv#>
+                PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+                PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+                SELECT ?uri ?label ?comment WHERE {
+                    ?uri a dqv:Metric .
+                    OPTIONAL { ?uri skos:prefLabel ?label }
+                    OPTIONAL { ?uri rdfs:comment ?comment }
+                }
+            """)
+            for row in results:
+                uri = str(row.uri)
+                # Extract metric name from URI: dyn:Metric_GDI -> GDI
+                if '#Metric_' in uri:
+                    name = uri.split('#Metric_')[1]
+                    label = str(row.label) if row.label else name
+                    comment = str(row.comment) if row.comment else ''
+                    tooltips[name] = f"{label}\n\n{comment}" if comment else label
+        except Exception as e:
+            logger.debug(f"Could not load metric tooltips: {e}")
+        return tooltips
 
     def _setup_ui(self) -> None:
         """Setup page UI with Science Trust Card panel."""
@@ -729,9 +834,12 @@ class ResultsPage(BaseSHPBPage):
             grid.setColumnStretch(1, 1)
 
             for row, metric in enumerate(stage_metrics):
-                # Metric name
+                # Metric name with ontology tooltip
                 name_label = QLabel(metric.name)
                 name_label.setStyleSheet("font-weight: bold;")
+                tooltip = self._metric_tooltips.get(metric.name)
+                if tooltip:
+                    name_label.setToolTip(tooltip)
                 grid.addWidget(name_label, row, 0)
 
                 # Value
@@ -751,13 +859,15 @@ class ResultsPage(BaseSHPBPage):
                 val_label = QLabel(val_text)
                 grid.addWidget(val_label, row, 1)
 
-                # Assessment badge
+                # Assessment tier badge
                 assessment = metric.assessment if not metric.skipped else "Skipped"
-                color = _assessment_color(assessment)
-                badge = QLabel(assessment)
+                tier = _display_tier(assessment)
+                color = _tier_color(tier)
+                badge = QLabel(tier)
                 badge.setStyleSheet(
                     f"color: {color}; font-weight: bold; padding: 1px 4px;"
                 )
+                badge.setToolTip(assessment)
                 grid.addWidget(badge, row, 2)
 
             self._trust_card_layout.addWidget(group)

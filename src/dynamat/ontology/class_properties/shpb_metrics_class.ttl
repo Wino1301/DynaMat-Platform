@@ -98,13 +98,6 @@ dyn:hasScienceWindowEnd rdf:type owl:DatatypeProperty ,
 #    Custom Annotation Properties — SHPB-specific (no DQV equivalent)
 #################################################################
 
-###  https://dynamat.utep.edu/ontology#assessment
-dyn:assessment rdf:type owl:DatatypeProperty ;
-    rdfs:range xsd:string ;
-    rdfs:comment "Qualitative threshold label for a DQV QualityMeasurement (e.g., 'HighTrust', 'Acceptable', 'CriticalFail'). No DQV equivalent exists for this domain-specific assessment."@en ;
-    rdfs:label "Assessment"@en .
-
-
 ###  https://dynamat.utep.edu/ontology#windowSpec
 dyn:windowSpec rdf:type owl:DatatypeProperty ;
     rdfs:range xsd:string ;

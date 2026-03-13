@@ -275,8 +275,8 @@ class InstanceWriter:
         """Create a dqv:QualityMeasurement BNode from a metric dict.
 
         Dict keys: pattern, metric (URI), value (numeric), computed_on (URI),
-                   assessment (str), unit (URI, optional),
-                   uncertainty (float, optional), window (str, optional)
+                   unit (URI, optional), uncertainty (float, optional),
+                   window (str, optional)
 
         Returns:
             BNode representing the QualityMeasurement
@@ -291,9 +291,6 @@ class InstanceWriter:
         if value_dict.get('computed_on'):
             graph.add((bnode, self.DQV.computedOn,
                        self._resolve_uri(value_dict['computed_on'])))
-        if value_dict.get('assessment'):
-            graph.add((bnode, self.DYN.assessment,
-                       Literal(value_dict['assessment'], datatype=XSD.string)))
         if value_dict.get('unit'):
             graph.add((bnode, self.QUDT.unit,
                        self._resolve_uri(value_dict['unit'])))
