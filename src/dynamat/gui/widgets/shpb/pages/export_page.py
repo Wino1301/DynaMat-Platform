@@ -190,6 +190,9 @@ class ExportPage(BaseSHPBPage):
         """Initialize page when it becomes current."""
         super().initializePage()
 
+        # Clear stale visual state from any previous analysis run
+        self._clear_display()
+
         # Populate identification form from equipment state (read-only)
         if self.id_form_widget and self.state.equipment_form_data:
             self._form_builder.set_form_data(self.id_form_widget, self.state.equipment_form_data)
@@ -612,6 +615,12 @@ class ExportPage(BaseSHPBPage):
         else:
             self._override_notes_label.setVisible(False)
             self._override_notes.setVisible(False)
+
+    def _clear_display(self) -> None:
+        """Reset summary labels, fitness display, and output path."""
+        for key in self.summary_labels:
+            self.summary_labels[key].setText("--")
+        self.output_label.setText("--")
 
     def _display_fitness_assessment(self) -> None:
         """Display fitness/diagnostic annotations from the Science Trust Card."""

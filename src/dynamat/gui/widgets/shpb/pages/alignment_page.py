@@ -149,6 +149,9 @@ class AlignmentPage(BaseSHPBPage):
         """Initialize page when it becomes current."""
         super().initializePage()
 
+        # Clear stale visual state from any previous analysis run
+        self._clear_display()
+
         # Restore parameters from state
         self._restore_params()
 
@@ -157,6 +160,18 @@ class AlignmentPage(BaseSHPBPage):
             self._update_results_display()
             self._restore_log_display()
             self._update_plots()
+
+    def _clear_display(self) -> None:
+        """Reset linear label, log display, and plots."""
+        self.linear_label.setText("Linear Region: --")
+        if self.log_display is not None:
+            self.log_display.clear()
+        if self.aligned_plot:
+            self.aligned_plot.clear()
+            self.aligned_plot.refresh()
+        if self.equilibrium_plot:
+            self.equilibrium_plot.clear()
+            self.equilibrium_plot.refresh()
 
     def validatePage(self) -> bool:
         """Validate before allowing Next."""
