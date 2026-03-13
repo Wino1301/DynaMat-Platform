@@ -24,7 +24,8 @@ Testing and Applications. Springer.
 from __future__ import annotations
 
 import logging
-from typing import Dict
+import math
+from typing import Dict, Optional
 
 import numpy as np
 from scipy.integrate import cumulative_trapezoid
@@ -121,7 +122,9 @@ class StressStrainCalculator:
         incident_reflected_gauge_params: dict = None,
         transmitted_gauge_params: dict = None,
         specimen_area_rel_uncertainty: float = 0.0,
-        specimen_height_rel_uncertainty: float = 0.0
+        specimen_height_rel_uncertainty: float = 0.0,
+        incident_reflected_gauge_uncertainties: Optional[dict] = None,
+        transmitted_gauge_uncertainties: Optional[dict] = None,
     ):
 
         self.bar_wave_speed = bar_wave_speed
@@ -142,6 +145,14 @@ class StressStrainCalculator:
         # Voltage-to-strain conversion parameters
         self.incident_reflected_gauge_params = incident_reflected_gauge_params
         self.transmitted_gauge_params = transmitted_gauge_params
+
+        # Gauge conversion uncertainty (relative, dimensionless)
+        self._inc_gauge_rel_unc = self._compute_gauge_conversion_rel_uncertainty(
+            incident_reflected_gauge_params, incident_reflected_gauge_uncertainties
+        )
+        self._trs_gauge_rel_unc = self._compute_gauge_conversion_rel_uncertainty(
+            transmitted_gauge_params, transmitted_gauge_uncertainties
+        )
 
         # Validate gauge parameters if voltage input is enabled
         if use_voltage_input:
@@ -169,6 +180,69 @@ class StressStrainCalculator:
                 msg = f"transmitted_gauge_params missing required keys: {missing_t}"
                 logger.error(msg)
                 raise ValueError(msg)
+
+    @staticmethod
+    def _compute_gauge_conversion_rel_uncertainty(
+        params: Optional[dict],
+        uncertainties: Optional[dict],
+    ) -> float:
+        """Compute relative uncertainty of the voltage-to-strain conversion factor.
+
+        The conversion factor is::
+
+            C = Rg / (Vcal * GF * (Rg + Rcal))
+
+        By logarithmic differentiation (RSS of independent terms)::
+
+            (dC/C)^2 = (dGF/GF)^2 + (dVcal/Vcal)^2
+                      + [Rcal/(Rg+Rcal)]^2 * (dRg/Rg)^2
+                      + [Rg/(Rg+Rcal)]^2 * (dRcal/Rcal)^2
+
+        Parameters
+        ----------
+        params : dict or None
+            Gauge parameters with keys 'gauge_factor', 'gauge_res',
+            'cal_voltage', 'cal_resistance'.
+        uncertainties : dict or None
+            Matching standard uncertainties with keys
+            'gauge_factor_unc', 'gauge_resistance_unc',
+            'cal_voltage_unc', 'cal_resistance_unc'.
+
+        Returns
+        -------
+        float
+            Relative uncertainty of the conversion factor (dimensionless).
+            Returns 0.0 if params or uncertainties are not available.
+        """
+        if not params or not uncertainties:
+            return 0.0
+
+        GF = params.get('gauge_factor', 0)
+        Rg = params.get('gauge_res', 0)
+        Vcal = params.get('cal_voltage', 0)
+        Rcal = params.get('cal_resistance', 0)
+
+        dGF = uncertainties.get('gauge_factor_unc', 0) or 0
+        dRg = uncertainties.get('gauge_resistance_unc', 0) or 0
+        dVcal = uncertainties.get('cal_voltage_unc', 0) or 0
+        dRcal = uncertainties.get('cal_resistance_unc', 0) or 0
+
+        terms = 0.0
+
+        if GF and dGF:
+            terms += (dGF / GF) ** 2
+
+        if Vcal and dVcal:
+            terms += (dVcal / Vcal) ** 2
+
+        if Rg and Rcal and (Rg + Rcal) > 0:
+            ratio_sum = Rg + Rcal
+            if dRg and Rg:
+                terms += (Rcal / ratio_sum) ** 2 * (dRg / Rg) ** 2
+            if dRcal and Rcal:
+                terms += (Rg / ratio_sum) ** 2 * (dRcal / Rcal) ** 2
+
+        return math.sqrt(terms)
 
     def calculate(
         self,
@@ -346,10 +420,18 @@ class StressStrainCalculator:
         }
 
         # Propagated uncertainty scalars (dimensionless relative uncertainties)
-        # delta_sigma/sigma = delta_A/A; delta_epsilon/epsilon = delta_L/L
-        results['relative_uncertainty_stress'] = self.specimen_area_rel_uncertainty
-        results['relative_uncertainty_strain'] = self.specimen_height_rel_uncertainty
-        results['relative_uncertainty_strain_rate'] = self.specimen_height_rel_uncertainty
+        # Gauge conversion uncertainty is common to all derived quantities
+        # because it enters via the voltage-to-strain conversion.
+        gauge_rel_unc = max(self._inc_gauge_rel_unc, self._trs_gauge_rel_unc)
+
+        area_rel = self.specimen_area_rel_uncertainty
+        height_rel = self.specimen_height_rel_uncertainty
+
+        # RSS combination: sigma ~ (A_bar/A_spec)*E*eps => delta_sigma/sigma = sqrt(area^2 + gauge^2)
+        results['relative_uncertainty_stress'] = math.sqrt(area_rel**2 + gauge_rel_unc**2)
+        results['relative_uncertainty_strain'] = math.sqrt(height_rel**2 + gauge_rel_unc**2)
+        results['relative_uncertainty_strain_rate'] = math.sqrt(height_rel**2 + gauge_rel_unc**2)
+        results['gauge_conversion_rel_uncertainty'] = gauge_rel_unc
 
         return results
 

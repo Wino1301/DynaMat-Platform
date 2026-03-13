@@ -558,6 +558,26 @@ class ResultsPage(BaseSHPBPage):
             if incident is None or transmitted is None or reflected is None:
                 raise ValueError("Aligned pulses not available")
 
+            # Build gauge uncertainty dicts from equipment properties
+            inc_gauge_unc = equipment.get('incident_gauge', {}).get('uncertainties')
+            trs_gauge_unc = equipment.get('transmission_gauge', {}).get('uncertainties')
+
+            # Build gauge params dicts (needed for uncertainty computation even without voltage input)
+            inc_gauge = equipment.get('incident_gauge', {})
+            trs_gauge = equipment.get('transmission_gauge', {})
+            inc_gauge_params = {
+                'gauge_factor': inc_gauge.get('gauge_factor'),
+                'gauge_res': inc_gauge.get('gauge_resistance'),
+                'cal_voltage': inc_gauge.get('calibration_voltage'),
+                'cal_resistance': inc_gauge.get('calibration_resistance'),
+            } if inc_gauge.get('gauge_factor') else None
+            trs_gauge_params = {
+                'gauge_factor': trs_gauge.get('gauge_factor'),
+                'gauge_res': trs_gauge.get('gauge_resistance'),
+                'cal_voltage': trs_gauge.get('calibration_voltage'),
+                'cal_resistance': trs_gauge.get('calibration_resistance'),
+            } if trs_gauge.get('gauge_factor') else None
+
             # Create calculator
             self.calculator = StressStrainCalculator(
                 bar_area=float(bar_area),
@@ -568,7 +588,11 @@ class ResultsPage(BaseSHPBPage):
                 strain_scale_factor=1e4,  # Assuming voltage input
                 use_voltage_input=False,
                 specimen_area_rel_uncertainty=area_rel_unc,
-                specimen_height_rel_uncertainty=height_rel_unc
+                specimen_height_rel_uncertainty=height_rel_unc,
+                incident_reflected_gauge_params=inc_gauge_params,
+                transmitted_gauge_params=trs_gauge_params,
+                incident_reflected_gauge_uncertainties=inc_gauge_unc,
+                transmitted_gauge_uncertainties=trs_gauge_unc,
             )
 
             # Calculate results

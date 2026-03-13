@@ -524,6 +524,35 @@ class SHPBReanalyzer:
 
         return area_rel_unc, height_rel_unc
 
+    @staticmethod
+    def _build_gauge_params_and_uncertainties(
+        gauge: Dict[str, Any]
+    ) -> Tuple[Optional[Dict], Optional[Dict]]:
+        """Build gauge params dict and uncertainties dict from equipment gauge data.
+
+        Args:
+            gauge: Dict with keys like 'gauge_factor', 'gauge_resistance',
+                   'calibration_voltage', 'calibration_resistance',
+                   and optionally 'uncertainties' sub-dict.
+
+        Returns:
+            (gauge_params, gauge_uncertainties) tuple. Either may be None if
+            required values are missing.
+        """
+        if not gauge or not gauge.get('gauge_factor'):
+            return None, None
+
+        gauge_params = {
+            'gauge_res': gauge.get('gauge_resistance'),
+            'gauge_factor': gauge.get('gauge_factor'),
+            'cal_voltage': gauge.get('calibration_voltage'),
+            'cal_resistance': gauge.get('calibration_resistance'),
+        }
+
+        gauge_uncertainties = gauge.get('uncertainties') or None
+
+        return gauge_params, gauge_uncertainties
+
     def _extract_alignment_params(self):
         """Extract alignment parameters from TTL."""
         alignment_query = """
@@ -817,10 +846,16 @@ class SHPBReanalyzer:
         # Get current parameters
         bar = self._current_params['incident_bar']
         specimen = self._current_params['specimen']
+        inc_gauge = self._current_params.get('incident_gauge', {})
+        trs_gauge = self._current_params.get('transmission_gauge', {})
 
         # Compute relative uncertainties from dimension uncertainties
         # delta_A/A = 2*(delta_d/d), delta_L/L = delta_h/h
         area_rel_unc, height_rel_unc = self._compute_relative_uncertainties(specimen)
+
+        # Build gauge params and uncertainties for conversion uncertainty
+        inc_gauge_params, inc_gauge_unc = self._build_gauge_params_and_uncertainties(inc_gauge)
+        trs_gauge_params, trs_gauge_unc = self._build_gauge_params_and_uncertainties(trs_gauge)
 
         # Create calculator
         calculator = StressStrainCalculator(
@@ -833,6 +868,10 @@ class SHPBReanalyzer:
             use_voltage_input=False,  # CSV has strain values, not voltage
             specimen_area_rel_uncertainty=area_rel_unc,
             specimen_height_rel_uncertainty=height_rel_unc,
+            incident_reflected_gauge_params=inc_gauge_params,
+            transmitted_gauge_params=trs_gauge_params,
+            incident_reflected_gauge_uncertainties=inc_gauge_unc,
+            transmitted_gauge_uncertainties=trs_gauge_unc,
         )
 
         # Run calculation
@@ -999,18 +1038,8 @@ class SHPBReanalyzer:
 
         # Now run stress-strain calculation
         # Build gauge params for voltage conversion
-        inc_gauge_params = {
-            'gauge_res': inc_gauge['gauge_resistance'],
-            'gauge_factor': inc_gauge['gauge_factor'],
-            'cal_voltage': inc_gauge['calibration_voltage'],
-            'cal_resistance': inc_gauge['calibration_resistance'],
-        }
-        trs_gauge_params = {
-            'gauge_res': trs_gauge['gauge_resistance'],
-            'gauge_factor': trs_gauge['gauge_factor'],
-            'cal_voltage': trs_gauge['calibration_voltage'],
-            'cal_resistance': trs_gauge['calibration_resistance'],
-        }
+        inc_gauge_params, inc_gauge_unc = self._build_gauge_params_and_uncertainties(inc_gauge)
+        trs_gauge_params, trs_gauge_unc = self._build_gauge_params_and_uncertainties(trs_gauge)
 
         # Compute relative uncertainties from dimension uncertainties
         area_rel_unc, height_rel_unc = self._compute_relative_uncertainties(specimen)
@@ -1027,6 +1056,8 @@ class SHPBReanalyzer:
             transmitted_gauge_params=trs_gauge_params,
             specimen_area_rel_uncertainty=area_rel_unc,
             specimen_height_rel_uncertainty=height_rel_unc,
+            incident_reflected_gauge_uncertainties=inc_gauge_unc,
+            transmitted_gauge_uncertainties=trs_gauge_unc,
         )
 
         # Run calculation

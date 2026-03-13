@@ -92,6 +92,13 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     striker_length = striker.get('length', 0.0) or 0.0
     gauge_to_specimen = inc_gauge.get('distance_from_specimen', 0.0) or 0.0
 
+    # DAQ metadata from runtime user input (not stored on gauge individual)
+    daq = getattr(state, 'daq_config', None) or {}
+    inc_daq = daq.get('incident', {})
+    adc_full_scale = extract_numeric_value(inc_daq.get('adc_full_scale'))
+    adc_bits_raw = inc_daq.get('adc_bits')
+    adc_bits = int(adc_bits_raw) if adc_bits_raw is not None else None
+
     # Bar density: SPARQL lookup via bar material_uri
     bar_density = _lookup_bar_density(inc_bar.get('material_uri'), ontology_manager)
 
@@ -203,6 +210,8 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         'pulse_end_idx': pulse_end_idx,
         'final_length': final_length,
         'final_diameter': final_diameter,
+        'adc_full_scale': adc_full_scale,
+        'adc_bits': adc_bits,
         'material_class': material_class,
         'specimen_length_unc': _get_unc(f'{DYN}hasOriginalHeight'),
         'specimen_diameter_unc': _get_unc(f'{DYN}hasOriginalDiameter'),

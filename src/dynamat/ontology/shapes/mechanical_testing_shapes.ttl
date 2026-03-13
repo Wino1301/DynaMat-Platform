@@ -81,21 +81,11 @@ dyn:MechanicalTestShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasTemperatureStabilizationTime ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasLoadFrame ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:hasSamplingRate ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasDataAcquisitionSystem ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasFilterFrequency ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
+    sh:property [ sh:path dyn:hasFilterFrequency ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasDeformationMode ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path dyn:hasFailureMode ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path dyn:hasTestValidity ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
-
-    # Strain gauge configuration
-    sh:property [ sh:path dyn:hasCalibrationResistance ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasCalibrationVoltage ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasDataBitResolution ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasDataTriggerDuration ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasCompressionSign ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
-    sh:property [ sh:path dyn:hasGaugeFactor ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasGaugeResistance ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
-    sh:property [ sh:path dyn:hasGaugeVoltageInputRange ; sh:maxCount 1 ; sh:datatype xsd:double ] .
+    sh:property [ sh:path dyn:hasCompressionSign ; sh:maxCount 1 ; sh:datatype xsd:string ] .
 
 
 #################################################################
