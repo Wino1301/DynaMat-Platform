@@ -69,9 +69,9 @@ def calculate_energy_balance(
     # V_s in mm³, sigma in MPa = N/mm² -> W in N·mm = mJ -> convert to J
     v_s = specimen_area * specimen_length  # mm³
     if stress_1w is not None and strain_1w is not None and len(stress_1w) > 1:
-        w_spec = v_s * np.trapz(np.abs(stress_1w), strain_1w) * 1e-3  # mJ -> J... actually N*mm -> mJ
+        w_spec = v_s * np.trapezoid(np.abs(stress_1w), strain_1w) * 1e-3  # mJ -> J... actually N*mm -> mJ
         # N/mm² * mm³ * dimensionless = N*mm = 1e-3 J
-        w_spec = v_s * np.trapz(np.abs(stress_1w), strain_1w) * 1e-3
+        w_spec = v_s * np.trapezoid(np.abs(stress_1w), strain_1w) * 1e-3
     else:
         w_spec = 0.0
 
@@ -376,7 +376,7 @@ def calculate_stress_power_consistency(
         )
 
     v_s = specimen_area * specimen_length  # mm³
-    w_a = v_s * np.trapz(np.abs(stress_1w), strain_1w) * 1e-3  # N*mm -> mJ... simplified
+    w_a = v_s * np.trapezoid(np.abs(stress_1w), strain_1w) * 1e-3  # N*mm -> mJ... simplified
 
     w_b = e_inc - e_ref - e_trs - ke_residual
 

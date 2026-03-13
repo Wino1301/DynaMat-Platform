@@ -155,7 +155,7 @@ def calculate_adiabatic_temperature_rise(
     # rho in g/cm³ = 1000 kg/m³
     # Cp in J/(kg·K)
     # dT = beta * integral(sigma_Pa * d_eps) / (rho_kg_m3 * Cp)
-    plastic_work = np.trapz(np.abs(stress_1w), strain_1w)  # MPa * dimensionless = MPa
+    plastic_work = np.trapezoid(np.abs(stress_1w), strain_1w)  # MPa * dimensionless = MPa
     plastic_work_pa = plastic_work * 1e6  # Pa
 
     rho_kg_m3 = specimen_density * 1000.0
