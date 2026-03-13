@@ -30,6 +30,7 @@ from .stage_5_conservation import (
     calculate_energy_balance, calculate_momentum_conservation,
     calculate_energy_absorption, calculate_kinetic_energy_index,
     calculate_damage_onset, calculate_stress_power_consistency,
+    _residual_kinetic_energy,
 )
 from .stage_6_sanity import (
     calculate_transmitted_snr, check_tail_truncation,
@@ -237,12 +238,13 @@ def evaluate_all(
             strain_rel_unc,
         ))
 
-        # KE_residual for SPC
+        # KE_residual for SPC (in N·mm, consistent with wave energies)
         ke_residual = 0.0
         if specimen_density is not None and specimen_density > 0:
-            v_res = bar_wave_speed * (aligned_incident[-1] - aligned_reflected[-1] - aligned_transmitted[-1])
-            mass = specimen_density * specimen_area * specimen_length * 1e-6
-            ke_residual = 0.5 * mass * v_res**2
+            ke_residual = _residual_kinetic_energy(
+                aligned_incident, aligned_reflected, aligned_transmitted,
+                bar_wave_speed, specimen_density, specimen_area, specimen_length,
+            )
 
         add(calculate_stress_power_consistency(
             stress_1w, strain_1w, specimen_area, specimen_length,
