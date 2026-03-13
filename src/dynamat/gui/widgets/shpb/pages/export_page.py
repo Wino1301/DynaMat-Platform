@@ -354,6 +354,8 @@ class ExportPage(BaseSHPBPage):
             str(DYN["_val_alignment"]): str(DYN[f"{test_id_clean}_alignment"]),
             str(DYN["_val_trust_card"]): str(DYN[f"{test_id_clean}_trust_card"]),
             str(DYN["_val_segmentation"]): str(DYN[f"{test_id_clean}_segmentation"]),
+            str(DYN["_val_incident_daq"]): str(DYN[f"{test_id_clean}_incident_daq"]),
+            str(DYN["_val_transmitted_daq"]): str(DYN[f"{test_id_clean}_transmitted_daq"]),
         }
         for pulse_type in ["incident", "transmitted", "reflected"]:
             replacements[str(DYN[f"_val_{pulse_type}_detection"])] = str(

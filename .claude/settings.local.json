@@ -9,7 +9,8 @@
       "Bash(python:*)",
       "Bash(dir:*)",
       "Bash(grep:*)",
-      "WebFetch(domain:qudt.org)"
+      "WebFetch(domain:qudt.org)",
+      "WebFetch(domain:github.com)"
     ],
     "deny": [],
     "ask": []
