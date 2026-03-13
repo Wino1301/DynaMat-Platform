@@ -379,6 +379,18 @@ class EquipmentPage(BaseSHPBPage):
                          'hasDistanceFromSpecimen']
                     )
 
+                    # Extract standard uncertainties from QuantityValue BNodes
+                    uncertainties = {}
+                    for prop_name, unc_key in [
+                        ('hasGaugeFactor', 'gauge_factor_unc'),
+                        ('hasGaugeResistance', 'gauge_resistance_unc'),
+                        ('hasCalibrationVoltage', 'cal_voltage_unc'),
+                        ('hasCalibrationResistance', 'cal_resistance_unc'),
+                    ]:
+                        unc = self.specimen_loader.get_property_uncertainty(uri, prop_name)
+                        if unc is not None:
+                            uncertainties[unc_key] = unc
+
                     equipment[gauge_type] = {
                         'uri': uri,
                         'gauge_factor': gauge_props.get('hasGaugeFactor'),
@@ -386,6 +398,7 @@ class EquipmentPage(BaseSHPBPage):
                         'calibration_voltage': gauge_props.get('hasCalibrationVoltage'),
                         'calibration_resistance': gauge_props.get('hasCalibrationResistance'),
                         'distance_from_specimen': gauge_props.get('hasDistanceFromSpecimen'),
+                        'uncertainties': uncertainties,
                     }
 
             self.state.equipment_properties = equipment

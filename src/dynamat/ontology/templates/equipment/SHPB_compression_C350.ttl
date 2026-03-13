@@ -4,6 +4,9 @@
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
 
 # =============================================================================
 # SHPB Standard Setup Template
@@ -42,16 +45,16 @@ template:shpb_standard_example rdf:type dyn:SHPBCompression, owl:NamedIndividual
     
     # Data acquisition
     dyn:hasSamplingRate 2000000.0 ;         # Hz (2 MHz)
-    dyn:hasDataAcquisitionSystem dyn:DAQ_HighSpeed ;
-    dyn:hasFilterFrequency 500000.0 ;       # Hz (500 kHz)
+    dyn:hasFilterFrequency [
+        a qudt:QuantityValue ;
+        qudt:numericValue "500000.0"^^xsd:double ;
+        qudt:unit unit:HZ ;
+        qudt:hasQuantityKind qkdv:Frequency
+    ] ;
     
-    # Strain gauge configuration
-    dyn:hasStrainGauge dyn:StrainGauge_INC_SG1, dyn:StrainGauge_TRA_SG1 ;
-    dyn:hasIncidentStrainGaugeDistance 915.0 ;     # mm
-    dyn:hasTransmissionStrainGaugeDistance 915.0 ; # mm
-    dyn:hasGaugeFactor 2.12 ;
-    dyn:hasGaugeResistance 350.0 ;          # Ohms
-    dyn:hasCalibrationVoltage 5.0 ;         # V
+    # Strain gauge configuration (properties now on gauge individuals)
+    dyn:hasIncidentStrainGauge dyn:StrainGauge_SHPB_001 ;
+    dyn:hasTransmissionStrainGauge dyn:StrainGauge_SHPB_002 ;
     dyn:hasDataBitResolution 16 ;           # bits
     dyn:hasCompressionSign "negative" ;
     

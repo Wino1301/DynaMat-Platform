@@ -51,6 +51,8 @@ class SHPBAnalysisState:
     raw_file_metadata: Optional[Dict[str, Any]] = None
     # Strain gauge URIs per signal  {'incident': uri, 'transmitted': uri}
     gauge_mapping: Dict[str, Optional[str]] = field(default_factory=dict)
+    # DAQ channel config per signal  {'incident': {adc_full_scale, adc_bits, trigger_threshold}, ...}
+    daq_config: Optional[Dict[str, Dict[str, Any]]] = None
     # Series URI tracking for cross-page linking (populated by page graph builders)
     # e.g. {'time': 'dyn:..._time', 'incident': 'dyn:..._incident', ...}
     raw_series_uris: Dict[str, str] = field(default_factory=dict)
@@ -264,6 +266,7 @@ class SHPBAnalysisState:
             self.total_samples = None
             self.raw_file_metadata = None
             self.gauge_mapping = {}
+            self.daq_config = None
             self.raw_series_uris = {}
 
         if stage <= 3:

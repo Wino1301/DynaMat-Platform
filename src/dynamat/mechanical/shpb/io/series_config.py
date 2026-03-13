@@ -445,9 +445,13 @@ class DataSeriesBuilder:
             if series_meta.get('requires_gauge', False) and column_name in gauge_params:
                 form_data['dyn:measuredBy'] = gauge_params[column_name]
 
-            # Add sampling interval (series-level metadata)
+            # Add sampling interval (series-level metadata) as QuantityValue
             if self.metadata.sampling_interval is not None:
-                form_data['dyn:hasSamplingInterval'] = self.metadata.sampling_interval
+                form_data['dyn:hasSamplingInterval'] = {
+                    'value': self.metadata.sampling_interval,
+                    'unit': 'http://qudt.org/vocab/unit/MicroSEC',
+                    'quantity_kind': 'http://qudt.org/vocab/quantitykind/Time',
+                }
 
             # Add pulse detection params references
             if column_name == 'incident':

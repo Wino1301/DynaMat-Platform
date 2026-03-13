@@ -306,13 +306,26 @@ class SHPBTestMetadata:
              'hasCalibrationResistance', 'hasDistanceFromSpecimen']
         )
 
+        # Extract standard uncertainties from QuantityValue BNodes
+        uncertainties = {}
+        for prop_name, unc_key in [
+            ('hasGaugeFactor', 'gauge_factor_unc'),
+            ('hasGaugeResistance', 'gauge_resistance_unc'),
+            ('hasCalibrationVoltage', 'cal_voltage_unc'),
+            ('hasCalibrationResistance', 'cal_resistance_unc'),
+        ]:
+            unc = specimen_loader.get_property_uncertainty(gauge_uri, prop_name)
+            if unc is not None:
+                uncertainties[unc_key] = unc
+
         result = {
             'uri': gauge_uri,
             'gauge_factor': gauge_props.get('hasGaugeFactor'),
             'gauge_resistance': gauge_props.get('hasGaugeResistance'),
             'calibration_voltage': gauge_props.get('hasCalibrationVoltage'),
             'calibration_resistance': gauge_props.get('hasCalibrationResistance'),
-            'distance_from_specimen': gauge_props.get('hasDistanceFromSpecimen')
+            'distance_from_specimen': gauge_props.get('hasDistanceFromSpecimen'),
+            'uncertainties': uncertainties if uncertainties else None,
         }
 
         logger.debug(f"Extracted {gauge_type} gauge properties: {result}")

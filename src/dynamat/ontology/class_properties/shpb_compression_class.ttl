@@ -313,15 +313,8 @@ dyn:hasPulseRiseTime rdf:type owl:ObjectProperty ,
                      dyn:hasUnit "unit:MicroSEC" .
 
 
-###  https://dynamat.utep.edu/ontology#hasSamplingInterval
-dyn:hasSamplingInterval rdf:type owl:ObjectProperty ,
-                                 owl:FunctionalProperty ;
-                        rdfs:domain dyn:SHPBCompression ;
-                        rdfs:range qudt:QuantityValue ;
-                        qudt:hasQuantityKind qkdv:Time ;
-                        rdfs:comment "Time interval between consecutive samples in raw data"@en ;
-                        rdfs:label "Sampling Interval"@en ;
-                        dyn:hasUnit "unit:MicroSEC" .
+# NOTE: dyn:hasSamplingInterval is defined in data_series_class.ttl
+# with domain dyn:DataSeries (more general). Not redeclared here.
 
 #################################################################
 #    Data Properties - Segmentation Configuration (Workflow Section 6)
