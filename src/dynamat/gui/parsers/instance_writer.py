@@ -396,7 +396,7 @@ class InstanceWriter:
         Look up qudt:hasQuantityKind annotation for a property from the ontology.
 
         Used as fallback when the measurement dict doesn't include quantity_kind
-        (e.g., programmatic paths like SHPBTestMetadata).
+        (e.g., programmatic paths without GUI forms).
 
         Args:
             property_uri: Full or prefixed property URI
