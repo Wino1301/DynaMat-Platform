@@ -547,7 +547,7 @@ class SpecimenLoader:
         parameters from equipment individuals referenced in test metadata.
 
         Args:
-            test_metadata: SHPBTestMetadata instance with equipment URIs
+            test_metadata: Object with equipment URIs (striker_bar_uri, incident_bar_uri, etc.)
 
         Returns:
             Dictionary with complete equipment configuration:
@@ -573,24 +573,15 @@ class SpecimenLoader:
             }
 
         Example:
-            >>> from dynamat.mechanical.shpb.io import SHPBTestMetadata, SpecimenLoader
+            >>> from dynamat.mechanical.shpb.io import SpecimenLoader
             >>> from dynamat.ontology import OntologyManager
             >>>
             >>> manager = OntologyManager()
             >>> loader = SpecimenLoader(manager)
             >>> loader.load_specimen_files()
             >>>
-            >>> metadata = SHPBTestMetadata(
-            ...     test_id="TEST_001",
-            ...     incident_bar_uri="dyn:IncidentBar_C350_6ft",
-            ...     transmission_bar_uri="dyn:TransmissionBar_C350_6ft",
-            ...     striker_bar_uri="dyn:StrikerBar_C350_2ft",
-            ...     incident_strain_gauge_uri="dyn:StrainGauge_INC_SG1",
-            ...     transmission_strain_gauge_uri="dyn:StrainGauge_TRA_SG1",
-            ...     # ... other required fields
-            ... )
-            >>>
-            >>> equipment = loader.get_shpb_equipment_properties(metadata)
+            >>> # Any object with the required URI attributes works
+            >>> equipment = loader.get_shpb_equipment_properties(state)
             >>> print(f"Incident bar cross-section: {equipment['incident_bar']['cross_section']} mm²")
             >>> print(f"Wave speed: {equipment['incident_bar']['wave_speed']} m/s")
         """

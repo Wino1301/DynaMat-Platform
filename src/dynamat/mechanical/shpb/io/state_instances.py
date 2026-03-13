@@ -2,8 +2,7 @@
 State-to-Instances Converter for SHPB Analysis
 
 Converts a form-data-driven SHPBAnalysisState directly to InstanceWriter
-tuples for RDF/TTL export. Replaces the SHPBTestMetadata + FormDataConverter
-pipeline with a simpler, direct conversion from analysis state.
+tuples for RDF/TTL export.
 
 Each form-data dict in the state (equipment_form_data, detection_form_data,
 alignment_form_data, etc.) is already in property_uri -> value format,

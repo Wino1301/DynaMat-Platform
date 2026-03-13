@@ -2,8 +2,7 @@
 SHPB Data Series Configuration and Builder
 
 Contains the SERIES_METADATA lookup table and DataSeriesBuilder class for creating
-DataSeries instances from DataFrames. Extracted from SHPBTestMetadata for
-single responsibility and reusability.
+DataSeries instances from DataFrames.
 
 SERIES_METADATA is now loaded from the ontology when available, with a fallback
 to the hardcoded dictionary for robustness. The proxy class ensures backwards
@@ -370,7 +369,7 @@ class DataSeriesBuilder:
     instances with proper RDF metadata, units, and derivation chains.
 
     Args:
-        test_metadata: SHPBTestMetadata instance providing test ID and equipment URIs
+        test_metadata: Object providing test_id and equipment URIs (e.g., analysis state)
 
     Example:
         >>> builder = DataSeriesBuilder(test_metadata)
@@ -384,7 +383,7 @@ class DataSeriesBuilder:
         Initialize the builder with test metadata.
 
         Args:
-            test_metadata: SHPBTestMetadata instance with test_id, equipment URIs, etc.
+            test_metadata: Object with test_id, equipment URIs, etc.
         """
         self.metadata = test_metadata
 
