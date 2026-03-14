@@ -169,7 +169,7 @@ dyn:Metric_FBC_Plateau a dqv:Metric ;
     skos:prefLabel "Plateau Force Balance Coefficient"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_StructuralEquilibrium ;
-    rdfs:comment "FBC within 30%-85% peak stress window. Primary science trust metric for plastic flow."@en .
+    rdfs:comment "FBC within 15%-85% pulse duration window. Primary science trust metric for plastic flow."@en .
 
 dyn:Metric_SRCV a dqv:Metric ;
     skos:prefLabel "Strain Rate Coefficient of Variation"@en ;

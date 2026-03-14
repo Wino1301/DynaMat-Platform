@@ -46,7 +46,7 @@ def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[st
             m['uncertainty'] = metric.uncertainty
         # Add window context for science-window metrics (Stage 4)
         if metric.stage == 4:
-            m['window'] = "30%-85% peak stress"
+            m['window'] = "15-85% pulse duration"
         measurements.append(m)
     form_data[f"{DQV}hasQualityMeasurement"] = measurements
 

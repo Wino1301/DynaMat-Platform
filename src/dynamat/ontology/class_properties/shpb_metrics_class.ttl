@@ -81,7 +81,7 @@ dyn:hasScienceWindowStart rdf:type owl:DatatypeProperty ,
                                     owl:FunctionalProperty ;
     rdfs:domain dyn:ScienceTrustCard ;
     rdfs:range xsd:integer ;
-    rdfs:comment "Start index of the 30%-85% peak stress science window relative to pulse start."@en ;
+    rdfs:comment "Start index of the 15%-85% pulse duration science window relative to pulse start."@en ;
     rdfs:label "Science Window Start"@en .
 
 
@@ -90,7 +90,7 @@ dyn:hasScienceWindowEnd rdf:type owl:DatatypeProperty ,
                                   owl:FunctionalProperty ;
     rdfs:domain dyn:ScienceTrustCard ;
     rdfs:range xsd:integer ;
-    rdfs:comment "End index of the 30%-85% peak stress science window relative to pulse start."@en ;
+    rdfs:comment "End index of the 15%-85% pulse duration science window relative to pulse start."@en ;
     rdfs:label "Science Window End"@en .
 
 
@@ -101,7 +101,7 @@ dyn:hasScienceWindowEnd rdf:type owl:DatatypeProperty ,
 ###  https://dynamat.utep.edu/ontology#windowSpec
 dyn:windowSpec rdf:type owl:DatatypeProperty ;
     rdfs:range xsd:string ;
-    rdfs:comment "SHPB science window specification for a metric (e.g., '30%-85% peak stress'). Domain-specific context for metrics computed within the science window."@en ;
+    rdfs:comment "SHPB science window specification for a metric (e.g., '15%-85% pulse duration'). Domain-specific context for metrics computed within the science window."@en ;
     rdfs:label "Window Specification"@en .
 
 

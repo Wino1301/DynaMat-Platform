@@ -40,7 +40,7 @@ dyn:hasADCFullScale rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
     rdfs:label "ADC Full-Scale Range"@en ;
-    rdfs:comment "Full-scale voltage range of the analog-to-digital converter channel (e.g. 20 V for a -10 V to +10 V range). Required for signal clipping detection (SCD) and full-scale range utilization (FSR) metrics."@en .
+    rdfs:comment "Maximum absolute voltage of the analog-to-digital converter channel (e.g. 10 V for a ±10 V range). Required for signal clipping detection (SCD) and full-scale range utilization (FSR) metrics."@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasADCBits

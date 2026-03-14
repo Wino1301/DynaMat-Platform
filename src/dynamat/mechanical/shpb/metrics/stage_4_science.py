@@ -1,6 +1,6 @@
-"""Stage 4 — Science Window Metrics: FBC_30_85, SRCV, RPFI, CCC, NRMSE, ISC.
+"""Stage 4 — Science Window Metrics: FBC, SRCV, RPFI, CCC, NRMSE, DSI, ISC.
 
-All metrics computed within the 30%-85% peak stress science window.
+All metrics computed within the 15%-85% pulse duration science window.
 """
 
 import math
@@ -16,7 +16,7 @@ def calculate_plateau_fbc(
     stress_3w: np.ndarray,
     science_window: ScienceWindow,
 ) -> MetricValue:
-    """Compute FBC within the 30%-85% peak stress window.
+    """Compute FBC within the 15%-85% pulse duration window.
 
     FBC = 1 - mean(|F_1w - F_3w|) / mean(max(|F_1w|, |F_3w|))
     """
@@ -211,6 +211,85 @@ def calculate_concordance(
         MetricValue(name="NRMSE", value=nrmse_val, unit=None,
                     assessment=nrmse_assessment, stage=4, category="ProcessStability"),
     ]
+
+
+def calculate_dispersion_severity(
+    aligned_incident: np.ndarray,
+    time: np.ndarray,
+    bar_diameter: float,
+    bar_wave_speed: float,
+) -> MetricValue:
+    """Compute Dispersion Severity Index (DSI) from measured rise time.
+
+    DSI = d_bar / lambda_dominant
+    where lambda_dominant = c_bar * t_rise
+    t_rise = time from 10% to 85% of peak incident pulse amplitude.
+
+    Args:
+        aligned_incident: Aligned incident pulse array.
+        time: Time vector (ms).
+        bar_diameter: Bar diameter (mm).
+        bar_wave_speed: Bar longitudinal wave speed (m/s).
+    """
+    if bar_diameter <= 0 or bar_wave_speed <= 0:
+        return MetricValue(
+            name="DSI", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="SignalQuality",
+            skipped=True, skip_reason="Invalid bar diameter or wave speed",
+        )
+
+    if aligned_incident is None or len(aligned_incident) < 10:
+        return MetricValue(
+            name="DSI", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="SignalQuality",
+            skipped=True, skip_reason="No incident pulse data",
+        )
+
+    abs_inc = np.abs(aligned_incident)
+    peak = np.max(abs_inc)
+    if peak <= 0:
+        return MetricValue(
+            name="DSI", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="SignalQuality",
+            skipped=True, skip_reason="Zero incident pulse amplitude",
+        )
+
+    # Rise time: 10% to 85% of peak (matches PulseDetector convention)
+    threshold_low = 0.10 * peak
+    threshold_high = 0.85 * peak
+
+    idx_low = np.argmax(abs_inc >= threshold_low)
+    idx_high = np.argmax(abs_inc >= threshold_high)
+
+    if idx_high <= idx_low or idx_high >= len(time):
+        return MetricValue(
+            name="DSI", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="SignalQuality",
+            skipped=True, skip_reason="Cannot determine pulse rise time",
+        )
+
+    # Rise time in ms (time vector is in ms), convert to seconds
+    t_rise_ms = time[idx_high] - time[idx_low]
+    t_rise_sec = t_rise_ms * 1e-3
+
+    if t_rise_sec <= 0:
+        return MetricValue(
+            name="DSI", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="SignalQuality",
+            skipped=True, skip_reason="Zero rise time",
+        )
+
+    # lambda_dominant = c_bar (m/s) * t_rise (s) -> meters
+    lambda_dom = bar_wave_speed * t_rise_sec
+    # bar_diameter in mm -> meters
+    d_bar_m = bar_diameter / 1000.0
+    dsi = d_bar_m / lambda_dom
+
+    return MetricValue(
+        name="DSI", value=dsi, unit=None,
+        assessment=T.assess_dsi(dsi), stage=4, category="SignalQuality",
+        context={"rise_time_ms": float(t_rise_ms), "lambda_dominant_m": lambda_dom},
+    )
 
 
 def calculate_inertia_contribution(
