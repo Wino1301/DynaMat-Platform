@@ -720,8 +720,8 @@ class ResultsPage(BaseSHPBPage):
                 bar_elastic_modulus=float(bar_modulus),
                 specimen_area=float(specimen_area),
                 specimen_height=float(specimen_height),
-                strain_scale_factor=1e4,  # Assuming voltage input
-                use_voltage_input=False,
+                strain_scale_factor=1.0,
+                use_voltage_input=True,
                 specimen_area_rel_uncertainty=area_rel_unc,
                 specimen_height_rel_uncertainty=height_rel_unc,
                 incident_reflected_gauge_params=inc_gauge_params,

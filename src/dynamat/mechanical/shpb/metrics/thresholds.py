@@ -18,8 +18,8 @@ BQI_ACCEPTABLE = 0.005
 # =============================================================================
 # Stage 2: Pre-Conditions
 # =============================================================================
-GDI_OPTIMAL_LOW = 0.5     # Below = friction risk
-GDI_OPTIMAL_HIGH = 1.5    # Above = inertia risk
+GDI_OPTIMAL_LOW = 0.5     # L/D below = friction risk (kept for annotations)
+GDI_OPTIMAL_HIGH = 2.0    # L/D above = inertia risk (kept for annotations)
 DSI_NEGLIGIBLE = 0.05
 DSI_CORRECTION_REQUIRED = 0.10
 SRI_SAFE = 1.5

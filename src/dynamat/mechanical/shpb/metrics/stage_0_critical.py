@@ -62,9 +62,10 @@ def detect_clipping(
         )
 
     # With ADC metadata, check against rails
-    adc_max = adc_full_scale / 2
-    adc_min = -adc_full_scale / 2
-    rail_tolerance = adc_full_scale / (2 ** adc_bits)
+    # adc_full_scale is the ± bound (e.g. 10 V for a ±10 V ADC)
+    adc_max = adc_full_scale
+    adc_min = -adc_full_scale
+    rail_tolerance = (2 * adc_full_scale) / (2 ** adc_bits)
 
     clipped_channels = 0
     clipped_names = []

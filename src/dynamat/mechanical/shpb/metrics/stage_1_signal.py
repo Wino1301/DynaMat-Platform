@@ -117,7 +117,8 @@ def assess_range_utilization(
             ))
             continue
 
-        fsr = np.max(np.abs(signal)) / (adc_full_scale / 2)
+        # adc_full_scale is the ± bound (e.g. 10 V for a ±10 V ADC)
+        fsr = np.max(np.abs(signal)) / adc_full_scale
 
         if fsr > 0.95:
             assessment = "NearClipping"

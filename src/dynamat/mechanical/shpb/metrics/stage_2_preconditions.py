@@ -1,12 +1,10 @@
-"""Stage 2 — Pre-Conditions: GDI, IMR, DSI, SRI.
+"""Stage 2 — Pre-Conditions: GDI, IMR, SRI.
 
 Geometric and impedance checks derived from test setup metadata.
 Always computable regardless of Stage 0 status.
 """
 
 import math
-
-import numpy as np
 
 from .dataclasses import MetricValue
 from . import thresholds as T
@@ -19,8 +17,11 @@ def calculate_geometry_deviation(
 ) -> MetricValue:
     """Compute Geometry Deviation Index (GDI).
 
-    GDI = (L/D)_actual / (L/D)_optimal
-    where (L/D)_optimal = sqrt(3*nu/4)
+    Pass/fail check: L/D >= sqrt(3*nu/4)  (Davies & Hunter, 1963).
+
+    The reported value is the actual L/D ratio. The assessment is Pass
+    if L/D meets or exceeds the Davies-Hunter minimum for the specimen's
+    Poisson's ratio, Fail otherwise.
 
     Args:
         specimen_length: Specimen length (mm).
@@ -36,21 +37,17 @@ def calculate_geometry_deviation(
 
     nu = specimen_poissons_ratio if specimen_poissons_ratio is not None else 0.33
     ld_actual = specimen_length / specimen_diameter
-    ld_optimal = math.sqrt(3.0 * nu / 4.0)
+    ld_minimum = math.sqrt(3.0 * nu / 4.0)
 
-    if ld_optimal <= 0:
-        return MetricValue(
-            name="GDI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Invalid Poisson's ratio",
-        )
-
-    gdi = ld_actual / ld_optimal
+    if ld_actual >= ld_minimum:
+        assessment = "NearOptimalGeometry"
+    else:
+        assessment = "InertiaRisk"
 
     return MetricValue(
-        name="GDI", value=gdi, unit=None,
-        assessment=T.assess_gdi(gdi), stage=2, category="SetupValidation",
-        context={"poissons_ratio_used": nu, "ld_actual": ld_actual, "ld_optimal": ld_optimal},
+        name="GDI", value=ld_actual, unit=None,
+        assessment=assessment, stage=2, category="SetupValidation",
+        context={"poissons_ratio_used": nu, "ld_minimum_davies_hunter": ld_minimum},
     )
 
 
@@ -106,80 +103,6 @@ def calculate_impedance_ratio(
     return MetricValue(
         name="IMR", value=imr, unit=None,
         assessment=T.assess_imr(imr), stage=2, category="SetupValidation",
-    )
-
-
-def calculate_dispersion_severity(
-    bar_diameter: float,
-    bar_wave_speed: float,
-    aligned_incident: np.ndarray,
-    time: np.ndarray,
-) -> MetricValue:
-    """Compute Dispersion Severity Index (DSI).
-
-    DSI = d_bar / lambda_dominant
-    where lambda_dominant = c_bar * t_rise
-    t_rise = time from 10% to 90% of peak incident pulse.
-    """
-    if bar_diameter <= 0 or bar_wave_speed <= 0:
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Invalid bar diameter or wave speed",
-        )
-
-    if aligned_incident is None or len(aligned_incident) < 10:
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="No incident pulse data",
-        )
-
-    # Compute rise time (10% to 90% of peak)
-    abs_inc = np.abs(aligned_incident)
-    peak = np.max(abs_inc)
-    if peak <= 0:
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Zero incident pulse amplitude",
-        )
-
-    threshold_10 = 0.10 * peak
-    threshold_90 = 0.90 * peak
-
-    idx_10 = np.argmax(abs_inc >= threshold_10)
-    idx_90 = np.argmax(abs_inc >= threshold_90)
-
-    if idx_90 <= idx_10 or idx_90 >= len(time):
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Cannot determine pulse rise time",
-        )
-
-    # Rise time in the same time units as the time vector
-    dt = time[1] - time[0] if len(time) > 1 else 1.0
-    t_rise = (idx_90 - idx_10) * dt  # in ms (assuming time in ms)
-    t_rise_sec = t_rise * 1e-3  # convert to seconds
-
-    if t_rise_sec <= 0:
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Zero rise time",
-        )
-
-    # lambda_dominant = c_bar (m/s) * t_rise (s) -> meters
-    lambda_dom = bar_wave_speed * t_rise_sec  # meters
-    # bar_diameter in mm -> convert to meters
-    d_bar_m = bar_diameter / 1000.0
-    dsi = d_bar_m / lambda_dom
-
-    return MetricValue(
-        name="DSI", value=dsi, unit=None,
-        assessment=T.assess_dsi(dsi), stage=2, category="SetupValidation",
-        context={"rise_time_ms": t_rise, "lambda_dominant_m": lambda_dom},
     )
 
 

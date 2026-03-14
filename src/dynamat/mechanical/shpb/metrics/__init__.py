@@ -15,7 +15,7 @@ from .stage_0_critical import detect_clipping, check_pulse_separation
 from .stage_1_signal import assess_baseline_quality, assess_range_utilization
 from .stage_2_preconditions import (
     calculate_geometry_deviation, calculate_impedance_ratio,
-    calculate_dispersion_severity, calculate_secondary_reflection,
+    calculate_secondary_reflection,
 )
 from .stage_3_equilibrium import (
     calculate_time_to_equilibrium, calculate_equilibrium_yield_ratio,
@@ -24,7 +24,7 @@ from .stage_3_equilibrium import (
 from .stage_4_science import (
     calculate_plateau_fbc, calculate_strain_rate_cv,
     calculate_reflected_flatness, calculate_concordance,
-    calculate_inertia_contribution,
+    calculate_dispersion_severity, calculate_inertia_contribution,
 )
 from .stage_5_conservation import (
     calculate_energy_balance, calculate_momentum_conservation,
@@ -151,8 +151,6 @@ def evaluate_all(
         specimen_density, specimen_wave_speed, specimen_area,
         specimen_elastic_modulus, bar_density, bar_wave_speed, bar_area,
     ))
-    if not critical_failure:
-        add(calculate_dispersion_severity(bar_diameter, bar_wave_speed, aligned_incident, time))
     add(calculate_secondary_reflection(gauge_to_free_end, bar_wave_speed, striker_length))
     stages_completed = max(stages_completed, 3)
 
@@ -188,6 +186,9 @@ def evaluate_all(
         add(calculate_strain_rate_cv(strain_rate_1w, science_window))
         add(calculate_reflected_flatness(aligned_reflected, science_window))
         add(calculate_concordance(stress_1w, stress_3w, science_window))
+        add(calculate_dispersion_severity(
+            aligned_incident, time, bar_diameter, bar_wave_speed,
+        ))
         add(calculate_inertia_contribution(
             strain_rate_1w, stress_1w, time, science_window,
             specimen_density, specimen_diameter, specimen_length,

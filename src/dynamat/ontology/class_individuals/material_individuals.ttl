@@ -159,14 +159,14 @@ dyn:A356 rdf:type owl:NamedIndividual, dyn:AluminiumAlloy ;
     ] ;
     dyn:hasDensity [
         a qudt:QuantityValue ;
-        qudt:numericValue "2.68"^^xsd:double ;
+        qudt:numericValue "2.713"^^xsd:double ;
         qudt:unit unit:GM-PER-CentiM3 ;
         qudt:hasQuantityKind qkdv:Density
     ] ;
-    # Mechanical properties (ASM Handbook / MatWeb)
+    # Mechanical properties
     dyn:hasElasticModulus [
         a qudt:QuantityValue ;
-        qudt:numericValue "72400.0"^^xsd:double ;
+        qudt:numericValue "68948.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
@@ -178,7 +178,7 @@ dyn:A356 rdf:type owl:NamedIndividual, dyn:AluminiumAlloy ;
     ] ;
     dyn:hasWaveSpeed [
         a qudt:QuantityValue ;
-        qudt:numericValue "5197.0"^^xsd:double ;
+        qudt:numericValue "5150.0"^^xsd:double ;
         qudt:unit unit:M-PER-SEC ;
         qudt:hasQuantityKind qkdv:Velocity
     ] .
@@ -218,11 +218,11 @@ dyn:SS316 rdf:type owl:NamedIndividual, dyn:SteelAlloy ;
     ] ;
     dyn:hasDensity [
         a qudt:QuantityValue ;
-        qudt:numericValue "8.00"^^xsd:double ;
+        qudt:numericValue "7.944"^^xsd:double ;
         qudt:unit unit:GM-PER-CentiM3 ;
         qudt:hasQuantityKind qkdv:Density
     ] ;
-    # Mechanical properties (ASM Handbook)
+    # Mechanical properties
     dyn:hasElasticModulus [
         a qudt:QuantityValue ;
         qudt:numericValue "193000.0"^^xsd:double ;
@@ -231,13 +231,13 @@ dyn:SS316 rdf:type owl:NamedIndividual, dyn:SteelAlloy ;
     ] ;
     dyn:hasPoissonsRatio [
         a qudt:QuantityValue ;
-        qudt:numericValue "0.30"^^xsd:double ;
+        qudt:numericValue "0.29"^^xsd:double ;
         qudt:unit unit:NUM ;
         qudt:hasQuantityKind qkdv:DimensionlessRatio
     ] ;
     dyn:hasWaveSpeed [
         a qudt:QuantityValue ;
-        qudt:numericValue "4912.0"^^xsd:double ;
+        qudt:numericValue "4570.0"^^xsd:double ;
         qudt:unit unit:M-PER-SEC ;
         qudt:hasQuantityKind qkdv:Velocity
     ] .

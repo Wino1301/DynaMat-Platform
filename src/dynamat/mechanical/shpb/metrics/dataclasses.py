@@ -25,11 +25,11 @@ class MetricValue:
 
 @dataclass
 class ScienceWindow:
-    """30%-85% peak stress window indices relative to pulse start."""
+    """15%-85% pulse duration window indices."""
     start_idx: int
     end_idx: int
-    stress_threshold_low: float   # 30% of peak
-    stress_threshold_high: float  # 85% of peak
+    low_fraction: float   # 0.30 of pulse duration
+    high_fraction: float  # 0.85 of pulse duration
 
 
 @dataclass
