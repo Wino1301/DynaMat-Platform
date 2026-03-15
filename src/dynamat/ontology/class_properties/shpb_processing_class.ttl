@@ -280,60 +280,60 @@ dyn:hasKLinear rdf:type owl:DatatypeProperty ,
                gui:hasDefaultValue 0.35 .
 
 
-###  https://dynamat.utep.edu/ontology#hasCorrelationWeight
-dyn:hasCorrelationWeight rdf:type owl:DatatypeProperty ,
-                                  owl:FunctionalProperty ;
-                         rdfs:domain dyn:AlignmentParams ;
-                         rdfs:range xsd:double ;
-                         rdfs:comment "Weight for pulse correlation criterion in fitness function"@en ;
-                         rdfs:label "Correlation Weight"@en ;
-                         gui:hasDisplayName "Correlation Weight" ;
-                         gui:hasFormGroup "FitnessWeights" ;
-                         gui:hasGroupOrder 2 ;
-                         gui:hasDisplayOrder 1 ;
-                         gui:hasDefaultValue 0.3 .
+###  https://dynamat.utep.edu/ontology#hasFBCWeight
+dyn:hasFBCWeight rdf:type owl:DatatypeProperty ,
+                          owl:FunctionalProperty ;
+                 rdfs:domain dyn:AlignmentParams ;
+                 rdfs:range xsd:double ;
+                 rdfs:comment "Weight for Force Balance Coefficient (FBC) criterion in alignment fitness function. FBC = 1 - mean(|front - back| / max(front, back)) where front=|inc|, back=|trs-ref|."@en ;
+                 rdfs:label "FBC Weight"@en ;
+                 gui:hasDisplayName "FBC Weight" ;
+                 gui:hasFormGroup "FitnessWeights" ;
+                 gui:hasGroupOrder 2 ;
+                 gui:hasDisplayOrder 1 ;
+                 gui:hasDefaultValue 0.35 .
 
 
-###  https://dynamat.utep.edu/ontology#hasDisplacementWeight
-dyn:hasDisplacementWeight rdf:type owl:DatatypeProperty ,
-                                   owl:FunctionalProperty ;
-                          rdfs:domain dyn:AlignmentParams ;
-                          rdfs:range xsd:double ;
-                          rdfs:comment "Weight for bar displacement equilibrium criterion in fitness function"@en ;
-                          rdfs:label "Displacement Weight"@en ;
-                          gui:hasDisplayName "Displacement Weight" ;
-                          gui:hasFormGroup "FitnessWeights" ;
-                          gui:hasGroupOrder 2 ;
-                          gui:hasDisplayOrder 2 ;
-                          gui:hasDefaultValue 0.3 .
+###  https://dynamat.utep.edu/ontology#hasCCCWeight
+dyn:hasCCCWeight rdf:type owl:DatatypeProperty ,
+                          owl:FunctionalProperty ;
+                 rdfs:domain dyn:AlignmentParams ;
+                 rdfs:range xsd:double ;
+                 rdfs:comment "Weight for Concordance Correlation Coefficient (CCC) criterion in alignment fitness function. Lin's CCC of incident vs (transmitted - reflected)."@en ;
+                 rdfs:label "CCC Weight"@en ;
+                 gui:hasDisplayName "CCC Weight" ;
+                 gui:hasFormGroup "FitnessWeights" ;
+                 gui:hasGroupOrder 2 ;
+                 gui:hasDisplayOrder 2 ;
+                 gui:hasDefaultValue 0.25 .
 
 
-###  https://dynamat.utep.edu/ontology#hasStrainRateWeight
-dyn:hasStrainRateWeight rdf:type owl:DatatypeProperty ,
-                                 owl:FunctionalProperty ;
-                        rdfs:domain dyn:AlignmentParams ;
-                        rdfs:range xsd:double ;
-                        rdfs:comment "Weight for strain rate equilibrium criterion in fitness function"@en ;
-                        rdfs:label "Strain Rate Weight"@en ;
-                        gui:hasDisplayName "Strain Rate Weight" ;
-                        gui:hasFormGroup "FitnessWeights" ;
-                        gui:hasGroupOrder 2 ;
-                        gui:hasDisplayOrder 3 ;
-                        gui:hasDefaultValue 0.3 .
+###  https://dynamat.utep.edu/ontology#hasSRCVWeight
+dyn:hasSRCVWeight rdf:type owl:DatatypeProperty ,
+                           owl:FunctionalProperty ;
+                  rdfs:domain dyn:AlignmentParams ;
+                  rdfs:range xsd:double ;
+                  rdfs:comment "Weight for Strain Rate Coefficient of Variation (SRCV) criterion in alignment fitness function. SRCV = std(ref) / mean(|ref|) over the linear region."@en ;
+                  rdfs:label "SRCV Weight"@en ;
+                  gui:hasDisplayName "SRCV Weight" ;
+                  gui:hasFormGroup "FitnessWeights" ;
+                  gui:hasGroupOrder 2 ;
+                  gui:hasDisplayOrder 3 ;
+                  gui:hasDefaultValue 0.25 .
 
 
-###  https://dynamat.utep.edu/ontology#hasStrainWeight
-dyn:hasStrainWeight rdf:type owl:DatatypeProperty ,
-                             owl:FunctionalProperty ;
-                    rdfs:domain dyn:AlignmentParams ;
-                    rdfs:range xsd:double ;
-                    rdfs:comment "Weight for strain equilibrium criterion in fitness function"@en ;
-                    rdfs:label "Strain Weight"@en ;
-                    gui:hasDisplayName "Strain Weight" ;
-                    gui:hasFormGroup "FitnessWeights" ;
-                    gui:hasGroupOrder 2 ;
-                    gui:hasDisplayOrder 4 ;
-                    gui:hasDefaultValue 0.1 .
+###  https://dynamat.utep.edu/ontology#hasNRMSEWeight
+dyn:hasNRMSEWeight rdf:type owl:DatatypeProperty ,
+                            owl:FunctionalProperty ;
+                   rdfs:domain dyn:AlignmentParams ;
+                   rdfs:range xsd:double ;
+                   rdfs:comment "Weight for Normalized RMSE (NRMSE) criterion in alignment fitness function. NRMSE = RMSE(inc, trs-ref) / mean(|trs-ref|)."@en ;
+                   rdfs:label "NRMSE Weight"@en ;
+                   gui:hasDisplayName "NRMSE Weight" ;
+                   gui:hasFormGroup "FitnessWeights" ;
+                   gui:hasGroupOrder 2 ;
+                   gui:hasDisplayOrder 4 ;
+                   gui:hasDefaultValue 0.15 .
 
 
 ###  https://dynamat.utep.edu/ontology#hasTransmittedSearchMin

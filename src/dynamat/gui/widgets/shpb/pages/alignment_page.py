@@ -279,10 +279,10 @@ class AlignmentPage(BaseSHPBPage):
 
             k_linear = form_data.get(f"{DYN_NS}hasKLinear", 0.35)
             weights = {
-                'corr': form_data.get(f"{DYN_NS}hasCorrelationWeight", 0.3),
-                'u': form_data.get(f"{DYN_NS}hasDisplacementWeight", 0.3),
-                'sr': form_data.get(f"{DYN_NS}hasStrainRateWeight", 0.3),
-                'e': form_data.get(f"{DYN_NS}hasStrainWeight", 0.1),
+                'fbc': form_data.get(f"{DYN_NS}hasFBCWeight", 0.35),
+                'ccc': form_data.get(f"{DYN_NS}hasCCCWeight", 0.25),
+                'srcv': form_data.get(f"{DYN_NS}hasSRCVWeight", 0.25),
+                'nrmse': form_data.get(f"{DYN_NS}hasNRMSEWeight", 0.15),
             }
             search_bounds_t = (
                 form_data.get(f"{DYN_NS}hasTransmittedSearchMin", -100),
@@ -296,8 +296,8 @@ class AlignmentPage(BaseSHPBPage):
             self._append_log(f"\n=== Parameters ===")
             self._append_log(f"k_linear:      {k_linear}")
             self._append_log(
-                f"Weights:       corr={weights['corr']:.2f}  u={weights['u']:.2f}"
-                f"  sr={weights['sr']:.2f}  e={weights['e']:.2f}"
+                f"Weights:       fbc={weights['fbc']:.2f}  ccc={weights['ccc']:.2f}"
+                f"  srcv={weights['srcv']:.2f}  nrmse={weights['nrmse']:.2f}"
             )
             self._append_log(
                 f"Bounds T:      [{search_bounds_t[0]}, {search_bounds_t[1]}]"

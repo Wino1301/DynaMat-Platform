@@ -109,7 +109,7 @@ print(f"Rise time: {rise_time:.2e} ms")
 
 ### PulseAligner
 
-Aligns transmitted and reflected pulses to the incident pulse using multi-criteria differential evolution optimization. Maximizes physical equilibrium between 1-wave and 3-wave analysis.
+Aligns transmitted and reflected pulses to the incident pulse using multi-criteria differential evolution optimization. Uses physics-informed metrics (FBC, CCC, SRCV, NRMSE) to maximize physical equilibrium.
 
 **Parameters:**
 
@@ -118,16 +118,16 @@ Aligns transmitted and reflected pulses to the incident pulse using multi-criter
 | `bar_wave_speed` | float | required | Wave speed in bar (mm/ms) |
 | `specimen_height` | float | required | Initial specimen height (mm) |
 | `k_linear` | float | 0.35 | Fraction of steepest slope for linear region |
-| `weights` | dict | {'corr': 0.3, 'u': 0.3, 'sr': 0.3, 'e': 0.1} | Fitness component weights |
+| `weights` | dict | {'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15} | Fitness component weights |
 
 **Fitness Components:**
 
 | Key | Weight | Description |
 |-----|--------|-------------|
-| `corr` | 0.3 | Pearson correlation (incident vs. transmitted - reflected) |
-| `u` | 0.3 | Bar displacement equilibrium (1-wave vs 2-wave RMSE) |
-| `sr` | 0.3 | Strain rate equilibrium (1-wave vs 3-wave RMSE) |
-| `e` | 0.1 | Strain equilibrium (1-wave vs 3-wave RMSE) |
+| `fbc` | 0.35 | Force Balance Coefficient: 1 - mean(\|front - back\| / max(front, back)) |
+| `ccc` | 0.25 | Lin's Concordance Correlation Coefficient (incident vs trs-ref) |
+| `srcv` | 0.25 | Strain Rate CV: std(ref) / mean(\|ref\|), converted via 1/(1+x) |
+| `nrmse` | 0.15 | Normalized RMSE: RMSE(inc, trs-ref) / mean(\|trs-ref\|), converted via 1/(1+x) |
 
 **Example:**
 
@@ -139,7 +139,7 @@ aligner = PulseAligner(
     bar_wave_speed=4953.3,    # mm/ms
     specimen_height=6.5,      # mm
     k_linear=0.35,
-    weights={'corr': 0.3, 'u': 0.3, 'sr': 0.3, 'e': 0.1}
+    weights={'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15}
 )
 
 # Align pulses with specified search bounds
