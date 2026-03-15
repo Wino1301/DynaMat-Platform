@@ -45,7 +45,6 @@ from dynamat.mechanical.shpb.io import (
 from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
 from dynamat.mechanical.shpb.metrics import evaluate_all, MetricsResult
 from dynamat.mechanical.shpb.metrics.bridge import metrics_result_to_form_data
-from dynamat.gui.parsers.instance_writer import InstanceWriter
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +111,8 @@ class SHPBReanalyzer:
         self._metrics_result: Optional[MetricsResult] = None
 
         # RDF serialization (InstanceWriter handles SHACL validation internally)
+        # Lazy import to avoid circular: shpb → gui → ontology → shpb
+        from dynamat.gui.parsers.instance_writer import InstanceWriter
         self._instance_writer = InstanceWriter(ontology_manager)
 
         logger.info("SHPBReanalyzer initialized")

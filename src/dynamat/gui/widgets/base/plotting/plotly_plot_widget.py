@@ -12,8 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from PyQt6.QtWidgets import QVBoxLayout, QSizePolicy
-from PyQt6.QtCore import QUrl
+from PyQt6.QtWidgets import QVBoxLayout, QHBoxLayout, QSizePolicy, QPushButton
+from PyQt6.QtCore import QUrl, Qt
 
 from rdflib import URIRef
 
@@ -148,6 +148,17 @@ class PlotlyPlotWidget(BasePlotWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+
+        # Settings button row
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.addStretch()
+        settings_btn = QPushButton("\u2699")
+        settings_btn.setToolTip("Plot Settings")
+        settings_btn.setFixedSize(28, 28)
+        settings_btn.clicked.connect(self.open_settings_dialog)
+        btn_row.addWidget(settings_btn)
+        layout.addLayout(btn_row)
 
         # Create web view for Plotly
         self.web_view = QWebEngineView()
@@ -354,14 +365,16 @@ class PlotlyPlotWidget(BasePlotWidget):
         subplot_kwargs = self._get_subplot_kwargs(subplot_idx)
         self.fig.add_trace(trace, **subplot_kwargs)
 
-        # Store trace info
+        # Store trace info (explicit_* = caller-specified, protected from config changes)
         self._traces[trace_id] = {
             'trace_index': len(self.fig.data) - 1,
             'uri': uri,
             'label': label,
             'subplot_idx': subplot_idx if subplot_idx is not None else self._active_subplot,
             'x_data': x_data,
-            'y_data': y_data
+            'y_data': y_data,
+            'explicit_color': color,
+            'explicit_linewidth': linewidth,
         }
 
         logger.debug(f"Added trace {trace_id}: {label or 'unlabeled'}")
@@ -838,6 +851,74 @@ class PlotlyPlotWidget(BasePlotWidget):
         logger.debug(f"Applied template: {template}")
 
     # =========================================================================
+    # Config Application (Settings Dialog)
+    # =========================================================================
+
+    def _apply_config_to_plot(self):
+        """Re-apply PlottingConfig to Plotly figure layout and traces."""
+        cfg = self.config
+
+        # Figure size (Plotly uses pixels; convert from inches * dpi)
+        width = int(cfg.figsize[0] * cfg.dpi)
+        height = int(cfg.figsize[1] * cfg.dpi)
+        self.fig.update_layout(width=width, height=height)
+
+        # Axis font sizes and grid
+        grid_color = f'rgba(128, 128, 128, {cfg.grid_alpha})'
+        axis_update = {
+            'title_font_size': cfg.axis_label_font_size,
+            'tickfont_size': cfg.tick_label_font_size,
+            'showgrid': cfg.grid_visible,
+            'gridcolor': grid_color,
+            'gridwidth': cfg.grid_line_width,
+        }
+        self.fig.update_xaxes(**axis_update)
+        self.fig.update_yaxes(**axis_update)
+
+        # Title font size
+        if self.fig.layout.title and self.fig.layout.title.text:
+            self.fig.update_layout(title_font_size=cfg.title_font_size)
+
+        # Legend
+        legend_kw = {}
+        fs = cfg.legend_font_size
+        legend_kw['font'] = dict(size=fs)
+        if cfg.legend_title:
+            legend_kw['title'] = dict(
+                text=cfg.legend_title,
+                font=dict(size=cfg.legend_title_font_size),
+            )
+        self.fig.update_layout(showlegend=cfg.legend_visible, legend=legend_kw)
+
+        # Build color cycle
+        if cfg.color_cycle:
+            cycle_colors = cfg.color_cycle
+        else:
+            cycle_colors = None
+
+        # Update traces: only modify non-explicit attributes
+        color_idx = 0
+        for trace_info in self._traces.values():
+            idx = trace_info['trace_index']
+            if idx >= len(self.fig.data):
+                continue
+            fig_trace = self.fig.data[idx]
+
+            update = {}
+            if trace_info.get('explicit_linewidth') is None:
+                update['width'] = cfg.line_width
+            if trace_info.get('explicit_color') is None and cycle_colors:
+                update['color'] = cycle_colors[color_idx % len(cycle_colors)]
+                color_idx += 1
+            elif trace_info.get('explicit_color') is None:
+                color_idx += 1
+
+            if update and hasattr(fig_trace, 'line'):
+                fig_trace.line.update(update)
+
+        self.refresh()
+
+    # =========================================================================
     # Canvas Operations
     # =========================================================================
 
@@ -864,26 +945,27 @@ class PlotlyPlotWidget(BasePlotWidget):
         self.web_view.setHtml(html)
         self.plotUpdated.emit()
 
-    def save_figure(self, filepath: str, dpi: int = 150, **kwargs):
+    def save_figure(self, filepath: str, dpi: int = None, **kwargs):
         """
         Save the figure to a file.
 
         Args:
             filepath: Output file path (supports .png, .jpg, .svg, .pdf, .html)
-            dpi: Resolution in dots per inch (for raster formats)
+            dpi: Resolution in dots per inch (None = use config.dpi)
             **kwargs: Additional arguments passed to Plotly write_image/write_html
 
         Note:
             For raster formats (png, jpg), requires kaleido package.
         """
+        export_dpi = dpi if dpi is not None else self.config.dpi
         filepath = Path(filepath)
         ext = filepath.suffix.lower()
 
         if ext == '.html':
             self.fig.write_html(str(filepath), **kwargs)
         else:
-            # Calculate size from DPI
-            scale = dpi / self.config.dpi
+            # Scale relative to the baseline 100 dpi that Plotly assumes
+            scale = export_dpi / 100.0
             try:
                 self.fig.write_image(str(filepath), scale=scale, **kwargs)
             except Exception as e:

@@ -269,13 +269,13 @@ class BasePlotWidget(QWidget):
         """Refresh the plot canvas."""
         raise NotImplementedError("Subclass must implement refresh()")
 
-    def save_figure(self, filepath: str, dpi: int = 150, **kwargs):
+    def save_figure(self, filepath: str, dpi: int = None, **kwargs):
         """
         Save the figure to a file.
 
         Args:
             filepath: Output file path
-            dpi: Resolution in dots per inch
+            dpi: Resolution in dots per inch (None = use config.dpi)
             **kwargs: Additional backend-specific arguments
         """
         raise NotImplementedError("Subclass must implement save_figure()")
@@ -483,3 +483,19 @@ class BasePlotWidget(QWidget):
     ):
         """Add a vertical span (shaded region)."""
         pass
+
+    def apply_config(self, config: PlottingConfig):
+        """Update self.config and re-apply styles to the current plot."""
+        self.config = config
+        self._apply_config_to_plot()
+
+    def _apply_config_to_plot(self):
+        """Backend-specific style refresh. Override in subclasses."""
+        pass
+
+    def open_settings_dialog(self):
+        """Launch PlotSettingsDialog connected to apply_config."""
+        from .plot_settings_dialog import PlotSettingsDialog
+        dialog = PlotSettingsDialog(self.config, parent=self)
+        dialog.configChanged.connect(self.apply_config)
+        dialog.exec()

@@ -108,6 +108,11 @@ class MatplotlibPlotWidget(BasePlotWidget):
         # Add navigation toolbar if requested
         if show_toolbar:
             self.toolbar = NavigationToolbar2QT(self.canvas, self)
+            self.toolbar.addSeparator()
+            settings_action = QAction("\u2699", self)
+            settings_action.setToolTip("Plot Settings")
+            settings_action.triggered.connect(self.open_settings_dialog)
+            self.toolbar.addAction(settings_action)
             layout.addWidget(self.toolbar)
         else:
             self.toolbar = None
@@ -278,14 +283,16 @@ class MatplotlibPlotWidget(BasePlotWidget):
         # Generate trace ID
         trace_id = str(uuid.uuid4())[:8]
 
-        # Store trace info
+        # Store trace info (explicit_* = caller-specified, protected from config changes)
         self._traces[trace_id] = {
             'line': line,
             'uri': uri,
             'label': label,
             'subplot_idx': subplot_idx if subplot_idx is not None else self._active_subplot,
             'x_data': x_data,
-            'y_data': y_data
+            'y_data': y_data,
+            'explicit_color': color,
+            'explicit_linewidth': linewidth,
         }
 
         logger.debug(f"Added trace {trace_id}: {label or 'unlabeled'}")
@@ -657,6 +664,76 @@ class MatplotlibPlotWidget(BasePlotWidget):
         self.apply_style_preset(style)
 
     # =========================================================================
+    # Config Application (Settings Dialog)
+    # =========================================================================
+
+    def _apply_config_to_plot(self):
+        """Re-apply PlottingConfig to all axes and traces."""
+        cfg = self.config
+
+        # Figure size and DPI
+        self.figure.set_size_inches(cfg.figsize)
+        self.figure.set_dpi(cfg.dpi)
+
+        for ax in self._axes:
+            # Title font size
+            if ax.get_title():
+                ax.set_title(ax.get_title(), fontsize=cfg.title_font_size)
+
+            # Axis label font sizes
+            if ax.get_xlabel():
+                ax.set_xlabel(ax.get_xlabel(), fontsize=cfg.axis_label_font_size)
+            if ax.get_ylabel():
+                ax.set_ylabel(ax.get_ylabel(), fontsize=cfg.axis_label_font_size)
+
+            # Tick label font size
+            ax.tick_params(axis='both', labelsize=cfg.tick_label_font_size)
+
+            # Grid
+            ax.grid(cfg.grid_visible, alpha=cfg.grid_alpha, linewidth=cfg.grid_line_width)
+
+            # Legend
+            if cfg.legend_visible:
+                handles, labels = ax.get_legend_handles_labels()
+                if handles:
+                    legend_kw = {
+                        'loc': cfg.legend_location,
+                        'fontsize': cfg.legend_font_size,
+                    }
+                    if cfg.legend_title:
+                        legend_kw['title'] = cfg.legend_title
+                        legend_kw['title_fontsize'] = cfg.legend_title_font_size
+                    ax.legend(**legend_kw)
+            else:
+                legend = ax.get_legend()
+                if legend:
+                    legend.remove()
+
+        # Build color cycle from config (or matplotlib default)
+        if cfg.color_cycle:
+            cycle_colors = cfg.color_cycle
+        else:
+            import matplotlib.pyplot as plt
+            cycle_colors = [c['color'] for c in plt.rcParams['axes.prop_cycle']]
+
+        # Update traces: only modify non-explicit attributes
+        color_idx = 0
+        for trace_info in self._traces.values():
+            line = trace_info['line']
+
+            # Line width
+            if trace_info.get('explicit_linewidth') is None:
+                line.set_linewidth(cfg.line_width)
+
+            # Color
+            if trace_info.get('explicit_color') is None:
+                if cycle_colors:
+                    line.set_color(cycle_colors[color_idx % len(cycle_colors)])
+                color_idx += 1
+
+        self.refresh()
+
+    # =========================================================================
     # Canvas Operations
     # =========================================================================
 
@@ -670,16 +747,17 @@ class MatplotlibPlotWidget(BasePlotWidget):
         self.canvas.draw()
         self.plotUpdated.emit()
 
-    def save_figure(self, filepath: str, dpi: int = 150, **kwargs):
+    def save_figure(self, filepath: str, dpi: int = None, **kwargs):
         """
         Save the figure to a file.
 
         Args:
             filepath: Output file path (extension determines format)
-            dpi: Resolution in dots per inch
+            dpi: Resolution in dots per inch (None = use config.dpi)
             **kwargs: Additional arguments passed to Figure.savefig()
         """
-        self.figure.savefig(filepath, dpi=dpi, **kwargs)
+        export_dpi = dpi if dpi is not None else self.config.dpi
+        self.figure.savefig(filepath, dpi=export_dpi, **kwargs)
         logger.info(f"Saved figure to: {filepath}")
 
     def get_figure(self) -> Figure:
