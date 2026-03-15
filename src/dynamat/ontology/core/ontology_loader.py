@@ -65,6 +65,7 @@ class OntologyLoader:
         
         # Load files in specific order for dependencies
         load_order = [
+            "core/annotation_vocabulary.ttl",
             "core/DynaMat_core.ttl",
             "class_properties/*.ttl",
             "shapes/*.ttl",

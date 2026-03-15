@@ -259,6 +259,10 @@ class InstanceWriter:
         else:
             return URIRef(self.DYN[uri_string])
 
+    def _is_bounds_dict(self, value: Any) -> bool:
+        """Check if value is a bounds dictionary for parameter ranges."""
+        return isinstance(value, dict) and 'lower_bound' in value
+
     def _is_measurement_dict(self, value: Any) -> bool:
         """Check if value is a measurement dictionary from QuantityValueWidget."""
         return isinstance(value, dict) and 'value' in value and value.get('pattern') != 'quality_measurement'
@@ -390,6 +394,58 @@ class InstanceWriter:
         activity = value_dict.get('activity')
         if activity:
             graph.add((bnode, self.PROV.wasGeneratedBy, self._resolve_uri(activity)))
+
+        return bnode
+
+    def _create_bounds_quantity_value(self, graph: Graph, value_dict: dict,
+                                      property_uri: str = None) -> BNode:
+        """
+        Create a bounds blank node from a bounds dictionary.
+
+        Bounds BNodes are bare (NO rdf:type qudt:QuantityValue) and carry
+        qudt:lowerBound + qudt:upperBound, with optional qudt:unit and
+        qudt:hasQuantityKind. Validated by BoundsQuantityValueShape.
+
+        Args:
+            graph: RDF graph to add BNode triples to
+            value_dict: Bounds dict with keys: lower_bound, upper_bound,
+                        unit (optional), quantity_kind (optional)
+            property_uri: Property URI for quantity_kind fallback lookup
+
+        Returns:
+            BNode representing the bounds value
+
+        Raises:
+            ValueError: If lower_bound >= upper_bound or values are not numeric
+        """
+        lower = float(value_dict['lower_bound'])
+        upper = float(value_dict['upper_bound'])
+
+        if lower >= upper:
+            raise ValueError(
+                f"Bounds for {property_uri}: lower_bound ({lower}) must be "
+                f"strictly less than upper_bound ({upper})"
+            )
+
+        unit = value_dict.get('unit')
+        quantity_kind = value_dict.get('quantity_kind')
+
+        # Fallback: look up quantity_kind from ontology if not in dict
+        if not quantity_kind and property_uri:
+            quantity_kind = self._get_quantity_kind_for_property(property_uri)
+
+        # Create bare BNode (no rdf:type — targeted by sh:targetSubjectsOf)
+        bnode = BNode()
+        graph.add((bnode, self.QUDT.lowerBound,
+                   Literal(lower, datatype=XSD.double)))
+        graph.add((bnode, self.QUDT.upperBound,
+                   Literal(upper, datatype=XSD.double)))
+
+        if unit:
+            graph.add((bnode, self.QUDT.unit, self._resolve_uri(unit)))
+
+        if quantity_kind:
+            graph.add((bnode, self.QUDT.hasQuantityKind, self._resolve_uri(quantity_kind)))
 
         return bnode
 
@@ -528,6 +584,15 @@ class InstanceWriter:
                         rdf_value = self._convert_to_rdf_value(item)
                         graph.add((instance_ref, property_ref, rdf_value))
                 logger.debug(f"Added {len(value)} values for multi-valued property {property_uri}")
+            elif self._is_bounds_dict(value):
+                # Bounds property -> create bare BNode with lowerBound/upperBound.
+                try:
+                    bnode = self._create_bounds_quantity_value(graph, value, property_uri)
+                    graph.add((instance_ref, property_ref, bnode))
+                except (ValueError, TypeError) as exc:
+                    logger.debug(
+                        f"Skipping invalid bounds QV for {property_uri}: {exc}"
+                    )
             elif self._is_measurement_dict(value):
                 # Measurement property -> create qudt:QuantityValue blank node.
                 # Skip (don't add the property at all) if the widget is in its
@@ -677,6 +742,15 @@ class InstanceWriter:
                                 rdf_value = self._convert_to_rdf_value(item)
                                 graph.add((instance_ref, property_ref, rdf_value))
                         logger.debug(f"Updated with {len(new_value)} values for multi-valued property {property_uri}")
+                    elif self._is_bounds_dict(new_value):
+                        # Bounds property -> create bare BNode with lowerBound/upperBound.
+                        try:
+                            bnode = self._create_bounds_quantity_value(graph, new_value, property_uri)
+                            graph.add((instance_ref, property_ref, bnode))
+                        except (ValueError, TypeError) as exc:
+                            logger.debug(
+                                f"Skipping invalid bounds QV for {property_uri}: {exc}"
+                            )
                     elif self._is_measurement_dict(new_value):
                         # Measurement property -> create QuantityValue BNode.
                         # Skip if value is incomplete (same guard as create_single_instance).

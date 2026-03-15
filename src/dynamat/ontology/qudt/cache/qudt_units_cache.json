@@ -997,8 +997,8 @@
       "symbol": "\u00b0R",
       "label": "Degree Rankine",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature",
+        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/MeltingPoint"
       ],
       "conversion_multiplier": 0.5555555555555556,
@@ -2452,8 +2452,8 @@
       "symbol": "K",
       "label": "kelvin",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature",
+        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/MeltingPoint"
       ],
       "conversion_multiplier": 1.0,
@@ -5817,8 +5817,8 @@
       "symbol": "plancktemperature",
       "label": "PlanckTemperature",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature",
+        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/MeltingPoint"
       ],
       "conversion_multiplier": 1.416784e+32,

@@ -1,0 +1,376 @@
+"""Forward solver: predict material response at untested conditions.
+
+Level 1 (constitutive_predict): ODE integration of the constitutive response
+    at a prescribed strain-rate profile. No wave mechanics.
+
+Level 2 (shpb_predict): 1-D wave impedance-coupled ODE that simulates an SHPB
+    experiment, including incident/reflected/transmitted pulses.
+"""
+
+import logging
+import math
+from dataclasses import dataclass
+from typing import Callable, Optional, Tuple, Union
+
+import numpy as np
+from scipy.integrate import solve_ivp
+
+from .model_io import BarConfig, MaterialProperties, PulseShaperConfig, SpecimenGeometry
+
+logger = logging.getLogger(__name__)
+
+
+# ------------------------------------------------------------------
+# Result dataclasses
+# ------------------------------------------------------------------
+
+@dataclass
+class ConstitutivePredictionResult:
+    """Result of a Level 1 constitutive prediction."""
+
+    time: np.ndarray         # (M,) seconds
+    strain: np.ndarray       # (M,)
+    strain_rate: np.ndarray  # (M,) /s
+    stress: np.ndarray       # (M,) MPa
+    T_star: np.ndarray       # (M,)
+    t_end: float
+    solve_status: int        # scipy status (0 = success)
+    n_evaluations: int
+
+
+@dataclass
+class SHPBPredictionResult:
+    """Result of a Level 2 SHPB prediction."""
+
+    time: np.ndarray
+    strain: np.ndarray
+    strain_rate: np.ndarray
+    stress: np.ndarray
+    T_star: np.ndarray
+    incident: np.ndarray       # incident strain pulse
+    reflected: np.ndarray      # reflected strain pulse
+    transmitted: np.ndarray    # transmitted strain pulse
+    impedance_ratio: np.ndarray  # Z_s / Z_bar
+    t_end: float
+    pulse_duration: float      # seconds
+    solve_status: int
+    n_evaluations: int
+
+
+# ------------------------------------------------------------------
+# Helper functions
+# ------------------------------------------------------------------
+
+def _query_nn_no_grad(network, eps, edot, Tstar, device) -> float:
+    """Single-point NN query without gradient tracking. Returns stress in MPa."""
+    import torch
+    with torch.no_grad():
+        eps_t = torch.tensor([eps], dtype=torch.float32, device=device)
+        edot_t = torch.tensor([edot], dtype=torch.float32, device=device)
+        Ts_t = torch.tensor([Tstar], dtype=torch.float32, device=device)
+        return network(eps_t, edot_t, Ts_t).item()
+
+
+def _query_nn_with_tangent(network, eps, edot, Tstar, device):
+    """Single-point NN query returning (stress_MPa, E_tan_MPa) via autograd."""
+    import torch
+    eps_t = torch.tensor([eps], dtype=torch.float32, device=device, requires_grad=True)
+    edot_t = torch.tensor([edot], dtype=torch.float32, device=device)
+    Ts_t = torch.tensor([Tstar], dtype=torch.float32, device=device)
+    sigma = network(eps_t, edot_t, Ts_t)
+    E_tan = torch.autograd.grad(sigma, eps_t, create_graph=False)[0].item()
+    return sigma.item(), E_tan
+
+
+def _incident_pulse(t, eps_i_max, T_pulse, shaper):
+    """Compute incident strain at time t."""
+    if t > T_pulse:
+        return 0.0
+    if shaper is None or shaper.type == "none":
+        return eps_i_max
+    if shaper.type == "linear":
+        return eps_i_max * min(t / shaper.rise_time, 1.0)
+    if shaper.type == "exponential":
+        return eps_i_max * (1.0 - math.exp(-t / shaper.rise_time))
+    return eps_i_max  # fallback
+
+
+# ------------------------------------------------------------------
+# Level 1: Constitutive predict
+# ------------------------------------------------------------------
+
+def constitutive_predict(
+    network,
+    strain_rate_profile: Union[float, Callable[[float], float]],
+    material: MaterialProperties,
+    t_span: Tuple[float, float],
+    T0: float = 293.0,
+    n_eval: int = 1000,
+    device: str = "cpu",
+) -> ConstitutivePredictionResult:
+    """Predict constitutive response at a prescribed strain-rate history.
+
+    Integrates the coupled ODE:
+        d(eps)/dt  = edot(t)
+        dT*/dt = beta * sigma_hat * |edot| / (rho * Cp * dT_melt)
+
+    Args:
+        network: Trained JCPINNNetwork (frozen, eval mode).
+        strain_rate_profile: Constant float (/s) or callable t -> edot(t).
+        material: MaterialProperties.
+        t_span: (t_start, t_end) in seconds.
+        T0: Initial temperature in K (default 293 K).
+        n_eval: Number of evaluation points for dense output.
+        device: Torch device string.
+
+    Returns:
+        ConstitutivePredictionResult.
+    """
+    import torch
+    device = torch.device(device)
+
+    # Wrap constant strain rate as callable
+    if isinstance(strain_rate_profile, (int, float)):
+        _rate_const = float(strain_rate_profile)
+        edot_fn = lambda t: _rate_const  # noqa: E731
+    else:
+        edot_fn = strain_rate_profile
+
+    DT_melt = material.melting_point - material.T_room
+    Tstar_0 = max(min((T0 - material.T_room) / DT_melt, 1.0 - 1e-7), 0.0)
+
+    # State: y = [eps, T*]
+    y0 = [0.0, Tstar_0]
+    n_evals_counter = [0]
+
+    def rhs(t, y):
+        eps, Tstar = y[0], y[1]
+        Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)  # clamp
+        edot_val = edot_fn(t)
+
+        with torch.no_grad():
+            sigma_MPa = _query_nn_no_grad(network, eps, abs(edot_val), Tstar, device)
+
+        sigma_Pa = sigma_MPa * 1e6
+        dTstar_dt = (
+            material.beta * sigma_Pa * abs(edot_val)
+            / (material.density * material.specific_heat * DT_melt)
+        )
+
+        n_evals_counter[0] += 1
+        return [edot_val, dTstar_dt]
+
+    dt_max = (t_span[1] - t_span[0]) / 1000.0
+    sol = solve_ivp(
+        rhs, t_span, y0,
+        method="RK45",
+        rtol=1e-6, atol=1e-8,
+        dense_output=True,
+        max_step=dt_max,
+    )
+
+    # Evaluate dense output at uniform points
+    t_eval = np.linspace(t_span[0], t_span[1], n_eval)
+    y_eval = sol.sol(t_eval)  # (2, n_eval)
+    eps_eval = y_eval[0]
+    Tstar_eval = np.clip(y_eval[1], 0.0, 1.0 - 1e-7)
+    edot_eval = np.array([edot_fn(t) for t in t_eval])
+
+    # Reconstruct stress by querying NN at dense points
+    stress_eval = np.empty(n_eval)
+    with torch.no_grad():
+        for i in range(n_eval):
+            stress_eval[i] = _query_nn_no_grad(
+                network, eps_eval[i], abs(edot_eval[i]), Tstar_eval[i], device,
+            )
+
+    return ConstitutivePredictionResult(
+        time=t_eval,
+        strain=eps_eval,
+        strain_rate=edot_eval,
+        stress=stress_eval,
+        T_star=Tstar_eval,
+        t_end=t_span[1],
+        solve_status=sol.status,
+        n_evaluations=n_evals_counter[0],
+    )
+
+
+# ------------------------------------------------------------------
+# Level 2: SHPB predict
+# ------------------------------------------------------------------
+
+def shpb_predict(
+    network,
+    v_striker: float,
+    L_striker: float,
+    bar: BarConfig,
+    specimen: SpecimenGeometry,
+    material: MaterialProperties,
+    pulse_shaper: Optional[PulseShaperConfig] = None,
+    t_span: Optional[Tuple[float, float]] = None,
+    n_eval: int = 1000,
+    device: str = "cpu",
+) -> SHPBPredictionResult:
+    """Predict SHPB experiment via impedance-coupled ODE.
+
+    Integrates:
+        eps_i(t) = incident pulse (analytical)
+        eps_r    = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)  (impedance mismatch)
+        edot     = -2 * c_bar / L_s * eps_r                (1-wave strain rate)
+        d(eps)/dt = edot
+        dT*/dt    = beta * sigma_hat * |edot| / (rho * Cp * dT_melt)
+
+    Args:
+        network: Trained JCPINNNetwork.
+        v_striker: Striker velocity in m/s.
+        L_striker: Striker length in m.
+        bar: BarConfig.
+        specimen: SpecimenGeometry.
+        material: MaterialProperties.
+        pulse_shaper: Optional PulseShaperConfig.
+        t_span: Optional (t_start, t_end). Default: (0, 1.5 * T_pulse).
+        n_eval: Number of evaluation points.
+        device: Torch device string.
+
+    Returns:
+        SHPBPredictionResult.
+    """
+    import torch
+    device = torch.device(device)
+
+    # Pulse parameters
+    T_pulse = 2.0 * L_striker / bar.wave_speed
+    if t_span is None:
+        t_span = (0.0, 1.5 * T_pulse)
+
+    eps_i_max = v_striker / (2.0 * bar.wave_speed)
+    Z_bar = bar.density * bar.wave_speed * bar.area
+    c_bar = bar.wave_speed
+    L_s = specimen.height
+    DT_melt = material.melting_point - material.T_room
+
+    # Bootstrap strain rate estimate
+    edot_prev = [v_striker / L_s]
+    n_evals_counter = [0]
+
+    # Estimate specimen density from material
+    rho_specimen = material.density
+
+    # State: y = [eps, T*]
+    y0 = [0.0, 0.0]  # start at T_room, T* = 0
+
+    def rhs(t, y):
+        eps, Tstar = y[0], y[1]
+        Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)
+
+        # Incident pulse
+        eps_i = _incident_pulse(t, eps_i_max, T_pulse, pulse_shaper)
+
+        # Use previous edot for NN query (explicit stepping)
+        edot_for_query = abs(edot_prev[0]) if abs(edot_prev[0]) > 1.0 else 1.0
+
+        # Query NN with tangent modulus (need autograd for E_tan)
+        sigma_MPa, E_tan_MPa = _query_nn_with_tangent(
+            network, max(eps, 1e-10), edot_for_query, Tstar, device,
+        )
+
+        # Clamp tangent modulus
+        E_tan_MPa = max(E_tan_MPa, 1.0)
+
+        # Specimen wave speed and impedance
+        c_s = math.sqrt(E_tan_MPa * 1e6 / rho_specimen)
+        Z_s = rho_specimen * c_s * specimen.area
+
+        # Reflected pulse from impedance mismatch
+        eps_r = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)
+
+        # Specimen strain rate
+        edot_val = -2.0 * c_bar / L_s * eps_r
+
+        # Update bootstrap
+        edot_prev[0] = edot_val
+
+        # Temperature rise
+        sigma_Pa = sigma_MPa * 1e6
+        dTstar_dt = (
+            material.beta * sigma_Pa * abs(edot_val)
+            / (rho_specimen * material.specific_heat * DT_melt)
+        )
+
+        n_evals_counter[0] += 1
+        return [edot_val, dTstar_dt]
+
+    dt_max = (t_span[1] - t_span[0]) / 1000.0
+    sol = solve_ivp(
+        rhs, t_span, y0,
+        method="RK45",
+        rtol=1e-6, atol=1e-8,
+        dense_output=True,
+        max_step=dt_max,
+    )
+
+    # Evaluate at dense output points
+    t_eval = np.linspace(t_span[0], t_span[1], n_eval)
+    y_eval = sol.sol(t_eval)
+    eps_eval = y_eval[0]
+    Tstar_eval = np.clip(y_eval[1], 0.0, 1.0 - 1e-7)
+
+    # Reconstruct signals at each evaluation point
+    stress_eval = np.empty(n_eval)
+    edot_eval = np.empty(n_eval)
+    incident_eval = np.empty(n_eval)
+    reflected_eval = np.empty(n_eval)
+    transmitted_eval = np.empty(n_eval)
+    impedance_eval = np.empty(n_eval)
+
+    # Reset bootstrap for reconstruction pass
+    edot_recon = v_striker / L_s
+
+    for i in range(n_eval):
+        t = t_eval[i]
+        eps = eps_eval[i]
+        Tstar = float(Tstar_eval[i])
+
+        eps_i = _incident_pulse(t, eps_i_max, T_pulse, pulse_shaper)
+
+        # Query NN using previous iteration's edot (same bootstrap as RHS)
+        sigma_MPa, E_tan_MPa = _query_nn_with_tangent(
+            network, max(eps, 1e-10), max(abs(edot_recon), 1.0), Tstar, device,
+        )
+        E_tan_MPa = max(E_tan_MPa, 1.0)
+
+        c_s = math.sqrt(E_tan_MPa * 1e6 / rho_specimen)
+        Z_s = rho_specimen * c_s * specimen.area
+
+        eps_r = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)
+        edot_val = -2.0 * c_bar / L_s * eps_r
+
+        # Update bootstrap for next iteration
+        edot_recon = edot_val
+
+        # Transmitted pulse: eps_t = eps_i + eps_r (continuity)
+        eps_t = eps_i + eps_r
+
+        stress_eval[i] = sigma_MPa
+        edot_eval[i] = edot_val
+        incident_eval[i] = eps_i
+        reflected_eval[i] = eps_r
+        transmitted_eval[i] = eps_t
+        impedance_eval[i] = Z_s / Z_bar if Z_bar > 0 else 0.0
+
+    return SHPBPredictionResult(
+        time=t_eval,
+        strain=eps_eval,
+        strain_rate=edot_eval,
+        stress=stress_eval,
+        T_star=Tstar_eval,
+        incident=incident_eval,
+        reflected=reflected_eval,
+        transmitted=transmitted_eval,
+        impedance_ratio=impedance_eval,
+        t_end=t_span[1],
+        pulse_duration=T_pulse,
+        solve_status=sol.status,
+        n_evaluations=n_evals_counter[0],
+    )

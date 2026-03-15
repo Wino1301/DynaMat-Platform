@@ -1,0 +1,308 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix dc: <http://purl.org/dc/terms/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix dqv: <http://www.w3.org/ns/dqv#> .
+
+# =============================================================================
+# DynaMat Platform - JC Calibration Individual Instances
+# For ontology/class_individuals/jc_calibration_individuals.ttl
+#
+# 26 individuals:
+#   - 4 DQV Dimensions (quality assessment categories)
+#   - 12 DQV Metrics (9 single-run + 3 ensemble)
+#   - 7 SeriesType individuals (PINN output series)
+#   - 3 JCParameterBounds instances (Level 1 + Level 2 bounds)
+# =============================================================================
+
+#################################################################
+#    DQV Dimensions (4)
+#################################################################
+
+dyn:FitQualityDimension rdf:type owl:NamedIndividual, dqv:Dimension ;
+    rdfs:label "Fit Quality"@en ;
+    rdfs:comment "How well the model matches experimental data"@en .
+
+dyn:BiasDetectionDimension rdf:type owl:NamedIndividual, dqv:Dimension ;
+    rdfs:label "Bias Detection"@en ;
+    rdfs:comment "Whether model error is systematic"@en .
+
+dyn:JCAdequacyDimension rdf:type owl:NamedIndividual, dqv:Dimension ;
+    rdfs:label "JC Adequacy"@en ;
+    rdfs:comment "Whether JC functional form captures material behavior (PINN only)"@en .
+
+dyn:EnsembleRobustnessDimension rdf:type owl:NamedIndividual, dqv:Dimension ;
+    rdfs:label "Ensemble Robustness"@en ;
+    rdfs:comment "Stability of model outputs across random initializations"@en .
+
+#################################################################
+#    DQV Metrics — Fit Quality (3)
+#################################################################
+
+dyn:RMSEMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "RMSE"@en ;
+    rdfs:comment "Root Mean Square Error between model prediction and observed stress"@en ;
+    dqv:inDimension dyn:FitQualityDimension ;
+    qudt:hasQuantityKind qkdv:Stress ;
+    qudt:unit unit:MegaPA .
+
+dyn:NRMSEMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "NRMSE"@en ;
+    rdfs:comment "Normalized RMSE — cross-material comparison, range [0, 1]"@en ;
+    dqv:inDimension dyn:FitQualityDimension .
+
+dyn:CCCMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "CCC"@en ;
+    rdfs:comment "Concordance Correlation Coefficient — agreement including bias"@en ;
+    dqv:inDimension dyn:FitQualityDimension .
+
+#################################################################
+#    DQV Metrics — Bias Detection (3)
+#################################################################
+
+dyn:MeanBiasMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Mean Bias"@en ;
+    rdfs:comment "Mean signed error — positive = systematic overprediction"@en ;
+    dqv:inDimension dyn:BiasDetectionDimension ;
+    qudt:hasQuantityKind qkdv:Stress ;
+    qudt:unit unit:MegaPA .
+
+dyn:MaxAbsErrorMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Max Absolute Error"@en ;
+    rdfs:comment "Worst-case deviation — catches localized failures"@en ;
+    dqv:inDimension dyn:BiasDetectionDimension ;
+    qudt:hasQuantityKind qkdv:Stress ;
+    qudt:unit unit:MegaPA .
+
+dyn:ResidualAutocorrDataMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Residual Autocorrelation (data)"@en ;
+    rdfs:comment "corr(e(t_i), e(t_{i+1})) where e = σ̂ − σ_obs — structured error detection"@en ;
+    dqv:inDimension dyn:BiasDetectionDimension .
+
+#################################################################
+#    DQV Metrics — JC Adequacy (3)
+#################################################################
+
+dyn:RMSE_rMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "RMSE_r"@en ;
+    rdfs:comment "NN correction magnitude — how much NN deviates from JC"@en ;
+    dqv:inDimension dyn:JCAdequacyDimension ;
+    qudt:hasQuantityKind qkdv:Stress ;
+    qudt:unit unit:MegaPA .
+
+dyn:AdequacyRatioMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Adequacy Ratio"@en ;
+    rdfs:comment "RMSE_r / RMSE — AR ≈ 0: JC sufficient, AR >> 1: JC bottleneck"@en ;
+    dqv:inDimension dyn:JCAdequacyDimension .
+
+dyn:ResidualAutocorrAdequacyMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Residual Autocorrelation (adequacy)"@en ;
+    rdfs:comment "corr(r(t_i), r(t_{i+1})) where r = σ̂ − σ_JC — structured vs random correction"@en ;
+    dqv:inDimension dyn:JCAdequacyDimension .
+
+#################################################################
+#    DQV Metrics — Ensemble Robustness (3)
+#################################################################
+
+dyn:ParamSpreadMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Parameter Spread (max CV)"@en ;
+    rdfs:comment "Maximum coefficient of variation across {A,B,n,C,m} — low CV = stable parameters across seeds"@en ;
+    dqv:inDimension dyn:EnsembleRobustnessDimension .
+
+dyn:SurfaceUncertaintyMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Surface Uncertainty (median IQR)"@en ;
+    rdfs:comment "Median IQR of σ̂ across seeds over the data domain — constitutive surface confidence band width"@en ;
+    dqv:inDimension dyn:EnsembleRobustnessDimension ;
+    qudt:hasQuantityKind qkdv:Stress ;
+    qudt:unit unit:MegaPA .
+
+dyn:AdequacyConcordanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Adequacy Concordance"@en ;
+    rdfs:comment "Fraction of seeds agreeing on JC adequacy conclusion (ρ_r threshold). 1.0 = unanimous, <0.8 = fragile"@en ;
+    dqv:inDimension dyn:EnsembleRobustnessDimension .
+
+#################################################################
+#    SeriesType Individuals (7) — PINN Output Series
+#################################################################
+
+dyn:NNPredictedStress rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "NN Predicted Stress"@en ;
+    rdfs:comment "Neural network predicted stress from PINN constitutive model."@en ;
+    dyn:hasDefaultColumnName "sigma_nn" ;
+    qudt:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasUnit unit:MegaPA ;
+    dyn:hasLegendTemplate "σ̂_NN {test}" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+dyn:JCPredictedStress rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "JC Predicted Stress"@en ;
+    rdfs:comment "Johnson-Cook model predicted stress using fitted parameters."@en ;
+    dyn:hasDefaultColumnName "sigma_jc" ;
+    qudt:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasUnit unit:MegaPA ;
+    dyn:hasLegendTemplate "σ_JC {test}" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+dyn:AdequacyResidual rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Adequacy Residual"@en ;
+    rdfs:comment "Adequacy residual r(t) = sigma_NN - sigma_JC, revealing JC model-form deficiency."@en ;
+    dyn:hasDefaultColumnName "residual" ;
+    qudt:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasUnit unit:MegaPA ;
+    dyn:hasLegendTemplate "r(t) {test}" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+dyn:TrainingEpoch rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Training Epoch"@en ;
+    rdfs:comment "Training epoch index for loss history series."@en ;
+    dyn:hasDefaultColumnName "epoch" ;
+    qudt:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasUnit unit:UNITLESS ;
+    dyn:hasLegendTemplate "Epoch" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+dyn:DataLoss rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Data Loss"@en ;
+    rdfs:comment "Normalized data loss (L_data) from PINN training."@en ;
+    dyn:hasDefaultColumnName "L_data_norm" ;
+    qudt:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasUnit unit:UNITLESS ;
+    dyn:hasLegendTemplate "L_data" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+dyn:PhysicsLoss rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Physics Loss"@en ;
+    rdfs:comment "Normalized physics loss (L_phys) from PINN training."@en ;
+    dyn:hasDefaultColumnName "L_phys_norm" ;
+    qudt:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasUnit unit:UNITLESS ;
+    dyn:hasLegendTemplate "L_phys" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+dyn:TotalLoss rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Total Loss"@en ;
+    rdfs:comment "Total combined loss (L_total) from PINN training."@en ;
+    dyn:hasDefaultColumnName "L_total" ;
+    qudt:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasUnit unit:UNITLESS ;
+    dyn:hasLegendTemplate "L_total" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+#################################################################
+#    JCParameterBounds Instances (3) — Bounds QV Pattern
+#################################################################
+#
+# These use bare BNodes with qudt:lowerBound/qudt:upperBound
+# (NOT qudt:numericValue). Validated by BoundsQuantityValueShape.
+# Level 1 (material class) provides wide fallback ranges.
+# Level 2 (target material) provides tighter literature-based ranges.
+# All instances carry hasMaterialClass per JCParameterBoundsShape.
+#################################################################
+
+###  Level 1 — All Metals (wide fallback)
+dyn:MetalJCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
+    rdfs:label "Metal JC Bounds"@en ;
+    rdfs:comment "Level 1 fallback bounds for all metals. Wide ranges suitable for initial optimization."@en ;
+    dyn:hasMaterialClass dyn:Metal ;
+    dyn:hasYieldStrength [
+        qudt:lowerBound "30.0"^^xsd:double ;
+        qudt:upperBound "2000.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasHardeningConstant [
+        qudt:lowerBound "50.0"^^xsd:double ;
+        qudt:upperBound "3000.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasHardeningExponent [
+        qudt:lowerBound "0.01"^^xsd:double ;
+        qudt:upperBound "1.0"^^xsd:double
+    ] ;
+    dyn:hasStrainRateCoefficient [
+        qudt:lowerBound "0.001"^^xsd:double ;
+        qudt:upperBound "0.15"^^xsd:double
+    ] ;
+    dyn:hasThermalSofteningCoefficient [
+        qudt:lowerBound "0.3"^^xsd:double ;
+        qudt:upperBound "2.5"^^xsd:double
+    ] .
+
+
+###  Level 2 — A356-T6 (tighter literature-based)
+dyn:A356_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
+    rdfs:label "A356 JC Bounds"@en ;
+    rdfs:comment "Level 2 bounds for A356-T6 aluminum casting alloy. Tighter ranges from literature."@en ;
+    dyn:hasMaterialClass dyn:AluminiumAlloy ;
+    dyn:hasTargetMaterial dyn:A356 ;
+    dyn:hasYieldStrength [
+        qudt:lowerBound "100.0"^^xsd:double ;
+        qudt:upperBound "500.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasHardeningConstant [
+        qudt:lowerBound "100.0"^^xsd:double ;
+        qudt:upperBound "800.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasHardeningExponent [
+        qudt:lowerBound "0.05"^^xsd:double ;
+        qudt:upperBound "0.6"^^xsd:double
+    ] ;
+    dyn:hasStrainRateCoefficient [
+        qudt:lowerBound "0.001"^^xsd:double ;
+        qudt:upperBound "0.05"^^xsd:double
+    ] ;
+    dyn:hasThermalSofteningCoefficient [
+        qudt:lowerBound "0.5"^^xsd:double ;
+        qudt:upperBound "2.0"^^xsd:double
+    ] .
+
+
+###  Level 2 — SS316L (literature-based ranges)
+dyn:SS316_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
+    rdfs:label "SS316 JC Bounds"@en ;
+    rdfs:comment "Level 2 bounds for SS316L austenitic stainless steel. Ranges from published JC studies."@en ;
+    dyn:hasMaterialClass dyn:SteelAlloy ;
+    dyn:hasTargetMaterial dyn:SS316 ;
+    dyn:hasYieldStrength [
+        qudt:lowerBound "150.0"^^xsd:double ;
+        qudt:upperBound "400.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasHardeningConstant [
+        qudt:lowerBound "200.0"^^xsd:double ;
+        qudt:upperBound "1500.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasHardeningExponent [
+        qudt:lowerBound "0.1"^^xsd:double ;
+        qudt:upperBound "0.8"^^xsd:double
+    ] ;
+    dyn:hasStrainRateCoefficient [
+        qudt:lowerBound "0.01"^^xsd:double ;
+        qudt:upperBound "0.1"^^xsd:double
+    ] ;
+    dyn:hasThermalSofteningCoefficient [
+        qudt:lowerBound "0.5"^^xsd:double ;
+        qudt:upperBound "2.0"^^xsd:double
+    ] .

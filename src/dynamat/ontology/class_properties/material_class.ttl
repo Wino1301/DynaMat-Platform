@@ -24,7 +24,6 @@
 #################################################################
 
 dyn:hasElasticModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Elastic Modulus"@en ;
@@ -44,7 +43,6 @@ dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Poisson's ratio"@en .
 
 dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Yield Strength"@en ;
@@ -55,7 +53,6 @@ dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Yield strength (Johnson-Cook A parameter)"@en .
 
 dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Hardening Constant"@en ;
@@ -66,8 +63,9 @@ dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Hardening constant (Johnson-Cook B parameter)"@en .
 
 dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Hardening Exponent"@en ;
     gui:hasDisplayName "Hardening Exponent" ;
     gui:hasFormGroup "JohnsonCookParameters" ;
@@ -75,8 +73,9 @@ dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Hardening exponent (Johnson-Cook n parameter)"@en .
 
 dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Strain Rate Coefficient"@en ;
     gui:hasDisplayName "Strain Rate Coefficient" ;
     gui:hasFormGroup "JohnsonCookParameters" ;
@@ -84,13 +83,24 @@ dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty
     rdfs:comment "Strain rate coefficient (Johnson-Cook C parameter)"@en .
 
 dyn:hasThermalSofteningCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Thermal Softening Coefficient"@en ;
     gui:hasDisplayName "Thermal Softening Coefficient" ;
     gui:hasFormGroup "JohnsonCookParameters" ;
     gui:hasDisplayOrder 5 ;
     rdfs:comment "Thermal softening coefficient (Johnson-Cook m parameter)"@en .
+
+dyn:hasTaylorQuinneyCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
+    rdfs:label "Taylor-Quinney Coefficient"@en ;
+    gui:hasDisplayName "Taylor-Quinney Coefficient (β)" ;
+    gui:hasFormGroup "ThermalProperties" ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Fraction of plastic work converted to heat (typically 0.9 for metals)"@en .
 
 #################################################################
 #    Object Properties - Characterization and Phases
@@ -183,7 +193,6 @@ dyn:hasDescription rdfs:domain dyn:Material .
 #################################################################
 
 dyn:hasDensity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Density ;
     rdfs:label "Density"@en ;
@@ -194,7 +203,6 @@ dyn:hasDensity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Material density"@en .
 
 dyn:hasMeltingPoint rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:MeltingPoint ;
     rdfs:label "Melting Point"@en ;
@@ -216,7 +224,6 @@ dyn:hasThermalConductivity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Thermal conductivity coefficient"@en .
 
 dyn:hasSpecificHeat rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:SpecificHeatCapacity ;
     rdfs:label "Specific Heat"@en ;

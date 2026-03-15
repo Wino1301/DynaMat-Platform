@@ -193,6 +193,8 @@ class InstanceQueryBuilder:
                     metadata[pred_str] = str(obj)
                 elif isinstance(obj, BNode) and (obj, RDF.type, QUDT.QuantityValue) in graph:
                     metadata[pred_str] = self._extract_quantity_value(graph, obj)
+                elif isinstance(obj, BNode) and self._is_bounds_bnode(graph, obj):
+                    metadata[pred_str] = self._extract_bounds_quantity_value(graph, obj)
 
             return metadata
 
@@ -569,6 +571,8 @@ class InstanceQueryBuilder:
                     data[pred_str] = str(obj)
                 elif isinstance(obj, BNode) and (obj, RDF.type, QUDT.QuantityValue) in graph:
                     data[pred_str] = self._extract_quantity_value(graph, obj)
+                elif isinstance(obj, BNode) and self._is_bounds_bnode(graph, obj):
+                    data[pred_str] = self._extract_bounds_quantity_value(graph, obj)
 
             self.logger.info(f"Loaded {len(data)} properties for {instance_uri}")
             return data
@@ -576,6 +580,35 @@ class InstanceQueryBuilder:
         except Exception as e:
             self.logger.error(f"Failed to load full instance data: {e}")
             return {}
+
+    @staticmethod
+    def _is_bounds_bnode(graph: Graph, bnode: BNode) -> bool:
+        """Check if a BNode is a bounds node (has qudt:lowerBound)."""
+        return any(graph.objects(bnode, QUDT.lowerBound))
+
+    @staticmethod
+    def _extract_bounds_quantity_value(graph: Graph, bnode: BNode) -> Dict[str, Any]:
+        """Extract bounds dict from a bounds BNode.
+
+        Reads qudt:lowerBound, qudt:upperBound, optional qudt:unit and
+        qudt:hasQuantityKind.
+        """
+        result: Dict[str, Any] = {'pattern': 'bounds_quantity_value'}
+        for obj in graph.objects(bnode, QUDT.lowerBound):
+            if isinstance(obj, Literal):
+                result['lower_bound'] = float(obj.toPython())
+            break
+        for obj in graph.objects(bnode, QUDT.upperBound):
+            if isinstance(obj, Literal):
+                result['upper_bound'] = float(obj.toPython())
+            break
+        for obj in graph.objects(bnode, QUDT.unit):
+            result['unit'] = str(obj)
+            break
+        for obj in graph.objects(bnode, QUDT.hasQuantityKind):
+            result['quantity_kind'] = str(obj)
+            break
+        return result
 
     @staticmethod
     def _extract_quantity_value(graph: Graph, bnode: BNode) -> Dict[str, Any]:
