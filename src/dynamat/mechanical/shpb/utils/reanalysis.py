@@ -556,14 +556,14 @@ class SHPBReanalyzer:
         """Extract alignment parameters from TTL."""
         alignment_query = """
         PREFIX dyn: <https://dynamat.utep.edu/ontology#>
-        SELECT ?kLinear ?weightCorr ?weightU ?weightSR ?weightE
+        SELECT ?kLinear ?weightFBC ?weightCCC ?weightSRCV ?weightNRMSE
                ?tMin ?tMax ?rMin ?rMax ?shiftT ?shiftR ?nPoints WHERE {
             ?test dyn:hasAlignmentParams ?params .
             OPTIONAL { ?params dyn:hasKLinear ?kLinear }
-            OPTIONAL { ?params dyn:hasCorrelationWeight ?weightCorr }
-            OPTIONAL { ?params dyn:hasDisplacementWeight ?weightU }
-            OPTIONAL { ?params dyn:hasStrainRateWeight ?weightSR }
-            OPTIONAL { ?params dyn:hasStrainWeight ?weightE }
+            OPTIONAL { ?params dyn:hasFBCWeight ?weightFBC }
+            OPTIONAL { ?params dyn:hasCCCWeight ?weightCCC }
+            OPTIONAL { ?params dyn:hasSRCVWeight ?weightSRCV }
+            OPTIONAL { ?params dyn:hasNRMSEWeight ?weightNRMSE }
             OPTIONAL { ?params dyn:hasTransmittedSearchMin ?tMin }
             OPTIONAL { ?params dyn:hasTransmittedSearchMax ?tMax }
             OPTIONAL { ?params dyn:hasReflectedSearchMin ?rMin }
@@ -578,10 +578,10 @@ class SHPBReanalyzer:
             r = results[0]
             self._alignment_params = {
                 'k_linear': float(r[0]) if r[0] else 0.35,
-                'weight_corr': float(r[1]) if r[1] else 0.3,
-                'weight_u': float(r[2]) if r[2] else 0.3,
-                'weight_sr': float(r[3]) if r[3] else 0.3,
-                'weight_e': float(r[4]) if r[4] else 0.1,
+                'weight_fbc': float(r[1]) if r[1] else 0.35,
+                'weight_ccc': float(r[2]) if r[2] else 0.25,
+                'weight_srcv': float(r[3]) if r[3] else 0.25,
+                'weight_nrmse': float(r[4]) if r[4] else 0.15,
                 'search_bounds_t': (int(r[5]) if r[5] else None, int(r[6]) if r[6] else None),
                 'search_bounds_r': (int(r[7]) if r[7] else None, int(r[8]) if r[8] else None),
                 'shift_t': int(r[9]) if r[9] else None,
@@ -756,7 +756,7 @@ class SHPBReanalyzer:
 
         Args:
             param_name: 'k_linear', 'search_bounds_t', 'search_bounds_r',
-                       'weight_corr', 'weight_u', 'weight_sr', 'weight_e'
+                       'weight_fbc', 'weight_ccc', 'weight_srcv', 'weight_nrmse'
             new_value: New value (tuple for bounds, float for others)
 
         Returns:
@@ -986,10 +986,10 @@ class SHPBReanalyzer:
         # Align pulses
         logger.debug("Running pulse alignment...")
         weights = {
-            'corr': align.get('weight_corr', 0.3),
-            'u': align.get('weight_u', 0.3),
-            'sr': align.get('weight_sr', 0.3),
-            'e': align.get('weight_e', 0.1),
+            'fbc': align.get('weight_fbc', 0.35),
+            'ccc': align.get('weight_ccc', 0.25),
+            'srcv': align.get('weight_srcv', 0.25),
+            'nrmse': align.get('weight_nrmse', 0.15),
         }
 
         aligner = PulseAligner(

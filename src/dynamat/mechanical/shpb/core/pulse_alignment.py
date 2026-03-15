@@ -22,7 +22,6 @@ import logging
 from typing import Tuple, Dict, Optional, Sequence
 
 import numpy as np
-from scipy.integrate import cumulative_trapezoid
 from scipy.optimize import differential_evolution
 
 logger = logging.getLogger(__name__)
@@ -32,11 +31,11 @@ class PulseAligner:
     """Align transmitted and reflected pulses using multi-criteria optimization.
 
     Optimizes integer sample shifts to maximize physical equilibrium between
-    1-wave and 3-wave analysis methods:
-    - Pulse correlation
-    - Bar displacement equilibrium
-    - Strain rate equilibrium
-    - Strain equilibrium
+    1-wave and 3-wave analysis methods using physics-informed metrics:
+    - FBC  : Force Balance Coefficient
+    - CCC  : Concordance Correlation Coefficient (Lin's)
+    - SRCV : Strain Rate Coefficient of Variation
+    - NRMSE: Normalized Root Mean Square Error
 
     Parameters
     ----------
@@ -48,8 +47,8 @@ class PulseAligner:
         Fraction of steepest slope to define linear region of incident pulse.
         Used for isolating equilibrium check region (0.25-0.40 typical).
     weights : dict, optional
-        Fitness component weights. Keys: 'corr', 'u', 'sr', 'e'.
-        Defaults to {'corr': 0.3, 'u': 0.3, 'sr': 0.3, 'e': 0.1}.
+        Fitness component weights. Keys: 'fbc', 'ccc', 'srcv', 'nrmse'.
+        Defaults to {'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15}.
 
     Examples
     --------
@@ -79,10 +78,10 @@ class PulseAligner:
         self.specimen_height = specimen_height
         self.k_linear = k_linear
         self.weights = weights or {
-            'corr': 0.3,
-            'u': 0.3,
-            'sr': 0.3,
-            'e': 0.1
+            'fbc': 0.35,
+            'ccc': 0.25,
+            'srcv': 0.25,
+            'nrmse': 0.15
         }
 
         # Validate weights
@@ -118,13 +117,16 @@ class PulseAligner:
             return signal.copy()
 
     @staticmethod
-    def _pulse_correlation(
+    def _force_balance_coefficient(
         inc: np.ndarray,
         trs: np.ndarray,
         ref: np.ndarray,
         idx: np.ndarray
     ) -> float:
-        """Pearson correlation between incident and (transmitted - reflected).
+        """Force Balance Coefficient over the linear region.
+
+        FBC = 1 - mean(|front - back| / max(front, back))
+        where front = |inc|, back = |trs - ref|.
 
         Parameters
         ----------
@@ -136,115 +138,110 @@ class PulseAligner:
         Returns
         -------
         float
-            Correlation coefficient [-1, 1].
+            FBC in [0, 1]. 1.0 = perfect balance.
         """
-        base = inc[idx]
-        cand = trs[idx] - ref[idx]
-        if base.std() == 0 or cand.std() == 0:
+        front = np.abs(inc[idx])
+        back = np.abs(trs[idx] - ref[idx])
+        denom = np.maximum(front, back)
+        # Avoid division by zero where both signals are zero
+        mask = denom > 0
+        if not np.any(mask):
+            return 0.0
+        ratios = np.zeros_like(front)
+        ratios[mask] = np.abs(front[mask] - back[mask]) / denom[mask]
+        return float(1.0 - np.mean(ratios))
+
+    @staticmethod
+    def _concordance_correlation(
+        inc: np.ndarray,
+        trs: np.ndarray,
+        ref: np.ndarray,
+        idx: np.ndarray
+    ) -> float:
+        """Lin's Concordance Correlation Coefficient.
+
+        CCC of incident vs (transmitted - reflected) over the linear region.
+
+        Parameters
+        ----------
+        inc, trs, ref : np.ndarray
+            Pulse arrays.
+        idx : np.ndarray
+            Indices to evaluate (linear region).
+
+        Returns
+        -------
+        float
+            CCC in [-1, 1]. 1.0 = perfect agreement.
+        """
+        x = inc[idx]
+        y = trs[idx] - ref[idx]
+        mx, my = np.mean(x), np.mean(y)
+        sx, sy = np.std(x), np.std(y)
+        if sx == 0 or sy == 0:
             return -1.0
-        return float(np.corrcoef(base, cand)[0, 1])
+        sxy = np.mean((x - mx) * (y - my))
+        ccc = (2.0 * sxy) / (sx**2 + sy**2 + (mx - my)**2)
+        return float(ccc)
 
     @staticmethod
-    def _bar_displacement_rmse(
-        c: float,
+    def _strain_rate_cv(
+        ref: np.ndarray,
+        idx: np.ndarray
+    ) -> float:
+        """Strain Rate Coefficient of Variation over the linear region.
+
+        SRCV = std(ref[idx]) / mean(|ref[idx]|).
+        The 2c/L factor cancels in the ratio.
+
+        Parameters
+        ----------
+        ref : np.ndarray
+            Reflected pulse array.
+        idx : np.ndarray
+            Indices to evaluate (linear region).
+
+        Returns
+        -------
+        float
+            SRCV in [0, inf). 0.0 = perfectly constant strain rate.
+        """
+        r = ref[idx]
+        mean_abs = np.mean(np.abs(r))
+        if mean_abs == 0:
+            return float('inf')
+        return float(np.std(r) / mean_abs)
+
+    @staticmethod
+    def _normalized_rmse(
         inc: np.ndarray,
         trs: np.ndarray,
         ref: np.ndarray,
         idx: np.ndarray
     ) -> float:
-        """RMSE between 1-wave and 2-wave bar displacement.
+        """Normalized RMSE between incident and (transmitted - reflected).
 
-        u_1W = c * ε_T
-        u_2W = c * (ε_I + ε_R)
+        NRMSE = RMSE(inc, trs-ref) / mean(|trs-ref|).
 
         Parameters
         ----------
-        c : float
-            Bar wave speed (mm/ms).
         inc, trs, ref : np.ndarray
             Pulse arrays.
         idx : np.ndarray
-            Indices to evaluate.
+            Indices to evaluate (linear region).
 
         Returns
         -------
         float
-            RMSE in displacement (mm).
+            NRMSE in [0, inf). 0.0 = perfect match.
         """
-        u2 = c * (inc + ref)
-        u1 = c * trs
-        return float(np.sqrt(np.mean((u1[idx] - u2[idx]) ** 2)))
-
-    @staticmethod
-    def _strain_rate_rmse(
-        c: float,
-        L: float,
-        inc: np.ndarray,
-        trs: np.ndarray,
-        ref: np.ndarray,
-        idx: np.ndarray
-    ) -> float:
-        """RMSE between 1-wave and 3-wave strain rate.
-
-        ε̇_3W = (c/L) * (ε_I - ε_R - ε_T)
-        ε̇_1W = (2c/L) * ε_R
-
-        Parameters
-        ----------
-        c : float
-            Bar wave speed (mm/ms).
-        L : float
-            Specimen height (mm).
-        inc, trs, ref : np.ndarray
-            Pulse arrays.
-        idx : np.ndarray
-            Indices to evaluate.
-
-        Returns
-        -------
-        float
-            RMSE in strain rate (1/ms).
-        """
-        sr3 = (c / L) * (inc - ref - trs)
-        sr1 = (2 * c * ref) / L
-        return float(np.sqrt(np.mean((sr1[idx] - sr3[idx]) ** 2)))
-
-    @staticmethod
-    def _strain_rmse(
-        c: float,
-        L: float,
-        inc: np.ndarray,
-        trs: np.ndarray,
-        ref: np.ndarray,
-        time: np.ndarray,
-        idx: np.ndarray
-    ) -> float:
-        """RMSE between 1-wave and 3-wave strain.
-
-        ε_3W = (c/L) * ∫(ε_I - ε_R - ε_T) dt
-        ε_1W = (2c/L) * ∫ε_R dt
-
-        Parameters
-        ----------
-        c : float
-            Bar wave speed (mm/ms).
-        L : float
-            Specimen height (mm).
-        inc, trs, ref : np.ndarray
-            Pulse arrays.
-        time : np.ndarray
-            Time vector (ms).
-        idx : np.ndarray
-            Indices to evaluate.
-
-        Returns
-        -------
-        float
-            RMSE in strain (unitless).
-        """
-        e3 = (c / L) * cumulative_trapezoid(inc - ref - trs, time, initial=0)
-        e1 = (2 * c / L) * cumulative_trapezoid(ref, time, initial=0)
-        return float(np.sqrt(np.mean((e1[idx] - e3[idx]) ** 2)))
+        x = inc[idx]
+        y = trs[idx] - ref[idx]
+        rmse = float(np.sqrt(np.mean((x - y) ** 2)))
+        mean_abs_y = np.mean(np.abs(y))
+        if mean_abs_y == 0:
+            return float('inf')
+        return rmse / mean_abs_y
 
     def _fitness_function(
         self,
@@ -257,7 +254,9 @@ class PulseAligner:
     ) -> float:
         """Negative fitness for minimization.
 
-        Combines four equilibrium criteria with user-defined weights.
+        Combines four physics-informed metrics with user-defined weights:
+        - FBC and CCC are already in [0, 1] (CCC clipped to max(0, ccc))
+        - SRCV and NRMSE are converted via 1/(1+x) similarity transform
 
         Parameters
         ----------
@@ -268,7 +267,7 @@ class PulseAligner:
         idx : np.ndarray
             Linear region indices.
         time : np.ndarray
-            Time vector.
+            Time vector (unused, kept for DE args compatibility).
 
         Returns
         -------
@@ -279,27 +278,23 @@ class PulseAligner:
         T = self._shift_signal(trs, shift_t)
         R = self._shift_signal(ref, shift_r)
 
-        # Calculate metrics
-        r = self._pulse_correlation(inc, T, R, idx)
-        u_rmse = self._bar_displacement_rmse(self.bar_wave_speed, inc, T, R, idx)
-        sr_rmse = self._strain_rate_rmse(
-            self.bar_wave_speed, self.specimen_height, inc, T, R, idx
-        )
-        e_rmse = self._strain_rmse(
-            self.bar_wave_speed, self.specimen_height, inc, T, R, time, idx
-        )
+        # Calculate physics-informed metrics
+        fbc = self._force_balance_coefficient(inc, T, R, idx)
+        ccc = self._concordance_correlation(inc, T, R, idx)
+        srcv = self._strain_rate_cv(R, idx)
+        nrmse = self._normalized_rmse(inc, T, R, idx)
 
-        # Convert RMSEs to similarities (0 to 1)
-        sim_u = 1.0 / (1.0 + u_rmse)
-        sim_sr = 1.0 / (1.0 + sr_rmse)
-        sim_e = 1.0 / (1.0 + e_rmse)
+        # Convert to similarities in [0, 1]
+        sim_ccc = max(0.0, ccc)
+        sim_srcv = 1.0 / (1.0 + srcv)
+        sim_nrmse = 1.0 / (1.0 + nrmse)
 
         # Weighted sum
         fitness = (
-            self.weights['corr'] * r +
-            self.weights['u'] * sim_u +
-            self.weights['sr'] * sim_sr +
-            self.weights['e'] * sim_e
+            self.weights['fbc'] * fbc +
+            self.weights['ccc'] * sim_ccc +
+            self.weights['srcv'] * sim_srcv +
+            self.weights['nrmse'] * sim_nrmse
         )
 
         return -fitness if not np.isnan(fitness) else 1e3
