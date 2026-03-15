@@ -1,10 +1,12 @@
-"""Stage 2 — Pre-Conditions: GDI, IMR, SRI.
+"""Stage 2 — Pre-Conditions: GDI, IMR, SRI, DSI.
 
-Geometric and impedance checks derived from test setup metadata.
+Geometric, impedance, and dispersion checks derived from test setup metadata.
 Always computable regardless of Stage 0 status.
 """
 
 import math
+
+import numpy as np
 
 from .dataclasses import MetricValue
 from . import thresholds as T
@@ -137,4 +139,87 @@ def calculate_secondary_reflection(
     return MetricValue(
         name="SRI", value=sri, unit=None,
         assessment=T.assess_sri(sri), stage=2, category="SetupValidation",
+    )
+
+
+def calculate_dispersion_severity(
+    pulse: np.ndarray,
+    time: np.ndarray,
+    bar_diameter: float,
+    bar_wave_speed: float,
+    metric_name: str = "DSI",
+) -> MetricValue:
+    """Compute Dispersion Severity Index (DSI) from measured rise time.
+
+    DSI = d_bar / lambda_dominant
+    where lambda_dominant = c_bar * t_rise
+    t_rise = time from 10% to 85% of peak pulse amplitude.
+
+    Call once per pulse of interest (incident, transmitted).
+
+    Args:
+        pulse: Aligned pulse array.
+        time: Time vector (ms).
+        bar_diameter: Bar diameter (mm).
+        bar_wave_speed: Bar longitudinal wave speed (m/s).
+        metric_name: Metric name for the result (e.g. "DSI", "DSI_trs").
+    """
+    if bar_diameter <= 0 or bar_wave_speed <= 0:
+        return MetricValue(
+            name=metric_name, value=float('nan'), unit=None,
+            assessment="Skipped", stage=2, category="SetupValidation",
+            skipped=True, skip_reason="Invalid bar diameter or wave speed",
+        )
+
+    if pulse is None or len(pulse) < 10:
+        return MetricValue(
+            name=metric_name, value=float('nan'), unit=None,
+            assessment="Skipped", stage=2, category="SetupValidation",
+            skipped=True, skip_reason="No pulse data",
+        )
+
+    abs_pulse = np.abs(pulse)
+    peak = np.max(abs_pulse)
+    if peak <= 0:
+        return MetricValue(
+            name=metric_name, value=float('nan'), unit=None,
+            assessment="Skipped", stage=2, category="SetupValidation",
+            skipped=True, skip_reason="Zero pulse amplitude",
+        )
+
+    # Rise time: 10% to 85% of peak (matches PulseDetector convention)
+    threshold_low = 0.10 * peak
+    threshold_high = 0.85 * peak
+
+    idx_low = np.argmax(abs_pulse >= threshold_low)
+    idx_high = np.argmax(abs_pulse >= threshold_high)
+
+    if idx_high <= idx_low or idx_high >= len(time):
+        return MetricValue(
+            name=metric_name, value=float('nan'), unit=None,
+            assessment="Skipped", stage=2, category="SetupValidation",
+            skipped=True, skip_reason="Cannot determine pulse rise time",
+        )
+
+    # Rise time in ms (time vector is in ms), convert to seconds
+    t_rise_ms = time[idx_high] - time[idx_low]
+    t_rise_sec = t_rise_ms * 1e-3
+
+    if t_rise_sec <= 0:
+        return MetricValue(
+            name=metric_name, value=float('nan'), unit=None,
+            assessment="Skipped", stage=2, category="SetupValidation",
+            skipped=True, skip_reason="Zero rise time",
+        )
+
+    # lambda_dominant = c_bar (m/s) * t_rise (s) -> meters
+    lambda_dom = bar_wave_speed * t_rise_sec
+    # bar_diameter in mm -> meters
+    d_bar_m = bar_diameter / 1000.0
+    dsi = d_bar_m / lambda_dom
+
+    return MetricValue(
+        name=metric_name, value=dsi, unit=None,
+        assessment=T.assess_dsi(dsi), stage=2, category="SetupValidation",
+        context={"rise_time_ms": float(t_rise_ms), "lambda_dominant_m": lambda_dom},
     )

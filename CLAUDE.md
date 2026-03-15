@@ -451,10 +451,6 @@ calculator = StressStrainCalculator(
     bar_elastic_modulus=199.99, specimen_area=126.68, specimen_height=6.5
 )
 results = calculator.calculate(inc, trs, ref, time)
-
-# 4. Assess equilibrium quality
-metrics = calculator.calculate_equilibrium_metrics(results)
-print(f"FBC={metrics['FBC']:.3f}, DSUF={metrics['DSUF']:.3f}")
 ```
 
 See `dynamat/mechanical/shpb/core/README.md` for detailed API reference and examples.

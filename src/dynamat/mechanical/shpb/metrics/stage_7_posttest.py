@@ -67,7 +67,7 @@ def calculate_volume_conservation(
 
     return MetricValue(
         name="VCI", value=vci, unit=None,
-        assessment=T.assess_vci(vci), stage=7, category="PipelineValidation",
+        assessment="Informational", stage=7, category="PipelineValidation",
         uncertainty=uncertainty,
     )
 
@@ -122,7 +122,7 @@ def calculate_barreling_index(
 
     return MetricValue(
         name="BI", value=bi, unit=None,
-        assessment=T.assess_bi(bi), stage=7, category="DeformationMode",
+        assessment="Informational", stage=7, category="DeformationMode",
         uncertainty=uncertainty,
     )
 

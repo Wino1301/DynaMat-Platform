@@ -14,15 +14,23 @@ from . import thresholds as T
 
 def calculate_transmitted_snr(
     raw_signals: dict[str, np.ndarray],
+    transmitted_strain: np.ndarray | None,
     pulse_start_idx: int,
     pulse_end_idx: int,
 ) -> MetricValue:
     """Compute SNR_trs: Transmitted signal-to-noise ratio in dB.
 
     SNR = 10 * log10(signal_power / noise_power)
-    Noise is measured from the pre-trigger region.
+
+    Uses the calculator-output transmitted strain array (not raw voltages)
+    so that pulse_start_idx/pulse_end_idx indices are consistent.
+    Noise is measured from the pre-pulse baseline region.
     """
-    signal = raw_signals.get('transmitted')
+    # Prefer calculator-output strain (indices match pulse boundaries)
+    signal = transmitted_strain
+    if signal is None or len(signal) == 0:
+        # Fall back to raw signal
+        signal = raw_signals.get('transmitted')
     if signal is None or len(signal) == 0:
         return MetricValue(
             name="SNR_trs", value=float('nan'), unit="unit:DeciB",
@@ -30,8 +38,10 @@ def calculate_transmitted_snr(
             skipped=True, skip_reason="No transmitted signal",
         )
 
-    # Pre-trigger noise
-    pre_trigger = signal[:max(pulse_start_idx, 100)]
+    # Pre-trigger noise: baseline before pulse start
+    noise_end = max(pulse_start_idx, 10)
+    pre_trigger = signal[:noise_end]
+
     if len(pre_trigger) < 10:
         return MetricValue(
             name="SNR_trs", value=float('nan'), unit="unit:DeciB",
@@ -39,9 +49,9 @@ def calculate_transmitted_snr(
             skipped=True, skip_reason="Insufficient pre-trigger data",
         )
 
-    noise_rms = np.sqrt(np.mean(pre_trigger**2))
-    if noise_rms <= 0:
-        # No noise detected — infinite SNR
+    # Use variance (mean-subtracted) for noise to handle DC offset
+    noise_var = np.var(pre_trigger)
+    if noise_var <= 0:
         return MetricValue(
             name="SNR_trs", value=100.0, unit="unit:DeciB",
             assessment="GoodSNR", stage=6, category="GlobalSanity",
@@ -57,12 +67,11 @@ def calculate_transmitted_snr(
         )
 
     signal_power = np.mean(pulse_signal**2)
-    noise_power = noise_rms**2
 
-    if noise_power <= 0:
-        snr_db = 100.0
+    if signal_power <= 0:
+        snr_db = 0.0
     else:
-        snr_db = 10.0 * math.log10(signal_power / noise_power)
+        snr_db = 10.0 * math.log10(signal_power / noise_var)
 
     return MetricValue(
         name="SNR_trs", value=snr_db, unit="unit:DeciB",
@@ -168,6 +177,6 @@ def calculate_adiabatic_temperature_rise(
 
     return MetricValue(
         name="ATR", value=delta_t, unit="unit:K",
-        assessment=T.assess_atr(delta_t), stage=6, category="DeformationMode",
+        assessment="Informational", stage=6, category="DeformationMode",
         uncertainty=delta_t * total_rel,
     )

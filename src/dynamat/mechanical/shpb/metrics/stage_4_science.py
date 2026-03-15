@@ -1,4 +1,4 @@
-"""Stage 4 — Science Window Metrics: FBC, SRCV, RPFI, CCC, NRMSE, DSI, ISC.
+"""Stage 4 — Science Window Metrics: FBC, SRCV, RPFI, CCC, NRMSE, ISC.
 
 All metrics computed within the 15%-85% pulse duration science window.
 """
@@ -18,7 +18,17 @@ def calculate_plateau_fbc(
 ) -> MetricValue:
     """Compute FBC within the 15%-85% pulse duration window.
 
-    FBC = 1 - mean(|F_1w - F_3w|) / mean(max(|F_1w|, |F_3w|))
+    Point-by-point force balance ratio averaged over the science window:
+
+        R(t) = |σ_front(t) - σ_back(t)| / max(σ_front(t), σ_back(t))
+        FBC  = 1 - mean(R(t))
+
+    where σ_back = stress_1w (transmitted) and σ_front = stress_3w
+    (incident + reflected).  Both arrays are already absolute-valued
+    by StressStrainCalculator.
+
+    References:
+        Ravichandran & Subhash (1994), Chen & Song (2011).
     """
     if science_window is None:
         return MetricValue(
@@ -27,26 +37,27 @@ def calculate_plateau_fbc(
             skipped=True, skip_reason="No science window",
         )
 
-    s1 = np.abs(stress_1w[science_window.start_idx:science_window.end_idx])
-    s3 = np.abs(stress_3w[science_window.start_idx:science_window.end_idx])
+    s_back = stress_1w[science_window.start_idx:science_window.end_idx]
+    s_front = stress_3w[science_window.start_idx:science_window.end_idx]
 
-    if len(s1) == 0 or len(s3) == 0:
+    if len(s_back) == 0 or len(s_front) == 0:
         return MetricValue(
             name="FBC_Plateau", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="StructuralEquilibrium",
             skipped=True, skip_reason="Empty science window",
         )
 
-    max_stress = np.maximum(s1, s3)
-    denominator = np.mean(max_stress)
-    if denominator <= 0:
+    denom = np.maximum(s_back, s_front)
+    valid = denom > 0
+    if not np.any(valid):
         return MetricValue(
             name="FBC_Plateau", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="StructuralEquilibrium",
             skipped=True, skip_reason="Zero stress in window",
         )
 
-    fbc = 1.0 - np.mean(np.abs(s1 - s3)) / denominator
+    R = np.abs(s_front[valid] - s_back[valid]) / denom[valid]
+    fbc = float(1.0 - np.mean(R))
     fbc = max(0.0, min(1.0, fbc))
 
     return MetricValue(
@@ -139,16 +150,11 @@ def calculate_reflected_flatness(
     residuals = ref - np.polyval(coeffs, x)
     noise = np.std(residuals) / mean_ref
 
-    trend_assessment = "Good" if trend < T.RPFI_GOOD else (
-        "Acceptable" if trend < T.RPFI_ACCEPTABLE else "SignificantTrend")
-    noise_assessment = "Good" if noise < T.RPFI_GOOD else (
-        "Acceptable" if noise < T.RPFI_ACCEPTABLE else "SignificantNoise")
-
     return [
         MetricValue(name="RPFI_trend", value=trend, unit=None,
-                    assessment=trend_assessment, stage=4, category="ProcessStability"),
+                    assessment=T.assess_rpfi_trend(trend), stage=4, category="ProcessStability"),
         MetricValue(name="RPFI_noise", value=noise, unit=None,
-                    assessment=noise_assessment, stage=4, category="ProcessStability"),
+                    assessment=T.assess_rpfi_noise(noise), stage=4, category="ProcessStability"),
     ]
 
 
@@ -202,94 +208,13 @@ def calculate_concordance(
     else:
         nrmse_val = float('nan')
 
-    nrmse_assessment = "Good" if nrmse_val < T.NRMSE_GOOD else (
-        "Acceptable" if nrmse_val < T.NRMSE_ACCEPTABLE else "SignificantDisagreement")
-
     return [
         MetricValue(name="CCC", value=ccc_val, unit=None,
                     assessment=T.assess_ccc(ccc_val), stage=4, category="ProcessStability"),
         MetricValue(name="NRMSE", value=nrmse_val, unit=None,
-                    assessment=nrmse_assessment, stage=4, category="ProcessStability"),
+                    assessment=T.assess_nrmse(nrmse_val), stage=4, category="ProcessStability"),
     ]
 
-
-def calculate_dispersion_severity(
-    aligned_incident: np.ndarray,
-    time: np.ndarray,
-    bar_diameter: float,
-    bar_wave_speed: float,
-) -> MetricValue:
-    """Compute Dispersion Severity Index (DSI) from measured rise time.
-
-    DSI = d_bar / lambda_dominant
-    where lambda_dominant = c_bar * t_rise
-    t_rise = time from 10% to 85% of peak incident pulse amplitude.
-
-    Args:
-        aligned_incident: Aligned incident pulse array.
-        time: Time vector (ms).
-        bar_diameter: Bar diameter (mm).
-        bar_wave_speed: Bar longitudinal wave speed (m/s).
-    """
-    if bar_diameter <= 0 or bar_wave_speed <= 0:
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=4, category="SignalQuality",
-            skipped=True, skip_reason="Invalid bar diameter or wave speed",
-        )
-
-    if aligned_incident is None or len(aligned_incident) < 10:
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=4, category="SignalQuality",
-            skipped=True, skip_reason="No incident pulse data",
-        )
-
-    abs_inc = np.abs(aligned_incident)
-    peak = np.max(abs_inc)
-    if peak <= 0:
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=4, category="SignalQuality",
-            skipped=True, skip_reason="Zero incident pulse amplitude",
-        )
-
-    # Rise time: 10% to 85% of peak (matches PulseDetector convention)
-    threshold_low = 0.10 * peak
-    threshold_high = 0.85 * peak
-
-    idx_low = np.argmax(abs_inc >= threshold_low)
-    idx_high = np.argmax(abs_inc >= threshold_high)
-
-    if idx_high <= idx_low or idx_high >= len(time):
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=4, category="SignalQuality",
-            skipped=True, skip_reason="Cannot determine pulse rise time",
-        )
-
-    # Rise time in ms (time vector is in ms), convert to seconds
-    t_rise_ms = time[idx_high] - time[idx_low]
-    t_rise_sec = t_rise_ms * 1e-3
-
-    if t_rise_sec <= 0:
-        return MetricValue(
-            name="DSI", value=float('nan'), unit=None,
-            assessment="Skipped", stage=4, category="SignalQuality",
-            skipped=True, skip_reason="Zero rise time",
-        )
-
-    # lambda_dominant = c_bar (m/s) * t_rise (s) -> meters
-    lambda_dom = bar_wave_speed * t_rise_sec
-    # bar_diameter in mm -> meters
-    d_bar_m = bar_diameter / 1000.0
-    dsi = d_bar_m / lambda_dom
-
-    return MetricValue(
-        name="DSI", value=dsi, unit=None,
-        assessment=T.assess_dsi(dsi), stage=4, category="SignalQuality",
-        context={"rise_time_ms": float(t_rise_ms), "lambda_dominant_m": lambda_dom},
-    )
 
 
 def calculate_inertia_contribution(

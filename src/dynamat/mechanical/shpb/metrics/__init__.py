@@ -15,22 +15,20 @@ from .stage_0_critical import detect_clipping, check_pulse_separation
 from .stage_1_signal import assess_baseline_quality, assess_range_utilization
 from .stage_2_preconditions import (
     calculate_geometry_deviation, calculate_impedance_ratio,
-    calculate_secondary_reflection,
+    calculate_secondary_reflection, calculate_dispersion_severity,
 )
 from .stage_3_equilibrium import (
-    calculate_time_to_equilibrium, calculate_equilibrium_yield_ratio,
-    calculate_reverberation_index,
+    calculate_time_to_equilibrium, calculate_inelastic_onset,
+    calculate_equilibrium_yield_ratio, calculate_reverberation_index,
 )
 from .stage_4_science import (
     calculate_plateau_fbc, calculate_strain_rate_cv,
     calculate_reflected_flatness, calculate_concordance,
-    calculate_dispersion_severity, calculate_inertia_contribution,
+    calculate_inertia_contribution,
 )
 from .stage_5_conservation import (
     calculate_energy_balance, calculate_momentum_conservation,
     calculate_energy_absorption, calculate_kinetic_energy_index,
-    calculate_damage_onset, calculate_stress_power_consistency,
-    _residual_kinetic_energy,
 )
 from .stage_6_sanity import (
     calculate_transmitted_snr, check_tail_truncation,
@@ -91,8 +89,6 @@ def evaluate_all(
     # Optional: ADC metadata
     adc_full_scale: float | None = None,
     adc_bits: int | None = None,
-    # Optional: material class for EAE range lookup
-    material_class: str | None = None,
     # Uncertainty inputs
     specimen_length_unc: float | None = None,
     specimen_diameter_unc: float | None = None,
@@ -152,6 +148,12 @@ def evaluate_all(
         specimen_elastic_modulus, bar_density, bar_wave_speed, bar_area,
     ))
     add(calculate_secondary_reflection(gauge_to_free_end, bar_wave_speed, striker_length))
+    add(calculate_dispersion_severity(
+        aligned_incident, time, bar_diameter, bar_wave_speed, metric_name="DSI",
+    ))
+    add(calculate_dispersion_severity(
+        aligned_transmitted, time, bar_diameter, bar_wave_speed, metric_name="DSI_trs",
+    ))
     stages_completed = max(stages_completed, 3)
 
     # =========================================================================
@@ -164,7 +166,15 @@ def evaluate_all(
 
         t_eq_val = t_eq_metric.value if not t_eq_metric.skipped else float('nan')
 
-        add(calculate_equilibrium_yield_ratio(stress_1w, time, t_eq_val))
+        # IOD: EPR-based inelastic onset detection (provides yield time for EYR)
+        iod_metric = calculate_inelastic_onset(
+            aligned_incident, aligned_reflected, aligned_transmitted,
+            strain_1w, bar_area, bar_wave_speed, bar_elastic_modulus, time,
+            strain_rel_unc,
+        )
+        add(iod_metric)
+
+        add(calculate_equilibrium_yield_ratio(t_eq_val, iod_metric))
         add(calculate_reverberation_index(
             t_eq_val, specimen_length, specimen_wave_speed,
             specimen_elastic_modulus, specimen_density,
@@ -177,18 +187,14 @@ def evaluate_all(
     science_window = None
     if not critical_failure:
         logger.debug("Stage 4: Science window metrics")
-        # Use 1-wave stress for window computation.
-        # stress_1w is already a processed/aligned array (0-indexed),
-        # so use its full extent rather than raw-signal pulse_windows.
-        science_window = compute_science_window(stress_1w, 0, len(stress_1w))
+        science_window = compute_science_window(
+            stress_1w, pulse_start_idx, pulse_end_idx,
+        )
 
         add(calculate_plateau_fbc(stress_1w, stress_3w, science_window))
         add(calculate_strain_rate_cv(strain_rate_1w, science_window))
         add(calculate_reflected_flatness(aligned_reflected, science_window))
         add(calculate_concordance(stress_1w, stress_3w, science_window))
-        add(calculate_dispersion_severity(
-            aligned_incident, time, bar_diameter, bar_wave_speed,
-        ))
         add(calculate_inertia_contribution(
             strain_rate_1w, stress_1w, time, science_window,
             specimen_density, specimen_diameter, specimen_length,
@@ -201,19 +207,30 @@ def evaluate_all(
     # =========================================================================
     if not critical_failure:
         logger.debug("Stage 5: Conservation")
+
+        # Window aligned pulses and derived arrays to active pulse region
+        # (front_index → front_index + pulse_points) to exclude baseline noise
+        p0, p1 = pulse_start_idx, pulse_end_idx
+        inc_pulse = aligned_incident[p0:p1]
+        ref_pulse = aligned_reflected[p0:p1]
+        trs_pulse = aligned_transmitted[p0:p1]
+        stress_1w_pulse = stress_1w[p0:p1] if stress_1w is not None else stress_1w
+        strain_1w_pulse = strain_1w[p0:p1] if strain_1w is not None else strain_1w
+        time_pulse = time[p0:p1] if time is not None else time
+
         e_bal_metric = calculate_energy_balance(
-            aligned_incident, aligned_reflected, aligned_transmitted,
-            stress_1w, strain_1w, specimen_area, specimen_length,
-            bar_area, bar_wave_speed, bar_elastic_modulus, time,
+            inc_pulse, ref_pulse, trs_pulse,
+            stress_1w_pulse, strain_1w_pulse, specimen_area, specimen_length,
+            bar_area, bar_wave_speed, bar_elastic_modulus, time_pulse,
             stress_rel_unc, strain_rel_unc,
         )
         add(e_bal_metric)
 
         add(calculate_momentum_conservation(
-            aligned_incident, aligned_reflected, aligned_transmitted,
+            inc_pulse, ref_pulse, trs_pulse,
             bar_elastic_modulus, bar_area,
             specimen_density, specimen_area, specimen_length,
-            bar_wave_speed, time,
+            bar_wave_speed, time_pulse,
         ))
 
         # Extract energy values for dependent metrics
@@ -223,35 +240,16 @@ def evaluate_all(
         e_trs = e_ctx.get('E_trs', 0.0)
         w_spec = e_ctx.get('W_spec', 0.0)
 
-        add(calculate_energy_absorption(e_inc, w_spec, material_class,
+        add(calculate_energy_absorption(e_inc, w_spec,
                                         stress_rel_unc, strain_rel_unc))
 
         kei_metric = calculate_kinetic_energy_index(
-            aligned_incident, aligned_reflected, aligned_transmitted,
+            inc_pulse, ref_pulse, trs_pulse,
             bar_wave_speed, specimen_density, specimen_area, specimen_length, w_spec,
             stress_rel_unc, strain_rel_unc,
         )
         add(kei_metric)
 
-        add(calculate_damage_onset(
-            aligned_incident, aligned_reflected, aligned_transmitted,
-            strain_1w, bar_area, bar_wave_speed, bar_elastic_modulus, time,
-            strain_rel_unc,
-        ))
-
-        # KE_residual for SPC (in N·mm, consistent with wave energies)
-        ke_residual = 0.0
-        if specimen_density is not None and specimen_density > 0:
-            ke_residual = _residual_kinetic_energy(
-                aligned_incident, aligned_reflected, aligned_transmitted,
-                bar_wave_speed, specimen_density, specimen_area, specimen_length,
-            )
-
-        add(calculate_stress_power_consistency(
-            stress_1w, strain_1w, specimen_area, specimen_length,
-            e_inc, e_ref, e_trs, ke_residual,
-            stress_rel_unc, strain_rel_unc,
-        ))
         stages_completed = 6
 
     # =========================================================================
@@ -259,10 +257,15 @@ def evaluate_all(
     # =========================================================================
     if not critical_failure:
         logger.debug("Stage 6: Global sanity")
-        add(calculate_transmitted_snr(raw_signals, pulse_start_idx, pulse_end_idx))
-        add(check_tail_truncation(aligned_transmitted, len(aligned_transmitted)))
+        add(calculate_transmitted_snr(raw_signals, aligned_transmitted, pulse_start_idx, pulse_end_idx))
+        add(check_tail_truncation(
+            aligned_transmitted[pulse_start_idx:pulse_end_idx],
+            pulse_end_idx - pulse_start_idx,
+        ))
         add(calculate_adiabatic_temperature_rise(
-            stress_1w, strain_1w, specimen_density, specimen_specific_heat,
+            stress_1w[pulse_start_idx:pulse_end_idx] if stress_1w is not None else None,
+            strain_1w[pulse_start_idx:pulse_end_idx] if strain_1w is not None else None,
+            specimen_density, specimen_specific_heat,
             stress_rel_unc=stress_rel_unc,
             strain_rel_unc=strain_rel_unc,
         ))

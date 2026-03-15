@@ -121,14 +121,16 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     specimen_poissons_ratio = mat_props['poissons_ratio']
     specimen_specific_heat = mat_props['specific_heat']
 
-    # Aligned pulses (prefer tapered if available, else aligned)
-    pulses = state.tapered_pulses if state.tapered_pulses else state.aligned_pulses
-    aligned_incident = pulses.get('incident')
-    aligned_reflected = pulses.get('reflected')
-    aligned_transmitted = pulses.get('transmitted')
-
-    # Calculation results
+    # Calculation results (all arrays are post-conversion dimensionless strains)
     results = state.calculation_results or {}
+
+    # Pulse strains from calculator output (voltage→strain converted, dimensionless)
+    # These are the correct arrays for wave energy / momentum computations.
+    # state.aligned_pulses / tapered_pulses contain pre-calculator voltages
+    # when use_voltage_input=True, so we must NOT use those.
+    aligned_incident = results.get('incident')
+    aligned_reflected = results.get('reflected')
+    aligned_transmitted = results.get('transmitted')
     stress_1w = results.get('stress_1w')
     stress_3w = results.get('stress_3w')
     strain_1w = results.get('strain_1w')
@@ -152,14 +154,20 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         if 'reflected' not in raw_signals and 'incident' in raw_signals:
             raw_signals['reflected'] = raw_signals['incident']
 
-    # Pulse boundaries from detection
+    # Pulse boundaries: front index (t=0) + pulse duration from equipment
     pulse_start_idx = 0
     pulse_end_idx = len(stress_1w) if stress_1w is not None else 0
-    # Use incident detection window as pulse boundaries
-    inc_window = state.pulse_windows.get('incident')
-    if inc_window:
-        pulse_start_idx = inc_window[0]
-        pulse_end_idx = inc_window[1]
+
+    alignment_data = getattr(state, 'alignment_form_data', None) or {}
+    front_idx = alignment_data.get(f'{DYN}hasFrontIndex')
+    pulse_chars = getattr(state, 'pulse_characteristics', None) or {}
+    pulse_points = pulse_chars.get('pulse_points')
+
+    if front_idx is not None and pulse_points is not None:
+        pulse_start_idx = int(front_idx)
+        pulse_end_idx = pulse_start_idx + int(pulse_points)
+        if stress_1w is not None:
+            pulse_end_idx = min(pulse_end_idx, len(stress_1w))
 
     # Post-test dimensions (may be None)
     final_length = extract_numeric_value(specimen.get(f'{DYN}hasFinalHeight'))
@@ -171,9 +179,6 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         if isinstance(val, dict):
             return val.get('uncertainty')
         return None
-
-    # Determine material class from rdf:type via ontology
-    material_class = _infer_material_class(material_uri, ontology_manager)
 
     # Propagated relative uncertainties from StressStrainCalculator
     stress_rel_unc = results.get('relative_uncertainty_stress', 0.0) or 0.0
@@ -217,7 +222,6 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         'final_diameter': final_diameter,
         'adc_full_scale': adc_full_scale,
         'adc_bits': adc_bits,
-        'material_class': material_class,
         'specimen_length_unc': _get_unc(f'{DYN}hasOriginalHeight'),
         'specimen_diameter_unc': _get_unc(f'{DYN}hasOriginalDiameter'),
         'final_length_unc': _get_unc(f'{DYN}hasFinalHeight'),
@@ -275,41 +279,3 @@ def _lookup_material_properties(material_uri: str | None, ontology_manager) -> d
         logger.debug(f"Could not look up material properties: {e}")
 
     return props
-
-
-def _infer_material_class(material_uri: str | None, ontology_manager) -> str | None:
-    """Infer material class from material individual's rdf:type in the ontology."""
-    if not material_uri or not ontology_manager:
-        return None
-
-    try:
-        from rdflib import URIRef
-
-        graph = ontology_manager.graph
-
-        # Normalize URI
-        if material_uri.startswith('dyn:'):
-            uri = f"{DYN}{material_uri.replace('dyn:', '')}"
-        elif not material_uri.startswith('http'):
-            uri = f"{DYN}{material_uri}"
-        else:
-            uri = material_uri
-
-        subj = URIRef(uri)
-        RDF_TYPE = URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
-
-        for _, _, obj in graph.triples((subj, RDF_TYPE, None)):
-            t_lower = str(obj).lower()
-            for keyword in ('metal', 'aluminium', 'aluminum', 'steel', 'copper', 'titanium'):
-                if keyword in t_lower:
-                    return 'metal'
-            if 'polymer' in t_lower:
-                return 'polymer'
-            if 'ceramic' in t_lower:
-                return 'ceramic'
-            if 'composite' in t_lower:
-                return 'composite'
-    except Exception as e:
-        logger.debug(f"Could not infer material class: {e}")
-
-    return None

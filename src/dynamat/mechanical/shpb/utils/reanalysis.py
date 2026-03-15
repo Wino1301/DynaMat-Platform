@@ -109,7 +109,6 @@ class SHPBReanalyzer:
 
         # Results
         self._results: Optional[Dict[str, np.ndarray]] = None
-        self._metrics: Optional[Dict[str, float]] = None
         self._metrics_result: Optional[MetricsResult] = None
 
         # RDF serialization (InstanceWriter handles SHACL validation internally)
@@ -882,14 +881,10 @@ class SHPBReanalyzer:
             time_vector=self._aligned_pulses['time']
         )
 
-        # Calculate equilibrium metrics
-        self._metrics = calculator.calculate_equilibrium_metrics(self._results)
-
         # Compute full DQV contextual validity metrics
         self.compute_metrics()
 
-        logger.info(f"Recalculation complete. FBC={self._metrics['FBC']:.4f}, "
-                   f"DSUF={self._metrics['DSUF']:.4f}")
+        logger.info("Recalculation complete.")
         return self._results
 
     def _recalculate_full(self) -> Dict[str, np.ndarray]:
@@ -1068,14 +1063,10 @@ class SHPBReanalyzer:
             time_vector=time_aligned
         )
 
-        # Calculate equilibrium metrics
-        self._metrics = calculator.calculate_equilibrium_metrics(self._results)
-
         # Compute full DQV contextual validity metrics
         self.compute_metrics()
 
-        logger.info(f"Full recalculation complete. FBC={self._metrics['FBC']:.4f}, "
-                   f"DSUF={self._metrics['DSUF']:.4f}")
+        logger.info("Full recalculation complete.")
         return self._results
 
     def get_results(self) -> Optional[Dict[str, np.ndarray]]:
@@ -1085,14 +1076,6 @@ class SHPBReanalyzer:
             Results dictionary or None if not calculated
         """
         return self._results
-
-    def get_metrics(self) -> Optional[Dict[str, float]]:
-        """Get the last calculated equilibrium metrics.
-
-        Returns:
-            Metrics dictionary or None if not calculated
-        """
-        return self._metrics
 
     def get_metrics_result(self) -> Optional[MetricsResult]:
         """Get the full DQV contextual validity MetricsResult.
@@ -1311,12 +1294,10 @@ class SHPBReanalyzer:
                    self._instance_writer._convert_to_rdf_value(
                        datetime.now().isoformat())))
 
-        # --- Update legacy equilibrium metrics ---
-        if self._metrics:
-            # Remove old equilibrium metrics sub-instance
-            for old_eq in list(graph.objects(test_ref, dyn.hasEquilibriumMetrics)):
-                graph.remove((old_eq, None, None))
-                graph.remove((test_ref, dyn.hasEquilibriumMetrics, old_eq))
+        # --- Remove legacy equilibrium metrics if present ---
+        for old_eq in list(graph.objects(test_ref, dyn.hasEquilibriumMetrics)):
+            graph.remove((old_eq, None, None))
+            graph.remove((test_ref, dyn.hasEquilibriumMetrics, old_eq))
 
         # --- Build ScienceTrustCard via InstanceWriter + bridge ---
         if self._metrics_result is not None:
