@@ -170,25 +170,9 @@ dyn:DSUFAbove98 rdf:type owl:NamedIndividual, dyn:TestValidityCriteria ;
 #    Data Acquisition Systems
 #################################################################
 
-dyn:DAQ_HighSpeed rdf:type owl:NamedIndividual, dyn:Equipment ;
-    rdfs:label "NI PXIe-6366"@en ;
-    dyn:hasName "National Instruments PXIe-6366 High-Speed DAQ"@en ;
-    dyn:hasModel "PXIe-6366"@en ;
-    dyn:hasManufacturer "National Instruments"@en ;
-    dyn:hasSamplingRate "2000000.0"^^xsd:double ;  # 2 MHz
-    dyn:hasResolution "16"^^xsd:integer ;
-    dyn:hasChannelCount "8"^^xsd:integer ;
-    dyn:hasDescription "High-speed data acquisition for SHPB testing"@en .
-
-dyn:DAQ_Oscilloscope rdf:type owl:NamedIndividual, dyn:Equipment ;
-    rdfs:label "Tektronix DPO4104B"@en ;
-    dyn:hasName "Tektronix DPO4104B Oscilloscope"@en ;
-    dyn:hasModel "DPO4104B"@en ;
-    dyn:hasManufacturer "Tektronix"@en ;
-    dyn:hasSamplingRate "5000000000.0"^^xsd:double ;  # 5 GHz
-    dyn:hasResolution "8"^^xsd:integer ;
-    dyn:hasChannelCount "4"^^xsd:integer ;
-    dyn:hasDescription "1 GHz oscilloscope for high-speed SHPB measurements"@en .
+### DAQ_HighSpeed and DAQ_Oscilloscope individuals removed.
+### Per-test DAQ channel configuration is now modeled via dyn:DAQChannelConfig
+### instances created at test write time (see daq_channel_config_class.ttl).
 
 #################################################################
 #    Quasi-static Testing Equipment

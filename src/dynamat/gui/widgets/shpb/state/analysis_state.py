@@ -51,6 +51,8 @@ class SHPBAnalysisState:
     raw_file_metadata: Optional[Dict[str, Any]] = None
     # Strain gauge URIs per signal  {'incident': uri, 'transmitted': uri}
     gauge_mapping: Dict[str, Optional[str]] = field(default_factory=dict)
+    # DAQ channel config per signal  {'incident': {adc_full_scale, adc_bits, trigger_threshold}, ...}
+    daq_config: Optional[Dict[str, Dict[str, Any]]] = None
     # Series URI tracking for cross-page linking (populated by page graph builders)
     # e.g. {'time': 'dyn:..._time', 'incident': 'dyn:..._incident', ...}
     raw_series_uris: Dict[str, str] = field(default_factory=dict)
@@ -84,7 +86,9 @@ class SHPBAnalysisState:
     enriched_results: Optional[Dict[str, Dict[str, Any]]] = None
     # Flat results dict for backward compat (key -> np.ndarray)
     calculation_results: Optional[Dict[str, np.ndarray]] = None
-    equilibrium_form_data: Optional[Dict[str, Any]] = None  # dyn:EquilibriumMetrics
+    equilibrium_form_data: Optional[Dict[str, Any]] = None  # dyn:EquilibriumMetrics (legacy)
+    metrics_form_data: Optional[Dict[str, Any]] = None  # dyn:ScienceTrustCard (DQV)
+    metrics_result: Optional[Any] = None  # MetricsResult (for GUI display without re-parsing)
 
     # ==================== TUKEY (alpha stored directly on SHPBCompression) =====
     tukey_form_data: Optional[Dict[str, Any]] = None
@@ -147,10 +151,27 @@ class SHPBAnalysisState:
         return self.alignment_form_data.get(f"{DYN_NS}{property_name}")
 
     def get_equilibrium_metric(self, property_name: str) -> Any:
-        """Read equilibrium metric from form data."""
+        """Read equilibrium metric from form data (legacy)."""
         if not self.equilibrium_form_data:
             return None
         return self.equilibrium_form_data.get(f"{DYN_NS}{property_name}")
+
+    def get_metric(self, metric_name: str) -> Any:
+        """Read a metric value from the ScienceTrustCard metrics result.
+
+        Args:
+            metric_name: Metric name (e.g. 'FBC_Plateau', 'CCC', 'GDI').
+
+        Returns:
+            MetricValue or None.
+        """
+        if not self.metrics_result:
+            return None
+        return self.metrics_result.metrics.get(metric_name)
+
+    def has_metrics(self) -> bool:
+        """Check if contextual validity metrics have been computed."""
+        return self.metrics_result is not None
 
     def get_tukey_param(self, property_name: str) -> Any:
         """Read Tukey window param from form data."""
@@ -245,6 +266,7 @@ class SHPBAnalysisState:
             self.total_samples = None
             self.raw_file_metadata = None
             self.gauge_mapping = {}
+            self.daq_config = None
             self.raw_series_uris = {}
 
         if stage <= 3:
@@ -270,6 +292,8 @@ class SHPBAnalysisState:
             self.enriched_results = None
             self.calculation_results = None
             self.equilibrium_form_data = None
+            self.metrics_form_data = None
+            self.metrics_result = None
             self.windowed_series_uris = {}
             self.processed_series_uris = {}
             self.processed_file_uri = None

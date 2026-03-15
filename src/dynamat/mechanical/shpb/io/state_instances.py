@@ -2,8 +2,7 @@
 State-to-Instances Converter for SHPB Analysis
 
 Converts a form-data-driven SHPBAnalysisState directly to InstanceWriter
-tuples for RDF/TTL export. Replaces the SHPBTestMetadata + FormDataConverter
-pipeline with a simpler, direct conversion from analysis state.
+tuples for RDF/TTL export.
 
 Each form-data dict in the state (equipment_form_data, detection_form_data,
 alignment_form_data, etc.) is already in property_uri -> value format,
@@ -134,15 +133,38 @@ class StateToInstancesConverter:
                 f'{test_id_clean}_alignment'
             ))
 
-        # 7. Equilibrium metrics
-        if state.equilibrium_form_data:
+        # 7. Science Trust Card (DQV metrics)
+        if state.metrics_form_data:
             instances.append((
-                apply_type_conversion_to_dict(dict(state.equilibrium_form_data)),
-                'dyn:EquilibriumMetrics',
-                f'{test_id_clean}_equilibrium'
+                apply_type_conversion_to_dict(dict(state.metrics_form_data)),
+                'dyn:ScienceTrustCard',
+                f'{test_id_clean}_trust_card'
             ))
 
-        # 8. Tukey alpha is stored directly on SHPBCompression (no sub-instance)
+        # 8. DAQChannelConfig instances (per-channel)
+        daq = getattr(state, 'daq_config', None) or {}
+        for channel, suffix in [('incident', 'incident_daq'), ('transmitted', 'transmitted_daq')]:
+            cfg = daq.get(channel, {})
+            if not cfg:
+                continue
+            daq_form = {}
+            fs = cfg.get('adc_full_scale')
+            if fs is not None:
+                daq_form[f'{DYN_NS}hasADCFullScale'] = fs
+            bits = cfg.get('adc_bits')
+            if bits is not None:
+                daq_form[f'{DYN_NS}hasADCBits'] = bits
+            trig = cfg.get('trigger_threshold')
+            if trig is not None:
+                daq_form[f'{DYN_NS}hasTriggerThreshold'] = trig
+            if daq_form:
+                instances.append((
+                    apply_type_conversion_to_dict(daq_form),
+                    'dyn:DAQChannelConfig',
+                    f'{test_id_clean}_{suffix}'
+                ))
+
+        # 9. Tukey alpha is stored directly on SHPBCompression (no sub-instance)
 
         # 9. Processed AnalysisFile + DataSeries (if results provided)
         if processed_results is not None:
@@ -201,8 +223,15 @@ class StateToInstancesConverter:
         # Add links to processing objects
         if state.alignment_form_data:
             form[f'{DYN_NS}hasAlignmentParams'] = f'dyn:{test_id_clean}_alignment'
-        if state.equilibrium_form_data:
-            form[f'{DYN_NS}hasEquilibriumMetrics'] = f'dyn:{test_id_clean}_equilibrium'
+        if state.metrics_form_data:
+            form[f'{DYN_NS}hasScienceTrustCard'] = f'dyn:{test_id_clean}_trust_card'
+
+        # DAQChannelConfig links
+        daq = getattr(state, 'daq_config', None) or {}
+        if daq.get('incident'):
+            form[f'{DYN_NS}hasIncidentDAQConfig'] = f'dyn:{test_id_clean}_incident_daq'
+        if daq.get('transmitted'):
+            form[f'{DYN_NS}hasTransmissionDAQConfig'] = f'dyn:{test_id_clean}_transmitted_daq'
 
         # Add all DataSeries links
         series_uris = []

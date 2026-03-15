@@ -1,0 +1,74 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+
+# =============================================================================
+# DynaMat Platform - Strain Gauge SHACL Shape
+# =============================================================================
+#
+# Validates dyn:StrainGauge individuals.
+# Measurement properties use qudt:QuantityValue blank nodes validated by
+# dyn:QuantityValueShape (defined in qudt_shapes.ttl).
+# =============================================================================
+
+dyn:StrainGaugeShape a sh:NodeShape ;
+    sh:targetClass dyn:StrainGauge ;
+    rdfs:comment "Validation rules for strain gauge individuals" ;
+
+    # =========================================================================
+    # CARDINALITY + STRUCTURE (no minCount — gauge individuals live in the
+    # ontology graph and are only referenced by URI in test graphs, so a
+    # partial validation graph won't contain the property assertions)
+    # =========================================================================
+
+    sh:property [
+        sh:path dyn:hasGaugeFactor ;
+        sh:maxCount 1 ;
+        sh:node dyn:QuantityValueShape ;
+        sh:name "Gauge Factor" ;
+        sh:message "Gauge factor must be a single QuantityValue when present" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasGaugeResistance ;
+        sh:maxCount 1 ;
+        sh:node dyn:QuantityValueShape ;
+        sh:name "Gauge Resistance" ;
+        sh:message "Gauge resistance must be a single QuantityValue when present" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # =========================================================================
+    # OPTIONAL (maxCount 1 cardinality)
+    # =========================================================================
+
+    sh:property [
+        sh:path dyn:hasCalibrationVoltage ;
+        sh:maxCount 1 ;
+        sh:node dyn:QuantityValueShape ;
+        sh:name "Calibration Voltage" ;
+        sh:message "Calibration voltage must be a QuantityValue when present" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCalibrationResistance ;
+        sh:maxCount 1 ;
+        sh:node dyn:QuantityValueShape ;
+        sh:name "Calibration Resistance" ;
+        sh:message "Calibration resistance must be a QuantityValue when present" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasDistanceFromSpecimen ;
+        sh:maxCount 1 ;
+        sh:node dyn:QuantityValueShape ;
+        sh:name "Distance from Specimen" ;
+        sh:message "Distance from specimen must be a QuantityValue when present" ;
+        sh:severity sh:Violation ;
+    ] .

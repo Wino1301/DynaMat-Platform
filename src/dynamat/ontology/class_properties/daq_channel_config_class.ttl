@@ -1,0 +1,101 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@base <http://www.w3.org/2002/07/owl#> .
+
+[ rdf:type owl:Ontology
+ ] .
+
+# NOTE: Annotation properties (gui:*, qudt:hasQuantityKind, dyn:hasUnit) are
+# defined in core/annotation_vocabulary.ttl - do not redeclare here.
+
+#################################################################
+#    Class Definition
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#DAQChannelConfig
+dyn:DAQChannelConfig rdf:type owl:Class ;
+    rdfs:label "DAQ Channel Configuration"@en ;
+    rdfs:comment "Per-channel data acquisition configuration for a specific test. Captures ADC range, resolution, and trigger settings that may vary between tests even when using the same strain gauge and DAQ hardware. Two instances are created per SHPB test (incident and transmission channels)."@en .
+
+
+#################################################################
+#    DAQ Channel Properties
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#hasADCFullScale
+dyn:hasADCFullScale rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:DAQChannelConfig ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Voltage ;
+    dyn:hasUnit "unit:V" ;
+    gui:hasDisplayName "ADC Full-Scale Range" ;
+    gui:hasFormGroup "DAQConfiguration" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:label "ADC Full-Scale Range"@en ;
+    rdfs:comment "Maximum absolute voltage of the analog-to-digital converter channel (e.g. 10 V for a ±10 V range). Required for signal clipping detection (SCD) and full-scale range utilization (FSR) metrics."@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasADCBits
+dyn:hasADCBits rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:DAQChannelConfig ;
+    rdfs:range xsd:integer ;
+    gui:hasDisplayName "ADC Resolution (bits)" ;
+    gui:hasFormGroup "DAQConfiguration" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:label "ADC Resolution (bits)"@en ;
+    rdfs:comment "Bit depth of the analog-to-digital converter channel (e.g. 14 or 16). Determines the smallest resolvable voltage step (1 LSB = full_scale / 2^bits). Required for signal clipping detection (SCD)."@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasTriggerThreshold
+dyn:hasTriggerThreshold rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:DAQChannelConfig ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Voltage ;
+    dyn:hasUnit "unit:MilliV" ;
+    gui:hasDisplayName "Trigger Threshold" ;
+    gui:hasFormGroup "DAQConfiguration" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:label "Trigger Threshold"@en ;
+    rdfs:comment "Voltage threshold on the DAQ channel that triggers data acquisition. Defines the pre-trigger buffer boundary used by BQI (baseline quality) metrics — the pre-trigger region is everything before this threshold is crossed."@en .
+
+
+#################################################################
+#    Link Properties — StrainGauge → DAQChannelConfig (optional default)
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#hasDAQChannelConfig
+dyn:hasDAQChannelConfig rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:StrainGauge ;
+    rdfs:range dyn:DAQChannelConfig ;
+    rdfs:label "DAQ Channel Configuration"@en ;
+    rdfs:comment "Optional link from a strain gauge to its default DAQ channel configuration. Provides initial values that can be overridden per-test."@en .
+
+
+#################################################################
+#    Link Properties — SHPBCompression → DAQChannelConfig (per-test, per-channel)
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#hasIncidentDAQConfig
+dyn:hasIncidentDAQConfig rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBCompression ;
+    rdfs:range dyn:DAQChannelConfig ;
+    rdfs:label "Incident DAQ Configuration"@en ;
+    rdfs:comment "DAQ channel configuration for the incident bar signal in this test. Created per-test as TESTID_IncidentDAQConfig."@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasTransmissionDAQConfig
+dyn:hasTransmissionDAQConfig rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBCompression ;
+    rdfs:range dyn:DAQChannelConfig ;
+    rdfs:label "Transmission DAQ Configuration"@en ;
+    rdfs:comment "DAQ channel configuration for the transmission bar signal in this test. Created per-test as TESTID_TransmissionDAQConfig."@en .
