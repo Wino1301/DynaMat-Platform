@@ -80,60 +80,148 @@ def calculate_time_to_equilibrium(
     )
 
 
-def calculate_equilibrium_yield_ratio(
-    stress_1w: np.ndarray,
+def calculate_inelastic_onset(
+    aligned_incident: np.ndarray,
+    aligned_reflected: np.ndarray,
+    aligned_transmitted: np.ndarray,
+    strain_1w: np.ndarray,
+    bar_area: float,
+    bar_wave_speed: float,
+    bar_elastic_modulus: float,
     time: np.ndarray,
+    strain_rel_unc: float = 0.0,
+) -> MetricValue:
+    """Compute IOD: Inelastic Onset Detection via EPR analysis.
+
+    Tracks the cumulative Energy Partition Ratio r_abs(t) and detects
+    the strain at which d(r_abs)/d(epsilon) deviates by >2sigma from
+    its running mean — indicating the elastic-to-plastic transition.
+
+    Informational metric — the onset strain is reported for user
+    interpretation. Also stores onset time in context for EYR.
+    """
+    if (aligned_incident is None or aligned_reflected is None or
+            aligned_transmitted is None or strain_1w is None):
+        return MetricValue(
+            name="IOD", value=float('nan'), unit=None,
+            assessment="Informational", stage=3, category="StructuralEquilibrium",
+            skipped=True, skip_reason="Missing data",
+        )
+
+    n = min(len(aligned_incident), len(aligned_reflected),
+            len(aligned_transmitted), len(strain_1w))
+    if n < 100:
+        return MetricValue(
+            name="IOD", value=float('nan'), unit=None,
+            assessment="Informational", stage=3, category="StructuralEquilibrium",
+            skipped=True, skip_reason="Insufficient data",
+        )
+
+    dt = (time[1] - time[0]) * 1e-3 if len(time) > 1 else 1e-6
+
+    # Cumulative energy fractions
+    inc2 = np.cumsum(aligned_incident[:n]**2) * dt
+    ref2 = np.cumsum(aligned_reflected[:n]**2) * dt
+    trs2 = np.cumsum(aligned_transmitted[:n]**2) * dt
+
+    c_b_mm = bar_wave_speed * 1000.0
+    e_inc_cum = inc2 * bar_area * c_b_mm * bar_elastic_modulus
+    e_ref_cum = ref2 * bar_area * c_b_mm * bar_elastic_modulus
+    e_trs_cum = trs2 * bar_area * c_b_mm * bar_elastic_modulus
+
+    # Absorption ratio
+    valid = e_inc_cum > 0
+    if not np.any(valid):
+        return MetricValue(
+            name="IOD", value=float('nan'), unit=None,
+            assessment="Informational", stage=3, category="StructuralEquilibrium",
+        )
+
+    r_abs = np.zeros(n)
+    r_abs[valid] = (e_inc_cum[valid] - e_ref_cum[valid] - e_trs_cum[valid]) / e_inc_cum[valid]
+
+    # Compute d(r_abs)/d(strain) and look for 2-sigma deviation
+    strain = strain_1w[:n]
+    dr = np.gradient(r_abs)
+    ds = np.gradient(strain)
+    ds[ds == 0] = 1e-20
+    dr_ds = dr / ds
+
+    # Running mean and std (window of 200 points)
+    window = min(200, n // 5)
+    if window < 20:
+        return MetricValue(
+            name="IOD", value=float('nan'), unit=None,
+            assessment="Informational", stage=3, category="StructuralEquilibrium",
+        )
+
+    running_mean = np.convolve(dr_ds, np.ones(window)/window, mode='valid')
+    running_std = np.array([np.std(dr_ds[max(0,i-window):i+1])
+                           for i in range(window-1, n)])
+
+    if len(running_std) < 10:
+        return MetricValue(
+            name="IOD", value=float('nan'), unit=None,
+            assessment="Informational", stage=3, category="StructuralEquilibrium",
+        )
+
+    # Find deviation point
+    for i in range(len(running_mean)):
+        if running_std[i] > 0 and abs(dr_ds[i + window - 1] - running_mean[i]) > 2 * running_std[i]:
+            onset_idx = i + window - 1
+            onset_strain = float(strain[onset_idx])
+            onset_time_ms = float(time[onset_idx] - time[0])
+            uncertainty = onset_strain * strain_rel_unc if strain_rel_unc > 0 else None
+            return MetricValue(
+                name="IOD", value=onset_strain, unit=None,
+                assessment="Informational", stage=3, category="StructuralEquilibrium",
+                context={"onset_time_ms": onset_time_ms, "onset_idx": onset_idx},
+                uncertainty=uncertainty,
+            )
+
+    return MetricValue(
+        name="IOD", value=float('nan'), unit=None,
+        assessment="Informational", stage=3, category="StructuralEquilibrium",
+    )
+
+
+def calculate_equilibrium_yield_ratio(
     t_eq: float,
-    yield_offset: float = 0.002,
+    iod_metric: MetricValue,
 ) -> MetricValue:
     """Compute EYR: T_yield / T_eq.
 
-    Estimates yield time using 0.2% offset method on the 1-wave stress-strain.
+    Uses the inelastic onset time from IOD (EPR-based) as the yield time.
     EYR > 1.0 means yield occurs after equilibrium (elastic data is valid).
 
     Args:
-        stress_1w: 1-wave stress array.
-        time: Time array (ms).
         t_eq: Time to equilibrium (ms).
-        yield_offset: Offset strain for yield definition (default 0.002).
+        iod_metric: IOD MetricValue with onset_time_ms in context.
     """
     if t_eq <= 0 or math.isnan(t_eq):
         return MetricValue(
             name="EYR", value=float('nan'), unit=None,
-            assessment="Skipped", stage=3, category="GlobalSanity",
+            assessment="Skipped", stage=3, category="StructuralEquilibrium",
             skipped=True, skip_reason="T_eq unavailable or zero",
         )
 
-    if stress_1w is None or len(stress_1w) < 10:
+    if iod_metric is None or iod_metric.skipped or math.isnan(iod_metric.value):
         return MetricValue(
             name="EYR", value=float('nan'), unit=None,
-            assessment="Skipped", stage=3, category="GlobalSanity",
-            skipped=True, skip_reason="Insufficient stress data",
+            assessment="Skipped", stage=3, category="StructuralEquilibrium",
+            skipped=True, skip_reason="Inelastic onset not detected",
         )
 
-    # Estimate yield as the point where stress reaches ~80% of peak
-    # (simplified — true yield detection needs strain data)
-    abs_stress = np.abs(stress_1w)
-    peak = np.max(abs_stress)
-    if peak <= 0:
+    ctx = iod_metric.context or {}
+    t_yield_ms = ctx.get('onset_time_ms')
+    if t_yield_ms is None or t_yield_ms <= 0:
         return MetricValue(
             name="EYR", value=float('nan'), unit=None,
-            assessment="Skipped", stage=3, category="GlobalSanity",
-            skipped=True, skip_reason="Zero peak stress",
+            assessment="Skipped", stage=3, category="StructuralEquilibrium",
+            skipped=True, skip_reason="No onset time available",
         )
 
-    # Find yield point: first time stress exceeds 30% of peak (approximate)
-    yield_threshold = 0.30 * peak
-    yield_indices = np.where(abs_stress >= yield_threshold)[0]
-    if len(yield_indices) == 0:
-        return MetricValue(
-            name="EYR", value=float('nan'), unit=None,
-            assessment="Skipped", stage=3, category="GlobalSanity",
-            skipped=True, skip_reason="Cannot identify yield point",
-        )
-
-    t_yield_ms = float(time[yield_indices[0]] - time[0])
-    eyr = t_yield_ms / t_eq if t_eq > 0 else float('inf')
+    eyr = t_yield_ms / t_eq
 
     if eyr > 1.0:
         assessment = "ElasticDataValid"
@@ -144,7 +232,7 @@ def calculate_equilibrium_yield_ratio(
 
     return MetricValue(
         name="EYR", value=eyr, unit=None,
-        assessment=assessment, stage=3, category="GlobalSanity",
+        assessment=assessment, stage=3, category="StructuralEquilibrium",
     )
 
 

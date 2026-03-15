@@ -20,8 +20,8 @@ BQI_ACCEPTABLE = 0.005
 # =============================================================================
 GDI_OPTIMAL_LOW = 0.5     # L/D below = friction risk (kept for annotations)
 GDI_OPTIMAL_HIGH = 2.0    # L/D above = inertia risk (kept for annotations)
-DSI_NEGLIGIBLE = 0.05
-DSI_CORRECTION_REQUIRED = 0.10
+DSI_PASS = 0.10
+DSI_ACCEPTABLE = 0.15
 SRI_SAFE = 1.5
 SRI_OVERLAP = 1.0
 
@@ -34,22 +34,20 @@ REI_REVERBERATIONS_REQUIRED = 3  # conservative minimum
 # =============================================================================
 # Stage 4: Science Window Metrics
 # =============================================================================
-FBC_HIGH_TRUST = 0.95
-FBC_ACCEPTABLE = 0.90
-FBC_POOR = 0.85
+FBC_PASS = 0.90
+FBC_ACCEPTABLE = 0.85
 
-SRCV_EXCELLENT = 0.05
-SRCV_ACCEPTABLE = 0.10
-SRCV_PROBLEMATIC = 0.15
+SRCV_PASS = 0.20
+SRCV_ACCEPTABLE = 0.35
 
-RPFI_GOOD = 0.05
-RPFI_ACCEPTABLE = 0.08
+RPFI_PASS = 0.20
+RPFI_ACCEPTABLE = 0.35
 
-CCC_HIGH_TRUST = 0.97
-CCC_ACCEPTABLE = 0.93
+CCC_PASS = 0.95
+CCC_ACCEPTABLE = 0.90
 
-NRMSE_GOOD = 0.03
-NRMSE_ACCEPTABLE = 0.05
+NRMSE_PASS = 0.15
+NRMSE_ACCEPTABLE = 0.25
 
 ISC_NEGLIGIBLE = 0.03
 ISC_SIGNIFICANT = 0.05
@@ -59,21 +57,15 @@ ISC_SIGNIFICANT = 0.05
 # =============================================================================
 E_BAL_LOW = 0.9
 E_BAL_HIGH = 1.1
+E_BAL_ACCEPTABLE_LOW = 0.85
+E_BAL_ACCEPTABLE_HIGH = 1.15
 MCI_LOW = 0.95
 MCI_HIGH = 1.05
-EAE_RANGES = {
-    'metal': (0.05, 0.15),
-    'ceramic': (0.01, 0.03),
-    'polymer': (0.10, 0.40),
-    'composite': (0.03, 0.10),
-}
+MCI_ACCEPTABLE_LOW = 0.85
+MCI_ACCEPTABLE_HIGH = 1.15
 KEI_COMPLETE = 0.01
 KEI_MINOR = 0.05
 KEI_INCOMPLETE = 0.10
-SPC_STRICT_LOW = 0.95
-SPC_STRICT_HIGH = 1.05
-SPC_RELAXED_LOW = 0.90
-SPC_RELAXED_HIGH = 1.10
 
 # =============================================================================
 # Stage 6: Global Sanity
@@ -100,34 +92,57 @@ TAYLOR_QUINNEY_BETA = 0.9
 
 
 def assess_fbc(value: float) -> str:
-    if value >= FBC_HIGH_TRUST:
+    if value >= FBC_PASS:
         return "HighTrust"
     elif value >= FBC_ACCEPTABLE:
         return "Acceptable"
-    elif value >= FBC_POOR:
-        return "Marginal"
     else:
         return "Poor"
 
 
 def assess_srcv(value: float) -> str:
-    if value <= SRCV_EXCELLENT:
+    if value <= SRCV_PASS:
         return "Excellent"
     elif value <= SRCV_ACCEPTABLE:
         return "Acceptable"
-    elif value <= SRCV_PROBLEMATIC:
-        return "Marginal"
     else:
         return "Poor"
 
 
+def assess_rpfi_trend(value: float) -> str:
+    if value < RPFI_PASS:
+        return "Good"
+    elif value < RPFI_ACCEPTABLE:
+        return "Acceptable"
+    else:
+        return "SignificantTrend"
+
+
+def assess_rpfi_noise(value: float) -> str:
+    if value < RPFI_PASS:
+        return "Good"
+    elif value < RPFI_ACCEPTABLE:
+        return "Acceptable"
+    else:
+        return "SignificantNoise"
+
+
 def assess_ccc(value: float) -> str:
-    if value >= CCC_HIGH_TRUST:
+    if value >= CCC_PASS:
         return "HighTrust"
     elif value >= CCC_ACCEPTABLE:
         return "Acceptable"
     else:
         return "Poor"
+
+
+def assess_nrmse(value: float) -> str:
+    if value < NRMSE_PASS:
+        return "Good"
+    elif value < NRMSE_ACCEPTABLE:
+        return "Acceptable"
+    else:
+        return "SignificantDisagreement"
 
 
 def assess_gdi(value: float) -> str:
@@ -151,6 +166,8 @@ def assess_isc(value: float) -> str:
 def assess_e_bal(value: float) -> str:
     if E_BAL_LOW <= value <= E_BAL_HIGH:
         return "EnergyConserved"
+    elif E_BAL_ACCEPTABLE_LOW <= value <= E_BAL_ACCEPTABLE_HIGH:
+        return "AcceptableEnergyBalance"
     else:
         return "EnergyImbalance"
 
@@ -158,6 +175,8 @@ def assess_e_bal(value: float) -> str:
 def assess_mci(value: float) -> str:
     if MCI_LOW <= value <= MCI_HIGH:
         return "MomentumConserved"
+    elif MCI_ACCEPTABLE_LOW <= value <= MCI_ACCEPTABLE_HIGH:
+        return "AcceptableMomentumBalance"
     else:
         return "MomentumImbalance"
 
@@ -234,15 +253,6 @@ def assess_atr(value: float) -> str:
         return "SignificantThermalSoftening"
 
 
-def assess_spc(value: float) -> str:
-    if SPC_STRICT_LOW <= value <= SPC_STRICT_HIGH:
-        return "InternallyConsistent"
-    elif SPC_RELAXED_LOW <= value <= SPC_RELAXED_HIGH:
-        return "AcceptableConsistency"
-    else:
-        return "Inconsistent"
-
-
 def assess_imr(value: float) -> str:
     if value < 0.1:
         return "HighlyMismatched"
@@ -255,9 +265,9 @@ def assess_imr(value: float) -> str:
 
 
 def assess_dsi(value: float) -> str:
-    if value < DSI_NEGLIGIBLE:
+    if value < DSI_PASS:
         return "DispersionNegligible"
-    elif value < DSI_CORRECTION_REQUIRED:
+    elif value < DSI_ACCEPTABLE:
         return "DispersionCorrectionRecommended"
     else:
         return "DispersionCorrectionRequired"

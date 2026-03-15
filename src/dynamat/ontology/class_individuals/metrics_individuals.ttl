@@ -14,7 +14,7 @@
 #
 # Counts:
 #   - 8  dqv:Dimension individuals (quality categories)
-#   - 33 dqv:Metric individuals (29 logical metrics + sub-components)
+#   - 34 dqv:Metric individuals (30 logical metrics + sub-components)
 #   - 8  Fitness annotation individuals (positive labels)
 #   - 13 Diagnostic annotation individuals (flags/warnings)
 # =============================================================================
@@ -126,10 +126,16 @@ dyn:Metric_IMR a dqv:Metric ;
     rdfs:comment "Specimen-to-bar acoustic impedance ratio. Contextualizes SNR and 1w/3w agreement."@en .
 
 dyn:Metric_DSI a dqv:Metric ;
-    skos:prefLabel "Dispersion Severity Index"@en ;
+    skos:prefLabel "Dispersion Severity Index — Incident"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SetupValidation ;
-    rdfs:comment "Bar diameter to dominant wavelength ratio. DSI > 0.10 = dispersion correction required."@en .
+    rdfs:comment "Bar diameter to dominant wavelength ratio from incident pulse rise time. Characterizes bar dispersion."@en .
+
+dyn:Metric_DSI_trs a dqv:Metric ;
+    skos:prefLabel "Dispersion Severity Index — Transmitted"@en ;
+    dqv:expectedDataType xsd:double ;
+    dqv:inDimension dyn:DIM_SetupValidation ;
+    rdfs:comment "Bar diameter to dominant wavelength ratio from transmitted pulse rise time. Characterizes system dispersion for calibration/elastic pulses."@en .
 
 dyn:Metric_SRI a dqv:Metric ;
     skos:prefLabel "Secondary Reflection Index"@en ;
@@ -236,17 +242,12 @@ dyn:Metric_KEI a dqv:Metric ;
     dqv:inDimension dyn:DIM_Conservation ;
     rdfs:comment "Residual kinetic energy as fraction of absorbed work. KEI > 0.10 = incomplete deformation."@en .
 
-dyn:Metric_DOR a dqv:Metric ;
-    skos:prefLabel "Damage Onset Ratio"@en ;
+dyn:Metric_IOD a dqv:Metric ;
+    skos:prefLabel "Inelastic Onset Detection"@en ;
     dqv:expectedDataType xsd:double ;
-    dqv:inDimension dyn:DIM_Conservation ;
-    rdfs:comment "Strain at which energy absorption rate deviates by >2sigma. Derived from EPR time-resolved analysis. NaN if no damage onset detected."@en .
+    dqv:inDimension dyn:DIM_StructuralEquilibrium ;
+    rdfs:comment "Strain at which EPR energy absorption rate deviates by >2sigma, indicating the elastic-to-plastic transition. Informational — provides yield time for EYR."@en .
 
-dyn:Metric_SPC a dqv:Metric ;
-    skos:prefLabel "Stress Power Consistency"@en ;
-    dqv:expectedDataType xsd:double ;
-    dqv:inDimension dyn:DIM_Conservation ;
-    rdfs:comment "Cross-validation of stress-strain integration vs wave energy calculation. SPC ~1.0 = internally consistent."@en .
 
 
 #################################################################
@@ -378,13 +379,13 @@ dyn:IncompleteDeformation a skos:Concept ;
     skos:prefLabel "Incomplete Deformation"@en ;
     rdfs:comment "KEI > 0.10. Specimen still in motion at pulse end — strain integration incomplete."@en .
 
-dyn:BaselineDriftDetected a skos:Concept ;
-    skos:prefLabel "Baseline Drift Detected"@en ;
-    rdfs:comment "E_bal in [0.9, 1.1] AND MCI not in [0.95, 1.05]. DC offset detected via momentum imbalance."@en .
+dyn:EnergyDriftDetected a skos:Concept ;
+    skos:prefLabel "Energy Drift Detected"@en ;
+    rdfs:comment "E_bal in [0.9, 1.1] AND MCI not in [0.95, 1.05]. Energy conserved but momentum imbalance indicates asymmetric drift."@en .
 
-dyn:DamageOnsetDetected a skos:Concept ;
-    skos:prefLabel "Damage Onset Detected"@en ;
-    rdfs:comment "EPR absorption rate deviation exceeds 2-sigma threshold. Material event during test."@en .
+dyn:InelasticOnsetDetected a skos:Concept ;
+    skos:prefLabel "Inelastic Onset Detected"@en ;
+    rdfs:comment "EPR absorption rate deviation exceeds 2-sigma threshold. Elastic-to-plastic transition detected."@en .
 
 dyn:SignificantThermalSoftening a skos:Concept ;
     skos:prefLabel "Significant Thermal Softening"@en ;

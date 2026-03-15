@@ -82,6 +82,8 @@ _ASSESSMENT_TIER = {
     'Borderline': 'Acceptable',
     'YieldNearEquilibrium': 'Acceptable',
     'AcceptableConsistency': 'Acceptable',
+    'AcceptableEnergyBalance': 'Acceptable',
+    'AcceptableMomentumBalance': 'Acceptable',
     'ModerateThermalSoftening': 'Acceptable',
     'MinorNonUniformity': 'Acceptable',
     'DispersionCorrectionRecommended': 'Acceptable',
@@ -113,7 +115,7 @@ _ASSESSMENT_TIER = {
     'OutsideExpectedRange': 'Failed',
     'IncompleteDeformation': 'Failed',
     'SignificantResidualMotion': 'Failed',
-    'DamageOnsetDetected': 'Failed',
+    'InelasticOnsetDetected': 'Acceptable',
     'Inconsistent': 'Failed',
     'LowSNR': 'Failed',
     'TailTruncated': 'Failed',
@@ -125,6 +127,8 @@ _ASSESSMENT_TIER = {
     'SignalUnderestimates': 'Failed',
     # Critical — Stage 0 failure, invalidates downstream analysis
     'CriticalFail': 'Critical',
+    # Informational — report-only, no pass/fail judgement
+    'Informational': 'Informational',
 }
 
 # Display tier → color
@@ -134,6 +138,7 @@ _TIER_COLORS = {
     'Failed': '#c62828',
     'Critical': '#6a1b9a',
     'Skipped': '#757575',
+    'Informational': '#1565c0',
 }
 
 

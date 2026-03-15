@@ -29,8 +29,6 @@ from typing import Dict, Optional
 
 import numpy as np
 from scipy.integrate import cumulative_trapezoid
-from scipy.stats import pearsonr
-
 logger = logging.getLogger(__name__)
 
 
@@ -53,7 +51,7 @@ class StressStrainCalculator:
     bar_wave_speed : float
         Elastic wave speed in bar material (mm/ms).
     bar_elastic_modulus : float
-        Elastic / Young's modulus of bar material (GPa).
+        Elastic / Young's modulus of bar material (MPa).
     specimen_area : float
         Specimen cross-sectional area (mm²).
     specimen_height : float
@@ -335,7 +333,7 @@ class StressStrainCalculator:
         # Common parameters
         c = self.bar_wave_speed
         L = self.specimen_height
-        E_bar = self.bar_elastic_modulus  # GPa
+        E_bar = self.bar_elastic_modulus  # MPa
         A_bar = self.bar_area
         A_spec = self.specimen_area
 
@@ -344,24 +342,25 @@ class StressStrainCalculator:
         bar_displacement_1w = c * transmitted_norm
 
         # Bar force (N)
-        bar_force_1w = A_bar * E_bar  * transmitted_norm
+        bar_force_1w = A_bar * E_bar * transmitted_norm
 
-        # Engineering strain rate (1/ms)
-        strain_rate_1w = (2 * c * reflected_norm) / L
+        # Engineering strain rate (1/ms) — negative for compression
+        # Standard: ε̇ = −2c_b × ε_R / L_s  (Gray 2000, Chen & Song 2011)
+        strain_rate_1w = -(2 * c * reflected_norm) / L
 
-        # True strain rate (1/ms)
-        true_strain_rate_1w = np.log(1 + strain_rate_1w)
-
-        # Engineering strain (integrate strain rate)
-        strain_1w = ((2 * c) / L) * cumulative_trapezoid(reflected_norm, time_vector, initial=0)
+        # Engineering strain (integrate strain rate) — negative for compression
+        strain_1w = -((2 * c) / L) * cumulative_trapezoid(reflected_norm, time_vector, initial=0)
 
         # Engineering stress (MPa)
-        stress_1w = E_bar  * (A_bar / A_spec) * transmitted_norm
+        stress_1w = E_bar * (A_bar / A_spec) * transmitted_norm
+
+        # True strain rate (1/ms): dε_true/dt = ε̇_eng / (1 + ε_eng)
+        true_strain_rate_1w = strain_rate_1w / (1 + strain_1w)
 
         # True strain
         true_strain_1w = np.log(1 + strain_1w)
 
-        # True stress (MPa) - uses strain_1w
+        # True stress (MPa) — compressive area correction via sign of strain_1w
         true_stress_1w = stress_1w * (1 + strain_1w)
 
         # ===== 3-WAVE ANALYSIS =====
@@ -369,13 +368,10 @@ class StressStrainCalculator:
         bar_displacement_3w = c * (incident_norm + reflected_norm)
 
         # Bar force (N)
-        bar_force_3w = A_bar * E_bar  * (incident_norm + reflected_norm)
+        bar_force_3w = A_bar * E_bar * (incident_norm + reflected_norm)
 
         # Engineering strain rate (1/ms)
         strain_rate_3w = (c / L) * (incident_norm - reflected_norm - transmitted_norm)
-
-        # True strain rate (1/ms)
-        true_strain_rate_3w = np.log(1 - strain_rate_3w)
 
         # Engineering strain (integrate strain rate)
         strain_3w = (c / L) * cumulative_trapezoid(
@@ -385,12 +381,15 @@ class StressStrainCalculator:
         )
 
         # Engineering stress (MPa)
-        stress_3w = E_bar  * (A_bar / A_spec) * (incident_norm + reflected_norm)
+        stress_3w = E_bar * (A_bar / A_spec) * (incident_norm + reflected_norm)
+
+        # True strain rate (1/ms): dε_true/dt = ε̇_eng / (1 + ε_eng)
+        true_strain_rate_3w = strain_rate_3w / (1 + strain_3w)
 
         # True strain
         true_strain_3w = np.log(1 + strain_3w)
 
-        # True stress (MPa) - uses strain_3w
+        # True stress (MPa) — compressive area correction via sign of strain_3w
         true_stress_3w = stress_3w * (1 + strain_3w)
 
         # Return all results in a single flat dictionary with absolute values
@@ -485,17 +484,32 @@ class StressStrainCalculator:
         return np.abs(self.bar_elastic_modulus * self.area_ratio * transmitted_norm)
 
     def true_strain_1w(self, strain_1w_arr: np.ndarray) -> np.ndarray:
-        """True strain from engineering strain. Unit: unitless."""
-        return np.abs(np.log(1 + strain_1w_arr))
+        """True strain from engineering strain magnitude (compression). Unit: unitless.
+
+        Input is positive abs'd compressive strain magnitude.
+        Uses -ln(1 - ε) for compression (specimen shortens, area increases).
+        """
+        return -np.log(1 - strain_1w_arr)
 
     def true_stress_1w(self, stress_1w_arr: np.ndarray, strain_1w_arr: np.ndarray) -> np.ndarray:
-        """True stress from engineering stress and strain. Unit: MPa."""
-        return np.abs(stress_1w_arr * (1 + strain_1w_arr))
+        """True stress from engineering stress and strain magnitude (compression). Unit: MPa.
 
-    def true_strain_rate_1w(self, reflected_norm: np.ndarray) -> np.ndarray:
-        """True strain rate (1-wave). Unit: 1/s."""
-        raw_rate = (2 * self.bar_wave_speed * reflected_norm) / self.specimen_height
-        return np.abs(np.log(1 + raw_rate)) * 1000
+        Input strain is positive abs'd compressive strain magnitude.
+        Uses σ(1 - ε) for compression (cross-section increases with shortening).
+        """
+        return stress_1w_arr * (1 - strain_1w_arr)
+
+    def true_strain_rate_1w(self, strain_rate_1w_arr: np.ndarray, strain_1w_arr: np.ndarray) -> np.ndarray:
+        """True strain rate (1-wave, compression). Unit: 1/s.
+
+        Parameters
+        ----------
+        strain_rate_1w_arr : np.ndarray
+            Engineering strain rate magnitude (1/s, positive).
+        strain_1w_arr : np.ndarray
+            Engineering strain magnitude (dimensionless, positive).
+        """
+        return strain_rate_1w_arr / (1 - strain_1w_arr)
 
     # ==================== INDIVIDUAL 3-WAVE METHODS ====================
 
@@ -529,17 +543,24 @@ class StressStrainCalculator:
         return np.abs(self.bar_elastic_modulus * self.area_ratio * (incident_norm + reflected_norm))
 
     def true_strain_3w(self, strain_3w_arr: np.ndarray) -> np.ndarray:
-        """True strain (3-wave). Unit: unitless."""
-        return np.abs(np.log(1 + strain_3w_arr))
+        """True strain from engineering strain magnitude (3-wave, compression). Unit: unitless."""
+        return -np.log(1 - strain_3w_arr)
 
     def true_stress_3w(self, stress_3w_arr: np.ndarray, strain_3w_arr: np.ndarray) -> np.ndarray:
-        """True stress (3-wave). Unit: MPa."""
-        return np.abs(stress_3w_arr * (1 + strain_3w_arr))
+        """True stress from engineering stress and strain magnitude (3-wave, compression). Unit: MPa."""
+        return stress_3w_arr * (1 - strain_3w_arr)
 
-    def true_strain_rate_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray, transmitted_norm: np.ndarray) -> np.ndarray:
-        """True strain rate (3-wave). Unit: 1/s."""
-        raw_rate = (self.bar_wave_speed / self.specimen_height) * (incident_norm - reflected_norm - transmitted_norm)
-        return np.abs(np.log(1 - raw_rate)) * 1000
+    def true_strain_rate_3w(self, strain_rate_3w_arr: np.ndarray, strain_3w_arr: np.ndarray) -> np.ndarray:
+        """True strain rate (3-wave, compression). Unit: 1/s.
+
+        Parameters
+        ----------
+        strain_rate_3w_arr : np.ndarray
+            Engineering strain rate magnitude (1/s, positive).
+        strain_3w_arr : np.ndarray
+            Engineering strain magnitude (dimensionless, positive).
+        """
+        return strain_rate_3w_arr / (1 - strain_3w_arr)
 
     # ==================== ENRICHED CALCULATION ====================
 
@@ -634,7 +655,7 @@ class StressStrainCalculator:
         enrich('true_stress_1w', _tsig1,
                [f"dyn:{test_id}_stress_1w", f"dyn:{test_id}_strain_1w"] if test_id else [])
 
-        _tsr1 = self.true_strain_rate_1w(ref_n)
+        _tsr1 = self.true_strain_rate_1w(_sr1, _s1)
         enrich('true_strain_rate_1w', _tsr1, [f"dyn:{test_id}_strain_rate_1w"] if test_id else [])
 
         # 3-wave: multi-input provenance
@@ -660,7 +681,7 @@ class StressStrainCalculator:
         enrich('true_stress_3w', _tsig3,
                [f"dyn:{test_id}_stress_3w", f"dyn:{test_id}_strain_3w"] if test_id else [])
 
-        _tsr3 = self.true_strain_rate_3w(inc_n, ref_n, trs_n)
+        _tsr3 = self.true_strain_rate_3w(_sr3, _s3)
         enrich('true_strain_rate_3w', _tsr3, [f"dyn:{test_id}_strain_rate_3w"] if test_id else [])
 
         return results
@@ -699,159 +720,4 @@ class StressStrainCalculator:
         strain = voltage_array * conversion_factor
 
         return strain
-
-    def calculate_equilibrium_metrics(self, results: Dict[str, np.ndarray]) -> Dict[str, float]:
-        """Calculate equilibrium assessment metrics between 1-wave and 3-wave analyses.
-
-        Computes five metrics to assess the quality of stress equilibrium:
-        1. Force Balance Coefficient (FBC) - measures force equilibrium
-        2. Stress Equilibrium Quality Index (SEQI) - normalized RMSE metric
-        3. Time-Windowed Analysis - metrics during loading, plateau, and unloading
-        4. Stress Oscillation Index (SOI) - stress uniformity during plateau
-        5. Dynamic Stress Uniformity Factor (DSUF) - R² correlation
-
-        Parameters
-        ----------
-        results : Dict[str, np.ndarray]
-            Dictionary returned by calculate() containing stress-strain data
-            for both 1-wave and 3-wave analyses.
-
-        Returns
-        -------
-        Dict[str, float]
-            Dictionary containing equilibrium metrics:
-            - 'FBC' : Force Balance Coefficient (0-1, higher is better)
-            - 'SEQI' : Stress Equilibrium Quality Index (0-1, higher is better)
-            - 'SOI' : Stress Oscillation Index (lower is better)
-            - 'DSUF' : Dynamic Stress Uniformity Factor / R² (0-1, higher is better)
-            - 'windowed_FBC_loading' : FBC during loading phase (0-50% peak)
-            - 'windowed_FBC_plateau' : FBC during plateau phase (50-100% peak)
-            - 'windowed_FBC_unloading' : FBC during unloading phase
-            - 'windowed_DSUF_loading' : R² during loading phase
-            - 'windowed_DSUF_plateau' : R² during plateau phase
-            - 'windowed_DSUF_unloading' : R² during unloading phase
-
-        Examples
-        --------
-        >>> results = calculator.calculate(inc, trs, ref, time)
-        >>> metrics = calculator.calculate_equilibrium_metrics(results)
-        >>> print(f"Force Balance: {metrics['FBC']:.3f}")
-        >>> print(f"Overall R²: {metrics['DSUF']:.3f}")
-        >>> print(f"Plateau R²: {metrics['windowed_DSUF_plateau']:.3f}")
-
-        Notes
-        -----
-        - FBC and DSUF values close to 1.0 indicate good equilibrium
-        - SEQI values > 0.9 typically indicate acceptable equilibrium
-        - SOI values < 0.05 (5%) suggest good stress uniformity
-        - Windowed metrics help identify where equilibrium breaks down
-        - All metrics use absolute values to handle compressive convention
-
-        References
-        ----------
-        Chen, W. W., & Song, B. (2011). Split Hopkinson (Kolsky) Bar: Design,
-        Testing and Applications. Springer.
-        """
-        # Extract required data
-        stress_1w = results['stress_1w']
-        stress_3w = results['stress_3w']
-        bar_force_1w = results['bar_force_1w']
-        bar_force_3w = results['bar_force_3w']
-
-        # Find valid region (where stress is non-negligible)
-        stress_threshold = 0.01 * np.max(stress_3w)  # 1% of peak
-        valid_mask = (stress_3w > stress_threshold) & (stress_1w > stress_threshold)
-
-        if not valid_mask.any():
-            # Return NaN metrics if no valid data
-            return {
-                'FBC': np.nan,
-                'SEQI': np.nan,
-                'SOI': np.nan,
-                'DSUF': np.nan,
-                'windowed_FBC_loading': np.nan,
-                'windowed_FBC_plateau': np.nan,
-                'windowed_FBC_unloading': np.nan,
-                'windowed_DSUF_loading': np.nan,
-                'windowed_DSUF_plateau': np.nan,
-                'windowed_DSUF_unloading': np.nan,
-            }
-
-        # ===== METRIC 1: Force Balance Coefficient (FBC) =====
-        force_diff = np.abs(bar_force_3w - bar_force_1w)
-        force_max = np.maximum(bar_force_3w, bar_force_1w)
-        force_ratio = force_diff / (force_max + 1e-10)  # Avoid division by zero
-        FBC = float(1.0 - np.mean(force_ratio[valid_mask]))
-
-        # ===== METRIC 2: Stress Equilibrium Quality Index (SEQI) =====
-        stress_diff = stress_3w[valid_mask] - stress_1w[valid_mask]
-        rmse = np.sqrt(np.mean(stress_diff**2))
-        stress_range = np.max(stress_3w[valid_mask]) - np.min(stress_3w[valid_mask])
-        nrmse = rmse / (stress_range + 1e-10)
-        SEQI = float(np.exp(-nrmse))
-
-        # ===== METRIC 3: Time-Windowed Analysis =====
-        peak_stress = np.max(stress_3w)
-        peak_idx = np.argmax(stress_3w)
-
-        # Define phase masks
-        loading_mask = (stress_3w < 0.5 * peak_stress) & valid_mask
-        plateau_mask = (stress_3w >= 0.5 * peak_stress) & valid_mask
-        unloading_mask = (np.arange(len(stress_3w)) > peak_idx) & valid_mask
-
-        def compute_phase_metrics(mask):
-            """Compute FBC and DSUF for a given phase."""
-            if not mask.any() or mask.sum() < 3:
-                return np.nan, np.nan
-
-            # Phase FBC
-            phase_force_diff = np.abs(bar_force_3w[mask] - bar_force_1w[mask])
-            phase_force_max = np.maximum(bar_force_3w[mask], bar_force_1w[mask])
-            phase_force_ratio = phase_force_diff / (phase_force_max + 1e-10)
-            phase_fbc = 1.0 - np.mean(phase_force_ratio)
-
-            # Phase DSUF (R²)
-            try:
-                r, _ = pearsonr(stress_1w[mask], stress_3w[mask])
-                phase_dsuf = r**2
-            except:
-                phase_dsuf = np.nan
-
-            return float(phase_fbc), float(phase_dsuf)
-
-        windowed_FBC_loading, windowed_DSUF_loading = compute_phase_metrics(loading_mask)
-        windowed_FBC_plateau, windowed_DSUF_plateau = compute_phase_metrics(plateau_mask)
-        windowed_FBC_unloading, windowed_DSUF_unloading = compute_phase_metrics(unloading_mask)
-
-        # ===== METRIC 4: Stress Oscillation Index (SOI) =====
-        # Use plateau region (80-100% of peak stress)
-        plateau_high_mask = (stress_3w >= 0.8 * peak_stress) & valid_mask
-        if plateau_high_mask.any() and plateau_high_mask.sum() > 2:
-            plateau_stress = stress_3w[plateau_high_mask]
-            SOI = float(np.std(plateau_stress) / (np.mean(plateau_stress) + 1e-10))
-        else:
-            SOI = np.nan
-
-        # ===== METRIC 5: Dynamic Stress Uniformity Factor (DSUF) =====
-        # Overall R² between 1-wave and 3-wave stress
-        try:
-            r, _ = pearsonr(stress_1w[valid_mask], stress_3w[valid_mask])
-            DSUF = float(r**2)
-        except:
-            DSUF = np.nan
-
-        return {
-            'FBC': FBC,
-            'SEQI': SEQI,
-            'SOI': SOI,
-            'DSUF': DSUF,
-            'windowed_FBC_loading': windowed_FBC_loading,
-            'windowed_FBC_plateau': windowed_FBC_plateau,
-            'windowed_FBC_unloading': windowed_FBC_unloading,
-            'windowed_DSUF_loading': windowed_DSUF_loading,
-            'windowed_DSUF_plateau': windowed_DSUF_plateau,
-            'windowed_DSUF_unloading': windowed_DSUF_unloading,
-        }
-
-
 

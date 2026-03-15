@@ -50,7 +50,7 @@ def generate_annotations(metrics: dict[str, MetricValue]) -> tuple[list[str], li
 
     # DispersionUncorrected: DSI > 0.10
     dsi = v("DSI")
-    if not math.isnan(dsi) and dsi > T.DSI_CORRECTION_REQUIRED:
+    if not math.isnan(dsi) and dsi > T.DSI_ACCEPTABLE:
         diagnostic.append("DispersionUncorrected")
 
     # SecondaryReflectionRisk: SRI < 1.5
@@ -82,19 +82,17 @@ def generate_annotations(metrics: dict[str, MetricValue]) -> tuple[list[str], li
     if not math.isnan(kei) and kei > T.KEI_INCOMPLETE:
         diagnostic.append("IncompleteDeformation")
 
-    # BaselineDriftDetected: E_bal OK but MCI off
+    # EnergyDriftDetected: E_bal OK but MCI off — energy conserved but momentum imbalance
     e_bal = v("E_bal")
     mci = v("MCI")
     if not math.isnan(e_bal) and not math.isnan(mci):
         if T.E_BAL_LOW <= e_bal <= T.E_BAL_HIGH and not (T.MCI_LOW <= mci <= T.MCI_HIGH):
-            diagnostic.append("BaselineDriftDetected")
+            diagnostic.append("EnergyDriftDetected")
 
-    # DamageOnsetDetected: DOR is finite (damage detected)
-    dor = v("DOR")
-    if not math.isnan(dor):
-        dor_metric = metrics.get("DOR")
-        if dor_metric and dor_metric.assessment == "DamageOnsetDetected":
-            diagnostic.append("DamageOnsetDetected")
+    # InelasticOnsetDetected: IOD is finite (yielding detected)
+    iod = v("IOD")
+    if not math.isnan(iod):
+        diagnostic.append("InelasticOnsetDetected")
 
     # SignificantThermalSoftening: ATR > 50 K
     atr = v("ATR")
@@ -112,12 +110,11 @@ def generate_annotations(metrics: dict[str, MetricValue]) -> tuple[list[str], li
     rpfi_n = v("RPFI_noise")
     eyr = v("EYR")
     svc = v("SVC")
-    spc = v("SPC")
     tail = v("TailTruncation")
 
     # ValidForPlasticFlow: FBC_30-85 > 0.95, CCC > 0.93
     if not math.isnan(fbc_p) and not math.isnan(ccc):
-        if fbc_p > T.FBC_HIGH_TRUST and ccc > T.CCC_ACCEPTABLE:
+        if fbc_p > T.FBC_PASS and ccc > T.CCC_ACCEPTABLE:
             fitness.append("ValidForPlasticFlow")
 
     # ValidForRateSensitivity: SRCV < 0.10, RPFI_trend < 0.08, RPFI_noise < 0.08
@@ -147,20 +144,14 @@ def generate_annotations(metrics: dict[str, MetricValue]) -> tuple[list[str], li
         if T.E_BAL_LOW <= e_bal <= T.E_BAL_HIGH and T.MCI_LOW <= mci <= T.MCI_HIGH:
             fitness.append("ConsistentConservation")
 
-    # InternallyConsistent: SPC in [0.95, 1.05]
-    if not math.isnan(spc):
-        if T.SPC_STRICT_LOW <= spc <= T.SPC_STRICT_HIGH:
-            fitness.append("InternallyConsistent")
-
     # HighConfidenceForJC: composite of multiple conditions
     has_plastic_flow = "ValidForPlasticFlow" in fitness
     has_rate = "ValidForRateSensitivity" in fitness
     gdi_ok = not math.isnan(gdi) and T.GDI_OPTIMAL_LOW <= gdi <= T.GDI_OPTIMAL_HIGH
     svc_ok = not math.isnan(svc) and T.SVC_LOW <= svc <= T.SVC_HIGH
-    spc_ok = not math.isnan(spc) and T.SPC_RELAXED_LOW <= spc <= T.SPC_RELAXED_HIGH
-    bi_ok = not math.isnan(bi) and bi < T.BI_UNIFORM
+    e_bal_ok = not math.isnan(e_bal) and T.E_BAL_LOW <= e_bal <= T.E_BAL_HIGH
 
-    if has_plastic_flow and has_rate and gdi_ok and svc_ok and spc_ok and bi_ok:
+    if has_plastic_flow and has_rate and gdi_ok and svc_ok and e_bal_ok:
         fitness.append("HighConfidenceForJC")
 
     return fitness, diagnostic
