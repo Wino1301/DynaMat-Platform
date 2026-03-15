@@ -29,21 +29,9 @@ dyn:hasStrainGauge rdf:type owl:ObjectProperty ;
                    rdfs:label "Strain Gauge"@en .
 
 
-###  https://dynamat.utep.edu/ontology#hasTestValidity
-dyn:hasTestValidity rdf:type owl:ObjectProperty ,
-                             owl:FunctionalProperty ;
-                    rdfs:domain dyn:MechanicalTest ;
-                    rdfs:range dyn:TestValidity ;
-                    rdfs:comment "Overall assessment of test validity (ValidTest, QuestionableTest, or InvalidTest)"@en ;
-                    rdfs:label "Test Validity"@en .
-
-
-###  https://dynamat.utep.edu/ontology#hasValidityCriteria
-dyn:hasValidityCriteria rdf:type owl:ObjectProperty ;
-                        rdfs:domain dyn:MechanicalTest ;
-                        rdfs:range dyn:TestValidity ;
-                        rdfs:comment "Specific validity criteria achieved by the test (e.g., ForceEquilibrium, ConstantStrainRate)"@en ;
-                        rdfs:label "Validity Criteria"@en .
+### NOTE: hasTestValidity and hasValidityCriteria removed — replaced by
+### DQV-compliant ScienceTrustCard with contextual fitness annotations.
+### See shpb_metrics_class.ttl and metrics_individuals.ttl.
 
 
 ###  https://dynamat.utep.edu/ontology#hasTestingMachine
@@ -61,28 +49,6 @@ dyn:hasTestingMachine rdf:type owl:ObjectProperty ,
 #################################################################
 #    Data properties
 #################################################################
-
-###  https://dynamat.utep.edu/ontology#hasCalibrationResistance
-dyn:hasCalibrationResistance rdf:type owl:DatatypeProperty ,
-                                      owl:FunctionalProperty ;
-                             rdfs:domain dyn:MechanicalTest ;
-                             rdfs:range xsd:double ;
-                             qudt:hasQuantityKind qkdv:Resistance ;
-                             rdfs:comment "Resistance used for strain gauge calibration"@en ;
-                             rdfs:label "Calibration Resistance"@en ;
-                             dyn:hasUnit "unit:OHM" .
-
-
-###  https://dynamat.utep.edu/ontology#hasCalibrationVoltage
-dyn:hasCalibrationVoltage rdf:type owl:DatatypeProperty ,
-                                   owl:FunctionalProperty ;
-                          rdfs:domain dyn:MechanicalTest ;
-                          rdfs:range xsd:double ;
-                          qudt:hasQuantityKind qkdv:Voltage ;
-                          rdfs:comment "Voltage used for strain gauge calibration"@en ;
-                          rdfs:label "Calibration Voltage"@en ;
-                          dyn:hasUnit "unit:V" .
-
 
 ###  https://dynamat.utep.edu/ontology#hasCompressionSign
 dyn:hasCompressionSign rdf:type owl:DatatypeProperty ,
@@ -137,15 +103,6 @@ dyn:hasFailureMode rdf:type owl:DatatypeProperty ,
                    rdfs:label "Failure Mode"@en .
 
 
-###  https://dynamat.utep.edu/ontology#hasGaugeFactor
-dyn:hasGaugeFactor rdf:type owl:DatatypeProperty ,
-                            owl:FunctionalProperty ;
-                   rdfs:domain dyn:MechanicalTest ;
-                   rdfs:range xsd:double ;
-                   rdfs:comment "Strain gauge sensitivity factor"@en ;
-                   rdfs:label "Gauge Factor"@en .
-
-
 ###  https://dynamat.utep.edu/ontology#hasGaugeLength
 dyn:hasGaugeLength rdf:type owl:DatatypeProperty ;
                    rdfs:subPropertyOf dyn:hasTestCondition ;
@@ -160,26 +117,6 @@ dyn:hasGaugeLength rdf:type owl:DatatypeProperty ;
                    gui:hasDisplayOrder 1 ;
                    gui:hasFormGroup "TestConditions" .
 
-
-###  https://dynamat.utep.edu/ontology#hasGaugeResistance
-dyn:hasGaugeResistance rdf:type owl:DatatypeProperty ,
-                                owl:FunctionalProperty ;
-                       rdfs:domain dyn:MechanicalTest ;
-                       rdfs:range xsd:double ;
-                       qudt:hasQuantityKind qkdv:Resistance ;
-                       rdfs:comment "Nominal resistance of strain gauge"@en ;
-                       rdfs:label "Gauge Resistance"@en ;
-                       dyn:hasUnit "unit:OHM" .
-
-###  https://dynamat.utep.edu/ontology#hasDistanceFromSpecimen
-dyn:hasDistanceFromSpecimen rdf:type owl:DatatypeProperty ,
-                                     owl:FunctionalProperty ;
-                            rdfs:domain dyn:StrainGauge ;
-                            rdfs:range xsd:double ;
-                            qudt:hasQuantityKind qkdv:Length ;
-                            rdfs:comment "Distance from strain gauge to specimen interface on the bar"@en ;
-                            rdfs:label "Distance from Specimen"@en ;
-                            dyn:hasUnit "unit:MilliM" .
 
 ###  https://dynamat.utep.edu/ontology#hasHeatingRate
 dyn:hasHeatingRate rdf:type owl:DatatypeProperty ;
@@ -312,10 +249,6 @@ dyn:QuasistaticTest rdf:type owl:Class .
 
 ###  https://dynamat.utep.edu/ontology#SHPBCompression
 dyn:SHPBCompression rdf:type owl:Class .
-
-
-###  https://dynamat.utep.edu/ontology#StrainGauge
-dyn:StrainGauge rdf:type owl:Class .
 
 
 ###  https://dynamat.utep.edu/ontology#TensileTest

@@ -265,13 +265,12 @@ dyn:DataSeriesShape a sh:NodeShape ;
     
     sh:property [
         sh:path dyn:hasFilterFrequency ;
-        sh:datatype xsd:double ;
+        sh:node dyn:QuantityValueShape ;
         sh:maxCount 1 ;
         sh:name "Filter Frequency (Hz)" ;
         sh:description "Cutoff frequency for applied filter" ;
         sh:group "ProcessingInfo" ;
         sh:order 4 ;
-        sh:minExclusive 0.0 ;
     ] ;
     
     # Tukey Factor Data Structure (PINN training data)

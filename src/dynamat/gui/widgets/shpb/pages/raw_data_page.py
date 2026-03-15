@@ -11,13 +11,18 @@ from typing import Optional, Dict, List
 
 import numpy as np
 
-from PyQt6.QtWidgets import QGroupBox, QGridLayout, QLabel, QComboBox, QScrollArea, QWidget, QVBoxLayout
+from PyQt6.QtWidgets import (
+    QGroupBox, QGridLayout, QLabel, QComboBox, QScrollArea, QWidget,
+    QVBoxLayout, QHBoxLayout, QSpinBox, QFormLayout,
+)
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
 from .....config import config
 from ...base.raw_data_loader import RawDataLoaderConfig, RawDataLoaderWidget
+from ...base.property_display import PropertyDisplayWidget, PropertyDisplayConfig
+from ...base.quantity_value_widget import QuantityValueWidget
 
 logger = logging.getLogger(__name__)
 
@@ -66,18 +71,69 @@ class RawDataPage(BaseSHPBPage):
 
         # --- Strain Gauge group (inject between Data File and Column Mapping) ---
         gauge_group = self._create_group_box("Strain Gauge Configuration")
-        gauge_layout = QGridLayout(gauge_group)
+        gauge_vbox = QVBoxLayout(gauge_group)
 
-        gauge_layout.addWidget(QLabel("Incident Bar Gauge:"), 0, 0)
+        # -- Incident gauge row + property display + DAQ fields --
+        inc_row = QHBoxLayout()
+        inc_row.addWidget(QLabel("Incident Bar Gauge:"))
         self._incident_gauge_combo = QComboBox()
-        gauge_layout.addWidget(self._incident_gauge_combo, 0, 1)
+        inc_row.addWidget(self._incident_gauge_combo, 1)
+        gauge_vbox.addLayout(inc_row)
 
-        gauge_layout.addWidget(QLabel("Transmission Bar Gauge:"), 1, 0)
+        self._inc_prop_display = PropertyDisplayWidget(
+            config=PropertyDisplayConfig(
+                title="Gauge Properties",
+                properties=[
+                    'dyn:hasGaugeFactor', 'dyn:hasGaugeResistance',
+                    'dyn:hasCalibrationVoltage', 'dyn:hasCalibrationResistance',
+                    'dyn:hasDistanceFromSpecimen',
+                ],
+            ),
+            ontology_manager=self.ontology_manager,
+            parent=gauge_group,
+        )
+        self._inc_prop_display.setVisible(False)
+        gauge_vbox.addWidget(self._inc_prop_display)
+
+        self._inc_daq_group = self._create_daq_group("incident")
+        self._inc_daq_group.setVisible(False)
+        gauge_vbox.addWidget(self._inc_daq_group)
+
+        # -- Transmission gauge row + property display + DAQ fields --
+        tra_row = QHBoxLayout()
+        tra_row.addWidget(QLabel("Transmission Bar Gauge:"))
         self._transmission_gauge_combo = QComboBox()
-        gauge_layout.addWidget(self._transmission_gauge_combo, 1, 1)
+        tra_row.addWidget(self._transmission_gauge_combo, 1)
+        gauge_vbox.addLayout(tra_row)
 
-        gauge_layout.setColumnStretch(1, 1)
+        self._tra_prop_display = PropertyDisplayWidget(
+            config=PropertyDisplayConfig(
+                title="Gauge Properties",
+                properties=[
+                    'dyn:hasGaugeFactor', 'dyn:hasGaugeResistance',
+                    'dyn:hasCalibrationVoltage', 'dyn:hasCalibrationResistance',
+                    'dyn:hasDistanceFromSpecimen',
+                ],
+            ),
+            ontology_manager=self.ontology_manager,
+            parent=gauge_group,
+        )
+        self._tra_prop_display.setVisible(False)
+        gauge_vbox.addWidget(self._tra_prop_display)
+
+        self._tra_daq_group = self._create_daq_group("transmitted")
+        self._tra_daq_group.setVisible(False)
+        gauge_vbox.addWidget(self._tra_daq_group)
+
         self._populate_gauge_combos()
+
+        # Connect gauge combo changes to show/hide property + DAQ widgets
+        self._incident_gauge_combo.currentIndexChanged.connect(
+            lambda: self._on_gauge_changed('incident')
+        )
+        self._transmission_gauge_combo.currentIndexChanged.connect(
+            lambda: self._on_gauge_changed('transmitted')
+        )
 
         # Insert gauge group into the loader's internal layout at index 1
         # (between Data File [0] and Column Mapping [1→2])
@@ -105,8 +161,13 @@ class RawDataPage(BaseSHPBPage):
         else:
             self._loader.set_default_directory(config.SPECIMENS_DIR)
 
-        # Restore gauge selections from state
+        # Restore gauge selections from state (triggers _on_gauge_changed via signal)
         self._restore_gauge_selection()
+        self._restore_daq_config()
+
+        # Ensure property displays match current selections
+        self._on_gauge_changed('incident')
+        self._on_gauge_changed('transmitted')
 
         # If data was previously loaded, reload it; otherwise clear widgets
         if self.state.csv_file_path:
@@ -165,7 +226,7 @@ class RawDataPage(BaseSHPBPage):
             self.logger.warning(f"Could not load strain gauges: {e}")
 
     def _restore_gauge_selection(self) -> None:
-        """Restore gauge combo selections from state."""
+        """Restore gauge combo selections from state, or reset to placeholder."""
         inc_uri = self.state.gauge_mapping.get('incident', '')
         tra_uri = self.state.gauge_mapping.get('transmitted', '')
 
@@ -177,6 +238,8 @@ class RawDataPage(BaseSHPBPage):
                 idx = combo.findData(uri)
                 if idx >= 0:
                     combo.setCurrentIndex(idx)
+            else:
+                combo.setCurrentIndex(0)
 
     def _save_gauge_selection(self) -> None:
         """Save gauge combo selections to state."""
@@ -184,6 +247,146 @@ class RawDataPage(BaseSHPBPage):
             'incident': self._incident_gauge_combo.currentData() or None,
             'transmitted': self._transmission_gauge_combo.currentData() or None,
         }
+
+    # ------------------------------------------------------------------
+    # DAQ configuration helpers
+    # ------------------------------------------------------------------
+
+    def _create_daq_group(self, signal_key: str) -> QGroupBox:
+        """Create a DAQ Configuration group box with 3 editable fields.
+
+        Uses QuantityValueWidget for the two qudt:QuantityValue properties
+        (ADC Full-Scale, Trigger Threshold) and QSpinBox for the integer
+        property (ADC Bits).
+
+        Args:
+            signal_key: 'incident' or 'transmitted'
+
+        Returns:
+            QGroupBox with ADC Full-Scale, ADC Bits, and Trigger Threshold fields.
+        """
+        group = QGroupBox("DAQ Configuration")
+        form = QFormLayout(group)
+
+        # Resolve voltage units from QUDT manager
+        voltage_units = []
+        if self.qudt_manager:
+            try:
+                voltage_units = self.qudt_manager.get_units_for_quantity_kind(
+                    "http://qudt.org/vocab/quantitykind/Voltage"
+                )
+            except Exception as e:
+                self.logger.warning(f"Could not load voltage units: {e}")
+
+        # ADC Full-Scale Range (QuantityValue, Voltage, default V)
+        adc_fullscale = QuantityValueWidget(
+            default_unit="http://qudt.org/vocab/unit/V",
+            available_units=voltage_units,
+            property_uri=f"{DYN_NS}hasADCFullScale",
+            quantity_kind="http://qudt.org/vocab/quantitykind/Voltage",
+        )
+        adc_fullscale.setValue(10.0)
+        adc_fullscale.setRange(0.1, 100.0)
+        adc_fullscale.setDecimals(1)
+        form.addRow("ADC Full-Scale Range:", adc_fullscale)
+
+        # ADC Bits (xsd:integer — plain QSpinBox)
+        adc_bits = QSpinBox()
+        adc_bits.setRange(8, 32)
+        adc_bits.setValue(16)
+        adc_bits.setSuffix(" bits")
+        form.addRow("ADC Resolution:", adc_bits)
+
+        # Trigger Threshold (QuantityValue, Voltage, default mV)
+        trigger = QuantityValueWidget(
+            default_unit="http://qudt.org/vocab/unit/MilliV",
+            available_units=voltage_units,
+            property_uri=f"{DYN_NS}hasTriggerThreshold",
+            quantity_kind="http://qudt.org/vocab/quantitykind/Voltage",
+        )
+        trigger.setRange(-50000.0, 50000.0)
+        trigger.setValue(-300.0)
+        trigger.setDecimals(1)
+        form.addRow("Trigger Threshold:", trigger)
+
+        # Store references for later access
+        if signal_key == 'incident':
+            self._inc_adc_fullscale = adc_fullscale
+            self._inc_adc_bits = adc_bits
+            self._inc_trigger = trigger
+        else:
+            self._tra_adc_fullscale = adc_fullscale
+            self._tra_adc_bits = adc_bits
+            self._tra_trigger = trigger
+
+        return group
+
+    def _on_gauge_changed(self, signal_key: str) -> None:
+        """Handle gauge combo selection change — show/hide property + DAQ widgets."""
+        if signal_key == 'incident':
+            combo = self._incident_gauge_combo
+            prop_display = self._inc_prop_display
+            daq_group = self._inc_daq_group
+        else:
+            combo = self._transmission_gauge_combo
+            prop_display = self._tra_prop_display
+            daq_group = self._tra_daq_group
+
+        uri = combo.currentData()
+        has_selection = bool(uri)
+
+        prop_display.setVisible(has_selection)
+        daq_group.setVisible(has_selection)
+
+        if has_selection:
+            prop_display.setIndividual(uri)
+        else:
+            prop_display.clear()
+
+    def _save_daq_config(self) -> None:
+        """Save DAQ configuration fields to state.
+
+        QuantityValueWidget.getData() returns a dict with pattern
+        'quantity_value', value, unit, etc.  QSpinBox stores a plain int.
+        """
+        self.state.daq_config = {
+            'incident': {
+                'adc_full_scale': self._inc_adc_fullscale.getData(),
+                'adc_bits': self._inc_adc_bits.value(),
+                'trigger_threshold': self._inc_trigger.getData(),
+            },
+            'transmitted': {
+                'adc_full_scale': self._tra_adc_fullscale.getData(),
+                'adc_bits': self._tra_adc_bits.value(),
+                'trigger_threshold': self._tra_trigger.getData(),
+            },
+        }
+
+    def _restore_daq_config(self) -> None:
+        """Restore DAQ configuration fields from state."""
+        daq = self.state.daq_config or {}
+
+        for key, (fs_w, bits_w, trig_w) in [
+            ('incident', (self._inc_adc_fullscale, self._inc_adc_bits, self._inc_trigger)),
+            ('transmitted', (self._tra_adc_fullscale, self._tra_adc_bits, self._tra_trigger)),
+        ]:
+            cfg = daq.get(key, {})
+
+            fs_data = cfg.get('adc_full_scale')
+            if isinstance(fs_data, dict):
+                fs_w.setData(fs_data)
+            elif fs_data is not None:
+                fs_w.setValue(float(fs_data))
+
+            bits_val = cfg.get('adc_bits')
+            if bits_val is not None:
+                bits_w.setValue(int(bits_val))
+
+            trig_data = cfg.get('trigger_threshold')
+            if isinstance(trig_data, dict):
+                trig_w.setData(trig_data)
+            elif trig_data is not None:
+                trig_w.setValue(float(trig_data))
 
     # ------------------------------------------------------------------
     # Validation graph
@@ -316,6 +519,32 @@ class RawDataPage(BaseSHPBPage):
                 g.add((equipment_node, DYN.hasTransmissionStrainGauge, gauge_ref))
                 g.add((gauge_ref, RDF.type, DYN.StrainGauge))
 
+            # DAQChannelConfig instances (per-channel, per-test)
+            daq = self.state.daq_config or {}
+            for channel, link_prop, suffix in [
+                ('incident', DYN.hasIncidentDAQConfig, '_val_incident_daq'),
+                ('transmitted', DYN.hasTransmissionDAQConfig, '_val_transmitted_daq'),
+            ]:
+                cfg = daq.get(channel, {})
+                if not cfg:
+                    continue
+                daq_form: Dict = {}
+                fs = cfg.get('adc_full_scale')
+                if fs is not None:
+                    daq_form[f"{DYN_NS}hasADCFullScale"] = fs
+                bits = cfg.get('adc_bits')
+                if bits is not None:
+                    daq_form[f"{DYN_NS}hasADCBits"] = bits
+                trig = cfg.get('trigger_threshold')
+                if trig is not None:
+                    daq_form[f"{DYN_NS}hasTriggerThreshold"] = trig
+
+                if daq_form:
+                    daq_ref = writer.create_single_instance(
+                        g, daq_form, f"{DYN_NS}DAQChannelConfig", suffix
+                    )
+                    g.add((equipment_node, link_prop, daq_ref))
+
             return g
 
         except Exception as e:
@@ -399,3 +628,4 @@ class RawDataPage(BaseSHPBPage):
             self.state.sampling_interval = data.get('sampling_interval')
             self.state.total_samples = data['total_samples']
         self._save_gauge_selection()
+        self._save_daq_config()

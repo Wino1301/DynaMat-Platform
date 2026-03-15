@@ -2,7 +2,6 @@
 RDF Type Conversion Utilities
 
 Provides functions for converting Python types to RDF Literals with explicit XSD datatypes.
-Extracted from SHPBTestMetadata for reuse across the io module.
 """
 
 from typing import Any, Dict, Optional, Union

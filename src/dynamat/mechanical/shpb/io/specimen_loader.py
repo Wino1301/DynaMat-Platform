@@ -248,7 +248,8 @@ class SpecimenLoader:
         material_props = ['hasMaterial', 'hasStructure', 'hasShape']
         dimension_props = [
             'hasOriginalHeight', 'hasOriginalDiameter', 'hasOriginalCrossSection',
-            'hasFinalHeight', 'hasFinalDiameter', 'hasFinalCrossSection'
+            'hasFinalHeight', 'hasFinalDiameter', 'hasFinalCrossSection',
+            'hasFinalLength',
         ]
         manufacturing_props = [
             'hasManufacturingMethod', 'hasManufacturedDate',
@@ -309,7 +310,7 @@ class SpecimenLoader:
                 OPTIONAL {{ <{material_uri}> dyn:hasAlloyDesignation ?alloyDesignation }}
             }}
             """
-            material_results = self.query_builder.sparql.execute_query(material_query)
+            material_results = self.sparql.execute_query(material_query)
             if material_results:
                 specimen_data['material']['materialName'] = str(material_results[0].get('materialName', ''))
                 specimen_data['material']['materialCode'] = str(material_results[0].get('materialCode', ''))
@@ -440,6 +441,61 @@ class SpecimenLoader:
             # Return just the value
             return value
 
+    def get_property_uncertainty(
+        self,
+        individual_uri: str,
+        property_name: str
+    ) -> Optional[float]:
+        """
+        Get qudt:standardUncertainty from a QuantityValue blank node.
+
+        Queries the RDF graph for the uncertainty value attached to a
+        QuantityValue property on the given individual.
+
+        Args:
+            individual_uri: URI of the individual (e.g., "dyn:StrainGauge_SHPB_001")
+            property_name: Property to extract uncertainty for (e.g., "hasGaugeFactor")
+
+        Returns:
+            Standard uncertainty as float, or None if not found.
+        """
+        # Normalize URIs
+        if not individual_uri.startswith('http'):
+            if individual_uri.startswith('dyn:'):
+                individual_uri = f"{self.ns.DYN}{individual_uri.replace('dyn:', '')}"
+            else:
+                individual_uri = f"{self.ns.DYN}{individual_uri}"
+
+        if not property_name.startswith('dyn:') and not property_name.startswith('http'):
+            property_name = f"dyn:{property_name}"
+
+        query = f"""
+        PREFIX dyn: <{self.ns.DYN}>
+        PREFIX qudt: <http://qudt.org/schema/qudt/>
+
+        SELECT ?unc WHERE {{
+            <{individual_uri}> {property_name} ?qv .
+            ?qv qudt:standardUncertainty ?unc .
+        }}
+        """
+
+        results = self.sparql.execute_query(query)
+        if not results:
+            return None
+
+        value = results[0].get('unc')
+        if value is not None:
+            if hasattr(value, 'toPython'):
+                value = value.toPython()
+            if isinstance(value, Decimal):
+                value = float(value)
+            elif isinstance(value, (int, float)):
+                value = float(value)
+            else:
+                return None
+            return value if value > 0 else None
+        return None
+
     def get_multiple_properties(
         self,
         individual_uri: str,
@@ -491,7 +547,7 @@ class SpecimenLoader:
         parameters from equipment individuals referenced in test metadata.
 
         Args:
-            test_metadata: SHPBTestMetadata instance with equipment URIs
+            test_metadata: Object with equipment URIs (striker_bar_uri, incident_bar_uri, etc.)
 
         Returns:
             Dictionary with complete equipment configuration:
@@ -517,24 +573,15 @@ class SpecimenLoader:
             }
 
         Example:
-            >>> from dynamat.mechanical.shpb.io import SHPBTestMetadata, SpecimenLoader
+            >>> from dynamat.mechanical.shpb.io import SpecimenLoader
             >>> from dynamat.ontology import OntologyManager
             >>>
             >>> manager = OntologyManager()
             >>> loader = SpecimenLoader(manager)
             >>> loader.load_specimen_files()
             >>>
-            >>> metadata = SHPBTestMetadata(
-            ...     test_id="TEST_001",
-            ...     incident_bar_uri="dyn:IncidentBar_C350_6ft",
-            ...     transmission_bar_uri="dyn:TransmissionBar_C350_6ft",
-            ...     striker_bar_uri="dyn:StrikerBar_C350_2ft",
-            ...     incident_strain_gauge_uri="dyn:StrainGauge_INC_SG1",
-            ...     transmission_strain_gauge_uri="dyn:StrainGauge_TRA_SG1",
-            ...     # ... other required fields
-            ... )
-            >>>
-            >>> equipment = loader.get_shpb_equipment_properties(metadata)
+            >>> # Any object with the required URI attributes works
+            >>> equipment = loader.get_shpb_equipment_properties(state)
             >>> print(f"Incident bar cross-section: {equipment['incident_bar']['cross_section']} mm²")
             >>> print(f"Wave speed: {equipment['incident_bar']['wave_speed']} m/s")
         """
@@ -611,21 +658,48 @@ class SpecimenLoader:
         # Extract incident strain gauge properties
         logger.debug(f"Extracting incident gauge properties: {test_metadata.incident_strain_gauge_uri}")
         inc_gauge = self.get_multiple_properties(test_metadata.incident_strain_gauge_uri, gauge_props)
+
+        # Extract gauge uncertainties
+        inc_uncertainties = {}
+        for prop_name, unc_key in [
+            ('hasGaugeFactor', 'gauge_factor_unc'),
+            ('hasGaugeResistance', 'gauge_resistance_unc'),
+            ('hasCalibrationVoltage', 'cal_voltage_unc'),
+            ('hasCalibrationResistance', 'cal_resistance_unc'),
+        ]:
+            unc = self.get_property_uncertainty(test_metadata.incident_strain_gauge_uri, prop_name)
+            if unc is not None:
+                inc_uncertainties[unc_key] = unc
+
         equipment['incident_gauge'] = {
             'uri': test_metadata.incident_strain_gauge_uri,
             'gauge_factor': inc_gauge.get('hasGaugeFactor'),
             'gauge_resistance': inc_gauge.get('hasGaugeResistance'),
-            'distance_from_specimen': inc_gauge.get('hasDistanceFromSpecimen')
+            'distance_from_specimen': inc_gauge.get('hasDistanceFromSpecimen'),
+            'uncertainties': inc_uncertainties if inc_uncertainties else None,
         }
 
         # Extract transmission strain gauge properties
         logger.debug(f"Extracting transmission gauge properties: {test_metadata.transmission_strain_gauge_uri}")
         tra_gauge = self.get_multiple_properties(test_metadata.transmission_strain_gauge_uri, gauge_props)
+
+        tra_uncertainties = {}
+        for prop_name, unc_key in [
+            ('hasGaugeFactor', 'gauge_factor_unc'),
+            ('hasGaugeResistance', 'gauge_resistance_unc'),
+            ('hasCalibrationVoltage', 'cal_voltage_unc'),
+            ('hasCalibrationResistance', 'cal_resistance_unc'),
+        ]:
+            unc = self.get_property_uncertainty(test_metadata.transmission_strain_gauge_uri, prop_name)
+            if unc is not None:
+                tra_uncertainties[unc_key] = unc
+
         equipment['transmission_gauge'] = {
             'uri': test_metadata.transmission_strain_gauge_uri,
             'gauge_factor': tra_gauge.get('hasGaugeFactor'),
             'gauge_resistance': tra_gauge.get('hasGaugeResistance'),
-            'distance_from_specimen': tra_gauge.get('hasDistanceFromSpecimen')
+            'distance_from_specimen': tra_gauge.get('hasDistanceFromSpecimen'),
+            'uncertainties': tra_uncertainties if tra_uncertainties else None,
         }
 
         logger.info(f"Extracted SHPB equipment properties for {test_metadata.test_id}")
