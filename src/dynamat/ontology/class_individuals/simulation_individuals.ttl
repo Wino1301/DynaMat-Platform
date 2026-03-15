@@ -4,6 +4,9 @@
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix dc: <http://purl.org/dc/terms/> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
 
 # =============================================================================
 # DynaMat Platform - Simulation Individual Instances
@@ -22,6 +25,122 @@ dyn:LSDYNA_R14 rdf:type owl:NamedIndividual, dyn:SoftwareModel ;
     dyn:hasSoftwareType "Explicit FEA"@en ;
     dyn:hasDescription "Latest LS-DYNA explicit finite element analysis software for dynamic simulations"@en .
 
+
+#################################################################
+#    Material Model Individuals with Parameters
+#################################################################
+
+# Johnson-Cook Material Models (with specific parameters)
+dyn:JohnsonCook_Al6061 rdf:type owl:NamedIndividual, dyn:MaterialModel ;
+    rdfs:label "Johnson-Cook Al6061"@en ;
+    dyn:hasName "Johnson-Cook Model for Al6061-T6"@en ;
+    dyn:hasModelType "Johnson-Cook"@en ;
+    dyn:hasDescription "Johnson-Cook plasticity model for Al6061-T6 aluminum"@en ;
+    dyn:hasValidationStatus "Validated"@en ;
+    # Johnson-Cook Parameters (density, elastic modulus, A, B, C, n, m)
+    dyn:hasDensity [
+        a qudt:QuantityValue ;
+        qudt:numericValue "2700.0"^^xsd:double ;
+        qudt:unit unit:KiloGM-PER-M3 ;
+        qudt:hasQuantityKind qkdv:Density
+    ] ;
+    dyn:hasElasticModulus [
+        a qudt:QuantityValue ;
+        qudt:numericValue "68900.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasJC_A 276.0e6 ;             # Pa - Yield strength
+    dyn:hasJC_B 426.0e6 ;             # Pa - Hardening modulus
+    dyn:hasJC_C 0.0220 ;              # Strain rate constant
+    dyn:hasJC_n 0.73 ;                # Hardening exponent
+    dyn:hasJC_m 1.70 .                # Temperature exponent
+
+dyn:JohnsonCook_SS316L rdf:type owl:NamedIndividual, dyn:MaterialModel ;
+    rdfs:label "Johnson-Cook SS316L"@en ;
+    dyn:hasName "Johnson-Cook Model for SS316L"@en ;
+    dyn:hasModelType "Johnson-Cook"@en ;
+    dyn:hasDescription "Johnson-Cook plasticity model for SS316L stainless steel"@en ;
+    dyn:hasValidationStatus "Validated"@en ;
+    # Johnson-Cook Parameters
+    dyn:hasDensity [
+        a qudt:QuantityValue ;
+        qudt:numericValue "8000.0"^^xsd:double ;
+        qudt:unit unit:KiloGM-PER-M3 ;
+        qudt:hasQuantityKind qkdv:Density
+    ] ;
+    dyn:hasElasticModulus [
+        a qudt:QuantityValue ;
+        qudt:numericValue "200000.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasJC_A 310.0e6 ;             # Pa - Yield strength
+    dyn:hasJC_B 1000.0e6 ;            # Pa - Hardening modulus
+    dyn:hasJC_C 0.0700 ;              # Strain rate constant
+    dyn:hasJC_n 0.65 ;                # Hardening exponent
+    dyn:hasJC_m 1.00 .                # Temperature exponent
+
+# Elastic Material Models (density and elastic modulus only)
+dyn:Elastic_Al6061 rdf:type owl:NamedIndividual, dyn:MaterialModel ;
+    rdfs:label "Elastic Al6061"@en ;
+    dyn:hasName "Linear Elastic Model for Al6061"@en ;
+    dyn:hasModelType "Linear Elastic"@en ;
+    dyn:hasDescription "Linear elastic model for Al6061 aluminum"@en ;
+    dyn:hasValidationStatus "Validated"@en ;
+    # Elastic Parameters
+    dyn:hasDensity [
+        a qudt:QuantityValue ;
+        qudt:numericValue "2700.0"^^xsd:double ;
+        qudt:unit unit:KiloGM-PER-M3 ;
+        qudt:hasQuantityKind qkdv:Density
+    ] ;
+    dyn:hasElasticModulus [
+        a qudt:QuantityValue ;
+        qudt:numericValue "68900.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] .
+
+dyn:Elastic_SS316L rdf:type owl:NamedIndividual, dyn:MaterialModel ;
+    rdfs:label "Elastic SS316L"@en ;
+    dyn:hasName "Linear Elastic Model for SS316L"@en ;
+    dyn:hasModelType "Linear Elastic"@en ;
+    dyn:hasDescription "Linear elastic model for SS316L stainless steel"@en ;
+    dyn:hasValidationStatus "Validated"@en ;
+    # Elastic Parameters
+    dyn:hasDensity [
+        a qudt:QuantityValue ;
+        qudt:numericValue "8000.0"^^xsd:double ;
+        qudt:unit unit:KiloGM-PER-M3 ;
+        qudt:hasQuantityKind qkdv:Density
+    ] ;
+    dyn:hasElasticModulus [
+        a qudt:QuantityValue ;
+        qudt:numericValue "200000.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] .
+
+dyn:Elastic_SteelC350 rdf:type owl:NamedIndividual, dyn:MaterialModel ;
+    rdfs:label "Elastic Steel C350"@en ;
+    dyn:hasName "Linear Elastic Model for Steel C350"@en ;
+    dyn:hasModelType "Linear Elastic"@en ;
+    dyn:hasDescription "Linear elastic model for C350 steel bars"@en ;
+    dyn:hasValidationStatus "Validated"@en ;
+    # Elastic Parameters
+    dyn:hasDensity [
+        a qudt:QuantityValue ;
+        qudt:numericValue "7870.0"^^xsd:double ;
+        qudt:unit unit:KiloGM-PER-M3 ;
+        qudt:hasQuantityKind qkdv:Density
+    ] ;
+    dyn:hasElasticModulus [
+        a qudt:QuantityValue ;
+        qudt:numericValue "200000.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] .
 
 #################################################################
 #    Finite Element Mesh Individual (Example for Standard Specimen)

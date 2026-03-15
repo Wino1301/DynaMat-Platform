@@ -4713,8 +4713,8 @@
       "symbol": "#",
       "label": "Number",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
-        "http://qudt.org/vocab/quantitykind/Dimensionless"
+        "http://qudt.org/vocab/quantitykind/Dimensionless",
+        "http://qudt.org/vocab/quantitykind/DimensionlessRatio"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -6449,8 +6449,8 @@
       "symbol": "\u4e00",
       "label": "Unitless",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
-        "http://qudt.org/vocab/quantitykind/Dimensionless"
+        "http://qudt.org/vocab/quantitykind/Dimensionless",
+        "http://qudt.org/vocab/quantitykind/DimensionlessRatio"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0

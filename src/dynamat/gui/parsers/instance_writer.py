@@ -39,6 +39,9 @@ class InstanceWriter:
         self.QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
         self.PROV = Namespace("http://www.w3.org/ns/prov#")
         self.DC_ELEMENTS = Namespace("http://purl.org/dc/elements/1.1/")
+        # W3C DQV / OA namespaces (for ScienceTrustCard metrics)
+        self.DQV = Namespace("http://www.w3.org/ns/dqv#")
+        self.OA = Namespace("http://www.w3.org/ns/oa#")
 
         # Initialize SHACL validator
         self.validator = SHACLValidator(ontology_manager)
@@ -105,13 +108,23 @@ class InstanceWriter:
             raise
 
     def _validate_instance_graph(self, graph: Graph, skip_validation: bool = False) -> ValidationResult:
-        """Validate RDF instance graph with SHACL shapes."""
+        """Validate RDF instance graph with SHACL shapes.
+
+        Builds a temporary validation graph that includes rdf:type triples
+        from the ontology for any URIs referenced in the data graph.  This
+        lets sh:class constraints (e.g. ``sh:class dqv:Metric``) resolve
+        without merging the full ontology (which would trigger shapes on
+        every template individual).
+        """
         if skip_validation:
             logger.debug("SHACL validation skipped (skip_validation=True)")
             return ValidationResult(conforms=True, raw_report="Validation skipped")
 
+        # Build validation graph with injected type declarations
+        validation_graph = self._build_validation_graph(graph)
+
         logger.info("Running SHACL validation on instance graph...")
-        validation_result = self.validator.validate(graph)
+        validation_result = self.validator.validate(validation_graph)
 
         # Log validation summary
         if validation_result.conforms:
@@ -120,6 +133,29 @@ class InstanceWriter:
             logger.warning(f"SHACL validation found issues: {validation_result.get_summary()}")
 
         return validation_result
+
+    def _build_validation_graph(self, data_graph: Graph) -> Graph:
+        """Create a validation-only graph with referenced type declarations.
+
+        Copies data_graph and adds ``?uri rdf:type ?type`` triples from the
+        ontology for every URI that appears as an object in the data graph.
+        The original data_graph is NOT modified, so saved output stays clean.
+        """
+        ont_graph = getattr(self.ontology, 'graph', None)
+        if not ont_graph:
+            return data_graph
+
+        val_graph = Graph()
+        for triple in data_graph:
+            val_graph.add(triple)
+
+        # Inject rdf:type triples for referenced URIs
+        for _s, _p, o in data_graph:
+            if isinstance(o, URIRef):
+                for _, _, type_uri in ont_graph.triples((o, RDF.type, None)):
+                    val_graph.add((o, RDF.type, type_uri))
+
+        return val_graph
 
     def _convert_to_rdf_value(self, value: Any) -> Union[URIRef, Literal]:
         """Convert Python/form value to RDF value.
@@ -190,6 +226,8 @@ class InstanceWriter:
             graph.bind("qkdv", self.QKDV)
             graph.bind("prov", self.PROV)
             graph.bind("dce", self.DC_ELEMENTS)
+            graph.bind("dqv", self.DQV)
+            graph.bind("oa", self.OA)
 
     def _create_instance_uri(self, instance_id: str) -> str:
         """Create full URI for instance from ID."""
@@ -210,6 +248,12 @@ class InstanceWriter:
                 return URIRef(self.QKDV[local])
             elif prefix == "gui":
                 return URIRef(self.GUI[local])
+            elif prefix == "dqv":
+                return URIRef(self.DQV[local])
+            elif prefix == "oa":
+                return URIRef(self.OA[local])
+            elif prefix == "skos":
+                return URIRef(Namespace("http://www.w3.org/2004/02/skos/core#")[local])
             else:
                 return URIRef(uri_string)
         else:
@@ -221,7 +265,68 @@ class InstanceWriter:
 
     def _is_measurement_dict(self, value: Any) -> bool:
         """Check if value is a measurement dictionary from QuantityValueWidget."""
-        return isinstance(value, dict) and 'value' in value
+        return isinstance(value, dict) and 'value' in value and value.get('pattern') != 'quality_measurement'
+
+    def _is_quality_measurement_dict(self, value: Any) -> bool:
+        """Check if value is a DQV QualityMeasurement dict from MetricsBridge."""
+        return isinstance(value, dict) and value.get('pattern') == 'quality_measurement'
+
+    def _is_quality_annotation_dict(self, value: Any) -> bool:
+        """Check if value is a DQV QualityAnnotation dict from MetricsBridge."""
+        return isinstance(value, dict) and value.get('pattern') == 'quality_annotation'
+
+    def _create_quality_measurement(self, graph: Graph, value_dict: dict) -> BNode:
+        """Create a dqv:QualityMeasurement BNode from a metric dict.
+
+        Dict keys: pattern, metric (URI), value (numeric), computed_on (URI),
+                   unit (URI, optional), uncertainty (float, optional),
+                   window (str, optional)
+
+        Returns:
+            BNode representing the QualityMeasurement
+        """
+        bnode = BNode()
+        graph.add((bnode, RDF.type, self.DQV.QualityMeasurement))
+        metric_ref = self._resolve_uri(value_dict['metric'])
+        graph.add((bnode, self.DQV.isMeasurementOf, metric_ref))
+        # Declare metric individual type so SHACL sh:class dqv:Metric is satisfied
+        graph.add((metric_ref, RDF.type, self.DQV.Metric))
+        graph.add((bnode, self.DQV.value,
+                   Literal(float(value_dict['value']), datatype=XSD.double)))
+
+        if value_dict.get('computed_on'):
+            graph.add((bnode, self.DQV.computedOn,
+                       self._resolve_uri(value_dict['computed_on'])))
+        if value_dict.get('unit'):
+            graph.add((bnode, self.QUDT.unit,
+                       self._resolve_uri(value_dict['unit'])))
+        if value_dict.get('uncertainty') is not None:
+            graph.add((bnode, self.QUDT.standardUncertainty,
+                       Literal(float(value_dict['uncertainty']), datatype=XSD.double)))
+        if value_dict.get('window'):
+            graph.add((bnode, self.DYN.windowSpec,
+                       Literal(value_dict['window'], datatype=XSD.string)))
+        return bnode
+
+    def _create_quality_certificate(self, graph: Graph, value_dict: dict) -> BNode:
+        """Create a dqv:QualityCertificate BNode from a fitness annotation dict.
+
+        Dict keys: pattern, target (URI), body (URI),
+                   motivation (URI, default dqv:qualityAssessment)
+
+        Returns:
+            BNode representing the QualityCertificate
+        """
+        bnode = BNode()
+        graph.add((bnode, RDF.type, self.DQV.QualityCertificate))
+        graph.add((bnode, self.OA.hasTarget,
+                   self._resolve_uri(value_dict['target'])))
+        graph.add((bnode, self.OA.hasBody,
+                   self._resolve_uri(value_dict['body'])))
+        motivation = value_dict.get('motivation', 'dqv:qualityAssessment')
+        graph.add((bnode, self.OA.motivatedBy,
+                   self._resolve_uri(motivation)))
+        return bnode
 
     def _create_quantity_value(self, graph: Graph, value_dict: dict,
                                property_uri: str = None) -> BNode:
@@ -349,7 +454,7 @@ class InstanceWriter:
         Look up qudt:hasQuantityKind annotation for a property from the ontology.
 
         Used as fallback when the measurement dict doesn't include quantity_kind
-        (e.g., programmatic paths like SHPBTestMetadata).
+        (e.g., programmatic paths without GUI forms).
 
         Args:
             property_uri: Full or prefixed property URI
@@ -461,7 +566,21 @@ class InstanceWriter:
             # Handle multi-valued properties (lists)
             if isinstance(value, list):
                 for item in value:
-                    if item is not None and item != "":
+                    if item is None or item == "":
+                        continue
+                    if self._is_quality_measurement_dict(item):
+                        bnode = self._create_quality_measurement(graph, item)
+                        graph.add((instance_ref, property_ref, bnode))
+                    elif self._is_quality_annotation_dict(item):
+                        bnode = self._create_quality_certificate(graph, item)
+                        graph.add((instance_ref, property_ref, bnode))
+                    elif self._is_measurement_dict(item):
+                        try:
+                            bnode = self._create_quantity_value(graph, item, property_uri)
+                            graph.add((instance_ref, property_ref, bnode))
+                        except (ValueError, TypeError) as exc:
+                            logger.debug(f"Skipping incomplete QuantityValue in list for {property_uri}: {exc}")
+                    else:
                         rdf_value = self._convert_to_rdf_value(item)
                         graph.add((instance_ref, property_ref, rdf_value))
                 logger.debug(f"Added {len(value)} values for multi-valued property {property_uri}")
@@ -605,7 +724,21 @@ class InstanceWriter:
                     # Handle multi-valued properties (lists from multi-select widgets)
                     if isinstance(new_value, list):
                         for item in new_value:
-                            if item is not None and item != "":
+                            if item is None or item == "":
+                                continue
+                            if self._is_quality_measurement_dict(item):
+                                bnode = self._create_quality_measurement(graph, item)
+                                graph.add((instance_ref, property_ref, bnode))
+                            elif self._is_quality_annotation_dict(item):
+                                bnode = self._create_quality_certificate(graph, item)
+                                graph.add((instance_ref, property_ref, bnode))
+                            elif self._is_measurement_dict(item):
+                                try:
+                                    bnode = self._create_quantity_value(graph, item, property_uri)
+                                    graph.add((instance_ref, property_ref, bnode))
+                                except (ValueError, TypeError) as exc:
+                                    logger.debug(f"Skipping incomplete QuantityValue in list for {property_uri}: {exc}")
+                            else:
                                 rdf_value = self._convert_to_rdf_value(item)
                                 graph.add((instance_ref, property_ref, rdf_value))
                         logger.debug(f"Updated with {len(new_value)} values for multi-valued property {property_uri}")
