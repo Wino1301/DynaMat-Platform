@@ -139,12 +139,23 @@ class TukeyWindowPage(BaseSHPBPage):
         """Initialize page when it becomes current."""
         super().initializePage()
 
+        # Clear stale visual state from any previous analysis run
+        self._clear_display()
+
         # Restore parameters from state
         self._restore_params()
 
         # If already applied, show results
         if self.state.tapered_pulses:
             self._update_display()
+
+    def _clear_display(self) -> None:
+        """Reset statistics labels and plot."""
+        self.taper_label.setText("--")
+        self.energy_label.setText("--")
+        if self.plot_widget:
+            self.plot_widget.clear()
+            self.plot_widget.refresh()
 
     def validatePage(self) -> bool:
         """Validate before allowing Next.

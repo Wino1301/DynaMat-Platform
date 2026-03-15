@@ -15,18 +15,6 @@
 #    Data Collection Equipment Individuals
 #################################################################
 
-# Digital Acquisition Systems
-dyn:DAQ_HighSpeed rdf:type owl:NamedIndividual, dyn:DataAcquisitionSystem ;
-    rdfs:label "High-Speed DAQ System"@en ;
-    dyn:hasName "NI PXIe-6366 High-Speed DAQ"@en ;
-    dyn:hasModel "PXIe-6366"@en ;
-    dyn:hasManufacturer "National Instruments"@en ;
-    dyn:hasSamplingRate 2000000.0 ;
-    dyn:hasResolution 16 ;
-    dyn:hasChannelCount 8 ;
-    dyn:hasInputRange 10.0 ;
-    dyn:hasDescription "High-speed data acquisition for SHPB testing"@en .
-
 # Imaging Equipment
 dyn:OpticalMicroscope_Zeiss rdf:type owl:NamedIndividual, dyn:ImagingEquipment ;
     rdfs:label "Zeiss Optical Microscope"@en ;

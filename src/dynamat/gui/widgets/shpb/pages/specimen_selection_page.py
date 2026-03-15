@@ -386,8 +386,11 @@ class SpecimenSelectionPage(BaseSHPBPage):
             # When the specimen changes, reset flags and downstream state
             # so validatePage re-checks for a previous test on the new
             # specimen and stale form data does not leak forward.
+            # Also clear cumulative validation graphs so stale page graphs
+            # from a prior analysis don't contaminate the new one.
             if specimen_uri != self.state.specimen_uri:
                 self.state._loaded_from_previous = False
+                self.state.page_graphs = {}
                 self.state.reset_from_stage(2)
 
             # Load full specimen data if not already loaded

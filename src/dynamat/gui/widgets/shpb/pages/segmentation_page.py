@@ -128,6 +128,9 @@ class SegmentationPage(BaseSHPBPage):
         """Initialize page when it becomes current."""
         super().initializePage()
 
+        # Clear stale visual state from any previous analysis run
+        self._clear_display()
+
         # Restore parameters from state
         self._restore_params()
 
@@ -135,6 +138,16 @@ class SegmentationPage(BaseSHPBPage):
         if self.state.has_segmented_pulses():
             self._update_results_display()
             self._update_plot()
+
+    def _clear_display(self) -> None:
+        """Reset result labels, shift labels, and plot."""
+        for pulse_type in ['incident', 'transmitted', 'reflected']:
+            self.result_labels[pulse_type].setText("Not segmented")
+            self.result_labels[pulse_type].setStyleSheet("color: gray;")
+            self.shift_labels[pulse_type].setText("--")
+        if self.plot_widget:
+            self.plot_widget.clear()
+            self.plot_widget.refresh()
 
     def validatePage(self) -> bool:
         """Validate before allowing Next."""

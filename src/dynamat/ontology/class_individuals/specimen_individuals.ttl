@@ -4,6 +4,9 @@
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix dc: <http://purl.org/dc/terms/> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
 
 # =============================================================================
 # DynaMat Platform - Specimen Supporting Individuals
@@ -210,10 +213,30 @@ dyn:Batch_A356_001_CastMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatchI
     dyn:hasMaterial dyn:A356 ;
     dyn:hasCreationDate "2025-01-15"^^xsd:date ;
     dyn:hasManufacturingMethod dyn:Casting, dyn:Machining ;
-    dyn:hasMoltenMetalTemperature 700.0 ;
-    dyn:hasMoldTemperature 23.0 ;
-    dyn:hasCastCoolingDuration 30.0 ;
-    dyn:hasMachiningTolerance 0.01 .
+    dyn:hasMoltenMetalTemperature [
+        a qudt:QuantityValue ;
+        qudt:numericValue "700.0"^^xsd:double ;
+        qudt:unit unit:DEG_C ;
+        qudt:hasQuantityKind qkdv:MeltingPoint
+    ] ;
+    dyn:hasMoldTemperature [
+        a qudt:QuantityValue ;
+        qudt:numericValue "23.0"^^xsd:double ;
+        qudt:unit unit:DEG_C ;
+        qudt:hasQuantityKind qkdv:MeltingPoint
+    ] ;
+    dyn:hasCastCoolingDuration [
+        a qudt:QuantityValue ;
+        qudt:numericValue "30.0"^^xsd:double ;
+        qudt:unit unit:MIN ;
+        qudt:hasQuantityKind qkdv:Time
+    ] ;
+    dyn:hasMachiningTolerance [
+        a qudt:QuantityValue ;
+        qudt:numericValue "0.01"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length
+    ] .
 
 dyn:Batch_SS316_001_Machined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
     rdfs:label "Batch SS316-2025-01  Machined"@en ;
@@ -223,7 +246,12 @@ dyn:Batch_SS316_001_Machined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
     dyn:hasMaterial dyn:SS316 ;
     dyn:hasCreationDate "2025-01-15"^^xsd:date ;
     dyn:hasManufacturingMethod dyn:Machining ;
-    dyn:hasMachiningTolerance 0.01 .
+    dyn:hasMachiningTolerance [
+        a qudt:QuantityValue ;
+        qudt:numericValue "0.01"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length
+    ] .
 
 dyn:Batch_SS316_002_PrintMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
     rdfs:label "Batch SS316-2025-02 (Print + Machined)"@en ;
@@ -233,9 +261,19 @@ dyn:Batch_SS316_002_PrintMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatc
     dyn:hasMaterial dyn:SS316 ;
     dyn:hasCreationDate "2025-01-15"^^xsd:date ;
     dyn:hasManufacturingMethod dyn:3DPrinting, dyn:Machining ;
-    dyn:hasBuildOrientation dyn:DiagonalOrientation45;
-    dyn:hasLayerThickness "60"^^xsd:double;
-    dyn:hasMachiningTolerance 0.01 .
+    dyn:hasBuildOrientation dyn:DiagonalOrientation45 ;
+    dyn:hasLayerThickness [
+        a qudt:QuantityValue ;
+        qudt:numericValue "60.0"^^xsd:double ;
+        qudt:unit unit:MicroM ;
+        qudt:hasQuantityKind qkdv:Length
+    ] ;
+    dyn:hasMachiningTolerance [
+        a qudt:QuantityValue ;
+        qudt:numericValue "0.01"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length
+    ] .
 
 dyn:Batch_SS316A356_2025_PrintCastedMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
     rdfs:label "Batch SS316-A356-2025-General (PrintCasted + Machined)"@en ;
@@ -245,12 +283,37 @@ dyn:Batch_SS316A356_2025_PrintCastedMachined rdf:type owl:NamedIndividual, dyn:S
     dyn:hasMaterial dyn:SS316_A356 ;
     dyn:hasCreationDate "2025-01-15"^^xsd:date ;
     dyn:hasManufacturingMethod dyn:3DPrinting, dyn:Machining, dyn:Casting ;
-    dyn:hasMoltenMetalTemperature 700.0 ;
-    dyn:hasMoldTemperature 23.0 ;
-    dyn:hasCastCoolingDuration 30.0 ;
-    dyn:hasBuildOrientation dyn:DiagonalOrientation45;
-    dyn:hasLayerThickness "60"^^xsd:double;
-    dyn:hasMachiningTolerance 0.01 .
+    dyn:hasMoltenMetalTemperature [
+        a qudt:QuantityValue ;
+        qudt:numericValue "700.0"^^xsd:double ;
+        qudt:unit unit:DEG_C ;
+        qudt:hasQuantityKind qkdv:MeltingPoint
+    ] ;
+    dyn:hasMoldTemperature [
+        a qudt:QuantityValue ;
+        qudt:numericValue "23.0"^^xsd:double ;
+        qudt:unit unit:DEG_C ;
+        qudt:hasQuantityKind qkdv:MeltingPoint
+    ] ;
+    dyn:hasCastCoolingDuration [
+        a qudt:QuantityValue ;
+        qudt:numericValue "30.0"^^xsd:double ;
+        qudt:unit unit:MIN ;
+        qudt:hasQuantityKind qkdv:Time
+    ] ;
+    dyn:hasBuildOrientation dyn:DiagonalOrientation45 ;
+    dyn:hasLayerThickness [
+        a qudt:QuantityValue ;
+        qudt:numericValue "60.0"^^xsd:double ;
+        qudt:unit unit:MicroM ;
+        qudt:hasQuantityKind qkdv:Length
+    ] ;
+    dyn:hasMachiningTolerance [
+        a qudt:QuantityValue ;
+        qudt:numericValue "0.01"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length
+    ] .
 
 #################################################################
 #    Characterization Groups (Placeholder for testing)

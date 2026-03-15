@@ -361,10 +361,10 @@ dyn:hasFilterType rdf:type owl:DatatypeProperty ,
 
 
 ###  https://dynamat.utep.edu/ontology#hasFilterFrequency
-dyn:hasFilterFrequency rdf:type owl:DatatypeProperty ,
+dyn:hasFilterFrequency rdf:type owl:ObjectProperty ,
                                 owl:FunctionalProperty ;
                        rdfs:domain dyn:DataSeries ;
-                       rdfs:range xsd:double ;
+                       rdfs:range qudt:QuantityValue ;
                        qudt:hasQuantityKind qkdv:Frequency ;
                        rdfs:comment "Cutoff frequency for applied filter"@en ;
                        rdfs:label "Filter Frequency"@en ;
@@ -442,10 +442,10 @@ dyn:hasSegmentShift rdf:type owl:DatatypeProperty ,
 
 
 ###  https://dynamat.utep.edu/ontology#hasSamplingInterval
-dyn:hasSamplingInterval rdf:type owl:DatatypeProperty ,
+dyn:hasSamplingInterval rdf:type owl:ObjectProperty ,
                                  owl:FunctionalProperty ;
                         rdfs:domain dyn:DataSeries ;
-                        rdfs:range xsd:double ;
+                        rdfs:range qudt:QuantityValue ;
                         qudt:hasQuantityKind qkdv:Time ;
                         rdfs:comment "Time interval between consecutive data points in the series"@en ;
                         rdfs:label "Sampling Interval"@en ;

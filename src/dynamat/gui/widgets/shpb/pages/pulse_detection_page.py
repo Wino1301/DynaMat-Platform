@@ -131,6 +131,9 @@ class PulseDetectionPage(BaseSHPBPage):
         """Initialize page when it becomes current."""
         super().initializePage()
 
+        # Clear stale visual state from any previous analysis run
+        self._clear_display()
+
         # Restore parameters from state
         self._restore_params()
 
@@ -145,6 +148,12 @@ class PulseDetectionPage(BaseSHPBPage):
         if self.state.has_detected_pulses():
             self._update_results_display()
             self._update_plot()
+
+    def _clear_display(self) -> None:
+        """Reset result labels and detectors to default state."""
+        for pulse_type in ['incident', 'transmitted', 'reflected']:
+            self._update_result_label(pulse_type, None)
+        self.detectors.clear()
 
     def validatePage(self) -> bool:
         """Validate before allowing Next."""

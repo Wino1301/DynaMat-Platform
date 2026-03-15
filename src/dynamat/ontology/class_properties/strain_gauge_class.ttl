@@ -1,0 +1,76 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@base <http://www.w3.org/2002/07/owl#> .
+
+[ rdf:type owl:Ontology
+ ] .
+
+# NOTE: Annotation properties (gui:*, qudt:hasQuantityKind, dyn:hasUnit) are
+# defined in core/annotation_vocabulary.ttl - do not redeclare here.
+
+# NOTE: dyn:StrainGauge class is defined in DynaMat_core.ttl as
+# rdfs:subClassOf dyn:MeasurementEquipment - do not redeclare here.
+
+#################################################################
+#    Strain Gauge Measurement Properties (QuantityValue)
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#hasGaugeFactor
+dyn:hasGaugeFactor rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:StrainGauge ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:NUM" ;
+    rdfs:label "Gauge Factor"@en ;
+    rdfs:comment "Strain gauge sensitivity coefficient (dimensionless). Manufacturer tolerance (typically +/-0.3%) should be recorded as qudt:standardUncertainty on the QuantityValue blank node."@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasGaugeResistance
+dyn:hasGaugeResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:StrainGauge ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Resistance ;
+    dyn:hasUnit "unit:OHM" ;
+    rdfs:label "Gauge Resistance"@en ;
+    rdfs:comment "Nominal resistance of strain gauge"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasCalibrationVoltage
+dyn:hasCalibrationVoltage rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:StrainGauge ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Voltage ;
+    dyn:hasUnit "unit:V" ;
+    rdfs:label "Calibration Voltage"@en ;
+    rdfs:comment "Voltage used for strain gauge shunt calibration"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasCalibrationResistance
+dyn:hasCalibrationResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:StrainGauge ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Resistance ;
+    dyn:hasUnit "unit:OHM" ;
+    rdfs:label "Calibration Resistance"@en ;
+    rdfs:comment "Resistance of shunt calibration resistor"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasDistanceFromSpecimen
+dyn:hasDistanceFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:StrainGauge ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:label "Distance from Specimen"@en ;
+    rdfs:comment "Distance from strain gauge to specimen interface on the bar"@en .
+
+
+### DAQ / ADC properties (hasADCFullScale, hasADCBits, hasTriggerThreshold) moved
+### to daq_channel_config_class.ttl with domain dyn:DAQChannelConfig.

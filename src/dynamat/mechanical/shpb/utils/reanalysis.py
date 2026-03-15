@@ -31,8 +31,8 @@ from typing import Dict, Any, Optional, Tuple, Literal
 
 import numpy as np
 import pandas as pd
-from rdflib import Graph, Namespace, URIRef, Literal as RDFLiteral
-from rdflib.namespace import RDF, XSD
+from rdflib import Graph, Namespace, URIRef
+from rdflib.namespace import RDF
 
 from dynamat.mechanical.shpb.core import (
     PulseDetector,
@@ -41,9 +41,11 @@ from dynamat.mechanical.shpb.core import (
 )
 from dynamat.mechanical.shpb.io import (
     SpecimenLoader,
-    ValidityAssessor,
 )
 from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+from dynamat.mechanical.shpb.metrics import evaluate_all, MetricsResult
+from dynamat.mechanical.shpb.metrics.bridge import metrics_result_to_form_data
+from dynamat.gui.parsers.instance_writer import InstanceWriter
 
 logger = logging.getLogger(__name__)
 
@@ -64,10 +66,10 @@ class SHPBReanalyzer:
     Examples
     --------
     >>> reanalyzer = SHPBReanalyzer(ontology_manager)
-    >>> reanalyzer.load_test("user_data/specimens/DYNML-SS316A356-0050/test.ttl")
+    >>> reanalyzer.load_test("user_data/specimens/DYNML-A356-0001/DYNML_A356_0001_SHPBTest.ttl")
     >>> reanalyzer.update_bar_property('incident', 'wave_speed', 5000.0)
     >>> results = reanalyzer.recalculate(mode='analysis_only')
-    >>> csv_path, ttl_path = reanalyzer.save(version_suffix="_recalibrated")
+    >>> csv_path, ttl_path, validation = reanalyzer.save(version_suffix="_recalibrated")
     """
 
     # DynaMat ontology namespace
@@ -83,7 +85,6 @@ class SHPBReanalyzer:
         self.ontology_manager = ontology_manager
         self.qudt_manager = qudt_manager
         self.specimen_loader = SpecimenLoader(ontology_manager)
-        self.validity_assessor = ValidityAssessor()
 
         # Data storage
         self._test_uri: Optional[str] = None
@@ -108,7 +109,10 @@ class SHPBReanalyzer:
 
         # Results
         self._results: Optional[Dict[str, np.ndarray]] = None
-        self._metrics: Optional[Dict[str, float]] = None
+        self._metrics_result: Optional[MetricsResult] = None
+
+        # RDF serialization (InstanceWriter handles SHACL validation internally)
+        self._instance_writer = InstanceWriter(ontology_manager)
 
         logger.info("SHPBReanalyzer initialized")
 
@@ -242,13 +246,14 @@ class SHPBReanalyzer:
         # Extract equipment URIs from test
         equipment_query = """
         PREFIX dyn: <https://dynamat.utep.edu/ontology#>
-        SELECT ?strikerBar ?incidentBar ?transmissionBar ?incGauge ?trsGauge ?specimen WHERE {
+        SELECT ?strikerBar ?incidentBar ?transmissionBar
+               ?incGauge ?trsGauge ?specimen WHERE {
             ?test dyn:hasStrikerBar ?strikerBar ;
                   dyn:hasIncidentBar ?incidentBar ;
                   dyn:hasTransmissionBar ?transmissionBar ;
-                  dyn:hasStrainGauge ?incGauge, ?trsGauge ;
+                  dyn:hasIncidentStrainGauge ?incGauge ;
+                  dyn:hasTransmissionStrainGauge ?trsGauge ;
                   dyn:performedOn ?specimen .
-            FILTER(?incGauge != ?trsGauge)
         }
         """
         equip_results = list(self._test_graph.query(equipment_query))
@@ -260,14 +265,9 @@ class SHPBReanalyzer:
         striker_uri = str(result[0])
         incident_bar_uri = str(result[1])
         transmission_bar_uri = str(result[2])
+        incident_gauge_uri = str(result[3])
+        transmission_gauge_uri = str(result[4])
         specimen_uri = str(result[5])
-
-        # Identify gauges (incident vs transmission based on naming convention)
-        gauge1, gauge2 = str(result[3]), str(result[4])
-        if '001' in gauge1 or 'INC' in gauge1.upper():
-            incident_gauge_uri, transmission_gauge_uri = gauge1, gauge2
-        else:
-            incident_gauge_uri, transmission_gauge_uri = gauge2, gauge1
 
         # Get bar properties from ontology
         bar_props = ['hasLength', 'hasDiameter', 'hasCrossSection', 'hasMaterial']
@@ -290,9 +290,10 @@ class SHPBReanalyzer:
         incident_props = get_bar_with_material(incident_bar_uri)
         transmission_props = get_bar_with_material(transmission_bar_uri)
 
-        # Get gauge properties
+        # Get gauge properties (including distance for metrics)
         gauge_props = ['hasGaugeFactor', 'hasGaugeResistance',
-                       'hasCalibrationVoltage', 'hasCalibrationResistance']
+                       'hasCalibrationVoltage', 'hasCalibrationResistance',
+                       'hasDistanceFromSpecimen']
         inc_gauge_props = self.specimen_loader.get_multiple_properties(
             incident_gauge_uri, gauge_props)
         trs_gauge_props = self.specimen_loader.get_multiple_properties(
@@ -304,6 +305,35 @@ class SHPBReanalyzer:
             specimen_data['dimensions'].get('hasOriginalCrossSection'))
         specimen_height = extract_numeric_value(
             specimen_data['dimensions'].get('hasOriginalHeight'))
+        specimen_diameter = extract_numeric_value(
+            specimen_data['dimensions'].get('hasOriginalDiameter'))
+        final_height = extract_numeric_value(
+            specimen_data['dimensions'].get('hasFinalHeight'))
+        final_diameter = extract_numeric_value(
+            specimen_data['dimensions'].get('hasFinalDiameter'))
+
+        # Get specimen material properties for metrics evaluation
+        spec_mat_props = {}
+        material_uri = specimen_data['material'].get('hasMaterial')
+        if material_uri:
+            spec_mat_props = self.specimen_loader.get_multiple_properties(
+                material_uri,
+                ['hasDensity', 'hasWaveSpeed', 'hasElasticModulus',
+                 'hasPoissonsRatio', 'hasSpecificHeat',
+                 'hasMaterialName', 'hasMaterialCode'])
+
+        # Infer material class from material name
+        material_class = self._infer_material_class(spec_mat_props)
+
+        # Extract dimension uncertainties from QuantityValue BNodes
+        height_unc = self._get_property_uncertainty(
+            specimen_uri, 'hasOriginalHeight')
+        diameter_unc = self._get_property_uncertainty(
+            specimen_uri, 'hasOriginalDiameter')
+        final_height_unc = self._get_property_uncertainty(
+            specimen_uri, 'hasFinalHeight')
+        final_diameter_unc = self._get_property_uncertainty(
+            specimen_uri, 'hasFinalDiameter')
 
         # Build parameters dictionary
         self._original_params = {
@@ -338,6 +368,19 @@ class SHPBReanalyzer:
                 'uri': specimen_uri,
                 'cross_section': specimen_cross_section,
                 'height': specimen_height,
+                'diameter': specimen_diameter,
+                'final_height': final_height,
+                'final_diameter': final_diameter,
+                'height_unc': height_unc,
+                'diameter_unc': diameter_unc,
+                'final_height_unc': final_height_unc,
+                'final_diameter_unc': final_diameter_unc,
+                'density': spec_mat_props.get('hasDensity'),
+                'wave_speed': spec_mat_props.get('hasWaveSpeed'),
+                'elastic_modulus': spec_mat_props.get('hasElasticModulus'),
+                'poissons_ratio': spec_mat_props.get('hasPoissonsRatio'),
+                'specific_heat': spec_mat_props.get('hasSpecificHeat'),
+                'material_class': material_class,
             },
             'incident_gauge': {
                 'uri': incident_gauge_uri,
@@ -345,6 +388,7 @@ class SHPBReanalyzer:
                 'gauge_resistance': inc_gauge_props.get('hasGaugeResistance'),
                 'calibration_voltage': inc_gauge_props.get('hasCalibrationVoltage'),
                 'calibration_resistance': inc_gauge_props.get('hasCalibrationResistance'),
+                'distance_from_specimen': inc_gauge_props.get('hasDistanceFromSpecimen'),
             },
             'transmission_gauge': {
                 'uri': transmission_gauge_uri,
@@ -352,6 +396,7 @@ class SHPBReanalyzer:
                 'gauge_resistance': trs_gauge_props.get('hasGaugeResistance'),
                 'calibration_voltage': trs_gauge_props.get('hasCalibrationVoltage'),
                 'calibration_resistance': trs_gauge_props.get('hasCalibrationResistance'),
+                'distance_from_specimen': trs_gauge_props.get('hasDistanceFromSpecimen'),
             },
             'test_conditions': {
                 'striker_velocity': self._get_ttl_value('hasStrikerVelocity'),
@@ -391,18 +436,134 @@ class SHPBReanalyzer:
             return float(value)
         return None
 
+    @staticmethod
+    def _infer_material_class(material_props: Dict[str, Any]) -> Optional[str]:
+        """Infer material class from material name/code for metrics evaluation.
+
+        Returns 'metal', 'polymer', 'ceramic', 'composite', or None.
+        """
+        for key in ['hasMaterialName', 'hasMaterialCode']:
+            name = material_props.get(key, '')
+            if name:
+                name_lower = str(name).lower()
+                if any(kw in name_lower for kw in
+                       ['al', 'aluminum', 'aluminium', 'steel', 'ss',
+                        'maraging', 'copper', 'cu', 'titanium', 'ti',
+                        'iron', 'fe', 'nickel', 'ni', 'tungsten']):
+                    return 'metal'
+                if any(kw in name_lower for kw in
+                       ['polymer', 'epoxy', 'nylon', 'peek', 'ptfe',
+                        'polyethylene', 'polycarbonate']):
+                    return 'polymer'
+                if any(kw in name_lower for kw in
+                       ['ceramic', 'alumina', 'zirconia', 'sic', 'si3n4']):
+                    return 'ceramic'
+                if any(kw in name_lower for kw in
+                       ['composite', 'cfrp', 'gfrp', 'fiber']):
+                    return 'composite'
+        return None
+
+    def _get_property_uncertainty(
+        self, individual_uri: str, property_name: str
+    ) -> Optional[float]:
+        """Query qudt:standardUncertainty from a QuantityValue BNode.
+
+        Args:
+            individual_uri: Full URI of the individual (e.g., specimen URI)
+            property_name: Local property name (e.g., 'hasOriginalHeight')
+
+        Returns:
+            Uncertainty as float, or None if not present.
+        """
+        DYN = self.DYN_NS
+        query = f"""
+        PREFIX dyn: <{DYN}>
+        PREFIX qudt: <http://qudt.org/schema/qudt/>
+        SELECT ?unc WHERE {{
+            <{individual_uri}> dyn:{property_name} ?qv .
+            ?qv qudt:standardUncertainty ?unc .
+        }}
+        """
+        try:
+            results = self.specimen_loader.sparql.execute_query(query)
+            if results:
+                value = results[0].get('unc')
+                if value is not None:
+                    if hasattr(value, 'toPython'):
+                        value = value.toPython()
+                    return float(value)
+        except Exception as exc:
+            logger.debug(f"Could not get uncertainty for {property_name}: {exc}")
+        return None
+
+    @staticmethod
+    def _compute_relative_uncertainties(
+        specimen: Dict[str, Any]
+    ) -> Tuple[float, float]:
+        """Compute relative uncertainties for stress and strain from dimension uncertainties.
+
+        Mirrors the wizard's results_page.py logic:
+            area_rel_unc   = 2 * (delta_d / d)   → delta_sigma/sigma
+            height_rel_unc = delta_h / h          → delta_epsilon/epsilon
+
+        Returns:
+            (area_rel_unc, height_rel_unc) tuple of floats (0.0 if unavailable)
+        """
+        area_rel_unc = 0.0
+        diameter = specimen.get('diameter')
+        diameter_unc = specimen.get('diameter_unc')
+        if diameter and diameter > 0 and diameter_unc and diameter_unc > 0:
+            area_rel_unc = 2.0 * (diameter_unc / diameter)
+
+        height_rel_unc = 0.0
+        height = specimen.get('height')
+        height_unc = specimen.get('height_unc')
+        if height and height > 0 and height_unc and height_unc > 0:
+            height_rel_unc = height_unc / height
+
+        return area_rel_unc, height_rel_unc
+
+    @staticmethod
+    def _build_gauge_params_and_uncertainties(
+        gauge: Dict[str, Any]
+    ) -> Tuple[Optional[Dict], Optional[Dict]]:
+        """Build gauge params dict and uncertainties dict from equipment gauge data.
+
+        Args:
+            gauge: Dict with keys like 'gauge_factor', 'gauge_resistance',
+                   'calibration_voltage', 'calibration_resistance',
+                   and optionally 'uncertainties' sub-dict.
+
+        Returns:
+            (gauge_params, gauge_uncertainties) tuple. Either may be None if
+            required values are missing.
+        """
+        if not gauge or not gauge.get('gauge_factor'):
+            return None, None
+
+        gauge_params = {
+            'gauge_res': gauge.get('gauge_resistance'),
+            'gauge_factor': gauge.get('gauge_factor'),
+            'cal_voltage': gauge.get('calibration_voltage'),
+            'cal_resistance': gauge.get('calibration_resistance'),
+        }
+
+        gauge_uncertainties = gauge.get('uncertainties') or None
+
+        return gauge_params, gauge_uncertainties
+
     def _extract_alignment_params(self):
         """Extract alignment parameters from TTL."""
         alignment_query = """
         PREFIX dyn: <https://dynamat.utep.edu/ontology#>
-        SELECT ?kLinear ?weightCorr ?weightU ?weightSR ?weightE
+        SELECT ?kLinear ?weightFBC ?weightCCC ?weightSRCV ?weightNRMSE
                ?tMin ?tMax ?rMin ?rMax ?shiftT ?shiftR ?nPoints WHERE {
             ?test dyn:hasAlignmentParams ?params .
             OPTIONAL { ?params dyn:hasKLinear ?kLinear }
-            OPTIONAL { ?params dyn:hasCorrelationWeight ?weightCorr }
-            OPTIONAL { ?params dyn:hasDisplacementWeight ?weightU }
-            OPTIONAL { ?params dyn:hasStrainRateWeight ?weightSR }
-            OPTIONAL { ?params dyn:hasStrainWeight ?weightE }
+            OPTIONAL { ?params dyn:hasFBCWeight ?weightFBC }
+            OPTIONAL { ?params dyn:hasCCCWeight ?weightCCC }
+            OPTIONAL { ?params dyn:hasSRCVWeight ?weightSRCV }
+            OPTIONAL { ?params dyn:hasNRMSEWeight ?weightNRMSE }
             OPTIONAL { ?params dyn:hasTransmittedSearchMin ?tMin }
             OPTIONAL { ?params dyn:hasTransmittedSearchMax ?tMax }
             OPTIONAL { ?params dyn:hasReflectedSearchMin ?rMin }
@@ -417,10 +578,10 @@ class SHPBReanalyzer:
             r = results[0]
             self._alignment_params = {
                 'k_linear': float(r[0]) if r[0] else 0.35,
-                'weight_corr': float(r[1]) if r[1] else 0.3,
-                'weight_u': float(r[2]) if r[2] else 0.3,
-                'weight_sr': float(r[3]) if r[3] else 0.3,
-                'weight_e': float(r[4]) if r[4] else 0.1,
+                'weight_fbc': float(r[1]) if r[1] else 0.35,
+                'weight_ccc': float(r[2]) if r[2] else 0.25,
+                'weight_srcv': float(r[3]) if r[3] else 0.25,
+                'weight_nrmse': float(r[4]) if r[4] else 0.15,
                 'search_bounds_t': (int(r[5]) if r[5] else None, int(r[6]) if r[6] else None),
                 'search_bounds_r': (int(r[7]) if r[7] else None, int(r[8]) if r[8] else None),
                 'shift_t': int(r[9]) if r[9] else None,
@@ -595,7 +756,7 @@ class SHPBReanalyzer:
 
         Args:
             param_name: 'k_linear', 'search_bounds_t', 'search_bounds_r',
-                       'weight_corr', 'weight_u', 'weight_sr', 'weight_e'
+                       'weight_fbc', 'weight_ccc', 'weight_srcv', 'weight_nrmse'
             new_value: New value (tuple for bounds, float for others)
 
         Returns:
@@ -684,6 +845,16 @@ class SHPBReanalyzer:
         # Get current parameters
         bar = self._current_params['incident_bar']
         specimen = self._current_params['specimen']
+        inc_gauge = self._current_params.get('incident_gauge', {})
+        trs_gauge = self._current_params.get('transmission_gauge', {})
+
+        # Compute relative uncertainties from dimension uncertainties
+        # delta_A/A = 2*(delta_d/d), delta_L/L = delta_h/h
+        area_rel_unc, height_rel_unc = self._compute_relative_uncertainties(specimen)
+
+        # Build gauge params and uncertainties for conversion uncertainty
+        inc_gauge_params, inc_gauge_unc = self._build_gauge_params_and_uncertainties(inc_gauge)
+        trs_gauge_params, trs_gauge_unc = self._build_gauge_params_and_uncertainties(trs_gauge)
 
         # Create calculator
         calculator = StressStrainCalculator(
@@ -694,6 +865,12 @@ class SHPBReanalyzer:
             specimen_height=specimen['height'],
             strain_scale_factor=1,  # Already processed in CSV
             use_voltage_input=False,  # CSV has strain values, not voltage
+            specimen_area_rel_uncertainty=area_rel_unc,
+            specimen_height_rel_uncertainty=height_rel_unc,
+            incident_reflected_gauge_params=inc_gauge_params,
+            transmitted_gauge_params=trs_gauge_params,
+            incident_reflected_gauge_uncertainties=inc_gauge_unc,
+            transmitted_gauge_uncertainties=trs_gauge_unc,
         )
 
         # Run calculation
@@ -704,11 +881,10 @@ class SHPBReanalyzer:
             time_vector=self._aligned_pulses['time']
         )
 
-        # Calculate equilibrium metrics
-        self._metrics = calculator.calculate_equilibrium_metrics(self._results)
+        # Compute full DQV contextual validity metrics
+        self.compute_metrics()
 
-        logger.info(f"Recalculation complete. FBC={self._metrics['FBC']:.4f}, "
-                   f"DSUF={self._metrics['DSUF']:.4f}")
+        logger.info("Recalculation complete.")
         return self._results
 
     def _recalculate_full(self) -> Dict[str, np.ndarray]:
@@ -810,10 +986,10 @@ class SHPBReanalyzer:
         # Align pulses
         logger.debug("Running pulse alignment...")
         weights = {
-            'corr': align.get('weight_corr', 0.3),
-            'u': align.get('weight_u', 0.3),
-            'sr': align.get('weight_sr', 0.3),
-            'e': align.get('weight_e', 0.1),
+            'fbc': align.get('weight_fbc', 0.35),
+            'ccc': align.get('weight_ccc', 0.25),
+            'srcv': align.get('weight_srcv', 0.25),
+            'nrmse': align.get('weight_nrmse', 0.15),
         }
 
         aligner = PulseAligner(
@@ -857,18 +1033,11 @@ class SHPBReanalyzer:
 
         # Now run stress-strain calculation
         # Build gauge params for voltage conversion
-        inc_gauge_params = {
-            'gauge_res': inc_gauge['gauge_resistance'],
-            'gauge_factor': inc_gauge['gauge_factor'],
-            'cal_voltage': inc_gauge['calibration_voltage'],
-            'cal_resistance': inc_gauge['calibration_resistance'],
-        }
-        trs_gauge_params = {
-            'gauge_res': trs_gauge['gauge_resistance'],
-            'gauge_factor': trs_gauge['gauge_factor'],
-            'cal_voltage': trs_gauge['calibration_voltage'],
-            'cal_resistance': trs_gauge['calibration_resistance'],
-        }
+        inc_gauge_params, inc_gauge_unc = self._build_gauge_params_and_uncertainties(inc_gauge)
+        trs_gauge_params, trs_gauge_unc = self._build_gauge_params_and_uncertainties(trs_gauge)
+
+        # Compute relative uncertainties from dimension uncertainties
+        area_rel_unc, height_rel_unc = self._compute_relative_uncertainties(specimen)
 
         calculator = StressStrainCalculator(
             bar_area=bar['cross_section'],
@@ -880,6 +1049,10 @@ class SHPBReanalyzer:
             use_voltage_input=True,
             incident_reflected_gauge_params=inc_gauge_params,
             transmitted_gauge_params=trs_gauge_params,
+            specimen_area_rel_uncertainty=area_rel_unc,
+            specimen_height_rel_uncertainty=height_rel_unc,
+            incident_reflected_gauge_uncertainties=inc_gauge_unc,
+            transmitted_gauge_uncertainties=trs_gauge_unc,
         )
 
         # Run calculation
@@ -890,11 +1063,10 @@ class SHPBReanalyzer:
             time_vector=time_aligned
         )
 
-        # Calculate equilibrium metrics
-        self._metrics = calculator.calculate_equilibrium_metrics(self._results)
+        # Compute full DQV contextual validity metrics
+        self.compute_metrics()
 
-        logger.info(f"Full recalculation complete. FBC={self._metrics['FBC']:.4f}, "
-                   f"DSUF={self._metrics['DSUF']:.4f}")
+        logger.info("Full recalculation complete.")
         return self._results
 
     def get_results(self) -> Optional[Dict[str, np.ndarray]]:
@@ -905,13 +1077,118 @@ class SHPBReanalyzer:
         """
         return self._results
 
-    def get_metrics(self) -> Optional[Dict[str, float]]:
-        """Get the last calculated equilibrium metrics.
+    def get_metrics_result(self) -> Optional[MetricsResult]:
+        """Get the full DQV contextual validity MetricsResult.
 
         Returns:
-            Metrics dictionary or None if not calculated
+            MetricsResult or None if not computed
         """
-        return self._metrics
+        return self._metrics_result
+
+    def compute_metrics(self) -> Optional[MetricsResult]:
+        """Compute DQV contextual validity metrics for the current results.
+
+        Calls evaluate_all() with all available parameters and stores the
+        MetricsResult on self._metrics_result.
+
+        Returns:
+            MetricsResult or None if computation fails
+        """
+        if self._results is None or self._aligned_pulses is None:
+            logger.warning("Cannot compute metrics: no results available")
+            return None
+
+        bar = self._current_params['incident_bar']
+        striker = self._current_params['striker_bar']
+        specimen = self._current_params['specimen']
+        inc_gauge = self._current_params['incident_gauge']
+
+        # Build raw_signals dict from raw CSV if available
+        raw_signals = {}
+        if self._raw_df is not None:
+            for sig_type in ['incident', 'transmitted', 'reflected']:
+                if sig_type in self._raw_df.columns:
+                    raw_signals[sig_type] = self._raw_df[sig_type].values
+
+        # Sampling interval
+        time_col = self._aligned_pulses['time']
+        sampling_interval = float(np.median(np.diff(time_col)))
+
+        # Gauge-to-specimen distance and gauge-to-free-end
+        gauge_to_specimen = inc_gauge.get('distance_from_specimen') or 0.0
+        inc_bar_length = bar.get('length') or 0.0
+        gauge_to_free_end = (
+            (inc_bar_length - gauge_to_specimen)
+            if inc_bar_length and gauge_to_specimen else None
+        )
+
+        # Pulse boundaries from detection params
+        inc_detect = self._detection_params.get('incident', {})
+        pulse_start_idx = inc_detect.get('window_start', 0) or 0
+        pulse_end_idx = inc_detect.get('window_end', len(time_col) - 1) or (len(time_col) - 1)
+
+        try:
+            self._metrics_result = evaluate_all(
+                # Stage 0-1: Raw signals
+                raw_signals=raw_signals,
+                time=time_col,
+                sampling_interval=sampling_interval,
+                # Stage 2: Geometry/setup
+                specimen_length=specimen.get('height') or 0.0,
+                specimen_diameter=specimen.get('diameter') or 0.0,
+                specimen_density=specimen.get('density'),
+                specimen_wave_speed=specimen.get('wave_speed'),
+                specimen_elastic_modulus=specimen.get('elastic_modulus'),
+                specimen_poissons_ratio=specimen.get('poissons_ratio'),
+                specimen_specific_heat=specimen.get('specific_heat'),
+                bar_diameter=bar.get('diameter') or 0.0,
+                bar_wave_speed=bar.get('wave_speed') or 0.0,
+                bar_elastic_modulus=bar.get('elastic_modulus') or 0.0,
+                bar_density=bar.get('density') or 0.0,
+                bar_area=bar.get('cross_section') or 0.0,
+                specimen_area=specimen.get('cross_section') or 0.0,
+                striker_length=striker.get('length') or 0.0,
+                gauge_to_specimen=gauge_to_specimen,
+                gauge_to_free_end=gauge_to_free_end,
+                # Stage 3-6: Aligned pulses
+                aligned_incident=self._aligned_pulses['incident'],
+                aligned_reflected=self._aligned_pulses['reflected'],
+                aligned_transmitted=self._aligned_pulses['transmitted'],
+                # Stress-strain results
+                stress_1w=self._results.get('stress_1w', np.array([])),
+                stress_3w=self._results.get('stress_3w', np.array([])),
+                strain_1w=self._results.get('strain_1w', np.array([])),
+                strain_3w=self._results.get('strain_3w', np.array([])),
+                strain_rate_1w=self._results.get('strain_rate_1w', np.array([])),
+                strain_rate_3w=self._results.get('strain_rate_3w', np.array([])),
+                bar_force_1w=self._results.get('bar_force_1w', np.array([])),
+                bar_force_3w=self._results.get('bar_force_3w', np.array([])),
+                # Pulse boundaries
+                pulse_start_idx=pulse_start_idx,
+                pulse_end_idx=pulse_end_idx,
+                # Stage 7: Post-test dimensions
+                final_length=specimen.get('final_height'),
+                final_diameter=specimen.get('final_diameter'),
+                # Material class for EAE range lookup
+                material_class=specimen.get('material_class'),
+                # Dimension uncertainties
+                specimen_length_unc=specimen.get('height_unc'),
+                specimen_diameter_unc=specimen.get('diameter_unc'),
+                final_length_unc=specimen.get('final_height_unc'),
+                final_diameter_unc=specimen.get('final_diameter_unc'),
+                # Propagated relative uncertainties from StressStrainCalculator
+                stress_rel_unc=self._results.get('relative_uncertainty_stress', 0.0) or 0.0,
+                strain_rel_unc=self._results.get('relative_uncertainty_strain', 0.0) or 0.0,
+            )
+            logger.info(
+                f"DQV metrics computed: {self._metrics_result.evaluation_stages_completed} "
+                f"stages, critical_failure={self._metrics_result.critical_failure}"
+            )
+            return self._metrics_result
+        except Exception as exc:
+            logger.error(f"Failed to compute DQV metrics: {exc}", exc_info=True)
+            self._metrics_result = None
+            return None
 
     # ==================== Output ====================
 
@@ -919,7 +1196,7 @@ class SHPBReanalyzer:
         self,
         version_suffix: str = "_reanalyzed",
         overwrite: bool = False
-    ) -> Tuple[Path, Path]:
+    ) -> Tuple[Path, Path, Any]:
         """Save re-analyzed results.
 
         Args:
@@ -927,7 +1204,7 @@ class SHPBReanalyzer:
             overwrite: If True, replace original files
 
         Returns:
-            Tuple of (csv_path, ttl_path) for saved files
+            Tuple of (csv_path, ttl_path, validation_result).
         """
         if self._results is None:
             raise ValueError("No results to save. Run recalculate() first.")
@@ -950,58 +1227,133 @@ class SHPBReanalyzer:
         results_df.to_csv(csv_path, index=False, float_format='%.6f')
         logger.info(f"Saved processed CSV: {csv_path}")
 
-        # Save TTL with updated parameters
-        self._save_ttl(ttl_path, csv_path)
-        logger.info(f"Saved TTL: {ttl_path}")
+        # Save TTL with updated parameters via InstanceWriter + SHACL
+        validation_result = self._save_ttl(ttl_path, csv_path)
+        logger.info(f"Saved TTL: {ttl_path} ({validation_result.get_summary()})")
 
-        return csv_path, ttl_path
+        return csv_path, ttl_path, validation_result
 
     def _save_ttl(self, ttl_path: Path, csv_path: Path):
-        """Save updated TTL file with re-analysis parameters."""
-        # For now, create a simple TTL with reanalysis info
-        # A full implementation would update the original TTL structure
+        """Save reanalysis TTL via InstanceWriter with SHACL validation.
 
-        dyn_prefix = f"@prefix dyn: <{self.DYN_NS}> ."
-        xsd_prefix = "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> ."
+        Strategy: start from the original test graph (which already passes
+        SHACL for SHPBCompression), then overlay updated metrics and the
+        ScienceTrustCard sub-instance.  This ensures all required fields
+        (hasTestID, performedOn, equipment links, etc.) are present.
 
-        test_local = self._test_uri.replace(self.DYN_NS, "dyn:")
+        SHACL validation is non-blocking — pre-existing violations in user
+        data are logged but do not prevent saving the reanalysis overlay.
 
-        # Get parameter changes for documentation
+        Returns:
+            ValidationResult from SHACL validation.
+        """
+        DYN = self.DYN_NS
+        dyn = Namespace(DYN)
+
+        test_id = (self._test_uri.split('#')[-1] if '#' in self._test_uri
+                   else self._test_uri.rsplit('/', 1)[-1])
+        test_local = self._test_uri.replace(DYN, 'dyn:')
+        trust_card_id = f"{test_id}_trust_card"
+
+        # --- Start from the original test graph ---
+        graph = Graph()
+        for triple in self._test_graph:
+            graph.add(triple)
+
+        test_ref = URIRef(self._test_uri)
+
+        # --- Update processed CSV file path ---
+        # Remove old processed file reference and add new one
+        for s in list(graph.subjects(RDF.type, dyn.AnalysisFile)):
+            for _, _, fp in graph.triples((s, dyn.hasFilePath, None)):
+                if 'processed' in str(fp):
+                    graph.remove((s, None, None))
+                    break
+
+        # Add new processed file reference
+        processed_file_id = f"{test_id}_processed_csv"
+        processed_file_ref = URIRef(f"{DYN}{processed_file_id}")
+        graph.add((processed_file_ref, RDF.type, dyn.AnalysisFile))
+        graph.add((processed_file_ref, dyn.hasFilePath,
+                   self._instance_writer._convert_to_rdf_value(
+                       csv_path.relative_to(self._test_ttl_path.parent).as_posix())))
+        graph.add((test_ref, dyn.hasAnalysisFile, processed_file_ref))
+
+        # --- Update parameter changes ---
         changes = self.get_parameter_changes()
-        changes_str = "; ".join([f"{k}: {v[0]} -> {v[1]}" for k, v in changes.items()])
+        if changes:
+            changes_str = "; ".join(
+                f"{k}: {v[0]} -> {v[1]}" for k, v in changes.items())
+            graph.add((test_ref, dyn.hasParameterChanges,
+                       self._instance_writer._convert_to_rdf_value(changes_str)))
 
-        # Build TTL content
-        ttl_lines = [
-            dyn_prefix,
-            xsd_prefix,
-            "",
-            f"# Reanalysis of {test_local}",
-            f"# Parameter changes: {changes_str if changes_str else 'None'}",
-            "",
-            f"{test_local}_reanalysis a dyn:SHPBReanalysis ;",
-            f'    dyn:reanalyzedFrom {test_local} ;',
-            f'    dyn:hasProcessedDataFile "{csv_path.name}"^^xsd:string ;',
-        ]
+        # --- Update analysis timestamp ---
+        from datetime import datetime
+        graph.remove((test_ref, dyn.hasAnalysisTimestamp, None))
+        graph.add((test_ref, dyn.hasAnalysisTimestamp,
+                   self._instance_writer._convert_to_rdf_value(
+                       datetime.now().isoformat())))
 
-        # Add equilibrium metrics
-        if self._metrics:
-            ttl_lines.extend([
-                f'    dyn:hasFBC "{self._metrics["FBC"]:.6f}"^^xsd:double ;',
-                f'    dyn:hasSEQI "{self._metrics["SEQI"]:.6f}"^^xsd:double ;',
-                f'    dyn:hasSOI "{self._metrics["SOI"]:.6f}"^^xsd:double ;',
-                f'    dyn:hasDSUF "{self._metrics["DSUF"]:.6f}"^^xsd:double ;',
-            ])
+        # --- Remove legacy equilibrium metrics if present ---
+        for old_eq in list(graph.objects(test_ref, dyn.hasEquilibriumMetrics)):
+            graph.remove((old_eq, None, None))
+            graph.remove((test_ref, dyn.hasEquilibriumMetrics, old_eq))
 
-        # Add validity assessment
-        validity = self.validity_assessor.assess_validity_from_metrics(self._metrics)
-        ttl_lines.extend([
-            f'    dyn:hasTestValidity {validity["test_validity"]} ;',
-            f'    dyn:hasValidityNotes "{validity["validity_notes"]}"^^xsd:string .',
-        ])
+        # --- Build ScienceTrustCard via InstanceWriter + bridge ---
+        if self._metrics_result is not None:
+            # Remove old trust card if present
+            for old_card in list(graph.objects(test_ref, dyn.hasScienceTrustCard)):
+                # Remove card and all its BNode sub-triples
+                self._remove_instance_tree(graph, old_card)
+                graph.remove((test_ref, dyn.hasScienceTrustCard, old_card))
 
-        # Write file
-        with open(ttl_path, 'w', encoding='utf-8') as f:
-            f.write('\n'.join(ttl_lines))
+            trust_card_form_data = metrics_result_to_form_data(
+                self._metrics_result, test_local)
+            trust_card_instances = [
+                (trust_card_form_data, 'dyn:ScienceTrustCard', trust_card_id),
+            ]
+            card_graph = self._instance_writer.create_instances_batch(
+                trust_card_instances)
+
+            # Merge trust card triples into main graph
+            for triple in card_graph:
+                graph.add(triple)
+
+            # Link test to trust card
+            trust_card_ref = URIRef(f"{DYN}{trust_card_id}")
+            graph.add((test_ref, dyn.hasScienceTrustCard, trust_card_ref))
+
+        # --- SHACL validation (non-blocking) ---
+        # The graph is an overlay on the original test.  Pre-existing
+        # violations in user data should not block re-analysis saves.
+        validation_graph = self._instance_writer._build_validation_graph(graph)
+        validation_result = self._instance_writer.validator.validate(
+            validation_graph)
+
+        if validation_result.has_blocking_issues():
+            logger.warning(
+                f"SHACL validation: {len(validation_result.violations)} "
+                f"violation(s) (non-blocking for reanalysis overlay)")
+            for v in validation_result.violations:
+                logger.warning(f"  SHACL violation: {v.get_display_message()}")
+
+        if validation_result.warnings:
+            for w in validation_result.warnings:
+                logger.warning(f"SHACL warning: {w.get_display_message()}")
+
+        # --- Save ---
+        self._instance_writer._save_graph(graph, ttl_path)
+
+        return validation_result
+
+    @staticmethod
+    def _remove_instance_tree(graph: Graph, node):
+        """Remove a node and all BNode objects it references (recursive)."""
+        from rdflib import BNode
+        for _, _, obj in list(graph.triples((node, None, None))):
+            if isinstance(obj, BNode):
+                SHPBReanalyzer._remove_instance_tree(graph, obj)
+        graph.remove((node, None, None))
 
     def __repr__(self) -> str:
         status = "loaded" if self._test_uri else "not loaded"

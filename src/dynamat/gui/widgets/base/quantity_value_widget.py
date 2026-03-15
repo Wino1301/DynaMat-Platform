@@ -106,7 +106,8 @@ class QuantityValueWidget(QWidget):
                 
                 # Add to combobox
                 self.unit_combobox.addItem(symbol, uri)
-                self.unit_combobox.setItemData(i, unit_info.name, Qt.ItemDataRole.ToolTipRole)
+                tooltip = getattr(unit_info, 'name', None) or getattr(unit_info, 'label', '')
+                self.unit_combobox.setItemData(i, tooltip, Qt.ItemDataRole.ToolTipRole)
                 
                 # Check if this is the default unit (multiple ways)
                 # 1. Direct URI match
