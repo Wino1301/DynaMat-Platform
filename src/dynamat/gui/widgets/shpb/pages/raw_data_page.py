@@ -480,6 +480,11 @@ class RawDataPage(BaseSHPBPage):
 
                 if sampling_rate is not None:
                     series_form_data[f"{DYN_NS}hasSamplingRate"] = sampling_rate
+                else:
+                    self.logger.warning(
+                        "Could not determine sampling rate from time column — "
+                        "SHACL validation will flag missing hasSamplingRate"
+                    )
 
                 # measuredBy → strain gauge(s) as list
                 gauges = gauge_for_signal.get(key, [])
@@ -554,9 +559,9 @@ class RawDataPage(BaseSHPBPage):
     def _compute_sampling_rate(self) -> Optional[float]:
         """Compute sampling rate in Hz from the time column.
 
-        Uses the first two time values to determine the sampling interval,
-        then converts to Hz.  Falls back to ``state.sampling_interval``
-        if the time column is unavailable.
+        Uses the median of consecutive time differences for robustness
+        (handles jitter, non-uniform spacing).  Falls back to
+        ``state.sampling_interval`` if the time column is unavailable.
 
         Returns:
             Sampling rate in Hz, or None if undetermined.
@@ -564,10 +569,10 @@ class RawDataPage(BaseSHPBPage):
         try:
             time_arr = self.state.get_raw_signal("time")
             if time_arr is not None and len(time_arr) >= 2:
-                dt = float(time_arr[1] - time_arr[0])
+                import numpy as np
+                diffs = np.diff(time_arr[:min(len(time_arr), 1000)].astype(float))
+                dt = float(np.median(np.abs(diffs)))
                 if dt > 0:
-                    # time column is typically in seconds or milliseconds
-                    # if dt < 1e-3, it's likely in seconds already
                     return 1.0 / dt
 
             # Fallback: sampling_interval is in ms

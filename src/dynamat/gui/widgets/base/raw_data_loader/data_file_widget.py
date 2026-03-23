@@ -210,7 +210,13 @@ class DataFileWidget(QWidget):
         self.settings_changed.emit()
 
     def _load_data(self) -> bool:
-        """Load the data file with current settings."""
+        """Load the data file with current settings.
+
+        The *Skip Rows* spinbox specifies how many rows **after** the header
+        to discard (e.g. a units row, a blank row).  Pandas ``skiprows``
+        with a plain integer skips from the *start* of the file, so we
+        convert to a list of row indices that preserves row 0 as the header.
+        """
         if not self._file_path:
             return False
 
@@ -220,11 +226,14 @@ class DataFileWidget(QWidget):
             path = self._file_path
             suffix = path.suffix.lower()
 
+            # Build skiprows: keep row 0 as header, skip rows 1..skip_rows
+            rows_to_skip = list(range(1, 1 + skip_rows)) if skip_rows > 0 else None
+
             if suffix in ('.csv', '.txt'):
-                df = pd.read_csv(path, sep=separator, skiprows=skip_rows)
+                df = pd.read_csv(path, sep=separator, header=0, skiprows=rows_to_skip)
             elif suffix == '.xlsx':
                 try:
-                    df = pd.read_excel(path, skiprows=skip_rows)
+                    df = pd.read_excel(path, header=0, skiprows=rows_to_skip)
                 except ImportError:
                     self.error_occurred.emit(
                         "Excel support requires openpyxl. Install with: pip install openpyxl"
@@ -232,7 +241,7 @@ class DataFileWidget(QWidget):
                     return False
             else:
                 # Default to CSV parsing
-                df = pd.read_csv(path, sep=separator, skiprows=skip_rows)
+                df = pd.read_csv(path, sep=separator, header=0, skiprows=rows_to_skip)
 
             if df.empty:
                 self.error_occurred.emit("File is empty")
