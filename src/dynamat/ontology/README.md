@@ -181,11 +181,11 @@ stats = manager.get_statistics()
 manager.reload_ontology()
 manager.clear_caches()
 
-# Factory methods
-validator = manager.create_validator()
-template_mgr = manager.create_template_manager()
-query_builder = manager.create_query_builder()
-temp_handler = manager.create_temp_handler()
+# Factory functions (from dynamat.ontology)
+from dynamat.ontology import create_validator, create_template_manager
+validator = create_validator(manager)
+template_mgr = create_template_manager(manager)
+query_builder = manager.domain_queries  # Direct access
 ```
 
 ---
@@ -746,11 +746,13 @@ class GUISchemaBuilder:
 
 ### 2. Factory Pattern
 
-OntologyManager provides factory methods:
+Factory functions in `dynamat.ontology`:
 
 ```python
-validator = manager.create_validator()
-query_builder = manager.create_query_builder()
+from dynamat.ontology import create_validator, create_template_manager
+validator = create_validator(manager)
+template_mgr = create_template_manager(manager)
+query_builder = manager.domain_queries  # Direct access
 ```
 
 ### 3. Caching Pattern

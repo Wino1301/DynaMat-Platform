@@ -188,11 +188,6 @@ class OntologyManager:
         """Get the quantity kind namespace."""
         return self.namespace_manager.QKDV
     
-    @property
-    def namespaces(self):
-        """Get all namespaces dictionary."""
-        return self.namespace_manager.get_all_namespaces()
-    
     # ============================================================================
     # COMPONENT ACCESS
     # ============================================================================
@@ -220,18 +215,6 @@ class OntologyManager:
         """Get all classes defined in the ontology."""
         return self.domain_queries.get_all_classes()
     
-    def get_available_materials(self) -> List[Dict[str, Any]]:
-        """Get all available materials with basic properties."""
-        return self.domain_queries.get_available_materials()
-    
-    def find_specimens(self, **criteria) -> List[Dict[str, Any]]:
-        """Find specimens based on criteria."""
-        return self.domain_queries.find_specimens(**criteria)
-    
-    def find_tests(self, **criteria) -> List[Dict[str, Any]]:
-        """Find tests based on criteria."""
-        return self.domain_queries.find_tests(**criteria)
-
     def get_individual_property_values(self, individual_uri: str, property_uris: List[str]) -> Dict[str, Any]:
         """
         Get property values for a specific individual.
@@ -351,25 +334,3 @@ class OntologyManager:
             }
         }
     
-    # ============================================================================
-    # COMPONENT FACTORY METHODS
-    # ============================================================================
-
-    def create_template_manager(self, template_dir=None):
-        """Create a TemplateManager with proper dependencies."""
-        from .template_manager import TemplateManager
-        return TemplateManager(self.namespace_manager, template_dir)
-    
-    def create_validator(self, shapes_dir=None):
-        """Create a SHACLValidator with proper dependencies."""
-        from .validator import SHACLValidator
-        return SHACLValidator(self.namespace_manager, self.sparql_executor, shapes_dir)
-    
-    def create_query_builder(self):
-        """
-        Create a query builder with proper dependencies.
-
-        Returns DomainQueries for backward compatibility with code that used
-        create_query_builder(). For direct access, use self.domain_queries instead.
-        """
-        return self.domain_queries

@@ -1,5 +1,6 @@
 import pytest
 from rdflib import Graph, URIRef, Literal, RDF, XSD, RDFS, BNode, Namespace
+from dynamat.ontology import create_validator
 from dynamat.ontology.validator import ValidationSeverity
 
 class TestSHPBValidator:
@@ -65,7 +66,7 @@ class TestSHPBValidator:
         """Test rule: Pulse shaper required if pulse shaping is enabled."""
         g, test_uri = valid_shpb_graph
         dyn = ontology_manager.DYN
-        validator = ontology_manager.create_validator()
+        validator = create_validator(ontology_manager)
 
         # Case 1: Enabled but missing shaper (Should fail)
         g.add((test_uri, dyn.hasPulseShaping, Literal(True)))
@@ -82,7 +83,7 @@ class TestSHPBValidator:
         """Test that dyn:hasLubrication is a plain boolean — no type property required."""
         g, test_uri = valid_shpb_graph
         dyn = ontology_manager.DYN
-        validator = ontology_manager.create_validator()
+        validator = create_validator(ontology_manager)
 
         # Adding a boolean lubrication flag must not cause violations
         g.add((test_uri, dyn.hasLubrication, Literal(True)))

@@ -13,7 +13,7 @@ class TestOntologyManager:
     def test_namespace_access(self, ontology_manager):
         """Test access to common namespaces."""
         assert str(ontology_manager.DYN) == "https://dynamat.utep.edu/ontology#"
-        assert "qudt" in ontology_manager.namespaces
+        assert ontology_manager.QUDT is not None
 
     def test_get_all_classes(self, ontology_manager):
         """Test retrieving all classes from the ontology."""

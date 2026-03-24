@@ -1,5 +1,6 @@
 import pytest
 from rdflib import Graph, URIRef, Literal, RDF, XSD, RDFS
+from dynamat.ontology import create_validator
 from dynamat.ontology.validator import ValidationSeverity
 
 class TestValidator:
@@ -7,7 +8,7 @@ class TestValidator:
 
     def test_validate_valid_specimen(self, ontology_manager):
         """Test validation of a correctly constructed specimen graph."""
-        validator = ontology_manager.create_validator()
+        validator = create_validator(ontology_manager)
         
         # Create a minimal valid specimen graph
         g = Graph()
@@ -47,8 +48,8 @@ class TestValidator:
 
     def test_validate_invalid_specimen(self, ontology_manager):
         """Test validation failure when required fields are missing."""
-        validator = ontology_manager.create_validator()
-        
+        validator = create_validator(ontology_manager)
+
         # Create an INVALID specimen (missing ID)
         g = Graph()
         dyn = ontology_manager.DYN
