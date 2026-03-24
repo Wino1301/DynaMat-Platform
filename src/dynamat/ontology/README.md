@@ -50,8 +50,6 @@ dynamat/ontology/
 ├── __init__.py                      # Public API exports
 ├── manager.py                       # OntologyManager (main entry point)
 ├── query_builder.py                 # Domain-specific query API
-├── validator.py                     # SHACL validation
-├── template_manager.py              # Configuration templates
 ├── temp_handler.py                  # Temporary instance editing
 │
 ├── core/                            # Core ontology loading
@@ -140,10 +138,10 @@ dynamat/ontology/
 │  (Performance)       │
 └──────────────────────┘
 
-Specialized Components (created via factory methods):
-┌──────────────────────┐  ┌──────────────────────┐  ┌──────────────────────┐
-│  SHACLValidator      │  │  TemplateManager     │  │  TempInstanceHandler │
-└──────────────────────┘  └──────────────────────┘  └──────────────────────┘
+Specialized Components (created via factory functions):
+┌──────────────────────┐  ┌──────────────────────┐
+│  SHACLValidator      │  │  TempInstanceHandler │
+└──────────────────────┘  └──────────────────────┘
 ```
 
 ---
@@ -182,9 +180,8 @@ manager.reload_ontology()
 manager.clear_caches()
 
 # Factory functions (from dynamat.ontology)
-from dynamat.ontology import create_validator, create_template_manager
+from dynamat.ontology import create_validator
 validator = create_validator(manager)
-template_mgr = create_template_manager(manager)
 query_builder = manager.domain_queries  # Direct access
 ```
 
@@ -369,44 +366,7 @@ class ValidationResult:
 
 ---
 
-### 5. TemplateManager
-
-**Manages reusable configuration templates.**
-
-```python
-from dynamat.ontology import create_template_manager
-
-template_mgr = create_template_manager(manager)
-```
-
-**Template Operations:**
-
-```python
-# List available templates
-templates = template_mgr.get_available_templates(category="equipment")
-
-# Load template
-metadata, values = template_mgr.load_template("SHPB Standard Setup")
-
-# Apply template to instance
-template_mgr.apply_template(
-    template_name="SHPB Standard Setup",
-    instance_uri="dyn:Test_001",
-    overrides={"hasStrikerVelocity": 18.5}
-)
-
-# Save new template
-template_mgr.save_template(
-    name="My Custom Setup",
-    category="equipment",
-    target_class="dyn:SHPBCompression",
-    values=configuration_dict
-)
-```
-
----
-
-### 6. QUDTManager
+### 5. QUDTManager
 
 **Manages QUDT units of measurement with persistent caching.**
 
@@ -640,8 +600,6 @@ from dynamat.ontology import (
     # Factory functions
     create_query_builder,
     create_validator,
-    create_template_manager,
-
     # Data classes
     PropertyMetadata,
     ClassMetadata,
@@ -678,11 +636,8 @@ class OntologyManager:
     def get_statistics(self) -> Dict[str, Any]:
         """Get manager statistics"""
 
-    # Factory methods
-    def create_validator(self) -> SHACLValidator
-    def create_template_manager(self) -> TemplateManager
-    def create_query_builder(self) -> DynaMatQueryBuilder
-    def create_temp_handler(self) -> TempInstanceHandler
+    # Subcomponents (direct access)
+    domain_queries: DomainQueries
 ```
 
 ### DynaMatQueryBuilder API
@@ -734,9 +689,8 @@ class GUISchemaBuilder:
 Factory functions in `dynamat.ontology`:
 
 ```python
-from dynamat.ontology import create_validator, create_template_manager
+from dynamat.ontology import create_validator
 validator = create_validator(manager)
-template_mgr = create_template_manager(manager)
 query_builder = manager.domain_queries  # Direct access
 ```
 
@@ -828,8 +782,6 @@ template:my_setup rdf:type dyn:Template ;
 template:my_setup_example rdf:type dyn:QuasistaticTest ;
     # ... property values ...
 ```
-
-3. Template becomes available via TemplateManager
 
 ### Custom Validation Rules
 

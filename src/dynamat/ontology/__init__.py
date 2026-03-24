@@ -22,7 +22,6 @@ from .query.domain_queries import DomainQueries
 from .cache.metadata_cache import MetadataCache
 from .schema.gui_schema_builder import GUISchemaBuilder
 
-from .template_manager import TemplateManager, TemplateMetadata
 from .query.instance_query_builder import InstanceQueryBuilder
 
 # Re-export validation classes from gui.core.form_validator (single source of truth)
@@ -31,13 +30,6 @@ from ..gui.core.form_validator import (
 )
 
 # Factory functions for refactored components
-def create_template_manager(ontology_manager: 'OntologyManager', template_dir=None) -> TemplateManager:
-    """Create a TemplateManager with proper dependencies."""
-    return TemplateManager(
-        ontology_manager.namespace_manager,
-        template_dir
-    )
-
 def create_validator(ontology_manager: 'OntologyManager') -> SHACLValidator:
     """Create a SHACLValidator with proper dependencies."""
     return SHACLValidator(ontology_manager)
@@ -78,8 +70,6 @@ __all__ = [
     'GUISchemaBuilder',
 
     # Additional components
-    'TemplateManager',
-    'TemplateMetadata',
     'SHACLValidator',
     'ValidationResult',
     'ValidationIssue',
@@ -87,7 +77,6 @@ __all__ = [
     'InstanceQueryBuilder',
 
     # Factory functions
-    'create_template_manager',
     'create_validator',
     'create_query_builder',
     'create_instance_query_builder'
