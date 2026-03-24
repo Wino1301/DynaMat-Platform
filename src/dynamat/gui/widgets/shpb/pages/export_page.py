@@ -453,11 +453,6 @@ class ExportPage(BaseSHPBPage):
             rename_map = {source: target for target, source in column_mapping.items() if source}
             export_df = raw_df.rename(columns=rename_map)
 
-            required_cols = ['time', 'incident', 'transmitted']
-            missing = [c for c in required_cols if c not in export_df.columns]
-            if missing:
-                raise ValueError(f"Missing columns for export: {missing}")
-
             csv_handler = CSVDataHandler(export_df)
             csv_handler.validate_structure()
 
