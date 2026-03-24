@@ -22,6 +22,7 @@ from rdflib.namespace import RDF, XSD
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.stress_strain import StressStrainCalculator
 from .....mechanical.shpb.io.rdf_helpers import extract_numeric_value, extract_uncertainty_value
+from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
 from .....mechanical.shpb.io.series_config import (
     get_series_metadata, get_windowed_series_metadata, SHPB_DERIVATION_MAP
 )
@@ -718,13 +719,20 @@ class ResultsPage(BaseSHPBPage):
                 'cal_resistance': trs_gauge.get('calibration_resistance'),
             } if trs_gauge.get('gauge_factor') else None
 
-            # Create calculator
+            # Convert inputs to SI using ontology-defined property units
+            converter = QUDTConverter(self.ontology_manager.qudt_manager)
+            prop_resolver = PropertyUnitResolver(
+                self.ontology_manager.graph, converter
+            )
+            to_si = prop_resolver.property_value_to_si
+
+            # Create calculator with SI inputs (m², m/s, Pa, m)
             self.calculator = StressStrainCalculator(
-                bar_area=float(bar_area),
-                bar_wave_speed=float(bar_wave_speed),
-                bar_elastic_modulus=float(bar_modulus),
-                specimen_area=float(specimen_area),
-                specimen_height=float(specimen_height),
+                bar_area=to_si(float(bar_area), 'dyn:hasCrossSection'),
+                bar_wave_speed=to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed'),
+                bar_elastic_modulus=to_si(float(bar_modulus), 'dyn:hasElasticModulus'),
+                specimen_area=to_si(float(specimen_area), 'dyn:hasOriginalCrossSection'),
+                specimen_height=to_si(float(specimen_height), 'dyn:hasOriginalHeight'),
                 strain_scale_factor=1.0,
                 use_voltage_input=True,
                 specimen_area_rel_uncertainty=area_rel_unc,
@@ -735,12 +743,15 @@ class ResultsPage(BaseSHPBPage):
                 transmitted_gauge_uncertainties=trs_gauge_unc,
             )
 
-            # Calculate results
+            # Convert time vector to SI (seconds) for consistent integration
+            time_vector_si = converter.array_to_si(time_vector, 'unit:MicroSEC')
+
+            # Calculate results (all outputs in SI: Pa, m, 1/s, N)
             results = self.calculator.calculate(
                 incident,
                 transmitted,
                 reflected,
-                time_vector
+                time_vector_si
             )
 
             # Store results (flat dict for backward compat)

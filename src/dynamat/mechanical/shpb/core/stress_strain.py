@@ -47,15 +47,15 @@ class StressStrainCalculator:
     Parameters
     ----------
     bar_area : float
-        Bar cross-sectional area (mm²).
+        Bar cross-sectional area in SI units (m²).
     bar_wave_speed : float
-        Elastic wave speed in bar material (mm/ms).
+        Elastic wave speed in bar material in SI units (m/s).
     bar_elastic_modulus : float
-        Elastic / Young's modulus of bar material (MPa).
+        Elastic / Young's modulus of bar material in SI units (Pa).
     specimen_area : float
-        Specimen cross-sectional area (mm²).
+        Specimen cross-sectional area in SI units (m²).
     specimen_height : float
-        Initial specimen height (mm).
+        Initial specimen height in SI units (m).
     strain_scale_factor : float, default 1e4
         Scale factor to convert input strain signals to dimensionless strain.
         Default 1e4 assumes input strains are in units where 10000 = 1.0 strain
@@ -333,44 +333,45 @@ class StressStrainCalculator:
         # Common parameters
         c = self.bar_wave_speed
         L = self.specimen_height
-        E_bar = self.bar_elastic_modulus  # MPa
+        E_bar = self.bar_elastic_modulus
         A_bar = self.bar_area
         A_spec = self.specimen_area
 
         # ===== 1-WAVE ANALYSIS =====
-        # Bar displacement (mm)
+        # All inputs in SI (m², m/s, Pa, m); outputs in SI (m, N, Pa, 1/s)
+        # Bar displacement (m)
         bar_displacement_1w = c * transmitted_norm
 
         # Bar force (N)
         bar_force_1w = A_bar * E_bar * transmitted_norm
 
-        # Engineering strain rate (1/ms) — negative for compression
+        # Engineering strain rate (1/s) — negative for compression
         # Standard: ε̇ = −2c_b × ε_R / L_s  (Gray 2000, Chen & Song 2011)
         strain_rate_1w = -(2 * c * reflected_norm) / L
 
         # Engineering strain (integrate strain rate) — negative for compression
         strain_1w = -((2 * c) / L) * cumulative_trapezoid(reflected_norm, time_vector, initial=0)
 
-        # Engineering stress (MPa)
+        # Engineering stress (Pa)
         stress_1w = E_bar * (A_bar / A_spec) * transmitted_norm
 
-        # True strain rate (1/ms): dε_true/dt = ε̇_eng / (1 + ε_eng)
+        # True strain rate (1/s): dε_true/dt = ε̇_eng / (1 + ε_eng)
         true_strain_rate_1w = strain_rate_1w / (1 + strain_1w)
 
         # True strain
         true_strain_1w = np.log(1 + strain_1w)
 
-        # True stress (MPa) — compressive area correction via sign of strain_1w
+        # True stress (Pa) — compressive area correction via sign of strain_1w
         true_stress_1w = stress_1w * (1 + strain_1w)
 
         # ===== 3-WAVE ANALYSIS =====
-        # Bar displacement (mm)
+        # Bar displacement (m)
         bar_displacement_3w = c * (incident_norm + reflected_norm)
 
         # Bar force (N)
         bar_force_3w = A_bar * E_bar * (incident_norm + reflected_norm)
 
-        # Engineering strain rate (1/ms)
+        # Engineering strain rate (1/s)
         strain_rate_3w = (c / L) * (incident_norm - reflected_norm - transmitted_norm)
 
         # Engineering strain (integrate strain rate)
@@ -380,16 +381,16 @@ class StressStrainCalculator:
             initial=0
         )
 
-        # Engineering stress (MPa)
+        # Engineering stress (Pa)
         stress_3w = E_bar * (A_bar / A_spec) * (incident_norm + reflected_norm)
 
-        # True strain rate (1/ms): dε_true/dt = ε̇_eng / (1 + ε_eng)
+        # True strain rate (1/s): dε_true/dt = ε̇_eng / (1 + ε_eng)
         true_strain_rate_3w = strain_rate_3w / (1 + strain_3w)
 
         # True strain
         true_strain_3w = np.log(1 + strain_3w)
 
-        # True stress (MPa) — compressive area correction via sign of strain_3w
+        # True stress (Pa) — compressive area correction via sign of strain_3w
         true_stress_3w = stress_3w * (1 + strain_3w)
 
         # Return all results in a single flat dictionary with absolute values
@@ -402,18 +403,18 @@ class StressStrainCalculator:
             'reflected': reflected_norm,
             'bar_displacement_1w': np.abs(bar_displacement_1w),
             'bar_force_1w': np.abs(bar_force_1w),
-            'strain_rate_1w': np.abs(strain_rate_1w) * 1000,
+            'strain_rate_1w': np.abs(strain_rate_1w),
             'strain_1w': np.abs(strain_1w),
             'stress_1w': np.abs(stress_1w),
-            'true_strain_rate_1w': np.abs(true_strain_rate_1w) *1000,
+            'true_strain_rate_1w': np.abs(true_strain_rate_1w),
             'true_strain_1w': np.abs(true_strain_1w),
             'true_stress_1w': np.abs(true_stress_1w),
             'bar_displacement_3w': np.abs(bar_displacement_3w),
             'bar_force_3w': np.abs(bar_force_3w),
-            'strain_rate_3w': np.abs(strain_rate_3w) * 1000,
+            'strain_rate_3w': np.abs(strain_rate_3w),
             'strain_3w': np.abs(strain_3w),
             'stress_3w': np.abs(stress_3w),
-            'true_strain_rate_3w': np.abs(true_strain_rate_3w) * 1000,
+            'true_strain_rate_3w': np.abs(true_strain_rate_3w),
             'true_strain_3w': np.abs(true_strain_3w),
             'true_stress_3w': np.abs(true_stress_3w),
         }
@@ -461,7 +462,7 @@ class StressStrainCalculator:
     # ==================== INDIVIDUAL 1-WAVE METHODS ====================
 
     def bar_displacement_1w(self, transmitted_norm: np.ndarray) -> np.ndarray:
-        """Bar displacement from transmitted pulse. Unit: mm."""
+        """Bar displacement from transmitted pulse. SI unit: m."""
         return np.abs(self.bar_wave_speed * transmitted_norm)
 
     def bar_force_1w(self, transmitted_norm: np.ndarray) -> np.ndarray:
@@ -469,8 +470,8 @@ class StressStrainCalculator:
         return np.abs(self.bar_area * self.bar_elastic_modulus * transmitted_norm)
 
     def strain_rate_1w(self, reflected_norm: np.ndarray) -> np.ndarray:
-        """Engineering strain rate (1-wave). Unit: 1/s."""
-        return np.abs((2 * self.bar_wave_speed * reflected_norm) / self.specimen_height) * 1000
+        """Engineering strain rate (1-wave). SI unit: 1/s."""
+        return np.abs((2 * self.bar_wave_speed * reflected_norm) / self.specimen_height)
 
     def strain_1w(self, reflected_norm: np.ndarray, time: np.ndarray) -> np.ndarray:
         """Engineering strain (1-wave). Unit: unitless."""
@@ -480,7 +481,7 @@ class StressStrainCalculator:
         )
 
     def stress_1w(self, transmitted_norm: np.ndarray) -> np.ndarray:
-        """Engineering stress (1-wave). Unit: MPa."""
+        """Engineering stress (1-wave). SI unit: Pa."""
         return np.abs(self.bar_elastic_modulus * self.area_ratio * transmitted_norm)
 
     def true_strain_1w(self, strain_1w_arr: np.ndarray) -> np.ndarray:
@@ -492,7 +493,7 @@ class StressStrainCalculator:
         return -np.log(1 - strain_1w_arr)
 
     def true_stress_1w(self, stress_1w_arr: np.ndarray, strain_1w_arr: np.ndarray) -> np.ndarray:
-        """True stress from engineering stress and strain magnitude (compression). Unit: MPa.
+        """True stress from engineering stress and strain magnitude (compression). SI unit: Pa.
 
         Input strain is positive abs'd compressive strain magnitude.
         Uses σ(1 - ε) for compression (cross-section increases with shortening).
@@ -514,7 +515,7 @@ class StressStrainCalculator:
     # ==================== INDIVIDUAL 3-WAVE METHODS ====================
 
     def bar_displacement_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray) -> np.ndarray:
-        """Bar displacement (3-wave). Unit: mm."""
+        """Bar displacement (3-wave). SI unit: m."""
         return np.abs(self.bar_wave_speed * (incident_norm + reflected_norm))
 
     def bar_force_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray) -> np.ndarray:
@@ -522,11 +523,11 @@ class StressStrainCalculator:
         return np.abs(self.bar_area * self.bar_elastic_modulus * (incident_norm + reflected_norm))
 
     def strain_rate_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray, transmitted_norm: np.ndarray) -> np.ndarray:
-        """Engineering strain rate (3-wave). Unit: 1/s."""
+        """Engineering strain rate (3-wave). SI unit: 1/s."""
         return np.abs(
             (self.bar_wave_speed / self.specimen_height)
             * (incident_norm - reflected_norm - transmitted_norm)
-        ) * 1000
+        )
 
     def strain_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray, transmitted_norm: np.ndarray, time: np.ndarray) -> np.ndarray:
         """Engineering strain (3-wave). Unit: unitless."""

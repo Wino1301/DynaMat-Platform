@@ -43,6 +43,7 @@ from dynamat.mechanical.shpb.io import (
     SpecimenLoader,
 )
 from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+from dynamat.ontology.qudt import QUDTConverter, PropertyUnitResolver
 from dynamat.mechanical.shpb.metrics import evaluate_all, MetricsResult
 from dynamat.mechanical.shpb.metrics.bridge import metrics_result_to_form_data
 
@@ -857,13 +858,20 @@ class SHPBReanalyzer:
         inc_gauge_params, inc_gauge_unc = self._build_gauge_params_and_uncertainties(inc_gauge)
         trs_gauge_params, trs_gauge_unc = self._build_gauge_params_and_uncertainties(trs_gauge)
 
-        # Create calculator
+        # Convert inputs to SI using ontology-defined property units
+        converter = QUDTConverter(self.ontology_manager.qudt_manager)
+        prop_resolver = PropertyUnitResolver(
+            self.ontology_manager.graph, converter
+        )
+        to_si = prop_resolver.property_value_to_si
+
+        # Create calculator with SI inputs (m², m/s, Pa, m)
         calculator = StressStrainCalculator(
-            bar_area=bar['cross_section'],
-            bar_wave_speed=bar['wave_speed'],
-            bar_elastic_modulus=bar['elastic_modulus'],
-            specimen_area=specimen['cross_section'],
-            specimen_height=specimen['height'],
+            bar_area=to_si(bar['cross_section'], 'dyn:hasCrossSection'),
+            bar_wave_speed=to_si(bar['wave_speed'], 'dyn:hasWaveSpeed'),
+            bar_elastic_modulus=to_si(bar['elastic_modulus'], 'dyn:hasElasticModulus'),
+            specimen_area=to_si(specimen['cross_section'], 'dyn:hasOriginalCrossSection'),
+            specimen_height=to_si(specimen['height'], 'dyn:hasOriginalHeight'),
             strain_scale_factor=1,  # Already processed in CSV
             use_voltage_input=False,  # CSV has strain values, not voltage
             specimen_area_rel_uncertainty=area_rel_unc,
@@ -874,12 +882,17 @@ class SHPBReanalyzer:
             transmitted_gauge_uncertainties=trs_gauge_unc,
         )
 
-        # Run calculation
+        # Convert time to SI (seconds) for consistent integration
+        time_si = converter.array_to_si(
+            self._aligned_pulses['time'], 'unit:MicroSEC'
+        )
+
+        # Run calculation (all outputs in SI: Pa, m, 1/s, N)
         self._results = calculator.calculate(
             incident=self._aligned_pulses['incident'],
             transmitted=self._aligned_pulses['transmitted'],
             reflected=self._aligned_pulses['reflected'],
-            time_vector=self._aligned_pulses['time']
+            time_vector=time_si
         )
 
         # Compute full DQV contextual validity metrics
@@ -1040,12 +1053,19 @@ class SHPBReanalyzer:
         # Compute relative uncertainties from dimension uncertainties
         area_rel_unc, height_rel_unc = self._compute_relative_uncertainties(specimen)
 
+        # Convert inputs to SI using ontology-defined property units
+        converter = QUDTConverter(self.ontology_manager.qudt_manager)
+        prop_resolver = PropertyUnitResolver(
+            self.ontology_manager.graph, converter
+        )
+        to_si = prop_resolver.property_value_to_si
+
         calculator = StressStrainCalculator(
-            bar_area=bar['cross_section'],
-            bar_wave_speed=bar['wave_speed'],
-            bar_elastic_modulus=bar['elastic_modulus'],
-            specimen_area=specimen['cross_section'],
-            specimen_height=specimen['height'],
+            bar_area=to_si(bar['cross_section'], 'dyn:hasCrossSection'),
+            bar_wave_speed=to_si(bar['wave_speed'], 'dyn:hasWaveSpeed'),
+            bar_elastic_modulus=to_si(bar['elastic_modulus'], 'dyn:hasElasticModulus'),
+            specimen_area=to_si(specimen['cross_section'], 'dyn:hasOriginalCrossSection'),
+            specimen_height=to_si(specimen['height'], 'dyn:hasOriginalHeight'),
             strain_scale_factor=1,
             use_voltage_input=True,
             incident_reflected_gauge_params=inc_gauge_params,
@@ -1056,12 +1076,15 @@ class SHPBReanalyzer:
             transmitted_gauge_uncertainties=trs_gauge_unc,
         )
 
-        # Run calculation
+        # Convert time to SI (seconds) for consistent integration
+        time_si = converter.array_to_si(time_aligned, 'unit:MicroSEC')
+
+        # Run calculation (all outputs in SI: Pa, m, 1/s, N)
         self._results = calculator.calculate(
             incident=inc_aligned,
             transmitted=trs_aligned,
             reflected=ref_aligned,
-            time_vector=time_aligned
+            time_vector=time_si
         )
 
         # Compute full DQV contextual validity metrics
