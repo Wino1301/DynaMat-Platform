@@ -24,15 +24,12 @@ class ActionPanelWidget(QWidget):
     Action panel widget providing quick access to common operations.
     
     Features:
-    - Template loading and saving
     - Recent files list
     - New instance creation
     - Common shortcuts
     """
-    
+
     # Signals
-    template_loaded = pyqtSignal(dict)
-    template_saved = pyqtSignal(str)
     new_instance = pyqtSignal(str)
     recent_file_opened = pyqtSignal(str)
     user_changed = pyqtSignal(str)
@@ -42,12 +39,10 @@ class ActionPanelWidget(QWidget):
         
         self.ontology_manager = ontology_manager
         self.recent_files = []  # List of recent file paths
-        self.available_templates = {}  # Dict of template name -> data
         self.user_selector = None  # User selection combo box
-        
+
         self._setup_ui()
         self._load_recent_files()
-        self._load_available_templates()
         
         logger.info("Action panel widget initialized")
     
@@ -272,13 +267,6 @@ class ActionPanelWidget(QWidget):
         """Save recent files to settings"""
         # This would save to application settings/config
         pass
-
-    def _load_available_templates(self):
-        """Load available templates (placeholder for backwards compatibility)"""
-        # Templates functionality moved to individual activity forms
-        # Keeping method stub to avoid breaking existing code
-        self.available_templates = {}
-        logger.info("Template loading skipped - templates now managed per activity form")
 
     def get_selected_user(self) -> Optional[str]:
         """

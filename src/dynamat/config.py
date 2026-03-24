@@ -25,7 +25,6 @@ class Config:
 
     # Ontology Directory (e.g., src/dynamat/ontology) - part of the installed package
     ONTOLOGY_DIR = Path(__file__).parent / "ontology"
-    TEMPLATE_DIR = ONTOLOGY_DIR / "templates"
     QUDT_CACHE_DIR = ONTOLOGY_DIR / "qudt" / "cache"
 
     # User-specific Data Directory (OS-dependent, e.g., C:\Users\User\AppData\Local\DynaMat Devs\dynamat)
@@ -44,7 +43,6 @@ class Config:
 
     # Ontology URIs
     ONTOLOGY_URI = "https://github.com/UTEP-Dynamic-Materials-Lab/ontology#"
-    TEMPLATE_URI = "https://dynamat.utep.edu/templates/"
     SPECIMEN_URI = "https://dynamat.utep.edu/specimens/"
 
     # SHPB defaults
@@ -78,7 +76,6 @@ class Config:
         """Create necessary directories if they don't exist."""
         # Application-level data dirs
         cls.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        cls.TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
         cls.QUDT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
         # User-specific data dirs (handled by platformdirs for USER_DATA_ROOT)

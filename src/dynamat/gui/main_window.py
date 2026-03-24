@@ -262,7 +262,6 @@ class MainWindow(QMainWindow):
         self.activity_changed.connect(self._update_activity_status)
         
         # Connect action panel signals
-        self.action_panel.template_loaded.connect(self._on_template_loaded)
         self.action_panel.new_instance.connect(self._on_new_instance)
     
     def _initialize_specimen_activity(self):
@@ -451,16 +450,6 @@ class MainWindow(QMainWindow):
             return self.action_panel.get_selected_user()
         return None
 
-    def _on_template_loaded(self, template_data: Dict[str, Any]):
-        """Handle template loaded signal"""
-        self.log_message(f"Template loaded: {template_data.get('name', 'Unknown')}")
-        
-        # If we're in specimen activity, populate the form
-        if self.current_activity == "specimen" and "specimen" in self.activity_widgets:
-            specimen_widget = self.activity_widgets["specimen"]
-            if hasattr(specimen_widget, 'populate_form'):
-                specimen_widget.populate_form(template_data)
-    
     def _on_new_instance(self, class_uri: str):
         """Handle new instance creation request"""
         if class_uri == "https://dynamat.utep.edu/ontology#Specimen":

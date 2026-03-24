@@ -35,7 +35,6 @@ class SpecimenFormWidget(QWidget):
     
     Features:
     - Auto-generated form from ontology definitions
-    - Template loading and saving
     - Data validation
     - Save/load specimen instances
     - Much cleaner implementation using specialized components
@@ -46,8 +45,6 @@ class SpecimenFormWidget(QWidget):
     specimen_loaded = pyqtSignal(dict)
     validation_error = pyqtSignal(str)
     form_changed = pyqtSignal()
-    template_loaded = pyqtSignal(str)
-    template_saved = pyqtSignal(str)
     
     def __init__(self, ontology_manager: OntologyManager, main_window=None, parent=None):
         super().__init__(parent)
@@ -139,18 +136,6 @@ class SpecimenFormWidget(QWidget):
 
         toolbar.addSeparator()
 
-        # Load template action
-        load_template_action = QAction("Load Template", self)
-        load_template_action.triggered.connect(self.load_template)
-        toolbar.addAction(load_template_action)
-
-        # Save template action
-        save_template_action = QAction("Save Template", self)
-        save_template_action.triggered.connect(self.save_template)
-        toolbar.addAction(save_template_action)
-
-        toolbar.addSeparator()
-        
         # Validate action
         validate_action = QAction("Validate", self)
         validate_action.setShortcut("Ctrl+Shift+V")
@@ -492,30 +477,6 @@ class SpecimenFormWidget(QWidget):
                 f"Failed to load existing specimen:\n\n{str(e)}\n\n"
                 f"See log for details."
             )
-    
-    def load_template(self):
-        """Load specimen template"""
-        try:
-            # TODO: Implement template loading dialog
-            # For now, just show a placeholder message
-            QMessageBox.information(self, "Template Loading", "Template loading will be implemented with template manager")
-            self.template_loaded.emit("template_name")
-            
-        except Exception as e:
-            self.logger.error(f"Failed to load template: {e}")
-            QMessageBox.critical(self, "Error", f"Failed to load template: {str(e)}")
-    
-    def save_template(self):
-        """Save current form as template"""
-        try:
-            # TODO: Implement template saving dialog
-            # For now, just show a placeholder message
-            QMessageBox.information(self, "Template Saving", "Template saving will be implemented with template manager")
-            self.template_saved.emit("template_name")
-            
-        except Exception as e:
-            self.logger.error(f"Failed to save template: {e}")
-            QMessageBox.critical(self, "Error", f"Failed to save template: {str(e)}")
     
     def validate_form(self):
         """Validate current form data"""
