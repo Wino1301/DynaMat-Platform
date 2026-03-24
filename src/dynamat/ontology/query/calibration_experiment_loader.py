@@ -18,6 +18,7 @@ from scipy.integrate import cumulative_trapezoid
 
 from dynamat.config import config
 from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+from dynamat.ontology.qudt import QUDTConverter
 
 logger = logging.getLogger(__name__)
 
@@ -195,6 +196,9 @@ class CalibrationExperimentLoader:
         wp = {**WEIGHTING_DEFAULTS, **(weighting_params or {})}
         specimens_dir = specimens_dir or config.SPECIMENS_DIR
 
+        # QUDT converter for unit conversions (replaces hardcoded factors)
+        converter = QUDTConverter(self.om.qudt_manager)
+
         # Resolve material URI
         material_full = self._resolve_uri(material_uri)
 
@@ -210,9 +214,9 @@ class CalibrationExperimentLoader:
 
         # 3. Extract material thermal properties
         mat_props = self._get_material_properties(material_full)
-        density_kgm3 = mat_props["density"] * 1000.0       # g/cm³ → kg/m³
-        cp = mat_props["specific_heat"]                     # J/(kg·K) — already correct
-        T_melt_K = mat_props["melting_point"] + 273.15      # °C → K
+        density_kgm3 = converter.to_si(mat_props["density"], 'unit:GM-PER-DeciM3')
+        cp = mat_props["specific_heat"]                     # J/(kg·K) — already SI
+        T_melt_K = converter.to_si(mat_props["melting_point"], 'unit:DEG_C')
         material_name = mat_props.get("name", material_uri)
 
         # 4. Resolve JC bounds (Level 2 → Level 1 fallback)
@@ -267,11 +271,11 @@ class CalibrationExperimentLoader:
                         f"Time column not found: tried '{self.TIME_COL}' "
                         f"and '{self.TIME_COL_FALLBACK}'"
                     )
-                time_s = time_ms * 1e-3       # milliseconds → seconds
+                time_s = converter.array_to_si(time_ms, 'unit:MilliSEC')
 
                 # Compute T*(t) = β/(ρ·Cp·(T_melt−T_room)) · ∫σ·ε̇ dt
                 T_star = self._compute_T_star(
-                    stress * 1e6,   # MPa → Pa for SI consistency
+                    converter.array_to_si(stress, 'unit:MegaPA'),
                     strain_rate,
                     time_s,
                     density_kgm3, cp, T_melt_K, T_room, beta,
@@ -286,7 +290,7 @@ class CalibrationExperimentLoader:
                 vol_m3 = self._get_specimen_volume(specimen_uri)
 
                 # Observed specific work: W_spec = ∫ σ·|ε̇| dt  (SI: Pa)
-                integrand_si = stress * 1e6 * np.abs(strain_rate)  # MPa→Pa
+                integrand_si = converter.array_to_si(stress, 'unit:MegaPA') * np.abs(strain_rate)
                 W_spec = float(np.trapz(integrand_si, time_s))
 
                 td = TestData(

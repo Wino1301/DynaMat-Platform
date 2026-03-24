@@ -10,14 +10,27 @@ Level 2 (shpb_predict): 1-D wave impedance-coupled ODE that simulates an SHPB
 import logging
 import math
 from dataclasses import dataclass
-from typing import Callable, Optional, Tuple, Union
+from typing import Callable, Optional, Tuple, TYPE_CHECKING, Union
 
 import numpy as np
 from scipy.integrate import solve_ivp
 
 from .model_io import BarConfig, MaterialProperties, PulseShaperConfig, SpecimenGeometry
 
+if TYPE_CHECKING:
+    from dynamat.ontology.qudt import QUDTConverter
+
 logger = logging.getLogger(__name__)
+
+# Fallback factor used when no QUDTConverter is provided.
+_DEFAULT_MPA_TO_PA = 1e6
+
+
+def _resolve_mpa_to_pa(converter: Optional["QUDTConverter"] = None) -> float:
+    """Resolve MPa-to-Pa factor: QUDT lookup if converter provided, else fallback."""
+    if converter is not None:
+        return converter.get_conversion_factor('unit:MegaPA', 'unit:PA')
+    return _DEFAULT_MPA_TO_PA
 
 
 # ------------------------------------------------------------------
@@ -107,6 +120,7 @@ def constitutive_predict(
     T0: float = 293.0,
     n_eval: int = 1000,
     device: str = "cpu",
+    converter: Optional["QUDTConverter"] = None,
 ) -> ConstitutivePredictionResult:
     """Predict constitutive response at a prescribed strain-rate history.
 
@@ -122,12 +136,16 @@ def constitutive_predict(
         T0: Initial temperature in K (default 293 K).
         n_eval: Number of evaluation points for dense output.
         device: Torch device string.
+        converter: Optional QUDTConverter for unit lookups. Falls back to
+            hardcoded 1e6 if not provided.
 
     Returns:
         ConstitutivePredictionResult.
     """
     import torch
     device = torch.device(device)
+
+    MPa_to_Pa = _resolve_mpa_to_pa(converter)
 
     # Wrap constant strain rate as callable
     if isinstance(strain_rate_profile, (int, float)):
@@ -151,7 +169,7 @@ def constitutive_predict(
         with torch.no_grad():
             sigma_MPa = _query_nn_no_grad(network, eps, abs(edot_val), Tstar, device)
 
-        sigma_Pa = sigma_MPa * 1e6
+        sigma_Pa = sigma_MPa * MPa_to_Pa
         dTstar_dt = (
             material.beta * sigma_Pa * abs(edot_val)
             / (material.density * material.specific_heat * DT_melt)
@@ -211,6 +229,7 @@ def shpb_predict(
     t_span: Optional[Tuple[float, float]] = None,
     n_eval: int = 1000,
     device: str = "cpu",
+    converter: Optional["QUDTConverter"] = None,
 ) -> SHPBPredictionResult:
     """Predict SHPB experiment via impedance-coupled ODE.
 
@@ -232,12 +251,16 @@ def shpb_predict(
         t_span: Optional (t_start, t_end). Default: (0, 1.5 * T_pulse).
         n_eval: Number of evaluation points.
         device: Torch device string.
+        converter: Optional QUDTConverter for unit lookups. Falls back to
+            hardcoded 1e6 if not provided.
 
     Returns:
         SHPBPredictionResult.
     """
     import torch
     device = torch.device(device)
+
+    MPa_to_Pa = _resolve_mpa_to_pa(converter)
 
     # Pulse parameters
     T_pulse = 2.0 * L_striker / bar.wave_speed
@@ -279,7 +302,7 @@ def shpb_predict(
         E_tan_MPa = max(E_tan_MPa, 1.0)
 
         # Specimen wave speed and impedance
-        c_s = math.sqrt(E_tan_MPa * 1e6 / rho_specimen)
+        c_s = math.sqrt(E_tan_MPa * MPa_to_Pa / rho_specimen)
         Z_s = rho_specimen * c_s * specimen.area
 
         # Reflected pulse from impedance mismatch
@@ -292,7 +315,7 @@ def shpb_predict(
         edot_prev[0] = edot_val
 
         # Temperature rise
-        sigma_Pa = sigma_MPa * 1e6
+        sigma_Pa = sigma_MPa * MPa_to_Pa
         dTstar_dt = (
             material.beta * sigma_Pa * abs(edot_val)
             / (rho_specimen * material.specific_heat * DT_melt)
@@ -340,7 +363,7 @@ def shpb_predict(
         )
         E_tan_MPa = max(E_tan_MPa, 1.0)
 
-        c_s = math.sqrt(E_tan_MPa * 1e6 / rho_specimen)
+        c_s = math.sqrt(E_tan_MPa * MPa_to_Pa / rho_specimen)
         Z_s = rho_specimen * c_s * specimen.area
 
         eps_r = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)
