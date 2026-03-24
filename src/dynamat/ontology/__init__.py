@@ -24,7 +24,7 @@ from .schema.gui_schema_builder import GUISchemaBuilder
 
 from .template_manager import TemplateManager, TemplateMetadata
 from .validator import SHACLValidator, ValidationReport, ValidationResult, ValidationSeverity
-from .instance_query_builder import InstanceQueryBuilder
+from .query.instance_query_builder import InstanceQueryBuilder
 
 # Factory functions for refactored components
 def create_template_manager(ontology_manager: 'OntologyManager', template_dir=None) -> TemplateManager:

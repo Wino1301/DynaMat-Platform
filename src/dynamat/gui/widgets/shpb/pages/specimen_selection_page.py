@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QVBoxLayout, QGroupBox, QMessageBox
 
 from .base_page import BaseSHPBPage
 from ...base.entity_selector import EntitySelectorConfig, EntitySelectorWidget
-from .....ontology.instance_query_builder import InstanceQueryBuilder
+from .....ontology.query.instance_query_builder import InstanceQueryBuilder
 from .....config import config
 from ..state.test_ttl_loader import TestTTLLoader
 

@@ -1,6 +1,6 @@
 import pytest
 from pathlib import Path
-from dynamat.ontology.instance_query_builder import InstanceQueryBuilder
+from dynamat.ontology.query.instance_query_builder import InstanceQueryBuilder
 
 class TestInstanceQueryBuilder:
     """Tests for InstanceQueryBuilder indexing and searching."""

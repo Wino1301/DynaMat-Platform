@@ -257,29 +257,6 @@ class InstanceQueryBuilder:
             except Exception as e:
                 self.logger.debug(f"Could not add property {prop_uri}: {e}")
 
-    def rebuild_index(self):
-        """
-        Rebuild all indexes from scratch.
-
-        Clears current index and re-scans all previously indexed directories.
-        """
-        self.logger.info("Rebuilding all indexes")
-
-        # Store class info before clearing
-        classes_to_rebuild = list(self.indexed_classes.items())
-
-        # Clear index
-        self.index_graph = Graph()
-        self.index_graph.bind("dyn", self.DYN)
-        self.index_graph.bind("gui", self.GUI)
-        self.index_graph.bind("xsd", XSD)
-
-        # Rebuild each class
-        for class_uri, info in classes_to_rebuild:
-            self.scan_and_index(info['dir'], class_uri, info['pattern'])
-
-        self.logger.info("Index rebuild complete")
-
     # ============================================================================
     # QUERY METHODS
     # ============================================================================
@@ -376,56 +353,6 @@ class InstanceQueryBuilder:
         except Exception as e:
             self.logger.error(f"Failed to find instances of {class_uri}: {e}")
             return []
-
-    def find_instance_by_id(self, class_uri: str, id_property: str, instance_id: str) -> Optional[Dict[str, Any]]:
-        """
-        Find a specific instance by its ID property.
-
-        Args:
-            class_uri: Full URI of the class
-            id_property: URI of the ID property (e.g., "hasSpecimenID")
-            instance_id: ID value to search for
-
-        Returns:
-            Dictionary with instance data, or None if not found
-        """
-        try:
-            # Handle short property names (e.g., "hasSpecimenID" -> full URI)
-            if not id_property.startswith('http'):
-                id_property = f"{self.DYN}{id_property}"
-
-            query = f"""
-                SELECT ?instance ?filePath ?property ?value
-                WHERE {{
-                    ?instance a <{class_uri}> .
-                    ?instance <{id_property}> "{instance_id}"^^xsd:string .
-                    ?instance <{self.FILE_PATH}> ?filePath .
-                    OPTIONAL {{ ?instance ?property ?value }}
-                }}
-            """
-
-            results = self.index_graph.query(query)
-
-            # Group properties by instance
-            instance_data = None
-            for row in results:
-                if not instance_data:
-                    instance_data = {
-                        'uri': str(row.instance),
-                        'file_path': str(row.filePath)
-                    }
-
-                # Add property
-                if row.property and row.value:
-                    prop_uri = str(row.property)
-                    if prop_uri != str(self.FILE_PATH) and prop_uri != str(self.LAST_INDEXED):
-                        instance_data[prop_uri] = str(row.value)
-
-            return instance_data
-
-        except Exception as e:
-            self.logger.error(f"Failed to find instance by ID: {e}")
-            return None
 
     def filter_instances(self, class_uri: str, filters: Dict[str, Any]) -> List[Dict[str, Any]]:
         """
@@ -648,33 +575,3 @@ class InstanceQueryBuilder:
     # UTILITY METHODS
     # ============================================================================
 
-    def get_index_statistics(self) -> Dict[str, Any]:
-        """
-        Get statistics about the current index.
-
-        Returns:
-            Dictionary with index statistics
-        """
-        stats = {
-            'indexed_classes': len(self.indexed_classes),
-            'total_instances': len(self.index_graph),
-            'classes': {}
-        }
-
-        for class_uri, info in self.indexed_classes.items():
-            stats['classes'][class_uri] = {
-                'count': info['count'],
-                'directory': str(info['dir']),
-                'last_scan': info['last_scan'].isoformat() if info.get('last_scan') else None
-            }
-
-        return stats
-
-    def clear_index(self):
-        """Clear all indexed data."""
-        self.index_graph = Graph()
-        self.index_graph.bind("dyn", self.DYN)
-        self.index_graph.bind("gui", self.GUI)
-        self.index_graph.bind("xsd", XSD)
-        self.indexed_classes.clear()
-        self.logger.info("Index cleared")

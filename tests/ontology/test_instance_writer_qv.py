@@ -11,7 +11,7 @@ from rdflib import Graph, Namespace, BNode, URIRef
 from rdflib.namespace import RDF, XSD
 
 from dynamat.gui.parsers.instance_writer import InstanceWriter
-from dynamat.ontology.instance_query_builder import InstanceQueryBuilder
+from dynamat.ontology.query.instance_query_builder import InstanceQueryBuilder
 
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
