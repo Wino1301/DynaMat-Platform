@@ -1,5 +1,5 @@
 import pytest
-from rdflib import Graph, URIRef, Literal, RDF, XSD, RDFS
+from rdflib import Graph, URIRef, Literal, RDF, XSD, RDFS, BNode, Namespace
 from dynamat.ontology.validator import ValidationSeverity
 
 class TestSHPBValidator:
@@ -29,8 +29,14 @@ class TestSHPBValidator:
         g.add((test_uri, dyn.hasStrikerBar, dyn.StrikerBar_C350_18in))
         g.add((dyn.StrikerBar_C350_18in, RDF.type, dyn.StrikerBar)) # Type the bar
         
-        # Add required striker velocity
-        g.add((test_uri, dyn.hasStrikerVelocity, Literal(15.0, datatype=XSD.double)))
+        # Add required striker velocity as QuantityValue blank node
+        QUDT = Namespace("http://qudt.org/schema/qudt/")
+        velocity_bnode = BNode()
+        g.add((test_uri, dyn.hasStrikerVelocity, velocity_bnode))
+        g.add((velocity_bnode, RDF.type, QUDT.QuantityValue))
+        g.add((velocity_bnode, QUDT.numericValue, Literal(15.0, datatype=XSD.double)))
+        g.add((velocity_bnode, QUDT.unit, URIRef("http://qudt.org/vocab/unit/M-PER-SEC")))
+        g.add((velocity_bnode, QUDT.hasQuantityKind, URIRef("http://qudt.org/vocab/quantitykind/Velocity")))
         
         g.add((test_uri, dyn.hasTestType, dyn.SpecimenTest))
         g.add((dyn.SpecimenTest, RDF.type, dyn.TestType)) # Type the test type

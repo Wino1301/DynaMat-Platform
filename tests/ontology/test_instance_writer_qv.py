@@ -208,18 +208,19 @@ class TestQuantityValueRoundTrip:
             },
         }
 
-        # Write
-        output = tmp_path / "round_trip_specimen.ttl"
+        # Write into a subdirectory (scan_and_index expects entity_dir/subdir/file.ttl)
+        specimen_subdir = tmp_path / "ROUND_TRIP_001"
+        specimen_subdir.mkdir()
+        output = specimen_subdir / "round_trip_specimen.ttl"
         saved_path, result = writer.write_instance(
             form_data, 'dyn:Specimen', 'ROUND_TRIP_001', output,
             skip_validation=True,
         )
         assert saved_path is not None
 
-        # Read back
-        specimen_dir = tmp_path
+        # Read back (pass parent dir so scan_and_index iterates subdirectories)
         query_builder.scan_and_index(
-            specimen_dir,
+            tmp_path,
             "https://dynamat.utep.edu/ontology#Specimen",
             file_pattern="round_trip_specimen.ttl",
         )
