@@ -22,6 +22,21 @@ from rdflib.namespace import RDF, RDFS, OWL, XSD
 
 logger = logging.getLogger(__name__)
 
+# Cached QUDTConverter for QuantityValue normalization at write time.
+_qv_converter = None
+
+
+def _get_qv_converter():
+    """Return a cached QUDTConverter for QV unit normalization."""
+    global _qv_converter
+    if _qv_converter is None:
+        from dynamat.ontology.qudt import QUDTConverter, QUDTManager
+        qm = QUDTManager()
+        qm.load()
+        _qv_converter = QUDTConverter(qm)
+    return _qv_converter
+
+
 # ──────────────────── Fallback Namespaces ─────────────────────
 # Used when no NamespaceManager is available (tests, standalone scripts).
 _FALLBACK_NS = {
@@ -193,6 +208,28 @@ def get_quantity_kind_for_property(
     return None
 
 
+def get_default_unit_for_property(
+    property_uri: str,
+    ontology_graph: Graph,
+    ns_manager=None,
+) -> Optional[str]:
+    """Look up ``dyn:hasUnit`` for a property from the ontology.
+
+    Returns the property's default unit URI (e.g. ``'unit:MilliM'``),
+    which is the canonical storage unit for QuantityValue normalization.
+    """
+    if ontology_graph is None:
+        return None
+    try:
+        prop_ref = resolve_uri(property_uri, ns_manager)
+        dyn = _ns('dyn', ns_manager)
+        for _, _, unit_val in ontology_graph.triples((prop_ref, dyn.hasUnit, None)):
+            return str(unit_val)
+    except Exception as e:
+        logger.debug(f"Could not look up default unit for {property_uri}: {e}")
+    return None
+
+
 # ──────────────────── BNode Creators ──────────────────────────
 
 def create_quantity_value(
@@ -203,6 +240,11 @@ def create_quantity_value(
     ns_manager=None,
 ) -> BNode:
     """Create a ``qudt:QuantityValue`` blank node from a measurement dict.
+
+    When ``property_uri`` and ``ontology_graph`` are provided, the value is
+    **normalized** to the property's default unit (``dyn:hasUnit``) before
+    writing.  This ensures all stored QuantityValues use consistent units
+    regardless of which unit the user selected in the GUI dropdown.
 
     Raises ``ValueError`` if required fields (value, unit) are missing.
     """
@@ -222,6 +264,36 @@ def create_quantity_value(
             f"QuantityValue for {property_uri} has no unit — "
             "cannot write a conforming qudt:QuantityValue blank node"
         )
+
+    # Normalize to the property's default unit (dyn:hasUnit) when possible.
+    # This ensures consistent storage regardless of user's dropdown selection.
+    if property_uri and ontology_graph is not None:
+        default_unit = get_default_unit_for_property(
+            property_uri, ontology_graph, ns_manager)
+        if default_unit and default_unit != stored_unit:
+            try:
+                converter = _get_qv_converter()
+                numeric_value = converter.convert(
+                    numeric_value, stored_unit, default_unit)
+                # Also convert uncertainty if present
+                uncertainty = value_dict.get('uncertainty')
+                if uncertainty is not None and float(uncertainty) > 0:
+                    # Uncertainty scales by the same ratio for ratio-scale units
+                    try:
+                        factor = converter.get_conversion_factor(
+                            stored_unit, default_unit)
+                        value_dict = dict(value_dict)  # don't mutate original
+                        value_dict['uncertainty'] = float(uncertainty) * abs(factor)
+                    except ValueError:
+                        pass  # interval-scale: uncertainty doesn't scale simply
+                stored_unit = default_unit
+                logger.debug(
+                    f"Normalized QV for {property_uri}: "
+                    f"{value_dict['value']} {value_dict.get('unit')} "
+                    f"→ {numeric_value} {default_unit}")
+            except Exception as e:
+                logger.debug(
+                    f"QV normalization skipped for {property_uri}: {e}")
 
     qudt = _ns('qudt', ns_manager)
     dce = _ns('dce', ns_manager)

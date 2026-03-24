@@ -171,6 +171,37 @@ class TestCreateQuantityValue:
         assert (bnode, prov.wasGeneratedBy,
                 URIRef(DYN["TestActivity"])) in g
 
+    def test_normalizes_to_default_unit(self, ontology_manager):
+        """Value entered in inches is normalized to mm (dyn:hasUnit for length)."""
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g,
+            {'value': 1.0, 'unit': 'unit:IN', 'quantity_kind': 'qkdv:Length'},
+            property_uri='dyn:hasOriginalLength',
+            ontology_graph=ontology_manager.graph,
+        )
+        # Should be stored as 25.4 mm, not 1.0 inches
+        stored_value = float(list(g.objects(bnode, QUDT.numericValue))[0])
+        stored_unit = str(list(g.objects(bnode, QUDT.unit))[0])
+        assert pytest.approx(stored_value, rel=1e-6) == 25.4
+        assert 'MilliM' in stored_unit
+
+    def test_normalization_skipped_when_already_default(self):
+        """No conversion when user already selected the default unit."""
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 10.0, 'unit': 'unit:MilliM', 'quantity_kind': 'qkdv:Length'})
+        stored_value = float(list(g.objects(bnode, QUDT.numericValue))[0])
+        assert stored_value == 10.0
+
+    def test_normalization_skipped_without_ontology(self):
+        """Without ontology graph, value is stored as-is."""
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 1.0, 'unit': 'unit:IN', 'quantity_kind': 'qkdv:Length'})
+        stored_value = float(list(g.objects(bnode, QUDT.numericValue))[0])
+        assert stored_value == 1.0  # no conversion without ontology graph
+
 
 # ── create_bounds_quantity_value ──────────────────────────────
 
