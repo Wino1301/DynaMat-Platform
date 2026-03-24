@@ -335,45 +335,36 @@ validator = create_validator(manager)
 **Validation Workflow:**
 
 ```python
-# Validate entire graph
-report = validator.validate_graph(data_graph)
-
-# Validate specific instance
-report = validator.validate_instance("dyn:SPN_AL6061_001", data_graph)
-
-# Validate TTL file
-report = validator.validate_file("specimens/SPN-AL6061-001/specimen.ttl")
+# Validate an RDF graph
+result = validator.validate(data_graph)
 
 # Check results
-if not report.conforms:
-    for result in report.results:
-        print(f"{result.severity}: {result.message}")
-        print(f"  Focus: {result.focus_node}")
-        print(f"  Path: {result.result_path}")
+if not result.conforms:
+    for issue in result.violations:
+        print(f"VIOLATION: {issue.message}")
+        print(f"  Property: {issue.result_path}")
+
+print(result.get_summary())
 ```
 
 **Validation Result Data:**
 
 ```python
 @dataclass
-class ValidationResult:
-    severity: ValidationSeverity  # INFO, WARNING, VIOLATION, ERROR
-    focus_node: str               # Node that failed validation
-    result_path: str              # Property path
+class ValidationIssue:
+    severity: ValidationSeverity  # VIOLATION, WARNING, INFO
+    message: str                  # Human-readable error message
+    focus_node: Optional[str]     # Node that failed validation
+    result_path: Optional[str]    # Property path
     value: Optional[str]          # Value that failed
-    message: str                  # Human-readable message
-    source_constraint: str        # Which constraint failed
-    source_shape: str             # Which SHACL shape
+    source_shape: Optional[str]   # Which SHACL shape
 
 @dataclass
-class ValidationReport:
-    conforms: bool                # Overall pass/fail
-    results: List[ValidationResult]
-    total_results: int
-    violations: int
-    warnings: int
-    infos: int
-    graph_valid: bool
+class ValidationResult:
+    conforms: bool                        # Overall pass/fail
+    violations: List[ValidationIssue]     # Critical errors
+    warnings: List[ValidationIssue]       # Non-blocking issues
+    infos: List[ValidationIssue]          # Informational
 ```
 
 ---
@@ -655,10 +646,8 @@ from dynamat.ontology import (
     PropertyMetadata,
     ClassMetadata,
     UnitInfo,
-    ValidationReport,
     ValidationResult,
-    SpecimenSearchCriteria,
-    TestSearchCriteria,
+    ValidationIssue,
 
     # Enums
     ValidationSeverity,
@@ -720,11 +709,7 @@ class DynaMatQueryBuilder:
 
 ```python
 class SHACLValidator:
-    def validate_graph(self, data_graph: Graph) -> ValidationReport
-    def validate_instance(self, instance_uri: str, data_graph: Graph) -> ValidationReport
-    def validate_file(self, file_path: str) -> ValidationReport
-    def add_custom_rule(self, name: str, validation_function: Callable) -> None
-    def reload_shapes(self) -> None
+    def validate(self, data_graph: Graph) -> ValidationResult
 ```
 
 ---
