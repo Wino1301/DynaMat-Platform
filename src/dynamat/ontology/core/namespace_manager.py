@@ -5,9 +5,9 @@ Extracted from manager.py for better separation of concerns
 """
 
 import logging
-from typing import Dict
+from typing import Dict, Union
 
-from rdflib import Graph, Namespace
+from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF, RDFS, OWL, XSD
 
 logger = logging.getLogger(__name__)
@@ -38,6 +38,7 @@ class NamespaceManager:
         self.DC_ELEMENTS = None
         self.DQV = None
         self.OA = None
+        self.SKOS = None
 
         self._setup_namespace_uris()
         logger.info("Namespace manager initialized")
@@ -58,6 +59,7 @@ class NamespaceManager:
         self.DC_ELEMENTS = Namespace("http://purl.org/dc/elements/1.1/")
         self.DQV = Namespace("http://www.w3.org/ns/dqv#")
         self.OA = Namespace("http://www.w3.org/ns/oa#")
+        self.SKOS = Namespace("http://www.w3.org/2004/02/skos/core#")
 
         # Store all namespaces
         self.namespaces = {
@@ -72,6 +74,7 @@ class NamespaceManager:
             'dce': self.DC_ELEMENTS,
             'dqv': self.DQV,
             'oa': self.OA,
+            'skos': self.SKOS,
             'rdf': RDF,
             'rdfs': RDFS,
             'owl': OWL,
@@ -97,6 +100,7 @@ class NamespaceManager:
         graph.bind("dce", self.DC_ELEMENTS)
         graph.bind("dqv", self.DQV)
         graph.bind("oa", self.OA)
+        graph.bind("skos", self.SKOS)
 
         # Bind standard namespaces
         graph.bind("rdf", RDF)
@@ -154,3 +158,27 @@ class NamespaceManager:
     def get_shapes_namespace(self) -> Namespace:
         """Get the SHACL shapes namespace."""
         return self.SH
+
+    def resolve_prefixed_uri(self, uri_string: str) -> URIRef:
+        """Resolve a prefixed or full URI string to an rdflib URIRef.
+
+        - Full HTTP(S) URIs are returned as-is.
+        - Prefixed URIs (e.g. ``'dyn:Specimen'``, ``'unit:MilliM'``) are
+          expanded using the registered namespace dict.
+        - Bare local names (no colon, no scheme) default to the DYN namespace.
+
+        Args:
+            uri_string: Prefixed or full URI string.
+
+        Returns:
+            rdflib.URIRef
+        """
+        if uri_string.startswith("http"):
+            return URIRef(uri_string)
+        if ":" in uri_string:
+            prefix, local = uri_string.split(":", 1)
+            ns = self.namespaces.get(prefix)
+            if ns is not None:
+                return URIRef(ns[local])
+            return URIRef(uri_string)
+        return URIRef(self.DYN[uri_string])

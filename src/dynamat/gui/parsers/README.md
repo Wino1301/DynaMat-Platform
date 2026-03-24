@@ -5,14 +5,18 @@ This module handles writing RDF instances and individuals to TTL files with auto
 ## Architecture Overview
 
 ```
-InstanceWriter                    IndividualWriter
-    |                                    |
-    +---> Unit Conversion (QUDT)         +---> Append Mode
-    |                                    |
-    +---> SHACL Validation               +---> Type Inference
-    |                                    |
-    +---> TTL Serialization              +---> TTL Serialization
+               rdf_core (shared RDF plumbing)
+              /         \
+InstanceWriter           IndividualWriter
+    |                        |
+    +-> SHACL Validation     +-> Append Mode
+    |                        |
+    +-> Write / Update       +-> Write / Update / Delete
 ```
+
+- **`rdf_core`**: Single source of truth for URI resolution, value→RDF conversion, QuantityValue/Bounds/DQV BNode creation, graph serialization, and validation graph construction. All functions are namespace-manager-driven (no hardcoded prefix chains).
+- **`InstanceWriter`**: Workflow layer for test data and specimens — build graph → validate → save.
+- **`IndividualWriter`**: Workflow layer for reusable catalog entries (materials, users, equipment) — append/update/delete in shared TTL files.
 
 ## Module Exports
 
@@ -20,6 +24,7 @@ InstanceWriter                    IndividualWriter
 from dynamat.gui.parsers import (
     InstanceWriter,      # Write instances with unit conversion and validation
     IndividualWriter,    # Write/update/delete individuals in append mode
+    rdf_core,            # Low-level RDF plumbing functions
 )
 ```
 

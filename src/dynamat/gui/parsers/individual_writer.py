@@ -1,111 +1,112 @@
-"""Writes class individuals (User, Material, Equipment, etc.) to TTL files."""
+"""Writes class individuals (User, Material, Equipment, etc.) to TTL files.
+
+All RDF plumbing (URI resolution, value conversion, BNode creation) is
+delegated to ``rdf_core``.  This module handles append-mode file
+management for NamedIndividuals.
+"""
 
 import logging
 from pathlib import Path
-from typing import Dict, Any, Optional
-from datetime import datetime
+from typing import Dict, Any
 
-from rdflib import Graph, Namespace, RDF, RDFS, OWL, Literal, URIRef, BNode
-from rdflib.namespace import XSD
+from rdflib import Graph, URIRef, BNode
+from rdflib.namespace import RDF, OWL
 
+from . import rdf_core
 from ...ontology import OntologyManager
 
 logger = logging.getLogger(__name__)
 
 
 class IndividualWriter:
-    """
-    Writes NamedIndividuals to TTL files with proper RDF structure.
+    """Writes NamedIndividuals to TTL files in append mode.
+
     Unlike InstanceWriter (which overwrites), this appends to existing files.
     """
 
     def __init__(self, ontology_manager: OntologyManager):
-        """
-        Args:
-            ontology_manager: OntologyManager instance
-        """
         self.ontology_manager = ontology_manager
+        self.ns_manager = getattr(ontology_manager, 'namespace_manager', None)
 
-        # Define namespaces
-        self.DYN = Namespace("https://dynamat.utep.edu/ontology#")
-        self.GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
-        self.QUDT = Namespace("http://qudt.org/schema/qudt/")
-        self.UNIT = Namespace("http://qudt.org/vocab/unit/")
-        self.QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
+    # ── Backward-compatible thin wrappers ─────────────────────
+
+    def _bind_namespaces(self, graph: Graph):
+        rdf_core.setup_namespaces(graph, self.ns_manager)
+
+    def _uri_to_ref(self, uri: str) -> URIRef:
+        return rdf_core.resolve_uri(uri, self.ns_manager)
+
+    def _add_property_triple(self, graph, subject, prop_uri, value):
+        ont_graph = getattr(self.ontology_manager, 'graph', None)
+        rdf_core.add_value_to_graph(
+            graph, subject, prop_uri, value, ont_graph, self.ns_manager)
+
+    def _create_quantity_value(self, graph, value_dict, prop_uri=None):
+        ont_graph = getattr(self.ontology_manager, 'graph', None)
+        return rdf_core.create_quantity_value(
+            graph, value_dict, prop_uri, ont_graph, self.ns_manager)
+
+    # ── Workflow methods ──────────────────────────────────────
 
     def write_individual(
         self,
         class_uri: str,
         individual_uri: str,
         form_data: Dict[str, Any],
-        output_path: Path
+        output_path: Path,
     ) -> Path:
-        """
-        Write individual to TTL file (append mode).
+        """Write individual to TTL file (append mode).
 
         Args:
-            class_uri: Class URI (e.g., "dyn:User", "dyn:Material")
-            individual_uri: URI for the individual (e.g., "dyn:User_JohnDoe")
-            form_data: Dictionary of property values from form
-            output_path: Path to output file
+            class_uri: Class URI (e.g. ``"dyn:User"``, ``"dyn:Material"``).
+            individual_uri: URI for the individual.
+            form_data: Dictionary of property values from form.
+            output_path: Path to output file.
 
         Returns:
-            Path to saved file
+            Path to saved file.
 
         Raises:
-            ValueError: If individual already exists in file
-            IOError: If file write fails
+            ValueError: If individual already exists in file.
         """
         try:
             logger.info(f"Writing individual {individual_uri} to {output_path}")
 
-            # Create RDF graph for new individual
             new_graph = Graph()
-            self._bind_namespaces(new_graph)
+            rdf_core.setup_namespaces(new_graph, self.ns_manager)
 
-            # Convert URIs to proper format
-            individual_ref = self._uri_to_ref(individual_uri)
-            class_ref = self._uri_to_ref(class_uri)
+            individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
+            class_ref = rdf_core.resolve_uri(class_uri, self.ns_manager)
 
-            # Add core triples: individual is a NamedIndividual and instance of class
             new_graph.add((individual_ref, RDF.type, OWL.NamedIndividual))
             new_graph.add((individual_ref, RDF.type, class_ref))
 
-            logger.debug(f"Adding {len(form_data)} properties to individual")
-
-            # Add properties from form data
+            ont_graph = getattr(self.ontology_manager, 'graph', None)
             for prop_uri, value in form_data.items():
                 if value is None or value == "":
-                    continue  # Skip empty values
-
+                    continue
                 try:
-                    self._add_property_triple(new_graph, individual_ref, prop_uri, value)
+                    rdf_core.add_value_to_graph(
+                        new_graph, individual_ref, prop_uri, value,
+                        ont_graph, self.ns_manager)
                 except Exception as e:
                     logger.warning(f"Failed to add property {prop_uri}: {e}")
-                    continue
 
             # Load existing file if it exists
             existing_graph = Graph()
             if output_path.exists():
-                logger.debug(f"Loading existing file: {output_path}")
                 existing_graph.parse(output_path, format='turtle')
-
-                # Check for duplicate URI
                 if (individual_ref, RDF.type, OWL.NamedIndividual) in existing_graph:
                     raise ValueError(
-                        f"Individual {individual_uri} already exists in {output_path}. "
-                        "Please use a different name or load and edit the existing individual."
-                    )
+                        f"Individual {individual_uri} already exists in "
+                        f"{output_path}. Use a different name or edit the "
+                        f"existing individual.")
 
             # Merge graphs
             for triple in new_graph:
                 existing_graph.add(triple)
 
-            # Ensure output directory exists
             output_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Serialize entire graph back to file
-            logger.debug(f"Serializing graph with {len(existing_graph)} triples")
             existing_graph.serialize(output_path, format='turtle')
 
             logger.info(f"Successfully wrote individual to {output_path}")
@@ -115,132 +116,16 @@ class IndividualWriter:
             logger.error(f"Failed to write individual: {e}", exc_info=True)
             raise
 
-    def _bind_namespaces(self, graph: Graph):
-        """Bind common namespaces to graph."""
-        graph.bind("dyn", self.DYN)
-        graph.bind("gui", self.GUI)
-        graph.bind("rdf", RDF)
-        graph.bind("rdfs", RDFS)
-        graph.bind("owl", OWL)
-        graph.bind("xsd", XSD)
-        graph.bind("qudt", self.QUDT)
-        graph.bind("unit", self.UNIT)
-        graph.bind("qkdv", self.QKDV)
-
-    def _uri_to_ref(self, uri: str) -> URIRef:
-        """Convert URI string (prefixed or full) to RDFLib URIRef."""
-        if uri.startswith("dyn:"):
-            local_name = uri.replace("dyn:", "")
-            return self.DYN[local_name]
-        elif uri.startswith("https://dynamat.utep.edu/ontology#"):
-            return URIRef(uri)
-        elif ":" in uri and not uri.startswith("http"):
-            # Prefixed URI, try to resolve
-            prefix, local = uri.split(":", 1)
-            if prefix == "unit":
-                return self.UNIT[local]
-            elif prefix == "qkdv":
-                return self.QKDV[local]
-            elif prefix == "rdfs":
-                return RDFS[local]
-            elif prefix == "rdf":
-                return RDF[local]
-            else:
-                return URIRef(uri)
-        else:
-            return URIRef(uri)
-
-    def _add_property_triple(
-        self,
-        graph: Graph,
-        subject: URIRef,
-        prop_uri: str,
-        value: Any
-    ):
-        """Add a property triple to the graph, handling different value types."""
-        prop_ref = self._uri_to_ref(prop_uri)
-
-        # Measurement dict from QuantityValueWidget -> QuantityValue BNode
-        if isinstance(value, dict) and 'value' in value:
-            bnode = self._create_quantity_value(graph, value, prop_uri)
-            graph.add((subject, prop_ref, bnode))
-            logger.debug(f"Added QuantityValue property: {prop_uri} -> {value.get('value')}")
-
-        elif isinstance(value, str) and (value.startswith("dyn:") or value.startswith("http")):
-            value_ref = self._uri_to_ref(value)
-            graph.add((subject, prop_ref, value_ref))
-            logger.debug(f"Added object property: {prop_uri} -> {value}")
-
-        elif isinstance(value, bool):
-            graph.add((subject, prop_ref, Literal(value, datatype=XSD.boolean)))
-            logger.debug(f"Added boolean property: {prop_uri} -> {value}")
-
-        elif isinstance(value, int):
-            graph.add((subject, prop_ref, Literal(value, datatype=XSD.integer)))
-            logger.debug(f"Added integer property: {prop_uri} -> {value}")
-
-        elif isinstance(value, float):
-            graph.add((subject, prop_ref, Literal(value, datatype=XSD.double)))
-            logger.debug(f"Added double property: {prop_uri} -> {value}")
-
-        elif isinstance(value, datetime):
-            graph.add((subject, prop_ref, Literal(value.isoformat(), datatype=XSD.dateTime)))
-            logger.debug(f"Added dateTime property: {prop_uri} -> {value}")
-
-        else:
-            graph.add((subject, prop_ref, Literal(str(value), datatype=XSD.string)))
-            logger.debug(f"Added string property: {prop_uri} -> {value}")
-
-    def _create_quantity_value(self, graph: Graph, value_dict: dict,
-                               prop_uri: str = None) -> BNode:
-        """Create a qudt:QuantityValue blank node from a measurement dictionary."""
-        numeric_value = value_dict['value']
-        unit_uri = value_dict.get('unit')
-        quantity_kind = value_dict.get('quantity_kind')
-
-        # Fallback: look up quantity_kind from ontology
-        if not quantity_kind and prop_uri:
-            try:
-                prop_ref = self._uri_to_ref(prop_uri)
-                qk_pred = URIRef("http://qudt.org/schema/qudt/hasQuantityKind")
-                for _, _, qk in self.ontology_manager.graph.triples((prop_ref, qk_pred, None)):
-                    quantity_kind = str(qk)
-                    break
-            except Exception:
-                pass
-
-        bnode = BNode()
-        graph.add((bnode, RDF.type, self.QUDT.QuantityValue))
-        graph.add((bnode, self.QUDT.numericValue,
-                   Literal(float(numeric_value), datatype=XSD.double)))
-
-        if unit_uri:
-            graph.add((bnode, self.QUDT.unit, self._uri_to_ref(unit_uri)))
-
-        if quantity_kind:
-            if quantity_kind.startswith("http"):
-                graph.add((bnode, self.QUDT.hasQuantityKind, URIRef(quantity_kind)))
-            else:
-                graph.add((bnode, self.QUDT.hasQuantityKind, self._uri_to_ref(quantity_kind)))
-
-        return bnode
-
     def update_individual(
         self,
         individual_uri: str,
         form_data: Dict[str, Any],
-        output_path: Path
+        output_path: Path,
     ) -> Path:
-        """
-        Update an existing individual by replacing its property triples.
-
-        Args:
-            individual_uri: URI of individual to update
-            form_data: New property values
-            output_path: Path to TTL file
+        """Update an existing individual by replacing its property triples.
 
         Returns:
-            Path to saved file
+            Path to saved file.
         """
         try:
             logger.info(f"Updating individual {individual_uri}")
@@ -248,31 +133,27 @@ class IndividualWriter:
             if not output_path.exists():
                 raise FileNotFoundError(f"File not found: {output_path}")
 
-            # Load existing graph
             graph = Graph()
             graph.parse(output_path, format='turtle')
 
-            individual_ref = self._uri_to_ref(individual_uri)
+            individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
 
-            # Remove all triples where this individual is the subject
-            # (except rdf:type triples - we keep those)
-            triples_to_remove = []
-            for s, p, o in graph.triples((individual_ref, None, None)):
+            # Remove non-type triples (keep rdf:type)
+            for s, p, o in list(graph.triples((individual_ref, None, None))):
                 if p != RDF.type:
-                    triples_to_remove.append((s, p, o))
-
-            for triple in triples_to_remove:
-                graph.remove(triple)
-
-            logger.debug(f"Removed {len(triples_to_remove)} old triples")
+                    if isinstance(o, BNode):
+                        _remove_bnode_tree(graph, o)
+                    graph.remove((s, p, o))
 
             # Add new properties
+            ont_graph = getattr(self.ontology_manager, 'graph', None)
             for prop_uri, value in form_data.items():
                 if value is None or value == "":
                     continue
-
                 try:
-                    self._add_property_triple(graph, individual_ref, prop_uri, value)
+                    rdf_core.add_value_to_graph(
+                        graph, individual_ref, prop_uri, value,
+                        ont_graph, self.ns_manager)
                 except Exception as e:
                     logger.warning(f"Failed to add property {prop_uri}: {e}")
 
@@ -288,17 +169,12 @@ class IndividualWriter:
     def delete_individual(
         self,
         individual_uri: str,
-        output_path: Path
+        output_path: Path,
     ) -> bool:
-        """
-        Delete an individual from the TTL file.
-
-        Args:
-            individual_uri: URI of individual to delete
-            output_path: Path to TTL file
+        """Delete an individual from the TTL file.
 
         Returns:
-            True if deleted, False if individual not found
+            True if deleted, False if individual not found.
         """
         try:
             logger.info(f"Deleting individual {individual_uri}")
@@ -306,23 +182,20 @@ class IndividualWriter:
             if not output_path.exists():
                 raise FileNotFoundError(f"File not found: {output_path}")
 
-            # Load existing graph
             graph = Graph()
             graph.parse(output_path, format='turtle')
 
-            individual_ref = self._uri_to_ref(individual_uri)
+            individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
 
-            # Remove all triples where this individual is the subject
             triples_to_remove = list(graph.triples((individual_ref, None, None)))
-
             if not triples_to_remove:
                 logger.warning(f"Individual {individual_uri} not found in file")
                 return False
 
-            for triple in triples_to_remove:
-                graph.remove(triple)
-
-            logger.debug(f"Removed {len(triples_to_remove)} triples")
+            for s, p, o in triples_to_remove:
+                if isinstance(o, BNode):
+                    _remove_bnode_tree(graph, o)
+                graph.remove((s, p, o))
 
             graph.serialize(output_path, format='turtle')
 
@@ -332,3 +205,11 @@ class IndividualWriter:
         except Exception as e:
             logger.error(f"Failed to delete individual: {e}", exc_info=True)
             raise
+
+
+def _remove_bnode_tree(graph: Graph, bnode: BNode) -> None:
+    """Recursively remove all triples where *bnode* is the subject."""
+    for _, _, obj in list(graph.triples((bnode, None, None))):
+        if isinstance(obj, BNode):
+            _remove_bnode_tree(graph, obj)
+    graph.remove((bnode, None, None))

@@ -6,21 +6,23 @@ This module provides RDF data extraction and test ingestion functionality for Sp
 
 ```
 +-------------------+     +-------------------+     +-------------------+
-|  CSVDataHandler   | --> |  SHPBTestWriter   | --> |   TTL Output      |
-| (Data Validation) |     |   (Orchestrator)  |     |  (RDF/Turtle)     |
+|  CSVDataHandler   |     |  SpecimenLoader   |     | DataSeriesBuilder |
+| (Data Validation) |     | (RDF graph query) |     | (DataFrame→RDF)   |
 +-------------------+     +-------------------+     +-------------------+
                                    |
                                    v
          +------------------------------------------------+
          |              Supporting Modules                 |
          +------------------------------------------------+
-         | - StateToInstancesConverter (state -> RDF)      |
-         | - DataSeriesBuilder (DataFrame -> DataSeries)   |
-         | - SpecimenLoader (RDF graph queries)            |
          | - rdf_helpers (type conversion utilities)       |
+         | - series_config (SERIES_METADATA constant)      |
          | - (see shpb/metrics/ for DQV validity)          |
          +------------------------------------------------+
 ```
+
+Test TTL export is handled by the SHPB GUI wizard pages
+(`export_page.py`, `raw_data_page.py`, `results_page.py`) which use
+`InstanceWriter` from `gui.parsers` directly.
 
 ## Module Exports
 
@@ -29,8 +31,6 @@ from dynamat.mechanical.shpb.io import (
     # Core classes
     SpecimenLoader,
     CSVDataHandler,
-    SHPBTestWriter,
-    StateToInstancesConverter,
 
     # Helper functions
     ensure_typed_literal,
@@ -74,55 +74,6 @@ handler.validate_structure()
 print(f"Sampling rate: {handler.detect_sampling_rate():.0f} Hz")
 handler.save_to_csv(Path('output/raw_signals.csv'))
 ```
-
----
-
-### SHPBTestWriter
-
-Workflow orchestrator for SHPB test data ingestion. Delegates RDF generation to InstanceWriter via StateToInstancesConverter.
-
-**Workflow Steps:**
-1. Validate DataFrame
-2. Save CSV file(s) (raw, and processed if provided)
-3. Build all RDF instances from analysis state
-4. Save all instances to single TTL file
-5. Link test to specimen
-
-**Example:**
-
-```python
-from dynamat.ontology import OntologyManager
-from dynamat.mechanical.shpb.io import SHPBTestWriter
-
-ontology_manager = OntologyManager()
-writer = SHPBTestWriter(ontology_manager)
-
-# Ingest from GUI analysis state
-test_path, validation = writer.ingest_from_state(state, raw_df, processed_results)
-
-if test_path:
-    print(f"Test saved to: {test_path}")
-else:
-    print(f"Validation failed: {validation.get_summary()}")
-```
-
----
-
-### StateToInstancesConverter
-
-Converts form-data-driven SHPBAnalysisState directly to InstanceWriter tuples for RDF export.
-
-**Builds instances in order:**
-1. Raw AnalysisFile
-2. Raw DataSeries (time, incident, transmitted)
-3. Windowed DataSeries (pulse extracts)
-4. Detection params (3x: incident, transmitted, reflected)
-5. Segmentation params
-6. Alignment params
-7. ScienceTrustCard (DQV metrics)
-8. DAQChannelConfig instances
-9. Processed AnalysisFile + DataSeries
-10. Main SHPBCompression test instance
 
 ---
 
@@ -237,7 +188,7 @@ The `SERIES_METADATA` constant provides metadata for all DataSeries types, loade
 
 ```python
 from dynamat.ontology import OntologyManager
-from dynamat.mechanical.shpb.io import SpecimenLoader, SHPBTestWriter
+from dynamat.mechanical.shpb.io import SpecimenLoader
 
 # 1. Initialize
 manager = OntologyManager()
@@ -251,9 +202,6 @@ specimen_uri = specimens[0]['uri']
 # 3. Run analysis via GUI wizard (populates SHPBAnalysisState)
 # ... wizard pages execute detection, alignment, stress-strain, metrics ...
 
-# 4. Ingest test from state
-writer = SHPBTestWriter(manager)
-test_path, validation = writer.ingest_from_state(state, raw_df, processed_results)
-
-print(f"Test saved: {test_path}")
+# 4. Export page assembles the TTL using InstanceWriter from gui.parsers
+# (see dynamat/gui/widgets/shpb/pages/export_page.py)
 ```

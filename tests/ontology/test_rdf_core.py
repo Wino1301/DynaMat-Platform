@@ -1,0 +1,327 @@
+"""Unit tests for dynamat.gui.parsers.rdf_core module."""
+
+import pytest
+from datetime import datetime, date
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from rdflib import Graph, URIRef, Literal, BNode
+from rdflib.namespace import RDF, XSD
+
+from dynamat.gui.parsers import rdf_core
+
+
+# ── Namespace helpers ─────────────────────────────────────────
+
+DYN = rdf_core._FALLBACK_NS['dyn']
+UNIT = rdf_core._FALLBACK_NS['unit']
+QKDV = rdf_core._FALLBACK_NS['qkdv']
+QUDT = rdf_core._FALLBACK_NS['qudt']
+DQV = rdf_core._FALLBACK_NS['dqv']
+
+
+# ── resolve_uri ───────────────────────────────────────────────
+
+class TestResolveUri:
+    def test_full_http(self):
+        uri = "http://example.org/foo"
+        assert rdf_core.resolve_uri(uri) == URIRef(uri)
+
+    def test_dyn_prefix(self):
+        assert rdf_core.resolve_uri("dyn:Specimen") == URIRef(DYN["Specimen"])
+
+    def test_unit_prefix(self):
+        assert rdf_core.resolve_uri("unit:MilliM") == URIRef(UNIT["MilliM"])
+
+    def test_qkdv_prefix(self):
+        assert rdf_core.resolve_uri("qkdv:Length") == URIRef(QKDV["Length"])
+
+    def test_dqv_prefix(self):
+        assert rdf_core.resolve_uri("dqv:Metric") == URIRef(DQV["Metric"])
+
+    def test_skos_prefix(self):
+        expected = URIRef("http://www.w3.org/2004/02/skos/core#prefLabel")
+        assert rdf_core.resolve_uri("skos:prefLabel") == expected
+
+    def test_bare_local_name(self):
+        assert rdf_core.resolve_uri("Specimen") == URIRef(DYN["Specimen"])
+
+    def test_unknown_prefix_passthrough(self):
+        result = rdf_core.resolve_uri("foo:bar")
+        assert result == URIRef("foo:bar")
+
+    def test_with_namespace_manager(self):
+        from dynamat.ontology.core.namespace_manager import NamespaceManager
+        ns_mgr = NamespaceManager()
+        result = rdf_core.resolve_uri("dyn:Test", ns_mgr)
+        assert result == URIRef(ns_mgr.DYN["Test"])
+
+
+# ── convert_to_rdf_value ─────────────────────────────────────
+
+class TestConvertToRdfValue:
+    def test_string(self):
+        result = rdf_core.convert_to_rdf_value("hello")
+        assert result == Literal("hello", datatype=XSD.string)
+
+    def test_uri_string(self):
+        result = rdf_core.convert_to_rdf_value("dyn:Specimen")
+        assert isinstance(result, URIRef)
+        assert result == URIRef(DYN["Specimen"])
+
+    def test_http_uri(self):
+        result = rdf_core.convert_to_rdf_value("http://example.org")
+        assert isinstance(result, URIRef)
+
+    def test_float(self):
+        result = rdf_core.convert_to_rdf_value(3.14)
+        assert result == Literal(3.14, datatype=XSD.double)
+
+    def test_int(self):
+        result = rdf_core.convert_to_rdf_value(42)
+        assert result == Literal(42, datatype=XSD.integer)
+
+    def test_bool(self):
+        result = rdf_core.convert_to_rdf_value(True)
+        assert result == Literal(True, datatype=XSD.boolean)
+
+    def test_datetime_string(self):
+        result = rdf_core.convert_to_rdf_value("2024-01-15T10:30:00")
+        assert result.datatype == XSD.dateTime
+
+    def test_date_string(self):
+        result = rdf_core.convert_to_rdf_value("2024-01-15")
+        assert result.datatype == XSD.date
+
+    def test_datetime_object(self):
+        dt = datetime(2024, 1, 15, 10, 30)
+        result = rdf_core.convert_to_rdf_value(dt)
+        assert result.datatype == XSD.dateTime
+
+    def test_literal_passthrough(self):
+        lit = Literal("pre-typed", datatype=XSD.string)
+        assert rdf_core.convert_to_rdf_value(lit) is lit
+
+
+# ── Dict type checks ─────────────────────────────────────────
+
+class TestDictTypeChecks:
+    def test_is_measurement_dict(self):
+        assert rdf_core.is_measurement_dict({'value': 10.0, 'unit': 'unit:M'})
+        assert not rdf_core.is_measurement_dict({'lower_bound': 1.0})
+        assert not rdf_core.is_measurement_dict("not a dict")
+
+    def test_is_measurement_dict_excludes_quality(self):
+        d = {'value': 1.0, 'pattern': 'quality_measurement', 'metric': 'dyn:X'}
+        assert not rdf_core.is_measurement_dict(d)
+
+    def test_is_bounds_dict(self):
+        assert rdf_core.is_bounds_dict({'lower_bound': 1.0, 'upper_bound': 2.0})
+        assert not rdf_core.is_bounds_dict({'value': 10.0})
+
+    def test_is_quality_measurement_dict(self):
+        d = {'pattern': 'quality_measurement', 'metric': 'dyn:M', 'value': 1.0}
+        assert rdf_core.is_quality_measurement_dict(d)
+        assert not rdf_core.is_quality_measurement_dict({'value': 1.0})
+
+    def test_is_quality_annotation_dict(self):
+        d = {'pattern': 'quality_annotation', 'target': 'dyn:T', 'body': 'dyn:B'}
+        assert rdf_core.is_quality_annotation_dict(d)
+
+
+# ── create_quantity_value ─────────────────────────────────────
+
+class TestCreateQuantityValue:
+    def test_basic(self):
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 10.0, 'unit': 'unit:MilliM', 'quantity_kind': 'qkdv:Length'})
+
+        assert (bnode, RDF.type, QUDT.QuantityValue) in g
+        assert (bnode, QUDT.numericValue, Literal(10.0, datatype=XSD.double)) in g
+        assert (bnode, QUDT.unit, URIRef(UNIT["MilliM"])) in g
+        assert (bnode, QUDT.hasQuantityKind, URIRef(QKDV["Length"])) in g
+
+    def test_missing_unit_raises(self):
+        g = Graph()
+        with pytest.raises(ValueError, match="no unit"):
+            rdf_core.create_quantity_value(g, {'value': 10.0}, 'dyn:hasFoo')
+
+    def test_missing_value_raises(self):
+        g = Graph()
+        with pytest.raises((ValueError, TypeError)):
+            rdf_core.create_quantity_value(
+                g, {'value': None, 'unit': 'unit:M'}, 'dyn:hasFoo')
+
+    def test_with_uncertainty(self):
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 5.0, 'unit': 'unit:M', 'uncertainty': 0.01})
+        assert (bnode, QUDT.standardUncertainty,
+                Literal(0.01, datatype=XSD.double)) in g
+
+    def test_with_provenance(self):
+        g = Graph()
+        bnode = rdf_core.create_quantity_value(
+            g, {'value': 5.0, 'unit': 'unit:M',
+                'source': 'manual', 'activity': 'dyn:TestActivity'})
+        prov = rdf_core._FALLBACK_NS['prov']
+        dce = rdf_core._FALLBACK_NS['dce']
+        assert (bnode, dce.source, Literal("manual", datatype=XSD.string)) in g
+        assert (bnode, prov.wasGeneratedBy,
+                URIRef(DYN["TestActivity"])) in g
+
+
+# ── create_bounds_quantity_value ──────────────────────────────
+
+class TestCreateBoundsQuantityValue:
+    def test_basic(self):
+        g = Graph()
+        bnode = rdf_core.create_bounds_quantity_value(
+            g, {'lower_bound': 1.0, 'upper_bound': 5.0, 'unit': 'unit:MegaPA'})
+        assert (bnode, QUDT.lowerBound, Literal(1.0, datatype=XSD.double)) in g
+        assert (bnode, QUDT.upperBound, Literal(5.0, datatype=XSD.double)) in g
+
+    def test_invalid_bounds_raises(self):
+        g = Graph()
+        with pytest.raises(ValueError, match="strictly less"):
+            rdf_core.create_bounds_quantity_value(
+                g, {'lower_bound': 5.0, 'upper_bound': 1.0})
+
+
+# ── add_value_to_graph ────────────────────────────────────────
+
+class TestAddValueToGraph:
+    def _graph_with_instance(self):
+        g = Graph()
+        ref = URIRef(DYN["Test_001"])
+        g.add((ref, RDF.type, URIRef(DYN["TestClass"])))
+        return g, ref
+
+    def test_scalar_string(self):
+        g, ref = self._graph_with_instance()
+        rdf_core.add_value_to_graph(
+            g, ref, "dyn:hasName", "test_name")
+        assert (ref, URIRef(DYN["hasName"]),
+                Literal("test_name", datatype=XSD.string)) in g
+
+    def test_scalar_float(self):
+        g, ref = self._graph_with_instance()
+        rdf_core.add_value_to_graph(g, ref, "dyn:hasValue", 3.14)
+        assert (ref, URIRef(DYN["hasValue"]),
+                Literal(3.14, datatype=XSD.double)) in g
+
+    def test_measurement_dict(self):
+        g, ref = self._graph_with_instance()
+        rdf_core.add_value_to_graph(
+            g, ref, "dyn:hasLength",
+            {'value': 10.0, 'unit': 'unit:MilliM', 'quantity_kind': 'qkdv:Length'})
+        # Should have a BNode linked via dyn:hasLength
+        objects = list(g.objects(ref, URIRef(DYN["hasLength"])))
+        assert len(objects) == 1
+        assert isinstance(objects[0], BNode)
+
+    def test_bounds_dict(self):
+        g, ref = self._graph_with_instance()
+        rdf_core.add_value_to_graph(
+            g, ref, "dyn:hasBounds",
+            {'lower_bound': 1.0, 'upper_bound': 5.0, 'unit': 'unit:MegaPA'})
+        objects = list(g.objects(ref, URIRef(DYN["hasBounds"])))
+        assert len(objects) == 1
+        assert isinstance(objects[0], BNode)
+
+    def test_list_of_scalars(self):
+        g, ref = self._graph_with_instance()
+        rdf_core.add_value_to_graph(
+            g, ref, "dyn:hasTag", ["tag1", "tag2", "tag3"])
+        objects = list(g.objects(ref, URIRef(DYN["hasTag"])))
+        assert len(objects) == 3
+
+    def test_none_skipped(self):
+        g, ref = self._graph_with_instance()
+        initial_len = len(g)
+        rdf_core.add_value_to_graph(g, ref, "dyn:hasFoo", None)
+        assert len(g) == initial_len
+
+    def test_empty_string_skipped(self):
+        g, ref = self._graph_with_instance()
+        initial_len = len(g)
+        rdf_core.add_value_to_graph(g, ref, "dyn:hasFoo", "")
+        assert len(g) == initial_len
+
+
+# ── setup_namespaces ──────────────────────────────────────────
+
+class TestSetupNamespaces:
+    def test_without_ns_manager(self):
+        g = Graph()
+        rdf_core.setup_namespaces(g)
+        prefixes = dict(g.namespaces())
+        assert 'dyn' in prefixes
+        assert 'qudt' in prefixes
+        assert 'unit' in prefixes
+
+    def test_with_ns_manager(self):
+        from dynamat.ontology.core.namespace_manager import NamespaceManager
+        ns_mgr = NamespaceManager()
+        g = Graph()
+        rdf_core.setup_namespaces(g, ns_mgr)
+        prefixes = dict(g.namespaces())
+        assert 'dyn' in prefixes
+        assert 'skos' in prefixes
+
+
+# ── save_graph ────────────────────────────────────────────────
+
+class TestSaveGraph:
+    def test_round_trip(self, tmp_path):
+        g = Graph()
+        rdf_core.setup_namespaces(g)
+        subj = URIRef(DYN["Test_001"])
+        g.add((subj, RDF.type, URIRef(DYN["TestClass"])))
+        g.add((subj, URIRef(DYN["hasValue"]),
+               Literal(1.23e-5, datatype=XSD.double)))
+
+        out = tmp_path / "test.ttl"
+        rdf_core.save_graph(g, out)
+
+        assert out.exists()
+        content = out.read_text()
+        assert "xsd:double" in content
+
+        # Re-parse
+        g2 = Graph()
+        g2.parse(out, format='turtle')
+        assert (subj, RDF.type, URIRef(DYN["TestClass"])) in g2
+
+
+# ── build_validation_graph ────────────────────────────────────
+
+class TestBuildValidationGraph:
+    def test_without_ontology(self):
+        g = Graph()
+        result = rdf_core.build_validation_graph(g, None)
+        assert result is g
+
+    def test_injects_types(self):
+        ont = Graph()
+        mat_uri = URIRef(DYN["Al6061"])
+        ont.add((mat_uri, RDF.type, URIRef(DYN["Material"])))
+
+        data = Graph()
+        subj = URIRef(DYN["Specimen_001"])
+        data.add((subj, URIRef(DYN["hasMaterial"]), mat_uri))
+
+        result = rdf_core.build_validation_graph(data, ont)
+        assert (mat_uri, RDF.type, URIRef(DYN["Material"])) in result
+        # Original not modified
+        assert (mat_uri, RDF.type, URIRef(DYN["Material"])) not in data
+
+
+# ── create_instance_uri ───────────────────────────────────────
+
+class TestCreateInstanceUri:
+    def test_replaces_hyphens_and_spaces(self):
+        uri = rdf_core.create_instance_uri("DYNML-A356-00001")
+        assert "DYNML_A356_00001" in uri
+        assert "-" not in uri.split("#")[-1]

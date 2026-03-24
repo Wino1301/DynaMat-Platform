@@ -2,8 +2,6 @@
 SHPB IO module for RDF data extraction and test ingestion.
 
 Architecture:
-- SHPBTestWriter: Orchestrator delegating RDF generation to InstanceWriter
-- StateToInstancesConverter: Converts form-data-driven state to RDF instances
 - SpecimenLoader: Bridge to RDF ontology for loading specimen data
 - CSVDataHandler: DataFrame validation and CSV file management
 
@@ -14,8 +12,6 @@ Extracted modules:
 
 from .specimen_loader import SpecimenLoader
 from .csv_data_handler import CSVDataHandler
-from .shpb_test_writer import SHPBTestWriter
-from .state_instances import StateToInstancesConverter
 
 # Extracted modules
 from .rdf_helpers import ensure_typed_literal, apply_type_conversion_to_dict
@@ -25,8 +21,6 @@ __all__ = [
     # Core exports
     'SpecimenLoader',
     'CSVDataHandler',
-    'SHPBTestWriter',
-    'StateToInstancesConverter',
     # Utility exports
     'ensure_typed_literal',
     'apply_type_conversion_to_dict',
