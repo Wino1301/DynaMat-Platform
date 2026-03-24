@@ -128,56 +128,6 @@ class CSVDataHandler:
             f"columns: {list(self.data.columns)}"
         )
 
-    def get_column_names(self) -> List[str]:
-        """
-        Get list of column names in the DataFrame.
-
-        Returns:
-            List of column names
-
-        Example:
-            >>> handler.get_column_names()
-            ['time', 'incident', 'transmitted']
-        """
-        return list(self.data.columns)
-
-    def get_data_point_count(self) -> int:
-        """
-        Get number of data points (rows) in DataFrame.
-
-        Returns:
-            Number of rows
-
-        Example:
-            >>> handler.get_data_point_count()
-            10000
-        """
-        return len(self.data)
-
-    def detect_sampling_rate(self) -> float:
-        """
-        Calculate sampling rate from time column.
-
-        Uses mean time difference between consecutive samples.
-
-        Returns:
-            Sampling rate in Hz
-
-        Example:
-            >>> handler.detect_sampling_rate()
-            1000000.0  # 1 MHz
-        """
-        time_diff = self.data['time'].diff()[1:]  # Skip first NaN
-        mean_dt = time_diff.mean()
-
-        if mean_dt <= 0:
-            raise ValueError("Cannot calculate sampling rate: invalid time differences")
-
-        sampling_rate = 1.0 / mean_dt
-        logger.debug(f"Detected sampling rate: {sampling_rate:.2f} Hz (mean dt: {mean_dt:.6e} s)")
-
-        return sampling_rate
-
     def save_to_csv(self, output_path: Path):
         """
         Save DataFrame to CSV file with proper encoding.
@@ -219,30 +169,3 @@ class CSVDataHandler:
             logger.error(f"Failed to save CSV to {output_path}: {e}")
             raise IOError(f"Could not save CSV file: {e}") from e
 
-    def get_file_metadata_for_saving(self) -> Dict[str, any]:
-        """
-        Get metadata dictionary for creating AnalysisFile instance.
-
-        Returns metadata that will be used when creating the AnalysisFile
-        RDF instance.
-
-        Returns:
-            Dict with file format metadata:
-            - delimiter: ','
-            - encoding: 'UTF-8'
-            - has_header: True
-            - skip_rows: 0
-            - file_format: 'CSV'
-
-        Example:
-            >>> metadata = handler.get_file_metadata_for_saving()
-            >>> metadata['delimiter']
-            ','
-        """
-        return {
-            'delimiter': ',',
-            'encoding': 'UTF-8',
-            'has_header': True,
-            'skip_rows': 0,
-            'file_format': 'CSV'
-        }

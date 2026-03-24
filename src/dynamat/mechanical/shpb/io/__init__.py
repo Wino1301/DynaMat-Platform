@@ -7,23 +7,21 @@ Architecture:
 
 Extracted modules:
 - rdf_helpers: Type conversion utilities for RDF Literals
-- series_config: SERIES_METADATA constant and DataSeriesBuilder class
+- series_config: SERIES_METADATA constant and metadata loading functions
 """
 
 from .specimen_loader import SpecimenLoader
 from .csv_data_handler import CSVDataHandler
 
 # Extracted modules
-from .rdf_helpers import ensure_typed_literal, apply_type_conversion_to_dict
-from .series_config import SERIES_METADATA, DataSeriesBuilder
+from .rdf_helpers import apply_type_conversion_to_dict
+from .series_config import SERIES_METADATA
 
 __all__ = [
     # Core exports
     'SpecimenLoader',
     'CSVDataHandler',
     # Utility exports
-    'ensure_typed_literal',
     'apply_type_conversion_to_dict',
     'SERIES_METADATA',
-    'DataSeriesBuilder',
 ]
