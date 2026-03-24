@@ -14,6 +14,11 @@ DQV = "http://www.w3.org/ns/dqv#"
 DYN = "https://dynamat.utep.edu/ontology#"
 
 
+def _identity(value, *_args, **_kwargs):
+    """Passthrough fallback when no converter is available."""
+    return value
+
+
 def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[str, Any]:
     """Convert MetricsResult to DQV form_data dict for InstanceWriter.
 
@@ -71,25 +76,46 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
           state.calculation_results, state.pulse_windows,
           state.aligned_pulses, state.tapered_pulses, etc.
 
+    All scalar values are converted to SI at this boundary using
+    QUDTConverter + PropertyUnitResolver. Calculator results are
+    already in SI (Pa, m, 1/s, N) from StressStrainCalculator.
+
     Returns:
-        kwargs dict for evaluate_all().
+        kwargs dict for evaluate_all() — all values in SI units.
     """
     from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+
+    # Set up SI converter from ontology-defined property units
+    _to_si = _identity  # fallback: pass through unchanged
+    _arr_to_si = _identity
+    if ontology_manager:
+        try:
+            from dynamat.ontology.qudt import QUDTConverter, PropertyUnitResolver
+            _converter = QUDTConverter(ontology_manager.qudt_manager)
+            _resolver = PropertyUnitResolver(ontology_manager.graph, _converter)
+            _to_si = _resolver.property_value_to_si
+            _arr_to_si = _resolver.property_array_to_si
+        except Exception:
+            pass  # graceful fallback if QUDT not loaded
 
     equipment = state.equipment_properties or {}
     specimen = state.specimen_data or {}
 
     # Bar properties (from incident bar — primary bar for calculations)
+    # Converted to SI via PropertyUnitResolver reading dyn:hasUnit from ontology
     inc_bar = equipment.get('incident_bar', {})
     striker = equipment.get('striker_bar', {})
     inc_gauge = equipment.get('incident_gauge', {})
 
-    bar_wave_speed = inc_bar.get('wave_speed', 0.0) or 0.0
-    bar_elastic_modulus = inc_bar.get('elastic_modulus', 0.0) or 0.0
-    bar_diameter = inc_bar.get('diameter', 0.0) or 0.0
-    bar_area = inc_bar.get('cross_section', 0.0) or 0.0
-    striker_length = striker.get('length', 0.0) or 0.0
-    gauge_to_specimen = inc_gauge.get('distance_from_specimen', 0.0) or 0.0
+    bar_wave_speed = _to_si(inc_bar.get('wave_speed', 0.0) or 0.0, 'dyn:hasWaveSpeed')
+    bar_elastic_modulus = _to_si(inc_bar.get('elastic_modulus', 0.0) or 0.0, 'dyn:hasElasticModulus')
+    bar_diameter = _to_si(inc_bar.get('diameter', 0.0) or 0.0, 'dyn:hasDiameter')
+    bar_area = _to_si(inc_bar.get('cross_section', 0.0) or 0.0, 'dyn:hasCrossSection')
+    striker_length = _to_si(striker.get('length', 0.0) or 0.0, 'dyn:hasLength')
+    gauge_to_specimen = _to_si(
+        inc_gauge.get('distance_from_specimen', 0.0) or 0.0,
+        'dyn:hasDistanceFromSpecimen'
+    )
 
     # DAQ metadata from runtime user input (not stored on gauge individual)
     daq = getattr(state, 'daq_config', None) or {}
@@ -98,30 +124,40 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     adc_bits_raw = inc_daq.get('adc_bits')
     adc_bits = int(adc_bits_raw) if adc_bits_raw is not None else None
 
-    # Bar density: SPARQL lookup via bar material_uri
-    bar_density = _lookup_bar_density(inc_bar.get('material_uri'), ontology_manager)
+    # Bar density: SPARQL lookup via bar material_uri → SI (kg/m³)
+    bar_density_raw = _lookup_bar_density(inc_bar.get('material_uri'), ontology_manager)
+    bar_density = _to_si(bar_density_raw, 'dyn:hasDensity')
 
-    # Gauge-to-free-end: derived from incident bar length - gauge distance
-    inc_bar_length = inc_bar.get('length')
+    # Gauge-to-free-end: derived from incident bar length - gauge distance (both already SI)
+    inc_bar_length = _to_si(inc_bar.get('length') or 0.0, 'dyn:hasLength')
     gauge_to_free_end = None
     if inc_bar_length and gauge_to_specimen:
         gauge_to_free_end = inc_bar_length - gauge_to_specimen
 
-    # Specimen properties
-    specimen_length = extract_numeric_value(specimen.get(f'{DYN}hasOriginalHeight')) or 0.0
-    specimen_diameter = extract_numeric_value(specimen.get(f'{DYN}hasOriginalDiameter')) or 0.0
-    specimen_area = extract_numeric_value(specimen.get(f'{DYN}hasOriginalCrossSection')) or 0.0
+    # Specimen properties → SI
+    specimen_length = _to_si(
+        extract_numeric_value(specimen.get(f'{DYN}hasOriginalHeight')) or 0.0,
+        'dyn:hasOriginalHeight'
+    )
+    specimen_diameter = _to_si(
+        extract_numeric_value(specimen.get(f'{DYN}hasOriginalDiameter')) or 0.0,
+        'dyn:hasOriginalDiameter'
+    )
+    specimen_area = _to_si(
+        extract_numeric_value(specimen.get(f'{DYN}hasOriginalCrossSection')) or 0.0,
+        'dyn:hasOriginalCrossSection'
+    )
 
-    # Specimen material properties via SPARQL lookup on material individual
+    # Specimen material properties via SPARQL lookup → convert to SI
     material_uri = specimen.get(f'{DYN}hasMaterial')
     mat_props = _lookup_material_properties(material_uri, ontology_manager)
-    specimen_density = mat_props['density']
-    specimen_wave_speed = mat_props['wave_speed']
-    specimen_elastic_modulus = mat_props['elastic_modulus']
-    specimen_poissons_ratio = mat_props['poissons_ratio']
-    specimen_specific_heat = mat_props['specific_heat']
+    specimen_density = _to_si(mat_props['density'], 'dyn:hasDensity')
+    specimen_wave_speed = _to_si(mat_props['wave_speed'], 'dyn:hasWaveSpeed')
+    specimen_elastic_modulus = _to_si(mat_props['elastic_modulus'], 'dyn:hasElasticModulus')
+    specimen_poissons_ratio = mat_props['poissons_ratio']  # dimensionless
+    specimen_specific_heat = _to_si(mat_props['specific_heat'], 'dyn:hasSpecificHeatCapacity')
 
-    # Calculation results (all arrays are post-conversion dimensionless strains)
+    # Calculation results — already in SI (Pa, m, 1/s, N) from StressStrainCalculator
     results = state.calculation_results or {}
 
     # Pulse strains from calculator output (voltage→strain converted, dimensionless)
@@ -169,9 +205,11 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         if stress_1w is not None:
             pulse_end_idx = min(pulse_end_idx, len(stress_1w))
 
-    # Post-test dimensions (may be None)
-    final_length = extract_numeric_value(specimen.get(f'{DYN}hasFinalHeight'))
-    final_diameter = extract_numeric_value(specimen.get(f'{DYN}hasFinalDiameter'))
+    # Post-test dimensions → SI (may be None)
+    final_length_raw = extract_numeric_value(specimen.get(f'{DYN}hasFinalHeight'))
+    final_diameter_raw = extract_numeric_value(specimen.get(f'{DYN}hasFinalDiameter'))
+    final_length = _to_si(final_length_raw, 'dyn:hasFinalHeight') if final_length_raw else None
+    final_diameter = _to_si(final_diameter_raw, 'dyn:hasFinalDiameter') if final_diameter_raw else None
 
     # Uncertainty extraction
     def _get_unc(key):
@@ -185,10 +223,30 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     strain_rel_unc = results.get('relative_uncertainty_strain', 0.0) or 0.0
 
     import numpy as np
+
+    # Convert sampling interval to SI (seconds) — stored in µs
+    sampling_interval_si = _to_si(
+        state.sampling_interval or 0.001, 'dyn:hasSamplingInterval'
+    )
+
+    # Convert absolute uncertainties to SI (same conversion as their values)
+    specimen_length_unc = _get_unc(f'{DYN}hasOriginalHeight')
+    if specimen_length_unc:
+        specimen_length_unc = _to_si(specimen_length_unc, 'dyn:hasOriginalHeight')
+    specimen_diameter_unc = _get_unc(f'{DYN}hasOriginalDiameter')
+    if specimen_diameter_unc:
+        specimen_diameter_unc = _to_si(specimen_diameter_unc, 'dyn:hasOriginalDiameter')
+    final_length_unc = _get_unc(f'{DYN}hasFinalHeight')
+    if final_length_unc:
+        final_length_unc = _to_si(final_length_unc, 'dyn:hasFinalHeight')
+    final_diameter_unc = _get_unc(f'{DYN}hasFinalDiameter')
+    if final_diameter_unc:
+        final_diameter_unc = _to_si(final_diameter_unc, 'dyn:hasFinalDiameter')
+
     return {
         'raw_signals': raw_signals,
         'time': time if time is not None else np.array([]),
-        'sampling_interval': state.sampling_interval or 0.001,
+        'sampling_interval': sampling_interval_si,
         'specimen_length': specimen_length,
         'specimen_diameter': specimen_diameter,
         'specimen_density': specimen_density,
@@ -222,10 +280,10 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         'final_diameter': final_diameter,
         'adc_full_scale': adc_full_scale,
         'adc_bits': adc_bits,
-        'specimen_length_unc': _get_unc(f'{DYN}hasOriginalHeight'),
-        'specimen_diameter_unc': _get_unc(f'{DYN}hasOriginalDiameter'),
-        'final_length_unc': _get_unc(f'{DYN}hasFinalHeight'),
-        'final_diameter_unc': _get_unc(f'{DYN}hasFinalDiameter'),
+        'specimen_length_unc': specimen_length_unc,
+        'specimen_diameter_unc': specimen_diameter_unc,
+        'final_length_unc': final_length_unc,
+        'final_diameter_unc': final_diameter_unc,
         'stress_rel_unc': stress_rel_unc,
         'strain_rel_unc': strain_rel_unc,
     }

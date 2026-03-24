@@ -260,19 +260,17 @@ def calculate_inertia_contribution(
 
     # Compute strain acceleration (d(strain_rate)/dt)
     dt = time[1] - time[0] if len(time) > 1 else 1.0
-    dt_sec = dt * 1e-3  # ms -> s
+    dt_sec = dt  # already in seconds
     eps_ddot = np.gradient(sr, dt_sec)  # 1/s²
 
-    # rho in g/cm³ -> kg/m³ = rho * 1000
-    # a (radius) in mm -> m = a * 1e-3
-    # L in mm -> m = L * 1e-3
-    rho_kg_m3 = specimen_density * 1000.0
-    a_m = (specimen_diameter / 2.0) * 1e-3
-    l_m = specimen_length * 1e-3
+    # All inputs in SI: rho (kg/m³), diameter (m), length (m)
+    rho_kg_m3 = specimen_density
+    a_m = specimen_diameter / 2.0
+    l_m = specimen_length
 
-    # sigma_inertia in Pa, stress is in MPa
+    # sigma_inertia in Pa, stress is in Pa — both SI
     sigma_inertia_pa = rho_kg_m3 * a_m**2 * eps_ddot / 8.0 + rho_kg_m3 * l_m**2 * eps_ddot / 6.0
-    sigma_inertia_mpa = np.abs(sigma_inertia_pa) * 1e-6
+    sigma_inertia_mpa = np.abs(sigma_inertia_pa)
 
     # ISC = max ratio where stress is significant
     peak_stress = np.max(stress)

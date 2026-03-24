@@ -23,7 +23,7 @@ def calculate_time_to_equilibrium(
     FBC(t) = 1 - |F_1w(t) - F_3w(t)| / max(|F_1w(t)|, |F_3w(t)|)
 
     Returns:
-        MetricValue for T_eq (in ms).
+        MetricValue for T_eq (in s).
     """
     if stress_1w is None or stress_3w is None or len(stress_1w) < 10:
         return MetricValue(
@@ -117,17 +117,17 @@ def calculate_inelastic_onset(
             skipped=True, skip_reason="Insufficient data",
         )
 
-    dt = (time[1] - time[0]) * 1e-3 if len(time) > 1 else 1e-6
+    dt = (time[1] - time[0]) if len(time) > 1 else 1e-6  # already in seconds
 
     # Cumulative energy fractions
     inc2 = np.cumsum(aligned_incident[:n]**2) * dt
     ref2 = np.cumsum(aligned_reflected[:n]**2) * dt
     trs2 = np.cumsum(aligned_transmitted[:n]**2) * dt
 
-    c_b_mm = bar_wave_speed * 1000.0
-    e_inc_cum = inc2 * bar_area * c_b_mm * bar_elastic_modulus
-    e_ref_cum = ref2 * bar_area * c_b_mm * bar_elastic_modulus
-    e_trs_cum = trs2 * bar_area * c_b_mm * bar_elastic_modulus
+    # All inputs in SI: bar_area (m²), bar_wave_speed (m/s), bar_elastic_modulus (Pa)
+    e_inc_cum = inc2 * bar_area * bar_wave_speed * bar_elastic_modulus
+    e_ref_cum = ref2 * bar_area * bar_wave_speed * bar_elastic_modulus
+    e_trs_cum = trs2 * bar_area * bar_wave_speed * bar_elastic_modulus
 
     # Absorption ratio
     valid = e_inc_cum > 0
@@ -195,7 +195,7 @@ def calculate_equilibrium_yield_ratio(
     EYR > 1.0 means yield occurs after equilibrium (elastic data is valid).
 
     Args:
-        t_eq: Time to equilibrium (ms).
+        t_eq: Time to equilibrium (s).
         iod_metric: IOD MetricValue with onset_time_ms in context.
     """
     if t_eq <= 0 or math.isnan(t_eq):
@@ -249,11 +249,11 @@ def calculate_reverberation_index(
     n_actual = c_s * T_eq / (2 * L_s)
 
     Args:
-        t_eq: Time to equilibrium (ms).
-        specimen_length: Specimen length (mm).
+        t_eq: Time to equilibrium (s).
+        specimen_length: Specimen length (m).
         specimen_wave_speed: Specimen wave speed (m/s), or None to derive.
-        specimen_elastic_modulus: Specimen E (MPa), for deriving c_s.
-        specimen_density: Specimen density (g/cm³), for deriving c_s.
+        specimen_elastic_modulus: Specimen E (Pa), for deriving c_s.
+        specimen_density: Specimen density (kg/m³), for deriving c_s.
         n_required: Required minimum reverberations (default 3).
     """
     if t_eq <= 0 or math.isnan(t_eq) or specimen_length <= 0:
@@ -266,8 +266,9 @@ def calculate_reverberation_index(
     c_s = specimen_wave_speed
     if c_s is None and specimen_elastic_modulus is not None and specimen_density is not None:
         if specimen_density > 0:
-            e_pa = specimen_elastic_modulus * 1e6
-            rho_kg_m3 = specimen_density * 1000
+            # c (m/s) = sqrt(E_Pa / rho_kg_m3) — inputs already in SI
+            e_pa = specimen_elastic_modulus
+            rho_kg_m3 = specimen_density
             c_s = math.sqrt(e_pa / rho_kg_m3)
 
     if c_s is None or c_s <= 0:
@@ -277,11 +278,10 @@ def calculate_reverberation_index(
             skipped=True, skip_reason="Specimen wave speed unavailable",
         )
 
-    # T_eq in ms, L_s in mm, c_s in m/s
-    # n_actual = c_s (m/s) * T_eq (ms) * 1e-3 / (2 * L_s (mm) * 1e-3)
-    # = c_s * T_eq / (2 * L_s)  [units cancel when consistent]
-    t_eq_sec = t_eq * 1e-3
-    l_s_m = specimen_length * 1e-3
+    # All SI: c_s (m/s), T_eq (s), L_s (m)
+    # n_actual = c_s * T_eq / (2 * L_s)
+    t_eq_sec = t_eq
+    l_s_m = specimen_length
     n_actual = c_s * t_eq_sec / (2.0 * l_s_m)
 
     rei = n_actual / n_required

@@ -133,10 +133,10 @@ def calculate_adiabatic_temperature_rise(
     dT = beta / (rho * Cp) * integral(sigma * d_epsilon)
 
     Args:
-        stress_1w: 1-wave stress (MPa).
+        stress_1w: 1-wave stress (Pa).
         strain_1w: 1-wave strain (dimensionless).
-        specimen_density: Density (g/cm³).
-        specimen_specific_heat: Specific heat capacity (J/kg·K).
+        specimen_density: Density (kg/m³).
+        specimen_specific_heat: Specific heat capacity (J/(kg·K)).
         taylor_quinney_beta: Taylor-Quinney coefficient (default 0.9).
     """
     if specimen_density is None or specimen_specific_heat is None:
@@ -160,14 +160,12 @@ def calculate_adiabatic_temperature_rise(
             skipped=True, skip_reason="Insufficient stress-strain data",
         )
 
-    # integral(sigma * d_epsilon) in MPa (= N/mm² = 1e6 Pa)
-    # rho in g/cm³ = 1000 kg/m³
-    # Cp in J/(kg·K)
+    # All inputs in SI: stress in Pa, rho in kg/m³, Cp in J/(kg·K)
     # dT = beta * integral(sigma_Pa * d_eps) / (rho_kg_m3 * Cp)
-    plastic_work = np.trapezoid(np.abs(stress_1w), strain_1w)  # MPa * dimensionless = MPa
-    plastic_work_pa = plastic_work * 1e6  # Pa
+    plastic_work = np.trapezoid(np.abs(stress_1w), strain_1w)  # Pa * dimensionless = Pa
+    plastic_work_pa = plastic_work  # already in Pa
 
-    rho_kg_m3 = specimen_density * 1000.0
+    rho_kg_m3 = specimen_density  # already in kg/m³
     delta_t = taylor_quinney_beta * plastic_work_pa / (rho_kg_m3 * specimen_specific_heat)
 
     # Combine work integral uncertainty with Taylor-Quinney β uncertainty (~10%)

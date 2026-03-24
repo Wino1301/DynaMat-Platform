@@ -26,8 +26,8 @@ def calculate_geometry_deviation(
     Poisson's ratio, Fail otherwise.
 
     Args:
-        specimen_length: Specimen length (mm).
-        specimen_diameter: Specimen diameter (mm).
+        specimen_length: Specimen length (m).
+        specimen_diameter: Specimen diameter (m).
         specimen_poissons_ratio: Poisson's ratio (dimensionless). Defaults to 0.33 if None.
     """
     if specimen_diameter <= 0 or specimen_length <= 0:
@@ -73,12 +73,9 @@ def calculate_impedance_ratio(
     rho_s = specimen_density
 
     if c_s is None and specimen_elastic_modulus is not None and rho_s is not None and rho_s > 0:
-        # c = sqrt(E / rho), E in MPa, rho in g/cm³
-        # Convert: E (MPa) = E (N/mm²), rho (g/cm³) = rho * 1e-3 (kg/mm³)...
-        # Actually: c (m/s) = sqrt(E_Pa / rho_kg_m3)
-        # E_Pa = E_MPa * 1e6, rho_kg_m3 = rho_g_cm3 * 1000
-        e_pa = specimen_elastic_modulus * 1e6
-        rho_kg_m3 = rho_s * 1000
+        # c (m/s) = sqrt(E_Pa / rho_kg_m3) — inputs already in SI
+        e_pa = specimen_elastic_modulus
+        rho_kg_m3 = rho_s
         c_s = math.sqrt(e_pa / rho_kg_m3)
 
     if c_s is None or rho_s is None or rho_s <= 0 or c_s <= 0:
@@ -98,8 +95,8 @@ def calculate_impedance_ratio(
     z_specimen = rho_s * c_s * specimen_area
     z_bar = bar_density * bar_wave_speed * bar_area
 
-    # Unit reconciliation: rho in g/cm³, c in m/s, A in mm²
-    # Z = rho * c * A -> the units don't matter for the ratio since both use same units
+    # Unit reconciliation: all SI (rho in kg/m³, c in m/s, A in m²)
+    # Z = rho * c * A -> the units cancel in the ratio
     imr = z_specimen / z_bar
 
     return MetricValue(
@@ -159,8 +156,8 @@ def calculate_dispersion_severity(
 
     Args:
         pulse: Aligned pulse array.
-        time: Time vector (ms).
-        bar_diameter: Bar diameter (mm).
+        time: Time vector (s).
+        bar_diameter: Bar diameter (m).
         bar_wave_speed: Bar longitudinal wave speed (m/s).
         metric_name: Metric name for the result (e.g. "DSI", "DSI_trs").
     """
@@ -201,9 +198,8 @@ def calculate_dispersion_severity(
             skipped=True, skip_reason="Cannot determine pulse rise time",
         )
 
-    # Rise time in ms (time vector is in ms), convert to seconds
-    t_rise_ms = time[idx_high] - time[idx_low]
-    t_rise_sec = t_rise_ms * 1e-3
+    # Rise time in seconds (time vector is in s)
+    t_rise_sec = time[idx_high] - time[idx_low]
 
     if t_rise_sec <= 0:
         return MetricValue(
@@ -214,12 +210,12 @@ def calculate_dispersion_severity(
 
     # lambda_dominant = c_bar (m/s) * t_rise (s) -> meters
     lambda_dom = bar_wave_speed * t_rise_sec
-    # bar_diameter in mm -> meters
-    d_bar_m = bar_diameter / 1000.0
+    # bar_diameter already in meters
+    d_bar_m = bar_diameter
     dsi = d_bar_m / lambda_dom
 
     return MetricValue(
         name=metric_name, value=dsi, unit=None,
         assessment=T.assess_dsi(dsi), stage=2, category="SetupValidation",
-        context={"rise_time_ms": float(t_rise_ms), "lambda_dominant_m": lambda_dom},
+        context={"rise_time_s": float(t_rise_sec), "lambda_dominant_m": lambda_dom},
     )
