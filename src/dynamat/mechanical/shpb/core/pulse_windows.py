@@ -223,9 +223,28 @@ class PulseDetector:
                     best_val = val
                     best_win = (s, e)
 
+        # Fallback: if bounds filtered out all candidates, retry without bounds
+        if best_win is None and (lower_bound is not None or upper_bound is not None):
+            all_windows = [w for wlist in windows_by_k.values() for w in wlist]
+            if all_windows:
+                logger.warning(
+                    f"No window within bounds (lower={lower_bound}, "
+                    f"upper={upper_bound}), but {len(all_windows)} "
+                    f"candidate(s) exist — retrying without bounds"
+                )
+                for s, e in all_windows:
+                    seg = signal[s:e]
+                    val = (
+                        np.max(np.abs(seg)) if metric == "peak"
+                        else np.median(np.abs(seg))
+                    )
+                    if val > best_val:
+                        best_val = val
+                        best_win = (s, e)
+
         if best_win is None:
             logger.error(
-                f"No pulse window found within bounds "
+                f"No pulse window found "
                 f"(lower={lower_bound}, upper={upper_bound})"
             )
             raise RuntimeError("No pulse window found within bounds")

@@ -338,21 +338,10 @@ dyn:hasSegmentThreshRatio rdf:type owl:DatatypeProperty ,
                           rdfs:label "Threshold Ratio"@en .
 
 
-#################################################################
-#    Data Properties - Tukey Window Configuration (Workflow Section 10)
-#################################################################
-
-###  https://dynamat.utep.edu/ontology#hasTukeyAlpha
-dyn:hasTukeyAlpha rdf:type owl:DatatypeProperty ,
-                           owl:FunctionalProperty ;
-                  rdfs:domain dyn:SHPBCompression ;
-                  rdfs:range xsd:double ;
-                  rdfs:comment "Tukey window alpha parameter controlling taper fraction (0=rectangular, 1=Hann window, typical: 0.5-0.6)"@en ;
-                  rdfs:label "Tukey Alpha"@en .
-
-
 # NOTE: Old validity properties (hasTestValidity, hasValidityCriteria) have been replaced
 # by the DQV-compliant ScienceTrustCard with contextual fitness annotations.
+# NOTE: hasTukeyAlpha is defined in shpb_processing_class.ttl with domain TukeyWindowParams.
+# The export page writes it directly on the test node; no SHPBCompression domain needed.
 
 
 #################################################################

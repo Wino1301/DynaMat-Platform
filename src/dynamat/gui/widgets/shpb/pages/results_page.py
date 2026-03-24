@@ -759,9 +759,11 @@ class ResultsPage(BaseSHPBPage):
             self.state.metrics_result = metrics_result
 
             # Convert to DQV form data for InstanceWriter serialization
+            # Clean hyphens→underscores to match InstanceWriter._create_instance_uri()
+            clean_id = self.state.specimen_id.replace('-', '_') if self.state.specimen_id else None
             test_uri = (
-                f"dyn:{self.state.specimen_id}_SHPBTest"
-                if self.state.specimen_id
+                f"dyn:{clean_id}_SHPBTest"
+                if clean_id
                 else "dyn:_val_equipment"
             )
             self.state.metrics_form_data = metrics_result_to_form_data(

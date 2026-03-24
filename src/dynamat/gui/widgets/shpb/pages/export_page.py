@@ -280,12 +280,10 @@ class ExportPage(BaseSHPBPage):
             graph.add((test_node, DYN.hasAnalysisTimestamp,
                         writer._convert_to_rdf_value(datetime.now().isoformat())))
 
-            # Build ScienceTrustCard sub-instance from metrics form data
-            if self.state.metrics_form_data:
-                card_ref = writer.create_single_instance(
-                    graph, self.state.metrics_form_data,
-                    f"{DYN_NS}ScienceTrustCard", "_val_trust_card"
-                )
+            # Link to ScienceTrustCard (already built in results page graph —
+            # do NOT rebuild here or the merge will produce duplicate BNodes)
+            if self.state.metrics_form_data and "results" in self.state.page_graphs:
+                card_ref = URIRef(writer._create_instance_uri("_val_trust_card"))
                 graph.add((test_node, DYN.hasScienceTrustCard, card_ref))
 
             # Link to sub-instances
@@ -305,16 +303,21 @@ class ExportPage(BaseSHPBPage):
             # Tukey alpha stored directly on test node
             tukey = self.state.tukey_form_data or {}
             if tukey.get(f"{DYN_NS}isTukeyEnabled"):
-                alpha = tukey.get(f"{DYN_NS}hasTukeyAlphaParam")
+                alpha = tukey.get(f"{DYN_NS}hasTukeyAlpha")
                 if alpha is not None:
-                    graph.add((test_node, DYN.hasTukeyAlphaParam,
+                    graph.add((test_node, DYN.hasTukeyAlpha,
                                writer._convert_to_rdf_value(alpha)))
 
-            # Link detection params (3×)
+            # Link detection params (3×) using typed properties
             if "pulse_detection" in self.state.page_graphs:
-                for pulse_type in ["incident", "transmitted", "reflected"]:
+                DETECTION_PROPERTY_MAP = {
+                    "incident": DYN.hasIncidentDetectionParams,
+                    "transmitted": DYN.hasTransmittedDetectionParams,
+                    "reflected": DYN.hasReflectedDetectionParams,
+                }
+                for pulse_type, prop in DETECTION_PROPERTY_MAP.items():
                     target = URIRef(writer._create_instance_uri(f"_val_{pulse_type}_detection"))
-                    graph.add((test_node, DYN.hasPulseDetectionParams, target))
+                    graph.add((test_node, prop, target))
 
             # Link ALL DataSeries
             for uri in self.state.raw_series_uris.values():
@@ -470,7 +473,7 @@ class ExportPage(BaseSHPBPage):
             final.add((raw_file_node, DYN.hasFilePath, writer._convert_to_rdf_value(raw_rel_path)))
             final.add((raw_file_node, DYN.hasFileName, writer._convert_to_rdf_value(csv_path.name)))
             final.add((raw_file_node, DYN.hasFileSize, writer._convert_to_rdf_value(os.path.getsize(csv_path))))
-            final.add((raw_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(date.today().isoformat())))
+            final.add((raw_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(datetime.now().isoformat())))
 
             # Save processed CSV if results available
             if self.state.calculation_results:
@@ -489,9 +492,12 @@ class ExportPage(BaseSHPBPage):
                 final.add((processed_file_node, DYN.hasFilePath, writer._convert_to_rdf_value(processed_rel_path)))
                 final.add((processed_file_node, DYN.hasFileName, writer._convert_to_rdf_value(processed_path.name)))
                 final.add((processed_file_node, DYN.hasFileSize, writer._convert_to_rdf_value(os.path.getsize(processed_path))))
-                final.add((processed_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(date.today().isoformat())))
+                final.add((processed_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(datetime.now().isoformat())))
 
             # Final SHACL validation
+            # Note: rdf:type dqv:Metric triples are added by InstanceWriter
+            # for sh:class validation; stripped after validation (below).
+            DQV = Namespace("http://www.w3.org/ns/dqv#")
             validator = self._get_cached_validator()
             result = validator.validate(final)
 
@@ -507,6 +513,7 @@ class ExportPage(BaseSHPBPage):
                 DYN.MeasurementEquipment, DYN.StrainGauge, DYN.TestType,
                 DYN.IncidentBar, DYN.TransmissionBar, DYN.StrikerBar,
                 DYN.PulseShaper, DYN.MomentumTrap,
+                DQV.Metric,
             ]
             for infra_type in INFRASTRUCTURE_TYPES:
                 for s in list(final.subjects(RDF.type, infra_type)):

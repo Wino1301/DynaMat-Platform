@@ -169,6 +169,14 @@ dyn:hasDataFile rdf:type owl:ObjectProperty ,
                 rdfs:label "Data File"@en .
 
 
+###  https://dynamat.utep.edu/ontology#hasAnalysisFile
+dyn:hasAnalysisFile rdf:type owl:ObjectProperty ;
+                    rdfs:domain dyn:Activity ;
+                    rdfs:range dyn:AnalysisFile ;
+                    rdfs:comment "Links an activity to an analysis file it produced or consumed."@en ;
+                    rdfs:label "Analysis File"@en .
+
+
 ###  https://dynamat.utep.edu/ontology#hasDataSeries
 dyn:hasDataSeries rdf:type owl:ObjectProperty ;
                   rdfs:domain dyn:MechanicalTest ;
@@ -482,6 +490,15 @@ dyn:hasFilePath rdf:type owl:DatatypeProperty ,
                 gui:hasDisplayName "File" ;
                 gui:hasFormGroup "DataFileInput" ;
                 gui:hasDisplayOrder 1 .
+
+
+###  https://dynamat.utep.edu/ontology#hasFileName
+dyn:hasFileName rdf:type owl:DatatypeProperty ,
+                         owl:FunctionalProperty ;
+                rdfs:domain dyn:AnalysisFile ;
+                rdfs:range xsd:string ;
+                rdfs:comment "Base filename of the data file (without directory path)"@en ;
+                rdfs:label "File Name"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasDelimiterCharacter

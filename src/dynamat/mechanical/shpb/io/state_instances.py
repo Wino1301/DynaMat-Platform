@@ -59,7 +59,7 @@ class StateToInstancesConverter:
         # 1. Raw AnalysisFile
         if state.raw_file_metadata:
             file_form = apply_type_conversion_to_dict(dict(state.raw_file_metadata))
-            file_form[f'{DYN_NS}hasCreatedDate'] = datetime.now().strftime('%Y-%m-%d')
+            file_form[f'{DYN_NS}hasCreatedDate'] = datetime.now().isoformat()
             instances.append((file_form, 'dyn:AnalysisFile', f'{test_id_clean}_raw_csv'))
 
         # 2. Raw DataSeries (time, incident, transmitted)
@@ -173,7 +173,7 @@ class StateToInstancesConverter:
                 'dyn:hasFileFormat': 'csv',
                 'dyn:hasDataPointCount': len(next(iter(processed_results.values()))),
                 'dyn:hasColumnCount': len(processed_results),
-                'dyn:hasCreatedDate': datetime.now().strftime('%Y-%m-%d'),
+                'dyn:hasCreatedDate': datetime.now().isoformat(),
             })
             instances.append((processed_file_form, 'dyn:AnalysisFile', f'{test_id_clean}_processed_csv'))
 
@@ -241,11 +241,18 @@ class StateToInstancesConverter:
         if series_uris:
             form[f'{DYN_NS}hasDataSeries'] = series_uris
 
-        # Add detection params links
-        detect_uris = [f'dyn:{inst_id}' for (_, cls, inst_id) in all_instances
-                       if cls == 'dyn:PulseDetectionParams']
-        if detect_uris:
-            form[f'{DYN_NS}hasPulseDetectionParams'] = detect_uris
+        # Add typed detection params links
+        DETECTION_PROPERTY_MAP = {
+            'incident': 'hasIncidentDetectionParams',
+            'transmitted': 'hasTransmittedDetectionParams',
+            'reflected': 'hasReflectedDetectionParams',
+        }
+        for (_, cls, inst_id) in all_instances:
+            if cls == 'dyn:PulseDetectionParams':
+                for pulse_type, prop_name in DETECTION_PROPERTY_MAP.items():
+                    if pulse_type in inst_id:
+                        form[f'{DYN_NS}{prop_name}'] = f'dyn:{inst_id}'
+                        break
 
         # Add export metadata (validity, test type)
         if state.export_form_data:

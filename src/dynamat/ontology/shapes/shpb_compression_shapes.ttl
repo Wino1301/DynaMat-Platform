@@ -227,7 +227,7 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasAnalysisTimestamp ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
     sh:property [ sh:path dyn:hasCenteredSegmentPoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasSamplingInterval ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
-    sh:property [ sh:path dyn:hasTukeyAlphaParam ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
+    sh:property [ sh:path dyn:hasTukeyAlpha ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasShiftValue ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasSelectionMetric ; sh:maxCount 1 ; sh:class dyn:DetectionMetric ] ;
     sh:property [ sh:path dyn:hasKLinear ; sh:maxCount 1 ; sh:datatype xsd:double ] ;

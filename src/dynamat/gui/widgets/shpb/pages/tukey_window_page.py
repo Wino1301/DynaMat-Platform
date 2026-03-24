@@ -200,9 +200,9 @@ class TukeyWindowPage(BaseSHPBPage):
 
             tukey = self.state.tukey_form_data
             if tukey.get(f"{DYN_NS}isTukeyEnabled"):
-                alpha = tukey.get(f"{DYN_NS}hasTukeyAlphaParam")
+                alpha = tukey.get(f"{DYN_NS}hasTukeyAlpha")
                 if alpha is not None:
-                    graph.add((test_node, URIRef(f"{DYN_NS}hasTukeyAlphaParam"),
+                    graph.add((test_node, URIRef(f"{DYN_NS}hasTukeyAlpha"),
                                writer._convert_to_rdf_value(alpha)))
 
             return graph
@@ -224,7 +224,7 @@ class TukeyWindowPage(BaseSHPBPage):
         enabled = state == Qt.CheckState.Checked.value
 
         # Enable/disable alpha field
-        alpha_uri = f"{DYN_NS}hasTukeyAlphaParam"
+        alpha_uri = f"{DYN_NS}hasTukeyAlpha"
         if alpha_uri in self._form_widget.form_fields:
             self._form_widget.form_fields[alpha_uri].widget.setEnabled(enabled)
 
@@ -246,7 +246,7 @@ class TukeyWindowPage(BaseSHPBPage):
 
         try:
             form_data = self.form_builder.get_form_data(self._form_widget)
-            alpha = form_data.get(f"{DYN_NS}hasTukeyAlphaParam", 0.5)
+            alpha = form_data.get(f"{DYN_NS}hasTukeyAlpha", 0.5)
 
             # Create Tukey window
             self.tukey_window = TukeyWindow(alpha=alpha)

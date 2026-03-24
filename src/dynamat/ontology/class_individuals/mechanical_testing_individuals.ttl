@@ -252,5 +252,5 @@ dyn:UTM_Instron_5982 rdf:type owl:NamedIndividual, dyn:Equipment ;
 #     dyn:hasTestValidity "valid" ;
 #     dyn:hasTestTemperature 23.0 ;
 #     dyn:hasStrikerVelocity 12.5 ;
-#     dyn:hasSamplingRate 2000000.0 ;
+#     dyn:hasSamplingInterval [ qudt:numericValue "0.5"^^xsd:double ; qudt:unit unit:MicroSEC ] ;
 #     # ... other properties

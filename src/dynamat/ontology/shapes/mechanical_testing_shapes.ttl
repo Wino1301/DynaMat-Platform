@@ -80,7 +80,7 @@ dyn:MechanicalTestShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasHeatingRate ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasTemperatureStabilizationTime ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
     sh:property [ sh:path dyn:hasLoadFrame ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasSamplingRate ; sh:maxCount 1 ; sh:datatype xsd:double ] ;
+    sh:property [ sh:path dyn:hasSamplingInterval ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasFilterFrequency ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasDeformationMode ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path dyn:hasFailureMode ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
@@ -116,24 +116,28 @@ dyn:TestDateConstraint a sh:NodeShape ;
     ] .
 
 # -----------------------------------------------------------------------------
-# Sampling Rate Constraint (Reasonable range)
+# Sampling Interval Constraint (Reasonable range: 0.1 µs to 1 s)
 # -----------------------------------------------------------------------------
-dyn:SamplingRateConstraint a sh:NodeShape ;
+dyn:SamplingIntervalConstraint a sh:NodeShape ;
     sh:targetClass dyn:MechanicalTest ;
     sh:severity sh:Warning ;
     sh:sparql [
         a sh:SPARQLConstraint ;
-        sh:message "Sampling rate should be between 1 Hz and 10 MHz for reasonable data acquisition" ;
+        sh:message "Sampling interval should be between 0.1 µs (10 MHz) and 1e6 µs (1 Hz) for reasonable data acquisition" ;
         sh:prefixes [
             sh:declare [
                 sh:prefix "dyn" ;
                 sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ] ,
+            [
+                sh:prefix "qudt" ;
+                sh:namespace "http://qudt.org/schema/qudt/" ;
             ]
         ] ;
         sh:select """
             SELECT ?this WHERE {
-                ?this dyn:hasSamplingRate ?rate .
-                FILTER(?rate < 1.0 || ?rate > 10000000.0)
+                ?this dyn:hasSamplingInterval/qudt:numericValue ?interval .
+                FILTER(?interval < 0.1 || ?interval > 1000000.0)
             }
         """ ;
     ] .

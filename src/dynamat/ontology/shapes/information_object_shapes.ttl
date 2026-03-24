@@ -210,16 +210,15 @@ dyn:DataSeriesShape a sh:NodeShape ;
     ] ;
     
     sh:property [
-        sh:path dyn:hasSamplingRate ;
-        sh:datatype xsd:double ;
+        sh:path dyn:hasSamplingInterval ;
+        sh:node dyn:QuantityValueShape ;
         sh:maxCount 1 ;
-        sh:name "Sampling Rate (Hz)" ;
-        sh:description "Data acquisition frequency for this series" ;
+        sh:name "Sampling Interval" ;
+        sh:description "Time interval between consecutive data points" ;
         sh:group "DataCharacteristics" ;
         sh:order 2 ;
-        sh:minExclusive 0.0 ;
     ] ;
-    
+
     sh:property [
         sh:path dyn:hasDataType ;
         sh:datatype xsd:string ;
@@ -493,16 +492,15 @@ dyn:RawSignalShape a sh:NodeShape ;
         sh:order 1 ;
     ] ;
     
-    # Sampling rate is required for raw signals
+    # Sampling interval is required for raw signals
     sh:property [
-        sh:path dyn:hasSamplingRate ;
-        sh:datatype xsd:double ;
+        sh:path dyn:hasSamplingInterval ;
+        sh:node dyn:QuantityValueShape ;
         sh:minCount 1 ;
-        sh:name "Sampling Rate (Hz)" ;
-        sh:description "Data acquisition frequency for this series" ;
+        sh:name "Sampling Interval" ;
+        sh:description "Time interval between consecutive data points" ;
         sh:group "DataCharacteristics" ;
         sh:order 2 ;
-        sh:minExclusive 0.0 ;
     ] .
 
 #################################################################
@@ -709,32 +707,36 @@ dyn:DataSeriesCircularConstraint a sh:NodeShape ;
         """ ;
     ] .
 
-# Ensure sampling rate is consistent between related series
-dyn:SamplingRateConsistencyConstraint a sh:NodeShape ;
+# Ensure sampling interval is consistent between related series
+dyn:SamplingIntervalConsistencyConstraint a sh:NodeShape ;
     sh:targetClass dyn:DataSeries ;
     sh:if [
         sh:and (
             [ sh:property [ sh:path dyn:derivedFrom ; sh:minCount 1 ] ]
-            [ sh:property [ sh:path dyn:hasSamplingRate ; sh:minCount 1 ] ]
+            [ sh:property [ sh:path dyn:hasSamplingInterval ; sh:minCount 1 ] ]
         )
     ] ;
     sh:then [
         sh:sparql [
             a sh:SPARQLConstraint ;
-            sh:message "Derived data series should have compatible sampling rate with source" ;
+            sh:message "Derived data series should have compatible sampling interval with source" ;
             sh:prefixes [
                 sh:declare [
                     sh:prefix "dyn" ;
                     sh:namespace "https://dynamat.utep.edu/ontology#" ;
+                ] ,
+                [
+                    sh:prefix "qudt" ;
+                    sh:namespace "http://qudt.org/schema/qudt/" ;
                 ]
             ] ;
             sh:select """
                 SELECT ?this WHERE {
                     ?this dyn:derivedFrom ?source .
-                    ?this dyn:hasSamplingRate ?thisSR .
-                    ?source dyn:hasSamplingRate ?sourceSR .
-                    # Derived should be same or lower (downsampled)
-                    FILTER(?thisSR > ?sourceSR)
+                    ?this dyn:hasSamplingInterval/qudt:numericValue ?thisInterval .
+                    ?source dyn:hasSamplingInterval/qudt:numericValue ?sourceInterval .
+                    # Derived should have same or larger interval (downsampled)
+                    FILTER(?thisInterval < ?sourceInterval)
                 }
             """ ;
         ]
@@ -908,25 +910,29 @@ dyn:SequentialColumnIndexConstraint a sh:NodeShape ;
         """ ;
     ] .
 
-# Ensure data series that share the same equipment have compatible sampling rates
-dyn:EquipmentSamplingRateConstraint a sh:NodeShape ;
+# Ensure data series that share the same equipment have compatible sampling intervals
+dyn:EquipmentSamplingIntervalConstraint a sh:NodeShape ;
     sh:targetClass dyn:DataSeries ;
     sh:sparql [
         a sh:SPARQLConstraint ;
-        sh:message "Data series from the same measurement equipment should have the same sampling rate" ;
+        sh:message "Data series from the same measurement equipment should have the same sampling interval" ;
         sh:prefixes [
             sh:declare [
                 sh:prefix "dyn" ;
                 sh:namespace "https://dynamat.utep.edu/ontology#" ;
+            ] ,
+            [
+                sh:prefix "qudt" ;
+                sh:namespace "http://qudt.org/schema/qudt/" ;
             ]
         ] ;
         sh:select """
             SELECT ?this WHERE {
                 ?this dyn:measuredBy ?equipment .
-                ?this dyn:hasSamplingRate ?rate1 .
+                ?this dyn:hasSamplingInterval/qudt:numericValue ?interval1 .
                 ?other dyn:measuredBy ?equipment .
-                ?other dyn:hasSamplingRate ?rate2 .
-                FILTER(?this != ?other && ?rate1 != ?rate2)
+                ?other dyn:hasSamplingInterval/qudt:numericValue ?interval2 .
+                FILTER(?this != ?other && ?interval1 != ?interval2)
             }
         """ ;
     ] .

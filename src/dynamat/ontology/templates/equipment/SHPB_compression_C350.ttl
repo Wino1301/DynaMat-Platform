@@ -44,7 +44,12 @@ template:shpb_standard_example rdf:type dyn:SHPBCompression, owl:NamedIndividual
     dyn:hasPulseShaping false ;
     
     # Data acquisition
-    dyn:hasSamplingRate 2000000.0 ;         # Hz (2 MHz)
+    dyn:hasSamplingInterval [
+        a qudt:QuantityValue ;
+        qudt:numericValue "0.5"^^xsd:double ;    # µs (2 MHz)
+        qudt:unit unit:MicroSEC ;
+        qudt:hasQuantityKind qkdv:Time
+    ] ;
     dyn:hasFilterFrequency [
         a qudt:QuantityValue ;
         qudt:numericValue "500000.0"^^xsd:double ;

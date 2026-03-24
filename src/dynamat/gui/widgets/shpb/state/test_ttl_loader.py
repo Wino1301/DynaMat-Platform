@@ -258,12 +258,12 @@ class TestTTLLoader:
             return
 
     def _load_tukey_form_data(self, state: SHPBAnalysisState) -> None:
-        """Extract hasTukeyAlphaParam from main test instance into state.tukey_form_data."""
-        alpha = self._get_literal(self._test_uri, DYN.hasTukeyAlphaParam)
+        """Extract hasTukeyAlpha from main test instance into state.tukey_form_data."""
+        alpha = self._get_literal(self._test_uri, DYN.hasTukeyAlpha)
         if alpha is not None:
             state.tukey_form_data = {
                 f"{DYN_NS}isTukeyEnabled": True,
-                f"{DYN_NS}hasTukeyAlphaParam": float(alpha),
+                f"{DYN_NS}hasTukeyAlpha": float(alpha),
             }
 
     def _load_export_form_data(self, state: SHPBAnalysisState) -> None:

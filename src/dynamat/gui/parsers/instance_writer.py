@@ -289,7 +289,6 @@ class InstanceWriter:
         graph.add((bnode, RDF.type, self.DQV.QualityMeasurement))
         metric_ref = self._resolve_uri(value_dict['metric'])
         graph.add((bnode, self.DQV.isMeasurementOf, metric_ref))
-        # Declare metric individual type so SHACL sh:class dqv:Metric is satisfied
         graph.add((metric_ref, RDF.type, self.DQV.Metric))
         graph.add((bnode, self.DQV.value,
                    Literal(float(value_dict['value']), datatype=XSD.double)))

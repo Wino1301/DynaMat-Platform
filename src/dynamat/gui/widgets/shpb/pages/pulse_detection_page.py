@@ -443,24 +443,33 @@ class PulseDetectionPage(BaseSHPBPage):
         """Detect pulse for currently selected tab."""
         tab_index = self.pulse_tabs.currentIndex()
         pulse_type = ['incident', 'transmitted', 'reflected'][tab_index]
-        self._detect_pulse(pulse_type)
+        try:
+            self._detect_pulse(pulse_type)
+        except Exception as e:
+            self.show_error("Detection Failed", f"{pulse_type}: {e}")
 
     def _detect_all_pulses(self) -> None:
         """Detect all pulse windows."""
         self.show_progress()
         self.set_status("Detecting pulses...")
 
-        try:
-            for pulse_type in ['incident', 'transmitted', 'reflected']:
+        failures = []
+        for pulse_type in ['incident', 'transmitted', 'reflected']:
+            try:
                 self._detect_pulse(pulse_type)
+            except Exception as e:
+                failures.append(f"{pulse_type}: {e}")
 
+        self.hide_progress()
+
+        if failures:
+            self.set_status(f"Detection completed with {len(failures)} failure(s)")
+            self.show_error(
+                "Detection Issues",
+                "Some pulses could not be detected:\n\n" + "\n".join(failures)
+            )
+        else:
             self.set_status("All pulses detected")
-
-        except Exception as e:
-            self.show_error("Detection Failed", str(e))
-
-        finally:
-            self.hide_progress()
 
     def _detect_pulse(self, pulse_type: str) -> None:
         """Detect a specific pulse window.

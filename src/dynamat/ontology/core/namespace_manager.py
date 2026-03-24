@@ -36,6 +36,8 @@ class NamespaceManager:
         self.DC = None
         self.PROV = None
         self.DC_ELEMENTS = None
+        self.DQV = None
+        self.OA = None
 
         self._setup_namespace_uris()
         logger.info("Namespace manager initialized")
@@ -54,6 +56,8 @@ class NamespaceManager:
         self.DC = Namespace("http://purl.org/dc/terms/")
         self.PROV = Namespace("http://www.w3.org/ns/prov#")
         self.DC_ELEMENTS = Namespace("http://purl.org/dc/elements/1.1/")
+        self.DQV = Namespace("http://www.w3.org/ns/dqv#")
+        self.OA = Namespace("http://www.w3.org/ns/oa#")
 
         # Store all namespaces
         self.namespaces = {
@@ -66,6 +70,8 @@ class NamespaceManager:
             'dc': self.DC,
             'prov': self.PROV,
             'dce': self.DC_ELEMENTS,
+            'dqv': self.DQV,
+            'oa': self.OA,
             'rdf': RDF,
             'rdfs': RDFS,
             'owl': OWL,
@@ -89,6 +95,8 @@ class NamespaceManager:
         graph.bind("dc", self.DC)
         graph.bind("prov", self.PROV)
         graph.bind("dce", self.DC_ELEMENTS)
+        graph.bind("dqv", self.DQV)
+        graph.bind("oa", self.OA)
 
         # Bind standard namespaces
         graph.bind("rdf", RDF)

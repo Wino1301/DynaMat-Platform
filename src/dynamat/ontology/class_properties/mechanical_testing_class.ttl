@@ -219,6 +219,24 @@ dyn:hasValidityNotes rdf:type owl:DatatypeProperty ;
                      rdfs:label "Validity Notes"@en .
 
 
+###  https://dynamat.utep.edu/ontology#isAssessmentOverridden
+dyn:isAssessmentOverridden rdf:type owl:DatatypeProperty ,
+                                    owl:FunctionalProperty ;
+                           rdfs:domain dyn:MechanicalTest ;
+                           rdfs:range xsd:boolean ;
+                           rdfs:comment "Whether the operator has manually overridden the automated DQV quality assessment for this test"@en ;
+                           rdfs:label "Assessment Overridden"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasOverrideReason
+dyn:hasOverrideReason rdf:type owl:DatatypeProperty ,
+                               owl:FunctionalProperty ;
+                      rdfs:domain dyn:MechanicalTest ;
+                      rdfs:range xsd:string ;
+                      rdfs:comment "Free-text justification for overriding the automated quality assessment"@en ;
+                      rdfs:label "Override Reason"@en .
+
+
 #################################################################
 #    Classes
 #################################################################

@@ -398,7 +398,7 @@ class RawDataPage(BaseSHPBPage):
         Creates:
         - An AnalysisFile node with file metadata (via InstanceWriter)
         - A RawSignal + DataSeries node per mapped column with
-          hasSamplingRate and measuredBy
+          hasSamplingInterval and measuredBy
         - SeriesType individual type declarations
         - Strain gauge links on the equipment node
 
@@ -479,11 +479,17 @@ class RawDataPage(BaseSHPBPage):
                     series_form_data[f"{DYN_NS}hasDataPointCount"] = self.state.total_samples
 
                 if sampling_rate is not None:
-                    series_form_data[f"{DYN_NS}hasSamplingRate"] = sampling_rate
+                    # Convert rate (Hz) → interval (µs) for QV storage
+                    interval_us = 1e6 / sampling_rate
+                    series_form_data[f"{DYN_NS}hasSamplingInterval"] = {
+                        'value': interval_us,
+                        'unit': 'http://qudt.org/vocab/unit/MicroSEC',
+                        'quantity_kind': 'http://qudt.org/vocab/quantitykind/Time',
+                    }
                 else:
                     self.logger.warning(
                         "Could not determine sampling rate from time column — "
-                        "SHACL validation will flag missing hasSamplingRate"
+                        "SHACL validation will flag missing hasSamplingInterval"
                     )
 
                 # measuredBy → strain gauge(s) as list

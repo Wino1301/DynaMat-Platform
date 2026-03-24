@@ -143,11 +143,12 @@ class CalibrationExperimentLoader:
         dataset = loader.load("dyn:A356")
     """
 
-    # CSV columns to extract (plan spec)
+    # CSV columns to extract (processed CSV from SHPB pipeline)
     STRESS_COL = "true_stress_1w"
     STRAIN_COL = "true_strain_3w"
     STRAIN_RATE_COL = "true_strain_rate_3w"
-    TIME_COL = "time"
+    TIME_COL = "time_windowed"
+    TIME_COL_FALLBACK = "time"  # raw CSV or legacy exports
 
     # Bounds property mapping: JC param name → ontology property on JCParameterBounds
     _BOUNDS_PROPS = {
@@ -257,8 +258,16 @@ class CalibrationExperimentLoader:
                 stress = df[self.STRESS_COL]
                 strain = df[self.STRAIN_COL]
                 strain_rate = df[self.STRAIN_RATE_COL]
-                time_ms = df[self.TIME_COL]  # milliseconds in CSV
-                time_s = time_ms * 1e-3       # → seconds
+                if self.TIME_COL in df:
+                    time_ms = df[self.TIME_COL]
+                elif self.TIME_COL_FALLBACK in df:
+                    time_ms = df[self.TIME_COL_FALLBACK]
+                else:
+                    raise KeyError(
+                        f"Time column not found: tried '{self.TIME_COL}' "
+                        f"and '{self.TIME_COL_FALLBACK}'"
+                    )
+                time_s = time_ms * 1e-3       # milliseconds → seconds
 
                 # Compute T*(t) = β/(ρ·Cp·(T_melt−T_room)) · ∫σ·ε̇ dt
                 T_star = self._compute_T_star(
@@ -418,13 +427,26 @@ class CalibrationExperimentLoader:
         return rows
 
     def _get_material_properties(self, material_uri: str) -> Dict[str, Any]:
-        """Extract thermal properties from a material individual."""
+        """Extract thermal properties from a material individual.
+
+        Material properties use ``qudt:QuantityValue`` blank nodes, so the
+        query applies the same COALESCE pattern used for specimen dimensions.
+        """
         query = f"""
         SELECT ?name ?density ?cp ?tmelt WHERE {{
             <{material_uri}> dyn:hasMaterialName ?name .
-            <{material_uri}> dyn:hasDensity ?density .
-            <{material_uri}> dyn:hasSpecificHeat ?cp .
-            <{material_uri}> dyn:hasMeltingPoint ?tmelt .
+
+            <{material_uri}> dyn:hasDensity ?dRaw .
+            OPTIONAL {{ ?dRaw qudt:numericValue ?dQV }}
+            BIND(COALESCE(?dQV, ?dRaw) AS ?density)
+
+            <{material_uri}> dyn:hasSpecificHeat ?cpRaw .
+            OPTIONAL {{ ?cpRaw qudt:numericValue ?cpQV }}
+            BIND(COALESCE(?cpQV, ?cpRaw) AS ?cp)
+
+            <{material_uri}> dyn:hasMeltingPoint ?tmRaw .
+            OPTIONAL {{ ?tmRaw qudt:numericValue ?tmQV }}
+            BIND(COALESCE(?tmQV, ?tmRaw) AS ?tmelt)
         }}
         """
         results = self.sparql.execute_query(query)
@@ -439,11 +461,13 @@ class CalibrationExperimentLoader:
         }
 
     def _get_fbc_plateau(self, test_uri: str) -> Optional[float]:
-        """Get FBCPlateau from EquilibriumMetrics linked to a test."""
+        """Get FBC Plateau metric from the DQV ScienceTrustCard."""
         query = f"""
         SELECT ?fbc WHERE {{
-            <{test_uri}> dyn:hasEquilibriumMetrics ?eq .
-            ?eq dyn:hasFBCPlateau ?fbc .
+            <{test_uri}> dyn:hasScienceTrustCard ?card .
+            ?card dqv:hasQualityMeasurement ?m .
+            ?m dqv:isMeasurementOf dyn:Metric_FBC_Plateau .
+            ?m dqv:value ?fbc .
         }}
         """
         results = self.sparql.execute_query(query)

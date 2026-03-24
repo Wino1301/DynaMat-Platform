@@ -181,7 +181,7 @@ dyn:AnalysisFileShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasFileSize ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasDataPointCount ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
     sh:property [ sh:path dyn:hasColumnCount ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
-    sh:property [ sh:path dyn:hasCreatedDate ; sh:maxCount 1 ; sh:datatype xsd:date ] ;
+    sh:property [ sh:path dyn:hasCreatedDate ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
     sh:property [ sh:path dyn:hasFileEncoding ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path dyn:hasProcessingDate ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
     sh:property [ sh:path dyn:hasDelimiter ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
