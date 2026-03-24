@@ -203,23 +203,6 @@ class DomainQueries:
         results = self.sparql.execute_query(query)
         return results
     
-    def get_material_by_name(self, material_name: str) -> Optional[Dict[str, Any]]:
-        """Get material information by name."""
-        query = """
-        SELECT ?material ?materialCode ?alloyDesignation ?description WHERE {{
-            ?material rdf:type/rdfs:subClassOf* dyn:Material .
-            ?material dyn:hasMaterialName ?name .
-            FILTER(LCASE(STR(?name)) = LCASE("{material_name}"))
-
-            OPTIONAL {{ ?material dyn:hasMaterialCode ?materialCode }}
-            OPTIONAL {{ ?material dyn:hasAlloyDesignation ?alloyDesignation }}
-            OPTIONAL {{ ?material rdfs:comment ?description }}
-        }}
-        """.format(material_name=material_name.lower())
-        
-        results = self.sparql.execute_query(query)
-        return results[0] if results else None
-    
     # ============================================================================
     # SPECIMEN QUERIES
     # ============================================================================
@@ -322,168 +305,16 @@ class DomainQueries:
         return self.sparql.execute_query(query)
     
     # ============================================================================
-    # MEASUREMENT QUERIES  
-    # ============================================================================
-    
-    def get_specimen_measurements(self, specimen_uri: str) -> Dict[str, Any]:
-        """Get all measurements for a specimen."""
-        query = """
-        SELECT ?measurementType ?value ?unit ?description WHERE {{
-            <{specimen_uri}> ?measurementType ?measurement .
-            ?measurement rdf:type dyn:Measurement .
-
-            ?measurement dyn:hasValue ?value .
-            OPTIONAL {{ ?measurement dyn:hasUnit ?unit }}
-            OPTIONAL {{ ?measurement rdfs:comment ?description }}
-        }}
-        """.format(specimen_uri=specimen_uri)
-        
-        results = self.sparql.execute_query(query)
-        
-        measurements = {}
-        for result in results:
-            measurements[result['measurementType']] = {
-                'value': result['value'],
-                'unit': result.get('unit'),
-                'description': result.get('description')
-            }
-        
-        return measurements
-    
-    def get_test_results(self, test_uri: str) -> Dict[str, Any]:
-        """Get all results/measurements for a test."""
-        query = """
-        SELECT ?resultType ?value ?unit ?description WHERE {{
-            <{test_uri}> dyn:hasResult ?result .
-            ?result rdf:type ?resultType .
-
-            ?result dyn:hasValue ?value .
-            OPTIONAL {{ ?result dyn:hasUnit ?unit }}
-            OPTIONAL {{ ?result rdfs:comment ?description }}
-        }}
-        """.format(test_uri=test_uri)
-        
-        results = self.sparql.execute_query(query)
-        
-        test_results = {}
-        for result in results:
-            test_results[result['resultType']] = {
-                'value': result['value'],
-                'unit': result.get('unit'), 
-                'description': result.get('description')
-            }
-        
-        return test_results
-    
-    # ============================================================================
-    # COMPARISON AND ANALYSIS QUERIES
-    # ============================================================================
-    
-    def compare_materials(self, materials: List[str], 
-                         measurement_name: str) -> Dict[str, List[Dict[str, Any]]]:
-        """
-        Compare materials across a specific measurement.
-        
-        Args:
-            materials: List of material names to compare
-            measurement_name: Name of measurement to compare
-            
-        Returns:
-            Dictionary mapping material names to their measurement data
-        """
-        material_filter = " || ".join([f'?materialName = "{mat}"' for mat in materials])
-        
-        query = f"""
-        SELECT ?materialName ?specimen ?value ?unit ?date WHERE {{
-            ?specimen dyn:hasMaterial/dyn:hasMaterialName ?materialName .
-            FILTER({material_filter})
-
-            ?specimen dyn:{measurement_name} ?measurement .
-            ?measurement dyn:hasValue ?value .
-            OPTIONAL {{ ?measurement dyn:hasUnit ?unit }}
-            OPTIONAL {{ ?specimen dyn:hasManufacturedDate ?date }}
-        }}
-        ORDER BY ?materialName ?date
-        """
-        
-        results = self.sparql.execute_query(query)
-        
-        comparison = {}
-        for result in results:
-            material = result['materialName']
-            if material not in comparison:
-                comparison[material] = []
-            
-            comparison[material].append({
-                'specimen': result['specimen'],
-                'value': result['value'],
-                'unit': result.get('unit'),
-                'date': result.get('date')
-            })
-        
-        return comparison
-    
-    def get_specimen_history(self, specimen_id: str) -> Dict[str, Any]:
-        """
-        Get complete history of a specimen.
-        
-        Args:
-            specimen_id: ID of the specimen
-            
-        Returns:
-            Dictionary with specimen history including tests and measurements
-        """
-        query = """
-        SELECT ?specimen ?material ?structure ?processing ?test ?testType ?testDate WHERE {{
-            ?specimen dyn:hasSpecimenID "{specimen_id}" .
-
-            OPTIONAL {{ ?specimen dyn:hasMaterial ?material }}
-            OPTIONAL {{ ?specimen dyn:hasStructure ?structure }}
-            OPTIONAL {{ ?specimen dyn:hasProcessing ?processing }}
-
-            OPTIONAL {{
-                ?test dyn:hasSpecimen ?specimen .
-                ?test rdf:type ?testType .
-                ?test dyn:hasDate ?testDate
-            }}
-        }}
-        ORDER BY ?testDate
-        """.format(specimen_id=specimen_id)
-        
-        results = self.sparql.execute_query(query)
-        
-        if not results:
-            return {}
-        
-        # Organize results
-        history = {
-            'specimen_uri': results[0]['specimen'],
-            'material': results[0].get('material'),
-            'structure': results[0].get('structure'),
-            'processing_steps': [r['processing'] for r in results if r.get('processing')],
-            'tests_performed': []
-        }
-        
-        # Add unique tests
-        seen_tests = set()
-        for result in results:
-            if result.get('test') and result['test'] not in seen_tests:
-                history['tests_performed'].append({
-                    'test_uri': result['test'],
-                    'test_type': result.get('testType'),
-                    'date': result.get('testDate')
-                })
-                seen_tests.add(result['test'])
-
-        return history
-
-    # ============================================================================
     # SERIES TYPE QUERIES (CSV-to-RDF Metadata)
     # ============================================================================
 
-    def get_series_type_metadata(self) -> Dict[str, Dict[str, Any]]:
+    def get_series_type_metadata(self, column_filter: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
         """
-        Get all SeriesType individuals with CSV mapping metadata.
+        Get SeriesType individuals with CSV mapping metadata.
+
+        Args:
+            column_filter: Optional substring filter on column names.
+                           e.g., "_windowed" returns only windowed series types.
 
         Returns:
             Dict mapping column names to metadata dict with keys:
@@ -498,19 +329,24 @@ class DomainQueries:
             Derivation chains are handled by module-specific mappings (e.g., SHPB_DERIVATION_MAP)
             not stored in the ontology, since derivations depend on analysis method.
         """
-        query = """
+        filter_clause = ""
+        if column_filter:
+            filter_clause = f'FILTER(CONTAINS(STR(?columnName), "{column_filter}"))'
+
+        query = f"""
         SELECT ?seriesType ?columnName ?quantityKind ?unit ?legendTemplate
                ?seriesClass ?requiresGauge
-        WHERE {
+        WHERE {{
             ?seriesType rdf:type dyn:SeriesType .
+            ?seriesType dyn:hasDefaultColumnName ?columnName .
+            {filter_clause}
 
-            OPTIONAL { ?seriesType dyn:hasDefaultColumnName ?columnName }
-            OPTIONAL { ?seriesType qudt:hasQuantityKind ?quantityKind }
-            OPTIONAL { ?seriesType dyn:hasUnit ?unit }
-            OPTIONAL { ?seriesType dyn:hasLegendTemplate ?legendTemplate }
-            OPTIONAL { ?seriesType dyn:hasDefaultSeriesClass ?seriesClass }
-            OPTIONAL { ?seriesType dyn:requiresStrainGauge ?requiresGauge }
-        }
+            OPTIONAL {{ ?seriesType qudt:hasQuantityKind ?quantityKind }}
+            OPTIONAL {{ ?seriesType dyn:hasUnit ?unit }}
+            OPTIONAL {{ ?seriesType dyn:hasLegendTemplate ?legendTemplate }}
+            OPTIONAL {{ ?seriesType dyn:hasDefaultSeriesClass ?seriesClass }}
+            OPTIONAL {{ ?seriesType dyn:requiresStrainGauge ?requiresGauge }}
+        }}
         ORDER BY ?seriesType
         """
 
@@ -674,16 +510,12 @@ class DomainQueries:
         """Get raw input series required by a test class."""
         return self.get_series_for_class(class_uri, "dyn:hasRawSeries")
 
-    def get_processed_series_for_class(self, class_uri: str) -> List[Dict[str, Any]]:
-        """Get processed output series produced by a test class."""
-        return self.get_series_for_class(class_uri, "dyn:hasProcessedSeries")
-
     def get_windowed_series_metadata(self) -> Dict[str, Dict[str, Any]]:
         """
         Get metadata for windowed series types from ontology.
 
-        Windowed series are intermediate processed signals between raw oscilloscope
-        data and final stress-strain curves (e.g., incident_windowed, reflected_windowed).
+        Delegates to get_series_type_metadata with a "_windowed" filter and
+        enriches results with raw_source mapping and legend_name alias.
 
         Returns:
             Dict mapping windowed column names to metadata:
@@ -694,23 +526,7 @@ class DomainQueries:
                 - raw_source: Source raw column name (e.g., 'incident' for 'incident_windowed')
                 - requires_gauge: Whether strain gauge is required
         """
-        query = """
-        SELECT ?seriesType ?columnName ?quantityKind ?unit ?legendTemplate
-               ?seriesClass ?requiresGauge
-        WHERE {
-            ?seriesType rdf:type dyn:SeriesType .
-            ?seriesType dyn:hasDefaultColumnName ?columnName .
-            FILTER(CONTAINS(STR(?columnName), "_windowed"))
-
-            OPTIONAL { ?seriesType qudt:hasQuantityKind ?quantityKind }
-            OPTIONAL { ?seriesType dyn:hasUnit ?unit }
-            OPTIONAL { ?seriesType dyn:hasLegendTemplate ?legendTemplate }
-            OPTIONAL { ?seriesType dyn:hasDefaultSeriesClass ?seriesClass }
-            OPTIONAL { ?seriesType dyn:requiresStrainGauge ?requiresGauge }
-        }
-        """
-
-        results = self.sparql.execute_query(query)
+        base = self.get_series_type_metadata(column_filter="_windowed")
 
         # Map windowed column names to raw source names
         raw_source_mapping = {
@@ -721,28 +537,16 @@ class DomainQueries:
         }
 
         metadata = {}
-        for result in results:
-            column_name = str(result.get('columnName', ''))
-            if not column_name or column_name in metadata:
-                continue
-
-            # Convert requires_gauge to boolean
-            requires_gauge = result.get('requiresGauge')
-            if isinstance(requires_gauge, str):
-                requires_gauge = requires_gauge.lower() == 'true'
-            elif requires_gauge is None:
-                requires_gauge = False
-
+        for column_name, meta in base.items():
             metadata[column_name] = {
-                'series_type': str(result.get('seriesType', '')),
-                'quantity_kind': str(result.get('quantityKind', '')),
-                'unit': str(result.get('unit', '')),
-                'legend_name': str(result.get('legendTemplate', '')),
+                'series_type': meta['series_type'],
+                'quantity_kind': meta['quantity_kind'],
+                'unit': meta['unit'],
+                'legend_name': meta.get('legend_template', ''),
                 'raw_source': raw_source_mapping.get(column_name, ''),
-                'requires_gauge': requires_gauge,
+                'requires_gauge': meta.get('requires_gauge', False),
             }
 
-        logger.debug(f"Retrieved metadata for {len(metadata)} windowed series types")
         return metadata
 
     # ============================================================================

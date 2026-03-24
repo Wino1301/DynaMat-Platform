@@ -315,13 +315,9 @@ tests = query_builder.find_tests(
     )
 )
 
-# Analysis queries
-comparison = query_builder.compare_materials(
-    materials=["Al6061-T6", "SS316L"],
-    measurement_name="hasYieldStress"
-)
-
-completeness = query_builder.get_data_completeness("dyn:SPN_AL6061_001")
+# Series metadata queries
+series_metadata = query_builder.get_series_type_metadata()
+windowed_metadata = query_builder.get_series_type_metadata(column_filter="_windowed")
 ```
 
 ---
@@ -714,12 +710,10 @@ class DynaMatQueryBuilder:
 
     # Tests
     def find_tests(self, criteria: TestSearchCriteria) -> List[Dict]
-    def get_test_results(self, test_uri: str) -> Dict
 
-    # Analysis
-    def compare_materials(self, materials: List[str], measurement_name: str) -> Dict
-    def get_data_completeness(self, entity_uri: str) -> Dict
-    def find_invalid_tests(self) -> List[Dict]
+    # Series metadata
+    def get_series_type_metadata(self, column_filter: Optional[str] = None) -> Dict
+    def get_series_metadata_for_shpb(self) -> Dict
 ```
 
 ### SHACLValidator API
