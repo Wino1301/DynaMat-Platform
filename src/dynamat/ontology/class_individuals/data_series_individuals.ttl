@@ -314,6 +314,158 @@ dyn:Modulus rdf:type owl:NamedIndividual, dyn:SeriesType ;
 
 
 #################################################################
+#    Face Velocity Series Types (Processed Data)
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#InputFaceVelocity
+dyn:InputFaceVelocity rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Input Face Velocity"@en ;
+    rdfs:comment "Velocity of the specimen face in contact with the incident bar, v1 = c_b(eps_i - eps_r) (Gray 2000, Chen & Song 2011)"@en ;
+    dyn:hasDefaultColumnName "input_face_velocity" ;
+    qudt:hasQuantityKind qkdv:Velocity ;
+    dyn:hasUnit unit:M-PER-SEC ;
+    dyn:hasLegendTemplate "Input Face Velocity" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+###  https://dynamat.utep.edu/ontology#OutputFaceVelocity
+dyn:OutputFaceVelocity rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Output Face Velocity"@en ;
+    rdfs:comment "Velocity of the specimen face in contact with the transmitted bar, v2 = c_b * eps_t (Gray 2000, Chen & Song 2011)"@en ;
+    dyn:hasDefaultColumnName "output_face_velocity" ;
+    qudt:hasQuantityKind qkdv:Velocity ;
+    dyn:hasUnit unit:M-PER-SEC ;
+    dyn:hasLegendTemplate "Output Face Velocity" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+###  https://dynamat.utep.edu/ontology#DeformationVelocity
+dyn:DeformationVelocity rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Deformation Velocity"@en ;
+    rdfs:comment "Specimen deformation velocity, v_def = v1 - v2 (Chen & Song 2011)"@en ;
+    dyn:hasDefaultColumnName "deformation_velocity" ;
+    qudt:hasQuantityKind qkdv:Velocity ;
+    dyn:hasUnit unit:M-PER-SEC ;
+    dyn:hasLegendTemplate "Deformation Velocity" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+#################################################################
+#    Energy-Related Series Types (Processed Data)
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#StrainEnergyDensity
+dyn:StrainEnergyDensity rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Strain Energy Density"@en ;
+    rdfs:comment "Energy absorbed per unit volume, area under true stress-strain curve (Meyers 1994, Chen & Song 2011)"@en ;
+    dyn:hasDefaultColumnName "strain_energy_density" ;
+    qudt:hasQuantityKind qkdv:EnergyDensity ;
+    dyn:hasUnit unit:MegaPA ;
+    dyn:hasLegendTemplate "Strain Energy Density ({analysis_method})" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+###  https://dynamat.utep.edu/ontology#TotalAbsorbedEnergy
+dyn:TotalAbsorbedEnergy rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Total Absorbed Energy"@en ;
+    rdfs:comment "Total mechanical energy absorbed by specimen, SED x volume (Song & Chen 2005)"@en ;
+    dyn:hasDefaultColumnName "total_absorbed_energy" ;
+    qudt:hasQuantityKind qkdv:Energy ;
+    dyn:hasUnit unit:J ;
+    dyn:hasLegendTemplate "Total Absorbed Energy ({analysis_method})" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+###  https://dynamat.utep.edu/ontology#SpecificEnergyAbsorption
+dyn:SpecificEnergyAbsorption rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Specific Energy Absorption"@en ;
+    rdfs:comment "Energy absorbed per unit mass, SED / density (Sun & Li 2018)"@en ;
+    dyn:hasDefaultColumnName "specific_energy_absorption" ;
+    qudt:hasQuantityKind qkdv:SpecificEnergy ;
+    dyn:hasUnit unit:J-PER-KiloGM ;
+    dyn:hasLegendTemplate "Specific Energy Absorption ({analysis_method})" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+#################################################################
+#    Power and Hardening Series Types (Processed Data)
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#PowerDensity
+dyn:PowerDensity rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Power Density"@en ;
+    rdfs:comment "Deformation power per unit volume, sigma_true x eps_dot_true (Wright 2002)"@en ;
+    dyn:hasDefaultColumnName "power_density" ;
+    qudt:hasQuantityKind qkdv:PowerDensity ;
+    dyn:hasUnit unit:W-PER-M3 ;
+    dyn:hasLegendTemplate "Power Density ({analysis_method})" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+###  https://dynamat.utep.edu/ontology#WorkHardeningRate
+dyn:WorkHardeningRate rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Work Hardening Rate"@en ;
+    rdfs:comment "Slope of true stress-strain curve, theta = d(sigma)/d(epsilon) (Kocks & Mecking 2003)"@en ;
+    dyn:hasDefaultColumnName "work_hardening_rate" ;
+    qudt:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasUnit unit:MegaPA ;
+    dyn:hasLegendTemplate "Work Hardening Rate ({analysis_method})" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+#################################################################
+#    Specimen Geometry Series Types (Processed Data)
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#InstantaneousLength
+dyn:InstantaneousLength rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Instantaneous Length"@en ;
+    rdfs:comment "Current specimen height during deformation, L0 * (1 - epsilon)"@en ;
+    dyn:hasDefaultColumnName "instantaneous_length" ;
+    qudt:hasQuantityKind qkdv:Length ;
+    dyn:hasUnit unit:MilliM ;
+    dyn:hasLegendTemplate "Specimen Length ({analysis_method})" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+###  https://dynamat.utep.edu/ontology#InstantaneousArea
+dyn:InstantaneousArea rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Instantaneous Area"@en ;
+    rdfs:comment "Current specimen cross-sectional area from volume conservation, A0 / (1 - epsilon)"@en ;
+    dyn:hasDefaultColumnName "instantaneous_area" ;
+    qudt:hasQuantityKind qkdv:Area ;
+    dyn:hasUnit unit:M2 ;
+    dyn:hasLegendTemplate "Specimen Area ({analysis_method})" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+#################################################################
+#    Adiabatic Temperature Series Types (Processed Data)
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#AdiabaticTemperatureRise
+dyn:AdiabaticTemperatureRise rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Adiabatic Temperature Rise"@en ;
+    rdfs:comment "Temperature rise from adiabatic plastic work, dT = beta * SED / (rho * Cp) (Taylor & Quinney 1934, Rittel et al. 2017)"@en ;
+    dyn:hasDefaultColumnName "adiabatic_temp_rise" ;
+    qudt:hasQuantityKind qkdv:Temperature ;
+    dyn:hasUnit unit:K ;
+    dyn:hasLegendTemplate "Adiabatic Temp Rise ({analysis_method})" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
+#################################################################
 #    Column Separator Individuals
 #################################################################
 

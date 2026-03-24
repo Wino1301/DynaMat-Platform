@@ -69,6 +69,20 @@ class StressStrainCalculator:
     transmitted_gauge_params : dict, optional
         Gauge parameters for transmitted bar. Required if use_voltage_input=True.
         Must contain keys: 'gauge_res', 'gauge_factor', 'cal_voltage', 'cal_resistance'.
+    specimen_density : float, optional
+        Specimen material density (kg/m³). Required for specific energy absorption
+        and adiabatic temperature rise calculations.
+    specimen_specific_heat : float, optional
+        Specimen specific heat capacity at constant pressure (J/(kg·K)).
+        Required for adiabatic temperature rise calculations.
+    taylor_quinney_coefficient : float, default 0.9
+        Fraction of plastic work converted to heat (dimensionless, 0–1).
+        Used for adiabatic temperature rise. Commonly ~0.9 for metals
+        (Taylor & Quinney, 1934; Rittel et al., 2017).
+    specimen_density_rel_uncertainty : float, default 0.0
+        Relative standard uncertainty of specimen density (dimensionless).
+    specimen_specific_heat_rel_uncertainty : float, default 0.0
+        Relative standard uncertainty of specific heat capacity (dimensionless).
 
     Examples
     --------
@@ -123,6 +137,11 @@ class StressStrainCalculator:
         specimen_height_rel_uncertainty: float = 0.0,
         incident_reflected_gauge_uncertainties: Optional[dict] = None,
         transmitted_gauge_uncertainties: Optional[dict] = None,
+        specimen_density: Optional[float] = None,
+        specimen_specific_heat: Optional[float] = None,
+        taylor_quinney_coefficient: float = 0.9,
+        specimen_density_rel_uncertainty: float = 0.0,
+        specimen_specific_heat_rel_uncertainty: float = 0.0,
     ):
 
         self.bar_wave_speed = bar_wave_speed
@@ -139,6 +158,13 @@ class StressStrainCalculator:
         # Uncertainty propagation (dimensionless relative uncertainties)
         self.specimen_area_rel_uncertainty = specimen_area_rel_uncertainty
         self.specimen_height_rel_uncertainty = specimen_height_rel_uncertainty
+
+        # Material properties for derived quantities (Tier 2)
+        self.specimen_density = specimen_density  # kg/m³
+        self.specimen_specific_heat = specimen_specific_heat  # J/(kg·K)
+        self.taylor_quinney_coefficient = taylor_quinney_coefficient
+        self.specimen_density_rel_uncertainty = specimen_density_rel_uncertainty
+        self.specimen_specific_heat_rel_uncertainty = specimen_specific_heat_rel_uncertainty
 
         # Voltage-to-strain conversion parameters
         self.incident_reflected_gauge_params = incident_reflected_gauge_params
@@ -294,6 +320,25 @@ class StressStrainCalculator:
             - 'true_strain_rate_3w' : True strain rate (1/ms) - 3-wave
             - 'true_strain_3w' : True strain (unitless) - 3-wave
             - 'true_stress_3w' : True stress (MPa) - 3-wave
+            - 'input_face_velocity' : Input face velocity (m/s)
+            - 'output_face_velocity' : Output face velocity (m/s)
+            - 'deformation_velocity' : Specimen deformation velocity (m/s)
+            - 'strain_energy_density_1w' : Strain energy density (Pa) - 1-wave
+            - 'strain_energy_density_3w' : Strain energy density (Pa) - 3-wave
+            - 'power_density_1w' : Power density (W/m³) - 1-wave
+            - 'power_density_3w' : Power density (W/m³) - 3-wave
+            - 'work_hardening_rate_1w' : Work hardening rate (Pa) - 1-wave
+            - 'work_hardening_rate_3w' : Work hardening rate (Pa) - 3-wave
+            - 'instantaneous_length_1w' : Instantaneous specimen length (m) - 1-wave
+            - 'instantaneous_length_3w' : Instantaneous specimen length (m) - 3-wave
+            - 'instantaneous_area_1w' : Instantaneous cross-section area (m²) - 1-wave
+            - 'instantaneous_area_3w' : Instantaneous cross-section area (m²) - 3-wave
+            - 'total_absorbed_energy_1w' : Total absorbed energy (J) - 1-wave
+            - 'total_absorbed_energy_3w' : Total absorbed energy (J) - 3-wave
+            - 'specific_energy_absorption_1w' : Specific energy (J/kg) - 1-wave [if density set]
+            - 'specific_energy_absorption_3w' : Specific energy (J/kg) - 3-wave [if density set]
+            - 'adiabatic_temp_rise_1w' : Temperature rise (K) - 1-wave [if density+Cp set]
+            - 'adiabatic_temp_rise_3w' : Temperature rise (K) - 3-wave [if density+Cp set]
 
         Raises
         ------
@@ -393,6 +438,47 @@ class StressStrainCalculator:
         # True stress (Pa) — compressive area correction via sign of strain_3w
         true_stress_3w = stress_3w * (1 + strain_3w)
 
+        # ===== FACE VELOCITIES (m/s) =====
+        # Gray 2000, Chen & Song 2011: v₁ = c(ε_i − ε_r), v₂ = c·ε_t
+        input_face_vel = c * (incident_norm - reflected_norm)
+        output_face_vel = c * transmitted_norm
+        deformation_vel = c * (incident_norm - reflected_norm - transmitted_norm)
+
+        # ===== STRAIN ENERGY DENSITY (Pa = J/m³) =====
+        # Area under true stress–strain curve: ∫σ_true dε_true
+        # Meyers 1994, Chen & Song 2011
+        sed_1w = cumulative_trapezoid(
+            np.abs(true_stress_1w), np.abs(true_strain_1w), initial=0
+        )
+        sed_3w = cumulative_trapezoid(
+            np.abs(true_stress_3w), np.abs(true_strain_3w), initial=0
+        )
+
+        # ===== POWER DENSITY (W/m³) =====
+        # σ_true × ε̇_true  (Wright 2002)
+        power_density_1w = np.abs(true_stress_1w) * np.abs(true_strain_rate_1w)
+        power_density_3w = np.abs(true_stress_3w) * np.abs(true_strain_rate_3w)
+
+        # ===== WORK HARDENING RATE (Pa) =====
+        # θ = dσ_true/dε_true  (Kocks & Mecking 2003)
+        whr_1w = np.gradient(np.abs(true_stress_1w), np.abs(true_strain_1w))
+        whr_1w = np.where(np.isfinite(whr_1w), whr_1w, 0.0)
+        whr_3w = np.gradient(np.abs(true_stress_3w), np.abs(true_strain_3w))
+        whr_3w = np.where(np.isfinite(whr_3w), whr_3w, 0.0)
+
+        # ===== SPECIMEN GEOMETRY EVOLUTION =====
+        # Assumes uniform deformation and volume conservation
+        inst_length_1w = L * (1 - np.abs(strain_1w))
+        inst_length_3w = L * (1 - np.abs(strain_3w))
+        inst_area_1w = A_spec / np.maximum(1 - np.abs(strain_1w), 1e-10)
+        inst_area_3w = A_spec / np.maximum(1 - np.abs(strain_3w), 1e-10)
+
+        # ===== TOTAL ABSORBED ENERGY (J) =====
+        # SED (Pa = J/m³) × Volume (m³)  (Song & Chen 2005)
+        specimen_volume = A_spec * L
+        total_energy_1w = sed_1w * specimen_volume
+        total_energy_3w = sed_3w * specimen_volume
+
         # Return all results in a single flat dictionary with absolute values
         # First four columns: time, incident, transmitted, reflected (pulse windows)
         # Then all processed quantities for 1-wave and 3-wave analyses
@@ -417,7 +503,43 @@ class StressStrainCalculator:
             'true_strain_rate_3w': np.abs(true_strain_rate_3w),
             'true_strain_3w': np.abs(true_strain_3w),
             'true_stress_3w': np.abs(true_stress_3w),
+            # Face velocities (analysis-independent)
+            'input_face_velocity': np.abs(input_face_vel),
+            'output_face_velocity': np.abs(output_face_vel),
+            'deformation_velocity': np.abs(deformation_vel),
+            # Strain energy density
+            'strain_energy_density_1w': sed_1w,
+            'strain_energy_density_3w': sed_3w,
+            # Power density
+            'power_density_1w': power_density_1w,
+            'power_density_3w': power_density_3w,
+            # Work hardening rate
+            'work_hardening_rate_1w': whr_1w,
+            'work_hardening_rate_3w': whr_3w,
+            # Specimen geometry evolution
+            'instantaneous_length_1w': inst_length_1w,
+            'instantaneous_length_3w': inst_length_3w,
+            'instantaneous_area_1w': inst_area_1w,
+            'instantaneous_area_3w': inst_area_3w,
+            # Total absorbed energy
+            'total_absorbed_energy_1w': total_energy_1w,
+            'total_absorbed_energy_3w': total_energy_3w,
         }
+
+        # Tier 2: conditional on material properties
+        if self.specimen_density is not None:
+            rho = self.specimen_density
+            # Specific energy absorption (J/kg) = SED (J/m³) / ρ (kg/m³)
+            results['specific_energy_absorption_1w'] = sed_1w / rho
+            results['specific_energy_absorption_3w'] = sed_3w / rho
+
+            if self.specimen_specific_heat is not None:
+                # Adiabatic temperature rise (K)
+                # ΔT = β × SED / (ρ × Cp)  (Taylor & Quinney 1934)
+                beta = self.taylor_quinney_coefficient
+                Cp = self.specimen_specific_heat
+                results['adiabatic_temp_rise_1w'] = beta * sed_1w / (rho * Cp)
+                results['adiabatic_temp_rise_3w'] = beta * sed_3w / (rho * Cp)
 
         # Propagated uncertainty scalars (dimensionless relative uncertainties)
         # Gauge conversion uncertainty is common to all derived quantities
@@ -428,10 +550,52 @@ class StressStrainCalculator:
         height_rel = self.specimen_height_rel_uncertainty
 
         # RSS combination: sigma ~ (A_bar/A_spec)*E*eps => delta_sigma/sigma = sqrt(area^2 + gauge^2)
-        results['relative_uncertainty_stress'] = math.sqrt(area_rel**2 + gauge_rel_unc**2)
-        results['relative_uncertainty_strain'] = math.sqrt(height_rel**2 + gauge_rel_unc**2)
-        results['relative_uncertainty_strain_rate'] = math.sqrt(height_rel**2 + gauge_rel_unc**2)
+        u_stress = math.sqrt(area_rel**2 + gauge_rel_unc**2)
+        u_strain = math.sqrt(height_rel**2 + gauge_rel_unc**2)
+        u_strain_rate = math.sqrt(height_rel**2 + gauge_rel_unc**2)
+
+        results['relative_uncertainty_stress'] = u_stress
+        results['relative_uncertainty_strain'] = u_strain
+        results['relative_uncertainty_strain_rate'] = u_strain_rate
         results['gauge_conversion_rel_uncertainty'] = gauge_rel_unc
+
+        # ===== Uncertainty propagation for derived quantities =====
+        # Face velocities: v = c_b × f(ε_bar) — gauge conversion only
+        results['relative_uncertainty_velocity'] = gauge_rel_unc
+
+        # SED: ∫σ dε — product of stress and strain differentials
+        u_sed = math.sqrt(u_stress**2 + u_strain**2)
+        results['relative_uncertainty_sed'] = u_sed
+
+        # Power density: σ × ε̇ — product of stress and strain rate
+        results['relative_uncertainty_power_density'] = math.sqrt(u_stress**2 + u_strain_rate**2)
+
+        # Work hardening rate: dσ/dε — ratio of stress and strain differentials
+        results['relative_uncertainty_whr'] = math.sqrt(u_stress**2 + u_strain**2)
+
+        # Instantaneous length: L₀(1 − ε) — height and strain
+        results['relative_uncertainty_length'] = math.sqrt(height_rel**2 + u_strain**2)
+
+        # Instantaneous area: A₀/(1 − ε) — area and strain
+        results['relative_uncertainty_area'] = math.sqrt(area_rel**2 + u_strain**2)
+
+        # Total absorbed energy: SED × V = SED × A × L
+        results['relative_uncertainty_total_energy'] = math.sqrt(
+            u_sed**2 + area_rel**2 + height_rel**2
+        )
+
+        # Tier 2 uncertainties (conditional on material properties)
+        if self.specimen_density is not None:
+            u_density = self.specimen_density_rel_uncertainty
+            # SEA = SED / ρ
+            results['relative_uncertainty_sea'] = math.sqrt(u_sed**2 + u_density**2)
+
+            if self.specimen_specific_heat is not None:
+                u_cp = self.specimen_specific_heat_rel_uncertainty
+                # ΔT = β × SED / (ρ × Cp) — β treated as exact (model assumption)
+                results['relative_uncertainty_temp_rise'] = math.sqrt(
+                    u_sed**2 + u_density**2 + u_cp**2
+                )
 
         return results
 
@@ -563,6 +727,100 @@ class StressStrainCalculator:
         """
         return strain_rate_3w_arr / (1 - strain_3w_arr)
 
+    # ==================== FACE VELOCITY METHODS ====================
+
+    def input_face_velocity(self, incident_norm: np.ndarray, reflected_norm: np.ndarray) -> np.ndarray:
+        """Input face velocity v₁ = c_b(ε_i − ε_r). Unit: m/s."""
+        return np.abs(self.bar_wave_speed * (incident_norm - reflected_norm))
+
+    def output_face_velocity(self, transmitted_norm: np.ndarray) -> np.ndarray:
+        """Output face velocity v₂ = c_b·ε_t. Unit: m/s."""
+        return np.abs(self.bar_wave_speed * transmitted_norm)
+
+    def deformation_velocity(
+        self, incident_norm: np.ndarray, reflected_norm: np.ndarray, transmitted_norm: np.ndarray
+    ) -> np.ndarray:
+        """Specimen deformation velocity v_def = v₁ − v₂. Unit: m/s."""
+        return np.abs(self.bar_wave_speed * (incident_norm - reflected_norm - transmitted_norm))
+
+    # ==================== ENERGY METHODS ====================
+
+    def strain_energy_density(self, true_stress_arr: np.ndarray, true_strain_arr: np.ndarray) -> np.ndarray:
+        """Strain energy density (area under true σ–ε curve). Unit: Pa (= J/m³).
+
+        References: Meyers (1994), Chen & Song (2011).
+        """
+        return cumulative_trapezoid(true_stress_arr, true_strain_arr, initial=0)
+
+    def total_absorbed_energy(self, sed_arr: np.ndarray) -> np.ndarray:
+        """Total absorbed energy = SED × specimen volume. Unit: J.
+
+        References: Song & Chen (2005).
+        """
+        return sed_arr * self.specimen_area * self.specimen_height
+
+    def specific_energy_absorption(self, sed_arr: np.ndarray) -> np.ndarray:
+        """Specific energy absorption = SED / density. Unit: J/kg.
+
+        Requires specimen_density to be set.
+
+        References: Sun & Li (2018).
+        """
+        if self.specimen_density is None:
+            raise ValueError("specimen_density required for SEA calculation")
+        return sed_arr / self.specimen_density
+
+    def adiabatic_temp_rise(self, sed_arr: np.ndarray) -> np.ndarray:
+        """Adiabatic temperature rise from plastic work. Unit: K.
+
+        ΔT = β × SED / (ρ × C_p)
+
+        Requires specimen_density and specimen_specific_heat.
+        Uses taylor_quinney_coefficient (default 0.9).
+
+        References: Taylor & Quinney (1934), Rittel et al. (2017).
+        """
+        if self.specimen_density is None or self.specimen_specific_heat is None:
+            raise ValueError("specimen_density and specimen_specific_heat required")
+        return (self.taylor_quinney_coefficient * sed_arr
+                / (self.specimen_density * self.specimen_specific_heat))
+
+    # ==================== RATE AND HARDENING METHODS ====================
+
+    def power_density(self, true_stress_arr: np.ndarray, true_strain_rate_arr: np.ndarray) -> np.ndarray:
+        """Power density σ_true × ε̇_true. Unit: W/m³.
+
+        References: Wright (2002).
+
+        Parameters
+        ----------
+        true_stress_arr : np.ndarray
+            True stress magnitude (Pa, positive).
+        true_strain_rate_arr : np.ndarray
+            True strain rate magnitude (1/s, positive).
+        """
+        return true_stress_arr * true_strain_rate_arr
+
+    def work_hardening_rate(self, true_stress_arr: np.ndarray, true_strain_arr: np.ndarray) -> np.ndarray:
+        """Work hardening rate θ = dσ_true/dε_true. Unit: Pa.
+
+        Non-finite values (from zero-strain regions) are replaced with zero.
+
+        References: Kocks & Mecking (2003).
+        """
+        theta = np.gradient(true_stress_arr, true_strain_arr)
+        return np.where(np.isfinite(theta), theta, 0.0)
+
+    # ==================== GEOMETRY METHODS ====================
+
+    def instantaneous_length(self, strain_arr: np.ndarray) -> np.ndarray:
+        """Instantaneous specimen length from engineering strain. Unit: m."""
+        return self.specimen_height * (1 - strain_arr)
+
+    def instantaneous_area(self, strain_arr: np.ndarray) -> np.ndarray:
+        """Instantaneous cross-sectional area (volume conservation). Unit: m²."""
+        return self.specimen_area / np.maximum(1 - strain_arr, 1e-10)
+
     # ==================== ENRICHED CALCULATION ====================
 
     def calculate_enriched(
@@ -684,6 +942,88 @@ class StressStrainCalculator:
 
         _tsr3 = self.true_strain_rate_3w(_sr3, _s3)
         enrich('true_strain_rate_3w', _tsr3, [f"dyn:{test_id}_strain_rate_3w"] if test_id else [])
+
+        # ===== Face velocities (analysis-independent) =====
+        _ifv = self.input_face_velocity(inc_n, ref_n)
+        enrich('input_face_velocity', _ifv, [incident_uri, reflected_uri])
+
+        _ofv = self.output_face_velocity(trs_n)
+        enrich('output_face_velocity', _ofv, [transmitted_uri])
+
+        _dv = self.deformation_velocity(inc_n, ref_n, trs_n)
+        enrich('deformation_velocity', _dv, [incident_uri, reflected_uri, transmitted_uri])
+
+        # ===== Strain energy density =====
+        _sed1 = self.strain_energy_density(_tsig1, _ts1)
+        enrich('strain_energy_density_1w', _sed1,
+               [f"dyn:{test_id}_true_stress_1w", f"dyn:{test_id}_true_strain_1w"] if test_id else [])
+
+        _sed3 = self.strain_energy_density(_tsig3, _ts3)
+        enrich('strain_energy_density_3w', _sed3,
+               [f"dyn:{test_id}_true_stress_3w", f"dyn:{test_id}_true_strain_3w"] if test_id else [])
+
+        # ===== Power density =====
+        _pd1 = self.power_density(_tsig1, _tsr1)
+        enrich('power_density_1w', _pd1,
+               [f"dyn:{test_id}_true_stress_1w", f"dyn:{test_id}_true_strain_rate_1w"] if test_id else [])
+
+        _pd3 = self.power_density(_tsig3, _tsr3)
+        enrich('power_density_3w', _pd3,
+               [f"dyn:{test_id}_true_stress_3w", f"dyn:{test_id}_true_strain_rate_3w"] if test_id else [])
+
+        # ===== Work hardening rate =====
+        _whr1 = self.work_hardening_rate(_tsig1, _ts1)
+        enrich('work_hardening_rate_1w', _whr1,
+               [f"dyn:{test_id}_true_stress_1w", f"dyn:{test_id}_true_strain_1w"] if test_id else [])
+
+        _whr3 = self.work_hardening_rate(_tsig3, _ts3)
+        enrich('work_hardening_rate_3w', _whr3,
+               [f"dyn:{test_id}_true_stress_3w", f"dyn:{test_id}_true_strain_3w"] if test_id else [])
+
+        # ===== Specimen geometry =====
+        _il1 = self.instantaneous_length(_s1)
+        enrich('instantaneous_length_1w', _il1,
+               [f"dyn:{test_id}_strain_1w"] if test_id else [])
+
+        _il3 = self.instantaneous_length(_s3)
+        enrich('instantaneous_length_3w', _il3,
+               [f"dyn:{test_id}_strain_3w"] if test_id else [])
+
+        _ia1 = self.instantaneous_area(_s1)
+        enrich('instantaneous_area_1w', _ia1,
+               [f"dyn:{test_id}_strain_1w"] if test_id else [])
+
+        _ia3 = self.instantaneous_area(_s3)
+        enrich('instantaneous_area_3w', _ia3,
+               [f"dyn:{test_id}_strain_3w"] if test_id else [])
+
+        # ===== Total absorbed energy =====
+        _tae1 = self.total_absorbed_energy(_sed1)
+        enrich('total_absorbed_energy_1w', _tae1,
+               [f"dyn:{test_id}_strain_energy_density_1w"] if test_id else [])
+
+        _tae3 = self.total_absorbed_energy(_sed3)
+        enrich('total_absorbed_energy_3w', _tae3,
+               [f"dyn:{test_id}_strain_energy_density_3w"] if test_id else [])
+
+        # ===== Tier 2: conditional on material properties =====
+        if self.specimen_density is not None:
+            _sea1 = self.specific_energy_absorption(_sed1)
+            enrich('specific_energy_absorption_1w', _sea1,
+                   [f"dyn:{test_id}_strain_energy_density_1w"] if test_id else [])
+
+            _sea3 = self.specific_energy_absorption(_sed3)
+            enrich('specific_energy_absorption_3w', _sea3,
+                   [f"dyn:{test_id}_strain_energy_density_3w"] if test_id else [])
+
+            if self.specimen_specific_heat is not None:
+                _atr1 = self.adiabatic_temp_rise(_sed1)
+                enrich('adiabatic_temp_rise_1w', _atr1,
+                       [f"dyn:{test_id}_strain_energy_density_1w"] if test_id else [])
+
+                _atr3 = self.adiabatic_temp_rise(_sed3)
+                enrich('adiabatic_temp_rise_3w', _atr3,
+                       [f"dyn:{test_id}_strain_energy_density_3w"] if test_id else [])
 
         return results
 
