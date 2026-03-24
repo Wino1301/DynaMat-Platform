@@ -17,7 +17,7 @@ import numpy as np
 from scipy.integrate import cumulative_trapezoid
 
 from dynamat.config import config
-from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+from dynamat.ontology.query.quantity_helpers import extract_numeric_value
 from dynamat.ontology.qudt import QUDTConverter
 
 logger = logging.getLogger(__name__)

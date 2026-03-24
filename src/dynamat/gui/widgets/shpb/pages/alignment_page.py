@@ -18,7 +18,7 @@ from rdflib import Graph
 
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.pulse_alignment import PulseAligner
-from .....mechanical.shpb.io.rdf_helpers import extract_numeric_value
+from .....ontology.query.quantity_helpers import extract_numeric_value
 from ...base.plotting import create_plot_widget
 from ....builders.customizable_form_builder import CustomizableFormBuilder
 

@@ -83,7 +83,7 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     Returns:
         kwargs dict for evaluate_all() — all values in SI units.
     """
-    from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+    from dynamat.ontology.query.quantity_helpers import extract_numeric_value
 
     # Set up SI converter from ontology-defined property units
     _to_si = _identity  # fallback: pass through unchanged

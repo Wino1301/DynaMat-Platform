@@ -21,7 +21,7 @@ from rdflib.namespace import RDF, XSD
 
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.stress_strain import StressStrainCalculator
-from .....mechanical.shpb.io.rdf_helpers import extract_numeric_value, extract_uncertainty_value
+from .....ontology.query.quantity_helpers import extract_numeric_value, extract_uncertainty_value
 from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
 from .....mechanical.shpb.io.series_config import (
     get_series_metadata, get_windowed_series_metadata, SHPB_DERIVATION_MAP

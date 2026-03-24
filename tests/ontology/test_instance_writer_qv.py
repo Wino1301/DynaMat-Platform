@@ -255,29 +255,29 @@ class TestExtractNumericValue:
     """Tests for the extract_numeric_value utility."""
 
     def test_dict_input(self):
-        from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+        from dynamat.ontology.query.quantity_helpers import extract_numeric_value
         assert extract_numeric_value({'value': 6.35, 'unit': 'mm'}) == pytest.approx(6.35)
 
     def test_float_input(self):
-        from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+        from dynamat.ontology.query.quantity_helpers import extract_numeric_value
         assert extract_numeric_value(6.35) == pytest.approx(6.35)
 
     def test_int_input(self):
-        from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+        from dynamat.ontology.query.quantity_helpers import extract_numeric_value
         assert extract_numeric_value(10) == pytest.approx(10.0)
 
     def test_string_number(self):
-        from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+        from dynamat.ontology.query.quantity_helpers import extract_numeric_value
         assert extract_numeric_value("6.35") == pytest.approx(6.35)
 
     def test_none_input(self):
-        from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+        from dynamat.ontology.query.quantity_helpers import extract_numeric_value
         assert extract_numeric_value(None) is None
 
     def test_non_numeric_string(self):
-        from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+        from dynamat.ontology.query.quantity_helpers import extract_numeric_value
         assert extract_numeric_value("not a number") is None
 
     def test_dict_without_value_key(self):
-        from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
+        from dynamat.ontology.query.quantity_helpers import extract_numeric_value
         assert extract_numeric_value({'unit': 'mm'}) is None

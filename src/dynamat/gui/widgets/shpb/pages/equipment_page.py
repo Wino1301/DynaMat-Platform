@@ -20,7 +20,7 @@ from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
-from .....mechanical.shpb.io.rdf_helpers import extract_numeric_value
+from .....ontology.query.quantity_helpers import extract_numeric_value
 from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
 from .....config import config
 from ....builders.customizable_form_builder import CustomizableFormBuilder
