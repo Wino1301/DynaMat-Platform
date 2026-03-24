@@ -90,9 +90,6 @@ class CalculationEngine:
             'stress_from_force_area': self._calc_stress_from_force_area,
             'force_from_stress_area': self._calc_force_from_stress_area,
             
-            # Unit conversions
-            'convert_units': self._convert_units,
-
             # Pulse characteristics (SI inputs → SI outputs)
             'pulse_duration': self._calc_pulse_duration,
             'pulse_length': self._calc_pulse_length,
@@ -110,46 +107,6 @@ class CalculationEngine:
             'pulse_stress_amplitude': self._unc_pulse_from_velocity,
         }
 
-        # Unit conversion factors (to SI base units)
-        self.unit_conversions = {
-            # Length conversions to meters
-            'mm': 0.001,
-            'cm': 0.01,
-            'm': 1.0,
-            'in': 0.0254,
-            'ft': 0.3048,
-            
-            # Area conversions to m²
-            'mm²': 1e-6,
-            'cm²': 1e-4,
-            'm²': 1.0,
-            'in²': 0.00064516,
-            
-            # Volume conversions to m³
-            'mm³': 1e-9,
-            'cm³': 1e-6,
-            'm³': 1.0,
-            'in³': 1.6387e-5,
-            
-            # Mass conversions to kg
-            'g': 0.001,
-            'kg': 1.0,
-            'lb': 0.453592,
-            
-            # Force conversions to N
-            'N': 1.0,
-            'kN': 1000.0,
-            'lbf': 4.44822,
-            
-            # Pressure/Stress conversions to Pa
-            'Pa': 1.0,
-            'kPa': 1000.0,
-            'MPa': 1e6,
-            'GPa': 1e9,
-            'psi': 6894.76,
-            'ksi': 6.89476e6,
-        }
-    
     def calculate(self, function_name: str, **kwargs) -> Optional[float]:
         """
         Perform a calculation.
@@ -600,81 +557,6 @@ class CalculationEngine:
         # Convert from MPa to display units (*1e3)
         return result.pulse_stress_amplitude_mpa * 1e9
 
-    # ============================================================================
-    # UNIT CONVERSION METHODS
-    # ============================================================================
-    
-    def _convert_units(self, value: float, from_unit: str, to_unit: str, **kwargs) -> float:
-        """
-        Convert between units.
-        
-        Args:
-            value: Value to convert
-            from_unit: Source unit
-            to_unit: Target unit
-            
-        Returns:
-            Converted value
-        """
-        if from_unit == to_unit:
-            return value
-        
-        # Get conversion factors
-        from_factor = self.unit_conversions.get(from_unit)
-        to_factor = self.unit_conversions.get(to_unit)
-        
-        if from_factor is None:
-            raise ValueError(f"Unknown unit: {from_unit}")
-        if to_factor is None:
-            raise ValueError(f"Unknown unit: {to_unit}")
-        
-        # Convert to SI base unit, then to target unit
-        si_value = value * from_factor
-        result = si_value / to_factor
-        
-        return result
-    
-    def get_supported_units(self) -> Dict[str, List[str]]:
-        """
-        Get dictionary of supported units by category.
-        
-        Returns:
-            Dictionary mapping categories to unit lists
-        """
-        return {
-            'length': ['mm', 'cm', 'm', 'in', 'ft'],
-            'area': ['mm²', 'cm²', 'm²', 'in²'],
-            'volume': ['mm³', 'cm³', 'm³', 'in³'],
-            'mass': ['g', 'kg', 'lb'],
-            'force': ['N', 'kN', 'lbf'],
-            'pressure': ['Pa', 'kPa', 'MPa', 'GPa', 'psi', 'ksi']
-        }
-    
-    def is_unit_compatible(self, unit1: str, unit2: str) -> bool:
-        """
-        Check if two units are compatible for conversion.
-        
-        Args:
-            unit1: First unit
-            unit2: Second unit
-            
-        Returns:
-            True if units are compatible
-        """
-        # Get unit categories
-        categories = self.get_supported_units()
-        
-        unit1_category = None
-        unit2_category = None
-        
-        for category, units in categories.items():
-            if unit1 in units:
-                unit1_category = category
-            if unit2 in units:
-                unit2_category = category
-        
-        return unit1_category is not None and unit1_category == unit2_category
-    
     # ============================================================================
     # UTILITY METHODS
     # ============================================================================

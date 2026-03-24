@@ -511,8 +511,8 @@ class QUDTManager:
         Convert a value between two units using QUDT conversionMultipliers and conversionOffsets.
 
         Uses the full QUDT formula for ratio and interval scales:
-            SI_value = (value × from_multiplier) + from_offset
-            target_value = (SI_value - to_offset) / to_multiplier
+            SI_value = (value + from_offset) × from_multiplier
+            target_value = (SI_value / to_multiplier) - to_offset
 
         This handles both:
         - Ratio scales (length, mass, force): offset = 0

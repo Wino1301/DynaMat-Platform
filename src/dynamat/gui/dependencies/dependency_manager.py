@@ -62,7 +62,16 @@ class DependencyManager(QObject):
         self.ontology_manager = ontology_manager
         self.qudt_manager = qudt_manager
         self.logger = logging.getLogger(__name__)
-        
+
+        # Unit converter (replaces hardcoded si_unit_map dicts)
+        self._prop_resolver = None
+        if qudt_manager:
+            from ...ontology.qudt import QUDTConverter, PropertyUnitResolver
+            converter = QUDTConverter(qudt_manager)
+            self._prop_resolver = PropertyUnitResolver(
+                ontology_manager.graph, converter
+            )
+
         # Initialize components
         self.constraint_manager = ConstraintManager(constraint_dir)
         self.calculation_engine = CalculationEngine()
@@ -1150,110 +1159,55 @@ class DependencyManager(QObject):
         return None
 
     def _get_property_unit(self, property_uri: str) -> Optional[str]:
-        """
-        Get the dyn:hasUnit annotation for a property.
+        """Get the dyn:hasUnit annotation for a property.
+
+        Delegates to PropertyUnitResolver when available, otherwise reads
+        the ontology graph directly.
 
         Returns:
             Unit URI string (e.g., "unit:MicroSEC") or None
         """
+        if self._prop_resolver:
+            return self._prop_resolver.get_property_unit(property_uri)
+
+        # Fallback: direct graph query when no resolver
         from rdflib import URIRef
-
         DYN = "https://dynamat.utep.edu/ontology#"
-
-        # Normalize property URI
         if not property_uri.startswith('http'):
             if ':' in property_uri:
                 _, local = property_uri.split(':', 1)
                 property_uri = f"{DYN}{local}"
             else:
                 property_uri = f"{DYN}{property_uri}"
-
         try:
-            prop_ref = URIRef(property_uri)
-            has_unit = URIRef(f"{DYN}hasUnit")
-
-            unit_value = self.ontology_manager.graph.value(prop_ref, has_unit)
-            if unit_value:
-                return str(unit_value)
+            unit_value = self.ontology_manager.graph.value(
+                URIRef(property_uri), URIRef(f"{DYN}hasUnit")
+            )
+            return str(unit_value) if unit_value else None
         except Exception as e:
             self.logger.debug(f"Could not get unit for {property_uri}: {e}")
-
-        return None
+            return None
 
     def _convert_to_si(self, value: float, property_uri: str) -> float:
+        """Convert a value from its property's storage unit to SI base unit.
+
+        Uses PropertyUnitResolver to read the unit from the ontology and
+        auto-resolve the SI base unit from QUDT data. No hardcoded maps.
+        Falls back to returning the value unchanged if no resolver available.
         """
-        Convert a value from its property's storage unit to SI base unit.
-
-        Uses QUDT convert_value with SI target unit derived from the quantity kind.
-        Falls back to returning the value unchanged if no QUDT manager or no unit.
-        """
-        if not self.qudt_manager:
-            return value
-
-        unit_str = self._get_property_unit(property_uri)
-        if not unit_str:
-            return value
-
-        # Map known storage units to SI base units for conversion
-        si_unit_map = {
-            'unit:MicroSEC': 'unit:SEC',
-            'unit:MilliSEC': 'unit:SEC',
-            'unit:MilliM': 'unit:M',
-            'unit:M-PER-SEC': 'unit:M-PER-SEC',  # already SI
-            'unit:MegaPA': 'unit:PA',
-            'unit:PA': 'unit:PA',  # already SI
-            'unit:PSI': 'unit:PA',
-            'unit:UNITLESS': 'unit:UNITLESS',  # no conversion
-            'unit:KiloGM-PER-M3': 'unit:KiloGM-PER-M3',  # already SI
-            'unit:M': 'unit:M',  # already SI
-            'unit:SEC': 'unit:SEC',  # already SI
-        }
-
-        si_unit = si_unit_map.get(unit_str)
-        if not si_unit or si_unit == unit_str:
-            return value
-
-        try:
-            return self.qudt_manager.convert_value(value, unit_str, si_unit)
-        except Exception as e:
-            self.logger.debug(f"SI conversion failed for {unit_str}: {e}")
-            return value
+        if self._prop_resolver:
+            return self._prop_resolver.property_value_to_si(value, property_uri)
+        return value
 
     def _convert_result_to_target_unit(self, si_value: float, target_property_uri: str) -> float:
+        """Convert an SI result to the target property's display unit.
+
+        Uses PropertyUnitResolver to read the unit from the ontology.
+        Falls back to returning the SI value unchanged if no resolver available.
         """
-        Convert an SI result to the target property's display unit.
-
-        Falls back to returning the SI value unchanged if no QUDT manager or no unit.
-        """
-        if not self.qudt_manager:
-            return si_value
-
-        unit_str = self._get_property_unit(target_property_uri)
-        if not unit_str:
-            return si_value
-
-        # Map target units back from SI
-        si_source_map = {
-            'unit:MicroSEC': 'unit:SEC',
-            'unit:MilliSEC': 'unit:SEC',
-            'unit:MilliM': 'unit:M',
-            'unit:M-PER-SEC': 'unit:M-PER-SEC',
-            'unit:MegaPA': 'unit:PA',
-            'unit:PA': 'unit:PA',
-            'unit:UNITLESS': 'unit:UNITLESS',
-            'unit:M': 'unit:M',
-            'unit:SEC': 'unit:SEC',
-        }
-
-        si_unit = si_source_map.get(unit_str)
-        if not si_unit or si_unit == unit_str:
-            return si_value
-
-        try:
-            return self.qudt_manager.convert_value(si_value, si_unit, unit_str)
-        except Exception as e:
-            self.logger.debug(f"Result conversion failed for {unit_str}: {e}")
-            return si_value
+        if self._prop_resolver:
+            return self._prop_resolver.property_value_from_si(si_value, target_property_uri)
+        return si_value
     
     def _resolve_input_uncertainties(self, inputs: List) -> Dict[str, float]:
         """Extract absolute uncertainties from QuantityValue input widgets, converted to SI.
