@@ -747,12 +747,23 @@ class ResultsPage(BaseSHPBPage):
             time_vector_si = converter.array_to_si(time_vector, 'unit:MicroSEC')
 
             # Calculate results (all outputs in SI: Pa, m, 1/s, N)
-            results = self.calculator.calculate(
+            results_si = self.calculator.calculate(
                 incident,
                 transmitted,
                 reflected,
                 time_vector_si
             )
+
+            # Convert SI results back to series metadata display units
+            # so downstream consumers (plots, CSV, labels) see familiar units
+            series_meta = get_series_metadata()
+            results = {}
+            for key, arr in results_si.items():
+                meta = series_meta.get(key)
+                if meta and meta.get('unit') and hasattr(arr, '__len__'):
+                    results[key] = converter.array_from_si(arr, meta['unit'])
+                else:
+                    results[key] = arr  # scalars (uncertainties) pass through
 
             # Store results (flat dict for backward compat)
             self.state.calculation_results = results

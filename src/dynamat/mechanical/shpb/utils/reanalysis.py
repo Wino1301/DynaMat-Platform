@@ -44,6 +44,7 @@ from dynamat.mechanical.shpb.io import (
 )
 from dynamat.ontology.query.quantity_helpers import extract_numeric_value
 from dynamat.ontology.qudt import QUDTConverter, PropertyUnitResolver
+from dynamat.mechanical.shpb.io.series_config import get_series_metadata
 from dynamat.mechanical.shpb.metrics import evaluate_all, MetricsResult
 from dynamat.mechanical.shpb.metrics.bridge import metrics_result_to_form_data
 
@@ -888,12 +889,22 @@ class SHPBReanalyzer:
         )
 
         # Run calculation (all outputs in SI: Pa, m, 1/s, N)
-        self._results = calculator.calculate(
+        results_si = calculator.calculate(
             incident=self._aligned_pulses['incident'],
             transmitted=self._aligned_pulses['transmitted'],
             reflected=self._aligned_pulses['reflected'],
             time_vector=time_si
         )
+
+        # Convert SI results back to series metadata display units
+        series_meta = get_series_metadata()
+        self._results = {}
+        for key, arr in results_si.items():
+            meta = series_meta.get(key)
+            if meta and meta.get('unit') and hasattr(arr, '__len__'):
+                self._results[key] = converter.array_from_si(arr, meta['unit'])
+            else:
+                self._results[key] = arr
 
         # Compute full DQV contextual validity metrics
         self.compute_metrics()
@@ -1080,12 +1091,22 @@ class SHPBReanalyzer:
         time_si = converter.array_to_si(time_aligned, 'unit:MicroSEC')
 
         # Run calculation (all outputs in SI: Pa, m, 1/s, N)
-        self._results = calculator.calculate(
+        results_si = calculator.calculate(
             incident=inc_aligned,
             transmitted=trs_aligned,
             reflected=ref_aligned,
             time_vector=time_si
         )
+
+        # Convert SI results back to series metadata display units
+        series_meta = get_series_metadata()
+        self._results = {}
+        for key, arr in results_si.items():
+            meta = series_meta.get(key)
+            if meta and meta.get('unit') and hasattr(arr, '__len__'):
+                self._results[key] = converter.array_from_si(arr, meta['unit'])
+            else:
+                self._results[key] = arr
 
         # Compute full DQV contextual validity metrics
         self.compute_metrics()

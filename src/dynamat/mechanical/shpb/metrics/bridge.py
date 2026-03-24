@@ -157,25 +157,41 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     specimen_poissons_ratio = mat_props['poissons_ratio']  # dimensionless
     specimen_specific_heat = _to_si(mat_props['specific_heat'], 'dyn:hasSpecificHeatCapacity')
 
-    # Calculation results — already in SI (Pa, m, 1/s, N) from StressStrainCalculator
-    results = state.calculation_results or {}
+    # Calculation results are stored in series display units (MegaPA, MilliM, etc.)
+    # Convert array results to SI for metrics computations
+    results_raw = state.calculation_results or {}
 
-    # Pulse strains from calculator output (voltage→strain converted, dimensionless)
-    # These are the correct arrays for wave energy / momentum computations.
-    # state.aligned_pulses / tapered_pulses contain pre-calculator voltages
-    # when use_voltage_input=True, so we must NOT use those.
-    aligned_incident = results.get('incident')
-    aligned_reflected = results.get('reflected')
-    aligned_transmitted = results.get('transmitted')
-    stress_1w = results.get('stress_1w')
-    stress_3w = results.get('stress_3w')
-    strain_1w = results.get('strain_1w')
-    strain_3w = results.get('strain_3w')
-    strain_rate_1w = results.get('strain_rate_1w')
-    strain_rate_3w = results.get('strain_rate_3w')
-    bar_force_1w = results.get('bar_force_1w')
-    bar_force_3w = results.get('bar_force_3w')
-    time = results.get('time', state.time_vector)
+    def _result_to_si(key):
+        """Convert a result array from its series display unit to SI."""
+        arr = results_raw.get(key)
+        if arr is None:
+            return None
+        try:
+            from dynamat.mechanical.shpb.io.series_config import get_series_metadata
+            meta = get_series_metadata().get(key)
+            if meta and meta.get('unit') and hasattr(arr, '__len__') and _arr_to_si is not _identity:
+                from dynamat.ontology.qudt import QUDTConverter
+                return _converter.array_to_si(arr, meta['unit'])
+        except Exception:
+            pass
+        return arr
+
+    # Pulse strains (dimensionless — no conversion needed)
+    aligned_incident = results_raw.get('incident')
+    aligned_reflected = results_raw.get('reflected')
+    aligned_transmitted = results_raw.get('transmitted')
+    # Stress, strain, strain rate, force → convert to SI for metrics
+    stress_1w = _result_to_si('stress_1w')
+    stress_3w = _result_to_si('stress_3w')
+    strain_1w = results_raw.get('strain_1w')   # dimensionless
+    strain_3w = results_raw.get('strain_3w')   # dimensionless
+    strain_rate_1w = results_raw.get('strain_rate_1w')  # already 1/s
+    strain_rate_3w = results_raw.get('strain_rate_3w')  # already 1/s
+    bar_force_1w = results_raw.get('bar_force_1w')  # already N
+    bar_force_3w = results_raw.get('bar_force_3w')  # already N
+    time = _result_to_si('time')
+    if time is None:
+        time = state.time_vector
 
     # Raw signals for Stage 0-1
     raw_signals = {}

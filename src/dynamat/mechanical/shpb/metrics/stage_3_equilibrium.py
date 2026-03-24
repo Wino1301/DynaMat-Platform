@@ -27,7 +27,7 @@ def calculate_time_to_equilibrium(
     """
     if stress_1w is None or stress_3w is None or len(stress_1w) < 10:
         return MetricValue(
-            name="T_eq", value=float('nan'), unit="unit:MilliSEC",
+            name="T_eq", value=float('nan'), unit="unit:SEC",
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
             skipped=True, skip_reason="Insufficient stress data",
         )
@@ -42,7 +42,7 @@ def calculate_time_to_equilibrium(
     peak = max(np.max(s1), np.max(s3))
     if peak <= 0:
         return MetricValue(
-            name="T_eq", value=float('nan'), unit="unit:MilliSEC",
+            name="T_eq", value=float('nan'), unit="unit:SEC",
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
             skipped=True, skip_reason="Zero stress",
         )
@@ -66,16 +66,16 @@ def calculate_time_to_equilibrium(
 
     if t_eq_idx is None:
         # Equilibrium never achieved
-        t_eq_ms = float(time[-1] - time[0]) if len(time) > 1 else float('nan')
+        t_eq_s = float(time[-1] - time[0]) if len(time) > 1 else float('nan')
         return MetricValue(
-            name="T_eq", value=t_eq_ms, unit="unit:MilliSEC",
+            name="T_eq", value=t_eq_s, unit="unit:SEC",
             assessment="EquilibriumNotAchieved", stage=3, category="StructuralEquilibrium",
         )
 
-    t_eq_ms = float(time[t_eq_idx] - time[0])
+    t_eq_s = float(time[t_eq_idx] - time[0])
 
     return MetricValue(
-        name="T_eq", value=t_eq_ms, unit="unit:MilliSEC",
+        name="T_eq", value=t_eq_s, unit="unit:SEC",
         assessment="EquilibriumAchieved", stage=3, category="StructuralEquilibrium",
     )
 
