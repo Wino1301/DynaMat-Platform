@@ -23,6 +23,16 @@
 #    1. Identification Properties
 #################################################################
 
+# hasSpecimenID is defined in DynaMat_core.ttl; GUI annotations added here
+# alongside the other Specimen-class GUI annotations.
+dyn:hasSpecimenID
+    gui:hasDisplayName "Specimen ID" ;
+    gui:hasFormGroup "Identification" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" .
+
 dyn:hasSpecimenBatchID rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
     rdfs:range dyn:SpecimenBatchID ;
@@ -31,6 +41,7 @@ dyn:hasSpecimenBatchID rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Identification" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasSelectorRole "column" ;
     rdfs:comment "Batch identifier for specimens from same processing run"@en .
 
 dyn:hasSpecimenRole rdf:type owl:ObjectProperty;
@@ -57,6 +68,9 @@ dyn:hasMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "MaterialProperties" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" ;
+    gui:hasSelectorRole "filter" ;
     rdfs:comment "Material composition of the specimen"@en .
 
 #################################################################
@@ -85,6 +99,8 @@ dyn:hasShape rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "GeometryDimensions" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" ;
     rdfs:comment "Geometric shape of the specimen"@en .
 
 dyn:hasOriginalLength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
@@ -132,6 +148,7 @@ dyn:hasOriginalHeight rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "GeometryDimensions" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 5 ;
+    gui:hasSelectorRole "detail" ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Initial height for rectangular specimens"@en .
 
@@ -156,6 +173,7 @@ dyn:hasOriginalDiameter rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "GeometryDimensions" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 7 ;
+    gui:hasSelectorRole "detail" ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Initial diameter for cylindrical specimens"@en .
 
@@ -181,6 +199,7 @@ dyn:hasOriginalMass rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "GeometryDimensions" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 9 ;
+    gui:hasSelectorRole "detail" ;
     dyn:hasUnit "unit:GM" ;
     rdfs:comment "Initial mass of specimen before testing"@en .
 
@@ -555,6 +574,8 @@ dyn:hasStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "StructureParameters" ;
     gui:hasGroupOrder 11 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" ;
     rdfs:comment "Structural configuration of the specimen"@en .
 
 dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;

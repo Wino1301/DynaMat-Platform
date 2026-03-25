@@ -98,6 +98,12 @@ gui:hasDefaultValue rdf:type owl:AnnotationProperty ;
                     rdfs:label "Default Value"@en ;
                     rdfs:range rdfs:Literal .
 
+###  https://dynamat.utep.edu/ontology/gui#hasSelectorRole
+gui:hasSelectorRole rdf:type owl:AnnotationProperty ;
+                    rdfs:comment "Marks a property for inclusion in entity selector widgets. Multiple values allowed per property. Values: 'column' (table column), 'detail' (details panel), 'filter' (filter dropdown). Labels are read from gui:hasDisplayName; display order from gui:hasDisplayOrder."@en ;
+                    rdfs:label "Selector Role"@en ;
+                    rdfs:range xsd:string .
+
 #################################################################
 #    3. Measurement Annotations - Units and Quantities
 #################################################################

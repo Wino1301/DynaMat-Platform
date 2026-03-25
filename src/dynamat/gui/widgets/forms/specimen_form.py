@@ -409,36 +409,12 @@ class SpecimenFormWidget(QWidget):
                 return
 
         try:
-            # DynaMat namespace
+            # Build selector config from ontology annotations
             DYN_NS = "https://dynamat.utep.edu/ontology#"
 
-            # Configure entity selector
-            selector_config = EntitySelectorConfig(
+            selector_config = EntitySelectorConfig.from_ontology(
                 class_uri=f"{DYN_NS}Specimen",
-                display_properties=[
-                    f"{DYN_NS}hasSpecimenID",
-                    f"{DYN_NS}hasMaterial",
-                    f"{DYN_NS}hasShape",
-                    f"{DYN_NS}hasStructure",
-                ],
-                property_labels={
-                    f"{DYN_NS}hasSpecimenID": "Specimen ID",
-                    f"{DYN_NS}hasMaterial": "Material",
-                    f"{DYN_NS}hasShape": "Shape",
-                    f"{DYN_NS}hasStructure": "Structure",
-                },
-                filter_properties=[f"{DYN_NS}hasMaterial"],
-                filter_labels={
-                    f"{DYN_NS}hasMaterial": "Material",
-                },
-                details_properties=[
-                    f"{DYN_NS}hasSpecimenID",
-                    f"{DYN_NS}hasMaterial",
-                    f"{DYN_NS}hasShape",
-                    f"{DYN_NS}hasStructure",
-                    f"{DYN_NS}hasOriginalHeight",
-                    f"{DYN_NS}hasOriginalDiameter",
-                ],
+                ontology_manager=self.ontology_manager,
                 show_details_panel=True,
             )
 

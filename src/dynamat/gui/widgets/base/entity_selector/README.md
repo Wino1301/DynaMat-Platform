@@ -46,25 +46,24 @@ from dynamat.gui.widgets import EntitySelectorWidget, EntitySelectorDialog
 
 ## Quick Start
 
-### Embedded Widget (e.g., in Wizard Page)
+### Ontology-Driven Config (Preferred)
+
+Properties shown in the selector (table columns, details panel, filter dropdowns) are
+driven by `gui:hasSelectorRole` annotations in the ontology. Use `from_ontology()` to
+build the config — no hardcoded property lists needed.
 
 ```python
 from dynamat.gui.widgets.base.entity_selector import (
     EntitySelectorConfig, EntitySelectorWidget
 )
 
-# Configure the selector
-config = EntitySelectorConfig(
+# Columns, details, and filters are read from gui:hasSelectorRole annotations
+config = EntitySelectorConfig.from_ontology(
     class_uri="https://dynamat.utep.edu/ontology#Specimen",
-    display_properties=[
-        "https://dynamat.utep.edu/ontology#hasSpecimenID",
-        "https://dynamat.utep.edu/ontology#hasMaterial",
-    ],
-    filter_properties=["https://dynamat.utep.edu/ontology#hasMaterial"],
+    ontology_manager=om,
     show_details_panel=True,
 )
 
-# Create widget
 selector = EntitySelectorWidget(config, query_builder=qb, ontology_manager=om)
 selector.entity_selected.connect(self._on_entity_selected)
 layout.addWidget(selector)
@@ -77,12 +76,13 @@ from dynamat.gui.widgets.base.entity_selector import (
     EntitySelectorConfig, EntitySelectorDialog
 )
 
-# Use static method for quick selection
+config = EntitySelectorConfig.from_ontology(
+    class_uri="https://dynamat.utep.edu/ontology#Specimen",
+    ontology_manager=om,
+)
+
 data = EntitySelectorDialog.select_entity(
-    config=EntitySelectorConfig(
-        class_uri="https://dynamat.utep.edu/ontology#Specimen",
-        display_properties=["dyn:hasSpecimenID", "dyn:hasMaterial"],
-    ),
+    config=config,
     query_builder=self.query_builder,
     title="Load Existing Specimen",
     parent=self
@@ -155,53 +155,32 @@ props = config.get_normalized_display_properties()
 #  "https://dynamat.utep.edu/ontology#hasMaterial"]
 ```
 
-### Complete Example
+### Complete Example (Ontology-Driven)
 
 ```python
-DYN_NS = "https://dynamat.utep.edu/ontology#"
-
-config = EntitySelectorConfig(
-    class_uri=f"{DYN_NS}Specimen",
-
-    # Table columns
-    display_properties=[
-        f"{DYN_NS}hasSpecimenID",
-        f"{DYN_NS}hasMaterial",
-        f"{DYN_NS}hasShape",
-        f"{DYN_NS}hasStructure",
-        f"{DYN_NS}hasBatchID",
-    ],
-    property_labels={
-        f"{DYN_NS}hasSpecimenID": "Specimen ID",
-        f"{DYN_NS}hasMaterial": "Material",
-        f"{DYN_NS}hasShape": "Shape",
-        f"{DYN_NS}hasStructure": "Structure",
-        f"{DYN_NS}hasBatchID": "Batch",
-    },
-
-    # Filter dropdowns
-    filter_properties=[f"{DYN_NS}hasMaterial"],
-    filter_labels={f"{DYN_NS}hasMaterial": "Material"},
-
-    # Details panel
-    details_properties=[
-        f"{DYN_NS}hasSpecimenID",
-        f"{DYN_NS}hasMaterial",
-        f"{DYN_NS}hasOriginalHeight",
-        f"{DYN_NS}hasOriginalDiameter",
-        f"{DYN_NS}hasMass",
-    ],
-    details_labels={
-        f"{DYN_NS}hasOriginalHeight": "Original Height",
-        f"{DYN_NS}hasOriginalDiameter": "Original Diameter",
-        f"{DYN_NS}hasMass": "Mass",
-    },
-
-    # Behavior
+# All property lists and labels are read from gui:hasSelectorRole
+# annotations in the ontology.  To change which properties appear,
+# edit the TTL file — no Python code changes needed.
+config = EntitySelectorConfig.from_ontology(
+    class_uri="https://dynamat.utep.edu/ontology#Specimen",
+    ontology_manager=om,
     show_details_panel=True,
     show_search_box=True,
     show_refresh_button=True,
     selection_mode=SelectionMode.SINGLE,
+)
+```
+
+### Manual Config (for non-ontology use cases)
+
+```python
+# Use manual config only when gui:hasSelectorRole annotations
+# are not available (e.g. ad-hoc selectors, tests).
+config = EntitySelectorConfig(
+    class_uri="https://dynamat.utep.edu/ontology#Specimen",
+    display_properties=["dyn:hasSpecimenID", "dyn:hasMaterial"],
+    filter_properties=["dyn:hasMaterial"],
+    show_details_panel=True,
 )
 ```
 
@@ -445,14 +424,10 @@ from dynamat.ontology.instance_query_builder import InstanceQueryBuilder
 query_builder = InstanceQueryBuilder(ontology_manager)
 query_builder.scan_and_index(specimens_dir, class_uri, "*_specimen.ttl")
 
-# Configure
-config = EntitySelectorConfig(
+# Configure from ontology annotations
+config = EntitySelectorConfig.from_ontology(
     class_uri="https://dynamat.utep.edu/ontology#Specimen",
-    display_properties=[
-        "https://dynamat.utep.edu/ontology#hasSpecimenID",
-        "https://dynamat.utep.edu/ontology#hasMaterial",
-    ],
-    filter_properties=["https://dynamat.utep.edu/ontology#hasMaterial"],
+    ontology_manager=ontology_manager,
     show_details_panel=True,
 )
 
@@ -535,14 +510,15 @@ from dynamat.gui.widgets.base.entity_selector import (
     EntitySelectorConfig, EntitySelectorDialog
 )
 
-# One-liner entity selection
+# Build config from ontology, then select
+config = EntitySelectorConfig.from_ontology(
+    class_uri="https://dynamat.utep.edu/ontology#Specimen",
+    ontology_manager=self.ontology_manager,
+    show_details_panel=True,
+)
+
 data = EntitySelectorDialog.select_entity(
-    config=EntitySelectorConfig(
-        class_uri="https://dynamat.utep.edu/ontology#Specimen",
-        display_properties=["dyn:hasSpecimenID", "dyn:hasMaterial"],
-        filter_properties=["dyn:hasMaterial"],
-        show_details_panel=True,
-    ),
+    config=config,
     query_builder=self.query_builder,
     ontology_manager=self.ontology_manager,
     title="Load Existing Specimen",
@@ -569,21 +545,18 @@ class SpecimenSelectionPage(BaseSHPBPage):
     def _setup_ui(self):
         layout = self._create_base_layout()
 
-        config = EntitySelectorConfig(
+        # Columns, details, and filters read from gui:hasSelectorRole
+        config = EntitySelectorConfig.from_ontology(
             class_uri="https://dynamat.utep.edu/ontology#Specimen",
-            display_properties=[
-                "dyn:hasSpecimenID", "dyn:hasMaterial",
-                "dyn:hasShape", "dyn:hasStructure", "dyn:hasBatchID"
-            ],
-            filter_properties=["dyn:hasMaterial"],
-            details_properties=[
-                "dyn:hasSpecimenID", "dyn:hasMaterial",
-                "dyn:hasOriginalHeight", "dyn:hasOriginalDiameter"
-            ],
+            ontology_manager=self.ontology_manager,
             show_details_panel=True,
+            show_search_box=True,
+            show_refresh_button=True,
         )
 
-        self._selector = EntitySelectorWidget(config, ontology_manager=self.om)
+        self._selector = EntitySelectorWidget(
+            config, ontology_manager=self.ontology_manager
+        )
         self._selector.selection_changed.connect(self._on_selection)
         layout.addWidget(self._selector)
 
@@ -607,13 +580,14 @@ class SpecimenFormWidget(QWidget):
             if reply != QMessageBox.StandardButton.Yes:
                 return
 
+        config = EntitySelectorConfig.from_ontology(
+            class_uri="https://dynamat.utep.edu/ontology#Specimen",
+            ontology_manager=self.ontology_manager,
+            show_details_panel=True,
+        )
+
         data = EntitySelectorDialog.select_entity(
-            config=EntitySelectorConfig(
-                class_uri="https://dynamat.utep.edu/ontology#Specimen",
-                display_properties=["dyn:hasSpecimenID", "dyn:hasMaterial"],
-                filter_properties=["dyn:hasMaterial"],
-                show_details_panel=True,
-            ),
+            config=config,
             query_builder=self.instance_query_builder,
             ontology_manager=self.ontology_manager,
             title="Load Existing Specimen",
@@ -627,25 +601,25 @@ class SpecimenFormWidget(QWidget):
 
 ### Custom Entity Type - Equipment Selection
 
+For classes with `gui:hasSelectorRole` annotations, use `from_ontology()`.
+For ad-hoc selectors without annotations, manual config still works:
+
 ```python
 def select_equipment(self):
-    config = EntitySelectorConfig(
+    # If the class has gui:hasSelectorRole annotations:
+    config = EntitySelectorConfig.from_ontology(
         class_uri="https://dynamat.utep.edu/ontology#SHPBEquipment",
-        display_properties=[
-            "dyn:hasEquipmentID",
-            "dyn:hasBarMaterial",
-            "dyn:hasBarDiameter",
-        ],
-        filter_properties=["dyn:hasBarMaterial"],
-        details_properties=[
-            "dyn:hasEquipmentID",
-            "dyn:hasBarMaterial",
-            "dyn:hasBarDiameter",
-            "dyn:hasBarLength",
-            "dyn:hasWaveSpeed",
-        ],
+        ontology_manager=self.ontology_manager,
         show_details_panel=True,
     )
+
+    # Or manual config if annotations are not available:
+    # config = EntitySelectorConfig(
+    #     class_uri="https://dynamat.utep.edu/ontology#SHPBEquipment",
+    #     display_properties=["dyn:hasEquipmentID", "dyn:hasBarMaterial"],
+    #     filter_properties=["dyn:hasBarMaterial"],
+    #     show_details_panel=True,
+    # )
 
     return EntitySelectorDialog.select_entity(
         config=config,

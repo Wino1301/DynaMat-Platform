@@ -13,30 +13,31 @@ Components:
     EntitySelectorWidget: Core embeddable widget
     EntitySelectorDialog: Modal dialog wrapper
 
-Example - Embedded Widget:
+Example - Embedded Widget (ontology-driven):
     from dynamat.gui.widgets.base.entity_selector import (
         EntitySelectorConfig, EntitySelectorWidget
     )
 
-    config = EntitySelectorConfig(
+    # Properties, labels, and roles are read from gui:hasSelectorRole
+    # annotations in the ontology — no hardcoded property lists needed.
+    config = EntitySelectorConfig.from_ontology(
         class_uri="https://dynamat.utep.edu/ontology#Specimen",
-        display_properties=["dyn:hasSpecimenID", "dyn:hasMaterial"],
-        filter_properties=["dyn:hasMaterial"],
-        show_details_panel=True
+        ontology_manager=om,
+        show_details_panel=True,
     )
 
-    selector = EntitySelectorWidget(config, query_builder=qb)
+    selector = EntitySelectorWidget(config, query_builder=qb, ontology_manager=om)
     selector.entity_selected.connect(self._on_entity_selected)
     layout.addWidget(selector)
 
-Example - Modal Dialog:
+Example - Modal Dialog (ontology-driven):
     from dynamat.gui.widgets.base.entity_selector import (
         EntitySelectorConfig, EntitySelectorDialog
     )
 
-    config = EntitySelectorConfig(
+    config = EntitySelectorConfig.from_ontology(
         class_uri="https://dynamat.utep.edu/ontology#Specimen",
-        display_properties=["dyn:hasSpecimenID", "dyn:hasMaterial"],
+        ontology_manager=om,
     )
 
     data = EntitySelectorDialog.select_entity(

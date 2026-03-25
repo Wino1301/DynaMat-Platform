@@ -3,10 +3,18 @@ DynaMat Platform - Entity Selector Configuration
 Configuration dataclass for the EntitySelectorWidget
 """
 
+from __future__ import annotations
+
+import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, TYPE_CHECKING
 from pathlib import Path
+
+if TYPE_CHECKING:
+    from .....ontology import OntologyManager
+
+logger = logging.getLogger(__name__)
 
 
 class SelectionMode(Enum):
@@ -39,18 +47,20 @@ class EntitySelectorConfig:
         file_pattern: Glob pattern for TTL files (default: "*.ttl")
         id_property: Property URI used as the primary identifier
 
-    Example:
+    Example (ontology-driven — preferred):
+        config = EntitySelectorConfig.from_ontology(
+            class_uri="https://dynamat.utep.edu/ontology#Specimen",
+            ontology_manager=om,
+            show_details_panel=True,
+        )
+
+    Example (manual — for non-ontology use cases):
         config = EntitySelectorConfig(
             class_uri="https://dynamat.utep.edu/ontology#Specimen",
             display_properties=[
                 "https://dynamat.utep.edu/ontology#hasSpecimenID",
                 "https://dynamat.utep.edu/ontology#hasMaterial",
-                "https://dynamat.utep.edu/ontology#hasShape",
             ],
-            property_labels={
-                "https://dynamat.utep.edu/ontology#hasSpecimenID": "Specimen ID",
-                "https://dynamat.utep.edu/ontology#hasMaterial": "Material",
-            },
             filter_properties=["https://dynamat.utep.edu/ontology#hasMaterial"],
             show_details_panel=True,
         )
@@ -198,3 +208,61 @@ class EntitySelectorConfig:
         if not self.details_properties:
             return []
         return [self.normalize_property_uri(p) for p in self.details_properties]
+
+    @classmethod
+    def from_ontology(
+        cls,
+        class_uri: str,
+        ontology_manager: "OntologyManager",
+        **kwargs,
+    ) -> "EntitySelectorConfig":
+        """Build config from gui:hasSelectorRole ontology annotations.
+
+        Queries the ontology for properties annotated with
+        ``gui:hasSelectorRole`` on the given class and maps them to
+        ``display_properties`` (role='column'), ``details_properties``
+        (role='detail'), and ``filter_properties`` (role='filter').
+        Labels are taken from ``gui:hasDisplayName``.
+
+        Args:
+            class_uri: Full OWL class URI.
+            ontology_manager: OntologyManager instance.
+            **kwargs: Additional EntitySelectorConfig fields
+                (e.g. ``show_details_panel``, ``show_search_box``).
+
+        Returns:
+            Populated EntitySelectorConfig.
+        """
+        roles = ontology_manager.get_selector_roles(class_uri)
+
+        def _extract(role: str):
+            """Return (uris, labels) for a given role."""
+            entries = roles.get(role, [])
+            uris = [e['uri'] for e in entries]
+            labels = {
+                e['uri']: e['display_name']
+                for e in entries
+                if e['display_name']
+            }
+            return uris, labels
+
+        display_props, prop_labels = _extract('column')
+        details_props, details_labels = _extract('detail')
+        filter_props, filter_labels = _extract('filter')
+
+        if not display_props:
+            logger.warning(
+                f"No gui:hasSelectorRole 'column' annotations found for {class_uri}; "
+                "selector table will have no columns."
+            )
+
+        return cls(
+            class_uri=class_uri,
+            display_properties=display_props,
+            property_labels=prop_labels,
+            details_properties=details_props or None,
+            details_labels=details_labels or None,
+            filter_properties=filter_props or None,
+            filter_labels=filter_labels or None,
+            **kwargs,
+        )

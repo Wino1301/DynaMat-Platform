@@ -26,12 +26,13 @@ class EntitySelectorDialog(QDialog):
     and provides a convenient static method for quick selection.
 
     Example:
-        # Static method for quick selection
+        # Static method with ontology-driven config (preferred)
+        config = EntitySelectorConfig.from_ontology(
+            class_uri="https://dynamat.utep.edu/ontology#Specimen",
+            ontology_manager=om,
+        )
         data = EntitySelectorDialog.select_entity(
-            config=EntitySelectorConfig(
-                class_uri="https://dynamat.utep.edu/ontology#Specimen",
-                display_properties=["dyn:hasSpecimenID", "dyn:hasMaterial"],
-            ),
+            config=config,
             query_builder=qb,
             title="Select Specimen",
             parent=self
@@ -230,11 +231,12 @@ class EntitySelectorDialog(QDialog):
             Dictionary with entity data, or None if cancelled
 
         Example:
+            config = EntitySelectorConfig.from_ontology(
+                class_uri="https://dynamat.utep.edu/ontology#Specimen",
+                ontology_manager=om,
+            )
             data = EntitySelectorDialog.select_entity(
-                config=EntitySelectorConfig(
-                    class_uri="https://dynamat.utep.edu/ontology#Specimen",
-                    display_properties=["dyn:hasSpecimenID"],
-                ),
+                config=config,
                 query_builder=qb,
                 title="Load Specimen",
                 parent=self

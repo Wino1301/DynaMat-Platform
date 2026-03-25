@@ -627,7 +627,61 @@ class GUISchemaBuilder:
         # This method provides data for object property combo boxes
         # Implementation would query for available individuals of range classes
         return {}
-    
+
+    def get_selector_roles(self, class_uri: str) -> Dict[str, List[Dict[str, Any]]]:
+        """Query gui:hasSelectorRole annotations for properties of a class.
+
+        Returns properties grouped by selector role ('column', 'detail',
+        'filter'), sorted by gui:hasDisplayOrder within each role.
+
+        Args:
+            class_uri: Full OWL class URI (e.g. 'https://dynamat.utep.edu/ontology#Specimen')
+
+        Returns:
+            Dict mapping role string to list of property dicts, each with
+            keys 'uri', 'display_name', 'display_order'.
+        """
+        query = f"""
+        PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        SELECT ?property ?role ?displayName ?displayOrder WHERE {{
+            ?property rdfs:domain <{class_uri}> ;
+                      gui:hasSelectorRole ?role .
+            OPTIONAL {{ ?property gui:hasDisplayName ?displayName }}
+            OPTIONAL {{ ?property gui:hasDisplayOrder ?displayOrder }}
+        }}
+        ORDER BY ?displayOrder
+        """
+
+        try:
+            results = self.sparql.execute_query(query)
+        except Exception as e:
+            logger.warning(f"Failed to query selector roles for {class_uri}: {e}")
+            return {}
+
+        roles: Dict[str, List[Dict[str, Any]]] = {}
+        for row in results:
+            role = str(row['role'])
+            prop_uri = str(row['property'])
+            display_name = str(row.get('displayName', '')) if row.get('displayName') else ''
+            display_order = int(row['displayOrder']) if row.get('displayOrder') is not None else 999
+
+            roles.setdefault(role, []).append({
+                'uri': prop_uri,
+                'display_name': display_name,
+                'display_order': display_order,
+            })
+
+        # Sort each role group by display_order
+        for role_list in roles.values():
+            role_list.sort(key=lambda p: p['display_order'])
+
+        logger.debug(
+            f"Selector roles for {class_uri}: "
+            + ", ".join(f"{r}={len(v)}" for r, v in roles.items())
+        )
+        return roles
+
     def get_measurement_schema(self, class_uri: str) -> Dict[str, Dict[str, Any]]:
         """Get measurement schema for a class."""
         # This method provides measurement-specific information

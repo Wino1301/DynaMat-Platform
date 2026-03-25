@@ -45,14 +45,14 @@ class EntitySelectorWidget(QWidget):
         error_occurred(str): Emitted on errors
 
     Example:
-        config = EntitySelectorConfig(
+        # Build config from gui:hasSelectorRole ontology annotations (preferred)
+        config = EntitySelectorConfig.from_ontology(
             class_uri="https://dynamat.utep.edu/ontology#Specimen",
-            display_properties=["dyn:hasSpecimenID", "dyn:hasMaterial"],
-            filter_properties=["dyn:hasMaterial"],
-            show_details_panel=True
+            ontology_manager=om,
+            show_details_panel=True,
         )
 
-        selector = EntitySelectorWidget(config, query_builder=qb)
+        selector = EntitySelectorWidget(config, query_builder=qb, ontology_manager=om)
         selector.entity_selected.connect(self._on_entity_selected)
         layout.addWidget(selector)
     """

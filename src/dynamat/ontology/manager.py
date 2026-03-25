@@ -96,10 +96,18 @@ class OntologyManager:
     def get_class_metadata_for_form(self, class_uri: str) -> ClassMetadata:
         """
         Get comprehensive class metadata for form building.
-        
+
         This is the main method called by form_builder.py.
         """
         return self.gui_schema_builder.get_class_metadata_for_form(class_uri)
+
+    def get_selector_roles(self, class_uri: str):
+        """Get gui:hasSelectorRole annotations for entity selector widgets.
+
+        Returns properties grouped by role ('column', 'detail', 'filter'),
+        sorted by gui:hasDisplayOrder within each role.
+        """
+        return self.gui_schema_builder.get_selector_roles(class_uri)
 
     def get_all_individuals(self, class_uri: Optional[str] = None, include_subclasses: bool = True) -> List[str]:
         """

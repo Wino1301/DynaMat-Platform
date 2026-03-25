@@ -459,10 +459,10 @@ class EquipmentSelectorWithDetails(QWidget):
 
         layout = QHBoxLayout(self)
 
-        # Left: Equipment selector
-        selector_config = EntitySelectorConfig(
+        # Left: Equipment selector (ontology-driven)
+        selector_config = EntitySelectorConfig.from_ontology(
             class_uri="dyn:Bar",
-            display_properties=["dyn:hasName", "dyn:hasMaterial"],
+            ontology_manager=ontology_manager,
         )
         self.selector = EntitySelectorWidget(
             selector_config,

@@ -52,45 +52,10 @@ class SpecimenSelectionPage(BaseSHPBPage):
         """Setup page UI."""
         layout = self._create_base_layout()
 
-        # Create entity selector configuration
-        selector_config = EntitySelectorConfig(
+        # Build selector config from gui:hasSelectorRole ontology annotations
+        selector_config = EntitySelectorConfig.from_ontology(
             class_uri=f"{DYN_NS}Specimen",
-            display_properties=[
-                f"{DYN_NS}hasSpecimenID",
-                f"{DYN_NS}hasMaterial",
-                f"{DYN_NS}hasShape",
-                f"{DYN_NS}hasStructure",
-                f"{DYN_NS}hasBatchID",
-            ],
-            property_labels={
-                f"{DYN_NS}hasSpecimenID": "Specimen ID",
-                f"{DYN_NS}hasMaterial": "Material",
-                f"{DYN_NS}hasShape": "Shape",
-                f"{DYN_NS}hasStructure": "Structure",
-                f"{DYN_NS}hasBatchID": "Batch",
-            },
-            filter_properties=[f"{DYN_NS}hasMaterial"],
-            filter_labels={
-                f"{DYN_NS}hasMaterial": "Material",
-            },
-            details_properties=[
-                f"{DYN_NS}hasSpecimenID",
-                f"{DYN_NS}hasMaterial",
-                f"{DYN_NS}hasShape",
-                f"{DYN_NS}hasStructure",
-                f"{DYN_NS}hasOriginalHeight",
-                f"{DYN_NS}hasOriginalDiameter",
-                f"{DYN_NS}hasMass",
-            ],
-            details_labels={
-                f"{DYN_NS}hasSpecimenID": "Specimen ID",
-                f"{DYN_NS}hasMaterial": "Material",
-                f"{DYN_NS}hasShape": "Shape",
-                f"{DYN_NS}hasStructure": "Structure",
-                f"{DYN_NS}hasOriginalHeight": "Original Height",
-                f"{DYN_NS}hasOriginalDiameter": "Original Diameter",
-                f"{DYN_NS}hasMass": "Mass",
-            },
+            ontology_manager=self.ontology_manager,
             show_details_panel=True,
             show_search_box=True,
             show_refresh_button=True,
