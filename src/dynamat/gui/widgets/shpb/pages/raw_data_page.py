@@ -81,13 +81,10 @@ class RawDataPage(BaseSHPBPage):
         gauge_vbox.addLayout(inc_row)
 
         self._inc_prop_display = PropertyDisplayWidget(
-            config=PropertyDisplayConfig(
+            config=PropertyDisplayConfig.from_ontology(
+                class_uri=f"{DYN_NS}StrainGauge",
+                ontology_manager=self.ontology_manager,
                 title="Gauge Properties",
-                properties=[
-                    'dyn:hasGaugeFactor', 'dyn:hasGaugeResistance',
-                    'dyn:hasCalibrationVoltage', 'dyn:hasCalibrationResistance',
-                    'dyn:hasDistanceFromSpecimen',
-                ],
             ),
             ontology_manager=self.ontology_manager,
             parent=gauge_group,
@@ -107,13 +104,10 @@ class RawDataPage(BaseSHPBPage):
         gauge_vbox.addLayout(tra_row)
 
         self._tra_prop_display = PropertyDisplayWidget(
-            config=PropertyDisplayConfig(
+            config=PropertyDisplayConfig.from_ontology(
+                class_uri=f"{DYN_NS}StrainGauge",
+                ontology_manager=self.ontology_manager,
                 title="Gauge Properties",
-                properties=[
-                    'dyn:hasGaugeFactor', 'dyn:hasGaugeResistance',
-                    'dyn:hasCalibrationVoltage', 'dyn:hasCalibrationResistance',
-                    'dyn:hasDistanceFromSpecimen',
-                ],
             ),
             ontology_manager=self.ontology_manager,
             parent=gauge_group,

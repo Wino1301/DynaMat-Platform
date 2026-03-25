@@ -682,6 +682,49 @@ class GUISchemaBuilder:
         )
         return roles
 
+    def get_display_properties(self, class_uri: str) -> List[Dict[str, Any]]:
+        """Query properties with gui:hasDisplayName for a class.
+
+        Returns all properties that have ``rdfs:domain`` matching the class
+        and a ``gui:hasDisplayName`` annotation, sorted by ``gui:hasDisplayOrder``.
+        Used by ``PropertyDisplayConfig.from_ontology()`` to build read-only
+        property display panels from ontology metadata.
+
+        Args:
+            class_uri: Full OWL class URI.
+
+        Returns:
+            List of dicts with keys 'uri', 'display_name', 'display_order'.
+        """
+        query = f"""
+        PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        SELECT ?property ?displayName ?displayOrder WHERE {{
+            ?property rdfs:domain <{class_uri}> ;
+                      gui:hasDisplayName ?displayName .
+            OPTIONAL {{ ?property gui:hasDisplayOrder ?displayOrder }}
+        }}
+        ORDER BY ?displayOrder
+        """
+
+        try:
+            results = self.sparql.execute_query(query)
+        except Exception as e:
+            logger.warning(f"Failed to query display properties for {class_uri}: {e}")
+            return []
+
+        props = []
+        for row in results:
+            props.append({
+                'uri': str(row['property']),
+                'display_name': str(row['displayName']),
+                'display_order': int(row['displayOrder']) if row.get('displayOrder') is not None else 999,
+            })
+
+        props.sort(key=lambda p: p['display_order'])
+        logger.debug(f"Display properties for {class_uri}: {len(props)} found")
+        return props
+
     def get_measurement_schema(self, class_uri: str) -> Dict[str, Dict[str, Any]]:
         """Get measurement schema for a class."""
         # This method provides measurement-specific information

@@ -109,6 +109,14 @@ class OntologyManager:
         """
         return self.gui_schema_builder.get_selector_roles(class_uri)
 
+    def get_display_properties(self, class_uri: str):
+        """Get properties with gui:hasDisplayName for property display panels.
+
+        Returns list of dicts with 'uri', 'display_name', 'display_order',
+        sorted by gui:hasDisplayOrder.
+        """
+        return self.gui_schema_builder.get_display_properties(class_uri)
+
     def get_all_individuals(self, class_uri: Optional[str] = None, include_subclasses: bool = True) -> List[str]:
         """
         Get all individuals of a class (backwards compatibility method).

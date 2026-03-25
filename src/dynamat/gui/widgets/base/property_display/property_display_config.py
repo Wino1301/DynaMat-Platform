@@ -3,8 +3,16 @@ DynaMat Platform - Property Display Configuration
 Configuration dataclass for PropertyDisplayWidget.
 """
 
+from __future__ import annotations
+
+import logging
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .....ontology import OntologyManager
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -90,3 +98,61 @@ class PropertyDisplayConfig:
             List of property URIs in dyn: prefixed form
         """
         return [self.normalize_uri(p) for p in self.properties]
+
+    @classmethod
+    def from_ontology(
+        cls,
+        class_uri: str,
+        ontology_manager: "OntologyManager",
+        title: Optional[str] = None,
+        **kwargs,
+    ) -> "PropertyDisplayConfig":
+        """Build config from gui:hasDisplayName ontology annotations.
+
+        Queries the ontology for all properties on *class_uri* that have
+        a ``gui:hasDisplayName`` annotation.  Properties are ordered by
+        ``gui:hasDisplayOrder`` and labels are taken from the display name.
+
+        Args:
+            class_uri: Full OWL class URI (e.g. ``dyn:StrainGauge``).
+            ontology_manager: OntologyManager instance.
+            title: Display title.  Defaults to the class local name
+                (e.g. ``"StrainGauge"`` → ``"Strain Gauge Properties"``).
+            **kwargs: Additional PropertyDisplayConfig fields
+                (e.g. ``follow_links``, ``show_empty``).
+
+        Returns:
+            Populated PropertyDisplayConfig.
+        """
+        # Resolve prefixed URIs to full URIs
+        full_uri = class_uri
+        if not class_uri.startswith("http"):
+            ns = "https://dynamat.utep.edu/ontology#"
+            if ":" in class_uri:
+                full_uri = ns + class_uri.split(":", 1)[1]
+            else:
+                full_uri = ns + class_uri
+
+        entries = ontology_manager.get_display_properties(full_uri)
+
+        properties = [e['uri'] for e in entries]
+        labels = {e['uri']: e['display_name'] for e in entries if e['display_name']}
+
+        if not properties:
+            logger.warning(
+                f"No gui:hasDisplayName annotations found for {class_uri}; "
+                "property display will be empty."
+            )
+
+        # Auto-generate title from class local name if not provided
+        if title is None:
+            import re
+            local = full_uri.split("#")[-1] if "#" in full_uri else full_uri.split("/")[-1]
+            title = re.sub(r"([a-z])([A-Z])", r"\1 \2", local) + " Properties"
+
+        return cls(
+            title=title,
+            properties=properties,
+            property_labels=labels,
+            **kwargs,
+        )

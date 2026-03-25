@@ -29,6 +29,8 @@ dyn:hasGaugeFactor rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:NUM" ;
     rdfs:label "Gauge Factor"@en ;
+    gui:hasDisplayName "Gauge Factor" ;
+    gui:hasDisplayOrder 1 ;
     rdfs:comment "Strain gauge sensitivity coefficient (dimensionless). Manufacturer tolerance (typically +/-0.3%) should be recorded as qudt:standardUncertainty on the QuantityValue blank node."@en .
 
 
@@ -39,6 +41,8 @@ dyn:hasGaugeResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     qudt:hasQuantityKind qkdv:Resistance ;
     dyn:hasUnit "unit:OHM" ;
     rdfs:label "Gauge Resistance"@en ;
+    gui:hasDisplayName "Gauge Resistance" ;
+    gui:hasDisplayOrder 2 ;
     rdfs:comment "Nominal resistance of strain gauge"@en .
 
 
@@ -49,6 +53,8 @@ dyn:hasCalibrationVoltage rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     qudt:hasQuantityKind qkdv:Voltage ;
     dyn:hasUnit "unit:V" ;
     rdfs:label "Calibration Voltage"@en ;
+    gui:hasDisplayName "Calibration Voltage" ;
+    gui:hasDisplayOrder 3 ;
     rdfs:comment "Voltage used for strain gauge shunt calibration"@en .
 
 
@@ -59,6 +65,8 @@ dyn:hasCalibrationResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty
     qudt:hasQuantityKind qkdv:Resistance ;
     dyn:hasUnit "unit:OHM" ;
     rdfs:label "Calibration Resistance"@en ;
+    gui:hasDisplayName "Calibration Resistance" ;
+    gui:hasDisplayOrder 4 ;
     rdfs:comment "Resistance of shunt calibration resistor"@en .
 
 
@@ -69,6 +77,8 @@ dyn:hasDistanceFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     qudt:hasQuantityKind qkdv:Length ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:label "Distance from Specimen"@en ;
+    gui:hasDisplayName "Distance from Specimen" ;
+    gui:hasDisplayOrder 5 ;
     rdfs:comment "Distance from strain gauge to specimen interface on the bar"@en .
 
 
