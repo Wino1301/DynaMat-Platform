@@ -1,0 +1,169 @@
+"""Tests for uncertainty values defined in ontology TTL individuals.
+
+Validates that:
+- All material QV properties carry qudt:standardUncertainty
+- Bar individuals have QV BNodes with uncertainties
+- Strain gauge individuals have gauge factor uncertainty
+- Uncertainty values match the expected relative budgets
+"""
+
+import pytest
+from rdflib import Namespace
+
+QUDT = Namespace("http://qudt.org/schema/qudt/")
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
+
+
+# ============================================================================
+# Helpers
+# ============================================================================
+
+def _get_qv_uncertainty(graph, subject_uri, property_uri):
+    """Extract qudt:standardUncertainty from a QV BNode."""
+    query = f"""
+    PREFIX qudt: <http://qudt.org/schema/qudt/>
+    SELECT ?val ?unc WHERE {{
+        <{subject_uri}> <{property_uri}> ?qv .
+        ?qv qudt:numericValue ?val .
+        OPTIONAL {{ ?qv qudt:standardUncertainty ?unc }}
+    }}
+    """
+    results = list(graph.query(query))
+    if not results:
+        return None, None
+    row = results[0]
+    val = float(row[0]) if row[0] is not None else None
+    unc = float(row[1]) if row[1] is not None else None
+    return val, unc
+
+
+# ============================================================================
+# Material property uncertainties
+# ============================================================================
+
+# (material_uri, property_name, expected_rel_percent)
+_MATERIAL_BUDGET = [
+    # Al6061-T6
+    (DYN.Al6061_T6, DYN.hasElasticModulus, 3.0),
+    (DYN.Al6061_T6, DYN.hasWaveSpeed, 1.0),
+    (DYN.Al6061_T6, DYN.hasDensity, 0.5),
+    (DYN.Al6061_T6, DYN.hasSpecificHeat, 2.0),
+    (DYN.Al6061_T6, DYN.hasThermalConductivity, 3.0),
+    (DYN.Al6061_T6, DYN.hasMeltingPoint, 1.0),
+    (DYN.Al6061_T6, DYN.hasPoissonsRatio, 3.0),
+    # Al7075-T6
+    (DYN.Al7075_T6, DYN.hasElasticModulus, 3.0),
+    (DYN.Al7075_T6, DYN.hasWaveSpeed, 1.0),
+    (DYN.Al7075_T6, DYN.hasDensity, 0.5),
+    # A356
+    (DYN.A356, DYN.hasElasticModulus, 3.0),
+    (DYN.A356, DYN.hasWaveSpeed, 1.0),
+    (DYN.A356, DYN.hasDensity, 0.5),
+    # SS316
+    (DYN.SS316, DYN.hasElasticModulus, 3.0),
+    (DYN.SS316, DYN.hasWaveSpeed, 1.0),
+    (DYN.SS316, DYN.hasDensity, 0.5),
+    # C350 Maraging
+    (DYN.C350_Maraging, DYN.hasElasticModulus, 3.0),
+    (DYN.C350_Maraging, DYN.hasWaveSpeed, 1.0),
+    (DYN.C350_Maraging, DYN.hasDensity, 0.5),
+    # CU101
+    (DYN.CU101, DYN.hasElasticModulus, 3.0),
+    (DYN.CU101, DYN.hasWaveSpeed, 1.0),
+    (DYN.CU101, DYN.hasDensity, 0.5),
+]
+
+
+class TestMaterialUncertainties:
+    """All material QV properties must carry standardUncertainty."""
+
+    @pytest.mark.parametrize("mat_uri,prop_uri,expected_pct", _MATERIAL_BUDGET,
+                             ids=[f"{str(m).split('#')[1]}_{str(p).split('#')[1]}"
+                                  for m, p, _ in _MATERIAL_BUDGET])
+    def test_material_uncertainty_budget(self, ontology_manager, mat_uri, prop_uri, expected_pct):
+        val, unc = _get_qv_uncertainty(ontology_manager.graph, str(mat_uri), str(prop_uri))
+        assert val is not None, f"Missing numeric value for {prop_uri}"
+        assert unc is not None, f"Missing standardUncertainty for {prop_uri}"
+        assert unc > 0, f"Uncertainty must be positive"
+        actual_pct = (unc / abs(val)) * 100
+        assert actual_pct == pytest.approx(expected_pct, abs=0.1), \
+            f"Expected {expected_pct}% rel unc, got {actual_pct:.2f}%"
+
+
+# ============================================================================
+# Bar individual uncertainties
+# ============================================================================
+
+_BAR_INDIVIDUALS = [
+    DYN.StrikerBar_C350_18in_0375in,
+    DYN.StrikerBar_C350_12in_0375in,
+    DYN.IncidentBar_C350_8ft_0375in,
+    DYN.TransmissionBar_C350_6ft_0375in,
+]
+
+_BAR_PROPERTIES = [
+    DYN.hasLength,
+    DYN.hasDiameter,
+    DYN.hasCrossSection,
+]
+
+
+class TestBarUncertainties:
+    """Bar dimensional properties must be QV nodes with uncertainty."""
+
+    @pytest.mark.parametrize("bar_uri", _BAR_INDIVIDUALS,
+                             ids=[str(u).split('#')[1] for u in _BAR_INDIVIDUALS])
+    @pytest.mark.parametrize("prop_uri", _BAR_PROPERTIES,
+                             ids=[str(u).split('#')[1] for u in _BAR_PROPERTIES])
+    def test_bar_has_uncertainty(self, ontology_manager, bar_uri, prop_uri):
+        val, unc = _get_qv_uncertainty(ontology_manager.graph, str(bar_uri), str(prop_uri))
+        assert val is not None, f"Missing value for {bar_uri} {prop_uri}"
+        assert unc is not None, f"Missing uncertainty for {bar_uri} {prop_uri}"
+        assert unc > 0
+
+    def test_incident_bar_label_says_8ft(self, ontology_manager):
+        """Regression: incident bar label was incorrectly '6ft'."""
+        query = """
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        PREFIX dyn: <https://dynamat.utep.edu/ontology#>
+        SELECT ?label WHERE {
+            dyn:IncidentBar_C350_8ft_0375in rdfs:label ?label .
+        }
+        """
+        results = list(ontology_manager.graph.query(query))
+        assert len(results) == 1
+        label = str(results[0][0])
+        assert "8ft" in label, f"Label should contain '8ft', got: {label}"
+
+    def test_cross_section_uncertainty_consistent_with_diameter(self, ontology_manager):
+        """Cross-section unc should be approximately A * 2 * (u_d / d)."""
+        bar = str(DYN.IncidentBar_C350_8ft_0375in)
+        d_val, d_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasDiameter))
+        a_val, a_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasCrossSection))
+
+        assert d_val and d_unc and a_val and a_unc
+        expected_a_unc = a_val * 2.0 * (d_unc / d_val)
+        assert a_unc == pytest.approx(expected_a_unc, rel=0.01)
+
+
+# ============================================================================
+# Strain gauge uncertainties
+# ============================================================================
+
+class TestGaugeUncertainties:
+    """Strain gauge individuals must have gauge factor uncertainty."""
+
+    @pytest.mark.parametrize("gauge_uri", [
+        DYN.StrainGauge_SHPB_001,
+        DYN.StrainGauge_SHPB_002,
+    ], ids=["incident_gauge", "transmission_gauge"])
+    def test_gauge_factor_has_uncertainty(self, ontology_manager, gauge_uri):
+        val, unc = _get_qv_uncertainty(
+            ontology_manager.graph, str(gauge_uri), str(DYN.hasGaugeFactor)
+        )
+        assert val is not None
+        assert unc is not None
+        assert unc > 0
+        # Manufacturer tolerance: 0.003 * GF / sqrt(3)
+        expected = 0.003 * val / (3 ** 0.5)
+        assert unc == pytest.approx(expected, rel=0.05)

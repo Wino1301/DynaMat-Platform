@@ -12,6 +12,15 @@
 # DynaMat Platform - Material Individual Instances
 # For ontology/class_individuals/material_individuals.ttl
 # All measurement properties use qudt:QuantityValue blank nodes.
+#
+# Standard uncertainty budgets (handbook/literature values):
+#   Elastic modulus:        3% relative
+#   Wave speed:             1% relative
+#   Density:                0.5% relative
+#   Specific heat:          2% relative
+#   Thermal conductivity:   3% relative
+#   Melting point:          1% relative
+#   Poisson's ratio:        3% relative
 # =============================================================================
 
 #################################################################
@@ -33,44 +42,51 @@ dyn:Al6061_T6 rdf:type owl:NamedIndividual, dyn:AluminiumAlloy ;
         a qudt:QuantityValue ;
         qudt:numericValue "582.0"^^xsd:double ;
         qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint
+        qudt:hasQuantityKind qkdv:MeltingPoint ;
+        qudt:standardUncertainty "5.82"^^xsd:double
     ] ;
     dyn:hasThermalConductivity [
         a qudt:QuantityValue ;
         qudt:numericValue "167.0"^^xsd:double ;
         qudt:unit unit:W-PER-M-K ;
-        qudt:hasQuantityKind qkdv:ThermalConductivity
+        qudt:hasQuantityKind qkdv:ThermalConductivity ;
+        qudt:standardUncertainty "5.01"^^xsd:double
     ] ;
     dyn:hasSpecificHeat [
         a qudt:QuantityValue ;
         qudt:numericValue "896.0"^^xsd:double ;
         qudt:unit unit:J-PER-KiloGM-K ;
-        qudt:hasQuantityKind qkdv:SpecificHeatCapacity
+        qudt:hasQuantityKind qkdv:SpecificHeatCapacity ;
+        qudt:standardUncertainty "17.92"^^xsd:double
     ] ;
     dyn:hasDensity [
         a qudt:QuantityValue ;
         qudt:numericValue "2.70"^^xsd:double ;
         qudt:unit unit:GM-PER-CentiM3 ;
-        qudt:hasQuantityKind qkdv:Density
+        qudt:hasQuantityKind qkdv:Density ;
+        qudt:standardUncertainty "0.0135"^^xsd:double
     ] ;
     # Mechanical properties (ASM Handbook)
     dyn:hasElasticModulus [
         a qudt:QuantityValue ;
         qudt:numericValue "68900.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
+        qudt:hasQuantityKind qkdv:ForcePerArea ;
+        qudt:standardUncertainty "2067.0"^^xsd:double
     ] ;
     dyn:hasPoissonsRatio [
         a qudt:QuantityValue ;
         qudt:numericValue "0.33"^^xsd:double ;
         qudt:unit unit:NUM ;
-        qudt:hasQuantityKind qkdv:DimensionlessRatio
+        qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+        qudt:standardUncertainty "0.0099"^^xsd:double
     ] ;
     dyn:hasWaveSpeed [
         a qudt:QuantityValue ;
         qudt:numericValue "5050.0"^^xsd:double ;
         qudt:unit unit:M-PER-SEC ;
-        qudt:hasQuantityKind qkdv:Velocity
+        qudt:hasQuantityKind qkdv:Velocity ;
+        qudt:standardUncertainty "50.5"^^xsd:double
     ] .
 
 dyn:Al7075_T6 rdf:type owl:NamedIndividual, dyn:AluminiumAlloy ;
@@ -88,44 +104,51 @@ dyn:Al7075_T6 rdf:type owl:NamedIndividual, dyn:AluminiumAlloy ;
         a qudt:QuantityValue ;
         qudt:numericValue "477.0"^^xsd:double ;
         qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint
+        qudt:hasQuantityKind qkdv:MeltingPoint ;
+        qudt:standardUncertainty "4.77"^^xsd:double
     ] ;
     dyn:hasThermalConductivity [
         a qudt:QuantityValue ;
         qudt:numericValue "130.0"^^xsd:double ;
         qudt:unit unit:W-PER-M-K ;
-        qudt:hasQuantityKind qkdv:ThermalConductivity
+        qudt:hasQuantityKind qkdv:ThermalConductivity ;
+        qudt:standardUncertainty "3.9"^^xsd:double
     ] ;
     dyn:hasSpecificHeat [
         a qudt:QuantityValue ;
         qudt:numericValue "960.0"^^xsd:double ;
         qudt:unit unit:J-PER-KiloGM-K ;
-        qudt:hasQuantityKind qkdv:SpecificHeatCapacity
+        qudt:hasQuantityKind qkdv:SpecificHeatCapacity ;
+        qudt:standardUncertainty "19.2"^^xsd:double
     ] ;
     dyn:hasDensity [
         a qudt:QuantityValue ;
         qudt:numericValue "2.81"^^xsd:double ;
         qudt:unit unit:GM-PER-CentiM3 ;
-        qudt:hasQuantityKind qkdv:Density
+        qudt:hasQuantityKind qkdv:Density ;
+        qudt:standardUncertainty "0.01405"^^xsd:double
     ] ;
     # Mechanical properties (ASM Handbook)
     dyn:hasElasticModulus [
         a qudt:QuantityValue ;
         qudt:numericValue "71700.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
+        qudt:hasQuantityKind qkdv:ForcePerArea ;
+        qudt:standardUncertainty "2151.0"^^xsd:double
     ] ;
     dyn:hasPoissonsRatio [
         a qudt:QuantityValue ;
         qudt:numericValue "0.33"^^xsd:double ;
         qudt:unit unit:NUM ;
-        qudt:hasQuantityKind qkdv:DimensionlessRatio
+        qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+        qudt:standardUncertainty "0.0099"^^xsd:double
     ] ;
     dyn:hasWaveSpeed [
         a qudt:QuantityValue ;
         qudt:numericValue "5047.0"^^xsd:double ;
         qudt:unit unit:M-PER-SEC ;
-        qudt:hasQuantityKind qkdv:Velocity
+        qudt:hasQuantityKind qkdv:Velocity ;
+        qudt:standardUncertainty "50.47"^^xsd:double
     ] .
 
 dyn:A356 rdf:type owl:NamedIndividual, dyn:AluminiumAlloy ;
@@ -143,44 +166,51 @@ dyn:A356 rdf:type owl:NamedIndividual, dyn:AluminiumAlloy ;
         a qudt:QuantityValue ;
         qudt:numericValue "615.0"^^xsd:double ;
         qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint
+        qudt:hasQuantityKind qkdv:MeltingPoint ;
+        qudt:standardUncertainty "6.15"^^xsd:double
     ] ;
     dyn:hasThermalConductivity [
         a qudt:QuantityValue ;
         qudt:numericValue "151.0"^^xsd:double ;
         qudt:unit unit:W-PER-M-K ;
-        qudt:hasQuantityKind qkdv:ThermalConductivity
+        qudt:hasQuantityKind qkdv:ThermalConductivity ;
+        qudt:standardUncertainty "4.53"^^xsd:double
     ] ;
     dyn:hasSpecificHeat [
         a qudt:QuantityValue ;
         qudt:numericValue "963.0"^^xsd:double ;
         qudt:unit unit:J-PER-KiloGM-K ;
-        qudt:hasQuantityKind qkdv:SpecificHeatCapacity
+        qudt:hasQuantityKind qkdv:SpecificHeatCapacity ;
+        qudt:standardUncertainty "19.26"^^xsd:double
     ] ;
     dyn:hasDensity [
         a qudt:QuantityValue ;
         qudt:numericValue "2.713"^^xsd:double ;
         qudt:unit unit:GM-PER-CentiM3 ;
-        qudt:hasQuantityKind qkdv:Density
+        qudt:hasQuantityKind qkdv:Density ;
+        qudt:standardUncertainty "0.013565"^^xsd:double
     ] ;
     # Mechanical properties
     dyn:hasElasticModulus [
         a qudt:QuantityValue ;
         qudt:numericValue "68948.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
+        qudt:hasQuantityKind qkdv:ForcePerArea ;
+        qudt:standardUncertainty "2068.44"^^xsd:double
     ] ;
     dyn:hasPoissonsRatio [
         a qudt:QuantityValue ;
         qudt:numericValue "0.33"^^xsd:double ;
         qudt:unit unit:NUM ;
-        qudt:hasQuantityKind qkdv:DimensionlessRatio
+        qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+        qudt:standardUncertainty "0.0099"^^xsd:double
     ] ;
     dyn:hasWaveSpeed [
         a qudt:QuantityValue ;
         qudt:numericValue "5150.0"^^xsd:double ;
         qudt:unit unit:M-PER-SEC ;
-        qudt:hasQuantityKind qkdv:Velocity
+        qudt:hasQuantityKind qkdv:Velocity ;
+        qudt:standardUncertainty "51.5"^^xsd:double
     ] .
 
 #################################################################
@@ -202,44 +232,51 @@ dyn:SS316 rdf:type owl:NamedIndividual, dyn:SteelAlloy ;
         a qudt:QuantityValue ;
         qudt:numericValue "1375.0"^^xsd:double ;
         qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint
+        qudt:hasQuantityKind qkdv:MeltingPoint ;
+        qudt:standardUncertainty "13.75"^^xsd:double
     ] ;
     dyn:hasThermalConductivity [
         a qudt:QuantityValue ;
         qudt:numericValue "16.2"^^xsd:double ;
         qudt:unit unit:W-PER-M-K ;
-        qudt:hasQuantityKind qkdv:ThermalConductivity
+        qudt:hasQuantityKind qkdv:ThermalConductivity ;
+        qudt:standardUncertainty "0.486"^^xsd:double
     ] ;
     dyn:hasSpecificHeat [
         a qudt:QuantityValue ;
         qudt:numericValue "500.0"^^xsd:double ;
         qudt:unit unit:J-PER-KiloGM-K ;
-        qudt:hasQuantityKind qkdv:SpecificHeatCapacity
+        qudt:hasQuantityKind qkdv:SpecificHeatCapacity ;
+        qudt:standardUncertainty "10.0"^^xsd:double
     ] ;
     dyn:hasDensity [
         a qudt:QuantityValue ;
         qudt:numericValue "7.944"^^xsd:double ;
         qudt:unit unit:GM-PER-CentiM3 ;
-        qudt:hasQuantityKind qkdv:Density
+        qudt:hasQuantityKind qkdv:Density ;
+        qudt:standardUncertainty "0.03972"^^xsd:double
     ] ;
     # Mechanical properties
     dyn:hasElasticModulus [
         a qudt:QuantityValue ;
         qudt:numericValue "193000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
+        qudt:hasQuantityKind qkdv:ForcePerArea ;
+        qudt:standardUncertainty "5790.0"^^xsd:double
     ] ;
     dyn:hasPoissonsRatio [
         a qudt:QuantityValue ;
         qudt:numericValue "0.29"^^xsd:double ;
         qudt:unit unit:NUM ;
-        qudt:hasQuantityKind qkdv:DimensionlessRatio
+        qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+        qudt:standardUncertainty "0.0087"^^xsd:double
     ] ;
     dyn:hasWaveSpeed [
         a qudt:QuantityValue ;
         qudt:numericValue "4570.0"^^xsd:double ;
         qudt:unit unit:M-PER-SEC ;
-        qudt:hasQuantityKind qkdv:Velocity
+        qudt:hasQuantityKind qkdv:Velocity ;
+        qudt:standardUncertainty "45.7"^^xsd:double
     ] .
 
 dyn:C350_Maraging rdf:type owl:NamedIndividual, dyn:SteelAlloy ;
@@ -255,31 +292,36 @@ dyn:C350_Maraging rdf:type owl:NamedIndividual, dyn:SteelAlloy ;
         a qudt:QuantityValue ;
         qudt:numericValue "8.0825"^^xsd:double ;
         qudt:unit unit:GM-PER-CentiM3 ;
-        qudt:hasQuantityKind qkdv:Density
+        qudt:hasQuantityKind qkdv:Density ;
+        qudt:standardUncertainty "0.040413"^^xsd:double
     ] ;
     dyn:hasWaveSpeed [
         a qudt:QuantityValue ;
         qudt:numericValue "4953.321"^^xsd:double ;
         qudt:unit unit:M-PER-SEC ;
-        qudt:hasQuantityKind qkdv:Velocity
+        qudt:hasQuantityKind qkdv:Velocity ;
+        qudt:standardUncertainty "49.53321"^^xsd:double
     ] ;
     dyn:hasElasticModulus [
         a qudt:QuantityValue ;
         qudt:numericValue "199990.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
+        qudt:hasQuantityKind qkdv:ForcePerArea ;
+        qudt:standardUncertainty "5999.7"^^xsd:double
     ] ;
     dyn:hasPoissonsRatio [
         a qudt:QuantityValue ;
         qudt:numericValue "0.30"^^xsd:double ;
         qudt:unit unit:NUM ;
-        qudt:hasQuantityKind qkdv:DimensionlessRatio
+        qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+        qudt:standardUncertainty "0.009"^^xsd:double
     ] ;
     dyn:hasSpecificHeat [
         a qudt:QuantityValue ;
         qudt:numericValue "450.0"^^xsd:double ;
         qudt:unit unit:J-PER-KiloGM-K ;
-        qudt:hasQuantityKind qkdv:SpecificHeatCapacity
+        qudt:hasQuantityKind qkdv:SpecificHeatCapacity ;
+        qudt:standardUncertainty "9.0"^^xsd:double
     ] .
 
 #################################################################
@@ -301,44 +343,51 @@ dyn:CU101 rdf:type owl:NamedIndividual, dyn:Metal ;
         a qudt:QuantityValue ;
         qudt:numericValue "1083.0"^^xsd:double ;
         qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint
+        qudt:hasQuantityKind qkdv:MeltingPoint ;
+        qudt:standardUncertainty "10.83"^^xsd:double
     ] ;
     dyn:hasThermalConductivity [
         a qudt:QuantityValue ;
         qudt:numericValue "391.0"^^xsd:double ;
         qudt:unit unit:W-PER-M-K ;
-        qudt:hasQuantityKind qkdv:ThermalConductivity
+        qudt:hasQuantityKind qkdv:ThermalConductivity ;
+        qudt:standardUncertainty "11.73"^^xsd:double
     ] ;
     dyn:hasSpecificHeat [
         a qudt:QuantityValue ;
         qudt:numericValue "385.0"^^xsd:double ;
         qudt:unit unit:J-PER-KiloGM-K ;
-        qudt:hasQuantityKind qkdv:SpecificHeatCapacity
+        qudt:hasQuantityKind qkdv:SpecificHeatCapacity ;
+        qudt:standardUncertainty "7.7"^^xsd:double
     ] ;
     dyn:hasDensity [
         a qudt:QuantityValue ;
         qudt:numericValue "8.96"^^xsd:double ;
         qudt:unit unit:GM-PER-CentiM3 ;
-        qudt:hasQuantityKind qkdv:Density
+        qudt:hasQuantityKind qkdv:Density ;
+        qudt:standardUncertainty "0.0448"^^xsd:double
     ] ;
     # Mechanical properties (ASM Handbook)
     dyn:hasElasticModulus [
         a qudt:QuantityValue ;
         qudt:numericValue "117000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
+        qudt:hasQuantityKind qkdv:ForcePerArea ;
+        qudt:standardUncertainty "3510.0"^^xsd:double
     ] ;
     dyn:hasPoissonsRatio [
         a qudt:QuantityValue ;
         qudt:numericValue "0.34"^^xsd:double ;
         qudt:unit unit:NUM ;
-        qudt:hasQuantityKind qkdv:DimensionlessRatio
+        qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+        qudt:standardUncertainty "0.0102"^^xsd:double
     ] ;
     dyn:hasWaveSpeed [
         a qudt:QuantityValue ;
         qudt:numericValue "3610.0"^^xsd:double ;
         qudt:unit unit:M-PER-SEC ;
-        qudt:hasQuantityKind qkdv:Velocity
+        qudt:hasQuantityKind qkdv:Velocity ;
+        qudt:standardUncertainty "36.1"^^xsd:double
     ] .
 
 #################################################################

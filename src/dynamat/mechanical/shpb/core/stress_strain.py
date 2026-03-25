@@ -69,6 +69,16 @@ class StressStrainCalculator:
     transmitted_gauge_params : dict, optional
         Gauge parameters for transmitted bar. Required if use_voltage_input=True.
         Must contain keys: 'gauge_res', 'gauge_factor', 'cal_voltage', 'cal_resistance'.
+    bar_area_uncertainty : float, default 0.0
+        Absolute standard uncertainty of bar cross-sectional area (m²).
+    bar_elastic_modulus_uncertainty : float, default 0.0
+        Absolute standard uncertainty of bar elastic modulus (Pa).
+    bar_wave_speed_uncertainty : float, default 0.0
+        Absolute standard uncertainty of bar wave speed (m/s).
+    specimen_area_uncertainty : float, default 0.0
+        Absolute standard uncertainty of specimen cross-sectional area (m²).
+    specimen_height_uncertainty : float, default 0.0
+        Absolute standard uncertainty of specimen height (m).
     specimen_density : float, optional
         Specimen material density (kg/m³). Required for specific energy absorption
         and adiabatic temperature rise calculations.
@@ -79,10 +89,10 @@ class StressStrainCalculator:
         Fraction of plastic work converted to heat (dimensionless, 0–1).
         Used for adiabatic temperature rise. Commonly ~0.9 for metals
         (Taylor & Quinney, 1934; Rittel et al., 2017).
-    specimen_density_rel_uncertainty : float, default 0.0
-        Relative standard uncertainty of specimen density (dimensionless).
-    specimen_specific_heat_rel_uncertainty : float, default 0.0
-        Relative standard uncertainty of specific heat capacity (dimensionless).
+    specimen_density_uncertainty : float, default 0.0
+        Absolute standard uncertainty of specimen density (kg/m³).
+    specimen_specific_heat_uncertainty : float, default 0.0
+        Absolute standard uncertainty of specific heat capacity (J/(kg·K)).
 
     Examples
     --------
@@ -133,15 +143,18 @@ class StressStrainCalculator:
         use_voltage_input: bool = False,
         incident_reflected_gauge_params: dict = None,
         transmitted_gauge_params: dict = None,
-        specimen_area_rel_uncertainty: float = 0.0,
-        specimen_height_rel_uncertainty: float = 0.0,
         incident_reflected_gauge_uncertainties: Optional[dict] = None,
         transmitted_gauge_uncertainties: Optional[dict] = None,
+        bar_area_uncertainty: float = 0.0,
+        bar_elastic_modulus_uncertainty: float = 0.0,
+        bar_wave_speed_uncertainty: float = 0.0,
+        specimen_area_uncertainty: float = 0.0,
+        specimen_height_uncertainty: float = 0.0,
         specimen_density: Optional[float] = None,
         specimen_specific_heat: Optional[float] = None,
         taylor_quinney_coefficient: float = 0.9,
-        specimen_density_rel_uncertainty: float = 0.0,
-        specimen_specific_heat_rel_uncertainty: float = 0.0,
+        specimen_density_uncertainty: float = 0.0,
+        specimen_specific_heat_uncertainty: float = 0.0,
     ):
 
         self.bar_wave_speed = bar_wave_speed
@@ -155,16 +168,27 @@ class StressStrainCalculator:
         self.specimen_area = specimen_area
         self.area_ratio = self.bar_area / self.specimen_area
 
-        # Uncertainty propagation (dimensionless relative uncertainties)
-        self.specimen_area_rel_uncertainty = specimen_area_rel_uncertainty
-        self.specimen_height_rel_uncertainty = specimen_height_rel_uncertainty
+        # Convert absolute uncertainties to relative (dimensionless).
+        # All uncertainty propagation is done inside this calculator — no
+        # caller should perform uncertainty math.
+        self._bar_area_rel = bar_area_uncertainty / bar_area if bar_area else 0.0
+        self._bar_E_rel = bar_elastic_modulus_uncertainty / bar_elastic_modulus if bar_elastic_modulus else 0.0
+        self._bar_c_rel = bar_wave_speed_uncertainty / bar_wave_speed if bar_wave_speed else 0.0
+        self._spec_area_rel = specimen_area_uncertainty / specimen_area if specimen_area else 0.0
+        self._spec_height_rel = specimen_height_uncertainty / specimen_height if specimen_height else 0.0
 
         # Material properties for derived quantities (Tier 2)
         self.specimen_density = specimen_density  # kg/m³
         self.specimen_specific_heat = specimen_specific_heat  # J/(kg·K)
         self.taylor_quinney_coefficient = taylor_quinney_coefficient
-        self.specimen_density_rel_uncertainty = specimen_density_rel_uncertainty
-        self.specimen_specific_heat_rel_uncertainty = specimen_specific_heat_rel_uncertainty
+        self._density_rel = (
+            specimen_density_uncertainty / specimen_density
+            if specimen_density and specimen_density > 0 else 0.0
+        )
+        self._cp_rel = (
+            specimen_specific_heat_uncertainty / specimen_specific_heat
+            if specimen_specific_heat and specimen_specific_heat > 0 else 0.0
+        )
 
         # Voltage-to-strain conversion parameters
         self.incident_reflected_gauge_params = incident_reflected_gauge_params
@@ -541,58 +565,102 @@ class StressStrainCalculator:
                 results['adiabatic_temp_rise_1w'] = beta * sed_1w / (rho * Cp)
                 results['adiabatic_temp_rise_3w'] = beta * sed_3w / (rho * Cp)
 
-        # Propagated uncertainty scalars (dimensionless relative uncertainties)
-        # Gauge conversion uncertainty is common to all derived quantities
-        # because it enters via the voltage-to-strain conversion.
-        gauge_rel_unc = max(self._inc_gauge_rel_unc, self._trs_gauge_rel_unc)
+        # ===================================================================
+        # Propagated uncertainty scalars (dimensionless relative std unc)
+        # ===================================================================
+        # All absolute uncertainties were converted to relative in __init__.
+        # Gauge conversion uncertainty enters via voltage-to-strain.
+        gauge_rel = max(self._inc_gauge_rel_unc, self._trs_gauge_rel_unc)
+        E_rel = self._bar_E_rel
+        Abar_rel = self._bar_area_rel
+        Aspec_rel = self._spec_area_rel
+        c_rel = self._bar_c_rel
+        L_rel = self._spec_height_rel
 
-        area_rel = self.specimen_area_rel_uncertainty
-        height_rel = self.specimen_height_rel_uncertainty
+        # --- Engineering stress: σ = E_bar × (A_bar / A_spec) × ε_t ---
+        u_stress = math.sqrt(E_rel**2 + Abar_rel**2 + Aspec_rel**2 + gauge_rel**2)
 
-        # RSS combination: sigma ~ (A_bar/A_spec)*E*eps => delta_sigma/sigma = sqrt(area^2 + gauge^2)
-        u_stress = math.sqrt(area_rel**2 + gauge_rel_unc**2)
-        u_strain = math.sqrt(height_rel**2 + gauge_rel_unc**2)
-        u_strain_rate = math.sqrt(height_rel**2 + gauge_rel_unc**2)
+        # --- Engineering strain: ε = (2c/L) ∫ε_r dt ---
+        u_strain = math.sqrt(c_rel**2 + L_rel**2 + gauge_rel**2)
+
+        # --- Engineering strain rate: ε̇ = 2c × ε_r / L ---
+        u_strain_rate = math.sqrt(c_rel**2 + L_rel**2 + gauge_rel**2)
 
         results['relative_uncertainty_stress'] = u_stress
         results['relative_uncertainty_strain'] = u_strain
         results['relative_uncertainty_strain_rate'] = u_strain_rate
-        results['gauge_conversion_rel_uncertainty'] = gauge_rel_unc
+        results['gauge_conversion_rel_uncertainty'] = gauge_rel
 
-        # ===== Uncertainty propagation for derived quantities =====
-        # Face velocities: v = c_b × f(ε_bar) — gauge conversion only
-        results['relative_uncertainty_velocity'] = gauge_rel_unc
+        # --- True stress: σ_true = σ_eng × (1 − |ε_eng|)  (compression) ---
+        # u(σ_true)/σ_true = sqrt( (u_σ/σ)² + [|ε|/(1−|ε|)]² × (u_ε/ε)² )
+        # Evaluated at peak engineering strain for worst-case scalar.
+        peak_eng_1w = float(np.max(np.abs(strain_1w))) if np.any(strain_1w) else 0.0
+        peak_eng_3w = float(np.max(np.abs(strain_3w))) if np.any(strain_3w) else 0.0
+        peak_eng = max(peak_eng_1w, peak_eng_3w)
+        if peak_eng > 0 and peak_eng < 1:
+            strain_correction = (peak_eng / (1 - peak_eng)) ** 2 * u_strain ** 2
+        else:
+            strain_correction = 0.0
+        u_true_stress = math.sqrt(u_stress**2 + strain_correction)
+        results['relative_uncertainty_true_stress'] = u_true_stress
 
-        # SED: ∫σ dε — product of stress and strain differentials
-        u_sed = math.sqrt(u_stress**2 + u_strain**2)
+        # --- True strain: ε_true = −ln(1 − |ε_eng|)  (compression) ---
+        # u(ε_true) = u(ε_eng) / (1 − |ε_eng|)
+        # relative: u(ε_true)/ε_true = [|ε_eng| × (u_ε/ε)] / [(1−|ε_eng|) × |ε_true|]
+        peak_true_1w = float(np.max(np.abs(true_strain_1w))) if np.any(true_strain_1w) else 0.0
+        peak_true_3w = float(np.max(np.abs(true_strain_3w))) if np.any(true_strain_3w) else 0.0
+        peak_true = max(peak_true_1w, peak_true_3w)
+        if peak_eng > 0 and peak_eng < 1 and peak_true > 0:
+            u_true_strain = (peak_eng * u_strain) / ((1 - peak_eng) * peak_true)
+        else:
+            u_true_strain = u_strain
+        results['relative_uncertainty_true_strain'] = u_true_strain
+
+        # --- True strain rate: ε̇_true = ε̇_eng / (1 − |ε_eng|) ---
+        # Same amplification factor as true strain
+        if peak_eng > 0 and peak_eng < 1:
+            u_true_strain_rate = math.sqrt(
+                u_strain_rate**2 + (peak_eng / (1 - peak_eng))**2 * u_strain**2
+            )
+        else:
+            u_true_strain_rate = u_strain_rate
+        results['relative_uncertainty_true_strain_rate'] = u_true_strain_rate
+
+        # --- Face velocities: v = c_b × f(ε_bar) ---
+        results['relative_uncertainty_velocity'] = math.sqrt(c_rel**2 + gauge_rel**2)
+
+        # --- SED: ∫σ_true dε_true ---
+        u_sed = math.sqrt(u_true_stress**2 + u_true_strain**2)
         results['relative_uncertainty_sed'] = u_sed
 
-        # Power density: σ × ε̇ — product of stress and strain rate
-        results['relative_uncertainty_power_density'] = math.sqrt(u_stress**2 + u_strain_rate**2)
-
-        # Work hardening rate: dσ/dε — ratio of stress and strain differentials
-        results['relative_uncertainty_whr'] = math.sqrt(u_stress**2 + u_strain**2)
-
-        # Instantaneous length: L₀(1 − ε) — height and strain
-        results['relative_uncertainty_length'] = math.sqrt(height_rel**2 + u_strain**2)
-
-        # Instantaneous area: A₀/(1 − ε) — area and strain
-        results['relative_uncertainty_area'] = math.sqrt(area_rel**2 + u_strain**2)
-
-        # Total absorbed energy: SED × V = SED × A × L
-        results['relative_uncertainty_total_energy'] = math.sqrt(
-            u_sed**2 + area_rel**2 + height_rel**2
+        # --- Power density: σ_true × ε̇_true ---
+        results['relative_uncertainty_power_density'] = math.sqrt(
+            u_true_stress**2 + u_true_strain_rate**2
         )
 
-        # Tier 2 uncertainties (conditional on material properties)
+        # --- Work hardening rate: dσ_true/dε_true ---
+        results['relative_uncertainty_whr'] = math.sqrt(u_true_stress**2 + u_true_strain**2)
+
+        # --- Instantaneous length: L₀(1 − |ε|) ---
+        results['relative_uncertainty_length'] = math.sqrt(L_rel**2 + u_strain**2)
+
+        # --- Instantaneous area: A₀/(1 − |ε|) ---
+        results['relative_uncertainty_area'] = math.sqrt(Aspec_rel**2 + u_strain**2)
+
+        # --- Total absorbed energy: SED × V = SED × A_spec × L ---
+        results['relative_uncertainty_total_energy'] = math.sqrt(
+            u_sed**2 + Aspec_rel**2 + L_rel**2
+        )
+
+        # --- Tier 2 uncertainties (conditional on material properties) ---
         if self.specimen_density is not None:
-            u_density = self.specimen_density_rel_uncertainty
+            u_density = self._density_rel
             # SEA = SED / ρ
             results['relative_uncertainty_sea'] = math.sqrt(u_sed**2 + u_density**2)
 
             if self.specimen_specific_heat is not None:
-                u_cp = self.specimen_specific_heat_rel_uncertainty
-                # ΔT = β × SED / (ρ × Cp) — β treated as exact (model assumption)
+                u_cp = self._cp_rel
+                # ΔT = β × SED / (ρ × Cp) — β treated as exact
                 results['relative_uncertainty_temp_rise'] = math.sqrt(
                     u_sed**2 + u_density**2 + u_cp**2
                 )

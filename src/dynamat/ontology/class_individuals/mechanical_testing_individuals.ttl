@@ -4,11 +4,19 @@
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 @prefix dc: <http://purl.org/dc/terms/> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
 
 # =============================================================================
 # DynaMat Platform - Equipment Individual Instances
 # For ontology/class_individuals/equipment_individuals.ttl
 # CORRECTED VERSION: Focus on SHPB compression system
+#
+# All bar dimensional properties use qudt:QuantityValue blank nodes.
+# Diameter uncertainty: ±0.005 mm (precision-ground bar tolerance).
+# Cross-section uncertainty: propagated from diameter as u_A = A × 2 × (u_d / d).
+# Length uncertainty: ±0.5 mm (tape-measure tolerance on long bars).
 # =============================================================================
 
 #################################################################
@@ -20,28 +28,82 @@ dyn:StrikerBar_C350_18in_0375in rdf:type owl:NamedIndividual, dyn:StrikerBar ;
     rdfs:label "Striker Bar C350 18in"@en ;
     dyn:hasName "Steel C350 Striker Bar 18in"@en ;
     dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasLength "457.2"^^xsd:double ;  # mm
-    dyn:hasDiameter "9.525"^^xsd:double ;  # mm
-    dyn:hasCrossSection "71.25574"^^xsd:double ;  # mm2 (calculated from diameter)
+    dyn:hasLength [
+        a qudt:QuantityValue ;
+        qudt:numericValue "457.2"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.5"^^xsd:double
+    ] ;
+    dyn:hasDiameter [
+        a qudt:QuantityValue ;
+        qudt:numericValue "9.525"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.005"^^xsd:double
+    ] ;
+    dyn:hasCrossSection [
+        a qudt:QuantityValue ;
+        qudt:numericValue "71.25574"^^xsd:double ;
+        qudt:unit unit:MilliM2 ;
+        qudt:hasQuantityKind qkdv:Area ;
+        qudt:standardUncertainty "0.074845"^^xsd:double
+    ] ;
     dyn:hasDescription "18 inch steel C350 striker bar for SHPB compression tests"@en .
 
 dyn:StrikerBar_C350_12in_0375in rdf:type owl:NamedIndividual, dyn:StrikerBar ;
     rdfs:label "Striker Bar C350 12in"@en ;
     dyn:hasName "Steel C350 Striker Bar 12in"@en ;
     dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasLength "304.8"^^xsd:double ;  # 1 foot in mm
-    dyn:hasDiameter "9.525"^^xsd:double ;  # mm
-    dyn:hasCrossSection "71.25574"^^xsd:double ;  # mm2 (calculated from diameter)
+    dyn:hasLength [
+        a qudt:QuantityValue ;
+        qudt:numericValue "304.8"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.5"^^xsd:double
+    ] ;
+    dyn:hasDiameter [
+        a qudt:QuantityValue ;
+        qudt:numericValue "9.525"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.005"^^xsd:double
+    ] ;
+    dyn:hasCrossSection [
+        a qudt:QuantityValue ;
+        qudt:numericValue "71.25574"^^xsd:double ;
+        qudt:unit unit:MilliM2 ;
+        qudt:hasQuantityKind qkdv:Area ;
+        qudt:standardUncertainty "0.074845"^^xsd:double
+    ] ;
     dyn:hasDescription "12-inch steel C350 striker bar for SHPB compression tests"@en .
 
 # Incident Bars
 dyn:IncidentBar_C350_8ft_0375in rdf:type owl:NamedIndividual, dyn:IncidentBar ;
-    rdfs:label "Incident Bar C350 6ft"@en ;
-    dyn:hasName "Steel C350 Incident Bar 6ft"@en ;
+    rdfs:label "Incident Bar C350 8ft"@en ;
+    dyn:hasName "Steel C350 Incident Bar 8ft"@en ;
     dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasLength "2438.4"^^xsd:double ;  # 8 feet in mm
-    dyn:hasDiameter "9.525"^^xsd:double ;  # mm
-    dyn:hasCrossSection "71.25574"^^xsd:double ;  # mm2 (calculated from diameter)
+    dyn:hasLength [
+        a qudt:QuantityValue ;
+        qudt:numericValue "2438.4"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.5"^^xsd:double
+    ] ;
+    dyn:hasDiameter [
+        a qudt:QuantityValue ;
+        qudt:numericValue "9.525"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.005"^^xsd:double
+    ] ;
+    dyn:hasCrossSection [
+        a qudt:QuantityValue ;
+        qudt:numericValue "71.25574"^^xsd:double ;
+        qudt:unit unit:MilliM2 ;
+        qudt:hasQuantityKind qkdv:Area ;
+        qudt:standardUncertainty "0.074845"^^xsd:double
+    ] ;
     dyn:hasDescription "8-foot steel C350 incident bar for SHPB compression tests"@en .
 
 # Transmission Bars
@@ -49,9 +111,27 @@ dyn:TransmissionBar_C350_6ft_0375in rdf:type owl:NamedIndividual, dyn:Transmissi
     rdfs:label "Transmission Bar C350 6ft"@en ;
     dyn:hasName "Steel C350 Transmission Bar 6ft"@en ;
     dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasLength "1828.8"^^xsd:double ;  # 6 feet in mm
-    dyn:hasDiameter "9.525"^^xsd:double ;  # mm
-    dyn:hasCrossSection "71.25574"^^xsd:double ;  # mm2 (calculated from diameter)
+    dyn:hasLength [
+        a qudt:QuantityValue ;
+        qudt:numericValue "1828.8"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.5"^^xsd:double
+    ] ;
+    dyn:hasDiameter [
+        a qudt:QuantityValue ;
+        qudt:numericValue "9.525"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.005"^^xsd:double
+    ] ;
+    dyn:hasCrossSection [
+        a qudt:QuantityValue ;
+        qudt:numericValue "71.25574"^^xsd:double ;
+        qudt:unit unit:MilliM2 ;
+        qudt:hasQuantityKind qkdv:Area ;
+        qudt:standardUncertainty "0.074845"^^xsd:double
+    ] ;
     dyn:hasDescription "6-foot steel C350 transmission bar for SHPB compression tests"@en .
 
 
@@ -75,7 +155,7 @@ dyn:MomentumTrap_TailoredGap rdf:type owl:NamedIndividual, dyn:MomentumTrap ;
 # The property is optional (maxCount 1) and its absence indicates no trap usage
 
 #################################################################
-#    Copper Pulse Shapers 
+#    Copper Pulse Shapers
 #################################################################
 
 dyn:PulseShaper_Copper_0015in rdf:type owl:NamedIndividual, dyn:PulseShaper ;
@@ -103,7 +183,7 @@ dyn:PulseShaper_Copper_0025in rdf:type owl:NamedIndividual, dyn:PulseShaper ;
     dyn:hasDescription "0.025-inch thick copper disc for pulse shaping"@en .
 
 #################################################################
-#    Test Types 
+#    Test Types
 #################################################################
 
 dyn:ElasticTest rdf:type owl:NamedIndividual, dyn:TestType ;
@@ -193,12 +273,12 @@ dyn:UTM_Instron_5982 rdf:type owl:NamedIndividual, dyn:Equipment ;
 
 # Note: Strain gauge definitions have been moved to:
 # consumables/strain_gauge_individuals.ttl
-# 
-# This is because strain gauges are consumables that are frequently 
+#
+# This is because strain gauges are consumables that are frequently
 # changed depending on use, and should not be in the main equipment file.
-# 
+#
 # Example format for the separate file:
-# 
+#
 # dyn:StrainGauge_SG1 rdf:type owl:NamedIndividual, dyn:StrainGauge ;
 #     rdfs:label "Strain Gauge SG1"@en ;
 #     dyn:hasName "Incident Bar Strain Gauge SG1"@en ;
@@ -214,12 +294,12 @@ dyn:UTM_Instron_5982 rdf:type owl:NamedIndividual, dyn:Equipment ;
 #    ENVIRONMENTAL CONDITIONS REMOVED
 #################################################################
 
-# Note: Environmental conditions (temperature, humidity) are now 
+# Note: Environmental conditions (temperature, humidity) are now
 # handled as data properties in the test class, not as individuals.
-# 
+#
 # Use these data properties instead:
 # - dyn:hasTestTemperature (°C)
-# - dyn:hasTestHumidity (% RH) 
+# - dyn:hasTestHumidity (% RH)
 # - dyn:hasTestAtmosphericPressure (kPa)
 
 #################################################################
@@ -227,7 +307,7 @@ dyn:UTM_Instron_5982 rdf:type owl:NamedIndividual, dyn:Equipment ;
 #################################################################
 
 # Note: Standard SHPB setup configurations have been removed.
-# These will be replaced by the template feature where all 
+# These will be replaced by the template feature where all
 # configuration properties will be loaded from templates.
 
 #################################################################

@@ -353,16 +353,37 @@ class EquipmentPage(BaseSHPBPage):
                         'material_uri': bar_props.get('hasMaterial'),
                     }
 
+                    # Extract bar dimensional uncertainty from QV BNode
+                    cross_section_unc = self.specimen_loader.get_property_uncertainty(
+                        uri, 'hasCrossSection'
+                    )
+                    if cross_section_unc is not None:
+                        equipment[bar_type]['cross_section_unc'] = cross_section_unc
+
                     # Get material properties
                     material_uri = bar_props.get('hasMaterial')
                     if material_uri:
                         mat_props = self.specimen_loader.get_multiple_properties(
                             material_uri,
-                            ['hasWaveSpeed', 'hasElasticModulus', 'hasDensity']
+                            ['hasWaveSpeed', 'hasElasticModulus', 'hasDensity',
+                             'hasSpecificHeat']
                         )
                         equipment[bar_type]['wave_speed'] = mat_props.get('hasWaveSpeed')
                         equipment[bar_type]['elastic_modulus'] = mat_props.get('hasElasticModulus')
                         equipment[bar_type]['density'] = mat_props.get('hasDensity')
+                        equipment[bar_type]['specific_heat'] = mat_props.get('hasSpecificHeat')
+
+                        # Extract material property uncertainties from QV BNodes
+                        for prop, key in [
+                            ('hasElasticModulus', 'elastic_modulus_unc'),
+                            ('hasWaveSpeed', 'wave_speed_unc'),
+                            ('hasDensity', 'density_unc'),
+                        ]:
+                            unc = self.specimen_loader.get_property_uncertainty(
+                                material_uri, prop
+                            )
+                            if unc is not None:
+                                equipment[bar_type][key] = unc
 
             # Extract gauge properties (selected on raw data page)
             gauge_uri_map = {

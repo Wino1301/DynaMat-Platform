@@ -609,11 +609,24 @@ class ResultsPage(BaseSHPBPage):
                 # Attach relative uncertainty to stress/strain series
                 UNC_KEY_MAP = {
                     'stress': 'relative_uncertainty_stress',
-                    'true_stress': 'relative_uncertainty_stress',
+                    'true_stress': 'relative_uncertainty_true_stress',
                     'strain': 'relative_uncertainty_strain',
-                    'true_strain': 'relative_uncertainty_strain',
+                    'true_strain': 'relative_uncertainty_true_strain',
                     'strain_rate': 'relative_uncertainty_strain_rate',
-                    'true_strain_rate': 'relative_uncertainty_strain_rate',
+                    'true_strain_rate': 'relative_uncertainty_true_strain_rate',
+                    'bar_displacement': 'relative_uncertainty_velocity',
+                    'bar_force': 'relative_uncertainty_stress',
+                    'input_face_velocity': 'relative_uncertainty_velocity',
+                    'output_face_velocity': 'relative_uncertainty_velocity',
+                    'deformation_velocity': 'relative_uncertainty_velocity',
+                    'strain_energy_density': 'relative_uncertainty_sed',
+                    'power_density': 'relative_uncertainty_power_density',
+                    'work_hardening_rate': 'relative_uncertainty_whr',
+                    'instantaneous_length': 'relative_uncertainty_length',
+                    'instantaneous_area': 'relative_uncertainty_area',
+                    'total_absorbed_energy': 'relative_uncertainty_total_energy',
+                    'specific_energy_absorption': 'relative_uncertainty_sea',
+                    'adiabatic_temp_rise': 'relative_uncertainty_temp_rise',
                 }
                 unc_result_key = UNC_KEY_MAP.get(base_name)
                 if unc_result_key:
@@ -672,23 +685,38 @@ class ResultsPage(BaseSHPBPage):
             if not specimen_area or not specimen_height:
                 raise ValueError("Missing specimen dimensions")
 
-            # Extract uncertainty from specimen dimensions
-            # Diameter uncertainty -> area relative uncertainty
-            diameter_data = specimen_data.get(f'{DYN_NS}hasOriginalDiameter')
-            diameter = extract_numeric_value(diameter_data)
-            diameter_unc = extract_uncertainty_value(diameter_data)
+            # Extract absolute uncertainties directly from QV BNodes.
+            # No propagation math here — the calculator handles everything.
+            specimen_area_unc = extract_uncertainty_value(
+                specimen_data.get(f'{DYN_NS}hasOriginalCrossSection')) or 0.0
+            specimen_height_unc = extract_uncertainty_value(
+                specimen_data.get(f'{DYN_NS}hasOriginalHeight')) or 0.0
 
-            area_rel_unc = 0.0
-            if diameter and diameter > 0 and diameter_unc and diameter_unc > 0:
-                area_rel_unc = 2.0 * (diameter_unc / diameter)  # delta_A/A = 2*(delta_d/d)
-
-            # Height uncertainty -> strain/strain-rate relative uncertainty
-            height_data = specimen_data.get(f'{DYN_NS}hasOriginalHeight')
-            height_unc = extract_uncertainty_value(height_data)
-
-            height_rel_unc = 0.0
-            if specimen_height and specimen_height > 0 and height_unc and height_unc > 0:
-                height_rel_unc = height_unc / specimen_height  # delta_L/L
+            # Extract specimen material properties (density, specific heat)
+            # for Tier-2 derived quantities (SEA, adiabatic temp rise)
+            specimen_density = None
+            specimen_density_unc = 0.0
+            specimen_cp = None
+            specimen_cp_unc = 0.0
+            material_uri = specimen_data.get(f'{DYN_NS}hasMaterial')
+            if material_uri:
+                from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
+                _loader = SpecimenLoader(self.ontology_manager)
+                mat_props = _loader.get_multiple_properties(
+                    material_uri, ['hasDensity', 'hasSpecificHeat']
+                )
+                specimen_density = mat_props.get('hasDensity')
+                specimen_cp = mat_props.get('hasSpecificHeat')
+                if specimen_density is not None:
+                    unc = _loader.get_property_uncertainty(
+                        material_uri, 'hasDensity')
+                    if unc is not None:
+                        specimen_density_unc = unc
+                if specimen_cp is not None:
+                    unc = _loader.get_property_uncertainty(
+                        material_uri, 'hasSpecificHeat')
+                    if unc is not None:
+                        specimen_cp_unc = unc
 
             # Get aligned pulses
             incident = self.state.aligned_pulses.get('incident')
@@ -719,6 +747,12 @@ class ResultsPage(BaseSHPBPage):
                 'cal_resistance': trs_gauge.get('calibration_resistance'),
             } if trs_gauge.get('gauge_factor') else None
 
+            # Extract bar property uncertainties (absolute, from QV BNodes)
+            inc_bar = equipment.get('incident_bar', {})
+            bar_area_unc = inc_bar.get('cross_section_unc', 0.0)
+            bar_modulus_unc = inc_bar.get('elastic_modulus_unc', 0.0)
+            bar_wave_speed_unc = inc_bar.get('wave_speed_unc', 0.0)
+
             # Convert inputs to SI using ontology-defined property units
             converter = QUDTConverter(self.ontology_manager.qudt_manager)
             prop_resolver = PropertyUnitResolver(
@@ -726,7 +760,27 @@ class ResultsPage(BaseSHPBPage):
             )
             to_si = prop_resolver.property_value_to_si
 
+            # Convert density from stored unit (g/cm³) to SI (kg/m³) if present
+            specimen_density_si = None
+            specimen_density_unc_si = 0.0
+            if specimen_density is not None:
+                specimen_density_si = to_si(float(specimen_density), 'dyn:hasDensity')
+                # Same conversion factor applies to the uncertainty
+                if specimen_density_unc > 0:
+                    specimen_density_unc_si = to_si(
+                        float(specimen_density_unc), 'dyn:hasDensity')
+
+            # Convert specific heat from stored unit to SI if present
+            specimen_cp_si = None
+            specimen_cp_unc_si = 0.0
+            if specimen_cp is not None:
+                specimen_cp_si = to_si(float(specimen_cp), 'dyn:hasSpecificHeat')
+                if specimen_cp_unc > 0:
+                    specimen_cp_unc_si = to_si(
+                        float(specimen_cp_unc), 'dyn:hasSpecificHeat')
+
             # Create calculator with SI inputs (m², m/s, Pa, m)
+            # All uncertainties are absolute (same unit as the value).
             self.calculator = StressStrainCalculator(
                 bar_area=to_si(float(bar_area), 'dyn:hasCrossSection'),
                 bar_wave_speed=to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed'),
@@ -735,12 +789,19 @@ class ResultsPage(BaseSHPBPage):
                 specimen_height=to_si(float(specimen_height), 'dyn:hasOriginalHeight'),
                 strain_scale_factor=1.0,
                 use_voltage_input=True,
-                specimen_area_rel_uncertainty=area_rel_unc,
-                specimen_height_rel_uncertainty=height_rel_unc,
                 incident_reflected_gauge_params=inc_gauge_params,
                 transmitted_gauge_params=trs_gauge_params,
                 incident_reflected_gauge_uncertainties=inc_gauge_unc,
                 transmitted_gauge_uncertainties=trs_gauge_unc,
+                bar_area_uncertainty=to_si(float(bar_area_unc), 'dyn:hasCrossSection') if bar_area_unc else 0.0,
+                bar_elastic_modulus_uncertainty=to_si(float(bar_modulus_unc), 'dyn:hasElasticModulus') if bar_modulus_unc else 0.0,
+                bar_wave_speed_uncertainty=to_si(float(bar_wave_speed_unc), 'dyn:hasWaveSpeed') if bar_wave_speed_unc else 0.0,
+                specimen_area_uncertainty=to_si(float(specimen_area_unc), 'dyn:hasOriginalCrossSection') if specimen_area_unc else 0.0,
+                specimen_height_uncertainty=to_si(float(specimen_height_unc), 'dyn:hasOriginalHeight') if specimen_height_unc else 0.0,
+                specimen_density=specimen_density_si,
+                specimen_specific_heat=specimen_cp_si,
+                specimen_density_uncertainty=specimen_density_unc_si,
+                specimen_specific_heat_uncertainty=specimen_cp_unc_si,
             )
 
             # Convert time vector to SI (seconds) for consistent integration
