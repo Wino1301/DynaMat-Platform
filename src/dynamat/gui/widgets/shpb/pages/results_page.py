@@ -74,6 +74,7 @@ _ASSESSMENT_TIER = {
     'UniformDeformation': 'Pass',
     'AcceptableStrainAgreement': 'Pass',
     'ExpectedRange': 'Pass',
+    'ContactMaintained': 'Pass',
     # Acceptable — not optimal but within tolerance
     'Acceptable': 'Acceptable',
     'AcceptableSNR': 'Acceptable',
@@ -91,6 +92,7 @@ _ASSESSMENT_TIER = {
     'LatePulseContaminationRisk': 'Acceptable',
     'ModeratelyMismatched': 'Acceptable',
     'NoReferenceRange': 'Acceptable',
+    'BriefSeparation': 'Acceptable',
     # Failed — outside acceptable range
     'Marginal': 'Failed',
     'Poor': 'Failed',
@@ -126,6 +128,9 @@ _ASSESSMENT_TIER = {
     'VolumeDeviation': 'Failed',
     'SignalOverestimates': 'Failed',
     'SignalUnderestimates': 'Failed',
+    'VelocityMismatch': 'Failed',
+    'LossOfContact': 'Failed',
+    'Noisy': 'Failed',
     # Critical — Stage 0 failure, invalidates downstream analysis
     'CriticalFail': 'Critical',
     # Informational — report-only, no pass/fail judgement

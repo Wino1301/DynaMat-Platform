@@ -13,10 +13,10 @@
 # fitness/diagnostic annotation body individuals.
 #
 # Counts:
-#   - 8  dqv:Dimension individuals (quality categories)
-#   - 34 dqv:Metric individuals (30 logical metrics + sub-components)
-#   - 8  Fitness annotation individuals (positive labels)
-#   - 13 Diagnostic annotation individuals (flags/warnings)
+#   - 9  dqv:Dimension individuals (quality categories)
+#   - 41 dqv:Metric individuals (37 logical metrics + sub-components)
+#   - 11 Fitness annotation individuals (positive labels)
+#   - 20 Diagnostic annotation individuals (flags/warnings)
 # =============================================================================
 
 
@@ -55,6 +55,10 @@ dyn:DIM_GlobalSanity a dqv:Dimension ;
 dyn:DIM_PipelineValidation a dqv:Dimension ;
     skos:prefLabel "Pipeline Validation"@en ;
     rdfs:comment "End-to-end validation via post-test physical measurements (Stage 7)."@en .
+
+dyn:DIM_DerivedSeriesQuality a dqv:Dimension ;
+    skos:prefLabel "Derived Series Quality"@en ;
+    rdfs:comment "Quality and 1w/3w concordance of derived data series — energy, power density, work hardening rate, face velocities (Stage 3-4, 6)."@en .
 
 
 #################################################################
@@ -166,6 +170,12 @@ dyn:Metric_REI a dqv:Metric ;
     dqv:inDimension dyn:DIM_StructuralEquilibrium ;
     rdfs:comment "Actual wave reverberations before equilibrium vs required minimum. REI > 1.0 = adequate."@en .
 
+dyn:Metric_VCI_vel a dqv:Metric ;
+    skos:prefLabel "Velocity Consistency Index"@en ;
+    dqv:expectedDataType xsd:double ;
+    dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    rdfs:comment "Ratio of 90% peak incident particle velocity to gate-measured striker velocity. Validates input_face_velocity series. Gray (2000), Ramesh (2008)."@en .
+
 
 #################################################################
 #    Metric Individuals — Stage 4: Science Window Metrics
@@ -212,6 +222,30 @@ dyn:Metric_ISC a dqv:Metric ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_Conservation ;
     rdfs:comment "Maximum fraction of measured stress attributable to inertia within science window. ISC > 0.05 = inertia contaminated."@en .
+
+dyn:Metric_ECC a dqv:Metric ;
+    skos:prefLabel "Energy Concordance"@en ;
+    dqv:expectedDataType xsd:double ;
+    dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    rdfs:comment "Lin's CCC between SED_1w and SED_3w in science window. Validates strain_energy_density, total_absorbed_energy, and specific_energy_absorption series. Song & Chen (2005)."@en .
+
+dyn:Metric_PDC a dqv:Metric ;
+    skos:prefLabel "Power Density Concordance"@en ;
+    dqv:expectedDataType xsd:double ;
+    dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    rdfs:comment "Lin's CCC between power_density_1w and power_density_3w in science window. P = sigma x eps_dot amplifies disagreements multiplicatively. Wright (2002), Zerilli & Armstrong (1987)."@en .
+
+dyn:Metric_WHR_CCC a dqv:Metric ;
+    skos:prefLabel "Work Hardening Rate Concordance"@en ;
+    dqv:expectedDataType xsd:double ;
+    dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    rdfs:comment "Lin's CCC between theta_1w and theta_3w in science window. Derivative amplifies 1w/3w differences invisible in stress. Kocks & Mecking (2003), Follansbee & Kocks (1988)."@en .
+
+dyn:Metric_VDC a dqv:Metric ;
+    skos:prefLabel "Velocity-Deformation Cross-check"@en ;
+    dqv:expectedDataType xsd:double ;
+    dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    rdfs:comment "NRMSE between deformation velocity (all 3 pulses) and strain_rate_1w x L0 (reflected only) in science window. Independent pulse combinations cross-validate both series. Gray (2000), Chen & Song (2011)."@en .
 
 
 #################################################################
@@ -271,6 +305,18 @@ dyn:Metric_ATR a dqv:Metric ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DeformationMode ;
     rdfs:comment "Estimated temperature rise (K) from adiabatic plastic work. > 50K = significant thermal softening."@en .
+
+dyn:Metric_CPI a dqv:Metric ;
+    skos:prefLabel "Contact Persistence Index"@en ;
+    dqv:expectedDataType xsd:double ;
+    dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    rdfs:comment "Fraction of pulse window where output face velocity >= 0 (specimen in contact with transmission bar). CPI < 0.95 = loss of contact invalidates stress. Lifshitz & Leber (1994), Song & Chen (2004)."@en .
+
+dyn:Metric_WHR_SNR a dqv:Metric ;
+    skos:prefLabel "Work Hardening Rate SNR"@en ;
+    dqv:expectedDataType xsd:double ;
+    dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    rdfs:comment "Signal-to-noise ratio of theta = d(sigma)/d(epsilon) in dB within science window. Low-pass filtered RMS vs high-frequency residual. < 5 dB = noisy. Follansbee & Kocks (1988), Rusinek & Klepaczko (2001)."@en .
 
 
 #################################################################
@@ -333,6 +379,18 @@ dyn:InternallyConsistent a skos:Concept ;
     skos:prefLabel "Internally Consistent"@en ;
     rdfs:comment "SPC in [0.95, 1.05]. Two independent work calculations agree."@en .
 
+dyn:ValidForEnergyAnalysis a skos:Concept ;
+    skos:prefLabel "Valid for Energy Analysis"@en ;
+    rdfs:comment "ECC >= 0.90, CPI = 1.0. Energy-derived series (SED, total energy, SEA) are trustworthy."@en .
+
+dyn:ValidForHardeningAnalysis a skos:Concept ;
+    skos:prefLabel "Valid for Hardening Analysis"@en ;
+    rdfs:comment "WHR_CCC >= 0.70, WHR_SNR >= 5 dB. Work hardening rate is reliable for Kocks-Mecking and constitutive model calibration."@en .
+
+dyn:HighConfidenceForJC_Enhanced a skos:Concept ;
+    skos:prefLabel "High Confidence for JC — Enhanced"@en ;
+    rdfs:comment "HighConfidenceForJC AND ValidForHardeningAnalysis AND ValidForEnergyAnalysis. Full derived-series quality validation on top of base JC confidence."@en .
+
 
 #################################################################
 #    Diagnostic Annotation Individuals (Section 7.3 — flags/warnings)
@@ -390,6 +448,34 @@ dyn:InelasticOnsetDetected a skos:Concept ;
 dyn:SignificantThermalSoftening a skos:Concept ;
     skos:prefLabel "Significant Thermal Softening"@en ;
     rdfs:comment "ATR > 50 K. Adiabatic heating affects constitutive response — thermal term required."@en .
+
+dyn:VelocityMismatch a skos:Concept ;
+    skos:prefLabel "Velocity Mismatch"@en ;
+    rdfs:comment "VCI_vel outside [0.90, 1.10]. Incident particle velocity inconsistent with gate-measured striker velocity — check gauge calibration or alignment."@en .
+
+dyn:ContactLoss a skos:Concept ;
+    skos:prefLabel "Contact Loss"@en ;
+    rdfs:comment "CPI < 0.95. Specimen separated from transmission bar — transmitted pulse and all stress calculations are unreliable."@en .
+
+dyn:NoisyHardeningRate a skos:Concept ;
+    skos:prefLabel "Noisy Hardening Rate"@en ;
+    rdfs:comment "WHR_SNR < 5 dB. Work hardening rate derivative amplifies noise invisible in stress-strain. Constitutive fitting from raw theta is unreliable."@en .
+
+dyn:EnergyMethodDisagreement a skos:Concept ;
+    skos:prefLabel "Energy Method Disagreement"@en ;
+    rdfs:comment "ECC < 0.90. 1-wave and 3-wave strain energy density diverge — energy-derived series (SED, total energy, SEA) are unreliable."@en .
+
+dyn:PowerDensityDisagreement a skos:Concept ;
+    skos:prefLabel "Power Density Disagreement"@en ;
+    rdfs:comment "PDC < 0.80. 1-wave and 3-wave power density diverge — power_density series is unreliable for adiabatic shear analysis."@en .
+
+dyn:HardeningRateDisagreement a skos:Concept ;
+    skos:prefLabel "Hardening Rate Disagreement"@en ;
+    rdfs:comment "WHR_CCC < 0.70. 1-wave and 3-wave work hardening rates diverge — theta is unreliable for constitutive model calibration."@en .
+
+dyn:VelocityStrainRateInconsistency a skos:Concept ;
+    skos:prefLabel "Velocity-Strain Rate Inconsistency"@en ;
+    rdfs:comment "VDC >= 0.25. Deformation velocity (all 3 pulses) disagrees with strain_rate_1w x L0 (reflected only) — cross-check fails between velocity and strain-rate domains."@en .
 
 
 ###  Generated by DynaMat Platform — SHPB Contextual Validity Metrics

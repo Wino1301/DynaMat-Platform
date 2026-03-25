@@ -99,6 +99,42 @@ def generate_annotations(metrics: dict[str, MetricValue]) -> tuple[list[str], li
     if not math.isnan(atr) and atr > T.ATR_MODERATE:
         diagnostic.append("SignificantThermalSoftening")
 
+    # VelocityMismatch: VCI_vel outside acceptable band
+    vci_vel = v("VCI_vel")
+    if not math.isnan(vci_vel):
+        if not (T.VCI_VEL_ACCEPTABLE_LOW <= vci_vel <= T.VCI_VEL_ACCEPTABLE_HIGH):
+            diagnostic.append("VelocityMismatch")
+
+    # ContactLoss: CPI < 0.95 (specimen separated from transmission bar)
+    cpi = v("CPI")
+    if not math.isnan(cpi) and cpi < T.CPI_BRIEF_SEPARATION:
+        diagnostic.append("ContactLoss")
+
+    # NoisyHardeningRate: WHR_SNR < 5 dB
+    whr_snr = v("WHR_SNR")
+    if not math.isnan(whr_snr) and whr_snr < T.WHR_SNR_ACCEPTABLE:
+        diagnostic.append("NoisyHardeningRate")
+
+    # EnergyMethodDisagreement: ECC < 0.90
+    ecc = v("ECC")
+    if not math.isnan(ecc) and ecc < T.ECC_ACCEPTABLE:
+        diagnostic.append("EnergyMethodDisagreement")
+
+    # PowerDensityDisagreement: PDC < 0.80
+    pdc = v("PDC")
+    if not math.isnan(pdc) and pdc < T.PDC_ACCEPTABLE:
+        diagnostic.append("PowerDensityDisagreement")
+
+    # HardeningRateDisagreement: WHR_CCC < 0.70
+    whr_ccc = v("WHR_CCC")
+    if not math.isnan(whr_ccc) and whr_ccc < T.WHR_CCC_ACCEPTABLE:
+        diagnostic.append("HardeningRateDisagreement")
+
+    # VelocityStrainRateInconsistency: VDC ≥ 0.25
+    vdc = v("VDC")
+    if not math.isnan(vdc) and vdc >= T.VDC_ACCEPTABLE:
+        diagnostic.append("VelocityStrainRateInconsistency")
+
     # =========================================================================
     # Fitness Annotations (positive labels)
     # =========================================================================
@@ -144,14 +180,32 @@ def generate_annotations(metrics: dict[str, MetricValue]) -> tuple[list[str], li
         if T.E_BAL_LOW <= e_bal <= T.E_BAL_HIGH and T.MCI_LOW <= mci <= T.MCI_HIGH:
             fitness.append("ConsistentConservation")
 
+    # ValidForEnergyAnalysis: ECC ≥ 0.90, CPI = 1.0
+    ecc_val = v("ECC")
+    cpi_val = v("CPI")
+    if not math.isnan(ecc_val) and ecc_val >= T.ECC_ACCEPTABLE:
+        if math.isnan(cpi_val) or cpi_val >= T.CPI_MAINTAINED:
+            fitness.append("ValidForEnergyAnalysis")
+
+    # ValidForHardeningAnalysis: WHR_CCC ≥ 0.70, WHR_SNR ≥ 5 dB
+    whr_ccc_val = v("WHR_CCC")
+    whr_snr_val = v("WHR_SNR")
+    if (not math.isnan(whr_ccc_val) and whr_ccc_val >= T.WHR_CCC_ACCEPTABLE and
+            not math.isnan(whr_snr_val) and whr_snr_val >= T.WHR_SNR_ACCEPTABLE):
+        fitness.append("ValidForHardeningAnalysis")
+
     # HighConfidenceForJC: composite of multiple conditions
     has_plastic_flow = "ValidForPlasticFlow" in fitness
     has_rate = "ValidForRateSensitivity" in fitness
+    has_hardening = "ValidForHardeningAnalysis" in fitness
     gdi_ok = not math.isnan(gdi) and T.GDI_OPTIMAL_LOW <= gdi <= T.GDI_OPTIMAL_HIGH
     svc_ok = not math.isnan(svc) and T.SVC_LOW <= svc <= T.SVC_HIGH
     e_bal_ok = not math.isnan(e_bal) and T.E_BAL_LOW <= e_bal <= T.E_BAL_HIGH
 
     if has_plastic_flow and has_rate and gdi_ok and svc_ok and e_bal_ok:
         fitness.append("HighConfidenceForJC")
+        # Enhanced confidence: also validate derived-series quality
+        if has_hardening and "ValidForEnergyAnalysis" in fitness:
+            fitness.append("HighConfidenceForJC_Enhanced")
 
     return fitness, diagnostic

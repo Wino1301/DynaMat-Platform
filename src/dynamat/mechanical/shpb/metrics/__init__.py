@@ -20,11 +20,14 @@ from .stage_2_preconditions import (
 from .stage_3_equilibrium import (
     calculate_time_to_equilibrium, calculate_inelastic_onset,
     calculate_equilibrium_yield_ratio, calculate_reverberation_index,
+    calculate_velocity_consistency,
 )
 from .stage_4_science import (
     calculate_plateau_fbc, calculate_strain_rate_cv,
     calculate_reflected_flatness, calculate_concordance,
     calculate_inertia_contribution,
+    calculate_energy_concordance, calculate_power_density_concordance,
+    calculate_whr_concordance, calculate_velocity_deformation_crosscheck,
 )
 from .stage_5_conservation import (
     calculate_energy_balance, calculate_momentum_conservation,
@@ -33,6 +36,7 @@ from .stage_5_conservation import (
 from .stage_6_sanity import (
     calculate_transmitted_snr, check_tail_truncation,
     calculate_adiabatic_temperature_rise,
+    calculate_contact_persistence, calculate_whr_snr,
 )
 from .stage_7_posttest import (
     calculate_volume_conservation, calculate_barreling_index,
@@ -94,11 +98,30 @@ def evaluate_all(
     specimen_diameter_unc: float | None = None,
     final_length_unc: float | None = None,
     final_diameter_unc: float | None = None,
-    # Propagated relative uncertainties from StressStrainCalculator
-    stress_rel_unc: float = 0.0,   # δσ/σ = 2*(Δd/d)
-    strain_rel_unc: float = 0.0,   # δε/ε = Δh/h
+    # Propagated relative uncertainties from StressStrainCalculator.
+    # These already include bar E, bar c, bar A, specimen A/L, and gauge terms.
+    stress_rel_unc: float = 0.0,
+    strain_rel_unc: float = 0.0,
+    strain_rate_rel_unc: float = 0.0,
+    velocity_rel_unc: float = 0.0,
+    sed_rel_unc: float = 0.0,
+    power_density_rel_unc: float = 0.0,
+    whr_rel_unc: float = 0.0,
+    temp_rise_rel_unc: float = 0.0,
+    # Derived-series arrays (from StressStrainCalculator, optional)
+    sed_1w: np.ndarray | None = None,
+    sed_3w: np.ndarray | None = None,
+    power_density_1w: np.ndarray | None = None,
+    power_density_3w: np.ndarray | None = None,
+    whr_1w: np.ndarray | None = None,
+    whr_3w: np.ndarray | None = None,
+    output_face_velocity: np.ndarray | None = None,
+    deformation_velocity: np.ndarray | None = None,
+    # Striker velocity (independently measured, e.g., timing gates)
+    striker_velocity: float | None = None,
+    striker_velocity_unc: float | None = None,
 ) -> MetricsResult:
-    """Evaluate all 29 contextual validity metrics for an SHPB test.
+    """Evaluate all contextual validity metrics for an SHPB test.
 
     Stages are evaluated in order with early abort on critical failures.
     Returns a MetricsResult with all computed metrics and annotations.
@@ -179,6 +202,11 @@ def evaluate_all(
             t_eq_val, specimen_length, specimen_wave_speed,
             specimen_elastic_modulus, specimen_density,
         ))
+        add(calculate_velocity_consistency(
+            aligned_incident, bar_wave_speed,
+            striker_velocity, striker_velocity_unc,
+            velocity_rel_unc,
+        ))
         stages_completed = 4
 
     # =========================================================================
@@ -198,7 +226,25 @@ def evaluate_all(
         add(calculate_inertia_contribution(
             strain_rate_1w, stress_1w, time, science_window,
             specimen_density, specimen_diameter, specimen_length,
-            stress_rel_unc, strain_rel_unc,
+            stress_rel_unc, strain_rate_rel_unc,
+        ))
+
+        # Derived-series concordance metrics (Stage 4)
+        add(calculate_energy_concordance(
+            sed_1w, sed_3w, science_window,
+            sed_rel_unc,
+        ))
+        add(calculate_power_density_concordance(
+            power_density_1w, power_density_3w, science_window,
+            power_density_rel_unc,
+        ))
+        add(calculate_whr_concordance(
+            whr_1w, whr_3w, science_window,
+            whr_rel_unc,
+        ))
+        add(calculate_velocity_deformation_crosscheck(
+            deformation_velocity, strain_rate_1w, specimen_length,
+            science_window, velocity_rel_unc,
         ))
         stages_completed = 5
 
@@ -222,7 +268,7 @@ def evaluate_all(
             inc_pulse, ref_pulse, trs_pulse,
             stress_1w_pulse, strain_1w_pulse, specimen_area, specimen_length,
             bar_area, bar_wave_speed, bar_elastic_modulus, time_pulse,
-            stress_rel_unc, strain_rel_unc,
+            sed_rel_unc,
         )
         add(e_bal_metric)
 
@@ -240,13 +286,12 @@ def evaluate_all(
         e_trs = e_ctx.get('E_trs', 0.0)
         w_spec = e_ctx.get('W_spec', 0.0)
 
-        add(calculate_energy_absorption(e_inc, w_spec,
-                                        stress_rel_unc, strain_rel_unc))
+        add(calculate_energy_absorption(e_inc, w_spec, sed_rel_unc))
 
         kei_metric = calculate_kinetic_energy_index(
             inc_pulse, ref_pulse, trs_pulse,
             bar_wave_speed, specimen_density, specimen_area, specimen_length, w_spec,
-            stress_rel_unc, strain_rel_unc,
+            sed_rel_unc,
         )
         add(kei_metric)
 
@@ -266,9 +311,15 @@ def evaluate_all(
             stress_1w[pulse_start_idx:pulse_end_idx] if stress_1w is not None else None,
             strain_1w[pulse_start_idx:pulse_end_idx] if strain_1w is not None else None,
             specimen_density, specimen_specific_heat,
-            stress_rel_unc=stress_rel_unc,
-            strain_rel_unc=strain_rel_unc,
+            temp_rise_rel_unc=temp_rise_rel_unc,
         ))
+
+        # Derived-series sanity metrics (Stage 6)
+        add(calculate_contact_persistence(
+            output_face_velocity, pulse_start_idx, pulse_end_idx,
+            velocity_rel_unc,
+        ))
+        add(calculate_whr_snr(whr_1w, science_window))
         stages_completed = 7
 
     # =========================================================================

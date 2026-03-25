@@ -82,8 +82,7 @@ def calculate_energy_balance(
     bar_wave_speed: float,
     bar_elastic_modulus: float,
     time: np.ndarray,
-    stress_rel_unc: float = 0.0,
-    strain_rel_unc: float = 0.0,
+    sed_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute E_bal: (E_ref + E_trs + W_spec) / E_inc.
 
@@ -121,11 +120,11 @@ def calculate_energy_balance(
 
     e_bal = (e_ref + e_trs + w_spec) / e_inc
 
-    # Only W_spec carries calculator uncertainty; wave energies from raw pulses
+    # Only W_spec carries calculator uncertainty; wave energies from raw pulses.
+    # sed_rel_unc already includes true stress + true strain + bar terms.
     uncertainty = None
-    if stress_rel_unc > 0 or strain_rel_unc > 0:
-        work_rel = math.sqrt(stress_rel_unc**2 + strain_rel_unc**2)
-        uncertainty = (w_spec * work_rel) / e_inc if e_inc > 0 else None
+    if sed_rel_unc > 0:
+        uncertainty = (w_spec * sed_rel_unc) / e_inc if e_inc > 0 else None
 
     return MetricValue(
         name="E_bal", value=e_bal, unit=None,
@@ -204,8 +203,7 @@ def calculate_momentum_conservation(
 def calculate_energy_absorption(
     e_inc: float,
     w_spec: float,
-    stress_rel_unc: float = 0.0,
-    strain_rel_unc: float = 0.0,
+    sed_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute EAE: W_specimen / E_incident.
 
@@ -222,11 +220,11 @@ def calculate_energy_absorption(
 
     eae = w_spec / e_inc
 
-    # EAE = W_spec/E_inc — only numerator (W_spec) has calculator uncertainty
+    # EAE = W_spec/E_inc — only numerator (W_spec) has calculator uncertainty.
+    # sed_rel_unc already includes true stress + true strain + bar terms.
     uncertainty = None
-    if stress_rel_unc > 0 or strain_rel_unc > 0:
-        work_rel = math.sqrt(stress_rel_unc**2 + strain_rel_unc**2)
-        uncertainty = eae * work_rel
+    if sed_rel_unc > 0:
+        uncertainty = eae * sed_rel_unc
 
     return MetricValue(
         name="EAE", value=eae, unit=None,
@@ -244,8 +242,7 @@ def calculate_kinetic_energy_index(
     specimen_area: float,
     specimen_length: float,
     w_spec: float,
-    stress_rel_unc: float = 0.0,
-    strain_rel_unc: float = 0.0,
+    sed_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute KEI: KE_residual / W_specimen.
 
@@ -274,11 +271,11 @@ def calculate_kinetic_energy_index(
 
     kei = abs(ke / w_spec) if w_spec != 0 else float('nan')
 
-    # KEI = KE/W_spec — only denominator (W_spec) has calculator uncertainty
+    # KEI = KE/W_spec — only denominator (W_spec) has calculator uncertainty.
+    # sed_rel_unc already includes true stress + true strain + bar terms.
     uncertainty = None
-    if stress_rel_unc > 0 or strain_rel_unc > 0:
-        work_rel = math.sqrt(stress_rel_unc**2 + strain_rel_unc**2)
-        uncertainty = kei * work_rel
+    if sed_rel_unc > 0:
+        uncertainty = kei * sed_rel_unc
 
     return MetricValue(
         name="KEI", value=kei, unit=None,

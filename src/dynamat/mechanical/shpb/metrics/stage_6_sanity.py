@@ -1,7 +1,8 @@
-"""Stage 6 — Global Sanity: SNR_trs, Tail Truncation, ATR.
+"""Stage 6 — Global Sanity: SNR_trs, Tail Truncation, ATR, CPI, WHR_SNR.
 
 Broad sanity checks including transmitted signal quality, signal completeness,
-and adiabatic temperature rise estimation.
+adiabatic temperature rise estimation, contact persistence, and work hardening
+rate noise diagnostics.
 """
 
 import math
@@ -125,8 +126,7 @@ def calculate_adiabatic_temperature_rise(
     specimen_density: float | None,
     specimen_specific_heat: float | None,
     taylor_quinney_beta: float = T.TAYLOR_QUINNEY_BETA,
-    stress_rel_unc: float = 0.0,
-    strain_rel_unc: float = 0.0,
+    temp_rise_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute ATR: estimated adiabatic temperature rise (K).
 
@@ -168,13 +168,138 @@ def calculate_adiabatic_temperature_rise(
     rho_kg_m3 = specimen_density  # already in kg/m³
     delta_t = taylor_quinney_beta * plastic_work_pa / (rho_kg_m3 * specimen_specific_heat)
 
-    # Combine work integral uncertainty with Taylor-Quinney β uncertainty (~10%)
-    beta_rel_unc = 0.1
-    work_rel = math.sqrt(stress_rel_unc**2 + strain_rel_unc**2)
-    total_rel = math.sqrt(work_rel**2 + beta_rel_unc**2)
+    # temp_rise_rel_unc from calculator already includes SED + density + Cp terms.
+    # It does NOT include Taylor-Quinney β uncertainty — β is treated as exact
+    # (model assumption) in the calculator, consistent with standard practice.
+    uncertainty = delta_t * temp_rise_rel_unc if temp_rise_rel_unc > 0 else None
 
     return MetricValue(
         name="ATR", value=delta_t, unit="unit:K",
         assessment="Informational", stage=6, category="DeformationMode",
-        uncertainty=delta_t * total_rel,
+        uncertainty=uncertainty,
+    )
+
+
+def calculate_contact_persistence(
+    output_face_velocity: np.ndarray | None,
+    pulse_start_idx: int,
+    pulse_end_idx: int,
+    velocity_rel_unc: float = 0.0,
+) -> MetricValue:
+    """Compute CPI: fraction of pulse window where output face velocity ≥ 0.
+
+    In compression, the specimen must maintain contact with the transmission
+    bar. Negative output face velocity indicates specimen-bar separation,
+    which invalidates the transmitted pulse and all stress calculations.
+
+    Uncertainty is reported as the fraction of points where |v₂| falls
+    within measurement noise of zero (ambiguous contact).
+
+    References:
+        Lifshitz & Leber (1994), Int. J. Impact Eng. 15(6).
+        Song & Chen (2004), Exp. Mechanics 44(3).
+        Frew, Forrestal & Chen (2002), J. Appl. Mechanics 69(4).
+    """
+    if output_face_velocity is None or len(output_face_velocity) == 0:
+        return MetricValue(
+            name="CPI", value=float('nan'), unit=None,
+            assessment="Skipped", stage=6, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="No output face velocity data",
+        )
+
+    v2 = output_face_velocity[pulse_start_idx:pulse_end_idx]
+    n = len(v2)
+    if n < 10:
+        return MetricValue(
+            name="CPI", value=float('nan'), unit=None,
+            assessment="Skipped", stage=6, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Insufficient pulse data",
+        )
+
+    cpi = float(np.sum(v2 >= 0) / n)
+
+    # Uncertainty: fraction of ambiguous points (|v₂| within noise of zero)
+    uncertainty = None
+    if velocity_rel_unc > 0:
+        peak_v2 = np.max(np.abs(v2))
+        if peak_v2 > 0:
+            noise_threshold = velocity_rel_unc * peak_v2
+            ambiguous = np.sum(np.abs(v2) < noise_threshold)
+            uncertainty = float(ambiguous / n)
+
+    return MetricValue(
+        name="CPI", value=cpi, unit=None,
+        assessment=T.assess_cpi(cpi), stage=6, category="DerivedSeriesQuality",
+        uncertainty=uncertainty,
+        context={"n_points": n},
+    )
+
+
+def calculate_whr_snr(
+    whr_1w: np.ndarray | None,
+    science_window: 'ScienceWindow | None',
+) -> MetricValue:
+    """Compute WHR_SNR: signal-to-noise ratio of work hardening rate (dB).
+
+    θ = dσ/dε is a derivative that amplifies noise invisible in stress-strain.
+    Low WHR_SNR flags base-data quality issues that reveal themselves only
+    in the derivative — critical for Kocks-Mecking analysis and JC-PINN
+    hardening parameter extraction.
+
+    Method: Low-pass filter θ at 1/10 of science window length, compute
+    SNR = 20 × log₁₀(RMS_filtered / RMS_residual).
+
+    Uncertainty: standard SNR estimator variance ≈ 4.34/√N dB.
+
+    References:
+        Follansbee & Kocks (1988), Acta Metallurgica 36(1).
+        Rusinek & Klepaczko (2001), J. Mech. Phys. Solids 49(7).
+    """
+    # Import ScienceWindow type for the None check
+    from .dataclasses import ScienceWindow as _SW
+
+    if science_window is None or whr_1w is None:
+        return MetricValue(
+            name="WHR_SNR", value=float('nan'), unit="unit:DeciB",
+            assessment="Skipped", stage=6, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Missing WHR data or science window",
+        )
+
+    theta = whr_1w[science_window.start_idx:science_window.end_idx]
+    n = len(theta)
+    if n < 20:
+        return MetricValue(
+            name="WHR_SNR", value=float('nan'), unit="unit:DeciB",
+            assessment="Skipped", stage=6, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Insufficient data in window",
+        )
+
+    # Low-pass filter: moving average with window = N/10
+    kernel_size = max(3, n // 10)
+    kernel = np.ones(kernel_size) / kernel_size
+    # Pad to preserve length (reflect mode avoids edge artifacts)
+    padded = np.pad(theta, (kernel_size // 2, kernel_size // 2), mode='reflect')
+    filtered = np.convolve(padded, kernel, mode='valid')[:n]
+
+    residual = theta - filtered
+
+    rms_signal = math.sqrt(np.mean(filtered**2))
+    rms_noise = math.sqrt(np.mean(residual**2))
+
+    if rms_noise <= 0:
+        # Perfect signal — cap at 100 dB
+        snr_db = 100.0
+    elif rms_signal <= 0:
+        snr_db = 0.0
+    else:
+        snr_db = 20.0 * math.log10(rms_signal / rms_noise)
+
+    # Statistical estimator uncertainty: 4.34/sqrt(N) dB
+    uncertainty = 4.34 / math.sqrt(n)
+
+    return MetricValue(
+        name="WHR_SNR", value=snr_db, unit="unit:DeciB",
+        assessment=T.assess_whr_snr(snr_db), stage=6, category="DerivedSeriesQuality",
+        uncertainty=uncertainty,
+        context={"n_points": n, "kernel_size": kernel_size},
     )

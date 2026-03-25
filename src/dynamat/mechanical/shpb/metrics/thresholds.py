@@ -86,6 +86,42 @@ SVC_LOW = 0.90
 SVC_HIGH = 1.10
 
 # =============================================================================
+# Stage 3: Velocity Consistency (new — derived-series metrics)
+# =============================================================================
+VCI_VEL_GOOD_LOW = 0.95
+VCI_VEL_GOOD_HIGH = 1.05
+VCI_VEL_ACCEPTABLE_LOW = 0.90
+VCI_VEL_ACCEPTABLE_HIGH = 1.10
+
+# =============================================================================
+# Stage 4: Derived-Series Concordance (new)
+# =============================================================================
+# Energy Concordance — integration smooths noise, same bounds as stress CCC
+ECC_PASS = 0.95
+ECC_ACCEPTABLE = 0.90
+
+# Power Density Concordance — multiplicative noise amplification, relaxed
+PDC_PASS = 0.90
+PDC_ACCEPTABLE = 0.80
+
+# Work Hardening Rate Concordance — derivative amplifies noise, most relaxed
+WHR_CCC_PASS = 0.85
+WHR_CCC_ACCEPTABLE = 0.70
+
+# Velocity-Deformation Cross-check — NRMSE, same as stress NRMSE
+VDC_PASS = 0.15
+VDC_ACCEPTABLE = 0.25
+
+# =============================================================================
+# Stage 6: Derived-Series Sanity (new)
+# =============================================================================
+CPI_MAINTAINED = 1.0
+CPI_BRIEF_SEPARATION = 0.95
+
+WHR_SNR_GOOD = 10.0       # dB
+WHR_SNR_ACCEPTABLE = 5.0  # dB
+
+# =============================================================================
 # Taylor-Quinney coefficient
 # =============================================================================
 TAYLOR_QUINNEY_BETA = 0.9
@@ -280,3 +316,70 @@ def assess_sri(value: float) -> str:
         return "LatePulseContaminationRisk"
     else:
         return "SecondaryReflectionOverlap"
+
+
+# =============================================================================
+# Derived-Series Metric Assessors
+# =============================================================================
+
+def assess_vci_vel(value: float) -> str:
+    if VCI_VEL_GOOD_LOW <= value <= VCI_VEL_GOOD_HIGH:
+        return "Good"
+    elif VCI_VEL_ACCEPTABLE_LOW <= value <= VCI_VEL_ACCEPTABLE_HIGH:
+        return "Acceptable"
+    else:
+        return "VelocityMismatch"
+
+
+def assess_ecc(value: float) -> str:
+    if value >= ECC_PASS:
+        return "HighTrust"
+    elif value >= ECC_ACCEPTABLE:
+        return "Acceptable"
+    else:
+        return "Poor"
+
+
+def assess_pdc(value: float) -> str:
+    if value >= PDC_PASS:
+        return "Good"
+    elif value >= PDC_ACCEPTABLE:
+        return "Acceptable"
+    else:
+        return "Poor"
+
+
+def assess_whr_ccc(value: float) -> str:
+    if value >= WHR_CCC_PASS:
+        return "Good"
+    elif value >= WHR_CCC_ACCEPTABLE:
+        return "Acceptable"
+    else:
+        return "Poor"
+
+
+def assess_vdc(value: float) -> str:
+    if value < VDC_PASS:
+        return "Good"
+    elif value < VDC_ACCEPTABLE:
+        return "Acceptable"
+    else:
+        return "SignificantDisagreement"
+
+
+def assess_cpi(value: float) -> str:
+    if value >= CPI_MAINTAINED:
+        return "ContactMaintained"
+    elif value >= CPI_BRIEF_SEPARATION:
+        return "BriefSeparation"
+    else:
+        return "LossOfContact"
+
+
+def assess_whr_snr(value: float) -> str:
+    if value >= WHR_SNR_GOOD:
+        return "Good"
+    elif value >= WHR_SNR_ACCEPTABLE:
+        return "Acceptable"
+    else:
+        return "Noisy"

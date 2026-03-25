@@ -1,4 +1,4 @@
-"""Stage 3 — Equilibrium & Timing: T_eq, EYR, REI.
+"""Stage 3 — Equilibrium & Timing: T_eq, EYR, REI, VCI_vel.
 
 Computed from pulse detection output and force balance time series.
 """
@@ -290,4 +290,78 @@ def calculate_reverberation_index(
         name="REI", value=rei, unit=None,
         assessment=T.assess_rei(rei), stage=3, category="StructuralEquilibrium",
         context={"n_actual": n_actual, "n_required": n_required},
+    )
+
+
+def calculate_velocity_consistency(
+    aligned_incident: np.ndarray,
+    bar_wave_speed: float,
+    striker_velocity: float | None,
+    striker_velocity_unc: float | None = None,
+    velocity_rel_unc: float = 0.0,
+) -> MetricValue:
+    """Compute VCI_vel: velocity consistency between incident pulse and striker.
+
+    Compares the estimated bar particle velocity (from 90% of peak incident
+    strain × bar wave speed) against the independently gate-measured striker
+    velocity.
+
+        VCI_vel = (c_b × 0.9 × max(ε_i)) / v_striker
+
+    The 0.9 factor compensates for the typical overshoot at the pulse leading
+    edge, giving a better estimate of the steady-state particle velocity.
+
+    References:
+        Gray (2000) "Classic Split-Hopkinson Pressure Bar Testing", ASM Vol. 8.
+        Ramesh (2008), Springer Handbook of Experimental Solid Mechanics, Ch. 33.
+
+    Args:
+        aligned_incident: Aligned incident pulse (dimensionless strain).
+        bar_wave_speed: Bar elastic wave speed (m/s).
+        striker_velocity: Gate-measured striker velocity (m/s), or None to skip.
+        striker_velocity_unc: Absolute uncertainty of striker velocity (m/s).
+        velocity_rel_unc: Relative uncertainty of velocity (includes bar c + gauge).
+    """
+    if striker_velocity is None or striker_velocity <= 0:
+        return MetricValue(
+            name="VCI_vel", value=float('nan'), unit=None,
+            assessment="Skipped", stage=3, category="VelocityConsistency",
+            skipped=True, skip_reason="Striker velocity not provided",
+        )
+
+    if aligned_incident is None or len(aligned_incident) < 10:
+        return MetricValue(
+            name="VCI_vel", value=float('nan'), unit=None,
+            assessment="Skipped", stage=3, category="VelocityConsistency",
+            skipped=True, skip_reason="Insufficient incident data",
+        )
+
+    peak_strain = float(np.max(np.abs(aligned_incident)))
+    if peak_strain <= 0:
+        return MetricValue(
+            name="VCI_vel", value=float('nan'), unit=None,
+            assessment="Skipped", stage=3, category="VelocityConsistency",
+            skipped=True, skip_reason="Zero incident amplitude",
+        )
+
+    # Estimated particle velocity from 90% of peak incident strain
+    v_estimated = bar_wave_speed * 0.9 * peak_strain
+    vci_vel = v_estimated / striker_velocity
+
+    # Uncertainty: δVCI/VCI = sqrt(velocity_rel² + (δv_s/v_s)²)
+    # velocity_rel_unc already includes bar c + gauge terms from calculator
+    uncertainty = None
+    terms = 0.0
+    if velocity_rel_unc > 0:
+        terms += velocity_rel_unc ** 2
+    if striker_velocity_unc is not None and striker_velocity_unc > 0:
+        terms += (striker_velocity_unc / striker_velocity) ** 2
+    if terms > 0:
+        uncertainty = vci_vel * math.sqrt(terms)
+
+    return MetricValue(
+        name="VCI_vel", value=vci_vel, unit=None,
+        assessment=T.assess_vci_vel(vci_vel), stage=3, category="VelocityConsistency",
+        context={"v_estimated_m_s": v_estimated, "v_striker_m_s": striker_velocity},
+        uncertainty=uncertainty,
     )

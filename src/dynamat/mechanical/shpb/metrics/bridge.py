@@ -234,9 +234,17 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
             return val.get('uncertainty')
         return None
 
-    # Propagated relative uncertainties from StressStrainCalculator
-    stress_rel_unc = results.get('relative_uncertainty_stress', 0.0) or 0.0
-    strain_rel_unc = results.get('relative_uncertainty_strain', 0.0) or 0.0
+    # Propagated relative uncertainties from StressStrainCalculator.
+    # These scalars already include bar E, bar c, bar A, specimen A/L,
+    # and gauge conversion terms — no RSS derivation needed downstream.
+    stress_rel_unc = results_raw.get('relative_uncertainty_stress', 0.0) or 0.0
+    strain_rel_unc = results_raw.get('relative_uncertainty_strain', 0.0) or 0.0
+    strain_rate_rel_unc = results_raw.get('relative_uncertainty_strain_rate', 0.0) or 0.0
+    velocity_rel_unc = results_raw.get('relative_uncertainty_velocity', 0.0) or 0.0
+    sed_rel_unc = results_raw.get('relative_uncertainty_sed', 0.0) or 0.0
+    power_density_rel_unc = results_raw.get('relative_uncertainty_power_density', 0.0) or 0.0
+    whr_rel_unc = results_raw.get('relative_uncertainty_whr', 0.0) or 0.0
+    temp_rise_rel_unc = results_raw.get('relative_uncertainty_temp_rise', 0.0) or 0.0
 
     import numpy as np
 
@@ -302,6 +310,23 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         'final_diameter_unc': final_diameter_unc,
         'stress_rel_unc': stress_rel_unc,
         'strain_rel_unc': strain_rel_unc,
+        'strain_rate_rel_unc': strain_rate_rel_unc,
+        'velocity_rel_unc': velocity_rel_unc,
+        'sed_rel_unc': sed_rel_unc,
+        'power_density_rel_unc': power_density_rel_unc,
+        'whr_rel_unc': whr_rel_unc,
+        'temp_rise_rel_unc': temp_rise_rel_unc,
+        # Derived-series arrays (from StressStrainCalculator)
+        'sed_1w': _result_to_si('strain_energy_density_1w'),
+        'sed_3w': _result_to_si('strain_energy_density_3w'),
+        'power_density_1w': _result_to_si('power_density_1w'),
+        'power_density_3w': _result_to_si('power_density_3w'),
+        'whr_1w': _result_to_si('work_hardening_rate_1w'),
+        'whr_3w': _result_to_si('work_hardening_rate_3w'),
+        'output_face_velocity': results_raw.get('output_face_velocity'),
+        'deformation_velocity': results_raw.get('deformation_velocity'),
+        'striker_velocity': getattr(state, 'striker_velocity', None),
+        'striker_velocity_unc': getattr(state, 'striker_velocity_unc', None),
     }
 
 

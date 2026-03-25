@@ -1,4 +1,7 @@
-"""Stage 4 — Science Window Metrics: FBC, SRCV, RPFI, CCC, NRMSE, ISC.
+"""Stage 4 — Science Window Metrics.
+
+Original: FBC, SRCV, RPFI, CCC, NRMSE, ISC.
+Derived-series: ECC, PDC, WHR_CCC, VDC.
 
 All metrics computed within the 15%-85% pulse duration science window.
 """
@@ -226,7 +229,7 @@ def calculate_inertia_contribution(
     specimen_diameter: float,
     specimen_length: float,
     stress_rel_unc: float = 0.0,
-    strain_rel_unc: float = 0.0,
+    strain_rate_rel_unc: float = 0.0,
 ) -> MetricValue:
     """Compute ISC: max inertia stress contribution within science window.
 
@@ -291,13 +294,260 @@ def calculate_inertia_contribution(
     isc_ratio = sigma_inertia_mpa[valid] / stress[valid]
     isc_max = float(np.max(isc_ratio))
 
-    # Propagate uncertainty: σ_inertia ∝ ε̈ (strain_rel_unc), σ_measured (stress_rel_unc)
+    # Propagate uncertainty: σ_inertia ∝ ε̈ (strain_rate_rel_unc), σ_measured (stress_rel_unc)
     uncertainty = None
-    if stress_rel_unc > 0 or strain_rel_unc > 0:
-        uncertainty = isc_max * math.sqrt(strain_rel_unc**2 + stress_rel_unc**2)
+    if stress_rel_unc > 0 or strain_rate_rel_unc > 0:
+        uncertainty = isc_max * math.sqrt(strain_rate_rel_unc**2 + stress_rel_unc**2)
 
     return MetricValue(
         name="ISC", value=isc_max, unit=None,
         assessment=T.assess_isc(isc_max), stage=4, category="Conservation",
+        uncertainty=uncertainty,
+    )
+
+
+# =============================================================================
+# Shared helper: Lin's Concordance Correlation Coefficient
+# =============================================================================
+
+def _compute_ccc(a: np.ndarray, b: np.ndarray) -> float:
+    """Compute Lin's Concordance Correlation Coefficient between two arrays.
+
+    CCC = 2*r*sd_a*sd_b / (sd_a² + sd_b² + (mu_a - mu_b)²)
+
+    Returns 0.0 when either array has zero variance or NaN correlation.
+    """
+    mu_a, mu_b = np.mean(a), np.mean(b)
+    sd_a, sd_b = np.std(a), np.std(b)
+
+    if sd_a <= 0 or sd_b <= 0:
+        return 0.0
+
+    r = np.corrcoef(a, b)[0, 1]
+    if math.isnan(r):
+        return 0.0
+
+    return (2.0 * r * sd_a * sd_b) / (sd_a**2 + sd_b**2 + (mu_a - mu_b)**2)
+
+
+def _fisher_se(ccc: float, n: int) -> float | None:
+    """Approximate standard error of CCC via Fisher z-transform.
+
+    SE(CCC) ≈ (1 - CCC²) / sqrt(N - 2)
+
+    Returns None if N < 4 (insufficient for estimation).
+    """
+    if n < 4:
+        return None
+    return (1.0 - ccc**2) / math.sqrt(n - 2)
+
+
+# =============================================================================
+# Derived-series concordance metrics
+# =============================================================================
+
+def calculate_energy_concordance(
+    sed_1w: np.ndarray | None,
+    sed_3w: np.ndarray | None,
+    science_window: ScienceWindow,
+    sed_rel_unc: float = 0.0,
+) -> MetricValue:
+    """Compute ECC: Lin's CCC between SED_1w and SED_3w in science window.
+
+    Validates strain_energy_density, total_absorbed_energy, and
+    specific_energy_absorption series.  Integration smooths noise,
+    so bounds match stress CCC.
+
+    References:
+        Song & Chen (2005), Exp. Mechanics 45(4) — energy balance.
+        Chen & Song (2011), §4.3 — energy partition analysis.
+    """
+    if science_window is None or sed_1w is None or sed_3w is None:
+        return MetricValue(
+            name="ECC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Missing SED data or science window",
+        )
+
+    s1 = sed_1w[science_window.start_idx:science_window.end_idx]
+    s3 = sed_3w[science_window.start_idx:science_window.end_idx]
+
+    if len(s1) < 10 or len(s3) < 10:
+        return MetricValue(
+            name="ECC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Insufficient data in window",
+        )
+
+    ecc = _compute_ccc(s1, s3)
+    n = len(s1)
+
+    # Statistical uncertainty via Fisher z-transform
+    uncertainty = _fisher_se(ecc, n)
+
+    return MetricValue(
+        name="ECC", value=ecc, unit=None,
+        assessment=T.assess_ecc(ecc), stage=4, category="DerivedSeriesQuality",
+        uncertainty=uncertainty,
+        context={"n_points": n, "input_sed_rel_unc": sed_rel_unc},
+    )
+
+
+def calculate_power_density_concordance(
+    power_density_1w: np.ndarray | None,
+    power_density_3w: np.ndarray | None,
+    science_window: ScienceWindow,
+    power_density_rel_unc: float = 0.0,
+) -> MetricValue:
+    """Compute PDC: Lin's CCC between P_1w and P_3w in science window.
+
+    Validates power_density series.  P = σ × ε̇ amplifies disagreements
+    in both stress and strain rate multiplicatively, so bounds are
+    relaxed relative to stress CCC.
+
+    References:
+        Wright (2002), The Mechanics of Adiabatic Shear Bands, Ch. 2.
+        Zerilli & Armstrong (1987), J. Appl. Phys. 61(5).
+    """
+    if science_window is None or power_density_1w is None or power_density_3w is None:
+        return MetricValue(
+            name="PDC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Missing power density data or science window",
+        )
+
+    p1 = power_density_1w[science_window.start_idx:science_window.end_idx]
+    p3 = power_density_3w[science_window.start_idx:science_window.end_idx]
+
+    if len(p1) < 10 or len(p3) < 10:
+        return MetricValue(
+            name="PDC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Insufficient data in window",
+        )
+
+    pdc = _compute_ccc(p1, p3)
+    n = len(p1)
+
+    uncertainty = _fisher_se(pdc, n)
+
+    return MetricValue(
+        name="PDC", value=pdc, unit=None,
+        assessment=T.assess_pdc(pdc), stage=4, category="DerivedSeriesQuality",
+        uncertainty=uncertainty,
+        context={"n_points": n, "input_power_rel_unc": power_density_rel_unc},
+    )
+
+
+def calculate_whr_concordance(
+    whr_1w: np.ndarray | None,
+    whr_3w: np.ndarray | None,
+    science_window: ScienceWindow,
+    whr_rel_unc: float = 0.0,
+) -> MetricValue:
+    """Compute WHR_CCC: Lin's CCC between θ_1w and θ_3w in science window.
+
+    Validates work_hardening_rate series.  θ = dσ/dε is a derivative
+    that amplifies 1w/3w differences invisible in stress, so bounds
+    are the most relaxed of the concordance family.
+
+    References:
+        Kocks & Mecking (2003), Prog. Mater. Sci. 48(3), pp. 171–273.
+        Follansbee & Kocks (1988), Acta Metallurgica 36(1).
+    """
+    if science_window is None or whr_1w is None or whr_3w is None:
+        return MetricValue(
+            name="WHR_CCC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Missing WHR data or science window",
+        )
+
+    w1 = whr_1w[science_window.start_idx:science_window.end_idx]
+    w3 = whr_3w[science_window.start_idx:science_window.end_idx]
+
+    if len(w1) < 10 or len(w3) < 10:
+        return MetricValue(
+            name="WHR_CCC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Insufficient data in window",
+        )
+
+    whr_ccc = _compute_ccc(w1, w3)
+    n = len(w1)
+
+    uncertainty = _fisher_se(whr_ccc, n)
+
+    return MetricValue(
+        name="WHR_CCC", value=whr_ccc, unit=None,
+        assessment=T.assess_whr_ccc(whr_ccc), stage=4, category="DerivedSeriesQuality",
+        uncertainty=uncertainty,
+        context={"n_points": n, "input_whr_rel_unc": whr_rel_unc},
+    )
+
+
+def calculate_velocity_deformation_crosscheck(
+    deformation_velocity: np.ndarray | None,
+    strain_rate_1w: np.ndarray | None,
+    specimen_length: float,
+    science_window: ScienceWindow,
+    velocity_rel_unc: float = 0.0,
+) -> MetricValue:
+    """Compute VDC: NRMSE between v_def and ε̇_1w × L₀ in science window.
+
+    Cross-validates deformation_velocity (all 3 pulses: c(ε_i − ε_r − ε_t))
+    against 1-wave strain rate × specimen length (reflected only: −2cε_r/L × L).
+    These use independent pulse combinations, so agreement is a genuine
+    cross-check.
+
+    References:
+        Gray (2000), ASM Vol. 8 — independent velocity and strain rate derivations.
+        Chen & Song (2011), Eq. 2.15–2.17.
+    """
+    if (science_window is None or deformation_velocity is None or
+            strain_rate_1w is None):
+        return MetricValue(
+            name="VDC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Missing velocity or strain rate data",
+        )
+
+    if specimen_length <= 0:
+        return MetricValue(
+            name="VDC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Invalid specimen length",
+        )
+
+    v_def = deformation_velocity[science_window.start_idx:science_window.end_idx]
+    sr = strain_rate_1w[science_window.start_idx:science_window.end_idx]
+
+    if len(v_def) < 10 or len(sr) < 10:
+        return MetricValue(
+            name="VDC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Insufficient data in window",
+        )
+
+    # ε̇_1w × L₀ gives velocity from strain-rate domain (m/s)
+    v_from_sr = np.abs(sr) * specimen_length
+
+    mean_ref = np.mean(v_from_sr)
+    if mean_ref <= 0:
+        return MetricValue(
+            name="VDC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=4, category="DerivedSeriesQuality",
+            skipped=True, skip_reason="Zero reference velocity",
+        )
+
+    vdc = float(math.sqrt(np.mean((np.abs(v_def) - v_from_sr)**2)) / mean_ref)
+
+    # Uncertainty: both velocity terms carry independent velocity_rel_unc
+    uncertainty = None
+    if velocity_rel_unc > 0:
+        uncertainty = vdc * math.sqrt(2) * velocity_rel_unc
+
+    return MetricValue(
+        name="VDC", value=vdc, unit=None,
+        assessment=T.assess_vdc(vdc), stage=4, category="DerivedSeriesQuality",
         uncertainty=uncertainty,
     )
