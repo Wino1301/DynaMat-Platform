@@ -54,7 +54,6 @@ from PyQt6.QtWidgets import (
 from ...ontology import OntologyManager, PropertyMetadata, ClassMetadata
 from .widget_factory import WidgetFactory
 from .data_handler import FormDataHandler
-from ..builders.layout_manager import LayoutManager
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +155,8 @@ class FormManager:
 
         # Initialize specialized components
         self.widget_factory = WidgetFactory(ontology_manager)
+        # Lazy import to break circular dependency: core/ must not import builders/ at module level
+        from ..builders.layout_manager import LayoutManager
         self.layout_manager = LayoutManager()
         self.data_handler = FormDataHandler()
 
