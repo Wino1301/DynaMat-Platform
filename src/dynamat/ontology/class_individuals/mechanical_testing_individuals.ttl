@@ -162,24 +162,60 @@ dyn:PulseShaper_Copper_0015in rdf:type owl:NamedIndividual, dyn:PulseShaper ;
     rdfs:label "Copper Pulse Shaper 0.015in"@en ;
     dyn:hasName "Copper Pulse Shaper 0.015 inch"@en ;
     dyn:hasMaterial dyn:CU101 ;
-    dyn:hasThickness "0.381"^^xsd:double ;  # 0.015 inch in mm
-    dyn:hasDiameter "3.0"^^xsd:double ;     # 3 mm diameter
+    dyn:hasThickness [
+        a qudt:QuantityValue ;
+        qudt:numericValue "0.381"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.01"^^xsd:double
+    ] ;
+    dyn:hasDiameter [
+        a qudt:QuantityValue ;
+        qudt:numericValue "3.0"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.01"^^xsd:double
+    ] ;
     dyn:hasDescription "0.015-inch thick copper disc for pulse shaping"@en .
 
 dyn:PulseShaper_Copper_0020in rdf:type owl:NamedIndividual, dyn:PulseShaper ;
     rdfs:label "Copper Pulse Shaper 0.020in"@en ;
     dyn:hasName "Copper Pulse Shaper 0.020 inch"@en ;
     dyn:hasMaterial dyn:CU101 ;
-    dyn:hasThickness "0.508"^^xsd:double ;  # 0.020 inch in mm
-    dyn:hasDiameter "3.0"^^xsd:double ;     # 3 mm diameter
+    dyn:hasThickness [
+        a qudt:QuantityValue ;
+        qudt:numericValue "0.508"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.01"^^xsd:double
+    ] ;
+    dyn:hasDiameter [
+        a qudt:QuantityValue ;
+        qudt:numericValue "3.0"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.01"^^xsd:double
+    ] ;
     dyn:hasDescription "0.020-inch thick copper disc for pulse shaping"@en .
 
 dyn:PulseShaper_Copper_0025in rdf:type owl:NamedIndividual, dyn:PulseShaper ;
     rdfs:label "Copper Pulse Shaper 0.025in"@en ;
     dyn:hasName "Copper Pulse Shaper 0.025 inch"@en ;
     dyn:hasMaterial dyn:CU101 ;
-    dyn:hasThickness "0.635"^^xsd:double ;  # 0.025 inch in mm
-    dyn:hasDiameter "3.0"^^xsd:double ;     # 3 mm diameter
+    dyn:hasThickness [
+        a qudt:QuantityValue ;
+        qudt:numericValue "0.635"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.01"^^xsd:double
+    ] ;
+    dyn:hasDiameter [
+        a qudt:QuantityValue ;
+        qudt:numericValue "3.0"^^xsd:double ;
+        qudt:unit unit:MilliM ;
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.01"^^xsd:double
+    ] ;
     dyn:hasDescription "0.025-inch thick copper disc for pulse shaping"@en .
 
 #################################################################

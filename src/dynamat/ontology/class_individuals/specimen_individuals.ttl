@@ -217,25 +217,29 @@ dyn:Batch_A356_001_CastMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatchI
         a qudt:QuantityValue ;
         qudt:numericValue "700.0"^^xsd:double ;
         qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint
+        qudt:hasQuantityKind qkdv:MeltingPoint ;
+        qudt:standardUncertainty "5.0"^^xsd:double
     ] ;
     dyn:hasMoldTemperature [
         a qudt:QuantityValue ;
         qudt:numericValue "23.0"^^xsd:double ;
         qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint
+        qudt:hasQuantityKind qkdv:MeltingPoint ;
+        qudt:standardUncertainty "2.0"^^xsd:double
     ] ;
     dyn:hasCastCoolingDuration [
         a qudt:QuantityValue ;
         qudt:numericValue "30.0"^^xsd:double ;
         qudt:unit unit:MIN ;
-        qudt:hasQuantityKind qkdv:Time
+        qudt:hasQuantityKind qkdv:Time ;
+        qudt:standardUncertainty "1.0"^^xsd:double
     ] ;
     dyn:hasMachiningTolerance [
         a qudt:QuantityValue ;
         qudt:numericValue "0.01"^^xsd:double ;
         qudt:unit unit:MilliM ;
-        qudt:hasQuantityKind qkdv:Length
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.005"^^xsd:double
     ] .
 
 dyn:Batch_SS316_001_Machined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
@@ -250,7 +254,8 @@ dyn:Batch_SS316_001_Machined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
         a qudt:QuantityValue ;
         qudt:numericValue "0.01"^^xsd:double ;
         qudt:unit unit:MilliM ;
-        qudt:hasQuantityKind qkdv:Length
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.005"^^xsd:double
     ] .
 
 dyn:Batch_SS316_002_PrintMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
@@ -266,13 +271,15 @@ dyn:Batch_SS316_002_PrintMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatc
         a qudt:QuantityValue ;
         qudt:numericValue "60.0"^^xsd:double ;
         qudt:unit unit:MicroM ;
-        qudt:hasQuantityKind qkdv:Length
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "5.0"^^xsd:double
     ] ;
     dyn:hasMachiningTolerance [
         a qudt:QuantityValue ;
         qudt:numericValue "0.01"^^xsd:double ;
         qudt:unit unit:MilliM ;
-        qudt:hasQuantityKind qkdv:Length
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.005"^^xsd:double
     ] .
 
 dyn:Batch_SS316A356_2025_PrintCastedMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
@@ -287,32 +294,37 @@ dyn:Batch_SS316A356_2025_PrintCastedMachined rdf:type owl:NamedIndividual, dyn:S
         a qudt:QuantityValue ;
         qudt:numericValue "700.0"^^xsd:double ;
         qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint
+        qudt:hasQuantityKind qkdv:MeltingPoint ;
+        qudt:standardUncertainty "5.0"^^xsd:double
     ] ;
     dyn:hasMoldTemperature [
         a qudt:QuantityValue ;
         qudt:numericValue "23.0"^^xsd:double ;
         qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint
+        qudt:hasQuantityKind qkdv:MeltingPoint ;
+        qudt:standardUncertainty "2.0"^^xsd:double
     ] ;
     dyn:hasCastCoolingDuration [
         a qudt:QuantityValue ;
         qudt:numericValue "30.0"^^xsd:double ;
         qudt:unit unit:MIN ;
-        qudt:hasQuantityKind qkdv:Time
+        qudt:hasQuantityKind qkdv:Time ;
+        qudt:standardUncertainty "1.0"^^xsd:double
     ] ;
     dyn:hasBuildOrientation dyn:DiagonalOrientation45 ;
     dyn:hasLayerThickness [
         a qudt:QuantityValue ;
         qudt:numericValue "60.0"^^xsd:double ;
         qudt:unit unit:MicroM ;
-        qudt:hasQuantityKind qkdv:Length
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "5.0"^^xsd:double
     ] ;
     dyn:hasMachiningTolerance [
         a qudt:QuantityValue ;
         qudt:numericValue "0.01"^^xsd:double ;
         qudt:unit unit:MilliM ;
-        qudt:hasQuantityKind qkdv:Length
+        qudt:hasQuantityKind qkdv:Length ;
+        qudt:standardUncertainty "0.005"^^xsd:double
     ] .
 
 #################################################################
