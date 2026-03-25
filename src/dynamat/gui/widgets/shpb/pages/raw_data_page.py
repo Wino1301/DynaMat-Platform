@@ -594,12 +594,72 @@ class RawDataPage(BaseSHPBPage):
     # Signal handlers
     # ------------------------------------------------------------------
 
+    def _normalize_units(self, df, column_mapping, unit_mapping):
+        """Normalize DataFrame columns to series metadata default units.
+
+        Converts each mapped column from the user-selected unit to the
+        ontology-defined default unit for that series type, using QUDTConverter.
+
+        Args:
+            df: DataFrame (modified in place).
+            column_mapping: {series_key: column_name}.
+            unit_mapping: {series_key: {'unit': uri, 'symbol': text}}.
+                Updated in place to reflect normalized units.
+        """
+        if not self.qudt_manager or not unit_mapping:
+            return
+
+        try:
+            from dynamat.ontology.qudt import QUDTConverter
+            converter = QUDTConverter(self.qudt_manager)
+        except ImportError:
+            return
+
+        # Get default units from the loader's series mappings
+        default_units = {}
+        for sm in self._loader._series_mappings:
+            if sm.default_unit:
+                default_units[sm.key] = sm.default_unit
+
+        for series_key, col_name in column_mapping.items():
+            user_unit = unit_mapping.get(series_key, {}).get('unit', '')
+            target_unit = default_units.get(series_key, '')
+
+            if (user_unit and target_unit
+                    and user_unit != target_unit
+                    and col_name in df.columns):
+                try:
+                    df[col_name] = converter.convert_array(
+                        df[col_name].values, user_unit, target_unit
+                    )
+                    unit_mapping[series_key] = {
+                        'unit': target_unit,
+                        'symbol': unit_mapping[series_key].get('symbol', ''),
+                    }
+                    logger.info(
+                        f"Normalized {series_key} ({col_name}): "
+                        f"{user_unit} -> {target_unit}"
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"Unit normalization failed for {series_key}: {e}"
+                    )
+
     def _on_data_loaded(self, data: dict) -> None:
-        """Bridge RawDataLoaderWidget data_loaded signal to analysis state."""
-        self.state.raw_df = data['dataframe']
+        """Bridge RawDataLoaderWidget data_loaded signal to analysis state.
+
+        Normalizes each mapped column to its series metadata default unit.
+        """
+        df = data['dataframe'].copy()
+        column_mapping = data['column_mapping']
+        unit_mapping = data.get('unit_mapping', {})
+
+        self._normalize_units(df, column_mapping, unit_mapping)
+
+        self.state.raw_df = df
         self.state.csv_file_path = data['file_path']
-        self.state.column_mapping = data['column_mapping']
-        self.state.unit_mapping = data.get('unit_mapping', {})
+        self.state.column_mapping = column_mapping
+        self.state.unit_mapping = unit_mapping
         self.state.sampling_interval = data.get('sampling_interval')
         self.state.total_samples = data['total_samples']
 
@@ -632,10 +692,16 @@ class RawDataPage(BaseSHPBPage):
         """Ensure all widget data is synced to state before navigation."""
         data = self._loader.get_data()
         if data:
-            self.state.raw_df = data['dataframe']
+            df = data['dataframe'].copy()
+            column_mapping = data['column_mapping']
+            unit_mapping = data.get('unit_mapping', {})
+
+            self._normalize_units(df, column_mapping, unit_mapping)
+
+            self.state.raw_df = df
             self.state.csv_file_path = data['file_path']
-            self.state.column_mapping = data['column_mapping']
-            self.state.unit_mapping = data.get('unit_mapping', {})
+            self.state.column_mapping = column_mapping
+            self.state.unit_mapping = unit_mapping
             self.state.sampling_interval = data.get('sampling_interval')
             self.state.total_samples = data['total_samples']
         self._save_gauge_selection()
