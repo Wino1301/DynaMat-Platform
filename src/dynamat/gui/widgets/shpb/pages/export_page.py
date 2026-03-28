@@ -475,7 +475,14 @@ class ExportPage(BaseSHPBPage):
                 processed_dir = specimen_dir / "processed"
                 processed_dir.mkdir(parents=True, exist_ok=True)
                 processed_path = processed_dir / f"{test_id_clean}_processed.csv"
-                pd.DataFrame(self.state.calculation_results).to_csv(
+                # Exclude scalar uncertainty channels — they are constant
+                # values already stored as qudt:relativeStandardUncertainty
+                # on each DataSeries in the TTL, not per-point data.
+                series_data = {
+                    k: v for k, v in self.state.calculation_results.items()
+                    if hasattr(v, '__len__')
+                }
+                pd.DataFrame(series_data).to_csv(
                     processed_path, index=False, float_format='%.6e'
                 )
 
