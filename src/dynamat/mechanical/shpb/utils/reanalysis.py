@@ -273,7 +273,7 @@ class SHPBReanalyzer:
         specimen_uri = str(result[5])
 
         # Get bar properties from ontology
-        bar_props = ['hasLength', 'hasDiameter', 'hasCrossSection', 'hasMaterial']
+        bar_props = ['hasOriginalLength', 'hasOriginalDiameter', 'hasOriginalCrossSection', 'hasMaterial']
         material_props = ['hasWaveSpeed', 'hasElasticModulus', 'hasDensity']
 
         def get_bar_with_material(bar_uri):
@@ -342,27 +342,27 @@ class SHPBReanalyzer:
         self._original_params = {
             'striker_bar': {
                 'uri': striker_uri,
-                'length': striker_props.get('hasLength'),
-                'diameter': striker_props.get('hasDiameter'),
-                'cross_section': striker_props.get('hasCrossSection'),
+                'length': striker_props.get('hasOriginalLength'),
+                'diameter': striker_props.get('hasOriginalDiameter'),
+                'cross_section': striker_props.get('hasOriginalCrossSection'),
                 'wave_speed': striker_props.get('wave_speed'),
                 'elastic_modulus': striker_props.get('elastic_modulus'),
                 'density': striker_props.get('density'),
             },
             'incident_bar': {
                 'uri': incident_bar_uri,
-                'length': incident_props.get('hasLength'),
-                'diameter': incident_props.get('hasDiameter'),
-                'cross_section': incident_props.get('hasCrossSection'),
+                'length': incident_props.get('hasOriginalLength'),
+                'diameter': incident_props.get('hasOriginalDiameter'),
+                'cross_section': incident_props.get('hasOriginalCrossSection'),
                 'wave_speed': incident_props.get('wave_speed'),
                 'elastic_modulus': incident_props.get('elastic_modulus'),
                 'density': incident_props.get('density'),
             },
             'transmission_bar': {
                 'uri': transmission_bar_uri,
-                'length': transmission_props.get('hasLength'),
-                'diameter': transmission_props.get('hasDiameter'),
-                'cross_section': transmission_props.get('hasCrossSection'),
+                'length': transmission_props.get('hasOriginalLength'),
+                'diameter': transmission_props.get('hasOriginalDiameter'),
+                'cross_section': transmission_props.get('hasOriginalCrossSection'),
                 'wave_speed': transmission_props.get('wave_speed'),
                 'elastic_modulus': transmission_props.get('elastic_modulus'),
                 'density': transmission_props.get('density'),
@@ -868,7 +868,7 @@ class SHPBReanalyzer:
 
         # Create calculator with SI inputs (m², m/s, Pa, m)
         calculator = StressStrainCalculator(
-            bar_area=to_si(bar['cross_section'], 'dyn:hasCrossSection'),
+            bar_area=to_si(bar['cross_section'], 'dyn:hasOriginalCrossSection'),
             bar_wave_speed=to_si(bar['wave_speed'], 'dyn:hasWaveSpeed'),
             bar_elastic_modulus=to_si(bar['elastic_modulus'], 'dyn:hasElasticModulus'),
             specimen_area=to_si(specimen['cross_section'], 'dyn:hasOriginalCrossSection'),
@@ -1072,7 +1072,7 @@ class SHPBReanalyzer:
         to_si = prop_resolver.property_value_to_si
 
         calculator = StressStrainCalculator(
-            bar_area=to_si(bar['cross_section'], 'dyn:hasCrossSection'),
+            bar_area=to_si(bar['cross_section'], 'dyn:hasOriginalCrossSection'),
             bar_wave_speed=to_si(bar['wave_speed'], 'dyn:hasWaveSpeed'),
             bar_elastic_modulus=to_si(bar['elastic_modulus'], 'dyn:hasElasticModulus'),
             specimen_area=to_si(specimen['cross_section'], 'dyn:hasOriginalCrossSection'),

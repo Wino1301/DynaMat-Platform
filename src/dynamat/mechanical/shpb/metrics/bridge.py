@@ -109,9 +109,9 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
 
     bar_wave_speed = _to_si(inc_bar.get('wave_speed', 0.0) or 0.0, 'dyn:hasWaveSpeed')
     bar_elastic_modulus = _to_si(inc_bar.get('elastic_modulus', 0.0) or 0.0, 'dyn:hasElasticModulus')
-    bar_diameter = _to_si(inc_bar.get('diameter', 0.0) or 0.0, 'dyn:hasDiameter')
-    bar_area = _to_si(inc_bar.get('cross_section', 0.0) or 0.0, 'dyn:hasCrossSection')
-    striker_length = _to_si(striker.get('length', 0.0) or 0.0, 'dyn:hasLength')
+    bar_diameter = _to_si(inc_bar.get('diameter', 0.0) or 0.0, 'dyn:hasOriginalDiameter')
+    bar_area = _to_si(inc_bar.get('cross_section', 0.0) or 0.0, 'dyn:hasOriginalCrossSection')
+    striker_length = _to_si(striker.get('length', 0.0) or 0.0, 'dyn:hasOriginalLength')
     gauge_to_specimen = _to_si(
         inc_gauge.get('distance_from_specimen', 0.0) or 0.0,
         'dyn:hasDistanceFromSpecimen'
@@ -129,7 +129,7 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     bar_density = _to_si(bar_density_raw, 'dyn:hasDensity')
 
     # Gauge-to-free-end: derived from incident bar length - gauge distance (both already SI)
-    inc_bar_length = _to_si(inc_bar.get('length') or 0.0, 'dyn:hasLength')
+    inc_bar_length = _to_si(inc_bar.get('length') or 0.0, 'dyn:hasOriginalLength')
     gauge_to_free_end = None
     if inc_bar_length and gauge_to_specimen:
         gauge_to_free_end = inc_bar_length - gauge_to_specimen

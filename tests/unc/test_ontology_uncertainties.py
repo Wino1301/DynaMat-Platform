@@ -102,9 +102,9 @@ _BAR_INDIVIDUALS = [
 ]
 
 _BAR_PROPERTIES = [
-    DYN.hasLength,
-    DYN.hasDiameter,
-    DYN.hasCrossSection,
+    DYN.hasOriginalLength,
+    DYN.hasOriginalDiameter,
+    DYN.hasOriginalCrossSection,
 ]
 
 
@@ -138,8 +138,8 @@ class TestBarUncertainties:
     def test_cross_section_uncertainty_consistent_with_diameter(self, ontology_manager):
         """Cross-section unc should be approximately A * 2 * (u_d / d)."""
         bar = str(DYN.IncidentBar_C350_8ft_0375in)
-        d_val, d_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasDiameter))
-        a_val, a_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasCrossSection))
+        d_val, d_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasOriginalDiameter))
+        a_val, a_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasOriginalCrossSection))
 
         assert d_val and d_unc and a_val and a_unc
         expected_a_unc = a_val * 2.0 * (d_unc / d_val)

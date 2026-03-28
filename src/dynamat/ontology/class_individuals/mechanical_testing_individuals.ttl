@@ -28,21 +28,21 @@ dyn:StrikerBar_C350_18in_0375in rdf:type owl:NamedIndividual, dyn:StrikerBar ;
     rdfs:label "Striker Bar C350 18in"@en ;
     dyn:hasName "Steel C350 Striker Bar 18in"@en ;
     dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasLength [
+    dyn:hasOriginalLength [
         a qudt:QuantityValue ;
         qudt:numericValue "457.2"^^xsd:double ;
         qudt:unit unit:MilliM ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.5"^^xsd:double
     ] ;
-    dyn:hasDiameter [
+    dyn:hasOriginalDiameter [
         a qudt:QuantityValue ;
         qudt:numericValue "9.525"^^xsd:double ;
         qudt:unit unit:MilliM ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.005"^^xsd:double
     ] ;
-    dyn:hasCrossSection [
+    dyn:hasOriginalCrossSection [
         a qudt:QuantityValue ;
         qudt:numericValue "71.25574"^^xsd:double ;
         qudt:unit unit:MilliM2 ;
@@ -55,21 +55,21 @@ dyn:StrikerBar_C350_12in_0375in rdf:type owl:NamedIndividual, dyn:StrikerBar ;
     rdfs:label "Striker Bar C350 12in"@en ;
     dyn:hasName "Steel C350 Striker Bar 12in"@en ;
     dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasLength [
+    dyn:hasOriginalLength [
         a qudt:QuantityValue ;
         qudt:numericValue "304.8"^^xsd:double ;
         qudt:unit unit:MilliM ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.5"^^xsd:double
     ] ;
-    dyn:hasDiameter [
+    dyn:hasOriginalDiameter [
         a qudt:QuantityValue ;
         qudt:numericValue "9.525"^^xsd:double ;
         qudt:unit unit:MilliM ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.005"^^xsd:double
     ] ;
-    dyn:hasCrossSection [
+    dyn:hasOriginalCrossSection [
         a qudt:QuantityValue ;
         qudt:numericValue "71.25574"^^xsd:double ;
         qudt:unit unit:MilliM2 ;
@@ -83,21 +83,21 @@ dyn:IncidentBar_C350_8ft_0375in rdf:type owl:NamedIndividual, dyn:IncidentBar ;
     rdfs:label "Incident Bar C350 8ft"@en ;
     dyn:hasName "Steel C350 Incident Bar 8ft"@en ;
     dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasLength [
+    dyn:hasOriginalLength [
         a qudt:QuantityValue ;
         qudt:numericValue "2438.4"^^xsd:double ;
         qudt:unit unit:MilliM ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.5"^^xsd:double
     ] ;
-    dyn:hasDiameter [
+    dyn:hasOriginalDiameter [
         a qudt:QuantityValue ;
         qudt:numericValue "9.525"^^xsd:double ;
         qudt:unit unit:MilliM ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.005"^^xsd:double
     ] ;
-    dyn:hasCrossSection [
+    dyn:hasOriginalCrossSection [
         a qudt:QuantityValue ;
         qudt:numericValue "71.25574"^^xsd:double ;
         qudt:unit unit:MilliM2 ;
@@ -111,21 +111,21 @@ dyn:TransmissionBar_C350_6ft_0375in rdf:type owl:NamedIndividual, dyn:Transmissi
     rdfs:label "Transmission Bar C350 6ft"@en ;
     dyn:hasName "Steel C350 Transmission Bar 6ft"@en ;
     dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasLength [
+    dyn:hasOriginalLength [
         a qudt:QuantityValue ;
         qudt:numericValue "1828.8"^^xsd:double ;
         qudt:unit unit:MilliM ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.5"^^xsd:double
     ] ;
-    dyn:hasDiameter [
+    dyn:hasOriginalDiameter [
         a qudt:QuantityValue ;
         qudt:numericValue "9.525"^^xsd:double ;
         qudt:unit unit:MilliM ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.005"^^xsd:double
     ] ;
-    dyn:hasCrossSection [
+    dyn:hasOriginalCrossSection [
         a qudt:QuantityValue ;
         qudt:numericValue "71.25574"^^xsd:double ;
         qudt:unit unit:MilliM2 ;
@@ -169,7 +169,7 @@ dyn:PulseShaper_Copper_0015in rdf:type owl:NamedIndividual, dyn:PulseShaper ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.01"^^xsd:double
     ] ;
-    dyn:hasDiameter [
+    dyn:hasOriginalDiameter [
         a qudt:QuantityValue ;
         qudt:numericValue "3.0"^^xsd:double ;
         qudt:unit unit:MilliM ;
@@ -189,7 +189,7 @@ dyn:PulseShaper_Copper_0020in rdf:type owl:NamedIndividual, dyn:PulseShaper ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.01"^^xsd:double
     ] ;
-    dyn:hasDiameter [
+    dyn:hasOriginalDiameter [
         a qudt:QuantityValue ;
         qudt:numericValue "3.0"^^xsd:double ;
         qudt:unit unit:MilliM ;
@@ -209,7 +209,7 @@ dyn:PulseShaper_Copper_0025in rdf:type owl:NamedIndividual, dyn:PulseShaper ;
         qudt:hasQuantityKind qkdv:Length ;
         qudt:standardUncertainty "0.01"^^xsd:double
     ] ;
-    dyn:hasDiameter [
+    dyn:hasOriginalDiameter [
         a qudt:QuantityValue ;
         qudt:numericValue "3.0"^^xsd:double ;
         qudt:unit unit:MilliM ;

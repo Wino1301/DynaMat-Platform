@@ -193,6 +193,30 @@ class ResultsPage(BaseSHPBPage):
         self.force_plot = self._create_plot(
             tab_widget=self.plot_tabs, tab_name="Bar Force"
         )
+        self.velocity_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Face Velocity"
+        )
+        self.sed_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Strain Energy Density"
+        )
+        self.power_density_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Power Density"
+        )
+        self.whr_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Work Hardening Rate"
+        )
+        self.geometry_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Specimen Geometry"
+        )
+        self.energy_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Absorbed Energy"
+        )
+        self.sea_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Specific Energy"
+        )
+        self.temp_rise_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Adiabatic Temp Rise"
+        )
 
         right_layout.addWidget(self.plot_tabs)
 
@@ -230,7 +254,11 @@ class ResultsPage(BaseSHPBPage):
         # Clear all plots
         for plot in [self.stress_strain_plot, self.strain_rate_plot,
                      self.stress_time_plot, self.strain_time_plot,
-                     self.displacement_plot, self.force_plot]:
+                     self.displacement_plot, self.force_plot,
+                     self.velocity_plot, self.sed_plot,
+                     self.power_density_plot, self.whr_plot,
+                     self.geometry_plot, self.energy_plot,
+                     self.sea_plot, self.temp_rise_plot]:
             if plot:
                 plot.clear()
                 plot.refresh()
@@ -307,7 +335,7 @@ class ResultsPage(BaseSHPBPage):
         Creates:
         - 1 processed AnalysisFile instance
         - 4 windowed DataSeries (time, incident, transmitted, reflected)
-        - 16 processed DataSeries (8 x 1-wave + 8 x 3-wave)
+        - N processed DataSeries (all calculator outputs matched in series_metadata)
 
         All metadata is ontology-driven via get_series_metadata() and
         get_windowed_series_metadata().
@@ -600,7 +628,7 @@ class ResultsPage(BaseSHPBPage):
             return to_si(float(val), prop) if val else 0.0
 
         calculator = StressStrainCalculator(
-            bar_area=to_si(float(bar_area), 'dyn:hasCrossSection'),
+            bar_area=to_si(float(bar_area), 'dyn:hasOriginalCrossSection'),
             bar_wave_speed=to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed'),
             bar_elastic_modulus=to_si(float(bar_modulus), 'dyn:hasElasticModulus'),
             specimen_area=to_si(float(specimen_area), 'dyn:hasOriginalCrossSection'),
@@ -611,7 +639,7 @@ class ResultsPage(BaseSHPBPage):
             transmitted_gauge_params=trs_gauge_params,
             incident_reflected_gauge_uncertainties=inc_gauge_unc,
             transmitted_gauge_uncertainties=trs_gauge_unc,
-            bar_area_uncertainty=_unc_si(bar_area_unc, 'dyn:hasCrossSection'),
+            bar_area_uncertainty=_unc_si(bar_area_unc, 'dyn:hasOriginalCrossSection'),
             bar_elastic_modulus_uncertainty=_unc_si(bar_modulus_unc, 'dyn:hasElasticModulus'),
             bar_wave_speed_uncertainty=_unc_si(bar_wave_speed_unc, 'dyn:hasWaveSpeed'),
             specimen_area_uncertainty=_unc_si(specimen_area_unc, 'dyn:hasOriginalCrossSection'),
@@ -868,6 +896,14 @@ class ResultsPage(BaseSHPBPage):
         self._update_strain_time_plot(results)
         self._update_displacement_plot(results)
         self._update_force_plot(results)
+        self._update_velocity_plot(results)
+        self._update_sed_plot(results)
+        self._update_power_density_plot(results)
+        self._update_whr_plot(results)
+        self._update_geometry_plot(results)
+        self._update_energy_plot(results)
+        self._update_sea_plot(results)
+        self._update_temp_rise_plot(results)
 
     # ------------------------------------------------------------------ #
     #  Plot helpers                                                        #
@@ -1053,4 +1089,144 @@ class ResultsPage(BaseSHPBPage):
             self.force_plot, results,
             y_key='bar_force', y_series_uri='dyn:BarForce',
             has_true=False, label='force',
+        )
+
+    def _update_velocity_plot(self, results: Dict) -> None:
+        """Plot face velocities (analysis-independent, not 1w/3w split)."""
+        if not self.velocity_plot:
+            return
+        try:
+            self.velocity_plot.clear()
+            time = results.get('time', [])
+            if len(time) == 0:
+                return
+
+            for key, label, color, ls in [
+                ('input_face_velocity', 'Input face', 'blue', '-'),
+                ('output_face_velocity', 'Output face', 'red', '-'),
+                ('deformation_velocity', 'Deformation', 'green', '--'),
+            ]:
+                y = results.get(key, [])
+                if len(y) > 0:
+                    plot_kwargs = dict(label=label, color=color, linewidth=1.5)
+                    if ls == '--':
+                        plot_kwargs['linestyle'] = '--'
+                    if key == 'input_face_velocity':
+                        self.velocity_plot.add_ontology_trace(
+                            time[:len(y)], y,
+                            x_series_type_uri='dyn:Time',
+                            y_series_type_uri='dyn:InputFaceVelocity',
+                            **plot_kwargs,
+                        )
+                    else:
+                        self.velocity_plot.add_trace(
+                            time[:len(y)], y, **plot_kwargs,
+                        )
+
+            self.velocity_plot.enable_grid()
+            self.velocity_plot.enable_legend()
+            self.velocity_plot.refresh()
+        except Exception as e:
+            self.logger.error(f"Failed to update velocity plot: {e}")
+
+    def _update_sed_plot(self, results: Dict) -> None:
+        self._plot_time_series(
+            self.sed_plot, results,
+            y_key='strain_energy_density',
+            y_series_uri='dyn:StrainEnergyDensity',
+            has_true=False,
+            unc_key='relative_uncertainty_sed',
+            label='strain energy density',
+        )
+
+    def _update_power_density_plot(self, results: Dict) -> None:
+        self._plot_time_series(
+            self.power_density_plot, results,
+            y_key='power_density',
+            y_series_uri='dyn:PowerDensity',
+            has_true=False,
+            unc_key='relative_uncertainty_power_density',
+            label='power density',
+        )
+
+    def _update_whr_plot(self, results: Dict) -> None:
+        self._plot_time_series(
+            self.whr_plot, results,
+            y_key='work_hardening_rate',
+            y_series_uri='dyn:WorkHardeningRate',
+            has_true=False,
+            unc_key='relative_uncertainty_whr',
+            label='work hardening rate',
+        )
+
+    def _update_geometry_plot(self, results: Dict) -> None:
+        """Plot instantaneous length and area on a shared time axis."""
+        if not self.geometry_plot:
+            return
+        try:
+            self.geometry_plot.clear()
+            time = results.get('time', [])
+            if len(time) == 0:
+                return
+
+            for key, label, color, ls in [
+                ('instantaneous_length_1w', 'Length 1-wave', 'blue', '-'),
+                ('instantaneous_length_3w', 'Length 3-wave', 'blue', '--'),
+                ('instantaneous_area_1w', 'Area 1-wave', 'red', '-'),
+                ('instantaneous_area_3w', 'Area 3-wave', 'red', '--'),
+            ]:
+                y = results.get(key, [])
+                if len(y) > 0:
+                    plot_kwargs = dict(
+                        label=label, color=color,
+                        linewidth=1.5, linestyle=ls,
+                    )
+                    if ls == '--':
+                        plot_kwargs['alpha'] = 0.7
+                    if key == 'instantaneous_length_1w':
+                        self.geometry_plot.add_ontology_trace(
+                            time[:len(y)], y,
+                            x_series_type_uri='dyn:Time',
+                            y_series_type_uri='dyn:InstantaneousLength',
+                            **plot_kwargs,
+                        )
+                    else:
+                        self.geometry_plot.add_trace(
+                            time[:len(y)], y, **plot_kwargs,
+                        )
+
+            self.geometry_plot.enable_grid()
+            self.geometry_plot.enable_legend()
+            self.geometry_plot.refresh()
+        except Exception as e:
+            self.logger.error(f"Failed to update geometry plot: {e}")
+
+    def _update_energy_plot(self, results: Dict) -> None:
+        self._plot_time_series(
+            self.energy_plot, results,
+            y_key='total_absorbed_energy',
+            y_series_uri='dyn:TotalAbsorbedEnergy',
+            has_true=False,
+            unc_key='relative_uncertainty_total_energy',
+            label='absorbed energy',
+        )
+
+    def _update_sea_plot(self, results: Dict) -> None:
+        self._plot_time_series(
+            self.sea_plot, results,
+            y_key='specific_energy_absorption',
+            y_series_uri='dyn:SpecificEnergyAbsorption',
+            has_true=False,
+            unc_key='relative_uncertainty_sea',
+            label='specific energy absorption',
+        )
+
+    def _update_temp_rise_plot(self, results: Dict) -> None:
+        self._plot_time_series(
+            self.temp_rise_plot, results,
+            y_key='adiabatic_temp_rise',
+            y_series_uri='dyn:AdiabaticTemperatureRise',
+            has_true=False,
+            unc_key='relative_uncertainty_temp_rise',
+            label='adiabatic temperature rise',
         )

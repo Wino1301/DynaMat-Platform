@@ -106,7 +106,7 @@ gui:shpb_calc_001 a gui:Constraint ;
     gui:calculationFunction "pulse_duration" ;
     gui:calculationTarget dyn:hasPulseDuration ;
     gui:calculationInputs (
-        (dyn:hasStrikerBar dyn:hasLength "striker_length")
+        (dyn:hasStrikerBar dyn:hasOriginalLength "striker_length")
         (dyn:hasIncidentBar dyn:hasMaterial dyn:hasWaveSpeed "bar_wave_speed")
     ) ;
     gui:priority 8 .
@@ -121,7 +121,7 @@ gui:shpb_calc_002 a gui:Constraint ;
     gui:calculationFunction "pulse_length" ;
     gui:calculationTarget dyn:hasPulseLength ;
     gui:calculationInputs (
-        (dyn:hasStrikerBar dyn:hasLength "striker_length")
+        (dyn:hasStrikerBar dyn:hasOriginalLength "striker_length")
     ) ;
     gui:priority 8 .
 

@@ -340,20 +340,20 @@ class EquipmentPage(BaseSHPBPage):
                 if uri:
                     bar_props = self.specimen_loader.get_multiple_properties(
                         uri,
-                        ['hasLength', 'hasDiameter', 'hasCrossSection', 'hasMaterial']
+                        ['hasOriginalLength', 'hasOriginalDiameter', 'hasOriginalCrossSection', 'hasMaterial']
                     )
 
                     equipment[bar_type] = {
                         'uri': uri,
-                        'length': bar_props.get('hasLength'),
-                        'diameter': bar_props.get('hasDiameter'),
-                        'cross_section': bar_props.get('hasCrossSection'),
+                        'length': bar_props.get('hasOriginalLength'),
+                        'diameter': bar_props.get('hasOriginalDiameter'),
+                        'cross_section': bar_props.get('hasOriginalCrossSection'),
                         'material_uri': bar_props.get('hasMaterial'),
                     }
 
                     # Extract bar dimensional uncertainty from QV BNode
                     cross_section_unc = self.specimen_loader.get_property_uncertainty(
-                        uri, 'hasCrossSection'
+                        uri, 'hasOriginalCrossSection'
                     )
                     if cross_section_unc is not None:
                         equipment[bar_type]['cross_section_unc'] = cross_section_unc

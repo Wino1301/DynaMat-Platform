@@ -237,12 +237,6 @@ dyn:hasOverrideReason rdf:type owl:DatatypeProperty ,
                       rdfs:label "Override Reason"@en .
 
 
-# Unit annotations for equipment geometric properties (Bar, PulseShaper, etc.)
-# TODO: Unify with hasOriginal* specimen properties to eliminate duplication.
-dyn:hasLength dyn:hasUnit "unit:MilliM" .
-dyn:hasDiameter dyn:hasUnit "unit:MilliM" .
-dyn:hasCrossSection dyn:hasUnit "unit:MilliM2" .
-
 
 #################################################################
 #    Classes
