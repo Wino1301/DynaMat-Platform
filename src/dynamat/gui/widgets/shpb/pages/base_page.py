@@ -9,13 +9,17 @@ from typing import Optional, TYPE_CHECKING, Dict, Any, Set, List, Tuple
 
 from PyQt6.QtWidgets import (
     QWizardPage, QVBoxLayout, QHBoxLayout, QLabel,
-    QGroupBox, QFrame, QProgressBar, QMessageBox, QDialog
+    QGroupBox, QFrame, QProgressBar, QMessageBox, QDialog,
+    QSplitter, QGridLayout
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
+
+from ..constants import DYN_NS
+from ...base.plotting import create_plot_widget
 
 if TYPE_CHECKING:
     from ..state.analysis_state import SHPBAnalysisState
@@ -144,6 +148,108 @@ class BaseSHPBPage(QWizardPage):
         label.setFont(font)
         return label
 
+    def _create_plot(self, *, layout=None, tab_widget=None, tab_name=None,
+                     label: str = "Plot"):
+        """Create a plot widget with fallback.
+
+        Use *either* ``layout`` (adds widget directly) or
+        ``tab_widget``/``tab_name`` (adds as a tab).
+
+        Returns:
+            The plot widget, or None if creation failed.
+        """
+        try:
+            plot = create_plot_widget(
+                self.ontology_manager, self.qudt_manager, show_toolbar=True
+            )
+            if tab_widget is not None:
+                tab_widget.addTab(plot, tab_name or label)
+            elif layout is not None:
+                layout.addWidget(plot)
+            return plot
+        except Exception as e:
+            self.logger.warning(f"Could not create {label} plot: {e}")
+            fallback = QLabel("Plot unavailable")
+            if tab_widget is not None:
+                tab_widget.addTab(fallback, tab_name or label)
+            elif layout is not None:
+                layout.addWidget(fallback)
+            return None
+
+    @staticmethod
+    def _voltage_ylabel(plot_widget) -> None:
+        """Set y-axis label to 'Voltage (symbol)' using the resolver."""
+        if not plot_widget:
+            return
+        unit_symbol = plot_widget.resolver.resolve_unit_symbol('unit:V')
+        plot_widget.set_ylabel(
+            f"Voltage ({unit_symbol})" if unit_symbol else "Voltage"
+        )
+
+    def _create_splitter_layout(self, sizes=None):
+        """Create horizontal splitter with left params and right plot frames.
+
+        Args:
+            sizes: Splitter size list, default [350, 650].
+
+        Returns:
+            Tuple of (splitter, params_layout, plot_layout).
+        """
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        params_frame = QFrame()
+        params_layout = QVBoxLayout(params_frame)
+        splitter.addWidget(params_frame)
+
+        plot_frame = QFrame()
+        plot_layout = QVBoxLayout(plot_frame)
+        splitter.addWidget(plot_frame)
+
+        splitter.setSizes(sizes or [350, 650])
+        return splitter, params_layout, plot_layout
+
+    def _create_pulse_labels(self, title="Results",
+                             default_text="Not detected"):
+        """Create group box with per-pulse-type result labels.
+
+        Returns:
+            Tuple of (group_box, labels_dict) where labels_dict maps
+            'incident'/'transmitted'/'reflected' to QLabel widgets.
+        """
+        group = self._create_group_box(title)
+        grid = QGridLayout(group)
+        labels = {}
+        for row, pulse_type in enumerate(
+            ['incident', 'transmitted', 'reflected']
+        ):
+            grid.addWidget(QLabel(f"{pulse_type.capitalize()}:"), row, 0)
+            label = QLabel(default_text)
+            label.setStyleSheet("color: gray;")
+            labels[pulse_type] = label
+            grid.addWidget(label, row, 1)
+        return group, labels
+
+    # ==================== FORM SAVE / RESTORE ====================
+
+    _state_form_field: Optional[str] = None  # Override in subclass
+
+    def _restore_params(self) -> None:
+        """Restore form data from state using ``_state_form_field``."""
+        if not self._state_form_field or not hasattr(self, '_form_widget'):
+            return
+        data = getattr(self.state, self._state_form_field, None)
+        if data:
+            self.form_builder.set_form_data(self._form_widget, data)
+
+    def _save_params(self) -> None:
+        """Save form data to state using ``_state_form_field``."""
+        if not self._state_form_field or not hasattr(self, '_form_widget'):
+            return
+        setattr(
+            self.state, self._state_form_field,
+            self.form_builder.get_form_data(self._form_widget),
+        )
+
     def set_status(self, message: str, is_error: bool = False) -> None:
         """Update status message.
 
@@ -231,7 +337,7 @@ class BaseSHPBPage(QWizardPage):
 
     # ==================== INSTANCE WRITER HELPERS ====================
 
-    DYN_NS = "https://dynamat.utep.edu/ontology#"
+    DYN_NS = DYN_NS  # re-export as class attribute for self.DYN_NS access
 
     @property
     def _instance_writer(self) -> "InstanceWriter":
@@ -411,10 +517,12 @@ class BaseSHPBPage(QWizardPage):
     # ==================== WIZARD PAGE OVERRIDES ====================
 
     def initializePage(self) -> None:
-        """Called when the page becomes the current page.
+        """Template method for page initialization.
 
-        Override in subclasses to update displays from state.
-        Always call super().initializePage() first.
+        Calls hooks in order: ``_clear_display`` → ``_restore_params``
+        → ``_on_page_ready``.  Simple pages just override the hooks;
+        complex pages (detection, export) may override this method
+        entirely and call ``super().initializePage()`` first.
         """
         self.logger.debug(f"Initializing page: {self.__class__.__name__}")
 
@@ -424,6 +532,17 @@ class BaseSHPBPage(QWizardPage):
 
         self.hide_progress()
         self.set_status("Ready")
+        self._clear_display()
+        self._restore_params()
+        self._on_page_ready()
+
+    # -------- lifecycle hooks (override in subclasses) --------
+
+    def _clear_display(self) -> None:
+        """Reset display widgets to their default state."""
+
+    def _on_page_ready(self) -> None:
+        """Called after params are restored; update plots / results."""
 
     def validatePage(self) -> bool:
         """Called when user clicks Next or Finish.

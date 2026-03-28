@@ -17,8 +17,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-# DynaMat ontology namespace
-DYN_NS = "https://dynamat.utep.edu/ontology#"
+from ..constants import DYN_NS
 
 
 @dataclass

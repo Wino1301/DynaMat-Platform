@@ -5,21 +5,16 @@ from typing import Optional
 
 import numpy as np
 
-from PyQt6.QtWidgets import (
-    QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QGridLayout, QSplitter, QFrame, QWidget
-)
-from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QVBoxLayout, QLabel, QPushButton, QWidget
 from rdflib import Graph
 
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.pulse_windows import PulseDetector
-from ...base.plotting import create_plot_widget
 from ....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 
-DYN_NS = "https://dynamat.utep.edu/ontology#"
+from ..constants import DYN_NS
 
 
 class SegmentationPage(BaseSHPBPage):
@@ -30,6 +25,8 @@ class SegmentationPage(BaseSHPBPage):
     - Set noise threshold ratio
     - Visualize centered segments
     """
+
+    _state_form_field = 'segmentation_form_data'
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
@@ -47,17 +44,12 @@ class SegmentationPage(BaseSHPBPage):
         """Setup page UI with ontology-driven form."""
         layout = self._create_base_layout()
 
-        # Create splitter
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-
-        # Left: Parameters
-        params_frame = QFrame()
-        params_layout = QVBoxLayout(params_frame)
+        splitter, params_layout, plot_layout = self._create_splitter_layout()
 
         # Ontology-driven segmentation parameters form
         SEGMENTATION_CLASS = f"{DYN_NS}SegmentationParams"
         self._form_widget = self.form_builder.build_form(
-            SEGMENTATION_CLASS, parent=params_frame
+            SEGMENTATION_CLASS
         )
         params_layout.addWidget(self._form_widget)
 
@@ -76,16 +68,10 @@ class SegmentationPage(BaseSHPBPage):
         params_layout.addWidget(segment_btn)
 
         # Results display
-        results_group = self._create_group_box("Segmentation Results")
-        results_layout = QGridLayout(results_group)
-
-        self.result_labels = {}
-        for row, pulse_type in enumerate(['incident', 'transmitted', 'reflected']):
-            results_layout.addWidget(QLabel(f"{pulse_type.capitalize()}:"), row, 0)
-            label = QLabel("Not segmented")
-            label.setStyleSheet("color: gray;")
-            self.result_labels[pulse_type] = label
-            results_layout.addWidget(label, row, 1)
+        results_group, self.result_labels = self._create_pulse_labels(
+            "Segmentation Results", "Not segmented"
+        )
+        results_layout = results_group.layout()
 
         # Centering shifts
         results_layout.addWidget(QLabel(""), 3, 0)  # Spacer
@@ -101,40 +87,13 @@ class SegmentationPage(BaseSHPBPage):
         params_layout.addWidget(results_group)
         params_layout.addStretch()
 
-        splitter.addWidget(params_frame)
-
-        # Right: Plot
-        plot_frame = QFrame()
-        plot_layout = QVBoxLayout(plot_frame)
-
-        try:
-            self.plot_widget = create_plot_widget(
-                self.ontology_manager,
-                self.qudt_manager,
-                show_toolbar=True
-            )
-            plot_layout.addWidget(self.plot_widget)
-        except Exception as e:
-            logger.warning(f"Could not create plot widget: {e}")
-            plot_layout.addWidget(QLabel("Plot unavailable"))
-
-        splitter.addWidget(plot_frame)
-        splitter.setSizes([350, 650])
+        self.plot_widget = self._create_plot(layout=plot_layout)
 
         layout.addWidget(splitter)
         self._add_status_area()
 
-    def initializePage(self) -> None:
-        """Initialize page when it becomes current."""
-        super().initializePage()
-
-        # Clear stale visual state from any previous analysis run
-        self._clear_display()
-
-        # Restore parameters from state
-        self._restore_params()
-
-        # If already segmented, show results
+    def _on_page_ready(self) -> None:
+        """Restore results display if pulses were already segmented."""
         if self.state.has_segmented_pulses():
             self._update_results_display()
             self._update_plot()
@@ -188,15 +147,6 @@ class SegmentationPage(BaseSHPBPage):
         except Exception as e:
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
-
-    def _restore_params(self) -> None:
-        """Restore parameters from state form data to ontology form."""
-        if self.state.segmentation_form_data:
-            self.form_builder.set_form_data(self._form_widget, self.state.segmentation_form_data)
-
-    def _save_params(self) -> None:
-        """Save parameters from ontology form to state as form-data dict."""
-        self.state.segmentation_form_data = self.form_builder.get_form_data(self._form_widget)
 
     def _get_n_points(self) -> int:
         """Get segment points from form data."""
@@ -366,10 +316,7 @@ class SegmentationPage(BaseSHPBPage):
             self.plot_widget.set_xlabel(
                 self.plot_widget.resolver.get_axis_label('dyn:Time')
             )
-            unit_symbol = self.plot_widget.resolver.resolve_unit_symbol('unit:V')
-            self.plot_widget.set_ylabel(
-                f"Voltage ({unit_symbol})" if unit_symbol else "Voltage"
-            )
+            self._voltage_ylabel(self.plot_widget)
             self.plot_widget.enable_grid()
             self.plot_widget.enable_legend()
             self.plot_widget.refresh()

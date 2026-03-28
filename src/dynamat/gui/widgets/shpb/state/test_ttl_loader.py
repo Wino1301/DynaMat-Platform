@@ -17,7 +17,7 @@ from .analysis_state import SHPBAnalysisState
 
 logger = logging.getLogger(__name__)
 
-DYN_NS = "https://dynamat.utep.edu/ontology#"
+from ..constants import DYN_NS
 DYN = Namespace(DYN_NS)
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 DQV = Namespace("http://www.w3.org/ns/dqv#")

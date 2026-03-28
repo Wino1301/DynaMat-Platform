@@ -9,22 +9,21 @@ import numpy as np
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QGridLayout, QSplitter, QFrame, QTabWidget, QWidget,
+    QGroupBox, QGridLayout, QTabWidget, QWidget,
     QPlainTextEdit,
 )
-from PyQt6.QtCore import Qt
+
 from PyQt6.QtGui import QFont
 from rdflib import Graph
 
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.pulse_alignment import PulseAligner
 from .....ontology.query.quantity_helpers import extract_numeric_value
-from ...base.plotting import create_plot_widget
 from ....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 
-DYN_NS = "https://dynamat.utep.edu/ontology#"
+from ..constants import DYN_NS
 
 
 class _TextWidgetLogHandler(logging.Handler):
@@ -52,6 +51,8 @@ class AlignmentPage(BaseSHPBPage):
     - Visualize aligned pulses and equilibrium
     """
 
+    _state_form_field = 'alignment_form_data'
+
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
 
@@ -70,16 +71,13 @@ class AlignmentPage(BaseSHPBPage):
         """Setup page UI with ontology-driven form."""
         layout = self._create_base_layout()
 
-        # Create splitter
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        # Create splitter with left params / right plot panels
+        splitter, params_layout, plot_layout = self._create_splitter_layout()
 
         # Left: Parameters (ontology-driven form)
-        params_frame = QFrame()
-        params_layout = QVBoxLayout(params_frame)
-
         ALIGNMENT_CLASS = f"{DYN_NS}AlignmentParams"
         self._form_widget = self.form_builder.build_form(
-            ALIGNMENT_CLASS, parent=params_frame
+            ALIGNMENT_CLASS, parent=None
         )
         params_layout.addWidget(self._form_widget)
 
@@ -104,58 +102,25 @@ class AlignmentPage(BaseSHPBPage):
         self.log_display.setMinimumHeight(80)
         params_layout.addWidget(self.log_display, 1)  # stretch=1
 
-        splitter.addWidget(params_frame)
-
         # Right: Plots
-        plot_frame = QFrame()
-        plot_layout = QVBoxLayout(plot_frame)
-
         self.plot_tabs = QTabWidget()
 
         # Aligned pulses plot
-        self.aligned_plot = None
-        try:
-            self.aligned_plot = create_plot_widget(
-                self.ontology_manager,
-                self.qudt_manager,
-                show_toolbar=True
-            )
-            self.plot_tabs.addTab(self.aligned_plot, "Aligned Pulses")
-        except Exception as e:
-            logger.warning(f"Could not create aligned plot: {e}")
-            self.plot_tabs.addTab(QLabel("Plot unavailable"), "Aligned Pulses")
+        self.aligned_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Aligned Pulses"
+        )
 
         # Equilibrium plot
-        self.equilibrium_plot = None
-        try:
-            self.equilibrium_plot = create_plot_widget(
-                self.ontology_manager,
-                self.qudt_manager,
-                show_toolbar=True
-            )
-            self.plot_tabs.addTab(self.equilibrium_plot, "Equilibrium Check")
-        except Exception as e:
-            logger.warning(f"Could not create equilibrium plot: {e}")
-            self.plot_tabs.addTab(QLabel("Plot unavailable"), "Equilibrium Check")
+        self.equilibrium_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Equilibrium Check"
+        )
 
         plot_layout.addWidget(self.plot_tabs)
-        splitter.addWidget(plot_frame)
-        splitter.setSizes([350, 650])
 
         layout.addWidget(splitter)
         self._add_status_area()
 
-    def initializePage(self) -> None:
-        """Initialize page when it becomes current."""
-        super().initializePage()
-
-        # Clear stale visual state from any previous analysis run
-        self._clear_display()
-
-        # Restore parameters from state
-        self._restore_params()
-
-        # If already aligned, show results
+    def _on_page_ready(self) -> None:
         if self.state.has_aligned_pulses():
             self._update_results_display()
             self._restore_log_display()
@@ -212,11 +177,6 @@ class AlignmentPage(BaseSHPBPage):
         except Exception as e:
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
-
-    def _restore_params(self) -> None:
-        """Restore parameters from state form data to ontology form."""
-        if self.state.alignment_form_data:
-            self.form_builder.set_form_data(self._form_widget, self.state.alignment_form_data)
 
     def _save_params(self) -> None:
         """Save parameters from ontology form to state as form-data dict.
@@ -484,10 +444,7 @@ class AlignmentPage(BaseSHPBPage):
             self.aligned_plot.set_xlabel(
                 self.aligned_plot.resolver.get_axis_label('dyn:Time')
             )
-            unit_symbol = self.aligned_plot.resolver.resolve_unit_symbol('unit:V')
-            self.aligned_plot.set_ylabel(
-                f"Voltage ({unit_symbol})" if unit_symbol else "Voltage"
-            )
+            self._voltage_ylabel(self.aligned_plot)
             # Reference line at t = 0
             self.aligned_plot.add_reference_line(
                 orientation='v', value=0.0,
@@ -544,10 +501,7 @@ class AlignmentPage(BaseSHPBPage):
             self.equilibrium_plot.set_xlabel(
                 self.equilibrium_plot.resolver.get_axis_label('dyn:Time')
             )
-            unit_symbol = self.equilibrium_plot.resolver.resolve_unit_symbol('unit:V')
-            self.equilibrium_plot.set_ylabel(
-                f"Voltage ({unit_symbol})" if unit_symbol else "Voltage"
-            )
+            self._voltage_ylabel(self.equilibrium_plot)
             self.equilibrium_plot.enable_grid()
             self.equilibrium_plot.enable_legend()
             self.equilibrium_plot.refresh()

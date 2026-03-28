@@ -15,12 +15,9 @@ from ...base.entity_selector import EntitySelectorConfig, EntitySelectorWidget
 from .....ontology.query.instance_query_builder import InstanceQueryBuilder
 from .....config import config
 from ..state.test_ttl_loader import TestTTLLoader
+from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
-
-
-# DynaMat ontology namespace
-DYN_NS = "https://dynamat.utep.edu/ontology#"
 
 
 class SpecimenSelectionPage(BaseSHPBPage):

@@ -28,10 +28,9 @@ from .base_page import BaseSHPBPage
 from .....mechanical.shpb.io.csv_data_handler import CSVDataHandler
 from .....config import config
 from ....builders.customizable_form_builder import CustomizableFormBuilder
+from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
-
-DYN_NS = "https://dynamat.utep.edu/ontology#"
 SHPB_COMPRESSION_URI = f"{DYN_NS}SHPBCompression"
 
 

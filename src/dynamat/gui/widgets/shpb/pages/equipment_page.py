@@ -25,11 +25,9 @@ from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
 from .....config import config
 from ....builders.customizable_form_builder import CustomizableFormBuilder
 from ....dependencies import DependencyManager
+from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
-
-# DynaMat ontology namespace
-DYN_NS = "https://dynamat.utep.edu/ontology#"
 
 
 class EquipmentPage(BaseSHPBPage):

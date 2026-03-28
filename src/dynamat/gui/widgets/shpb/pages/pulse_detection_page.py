@@ -6,7 +6,7 @@ import numpy as np
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QGridLayout, QSplitter, QFrame, QTabWidget, QWidget,
+    QTabWidget, QWidget,
 )
 from PyQt6.QtCore import Qt
 from rdflib import Graph, Namespace, URIRef
@@ -14,12 +14,11 @@ from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.pulse_windows import PulseDetector
-from ...base.plotting import create_plot_widget
 from ....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 
-DYN_NS = "https://dynamat.utep.edu/ontology#"
+from ..constants import DYN_NS
 
 
 class PulseDetectionPage(BaseSHPBPage):
@@ -51,11 +50,7 @@ class PulseDetectionPage(BaseSHPBPage):
         layout = self._create_base_layout()
 
         # Create splitter for params and plot
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-
-        # Left side: Parameters
-        params_frame = QFrame()
-        params_layout = QVBoxLayout(params_frame)
+        splitter, params_layout, plot_layout = self._create_splitter_layout(sizes=[400, 600])
         params_layout.setSpacing(6)
 
         # Tab widget for each pulse type with ontology-generated forms
@@ -86,41 +81,13 @@ class PulseDetectionPage(BaseSHPBPage):
         params_layout.addLayout(btn_layout)
 
         # Detection results
-        results_group = self._create_group_box("Detection Results")
-        results_layout = QGridLayout(results_group)
-        results_layout.setSpacing(4)
-
-        self.result_labels = {}
-        for row, pulse_type in enumerate(['incident', 'transmitted', 'reflected']):
-            results_layout.addWidget(QLabel(f"{pulse_type.capitalize()}:"), row, 0)
-            label = QLabel("Not detected")
-            label.setStyleSheet("color: gray;")
-            self.result_labels[pulse_type] = label
-            results_layout.addWidget(label, row, 1)
+        results_group, self.result_labels = self._create_pulse_labels(
+            "Detection Results", "Not detected"
+        )
 
         params_layout.addWidget(results_group)
 
-        splitter.addWidget(params_frame)
-
-        # Right side: Plot
-        plot_frame = QFrame()
-        plot_layout = QVBoxLayout(plot_frame)
-
-        try:
-            self.plot_widget = create_plot_widget(
-                self.ontology_manager,
-                self.qudt_manager,
-                show_toolbar=True
-            )
-            plot_layout.addWidget(self.plot_widget)
-        except Exception as e:
-            logger.warning(f"Could not create plot widget: {e}")
-            plot_layout.addWidget(QLabel("Plot unavailable"))
-
-        splitter.addWidget(plot_frame)
-
-        # Set splitter sizes (40% params, 60% plot)
-        splitter.setSizes([400, 600])
+        self.plot_widget = self._create_plot(layout=plot_layout)
 
         layout.addWidget(splitter)
         self._add_status_area()
@@ -600,9 +567,7 @@ class PulseDetectionPage(BaseSHPBPage):
                 )
 
             # Set y-axis label from the shared quantity kind (Voltage)
-            unit_symbol = self.plot_widget.resolver.resolve_unit_symbol('unit:V')
-            ylabel = f"Voltage ({unit_symbol})" if unit_symbol else "Voltage"
-            self.plot_widget.set_ylabel(ylabel)
+            self._voltage_ylabel(self.plot_widget)
 
             # Overlay detected windows
             colors = {'incident': 'cyan', 'transmitted': 'orange', 'reflected': 'magenta'}

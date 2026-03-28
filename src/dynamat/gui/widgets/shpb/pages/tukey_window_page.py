@@ -7,7 +7,7 @@ import numpy as np
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QGridLayout, QSplitter, QFrame, QWidget
+    QGroupBox, QGridLayout, QWidget
 )
 from PyQt6.QtCore import Qt
 from rdflib import Graph, URIRef
@@ -15,12 +15,11 @@ from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.tukey_window import TukeyWindow
-from ...base.plotting import create_plot_widget
 from ....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 
-DYN_NS = "https://dynamat.utep.edu/ontology#"
+from ..constants import DYN_NS
 
 
 class TukeyWindowPage(BaseSHPBPage):
@@ -31,6 +30,8 @@ class TukeyWindowPage(BaseSHPBPage):
     - Before/after visualization
     - Optional application for ML data preparation
     """
+
+    _state_form_field = 'tukey_form_data'
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
@@ -59,16 +60,14 @@ class TukeyWindowPage(BaseSHPBPage):
         layout.addWidget(info)
 
         # Create splitter
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter, params_layout, plot_layout = self._create_splitter_layout(
+            sizes=[300, 700]
+        )
 
-        # Left: Parameters
-        params_frame = QFrame()
-        params_layout = QVBoxLayout(params_frame)
-
-        # Ontology-driven form (checkbox + alpha spinbox)
+        # Left: Parameters — ontology-driven form (checkbox + alpha spinbox)
         TUKEY_CLASS = f"{DYN_NS}TukeyWindowParams"
         self._form_widget = self.form_builder.build_form(
-            TUKEY_CLASS, parent=params_frame
+            TUKEY_CLASS, parent=None
         )
         params_layout.addWidget(self._form_widget)
 
@@ -107,26 +106,8 @@ class TukeyWindowPage(BaseSHPBPage):
         params_layout.addWidget(results_group)
         params_layout.addStretch()
 
-        splitter.addWidget(params_frame)
-
         # Right: Plot
-        plot_frame = QFrame()
-        plot_layout = QVBoxLayout(plot_frame)
-
-        try:
-            self.plot_widget = create_plot_widget(
-                self.ontology_manager,
-                self.qudt_manager,
-                show_toolbar=True
-            )
-            plot_layout.addWidget(self.plot_widget)
-        except Exception as e:
-            logger.warning(f"Could not create plot widget: {e}")
-            self.plot_widget = None
-            plot_layout.addWidget(QLabel("Plot unavailable"))
-
-        splitter.addWidget(plot_frame)
-        splitter.setSizes([300, 700])
+        self.plot_widget = self._create_plot(layout=plot_layout)
 
         layout.addWidget(splitter)
         self._add_status_area()
@@ -136,17 +117,7 @@ class TukeyWindowPage(BaseSHPBPage):
         form_data = self.form_builder.get_form_data(self._form_widget)
         return bool(form_data.get(f"{DYN_NS}isTukeyEnabled", True))
 
-    def initializePage(self) -> None:
-        """Initialize page when it becomes current."""
-        super().initializePage()
-
-        # Clear stale visual state from any previous analysis run
-        self._clear_display()
-
-        # Restore parameters from state
-        self._restore_params()
-
-        # If already applied, show results
+    def _on_page_ready(self) -> None:
         if self.state.tapered_pulses:
             self._update_display()
 
@@ -210,15 +181,6 @@ class TukeyWindowPage(BaseSHPBPage):
         except Exception as e:
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
-
-    def _restore_params(self) -> None:
-        """Restore parameters from state form data to ontology form."""
-        if self.state.tukey_form_data:
-            self.form_builder.set_form_data(self._form_widget, self.state.tukey_form_data)
-
-    def _save_params(self) -> None:
-        """Save parameters from ontology form to state as form-data dict."""
-        self.state.tukey_form_data = self.form_builder.get_form_data(self._form_widget)
 
     def _on_enable_changed(self, state: int) -> None:
         """Handle enable checkbox change."""
@@ -326,10 +288,7 @@ class TukeyWindowPage(BaseSHPBPage):
             self.plot_widget.set_xlabel(
                 self.plot_widget.resolver.get_axis_label('dyn:Time')
             )
-            unit_symbol = self.plot_widget.resolver.resolve_unit_symbol('unit:V')
-            self.plot_widget.set_ylabel(
-                f"Voltage ({unit_symbol})" if unit_symbol else "Voltage"
-            )
+            self._voltage_ylabel(self.plot_widget)
             self.plot_widget.enable_grid()
             self.plot_widget.enable_legend()
             self.plot_widget.refresh()

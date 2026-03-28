@@ -23,12 +23,12 @@ from .....config import config
 from ...base.raw_data_loader import RawDataLoaderConfig, RawDataLoaderWidget
 from ...base.property_display import PropertyDisplayWidget, PropertyDisplayConfig
 from ...base.quantity_value_widget import QuantityValueWidget
+from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
 
 # Full URI constant used by the ontology
-_SHPB_CLASS_URI = "https://dynamat.utep.edu/ontology#SHPBCompression"
-DYN_NS = "https://dynamat.utep.edu/ontology#"
+_SHPB_CLASS_URI = f"{DYN_NS}SHPBCompression"
 
 
 class RawDataPage(BaseSHPBPage):
