@@ -422,12 +422,16 @@ class ResultsPage(BaseSHPBPage):
 
                 # Build derivedFrom from SHPB_DERIVATION_MAP
                 derived_uris = []
+                sources = []
                 if method:
                     sources = SHPB_DERIVATION_MAP.get(method, {}).get(base_name, [])
-                    for source in sources:
-                        w_key = f"{source}_windowed"
-                        if w_key in self.state.windowed_series_uris:
-                            derived_uris.append(self.state.windowed_series_uris[w_key])
+                if not sources:
+                    # Face velocities are analysis-independent
+                    sources = SHPB_DERIVATION_MAP.get('face_velocities', {}).get(base_name, [])
+                for source in sources:
+                    w_key = f"{source}_windowed"
+                    if w_key in self.state.windowed_series_uris:
+                        derived_uris.append(self.state.windowed_series_uris[w_key])
 
                 form_data: Dict = {
                     f"{DYN_NS}hasSeriesType": meta['series_type'],
@@ -486,7 +490,7 @@ class ResultsPage(BaseSHPBPage):
         calculator plus the aligned pulses and SI time vector.
 
         Returns:
-            Tuple of (calculator, incident, transmitted, reflected, time_si).
+            Tuple of (calculator, incident, transmitted, reflected, time_si, converter).
 
         Raises:
             ValueError: If required properties are missing.
@@ -618,8 +622,8 @@ class ResultsPage(BaseSHPBPage):
             specimen_specific_heat_uncertainty=cp_unc_si,
         )
 
-        time_si = converter.array_to_si(self.state.time_vector, 'unit:MicroSEC')
-        return calculator, incident, transmitted, reflected, time_si
+        time_si = converter.array_to_si(self.state.time_vector, 'unit:MilliSEC')
+        return calculator, incident, transmitted, reflected, time_si, converter
 
     def _calculate_results(self) -> None:
         """Calculate stress-strain results."""
@@ -627,7 +631,7 @@ class ResultsPage(BaseSHPBPage):
         self.set_status("Calculating stress-strain curves...")
 
         try:
-            self.calculator, incident, transmitted, reflected, time_si = (
+            self.calculator, incident, transmitted, reflected, time_si, converter = (
                 self._build_calculator()
             )
 
@@ -794,9 +798,15 @@ class ResultsPage(BaseSHPBPage):
                 elif isinstance(metric.value, float) and math.isnan(metric.value):
                     val_text = "N/A"
                 elif isinstance(metric.value, float):
-                    val_text = f"{metric.value:.4f}"
-                    if metric.uncertainty is not None:
-                        val_text += f" \u00b1 {metric.uncertainty:.4f}"
+                    if metric.unit == "unit:SEC":
+                        # Display time in ms for readability
+                        val_text = f"{metric.value * 1000:.4f} ms"
+                        if metric.uncertainty is not None:
+                            val_text += f" \u00b1 {metric.uncertainty * 1000:.4f}"
+                    else:
+                        val_text = f"{metric.value:.4f}"
+                        if metric.uncertainty is not None:
+                            val_text += f" \u00b1 {metric.uncertainty:.4f}"
                 else:
                     val_text = str(metric.value)
 
@@ -810,7 +820,7 @@ class ResultsPage(BaseSHPBPage):
                 badge.setStyleSheet(
                     f"color: {color}; font-weight: bold; padding: 1px 4px;"
                 )
-                badge.setToolTip(assessment)
+                badge.setToolTip(metric.assessment)
                 grid.addWidget(badge, row, 2)
 
             self._trust_card_layout.addWidget(group)

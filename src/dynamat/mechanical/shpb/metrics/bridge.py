@@ -325,9 +325,28 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         'whr_3w': _result_to_si('work_hardening_rate_3w'),
         'output_face_velocity': results_raw.get('output_face_velocity'),
         'deformation_velocity': results_raw.get('deformation_velocity'),
-        'striker_velocity': getattr(state, 'striker_velocity', None),
-        'striker_velocity_unc': getattr(state, 'striker_velocity_unc', None),
+        'striker_velocity': _extract_striker_velocity(state),
+        'striker_velocity_unc': _extract_striker_velocity_unc(state),
     }
+
+
+def _extract_striker_velocity(state) -> float | None:
+    """Extract striker velocity (m/s) from equipment form data."""
+    form = getattr(state, 'equipment_form_data', None) or {}
+    val = form.get(f'{DYN}hasStrikerVelocity')
+    if val is None:
+        return None
+    from dynamat.ontology.query.quantity_helpers import extract_numeric_value
+    return extract_numeric_value(val)
+
+
+def _extract_striker_velocity_unc(state) -> float | None:
+    """Extract striker velocity uncertainty (m/s) from equipment form data."""
+    form = getattr(state, 'equipment_form_data', None) or {}
+    val = form.get(f'{DYN}hasStrikerVelocity')
+    if val is None or not isinstance(val, dict):
+        return None
+    return val.get('uncertainty')
 
 
 def _lookup_bar_density(material_uri: str | None, ontology_manager) -> float:
