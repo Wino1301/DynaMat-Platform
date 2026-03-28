@@ -34,7 +34,7 @@ def calculate_geometry_deviation(
         return MetricValue(
             name="GDI", value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Invalid specimen dimensions",
+            tier="Skipped", skipped=True, skip_reason="Invalid specimen dimensions",
         )
 
     nu = specimen_poissons_ratio if specimen_poissons_ratio is not None else 0.33
@@ -43,13 +43,15 @@ def calculate_geometry_deviation(
 
     if ld_actual >= ld_minimum:
         assessment = "NearOptimalGeometry"
+        tier = "Pass"
     else:
         assessment = "InertiaRisk"
+        tier = "Failed"
 
     return MetricValue(
         name="GDI", value=ld_actual, unit=None,
         assessment=assessment, stage=2, category="SetupValidation",
-        context={"poissons_ratio_used": nu, "ld_minimum_davies_hunter": ld_minimum},
+        tier=tier, context={"poissons_ratio_used": nu, "ld_minimum_davies_hunter": ld_minimum},
     )
 
 
@@ -82,14 +84,14 @@ def calculate_impedance_ratio(
         return MetricValue(
             name="IMR", value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Specimen density or wave speed unavailable",
+            tier="Skipped", skipped=True, skip_reason="Specimen density or wave speed unavailable",
         )
 
     if bar_density <= 0 or bar_wave_speed <= 0 or bar_area <= 0:
         return MetricValue(
             name="IMR", value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Invalid bar properties",
+            tier="Skipped", skipped=True, skip_reason="Invalid bar properties",
         )
 
     z_specimen = rho_s * c_s * specimen_area
@@ -99,9 +101,11 @@ def calculate_impedance_ratio(
     # Z = rho * c * A -> the units cancel in the ratio
     imr = z_specimen / z_bar
 
+    assessment, tier = T.assess_imr(imr)
     return MetricValue(
         name="IMR", value=imr, unit=None,
-        assessment=T.assess_imr(imr), stage=2, category="SetupValidation",
+        assessment=assessment, stage=2, category="SetupValidation",
+        tier=tier,
     )
 
 
@@ -121,21 +125,23 @@ def calculate_secondary_reflection(
         return MetricValue(
             name="SRI", value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Gauge-to-free-end distance unavailable",
+            tier="Skipped", skipped=True, skip_reason="Gauge-to-free-end distance unavailable",
         )
 
     if striker_length <= 0:
         return MetricValue(
             name="SRI", value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Invalid striker length",
+            tier="Skipped", skipped=True, skip_reason="Invalid striker length",
         )
 
     sri = gauge_to_free_end / striker_length
 
+    assessment, tier = T.assess_sri(sri)
     return MetricValue(
         name="SRI", value=sri, unit=None,
-        assessment=T.assess_sri(sri), stage=2, category="SetupValidation",
+        assessment=assessment, stage=2, category="SetupValidation",
+        tier=tier,
     )
 
 
@@ -165,14 +171,14 @@ def calculate_dispersion_severity(
         return MetricValue(
             name=metric_name, value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Invalid bar diameter or wave speed",
+            tier="Skipped", skipped=True, skip_reason="Invalid bar diameter or wave speed",
         )
 
     if pulse is None or len(pulse) < 10:
         return MetricValue(
             name=metric_name, value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="No pulse data",
+            tier="Skipped", skipped=True, skip_reason="No pulse data",
         )
 
     abs_pulse = np.abs(pulse)
@@ -181,7 +187,7 @@ def calculate_dispersion_severity(
         return MetricValue(
             name=metric_name, value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Zero pulse amplitude",
+            tier="Skipped", skipped=True, skip_reason="Zero pulse amplitude",
         )
 
     # Rise time: 10% to 85% of peak (matches PulseDetector convention)
@@ -195,7 +201,7 @@ def calculate_dispersion_severity(
         return MetricValue(
             name=metric_name, value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Cannot determine pulse rise time",
+            tier="Skipped", skipped=True, skip_reason="Cannot determine pulse rise time",
         )
 
     # Rise time in seconds (time vector is in s)
@@ -205,7 +211,7 @@ def calculate_dispersion_severity(
         return MetricValue(
             name=metric_name, value=float('nan'), unit=None,
             assessment="Skipped", stage=2, category="SetupValidation",
-            skipped=True, skip_reason="Zero rise time",
+            tier="Skipped", skipped=True, skip_reason="Zero rise time",
         )
 
     # lambda_dominant = c_bar (m/s) * t_rise (s) -> meters
@@ -214,8 +220,9 @@ def calculate_dispersion_severity(
     d_bar_m = bar_diameter
     dsi = d_bar_m / lambda_dom
 
+    assessment, tier = T.assess_dsi(dsi)
     return MetricValue(
         name=metric_name, value=dsi, unit=None,
-        assessment=T.assess_dsi(dsi), stage=2, category="SetupValidation",
-        context={"rise_time_s": float(t_rise_sec), "lambda_dominant_m": lambda_dom},
+        assessment=assessment, stage=2, category="SetupValidation",
+        tier=tier, context={"rise_time_s": float(t_rise_sec), "lambda_dominant_m": lambda_dom},
     )

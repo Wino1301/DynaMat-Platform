@@ -36,6 +36,7 @@ def calculate_transmitted_snr(
         return MetricValue(
             name="SNR_trs", value=float('nan'), unit="unit:DeciB",
             assessment="Skipped", stage=6, category="GlobalSanity",
+            tier="Skipped",
             skipped=True, skip_reason="No transmitted signal",
         )
 
@@ -47,6 +48,7 @@ def calculate_transmitted_snr(
         return MetricValue(
             name="SNR_trs", value=float('nan'), unit="unit:DeciB",
             assessment="Skipped", stage=6, category="GlobalSanity",
+            tier="Skipped",
             skipped=True, skip_reason="Insufficient pre-trigger data",
         )
 
@@ -56,6 +58,7 @@ def calculate_transmitted_snr(
         return MetricValue(
             name="SNR_trs", value=100.0, unit="unit:DeciB",
             assessment="GoodSNR", stage=6, category="GlobalSanity",
+            tier="Pass",
         )
 
     # Signal power in pulse region
@@ -64,6 +67,7 @@ def calculate_transmitted_snr(
         return MetricValue(
             name="SNR_trs", value=float('nan'), unit="unit:DeciB",
             assessment="Skipped", stage=6, category="GlobalSanity",
+            tier="Skipped",
             skipped=True, skip_reason="Insufficient pulse data",
         )
 
@@ -74,9 +78,11 @@ def calculate_transmitted_snr(
     else:
         snr_db = 10.0 * math.log10(signal_power / noise_var)
 
+    assessment, tier = T.assess_snr(snr_db)
     return MetricValue(
         name="SNR_trs", value=snr_db, unit="unit:DeciB",
-        assessment=T.assess_snr(snr_db), stage=6, category="GlobalSanity",
+        assessment=assessment, stage=6, category="GlobalSanity",
+        tier=tier,
     )
 
 
@@ -93,6 +99,7 @@ def check_tail_truncation(
         return MetricValue(
             name="TailTruncation", value=float('nan'), unit=None,
             assessment="Skipped", stage=6, category="GlobalSanity",
+            tier="Skipped",
             skipped=True, skip_reason="No transmitted pulse data",
         )
 
@@ -101,6 +108,7 @@ def check_tail_truncation(
         return MetricValue(
             name="TailTruncation", value=0.0, unit=None,
             assessment="NoResidual", stage=6, category="GlobalSanity",
+            tier="Pass",
         )
 
     # Check amplitude at end of pulse window
@@ -111,12 +119,15 @@ def check_tail_truncation(
 
     if residual < T.TAIL_TRUNCATION_THRESHOLD:
         assessment = "NoResidual"
+        tier = "Pass"
     else:
         assessment = "TailTruncated"
+        tier = "Failed"
 
     return MetricValue(
         name="TailTruncation", value=residual, unit=None,
         assessment=assessment, stage=6, category="GlobalSanity",
+        tier=tier,
     )
 
 
@@ -143,6 +154,7 @@ def calculate_adiabatic_temperature_rise(
         return MetricValue(
             name="ATR", value=float('nan'), unit="unit:K",
             assessment="Skipped", stage=6, category="DeformationMode",
+            tier="Skipped",
             skipped=True, skip_reason="Specimen density or specific heat unavailable",
         )
 
@@ -150,6 +162,7 @@ def calculate_adiabatic_temperature_rise(
         return MetricValue(
             name="ATR", value=float('nan'), unit="unit:K",
             assessment="Skipped", stage=6, category="DeformationMode",
+            tier="Skipped",
             skipped=True, skip_reason="Invalid density or specific heat",
         )
 
@@ -157,6 +170,7 @@ def calculate_adiabatic_temperature_rise(
         return MetricValue(
             name="ATR", value=float('nan'), unit="unit:K",
             assessment="Skipped", stage=6, category="DeformationMode",
+            tier="Skipped",
             skipped=True, skip_reason="Insufficient stress-strain data",
         )
 
@@ -176,6 +190,7 @@ def calculate_adiabatic_temperature_rise(
     return MetricValue(
         name="ATR", value=delta_t, unit="unit:K",
         assessment="Informational", stage=6, category="DeformationMode",
+        tier="Informational",
         uncertainty=uncertainty,
     )
 
@@ -204,6 +219,7 @@ def calculate_contact_persistence(
         return MetricValue(
             name="CPI", value=float('nan'), unit=None,
             assessment="Skipped", stage=6, category="DerivedSeriesQuality",
+            tier="Skipped",
             skipped=True, skip_reason="No output face velocity data",
         )
 
@@ -213,6 +229,7 @@ def calculate_contact_persistence(
         return MetricValue(
             name="CPI", value=float('nan'), unit=None,
             assessment="Skipped", stage=6, category="DerivedSeriesQuality",
+            tier="Skipped",
             skipped=True, skip_reason="Insufficient pulse data",
         )
 
@@ -227,9 +244,11 @@ def calculate_contact_persistence(
             ambiguous = np.sum(np.abs(v2) < noise_threshold)
             uncertainty = float(ambiguous / n)
 
+    assessment, tier = T.assess_cpi(cpi)
     return MetricValue(
         name="CPI", value=cpi, unit=None,
-        assessment=T.assess_cpi(cpi), stage=6, category="DerivedSeriesQuality",
+        assessment=assessment, stage=6, category="DerivedSeriesQuality",
+        tier=tier,
         uncertainty=uncertainty,
         context={"n_points": n},
     )
@@ -262,6 +281,7 @@ def calculate_whr_snr(
         return MetricValue(
             name="WHR_SNR", value=float('nan'), unit="unit:DeciB",
             assessment="Skipped", stage=6, category="DerivedSeriesQuality",
+            tier="Skipped",
             skipped=True, skip_reason="Missing WHR data or science window",
         )
 
@@ -271,6 +291,7 @@ def calculate_whr_snr(
         return MetricValue(
             name="WHR_SNR", value=float('nan'), unit="unit:DeciB",
             assessment="Skipped", stage=6, category="DerivedSeriesQuality",
+            tier="Skipped",
             skipped=True, skip_reason="Insufficient data in window",
         )
 
@@ -297,9 +318,11 @@ def calculate_whr_snr(
     # Statistical estimator uncertainty: 4.34/sqrt(N) dB
     uncertainty = 4.34 / math.sqrt(n)
 
+    assessment, tier = T.assess_whr_snr(snr_db)
     return MetricValue(
         name="WHR_SNR", value=snr_db, unit="unit:DeciB",
-        assessment=T.assess_whr_snr(snr_db), stage=6, category="DerivedSeriesQuality",
+        assessment=assessment, stage=6, category="DerivedSeriesQuality",
+        tier=tier,
         uncertainty=uncertainty,
         context={"n_points": n, "kernel_size": kernel_size},
     )

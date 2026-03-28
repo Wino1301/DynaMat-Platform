@@ -127,259 +127,259 @@ WHR_SNR_ACCEPTABLE = 5.0  # dB
 TAYLOR_QUINNEY_BETA = 0.9
 
 
-def assess_fbc(value: float) -> str:
+def assess_fbc(value: float) -> tuple[str, str]:
     if value >= FBC_PASS:
-        return "HighTrust"
+        return "HighTrust", "Pass"
     elif value >= FBC_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "Poor"
+        return "Poor", "Failed"
 
 
-def assess_srcv(value: float) -> str:
+def assess_srcv(value: float) -> tuple[str, str]:
     if value <= SRCV_PASS:
-        return "Excellent"
+        return "Excellent", "Pass"
     elif value <= SRCV_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "Poor"
+        return "Poor", "Failed"
 
 
-def assess_rpfi_trend(value: float) -> str:
+def assess_rpfi_trend(value: float) -> tuple[str, str]:
     if value < RPFI_PASS:
-        return "Good"
+        return "Good", "Pass"
     elif value < RPFI_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "SignificantTrend"
+        return "SignificantTrend", "Failed"
 
 
-def assess_rpfi_noise(value: float) -> str:
+def assess_rpfi_noise(value: float) -> tuple[str, str]:
     if value < RPFI_PASS:
-        return "Good"
+        return "Good", "Pass"
     elif value < RPFI_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "SignificantNoise"
+        return "SignificantNoise", "Failed"
 
 
-def assess_ccc(value: float) -> str:
+def assess_ccc(value: float) -> tuple[str, str]:
     if value >= CCC_PASS:
-        return "HighTrust"
+        return "HighTrust", "Pass"
     elif value >= CCC_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "Poor"
+        return "Poor", "Failed"
 
 
-def assess_nrmse(value: float) -> str:
+def assess_nrmse(value: float) -> tuple[str, str]:
     if value < NRMSE_PASS:
-        return "Good"
+        return "Good", "Pass"
     elif value < NRMSE_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "SignificantDisagreement"
+        return "SignificantDisagreement", "Failed"
 
 
-def assess_gdi(value: float) -> str:
+def assess_gdi(value: float) -> tuple[str, str]:
     if value < GDI_OPTIMAL_LOW:
-        return "FrictionRisk"
+        return "FrictionRisk", "Failed"
     elif value > GDI_OPTIMAL_HIGH:
-        return "InertiaRisk"
+        return "InertiaRisk", "Failed"
     else:
-        return "NearOptimalGeometry"
+        return "NearOptimalGeometry", "Pass"
 
 
-def assess_isc(value: float) -> str:
+def assess_isc(value: float) -> tuple[str, str]:
     if value <= ISC_NEGLIGIBLE:
-        return "NegligibleInertia"
+        return "NegligibleInertia", "Pass"
     elif value <= ISC_SIGNIFICANT:
-        return "ModerateInertia"
+        return "ModerateInertia", "Acceptable"
     else:
-        return "SignificantInertia"
+        return "SignificantInertia", "Failed"
 
 
-def assess_e_bal(value: float) -> str:
+def assess_e_bal(value: float) -> tuple[str, str]:
     if E_BAL_LOW <= value <= E_BAL_HIGH:
-        return "EnergyConserved"
+        return "EnergyConserved", "Pass"
     elif E_BAL_ACCEPTABLE_LOW <= value <= E_BAL_ACCEPTABLE_HIGH:
-        return "AcceptableEnergyBalance"
+        return "AcceptableEnergyBalance", "Acceptable"
     else:
-        return "EnergyImbalance"
+        return "EnergyImbalance", "Failed"
 
 
-def assess_mci(value: float) -> str:
+def assess_mci(value: float) -> tuple[str, str]:
     if MCI_LOW <= value <= MCI_HIGH:
-        return "MomentumConserved"
+        return "MomentumConserved", "Pass"
     elif MCI_ACCEPTABLE_LOW <= value <= MCI_ACCEPTABLE_HIGH:
-        return "AcceptableMomentumBalance"
+        return "AcceptableMomentumBalance", "Acceptable"
     else:
-        return "MomentumImbalance"
+        return "MomentumImbalance", "Failed"
 
 
-def assess_kei(value: float) -> str:
+def assess_kei(value: float) -> tuple[str, str]:
     if value <= KEI_COMPLETE:
-        return "TestComplete"
+        return "TestComplete", "Pass"
     elif value <= KEI_MINOR:
-        return "MinorResidualMotion"
+        return "MinorResidualMotion", "Acceptable"
     elif value <= KEI_INCOMPLETE:
-        return "IncompleteDeformation"
+        return "IncompleteDeformation", "Failed"
     else:
-        return "SignificantResidualMotion"
+        return "SignificantResidualMotion", "Failed"
 
 
-def assess_bi(value: float) -> str:
+def assess_bi(value: float) -> tuple[str, str]:
     if abs(value - 1.0) < 0.02:
-        return "UniformDeformation"
+        return "UniformDeformation", "Pass"
     elif value > BI_UNIFORM:
-        return "BarrelingDetected"
+        return "BarrelingDetected", "Failed"
     elif value < 0.95:
-        return "AnomalousContraction"
+        return "AnomalousContraction", "Failed"
     else:
-        return "MinorNonUniformity"
+        return "MinorNonUniformity", "Acceptable"
 
 
-def assess_svc(value: float) -> str:
+def assess_svc(value: float) -> tuple[str, str]:
     if SVC_LOW <= value <= SVC_HIGH:
-        return "AcceptableStrainAgreement"
+        return "AcceptableStrainAgreement", "Pass"
     elif value > SVC_HIGH:
-        return "SignalOverestimates"
+        return "SignalOverestimates", "Failed"
     else:
-        return "SignalUnderestimates"
+        return "SignalUnderestimates", "Failed"
 
 
-def assess_vci(value: float) -> str:
+def assess_vci(value: float) -> tuple[str, str]:
     if abs(value - 1.0) <= VCI_TOLERANCE:
-        return "VolumeConserved"
+        return "VolumeConserved", "Pass"
     else:
-        return "VolumeDeviation"
+        return "VolumeDeviation", "Failed"
 
 
-def assess_psc(value: float) -> str:
+def assess_psc(value: float) -> tuple[str, str]:
     if value >= 1.0:
-        return "PulsesSeparated"
+        return "PulsesSeparated", "Pass"
     else:
-        return "CriticalFail"
+        return "CriticalFail", "Critical"
 
 
-def assess_rei(value: float) -> str:
+def assess_rei(value: float) -> tuple[str, str]:
     if value > REI_ADEQUATE:
-        return "AdequateReverberations"
+        return "AdequateReverberations", "Pass"
     elif value >= 0.8:
-        return "Borderline"
+        return "Borderline", "Acceptable"
     else:
-        return "InsufficientReverberations"
+        return "InsufficientReverberations", "Failed"
 
 
-def assess_snr(value: float) -> str:
+def assess_snr(value: float) -> tuple[str, str]:
     if value >= SNR_TRS_GOOD:
-        return "GoodSNR"
+        return "GoodSNR", "Pass"
     elif value >= SNR_TRS_ACCEPTABLE:
-        return "AcceptableSNR"
+        return "AcceptableSNR", "Acceptable"
     else:
-        return "LowSNR"
+        return "LowSNR", "Failed"
 
 
-def assess_atr(value: float) -> str:
+def assess_atr(value: float) -> tuple[str, str]:
     if value < ATR_NEGLIGIBLE:
-        return "NegligibleThermalEffect"
+        return "NegligibleThermalEffect", "Pass"
     elif value < ATR_MODERATE:
-        return "ModerateThermalSoftening"
+        return "ModerateThermalSoftening", "Acceptable"
     else:
-        return "SignificantThermalSoftening"
+        return "SignificantThermalSoftening", "Failed"
 
 
-def assess_imr(value: float) -> str:
+def assess_imr(value: float) -> tuple[str, str]:
     if value < 0.1:
-        return "HighlyMismatched"
+        return "HighlyMismatched", "Failed"
     elif value < 0.5:
-        return "ModeratelyMismatched"
+        return "ModeratelyMismatched", "Acceptable"
     elif value < 2.0:
-        return "WellMatched"
+        return "WellMatched", "Pass"
     else:
-        return "SpecimenDominant"
+        return "SpecimenDominant", "Failed"
 
 
-def assess_dsi(value: float) -> str:
+def assess_dsi(value: float) -> tuple[str, str]:
     if value < DSI_PASS:
-        return "DispersionNegligible"
+        return "DispersionNegligible", "Pass"
     elif value < DSI_ACCEPTABLE:
-        return "DispersionCorrectionRecommended"
+        return "DispersionCorrectionRecommended", "Acceptable"
     else:
-        return "DispersionCorrectionRequired"
+        return "DispersionCorrectionRequired", "Failed"
 
 
-def assess_sri(value: float) -> str:
+def assess_sri(value: float) -> tuple[str, str]:
     if value > SRI_SAFE:
-        return "NoSecondaryReflectionRisk"
+        return "NoSecondaryReflectionRisk", "Pass"
     elif value > SRI_OVERLAP:
-        return "LatePulseContaminationRisk"
+        return "LatePulseContaminationRisk", "Acceptable"
     else:
-        return "SecondaryReflectionOverlap"
+        return "SecondaryReflectionOverlap", "Failed"
 
 
 # =============================================================================
 # Derived-Series Metric Assessors
 # =============================================================================
 
-def assess_vci_vel(value: float) -> str:
+def assess_vci_vel(value: float) -> tuple[str, str]:
     if VCI_VEL_GOOD_LOW <= value <= VCI_VEL_GOOD_HIGH:
-        return "Good"
+        return "Good", "Pass"
     elif VCI_VEL_ACCEPTABLE_LOW <= value <= VCI_VEL_ACCEPTABLE_HIGH:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "VelocityMismatch"
+        return "VelocityMismatch", "Failed"
 
 
-def assess_ecc(value: float) -> str:
+def assess_ecc(value: float) -> tuple[str, str]:
     if value >= ECC_PASS:
-        return "HighTrust"
+        return "HighTrust", "Pass"
     elif value >= ECC_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "Poor"
+        return "Poor", "Failed"
 
 
-def assess_pdc(value: float) -> str:
+def assess_pdc(value: float) -> tuple[str, str]:
     if value >= PDC_PASS:
-        return "Good"
+        return "Good", "Pass"
     elif value >= PDC_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "Poor"
+        return "Poor", "Failed"
 
 
-def assess_whr_ccc(value: float) -> str:
+def assess_whr_ccc(value: float) -> tuple[str, str]:
     if value >= WHR_CCC_PASS:
-        return "Good"
+        return "Good", "Pass"
     elif value >= WHR_CCC_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "Poor"
+        return "Poor", "Failed"
 
 
-def assess_vdc(value: float) -> str:
+def assess_vdc(value: float) -> tuple[str, str]:
     if value < VDC_PASS:
-        return "Good"
+        return "Good", "Pass"
     elif value < VDC_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "SignificantDisagreement"
+        return "SignificantDisagreement", "Failed"
 
 
-def assess_cpi(value: float) -> str:
+def assess_cpi(value: float) -> tuple[str, str]:
     if value >= CPI_MAINTAINED:
-        return "ContactMaintained"
+        return "ContactMaintained", "Pass"
     elif value >= CPI_BRIEF_SEPARATION:
-        return "BriefSeparation"
+        return "BriefSeparation", "Acceptable"
     else:
-        return "LossOfContact"
+        return "LossOfContact", "Failed"
 
 
-def assess_whr_snr(value: float) -> str:
+def assess_whr_snr(value: float) -> tuple[str, str]:
     if value >= WHR_SNR_GOOD:
-        return "Good"
+        return "Good", "Pass"
     elif value >= WHR_SNR_ACCEPTABLE:
-        return "Acceptable"
+        return "Acceptable", "Acceptable"
     else:
-        return "Noisy"
+        return "Noisy", "Failed"

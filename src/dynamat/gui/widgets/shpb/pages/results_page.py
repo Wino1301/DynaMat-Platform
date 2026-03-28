@@ -32,112 +32,7 @@ logger = logging.getLogger(__name__)
 
 DYN_NS = "https://dynamat.utep.edu/ontology#"
 
-# Stage display names for Science Trust Card
-STAGE_NAMES = {
-    0: "Critical Pre-Check",
-    1: "Signal Quality",
-    2: "Pre-Conditions",
-    3: "Equilibrium & Timing",
-    4: "Science Window",
-    5: "Conservation & Energy",
-    6: "Global Sanity",
-    7: "Post-Test Validation",
-}
-
-# Assessment string → display tier mapping
-# Tier labels: Pass, Acceptable, Failed, Critical, Skipped
-_ASSESSMENT_TIER = {
-    # Pass — metric within optimal range
-    'NoClipping': 'Pass',
-    'PulsesSeparated': 'Pass',
-    'Good': 'Pass',
-    'GoodUtilization': 'Pass',
-    'HighTrust': 'Pass',
-    'Excellent': 'Pass',
-    'NearOptimalGeometry': 'Pass',
-    'WellMatched': 'Pass',
-    'DispersionNegligible': 'Pass',
-    'NoSecondaryReflectionRisk': 'Pass',
-    'EquilibriumAchieved': 'Pass',
-    'ElasticDataValid': 'Pass',
-    'AdequateReverberations': 'Pass',
-    'NegligibleInertia': 'Pass',
-    'EnergyConserved': 'Pass',
-    'MomentumConserved': 'Pass',
-    'TestComplete': 'Pass',
-    'NoDamageDetected': 'Pass',
-    'InternallyConsistent': 'Pass',
-    'GoodSNR': 'Pass',
-    'NoResidual': 'Pass',
-    'NegligibleThermalEffect': 'Pass',
-    'VolumeConserved': 'Pass',
-    'UniformDeformation': 'Pass',
-    'AcceptableStrainAgreement': 'Pass',
-    'ExpectedRange': 'Pass',
-    'ContactMaintained': 'Pass',
-    # Acceptable — not optimal but within tolerance
-    'Acceptable': 'Acceptable',
-    'AcceptableSNR': 'Acceptable',
-    'LowUtilization': 'Acceptable',
-    'ModerateInertia': 'Acceptable',
-    'MinorResidualMotion': 'Acceptable',
-    'Borderline': 'Acceptable',
-    'YieldNearEquilibrium': 'Acceptable',
-    'AcceptableConsistency': 'Acceptable',
-    'AcceptableEnergyBalance': 'Acceptable',
-    'AcceptableMomentumBalance': 'Acceptable',
-    'ModerateThermalSoftening': 'Acceptable',
-    'MinorNonUniformity': 'Acceptable',
-    'DispersionCorrectionRecommended': 'Acceptable',
-    'LatePulseContaminationRisk': 'Acceptable',
-    'ModeratelyMismatched': 'Acceptable',
-    'NoReferenceRange': 'Acceptable',
-    'BriefSeparation': 'Acceptable',
-    # Failed — outside acceptable range
-    'Marginal': 'Failed',
-    'Poor': 'Failed',
-    'NearClipping': 'Failed',
-    'VeryLowUtilization': 'Failed',
-    'BaselineProblem': 'Failed',
-    'DriftProblem': 'Failed',
-    'FrictionRisk': 'Failed',
-    'InertiaRisk': 'Failed',
-    'HighlyMismatched': 'Failed',
-    'SpecimenDominant': 'Failed',
-    'DispersionCorrectionRequired': 'Failed',
-    'SecondaryReflectionOverlap': 'Failed',
-    'EquilibriumNotAchieved': 'Failed',
-    'YieldBeforeEquilibrium': 'Failed',
-    'InsufficientReverberations': 'Failed',
-    'SignificantTrend': 'Failed',
-    'SignificantNoise': 'Failed',
-    'SignificantDisagreement': 'Failed',
-    'SignificantInertia': 'Failed',
-    'EnergyImbalance': 'Failed',
-    'MomentumImbalance': 'Failed',
-    'OutsideExpectedRange': 'Failed',
-    'IncompleteDeformation': 'Failed',
-    'SignificantResidualMotion': 'Failed',
-    'InelasticOnsetDetected': 'Acceptable',
-    'Inconsistent': 'Failed',
-    'LowSNR': 'Failed',
-    'TailTruncated': 'Failed',
-    'SignificantThermalSoftening': 'Failed',
-    'BarrelingDetected': 'Failed',
-    'AnomalousContraction': 'Failed',
-    'VolumeDeviation': 'Failed',
-    'SignalOverestimates': 'Failed',
-    'SignalUnderestimates': 'Failed',
-    'VelocityMismatch': 'Failed',
-    'LossOfContact': 'Failed',
-    'Noisy': 'Failed',
-    # Critical — Stage 0 failure, invalidates downstream analysis
-    'CriticalFail': 'Critical',
-    # Informational — report-only, no pass/fail judgement
-    'Informational': 'Informational',
-}
-
-# Display tier → color
+# Display tier → color (presentation concern — stays hardcoded)
 _TIER_COLORS = {
     'Pass': '#2e7d32',
     'Acceptable': '#f9a825',
@@ -146,13 +41,6 @@ _TIER_COLORS = {
     'Skipped': '#757575',
     'Informational': '#1565c0',
 }
-
-
-def _display_tier(assessment: str) -> str:
-    """Map assessment string to display tier label."""
-    if not assessment or assessment == 'Skipped':
-        return 'Skipped'
-    return _ASSESSMENT_TIER.get(assessment, 'Failed')
 
 
 def _tier_color(tier: str) -> str:
@@ -178,7 +66,32 @@ class ResultsPage(BaseSHPBPage):
 
         self.calculator: Optional[StressStrainCalculator] = None
         self._trust_card_layout: Optional[QVBoxLayout] = None
+        self._stage_names: Dict[int, str] = self._load_stage_names()
         self._metric_tooltips: Dict[str, str] = self._load_metric_tooltips()
+
+    def _load_stage_names(self) -> Dict[int, str]:
+        """Load stage number → display name map from ontology gui annotations.
+
+        Queries gui:hasFormGroup and gui:hasGroupOrder on dqv:Metric individuals
+        to build the mapping.  Falls back to "Stage N" if the query fails.
+        """
+        stage_names: Dict[int, str] = {}
+        try:
+            graph = self.ontology_manager.graph
+            results = graph.query("""
+                PREFIX dqv: <http://www.w3.org/ns/dqv#>
+                PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
+                SELECT DISTINCT ?order ?group WHERE {
+                    ?uri a dqv:Metric ;
+                         gui:hasGroupOrder ?order ;
+                         gui:hasFormGroup ?group .
+                }
+            """)
+            for row in results:
+                stage_names[int(row.order)] = str(row.group)
+        except Exception as e:
+            logger.debug(f"Could not load stage names from ontology: {e}")
+        return stage_names
 
     def _load_metric_tooltips(self) -> Dict[str, str]:
         """Load metric labels and descriptions from ontology dqv:Metric individuals.
@@ -952,7 +865,7 @@ class ResultsPage(BaseSHPBPage):
 
         for stage_num in sorted(metrics_by_stage.keys()):
             stage_metrics = metrics_by_stage[stage_num]
-            stage_name = STAGE_NAMES.get(stage_num, f"Stage {stage_num}")
+            stage_name = self._stage_names.get(stage_num, f"Stage {stage_num}")
 
             group = self._create_group_box(f"Stage {stage_num}: {stage_name}")
             grid = QGridLayout(group)
@@ -985,8 +898,7 @@ class ResultsPage(BaseSHPBPage):
                 grid.addWidget(val_label, row, 1)
 
                 # Assessment tier badge
-                assessment = metric.assessment if not metric.skipped else "Skipped"
-                tier = _display_tier(assessment)
+                tier = metric.tier if metric.tier else ("Skipped" if metric.skipped else "Failed")
                 color = _tier_color(tier)
                 badge = QLabel(tier)
                 badge.setStyleSheet(

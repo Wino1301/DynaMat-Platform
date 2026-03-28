@@ -1,5 +1,6 @@
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix dqv: <http://www.w3.org/ns/dqv#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
@@ -69,12 +70,16 @@ dyn:Metric_SCD a dqv:Metric ;
     skos:prefLabel "Signal Clipping Detector"@en ;
     dqv:expectedDataType xsd:integer ;
     dqv:inDimension dyn:DIM_SignalQuality ;
+    gui:hasFormGroup "Critical Pre-Check" ;
+    gui:hasGroupOrder 0 ;
     rdfs:comment "Number of channels with ADC clipping. SCD > 0 is a critical failure."@en .
 
 dyn:Metric_PSC a dqv:Metric ;
     skos:prefLabel "Pulse Separation Check"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SetupValidation ;
+    gui:hasFormGroup "Critical Pre-Check" ;
+    gui:hasGroupOrder 0 ;
     rdfs:comment "Ratio of wave round-trip time to pulse duration. PSC < 1.0 means pulse overlap — critical failure."@en .
 
 
@@ -86,30 +91,40 @@ dyn:Metric_BQI_offset a dqv:Metric ;
     skos:prefLabel "Baseline Quality Index — Offset"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SignalQuality ;
+    gui:hasFormGroup "Signal Quality" ;
+    gui:hasGroupOrder 1 ;
     rdfs:comment "Pre-trigger baseline DC offset normalized to full-scale range."@en .
 
 dyn:Metric_BQI_drift a dqv:Metric ;
     skos:prefLabel "Baseline Quality Index — Drift"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SignalQuality ;
+    gui:hasFormGroup "Signal Quality" ;
+    gui:hasGroupOrder 1 ;
     rdfs:comment "Pre-trigger baseline linear drift normalized to full-scale range."@en .
 
 dyn:Metric_FSR_inc a dqv:Metric ;
     skos:prefLabel "Full-Scale Range — Incident"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SignalQuality ;
+    gui:hasFormGroup "Signal Quality" ;
+    gui:hasGroupOrder 1 ;
     rdfs:comment "Incident channel peak-to-ADC-range utilization ratio."@en .
 
 dyn:Metric_FSR_ref a dqv:Metric ;
     skos:prefLabel "Full-Scale Range — Reflected"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SignalQuality ;
+    gui:hasFormGroup "Signal Quality" ;
+    gui:hasGroupOrder 1 ;
     rdfs:comment "Reflected channel peak-to-ADC-range utilization ratio."@en .
 
 dyn:Metric_FSR_trs a dqv:Metric ;
     skos:prefLabel "Full-Scale Range — Transmitted"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SignalQuality ;
+    gui:hasFormGroup "Signal Quality" ;
+    gui:hasGroupOrder 1 ;
     rdfs:comment "Transmitted channel peak-to-ADC-range utilization ratio."@en .
 
 
@@ -121,30 +136,40 @@ dyn:Metric_GDI a dqv:Metric ;
     skos:prefLabel "Geometry Deviation Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SetupValidation ;
+    gui:hasFormGroup "Pre-Conditions" ;
+    gui:hasGroupOrder 2 ;
     rdfs:comment "Ratio of actual specimen L/D to optimal Davies-Hunter L/D. GDI ~1.0 is balanced; >1.5 = inertia risk; <0.5 = friction risk."@en .
 
 dyn:Metric_IMR a dqv:Metric ;
     skos:prefLabel "Impedance Mismatch Ratio"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SetupValidation ;
+    gui:hasFormGroup "Pre-Conditions" ;
+    gui:hasGroupOrder 2 ;
     rdfs:comment "Specimen-to-bar acoustic impedance ratio. Contextualizes SNR and 1w/3w agreement."@en .
 
 dyn:Metric_DSI a dqv:Metric ;
     skos:prefLabel "Dispersion Severity Index — Incident"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SetupValidation ;
+    gui:hasFormGroup "Pre-Conditions" ;
+    gui:hasGroupOrder 2 ;
     rdfs:comment "Bar diameter to dominant wavelength ratio from incident pulse rise time. Characterizes bar dispersion."@en .
 
 dyn:Metric_DSI_trs a dqv:Metric ;
     skos:prefLabel "Dispersion Severity Index — Transmitted"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SetupValidation ;
+    gui:hasFormGroup "Pre-Conditions" ;
+    gui:hasGroupOrder 2 ;
     rdfs:comment "Bar diameter to dominant wavelength ratio from transmitted pulse rise time. Characterizes system dispersion for calibration/elastic pulses."@en .
 
 dyn:Metric_SRI a dqv:Metric ;
     skos:prefLabel "Secondary Reflection Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_SetupValidation ;
+    gui:hasFormGroup "Pre-Conditions" ;
+    gui:hasGroupOrder 2 ;
     rdfs:comment "Secondary reflection round-trip to pulse duration ratio. SRI < 1.5 = tail contamination risk."@en .
 
 
@@ -156,24 +181,32 @@ dyn:Metric_T_eq a dqv:Metric ;
     skos:prefLabel "Time to Equilibrium"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_StructuralEquilibrium ;
+    gui:hasFormGroup "Equilibrium & Timing" ;
+    gui:hasGroupOrder 3 ;
     rdfs:comment "Time (ms) from pulse start until FBC consistently stays above 0.90."@en .
 
 dyn:Metric_EYR a dqv:Metric ;
     skos:prefLabel "Equilibrium-Yield Ratio"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_GlobalSanity ;
+    gui:hasFormGroup "Equilibrium & Timing" ;
+    gui:hasGroupOrder 3 ;
     rdfs:comment "T_yield / T_eq. EYR > 1.0 means yield occurs after equilibrium — elastic data is valid."@en .
 
 dyn:Metric_REI a dqv:Metric ;
     skos:prefLabel "Reverberation Equilibrium Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_StructuralEquilibrium ;
+    gui:hasFormGroup "Equilibrium & Timing" ;
+    gui:hasGroupOrder 3 ;
     rdfs:comment "Actual wave reverberations before equilibrium vs required minimum. REI > 1.0 = adequate."@en .
 
 dyn:Metric_VCI_vel a dqv:Metric ;
     skos:prefLabel "Velocity Consistency Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    gui:hasFormGroup "Equilibrium & Timing" ;
+    gui:hasGroupOrder 3 ;
     rdfs:comment "Ratio of 90% peak incident particle velocity to gate-measured striker velocity. Validates input_face_velocity series. Gray (2000), Ramesh (2008)."@en .
 
 
@@ -185,66 +218,88 @@ dyn:Metric_FBC_Plateau a dqv:Metric ;
     skos:prefLabel "Plateau Force Balance Coefficient"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_StructuralEquilibrium ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "FBC within 15%-85% pulse duration window. Primary science trust metric for plastic flow."@en .
 
 dyn:Metric_SRCV a dqv:Metric ;
     skos:prefLabel "Strain Rate Coefficient of Variation"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_ProcessStability ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "StdDev/Mean of strain rate within science window. < 0.05 excellent, < 0.10 acceptable."@en .
 
 dyn:Metric_RPFI_trend a dqv:Metric ;
     skos:prefLabel "Reflected Pulse Flatness — Trend"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_ProcessStability ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "Linear trend component of reflected pulse within science window, normalized by mean."@en .
 
 dyn:Metric_RPFI_noise a dqv:Metric ;
     skos:prefLabel "Reflected Pulse Flatness — Noise"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_ProcessStability ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "Noise component (residual std) of reflected pulse within science window, normalized by mean."@en .
 
 dyn:Metric_CCC a dqv:Metric ;
     skos:prefLabel "Lin's Concordance Correlation Coefficient"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_ProcessStability ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "CCC between 1-wave and 3-wave stress within science window. Captures both correlation and bias."@en .
 
 dyn:Metric_NRMSE a dqv:Metric ;
     skos:prefLabel "Normalized Root Mean Square Error"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_ProcessStability ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "NRMSE between 1-wave and 3-wave stress within science window. Magnitude of disagreement."@en .
 
 dyn:Metric_ISC a dqv:Metric ;
     skos:prefLabel "Inertia Stress Contribution"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_Conservation ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "Maximum fraction of measured stress attributable to inertia within science window. ISC > 0.05 = inertia contaminated."@en .
 
 dyn:Metric_ECC a dqv:Metric ;
     skos:prefLabel "Energy Concordance"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "Lin's CCC between SED_1w and SED_3w in science window. Validates strain_energy_density, total_absorbed_energy, and specific_energy_absorption series. Song & Chen (2005)."@en .
 
 dyn:Metric_PDC a dqv:Metric ;
     skos:prefLabel "Power Density Concordance"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "Lin's CCC between power_density_1w and power_density_3w in science window. P = sigma x eps_dot amplifies disagreements multiplicatively. Wright (2002), Zerilli & Armstrong (1987)."@en .
 
 dyn:Metric_WHR_CCC a dqv:Metric ;
     skos:prefLabel "Work Hardening Rate Concordance"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "Lin's CCC between theta_1w and theta_3w in science window. Derivative amplifies 1w/3w differences invisible in stress. Kocks & Mecking (2003), Follansbee & Kocks (1988)."@en .
 
 dyn:Metric_VDC a dqv:Metric ;
     skos:prefLabel "Velocity-Deformation Cross-check"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    gui:hasFormGroup "Science Window" ;
+    gui:hasGroupOrder 4 ;
     rdfs:comment "NRMSE between deformation velocity (all 3 pulses) and strain_rate_1w x L0 (reflected only) in science window. Independent pulse combinations cross-validate both series. Gray (2000), Chen & Song (2011)."@en .
 
 
@@ -256,30 +311,40 @@ dyn:Metric_E_bal a dqv:Metric ;
     skos:prefLabel "Energy Conservation Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_Conservation ;
+    gui:hasFormGroup "Conservation & Energy" ;
+    gui:hasGroupOrder 5 ;
     rdfs:comment "Ratio (E_ref + E_trs + W_spec) / E_inc. Should be 1.0 +/- 0.1."@en .
 
 dyn:Metric_MCI a dqv:Metric ;
     skos:prefLabel "Momentum Conservation Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_Conservation ;
+    gui:hasFormGroup "Conservation & Energy" ;
+    gui:hasGroupOrder 5 ;
     rdfs:comment "Impulse balance between input and output faces. More sensitive to DC offset than E_bal."@en .
 
 dyn:Metric_EAE a dqv:Metric ;
     skos:prefLabel "Energy Absorption Efficiency"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_Conservation ;
+    gui:hasFormGroup "Conservation & Energy" ;
+    gui:hasGroupOrder 5 ;
     rdfs:comment "Fraction of incident wave energy absorbed as plastic work. Material-class dependent."@en .
 
 dyn:Metric_KEI a dqv:Metric ;
     skos:prefLabel "Kinetic Energy Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_Conservation ;
+    gui:hasFormGroup "Conservation & Energy" ;
+    gui:hasGroupOrder 5 ;
     rdfs:comment "Residual kinetic energy as fraction of absorbed work. KEI > 0.10 = incomplete deformation."@en .
 
 dyn:Metric_IOD a dqv:Metric ;
     skos:prefLabel "Inelastic Onset Detection"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_StructuralEquilibrium ;
+    gui:hasFormGroup "Conservation & Energy" ;
+    gui:hasGroupOrder 5 ;
     rdfs:comment "Strain at which EPR energy absorption rate deviates by >2sigma, indicating the elastic-to-plastic transition. Informational — provides yield time for EYR."@en .
 
 
@@ -292,30 +357,40 @@ dyn:Metric_SNR_trs a dqv:Metric ;
     skos:prefLabel "Transmitted Signal-to-Noise Ratio"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_GlobalSanity ;
+    gui:hasFormGroup "Global Sanity" ;
+    gui:hasGroupOrder 6 ;
     rdfs:comment "Transmitted signal SNR in dB. Must be interpreted with IMR and FSR context."@en .
 
 dyn:Metric_TailTruncation a dqv:Metric ;
     skos:prefLabel "Tail Truncation Check"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_GlobalSanity ;
+    gui:hasFormGroup "Global Sanity" ;
+    gui:hasGroupOrder 6 ;
     rdfs:comment "Residual amplitude ratio at end of detected pulse window. Should be near zero."@en .
 
 dyn:Metric_ATR a dqv:Metric ;
     skos:prefLabel "Adiabatic Temperature Rise"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DeformationMode ;
+    gui:hasFormGroup "Global Sanity" ;
+    gui:hasGroupOrder 6 ;
     rdfs:comment "Estimated temperature rise (K) from adiabatic plastic work. > 50K = significant thermal softening."@en .
 
 dyn:Metric_CPI a dqv:Metric ;
     skos:prefLabel "Contact Persistence Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    gui:hasFormGroup "Global Sanity" ;
+    gui:hasGroupOrder 6 ;
     rdfs:comment "Fraction of pulse window where output face velocity >= 0 (specimen in contact with transmission bar). CPI < 0.95 = loss of contact invalidates stress. Lifshitz & Leber (1994), Song & Chen (2004)."@en .
 
 dyn:Metric_WHR_SNR a dqv:Metric ;
     skos:prefLabel "Work Hardening Rate SNR"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DerivedSeriesQuality ;
+    gui:hasFormGroup "Global Sanity" ;
+    gui:hasGroupOrder 6 ;
     rdfs:comment "Signal-to-noise ratio of theta = d(sigma)/d(epsilon) in dB within science window. Low-pass filtered RMS vs high-frequency residual. < 5 dB = noisy. Follansbee & Kocks (1988), Rusinek & Klepaczko (2001)."@en .
 
 
@@ -327,18 +402,24 @@ dyn:Metric_VCI a dqv:Metric ;
     skos:prefLabel "Volume Conservation Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_PipelineValidation ;
+    gui:hasFormGroup "Post-Test Validation" ;
+    gui:hasGroupOrder 7 ;
     rdfs:comment "Post-test volume / pre-test volume. VCI ~1.0 for incompressible metals."@en .
 
 dyn:Metric_BI a dqv:Metric ;
     skos:prefLabel "Barreling Index"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_DeformationMode ;
+    gui:hasFormGroup "Post-Test Validation" ;
+    gui:hasGroupOrder 7 ;
     rdfs:comment "Measured post-test diameter vs volume-conservation predicted diameter. BI > 1.05 = barreling."@en .
 
 dyn:Metric_SVC a dqv:Metric ;
     skos:prefLabel "Strain Verification Coefficient"@en ;
     dqv:expectedDataType xsd:double ;
     dqv:inDimension dyn:DIM_PipelineValidation ;
+    gui:hasFormGroup "Post-Test Validation" ;
+    gui:hasGroupOrder 7 ;
     rdfs:comment "Signal-derived strain vs caliper-measured strain. End-to-end pipeline validation."@en .
 
 

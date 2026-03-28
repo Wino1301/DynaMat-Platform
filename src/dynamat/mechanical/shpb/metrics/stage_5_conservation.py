@@ -93,6 +93,7 @@ def calculate_energy_balance(
         return MetricValue(
             name="E_bal", value=float('nan'), unit=None,
             assessment="Skipped", stage=5, category="Conservation",
+            tier="Skipped",
             skipped=True, skip_reason="Missing pulse data",
         )
 
@@ -115,6 +116,7 @@ def calculate_energy_balance(
         return MetricValue(
             name="E_bal", value=float('nan'), unit=None,
             assessment="Skipped", stage=5, category="Conservation",
+            tier="Skipped",
             skipped=True, skip_reason="Zero incident energy",
         )
 
@@ -126,9 +128,11 @@ def calculate_energy_balance(
     if sed_rel_unc > 0:
         uncertainty = (w_spec * sed_rel_unc) / e_inc if e_inc > 0 else None
 
+    assessment, tier = T.assess_e_bal(e_bal)
     return MetricValue(
         name="E_bal", value=e_bal, unit=None,
-        assessment=T.assess_e_bal(e_bal), stage=5, category="Conservation",
+        assessment=assessment, stage=5, category="Conservation",
+        tier=tier,
         context={"E_inc": e_inc, "E_ref": e_ref, "E_trs": e_trs, "W_spec": w_spec},
         uncertainty=uncertainty,
     )
@@ -156,6 +160,7 @@ def calculate_momentum_conservation(
         return MetricValue(
             name="MCI", value=float('nan'), unit=None,
             assessment="Skipped", stage=5, category="Conservation",
+            tier="Skipped",
             skipped=True, skip_reason="Missing pulse data",
         )
 
@@ -189,14 +194,17 @@ def calculate_momentum_conservation(
         return MetricValue(
             name="MCI", value=float('nan'), unit=None,
             assessment="Skipped", stage=5, category="Conservation",
+            tier="Skipped",
             skipped=True, skip_reason="Zero input impulse",
         )
 
     mci = j_out / denominator
 
+    assessment, tier = T.assess_mci(mci)
     return MetricValue(
         name="MCI", value=mci, unit=None,
-        assessment=T.assess_mci(mci), stage=5, category="Conservation",
+        assessment=assessment, stage=5, category="Conservation",
+        tier=tier,
     )
 
 
@@ -215,6 +223,7 @@ def calculate_energy_absorption(
         return MetricValue(
             name="EAE", value=float('nan'), unit=None,
             assessment="Skipped", stage=5, category="Conservation",
+            tier="Skipped",
             skipped=True, skip_reason="Zero incident energy",
         )
 
@@ -229,6 +238,7 @@ def calculate_energy_absorption(
     return MetricValue(
         name="EAE", value=eae, unit=None,
         assessment="Informational", stage=5, category="Conservation",
+        tier="Informational",
         uncertainty=uncertainty,
     )
 
@@ -254,6 +264,7 @@ def calculate_kinetic_energy_index(
         return MetricValue(
             name="KEI", value=float('nan'), unit=None,
             assessment="Skipped", stage=5, category="Conservation",
+            tier="Skipped",
             skipped=True, skip_reason="Missing data",
         )
 
@@ -261,6 +272,7 @@ def calculate_kinetic_energy_index(
         return MetricValue(
             name="KEI", value=float('nan'), unit=None,
             assessment="Skipped", stage=5, category="Conservation",
+            tier="Skipped",
             skipped=True, skip_reason="Zero specimen work",
         )
 
@@ -277,8 +289,10 @@ def calculate_kinetic_energy_index(
     if sed_rel_unc > 0:
         uncertainty = kei * sed_rel_unc
 
+    assessment, tier = T.assess_kei(kei)
     return MetricValue(
         name="KEI", value=kei, unit=None,
-        assessment=T.assess_kei(kei), stage=5, category="Conservation",
+        assessment=assessment, stage=5, category="Conservation",
+        tier=tier,
         uncertainty=uncertainty,
     )

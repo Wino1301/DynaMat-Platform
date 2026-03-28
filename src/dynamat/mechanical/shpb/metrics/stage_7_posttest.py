@@ -30,6 +30,7 @@ def calculate_volume_conservation(
         return MetricValue(
             name="VCI", value=float('nan'), unit=None,
             assessment="Skipped", stage=7, category="PipelineValidation",
+            tier="Skipped",
             skipped=True, skip_reason="Post-test dimensions unavailable",
         )
 
@@ -38,6 +39,7 @@ def calculate_volume_conservation(
         return MetricValue(
             name="VCI", value=float('nan'), unit=None,
             assessment="Skipped", stage=7, category="PipelineValidation",
+            tier="Skipped",
             skipped=True, skip_reason="Invalid dimensions",
         )
 
@@ -68,6 +70,7 @@ def calculate_volume_conservation(
     return MetricValue(
         name="VCI", value=vci, unit=None,
         assessment="Informational", stage=7, category="PipelineValidation",
+        tier="Informational",
         uncertainty=uncertainty,
     )
 
@@ -89,6 +92,7 @@ def calculate_barreling_index(
         return MetricValue(
             name="BI", value=float('nan'), unit=None,
             assessment="Skipped", stage=7, category="DeformationMode",
+            tier="Skipped",
             skipped=True, skip_reason="Post-test dimensions unavailable",
         )
 
@@ -97,6 +101,7 @@ def calculate_barreling_index(
         return MetricValue(
             name="BI", value=float('nan'), unit=None,
             assessment="Skipped", stage=7, category="DeformationMode",
+            tier="Skipped",
             skipped=True, skip_reason="Invalid dimensions",
         )
 
@@ -105,6 +110,7 @@ def calculate_barreling_index(
         return MetricValue(
             name="BI", value=float('nan'), unit=None,
             assessment="Skipped", stage=7, category="DeformationMode",
+            tier="Skipped",
             skipped=True, skip_reason="Cannot compute predicted diameter",
         )
 
@@ -123,6 +129,7 @@ def calculate_barreling_index(
     return MetricValue(
         name="BI", value=bi, unit=None,
         assessment="Informational", stage=7, category="DeformationMode",
+        tier="Informational",
         uncertainty=uncertainty,
     )
 
@@ -144,6 +151,7 @@ def calculate_strain_verification(
         return MetricValue(
             name="SVC", value=float('nan'), unit=None,
             assessment="Skipped", stage=7, category="PipelineValidation",
+            tier="Skipped",
             skipped=True, skip_reason="Post-test length unavailable",
         )
 
@@ -151,6 +159,7 @@ def calculate_strain_verification(
         return MetricValue(
             name="SVC", value=float('nan'), unit=None,
             assessment="Skipped", stage=7, category="PipelineValidation",
+            tier="Skipped",
             skipped=True, skip_reason="Invalid dimensions",
         )
 
@@ -158,6 +167,7 @@ def calculate_strain_verification(
         return MetricValue(
             name="SVC", value=float('nan'), unit=None,
             assessment="Skipped", stage=7, category="PipelineValidation",
+            tier="Skipped",
             skipped=True, skip_reason="No strain data",
         )
 
@@ -171,6 +181,7 @@ def calculate_strain_verification(
         return MetricValue(
             name="SVC", value=float('nan'), unit=None,
             assessment="Skipped", stage=7, category="PipelineValidation",
+            tier="Skipped",
             skipped=True, skip_reason="Zero measured strain",
         )
 
@@ -194,8 +205,10 @@ def calculate_strain_verification(
                 rel_unc_sq += (specimen_length_unc / specimen_length)**2
         uncertainty = svc * math.sqrt(rel_unc_sq)
 
+    assessment, tier = T.assess_svc(svc)
     return MetricValue(
         name="SVC", value=svc, unit=None,
-        assessment=T.assess_svc(svc), stage=7, category="PipelineValidation",
+        assessment=assessment, stage=7, category="PipelineValidation",
+        tier=tier,
         uncertainty=uncertainty,
     )

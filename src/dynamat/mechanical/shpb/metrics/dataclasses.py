@@ -17,6 +17,7 @@ class MetricValue:
     assessment: str     # e.g. "HighTrust", "Acceptable", "CriticalFail"
     stage: int          # 0-7
     category: str       # e.g. "SignalQuality", "StructuralEquilibrium"
+    tier: str = ""                       # Display tier: Pass/Acceptable/Failed/Critical/Informational
     uncertainty: Optional[float] = None  # Propagated uncertainty
     context: Optional[dict] = None      # Extra info (e.g. per-channel FSR)
     skipped: bool = False               # True if dependency failed

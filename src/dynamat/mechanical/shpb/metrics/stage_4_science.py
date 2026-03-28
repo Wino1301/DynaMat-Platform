@@ -37,7 +37,7 @@ def calculate_plateau_fbc(
         return MetricValue(
             name="FBC_Plateau", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="StructuralEquilibrium",
-            skipped=True, skip_reason="No science window",
+            tier="Skipped", skipped=True, skip_reason="No science window",
         )
 
     s_back = stress_1w[science_window.start_idx:science_window.end_idx]
@@ -47,7 +47,7 @@ def calculate_plateau_fbc(
         return MetricValue(
             name="FBC_Plateau", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="StructuralEquilibrium",
-            skipped=True, skip_reason="Empty science window",
+            tier="Skipped", skipped=True, skip_reason="Empty science window",
         )
 
     denom = np.maximum(s_back, s_front)
@@ -56,16 +56,18 @@ def calculate_plateau_fbc(
         return MetricValue(
             name="FBC_Plateau", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="StructuralEquilibrium",
-            skipped=True, skip_reason="Zero stress in window",
+            tier="Skipped", skipped=True, skip_reason="Zero stress in window",
         )
 
     R = np.abs(s_front[valid] - s_back[valid]) / denom[valid]
     fbc = float(1.0 - np.mean(R))
     fbc = max(0.0, min(1.0, fbc))
 
+    assessment, tier = T.assess_fbc(fbc)
     return MetricValue(
         name="FBC_Plateau", value=fbc, unit=None,
-        assessment=T.assess_fbc(fbc), stage=4, category="StructuralEquilibrium",
+        assessment=assessment, stage=4, category="StructuralEquilibrium",
+        tier=tier,
     )
 
 
@@ -78,7 +80,7 @@ def calculate_strain_rate_cv(
         return MetricValue(
             name="SRCV", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="ProcessStability",
-            skipped=True, skip_reason="No science window or strain rate data",
+            tier="Skipped", skipped=True, skip_reason="No science window or strain rate data",
         )
 
     sr = strain_rate_1w[science_window.start_idx:science_window.end_idx]
@@ -86,7 +88,7 @@ def calculate_strain_rate_cv(
         return MetricValue(
             name="SRCV", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="ProcessStability",
-            skipped=True, skip_reason="Insufficient data in window",
+            tier="Skipped", skipped=True, skip_reason="Insufficient data in window",
         )
 
     mean_sr = np.mean(np.abs(sr))
@@ -94,14 +96,16 @@ def calculate_strain_rate_cv(
         return MetricValue(
             name="SRCV", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="ProcessStability",
-            skipped=True, skip_reason="Zero mean strain rate",
+            tier="Skipped", skipped=True, skip_reason="Zero mean strain rate",
         )
 
     srcv = np.std(sr) / mean_sr
 
+    assessment, tier = T.assess_srcv(srcv)
     return MetricValue(
         name="SRCV", value=srcv, unit=None,
-        assessment=T.assess_srcv(srcv), stage=4, category="ProcessStability",
+        assessment=assessment, stage=4, category="ProcessStability",
+        tier=tier,
     )
 
 
@@ -118,10 +122,10 @@ def calculate_reflected_flatness(
         return [
             MetricValue(name="RPFI_trend", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="No data"),
+                        tier="Skipped", skipped=True, skip_reason="No data"),
             MetricValue(name="RPFI_noise", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="No data"),
+                        tier="Skipped", skipped=True, skip_reason="No data"),
         ]
 
     ref = aligned_reflected[science_window.start_idx:science_window.end_idx]
@@ -129,10 +133,10 @@ def calculate_reflected_flatness(
         return [
             MetricValue(name="RPFI_trend", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="Insufficient data"),
+                        tier="Skipped", skipped=True, skip_reason="Insufficient data"),
             MetricValue(name="RPFI_noise", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="Insufficient data"),
+                        tier="Skipped", skipped=True, skip_reason="Insufficient data"),
         ]
 
     mean_ref = np.mean(np.abs(ref))
@@ -140,10 +144,10 @@ def calculate_reflected_flatness(
         return [
             MetricValue(name="RPFI_trend", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="Zero mean reflected strain"),
+                        tier="Skipped", skipped=True, skip_reason="Zero mean reflected strain"),
             MetricValue(name="RPFI_noise", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="Zero mean reflected strain"),
+                        tier="Skipped", skipped=True, skip_reason="Zero mean reflected strain"),
         ]
 
     x = np.arange(len(ref))
@@ -153,11 +157,15 @@ def calculate_reflected_flatness(
     residuals = ref - np.polyval(coeffs, x)
     noise = np.std(residuals) / mean_ref
 
+    assessment_trend, tier_trend = T.assess_rpfi_trend(trend)
+    assessment_noise, tier_noise = T.assess_rpfi_noise(noise)
     return [
         MetricValue(name="RPFI_trend", value=trend, unit=None,
-                    assessment=T.assess_rpfi_trend(trend), stage=4, category="ProcessStability"),
+                    assessment=assessment_trend, stage=4, category="ProcessStability",
+                    tier=tier_trend),
         MetricValue(name="RPFI_noise", value=noise, unit=None,
-                    assessment=T.assess_rpfi_noise(noise), stage=4, category="ProcessStability"),
+                    assessment=assessment_noise, stage=4, category="ProcessStability",
+                    tier=tier_noise),
     ]
 
 
@@ -175,10 +183,10 @@ def calculate_concordance(
         return [
             MetricValue(name="CCC", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="No science window"),
+                        tier="Skipped", skipped=True, skip_reason="No science window"),
             MetricValue(name="NRMSE", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="No science window"),
+                        tier="Skipped", skipped=True, skip_reason="No science window"),
         ]
 
     s1 = stress_1w[science_window.start_idx:science_window.end_idx]
@@ -188,10 +196,10 @@ def calculate_concordance(
         return [
             MetricValue(name="CCC", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="Insufficient data"),
+                        tier="Skipped", skipped=True, skip_reason="Insufficient data"),
             MetricValue(name="NRMSE", value=float('nan'), unit=None,
                         assessment="Skipped", stage=4, category="ProcessStability",
-                        skipped=True, skip_reason="Insufficient data"),
+                        tier="Skipped", skipped=True, skip_reason="Insufficient data"),
         ]
 
     mu1, mu3 = np.mean(s1), np.mean(s3)
@@ -211,11 +219,15 @@ def calculate_concordance(
     else:
         nrmse_val = float('nan')
 
+    assessment_ccc, tier_ccc = T.assess_ccc(ccc_val)
+    assessment_nrmse, tier_nrmse = T.assess_nrmse(nrmse_val)
     return [
         MetricValue(name="CCC", value=ccc_val, unit=None,
-                    assessment=T.assess_ccc(ccc_val), stage=4, category="ProcessStability"),
+                    assessment=assessment_ccc, stage=4, category="ProcessStability",
+                    tier=tier_ccc),
         MetricValue(name="NRMSE", value=nrmse_val, unit=None,
-                    assessment=T.assess_nrmse(nrmse_val), stage=4, category="ProcessStability"),
+                    assessment=assessment_nrmse, stage=4, category="ProcessStability",
+                    tier=tier_nrmse),
     ]
 
 
@@ -241,14 +253,14 @@ def calculate_inertia_contribution(
         return MetricValue(
             name="ISC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="Conservation",
-            skipped=True, skip_reason="Missing required data",
+            tier="Skipped", skipped=True, skip_reason="Missing required data",
         )
 
     if specimen_density <= 0 or specimen_diameter <= 0 or specimen_length <= 0:
         return MetricValue(
             name="ISC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="Conservation",
-            skipped=True, skip_reason="Invalid specimen geometry",
+            tier="Skipped", skipped=True, skip_reason="Invalid specimen geometry",
         )
 
     sr = strain_rate_1w[science_window.start_idx:science_window.end_idx]
@@ -258,7 +270,7 @@ def calculate_inertia_contribution(
         return MetricValue(
             name="ISC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="Conservation",
-            skipped=True, skip_reason="Insufficient data in window",
+            tier="Skipped", skipped=True, skip_reason="Insufficient data in window",
         )
 
     # Compute strain acceleration (d(strain_rate)/dt)
@@ -281,7 +293,7 @@ def calculate_inertia_contribution(
         return MetricValue(
             name="ISC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="Conservation",
-            skipped=True, skip_reason="Zero stress in window",
+            tier="Skipped", skipped=True, skip_reason="Zero stress in window",
         )
 
     valid = stress > 0.1 * peak_stress
@@ -289,6 +301,7 @@ def calculate_inertia_contribution(
         return MetricValue(
             name="ISC", value=0.0, unit=None,
             assessment="NegligibleInertia", stage=4, category="Conservation",
+            tier="Pass",
         )
 
     isc_ratio = sigma_inertia_mpa[valid] / stress[valid]
@@ -299,10 +312,11 @@ def calculate_inertia_contribution(
     if stress_rel_unc > 0 or strain_rate_rel_unc > 0:
         uncertainty = isc_max * math.sqrt(strain_rate_rel_unc**2 + stress_rel_unc**2)
 
+    assessment, tier = T.assess_isc(isc_max)
     return MetricValue(
         name="ISC", value=isc_max, unit=None,
-        assessment=T.assess_isc(isc_max), stage=4, category="Conservation",
-        uncertainty=uncertainty,
+        assessment=assessment, stage=4, category="Conservation",
+        tier=tier, uncertainty=uncertainty,
     )
 
 
@@ -366,7 +380,7 @@ def calculate_energy_concordance(
         return MetricValue(
             name="ECC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Missing SED data or science window",
+            tier="Skipped", skipped=True, skip_reason="Missing SED data or science window",
         )
 
     s1 = sed_1w[science_window.start_idx:science_window.end_idx]
@@ -376,7 +390,7 @@ def calculate_energy_concordance(
         return MetricValue(
             name="ECC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Insufficient data in window",
+            tier="Skipped", skipped=True, skip_reason="Insufficient data in window",
         )
 
     ecc = _compute_ccc(s1, s3)
@@ -385,10 +399,11 @@ def calculate_energy_concordance(
     # Statistical uncertainty via Fisher z-transform
     uncertainty = _fisher_se(ecc, n)
 
+    assessment, tier = T.assess_ecc(ecc)
     return MetricValue(
         name="ECC", value=ecc, unit=None,
-        assessment=T.assess_ecc(ecc), stage=4, category="DerivedSeriesQuality",
-        uncertainty=uncertainty,
+        assessment=assessment, stage=4, category="DerivedSeriesQuality",
+        tier=tier, uncertainty=uncertainty,
         context={"n_points": n, "input_sed_rel_unc": sed_rel_unc},
     )
 
@@ -413,7 +428,7 @@ def calculate_power_density_concordance(
         return MetricValue(
             name="PDC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Missing power density data or science window",
+            tier="Skipped", skipped=True, skip_reason="Missing power density data or science window",
         )
 
     p1 = power_density_1w[science_window.start_idx:science_window.end_idx]
@@ -423,7 +438,7 @@ def calculate_power_density_concordance(
         return MetricValue(
             name="PDC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Insufficient data in window",
+            tier="Skipped", skipped=True, skip_reason="Insufficient data in window",
         )
 
     pdc = _compute_ccc(p1, p3)
@@ -431,10 +446,11 @@ def calculate_power_density_concordance(
 
     uncertainty = _fisher_se(pdc, n)
 
+    assessment, tier = T.assess_pdc(pdc)
     return MetricValue(
         name="PDC", value=pdc, unit=None,
-        assessment=T.assess_pdc(pdc), stage=4, category="DerivedSeriesQuality",
-        uncertainty=uncertainty,
+        assessment=assessment, stage=4, category="DerivedSeriesQuality",
+        tier=tier, uncertainty=uncertainty,
         context={"n_points": n, "input_power_rel_unc": power_density_rel_unc},
     )
 
@@ -459,7 +475,7 @@ def calculate_whr_concordance(
         return MetricValue(
             name="WHR_CCC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Missing WHR data or science window",
+            tier="Skipped", skipped=True, skip_reason="Missing WHR data or science window",
         )
 
     w1 = whr_1w[science_window.start_idx:science_window.end_idx]
@@ -469,7 +485,7 @@ def calculate_whr_concordance(
         return MetricValue(
             name="WHR_CCC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Insufficient data in window",
+            tier="Skipped", skipped=True, skip_reason="Insufficient data in window",
         )
 
     whr_ccc = _compute_ccc(w1, w3)
@@ -477,10 +493,11 @@ def calculate_whr_concordance(
 
     uncertainty = _fisher_se(whr_ccc, n)
 
+    assessment, tier = T.assess_whr_ccc(whr_ccc)
     return MetricValue(
         name="WHR_CCC", value=whr_ccc, unit=None,
-        assessment=T.assess_whr_ccc(whr_ccc), stage=4, category="DerivedSeriesQuality",
-        uncertainty=uncertainty,
+        assessment=assessment, stage=4, category="DerivedSeriesQuality",
+        tier=tier, uncertainty=uncertainty,
         context={"n_points": n, "input_whr_rel_unc": whr_rel_unc},
     )
 
@@ -508,14 +525,14 @@ def calculate_velocity_deformation_crosscheck(
         return MetricValue(
             name="VDC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Missing velocity or strain rate data",
+            tier="Skipped", skipped=True, skip_reason="Missing velocity or strain rate data",
         )
 
     if specimen_length <= 0:
         return MetricValue(
             name="VDC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Invalid specimen length",
+            tier="Skipped", skipped=True, skip_reason="Invalid specimen length",
         )
 
     v_def = deformation_velocity[science_window.start_idx:science_window.end_idx]
@@ -525,7 +542,7 @@ def calculate_velocity_deformation_crosscheck(
         return MetricValue(
             name="VDC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Insufficient data in window",
+            tier="Skipped", skipped=True, skip_reason="Insufficient data in window",
         )
 
     # ε̇_1w × L₀ gives velocity from strain-rate domain (m/s)
@@ -536,7 +553,7 @@ def calculate_velocity_deformation_crosscheck(
         return MetricValue(
             name="VDC", value=float('nan'), unit=None,
             assessment="Skipped", stage=4, category="DerivedSeriesQuality",
-            skipped=True, skip_reason="Zero reference velocity",
+            tier="Skipped", skipped=True, skip_reason="Zero reference velocity",
         )
 
     vdc = float(math.sqrt(np.mean((np.abs(v_def) - v_from_sr)**2)) / mean_ref)
@@ -546,8 +563,9 @@ def calculate_velocity_deformation_crosscheck(
     if velocity_rel_unc > 0:
         uncertainty = vdc * math.sqrt(2) * velocity_rel_unc
 
+    assessment, tier = T.assess_vdc(vdc)
     return MetricValue(
         name="VDC", value=vdc, unit=None,
-        assessment=T.assess_vdc(vdc), stage=4, category="DerivedSeriesQuality",
-        uncertainty=uncertainty,
+        assessment=assessment, stage=4, category="DerivedSeriesQuality",
+        tier=tier, uncertainty=uncertainty,
     )

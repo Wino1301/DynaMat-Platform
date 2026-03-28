@@ -34,9 +34,11 @@ def assess_baseline_quality(
             return [
                 MetricValue(name="BQI_offset", value=float('nan'), unit=None,
                             assessment="Skipped", stage=1, category="SignalQuality",
+                            tier="Skipped",
                             skipped=True, skip_reason="No valid signals"),
                 MetricValue(name="BQI_drift", value=float('nan'), unit=None,
                             assessment="Skipped", stage=1, category="SignalQuality",
+                            tier="Skipped",
                             skipped=True, skip_reason="No valid signals"),
             ]
         normalization = max_peak
@@ -74,11 +76,16 @@ def assess_baseline_quality(
     drift_assessment = "Good" if max_drift < T.BQI_GOOD else (
         "Acceptable" if max_drift < T.BQI_ACCEPTABLE else "DriftProblem")
 
+    def _bqi_tier(a: str) -> str:
+        return "Pass" if a == "Good" else ("Acceptable" if a == "Acceptable" else "Failed")
+
     return [
         MetricValue(name="BQI_offset", value=max_offset, unit=None,
-                    assessment=offset_assessment, stage=1, category="SignalQuality"),
+                    assessment=offset_assessment, stage=1, category="SignalQuality",
+                    tier=_bqi_tier(offset_assessment)),
         MetricValue(name="BQI_drift", value=max_drift, unit=None,
-                    assessment=drift_assessment, stage=1, category="SignalQuality"),
+                    assessment=drift_assessment, stage=1, category="SignalQuality",
+                    tier=_bqi_tier(drift_assessment)),
     ]
 
 
@@ -100,6 +107,7 @@ def assess_range_utilization(
             results.append(MetricValue(
                 name=f"FSR_{suffix}", value=float('nan'), unit=None,
                 assessment="Skipped", stage=1, category="SignalQuality",
+                tier="Skipped",
                 skipped=True, skip_reason="ADC full-scale range unavailable",
             ))
         return results
@@ -113,6 +121,7 @@ def assess_range_utilization(
             results.append(MetricValue(
                 name=f"FSR_{suffix}", value=float('nan'), unit=None,
                 assessment="Skipped", stage=1, category="SignalQuality",
+                tier="Skipped",
                 skipped=True, skip_reason=f"No {channel_name} signal",
             ))
             continue
@@ -121,17 +130,18 @@ def assess_range_utilization(
         fsr = np.max(np.abs(signal)) / adc_full_scale
 
         if fsr > 0.95:
-            assessment = "NearClipping"
+            assessment, tier = "NearClipping", "Failed"
         elif fsr > 0.5:
-            assessment = "GoodUtilization"
+            assessment, tier = "GoodUtilization", "Pass"
         elif fsr > 0.2:
-            assessment = "LowUtilization"
+            assessment, tier = "LowUtilization", "Acceptable"
         else:
-            assessment = "VeryLowUtilization"
+            assessment, tier = "VeryLowUtilization", "Failed"
 
         results.append(MetricValue(
             name=f"FSR_{suffix}", value=fsr, unit=None,
             assessment=assessment, stage=1, category="SignalQuality",
+            tier=tier,
         ))
 
     return results

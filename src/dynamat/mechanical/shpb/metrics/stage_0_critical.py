@@ -57,6 +57,7 @@ def detect_clipping(
             assessment="CriticalFail" if clipped_channels > 0 else "NoClipping",
             stage=0,
             category="SignalQuality",
+            tier="Critical" if clipped_channels > 0 else "Pass",
             context={"clipped_channels": clipped_names} if clipped_names else None,
             skipped=False,
         )
@@ -86,6 +87,7 @@ def detect_clipping(
         assessment="CriticalFail" if clipped_channels > 0 else "NoClipping",
         stage=0,
         category="SignalQuality",
+        tier="Critical" if clipped_channels > 0 else "Pass",
         context={"clipped_channels": clipped_names} if clipped_names else None,
     )
 
@@ -113,6 +115,7 @@ def check_pulse_separation(
         return MetricValue(
             name="PSC", value=float('nan'), unit=None,
             assessment="Skipped", stage=0, category="SetupValidation",
+            tier="Skipped",
             skipped=True, skip_reason="Invalid bar_wave_speed or striker_length",
         )
 
@@ -120,14 +123,16 @@ def check_pulse_separation(
     # t = 2*d / c, but d in mm and c in m/s -> t = 2*d / (c * 1000) in seconds
     # Since ratio cancels units: PSC = d_gauge / L_striker
     psc = gauge_to_specimen / striker_length
+    assessment, tier = T.assess_psc(psc)
 
     return MetricValue(
         name="PSC",
         value=psc,
         unit=None,
-        assessment=T.assess_psc(psc),
+        assessment=assessment,
         stage=0,
         category="SetupValidation",
+        tier=tier,
     )
 
 

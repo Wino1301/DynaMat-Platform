@@ -29,6 +29,7 @@ def calculate_time_to_equilibrium(
         return MetricValue(
             name="T_eq", value=float('nan'), unit="unit:SEC",
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
+            tier="Skipped",
             skipped=True, skip_reason="Insufficient stress data",
         )
 
@@ -44,6 +45,7 @@ def calculate_time_to_equilibrium(
         return MetricValue(
             name="T_eq", value=float('nan'), unit="unit:SEC",
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
+            tier="Skipped",
             skipped=True, skip_reason="Zero stress",
         )
 
@@ -70,6 +72,7 @@ def calculate_time_to_equilibrium(
         return MetricValue(
             name="T_eq", value=t_eq_s, unit="unit:SEC",
             assessment="EquilibriumNotAchieved", stage=3, category="StructuralEquilibrium",
+            tier="Failed",
         )
 
     t_eq_s = float(time[t_eq_idx] - time[0])
@@ -77,6 +80,7 @@ def calculate_time_to_equilibrium(
     return MetricValue(
         name="T_eq", value=t_eq_s, unit="unit:SEC",
         assessment="EquilibriumAchieved", stage=3, category="StructuralEquilibrium",
+        tier="Pass",
     )
 
 
@@ -105,6 +109,7 @@ def calculate_inelastic_onset(
         return MetricValue(
             name="IOD", value=float('nan'), unit=None,
             assessment="Informational", stage=3, category="StructuralEquilibrium",
+            tier="Informational",
             skipped=True, skip_reason="Missing data",
         )
 
@@ -114,6 +119,7 @@ def calculate_inelastic_onset(
         return MetricValue(
             name="IOD", value=float('nan'), unit=None,
             assessment="Informational", stage=3, category="StructuralEquilibrium",
+            tier="Informational",
             skipped=True, skip_reason="Insufficient data",
         )
 
@@ -135,6 +141,7 @@ def calculate_inelastic_onset(
         return MetricValue(
             name="IOD", value=float('nan'), unit=None,
             assessment="Informational", stage=3, category="StructuralEquilibrium",
+            tier="Informational",
         )
 
     r_abs = np.zeros(n)
@@ -153,6 +160,7 @@ def calculate_inelastic_onset(
         return MetricValue(
             name="IOD", value=float('nan'), unit=None,
             assessment="Informational", stage=3, category="StructuralEquilibrium",
+            tier="Informational",
         )
 
     running_mean = np.convolve(dr_ds, np.ones(window)/window, mode='valid')
@@ -163,6 +171,7 @@ def calculate_inelastic_onset(
         return MetricValue(
             name="IOD", value=float('nan'), unit=None,
             assessment="Informational", stage=3, category="StructuralEquilibrium",
+            tier="Informational",
         )
 
     # Find deviation point
@@ -175,13 +184,15 @@ def calculate_inelastic_onset(
             return MetricValue(
                 name="IOD", value=onset_strain, unit=None,
                 assessment="Informational", stage=3, category="StructuralEquilibrium",
-                context={"onset_time_ms": onset_time_ms, "onset_idx": onset_idx},
+                tier="Informational",
                 uncertainty=uncertainty,
+                context={"onset_time_ms": onset_time_ms, "onset_idx": onset_idx},
             )
 
     return MetricValue(
         name="IOD", value=float('nan'), unit=None,
         assessment="Informational", stage=3, category="StructuralEquilibrium",
+        tier="Informational",
     )
 
 
@@ -202,6 +213,7 @@ def calculate_equilibrium_yield_ratio(
         return MetricValue(
             name="EYR", value=float('nan'), unit=None,
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
+            tier="Skipped",
             skipped=True, skip_reason="T_eq unavailable or zero",
         )
 
@@ -209,6 +221,7 @@ def calculate_equilibrium_yield_ratio(
         return MetricValue(
             name="EYR", value=float('nan'), unit=None,
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
+            tier="Skipped",
             skipped=True, skip_reason="Inelastic onset not detected",
         )
 
@@ -218,21 +231,23 @@ def calculate_equilibrium_yield_ratio(
         return MetricValue(
             name="EYR", value=float('nan'), unit=None,
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
+            tier="Skipped",
             skipped=True, skip_reason="No onset time available",
         )
 
     eyr = t_yield_ms / t_eq
 
     if eyr > 1.0:
-        assessment = "ElasticDataValid"
+        assessment, tier = "ElasticDataValid", "Pass"
     elif eyr >= 0.8:
-        assessment = "YieldNearEquilibrium"
+        assessment, tier = "YieldNearEquilibrium", "Acceptable"
     else:
-        assessment = "YieldBeforeEquilibrium"
+        assessment, tier = "YieldBeforeEquilibrium", "Failed"
 
     return MetricValue(
         name="EYR", value=eyr, unit=None,
         assessment=assessment, stage=3, category="StructuralEquilibrium",
+        tier=tier,
     )
 
 
@@ -260,6 +275,7 @@ def calculate_reverberation_index(
         return MetricValue(
             name="REI", value=float('nan'), unit=None,
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
+            tier="Skipped",
             skipped=True, skip_reason="T_eq or specimen length unavailable",
         )
 
@@ -275,6 +291,7 @@ def calculate_reverberation_index(
         return MetricValue(
             name="REI", value=float('nan'), unit=None,
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
+            tier="Skipped",
             skipped=True, skip_reason="Specimen wave speed unavailable",
         )
 
@@ -286,9 +303,11 @@ def calculate_reverberation_index(
 
     rei = n_actual / n_required
 
+    assessment, tier = T.assess_rei(rei)
     return MetricValue(
         name="REI", value=rei, unit=None,
-        assessment=T.assess_rei(rei), stage=3, category="StructuralEquilibrium",
+        assessment=assessment, stage=3, category="StructuralEquilibrium",
+        tier=tier,
         context={"n_actual": n_actual, "n_required": n_required},
     )
 
@@ -326,6 +345,7 @@ def calculate_velocity_consistency(
         return MetricValue(
             name="VCI_vel", value=float('nan'), unit=None,
             assessment="Skipped", stage=3, category="VelocityConsistency",
+            tier="Skipped",
             skipped=True, skip_reason="Striker velocity not provided",
         )
 
@@ -333,6 +353,7 @@ def calculate_velocity_consistency(
         return MetricValue(
             name="VCI_vel", value=float('nan'), unit=None,
             assessment="Skipped", stage=3, category="VelocityConsistency",
+            tier="Skipped",
             skipped=True, skip_reason="Insufficient incident data",
         )
 
@@ -341,6 +362,7 @@ def calculate_velocity_consistency(
         return MetricValue(
             name="VCI_vel", value=float('nan'), unit=None,
             assessment="Skipped", stage=3, category="VelocityConsistency",
+            tier="Skipped",
             skipped=True, skip_reason="Zero incident amplitude",
         )
 
@@ -359,9 +381,11 @@ def calculate_velocity_consistency(
     if terms > 0:
         uncertainty = vci_vel * math.sqrt(terms)
 
+    assessment, tier = T.assess_vci_vel(vci_vel)
     return MetricValue(
         name="VCI_vel", value=vci_vel, unit=None,
-        assessment=T.assess_vci_vel(vci_vel), stage=3, category="VelocityConsistency",
-        context={"v_estimated_m_s": v_estimated, "v_striker_m_s": striker_velocity},
+        assessment=assessment, stage=3, category="VelocityConsistency",
+        tier=tier,
         uncertainty=uncertainty,
+        context={"v_estimated_m_s": v_estimated, "v_striker_m_s": striker_velocity},
     )
