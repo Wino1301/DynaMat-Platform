@@ -56,7 +56,7 @@ class PulseDetectionPage(BaseSHPBPage):
         # Tab widget for each pulse type with ontology-generated forms
         self.pulse_tabs = QTabWidget()
 
-        DYN_CLASS = "https://dynamat.utep.edu/ontology#PulseDetectionParams"
+        DYN_CLASS = f"{DYN_NS}PulseDetectionParams"
         for pulse_type in ['incident', 'transmitted', 'reflected']:
             form_widget = self.form_builder.build_form(DYN_CLASS, parent=self.pulse_tabs)
 

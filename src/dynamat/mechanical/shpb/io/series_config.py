@@ -74,6 +74,37 @@ SHPB_DERIVATION_MAP = {
 }
 
 
+# ==================== UNCERTAINTY KEY MAPPING ====================
+# Maps base series names to the calculator result key that holds the
+# relative standard uncertainty for that series.  Used by _build_series_graph
+# to attach qudt:relativeStandardUncertainty to each processed DataSeries.
+#
+# Most follow "relative_uncertainty_{base_name}" but several share an
+# upstream channel (e.g. bar_displacement uses velocity uncertainty).
+
+UNCERTAINTY_KEY_MAP: Dict[str, str] = {
+    'stress': 'relative_uncertainty_stress',
+    'true_stress': 'relative_uncertainty_true_stress',
+    'strain': 'relative_uncertainty_strain',
+    'true_strain': 'relative_uncertainty_true_strain',
+    'strain_rate': 'relative_uncertainty_strain_rate',
+    'true_strain_rate': 'relative_uncertainty_true_strain_rate',
+    'bar_displacement': 'relative_uncertainty_velocity',
+    'bar_force': 'relative_uncertainty_stress',
+    'input_face_velocity': 'relative_uncertainty_velocity',
+    'output_face_velocity': 'relative_uncertainty_velocity',
+    'deformation_velocity': 'relative_uncertainty_velocity',
+    'strain_energy_density': 'relative_uncertainty_sed',
+    'power_density': 'relative_uncertainty_power_density',
+    'work_hardening_rate': 'relative_uncertainty_whr',
+    'instantaneous_length': 'relative_uncertainty_length',
+    'instantaneous_area': 'relative_uncertainty_area',
+    'total_absorbed_energy': 'relative_uncertainty_total_energy',
+    'specific_energy_absorption': 'relative_uncertainty_sea',
+    'adiabatic_temp_rise': 'relative_uncertainty_temp_rise',
+}
+
+
 # ==================== LAZY-LOADED ONTOLOGY METADATA ====================
 _series_metadata_cache = None
 _windowed_metadata_cache = None

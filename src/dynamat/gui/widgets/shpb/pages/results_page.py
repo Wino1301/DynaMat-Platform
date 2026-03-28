@@ -24,7 +24,8 @@ from .....mechanical.shpb.core.stress_strain import StressStrainCalculator
 from .....ontology.query.quantity_helpers import extract_numeric_value, extract_uncertainty_value
 from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
 from .....mechanical.shpb.io.series_config import (
-    get_series_metadata, get_windowed_series_metadata, SHPB_DERIVATION_MAP
+    get_series_metadata, get_windowed_series_metadata,
+    SHPB_DERIVATION_MAP, UNCERTAINTY_KEY_MAP,
 )
 from ..constants import DYN_NS
 
@@ -284,6 +285,22 @@ class ResultsPage(BaseSHPBPage):
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
 
+    @staticmethod
+    def _add_data_series(g, writer, form_data, meta, instance_id):
+        """Create a DataSeries instance and declare its SeriesType.
+
+        Wraps ``writer.create_single_instance`` and adds the second
+        ``rdf:type dyn:DataSeries`` plus the SeriesType declaration
+        needed for SHACL validation.
+        """
+        DYN = Namespace(DYN_NS)
+        ref = writer.create_single_instance(
+            g, form_data, f"{DYN_NS}ProcessedData", instance_id
+        )
+        g.add((ref, RDF.type, DYN.DataSeries))
+        g.add((URIRef(meta['series_type']), RDF.type, DYN.SeriesType))
+        return ref
+
     def _build_series_graph(self) -> Optional[Graph]:
         """Build RDF graph for windowed + processed DataSeries and AnalysisFile.
 
@@ -374,19 +391,13 @@ class ResultsPage(BaseSHPBPage):
                 form_data[f"{DYN_NS}hasColumnIndex"] = proc_col_idx
                 proc_col_idx += 1
 
-                ref = writer.create_single_instance(
-                    g, form_data, f"{DYN_NS}ProcessedData",
-                    f"{test_id}_{series_name}"
+                ref = self._add_data_series(
+                    g, writer, form_data, meta, f"{test_id}_{series_name}"
                 )
-                g.add((ref, RDF.type, DYN.DataSeries))
-
-                # Declare SeriesType individual
-                st_ref = URIRef(meta['series_type'])
-                g.add((st_ref, RDF.type, DYN.SeriesType))
-
                 self.state.windowed_series_uris[series_name] = str(ref)
 
             # ---- Processed DataSeries (16 instances) ----
+            QUDT = Namespace("http://qudt.org/schema/qudt/")
             series_meta = get_series_metadata()
 
             for col_name, data_array in results.items():
@@ -443,45 +454,17 @@ class ResultsPage(BaseSHPBPage):
                 form_data[f"{DYN_NS}hasColumnIndex"] = proc_col_idx
                 proc_col_idx += 1
 
-                ref = writer.create_single_instance(
-                    g, form_data, f"{DYN_NS}ProcessedData",
-                    f"{test_id}_{col_name}"
+                ref = self._add_data_series(
+                    g, writer, form_data, meta, f"{test_id}_{col_name}"
                 )
-                g.add((ref, RDF.type, DYN.DataSeries))
 
-                # Attach relative uncertainty to stress/strain series
-                UNC_KEY_MAP = {
-                    'stress': 'relative_uncertainty_stress',
-                    'true_stress': 'relative_uncertainty_true_stress',
-                    'strain': 'relative_uncertainty_strain',
-                    'true_strain': 'relative_uncertainty_true_strain',
-                    'strain_rate': 'relative_uncertainty_strain_rate',
-                    'true_strain_rate': 'relative_uncertainty_true_strain_rate',
-                    'bar_displacement': 'relative_uncertainty_velocity',
-                    'bar_force': 'relative_uncertainty_stress',
-                    'input_face_velocity': 'relative_uncertainty_velocity',
-                    'output_face_velocity': 'relative_uncertainty_velocity',
-                    'deformation_velocity': 'relative_uncertainty_velocity',
-                    'strain_energy_density': 'relative_uncertainty_sed',
-                    'power_density': 'relative_uncertainty_power_density',
-                    'work_hardening_rate': 'relative_uncertainty_whr',
-                    'instantaneous_length': 'relative_uncertainty_length',
-                    'instantaneous_area': 'relative_uncertainty_area',
-                    'total_absorbed_energy': 'relative_uncertainty_total_energy',
-                    'specific_energy_absorption': 'relative_uncertainty_sea',
-                    'adiabatic_temp_rise': 'relative_uncertainty_temp_rise',
-                }
-                unc_result_key = UNC_KEY_MAP.get(base_name)
+                # Attach relative uncertainty from calculator
+                unc_result_key = UNCERTAINTY_KEY_MAP.get(base_name)
                 if unc_result_key:
                     rel_unc = results.get(unc_result_key, 0.0)
                     if isinstance(rel_unc, (int, float)) and rel_unc > 0:
-                        QUDT = Namespace("http://qudt.org/schema/qudt/")
                         g.add((ref, QUDT.relativeStandardUncertainty,
                                Literal(float(rel_unc), datatype=XSD.double)))
-
-                # Declare SeriesType individual
-                st_ref = URIRef(meta['series_type'])
-                g.add((st_ref, RDF.type, DYN.SeriesType))
 
                 self.state.processed_series_uris[col_name] = str(ref)
 
@@ -495,167 +478,165 @@ class ResultsPage(BaseSHPBPage):
             self.logger.error(f"Failed to build series graph: {e}", exc_info=True)
             return None
 
+    def _build_calculator(self):
+        """Extract inputs from state and build a StressStrainCalculator.
+
+        Reads equipment, specimen, material, and gauge properties from
+        ``self.state``, converts everything to SI, and returns the
+        calculator plus the aligned pulses and SI time vector.
+
+        Returns:
+            Tuple of (calculator, incident, transmitted, reflected, time_si).
+
+        Raises:
+            ValueError: If required properties are missing.
+        """
+        # ---- Equipment ----
+        equipment = self.state.equipment_properties
+        if not equipment:
+            raise ValueError("Equipment properties not available")
+
+        bar_area = extract_numeric_value(
+            equipment.get('incident_bar', {}).get('cross_section'))
+        bar_wave_speed = extract_numeric_value(
+            equipment.get('incident_bar', {}).get('wave_speed'))
+        bar_modulus = extract_numeric_value(
+            equipment.get('incident_bar', {}).get('elastic_modulus'))
+        if not all([bar_area, bar_wave_speed, bar_modulus]):
+            raise ValueError("Missing bar properties")
+
+        # ---- Specimen geometry ----
+        specimen_data = self.state.specimen_data or {}
+        specimen_area = extract_numeric_value(
+            specimen_data.get(f'{DYN_NS}hasOriginalCrossSection'))
+        specimen_height = extract_numeric_value(
+            specimen_data.get(f'{DYN_NS}hasOriginalHeight'))
+        if not specimen_area or not specimen_height:
+            raise ValueError("Missing specimen dimensions")
+
+        specimen_area_unc = extract_uncertainty_value(
+            specimen_data.get(f'{DYN_NS}hasOriginalCrossSection')) or 0.0
+        specimen_height_unc = extract_uncertainty_value(
+            specimen_data.get(f'{DYN_NS}hasOriginalHeight')) or 0.0
+
+        # ---- Material properties (density, Cp) ----
+        specimen_density = None
+        specimen_density_unc = 0.0
+        specimen_cp = None
+        specimen_cp_unc = 0.0
+        material_uri = specimen_data.get(f'{DYN_NS}hasMaterial')
+        if material_uri:
+            from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
+            _loader = SpecimenLoader(self.ontology_manager)
+            mat_props = _loader.get_multiple_properties(
+                material_uri, ['hasDensity', 'hasSpecificHeat']
+            )
+            specimen_density = mat_props.get('hasDensity')
+            specimen_cp = mat_props.get('hasSpecificHeat')
+            if specimen_density is not None:
+                unc = _loader.get_property_uncertainty(material_uri, 'hasDensity')
+                if unc is not None:
+                    specimen_density_unc = unc
+            if specimen_cp is not None:
+                unc = _loader.get_property_uncertainty(material_uri, 'hasSpecificHeat')
+                if unc is not None:
+                    specimen_cp_unc = unc
+
+        # ---- Aligned pulses ----
+        incident = self.state.aligned_pulses.get('incident')
+        transmitted = self.state.aligned_pulses.get('transmitted')
+        reflected = self.state.aligned_pulses.get('reflected')
+        if incident is None or transmitted is None or reflected is None:
+            raise ValueError("Aligned pulses not available")
+
+        # ---- Gauge params & uncertainties ----
+        inc_gauge_unc = equipment.get('incident_gauge', {}).get('uncertainties')
+        trs_gauge_unc = equipment.get('transmission_gauge', {}).get('uncertainties')
+
+        def _gauge_params(gauge_dict):
+            if not gauge_dict.get('gauge_factor'):
+                return None
+            return {
+                'gauge_factor': gauge_dict.get('gauge_factor'),
+                'gauge_res': gauge_dict.get('gauge_resistance'),
+                'cal_voltage': gauge_dict.get('calibration_voltage'),
+                'cal_resistance': gauge_dict.get('calibration_resistance'),
+            }
+
+        inc_gauge_params = _gauge_params(equipment.get('incident_gauge', {}))
+        trs_gauge_params = _gauge_params(equipment.get('transmission_gauge', {}))
+
+        # ---- Bar uncertainties ----
+        inc_bar = equipment.get('incident_bar', {})
+        bar_area_unc = inc_bar.get('cross_section_unc', 0.0)
+        bar_modulus_unc = inc_bar.get('elastic_modulus_unc', 0.0)
+        bar_wave_speed_unc = inc_bar.get('wave_speed_unc', 0.0)
+
+        # ---- SI conversion ----
+        converter = QUDTConverter(self.ontology_manager.qudt_manager)
+        prop_resolver = PropertyUnitResolver(
+            self.ontology_manager.graph, converter
+        )
+        to_si = prop_resolver.property_value_to_si
+
+        def _to_si_optional(val, unc, prop):
+            """Convert value + uncertainty to SI; returns (val_si, unc_si)."""
+            if val is None:
+                return None, 0.0
+            v = to_si(float(val), prop)
+            u = to_si(float(unc), prop) if unc > 0 else 0.0
+            return v, u
+
+        density_si, density_unc_si = _to_si_optional(
+            specimen_density, specimen_density_unc, 'dyn:hasDensity')
+        cp_si, cp_unc_si = _to_si_optional(
+            specimen_cp, specimen_cp_unc, 'dyn:hasSpecificHeat')
+
+        def _unc_si(val, prop):
+            return to_si(float(val), prop) if val else 0.0
+
+        calculator = StressStrainCalculator(
+            bar_area=to_si(float(bar_area), 'dyn:hasCrossSection'),
+            bar_wave_speed=to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed'),
+            bar_elastic_modulus=to_si(float(bar_modulus), 'dyn:hasElasticModulus'),
+            specimen_area=to_si(float(specimen_area), 'dyn:hasOriginalCrossSection'),
+            specimen_height=to_si(float(specimen_height), 'dyn:hasOriginalHeight'),
+            strain_scale_factor=1.0,
+            use_voltage_input=True,
+            incident_reflected_gauge_params=inc_gauge_params,
+            transmitted_gauge_params=trs_gauge_params,
+            incident_reflected_gauge_uncertainties=inc_gauge_unc,
+            transmitted_gauge_uncertainties=trs_gauge_unc,
+            bar_area_uncertainty=_unc_si(bar_area_unc, 'dyn:hasCrossSection'),
+            bar_elastic_modulus_uncertainty=_unc_si(bar_modulus_unc, 'dyn:hasElasticModulus'),
+            bar_wave_speed_uncertainty=_unc_si(bar_wave_speed_unc, 'dyn:hasWaveSpeed'),
+            specimen_area_uncertainty=_unc_si(specimen_area_unc, 'dyn:hasOriginalCrossSection'),
+            specimen_height_uncertainty=_unc_si(specimen_height_unc, 'dyn:hasOriginalHeight'),
+            specimen_density=density_si,
+            specimen_specific_heat=cp_si,
+            specimen_density_uncertainty=density_unc_si,
+            specimen_specific_heat_uncertainty=cp_unc_si,
+        )
+
+        time_si = converter.array_to_si(self.state.time_vector, 'unit:MicroSEC')
+        return calculator, incident, transmitted, reflected, time_si
+
     def _calculate_results(self) -> None:
         """Calculate stress-strain results."""
         self.show_progress()
         self.set_status("Calculating stress-strain curves...")
 
         try:
-            # Get equipment properties
-            equipment = self.state.equipment_properties
-            if not equipment:
-                raise ValueError("Equipment properties not available")
-
-            # Get bar properties
-            bar_area = extract_numeric_value(
-                equipment.get('incident_bar', {}).get('cross_section'))
-            bar_wave_speed = extract_numeric_value(
-                equipment.get('incident_bar', {}).get('wave_speed'))
-            bar_modulus = extract_numeric_value(
-                equipment.get('incident_bar', {}).get('elastic_modulus'))
-
-            if not all([bar_area, bar_wave_speed, bar_modulus]):
-                raise ValueError("Missing bar properties")
-
-            # Get specimen properties
-            specimen_data = self.state.specimen_data or {}
-
-            specimen_area = extract_numeric_value(
-                specimen_data.get(f'{DYN_NS}hasOriginalCrossSection'))
-            specimen_height = extract_numeric_value(
-                specimen_data.get(f'{DYN_NS}hasOriginalHeight'))
-
-            if not specimen_area or not specimen_height:
-                raise ValueError("Missing specimen dimensions")
-
-            # Extract absolute uncertainties directly from QV BNodes.
-            # No propagation math here — the calculator handles everything.
-            specimen_area_unc = extract_uncertainty_value(
-                specimen_data.get(f'{DYN_NS}hasOriginalCrossSection')) or 0.0
-            specimen_height_unc = extract_uncertainty_value(
-                specimen_data.get(f'{DYN_NS}hasOriginalHeight')) or 0.0
-
-            # Extract specimen material properties (density, specific heat)
-            # for Tier-2 derived quantities (SEA, adiabatic temp rise)
-            specimen_density = None
-            specimen_density_unc = 0.0
-            specimen_cp = None
-            specimen_cp_unc = 0.0
-            material_uri = specimen_data.get(f'{DYN_NS}hasMaterial')
-            if material_uri:
-                from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
-                _loader = SpecimenLoader(self.ontology_manager)
-                mat_props = _loader.get_multiple_properties(
-                    material_uri, ['hasDensity', 'hasSpecificHeat']
-                )
-                specimen_density = mat_props.get('hasDensity')
-                specimen_cp = mat_props.get('hasSpecificHeat')
-                if specimen_density is not None:
-                    unc = _loader.get_property_uncertainty(
-                        material_uri, 'hasDensity')
-                    if unc is not None:
-                        specimen_density_unc = unc
-                if specimen_cp is not None:
-                    unc = _loader.get_property_uncertainty(
-                        material_uri, 'hasSpecificHeat')
-                    if unc is not None:
-                        specimen_cp_unc = unc
-
-            # Get aligned pulses
-            incident = self.state.aligned_pulses.get('incident')
-            transmitted = self.state.aligned_pulses.get('transmitted')
-            reflected = self.state.aligned_pulses.get('reflected')
-            time_vector = self.state.time_vector
-
-            if incident is None or transmitted is None or reflected is None:
-                raise ValueError("Aligned pulses not available")
-
-            # Build gauge uncertainty dicts from equipment properties
-            inc_gauge_unc = equipment.get('incident_gauge', {}).get('uncertainties')
-            trs_gauge_unc = equipment.get('transmission_gauge', {}).get('uncertainties')
-
-            # Build gauge params dicts (needed for uncertainty computation even without voltage input)
-            inc_gauge = equipment.get('incident_gauge', {})
-            trs_gauge = equipment.get('transmission_gauge', {})
-            inc_gauge_params = {
-                'gauge_factor': inc_gauge.get('gauge_factor'),
-                'gauge_res': inc_gauge.get('gauge_resistance'),
-                'cal_voltage': inc_gauge.get('calibration_voltage'),
-                'cal_resistance': inc_gauge.get('calibration_resistance'),
-            } if inc_gauge.get('gauge_factor') else None
-            trs_gauge_params = {
-                'gauge_factor': trs_gauge.get('gauge_factor'),
-                'gauge_res': trs_gauge.get('gauge_resistance'),
-                'cal_voltage': trs_gauge.get('calibration_voltage'),
-                'cal_resistance': trs_gauge.get('calibration_resistance'),
-            } if trs_gauge.get('gauge_factor') else None
-
-            # Extract bar property uncertainties (absolute, from QV BNodes)
-            inc_bar = equipment.get('incident_bar', {})
-            bar_area_unc = inc_bar.get('cross_section_unc', 0.0)
-            bar_modulus_unc = inc_bar.get('elastic_modulus_unc', 0.0)
-            bar_wave_speed_unc = inc_bar.get('wave_speed_unc', 0.0)
-
-            # Convert inputs to SI using ontology-defined property units
-            converter = QUDTConverter(self.ontology_manager.qudt_manager)
-            prop_resolver = PropertyUnitResolver(
-                self.ontology_manager.graph, converter
+            self.calculator, incident, transmitted, reflected, time_si = (
+                self._build_calculator()
             )
-            to_si = prop_resolver.property_value_to_si
-
-            # Convert density from stored unit (g/cm³) to SI (kg/m³) if present
-            specimen_density_si = None
-            specimen_density_unc_si = 0.0
-            if specimen_density is not None:
-                specimen_density_si = to_si(float(specimen_density), 'dyn:hasDensity')
-                # Same conversion factor applies to the uncertainty
-                if specimen_density_unc > 0:
-                    specimen_density_unc_si = to_si(
-                        float(specimen_density_unc), 'dyn:hasDensity')
-
-            # Convert specific heat from stored unit to SI if present
-            specimen_cp_si = None
-            specimen_cp_unc_si = 0.0
-            if specimen_cp is not None:
-                specimen_cp_si = to_si(float(specimen_cp), 'dyn:hasSpecificHeat')
-                if specimen_cp_unc > 0:
-                    specimen_cp_unc_si = to_si(
-                        float(specimen_cp_unc), 'dyn:hasSpecificHeat')
-
-            # Create calculator with SI inputs (m², m/s, Pa, m)
-            # All uncertainties are absolute (same unit as the value).
-            self.calculator = StressStrainCalculator(
-                bar_area=to_si(float(bar_area), 'dyn:hasCrossSection'),
-                bar_wave_speed=to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed'),
-                bar_elastic_modulus=to_si(float(bar_modulus), 'dyn:hasElasticModulus'),
-                specimen_area=to_si(float(specimen_area), 'dyn:hasOriginalCrossSection'),
-                specimen_height=to_si(float(specimen_height), 'dyn:hasOriginalHeight'),
-                strain_scale_factor=1.0,
-                use_voltage_input=True,
-                incident_reflected_gauge_params=inc_gauge_params,
-                transmitted_gauge_params=trs_gauge_params,
-                incident_reflected_gauge_uncertainties=inc_gauge_unc,
-                transmitted_gauge_uncertainties=trs_gauge_unc,
-                bar_area_uncertainty=to_si(float(bar_area_unc), 'dyn:hasCrossSection') if bar_area_unc else 0.0,
-                bar_elastic_modulus_uncertainty=to_si(float(bar_modulus_unc), 'dyn:hasElasticModulus') if bar_modulus_unc else 0.0,
-                bar_wave_speed_uncertainty=to_si(float(bar_wave_speed_unc), 'dyn:hasWaveSpeed') if bar_wave_speed_unc else 0.0,
-                specimen_area_uncertainty=to_si(float(specimen_area_unc), 'dyn:hasOriginalCrossSection') if specimen_area_unc else 0.0,
-                specimen_height_uncertainty=to_si(float(specimen_height_unc), 'dyn:hasOriginalHeight') if specimen_height_unc else 0.0,
-                specimen_density=specimen_density_si,
-                specimen_specific_heat=specimen_cp_si,
-                specimen_density_uncertainty=specimen_density_unc_si,
-                specimen_specific_heat_uncertainty=specimen_cp_unc_si,
-            )
-
-            # Convert time vector to SI (seconds) for consistent integration
-            time_vector_si = converter.array_to_si(time_vector, 'unit:MicroSEC')
 
             # Calculate results (all outputs in SI: Pa, m, 1/s, N)
             results_si = self.calculator.calculate(
                 incident,
                 transmitted,
                 reflected,
-                time_vector_si
+                time_si,
             )
 
             # Convert SI results back to series metadata display units
