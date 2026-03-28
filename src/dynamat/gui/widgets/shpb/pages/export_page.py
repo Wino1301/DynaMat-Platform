@@ -490,9 +490,8 @@ class ExportPage(BaseSHPBPage):
                 final.add((processed_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(datetime.now().isoformat())))
 
             # Final SHACL validation
-            # Note: rdf:type dqv:Metric triples are added by InstanceWriter
-            # for sh:class validation; stripped after validation (below).
-            DQV = Namespace("http://www.w3.org/ns/dqv#")
+            # Note: rdf:type triples for ontology-defined individuals are added
+            # by InstanceWriter for sh:class validation; stripped after validation.
             validator = self._get_cached_validator()
             result = validator.validate(final)
 
@@ -502,19 +501,13 @@ class ExportPage(BaseSHPBPage):
                 dialog.exec()
                 return False
 
-            # Strip class declarations for ontology-defined individuals
-            INFRASTRUCTURE_TYPES = [
-                DYN.SeriesType, DYN.PolarityType, DYN.DetectionMetric,
-                DYN.MeasurementEquipment, DYN.StrainGauge, DYN.TestType,
-                DYN.IncidentBar, DYN.TransmissionBar, DYN.StrikerBar,
-                DYN.PulseShaper, DYN.MomentumTrap,
-                DQV.Metric,
-            ]
-            for infra_type in INFRASTRUCTURE_TYPES:
-                for s in list(final.subjects(RDF.type, infra_type)):
-                    other_preds = set(final.predicates(s)) - {RDF.type}
-                    if not other_preds:
-                        final.remove((s, RDF.type, infra_type))
+            # Strip bare rdf:type declarations (validation artifacts).
+            # Subjects whose only predicate is rdf:type were added solely to
+            # satisfy SHACL sh:class constraints and carry no user data.
+            for s, o in list(final.subject_objects(RDF.type)):
+                other_preds = set(final.predicates(s)) - {RDF.type}
+                if not other_preds:
+                    final.remove((s, RDF.type, o))
 
             # Serialize to TTL
             output_path = specimen_dir / f"{test_id_clean}.ttl"

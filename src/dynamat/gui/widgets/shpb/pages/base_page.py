@@ -488,14 +488,3 @@ class BaseSHPBPage(QWizardPage):
             return main_window.get_current_user()
         return None
 
-    def log_state_summary(self) -> None:
-        """Log current analysis state summary for debugging."""
-        self.logger.debug("=== Analysis State Summary ===")
-        self.logger.debug(f"Specimen URI: {self.state.specimen_uri}")
-        self.logger.debug(f"Has raw data: {self.state.has_raw_data()}")
-        self.logger.debug(f"Has detected pulses: {self.state.has_detected_pulses()}")
-        self.logger.debug(f"Has segmented pulses: {self.state.has_segmented_pulses()}")
-        self.logger.debug(f"Has aligned pulses: {self.state.has_aligned_pulses()}")
-        self.logger.debug(f"Has results: {self.state.has_results()}")
-        self.logger.debug(f"Has DQV metrics: {self.state.has_metrics()}")
-        self.logger.debug("==============================")

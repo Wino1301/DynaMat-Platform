@@ -150,12 +150,6 @@ class SHPBAnalysisState:
             return None
         return self.alignment_form_data.get(f"{DYN_NS}{property_name}")
 
-    def get_equilibrium_metric(self, property_name: str) -> Any:
-        """Read equilibrium metric from form data (legacy)."""
-        if not self.equilibrium_form_data:
-            return None
-        return self.equilibrium_form_data.get(f"{DYN_NS}{property_name}")
-
     def get_metric(self, metric_name: str) -> Any:
         """Read a metric value from the ScienceTrustCard metrics result.
 
@@ -203,10 +197,6 @@ class SHPBAnalysisState:
     def has_results(self) -> bool:
         """Check if stress-strain results have been calculated."""
         return self.enriched_results is not None or self.calculation_results is not None
-
-    def has_equilibrium_metrics(self) -> bool:
-        """Check if equilibrium metrics have been calculated."""
-        return self.equilibrium_form_data is not None
 
     def get_raw_signal(self, signal_type: str) -> Optional[np.ndarray]:
         """Get raw signal array by type.

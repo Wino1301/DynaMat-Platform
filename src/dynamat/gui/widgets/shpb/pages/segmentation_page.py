@@ -231,20 +231,18 @@ class SegmentationPage(BaseSHPBPage):
                 if not window:
                     raise ValueError(f"No window detected for {pulse_type}")
 
-                # Get appropriate signal
+                # Get appropriate signal (physical wiring: reflected rides on incident bar)
                 if pulse_type == 'reflected':
                     signal = incident_signal
-                    polarity = 'tensile'
-                elif pulse_type == 'incident':
-                    signal = incident_signal
-                    polarity = 'compressive'
                 else:
-                    signal = transmitted_signal
-                    polarity = 'compressive'
+                    signal = incident_signal if pulse_type == 'incident' else transmitted_signal
 
                 # Get detector parameters from detection form data
                 detect_form = self.state.detection_form_data.get(pulse_type, {})
                 pulse_points = detect_form.get(f"{DYN_NS}hasPulsePoints", 15000)
+                polarity = self._resolve_polarity(
+                    detect_form.get(f"{DYN_NS}hasDetectionPolarity")
+                )
 
                 # Create detector for segmentation
                 detector = PulseDetector(
@@ -317,6 +315,23 @@ class SegmentationPage(BaseSHPBPage):
                 self.result_labels[pulse_type].setText("Not segmented")
                 self.result_labels[pulse_type].setStyleSheet("color: gray;")
                 self.shift_labels[pulse_type].setText("--")
+
+    def _resolve_polarity(self, polarity_uri: Optional[str]) -> str:
+        """Resolve a PolarityType individual URI to its string value."""
+        if not polarity_uri:
+            return "compressive"
+        try:
+            query = f"""
+            PREFIX dyn: <https://dynamat.utep.edu/ontology#>
+            SELECT ?value WHERE {{
+                <{polarity_uri}> dyn:hasPolarityValue ?value .
+            }}
+            """
+            results = self.ontology_manager.sparql_executor.execute_query(query)
+            return str(results[0]['value']) if results else "compressive"
+        except Exception as e:
+            logger.warning(f"Failed to resolve polarity URI: {e}")
+            return "compressive"
 
     def _update_plot(self) -> None:
         """Update plot with segmented pulses."""

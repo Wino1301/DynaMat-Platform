@@ -10,7 +10,8 @@ from PyQt6.QtWidgets import (
     QGroupBox, QGridLayout, QSplitter, QFrame, QWidget
 )
 from PyQt6.QtCore import Qt
-from rdflib import Graph
+from rdflib import Graph, URIRef
+from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.tukey_window import TukeyWindow
@@ -322,8 +323,13 @@ class TukeyWindowPage(BaseSHPBPage):
                     color="red"
                 )
 
-            self.plot_widget.set_xlabel("Time (ms)")
-            self.plot_widget.set_ylabel("Voltage (V)")
+            self.plot_widget.set_xlabel(
+                self.plot_widget.resolver.get_axis_label('dyn:Time')
+            )
+            unit_symbol = self.plot_widget.resolver.resolve_unit_symbol('unit:V')
+            self.plot_widget.set_ylabel(
+                f"Voltage ({unit_symbol})" if unit_symbol else "Voltage"
+            )
             self.plot_widget.enable_grid()
             self.plot_widget.enable_legend()
             self.plot_widget.refresh()

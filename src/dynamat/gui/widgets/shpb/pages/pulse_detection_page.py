@@ -2,8 +2,6 @@
 
 import logging
 from typing import Optional, Dict, Tuple, Any
-from datetime import datetime
-
 import numpy as np
 
 from PyQt6.QtWidgets import (
