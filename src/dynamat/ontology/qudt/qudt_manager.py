@@ -82,6 +82,7 @@ class QUDTManager:
         "Voltage", "ElectricCurrent", "Resistance",
         "Dimensionless", "DimensionlessRatio", "VolumeRatio",
         "ForcePerArea",  # Standard QUDT kind for Stress/Pressure units (Pa, MPa, psi)
+        "EnergyDensity", "SpecificEnergy", "ForcePerAreaTime",  # SHPB derived series (ForcePerAreaTime = W/m³ power density)
     ]
 
     # Units for quantity kinds that have no entries in the QUDT 2.1 online vocab.

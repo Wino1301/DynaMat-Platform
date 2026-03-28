@@ -341,6 +341,16 @@
       "conversion_offset": 0.0
     },
     {
+      "uri": "http://qudt.org/vocab/unit/BTU_IT-PER-FT3",
+      "symbol": "Btu{IT}/ft\u00b3",
+      "label": "British Thermal Unit (IT) per Cubic Foot",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/EnergyDensity"
+      ],
+      "conversion_multiplier": 37258.94579,
+      "conversion_offset": 0.0
+    },
+    {
       "uri": "http://qudt.org/vocab/unit/BTU_IT-PER-HR",
       "symbol": "Btu{IT}/h",
       "label": "BTU per Hour",
@@ -348,6 +358,16 @@
         "http://qudt.org/vocab/quantitykind/Power"
       ],
       "conversion_multiplier": 0.29307107,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/BTU_IT-PER-LB",
+      "symbol": "Btu{IT}/lb",
+      "label": "BTU-IT-PER-lb",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 2326.0,
       "conversion_offset": 0.0
     },
     {
@@ -451,6 +471,26 @@
       "conversion_offset": 0.0
     },
     {
+      "uri": "http://qudt.org/vocab/unit/BTU_TH-PER-FT3",
+      "symbol": "Btu{th}/ft\u00b3",
+      "label": "British Thermal Unit (TH) per Cubic Foot",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/EnergyDensity"
+      ],
+      "conversion_multiplier": 37234.03,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/BTU_TH-PER-LB",
+      "symbol": "Btu{th}/lbm",
+      "label": "British Thermal Unit (TH) per Pound",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 2324.443861,
+      "conversion_offset": 0.0
+    },
+    {
       "uri": "http://qudt.org/vocab/unit/BTU_TH-PER-LB-DEG_F",
       "symbol": "Btu{th}/(lbm\u00b7\u00b0F)",
       "label": "British Thermal Unit (thermochemical) per Pound Degree Fahrenheit",
@@ -468,6 +508,16 @@
         "http://qudt.org/vocab/quantitykind/Energy"
       ],
       "conversion_multiplier": 4.1868,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/CAL_IT-PER-GM",
+      "symbol": "cal{IT}/g",
+      "label": "Calorie (international Table) per Gram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 4186.8,
       "conversion_offset": 0.0
     },
     {
@@ -518,6 +568,26 @@
         "http://qudt.org/vocab/quantitykind/ThermalConductivity"
       ],
       "conversion_multiplier": 418.4,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/CAL_TH-PER-G",
+      "symbol": "cal/G",
+      "label": "calorie (thermochemical) per gram (calTH/g)",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 4184.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/CAL_TH-PER-GM",
+      "symbol": "cal/g",
+      "label": "Calorie (thermochemical) per Gram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 4184.0,
       "conversion_offset": 0.0
     },
     {
@@ -905,8 +975,8 @@
       "symbol": "\u00b0C",
       "label": "degree Celsius",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Temperature",
-        "http://qudt.org/vocab/quantitykind/MeltingPoint"
+        "http://qudt.org/vocab/quantitykind/MeltingPoint",
+        "http://qudt.org/vocab/quantitykind/Temperature"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 273.15
@@ -956,8 +1026,8 @@
       "symbol": "\u00b0F",
       "label": "Degree Fahrenheit",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Temperature",
-        "http://qudt.org/vocab/quantitykind/MeltingPoint"
+        "http://qudt.org/vocab/quantitykind/MeltingPoint",
+        "http://qudt.org/vocab/quantitykind/Temperature"
       ],
       "conversion_multiplier": 0.5555555555555556,
       "conversion_offset": 459.67
@@ -997,9 +1067,9 @@
       "symbol": "\u00b0R",
       "label": "Degree Rankine",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/MeltingPoint",
-        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature"
+        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature",
+        "http://qudt.org/vocab/quantitykind/Temperature"
       ],
       "conversion_multiplier": 0.5555555555555556,
       "conversion_offset": 0.0
@@ -1139,8 +1209,8 @@
       "symbol": "daPa",
       "label": "Decapascal",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 10.0,
       "conversion_offset": 0.0
@@ -1153,6 +1223,16 @@
         "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 10000.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/DeciBAR-PER-YR",
+      "symbol": "dbar/a",
+      "label": "Decibars per year",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/ForcePerAreaTime"
+      ],
+      "conversion_multiplier": 0.00031688,
       "conversion_offset": 0.0
     },
     {
@@ -1253,6 +1333,36 @@
         "http://qudt.org/vocab/quantitykind/Energy"
       ],
       "conversion_multiplier": 1e-07,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/ERG-PER-CentiM3",
+      "symbol": "erg/cm\u00b3",
+      "label": "Erg per Cubic Centimetre",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/EnergyDensity"
+      ],
+      "conversion_multiplier": 0.1,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/ERG-PER-G",
+      "symbol": "erg/G",
+      "label": "Erg per Gram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 0.0001,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/ERG-PER-GM",
+      "symbol": "erg/g",
+      "label": "Erg per Gram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 0.0001,
       "conversion_offset": 0.0
     },
     {
@@ -1980,8 +2090,8 @@
       "symbol": "GPa",
       "label": "Gigapascal",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 1000000000.0,
       "conversion_offset": 0.0
@@ -2181,8 +2291,8 @@
       "symbol": "hPa",
       "label": "Hectopascal",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 100.0,
       "conversion_offset": 0.0
@@ -2205,6 +2315,16 @@
         "http://qudt.org/vocab/quantitykind/Power"
       ],
       "conversion_multiplier": 100.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/HectoPA-PER-HR",
+      "symbol": "hPa/h",
+      "label": "Hectopascals per hour",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/ForcePerAreaTime"
+      ],
+      "conversion_multiplier": 0.0277777777777778,
       "conversion_offset": 0.0
     },
     {
@@ -2378,6 +2498,16 @@
       "conversion_offset": 0.0
     },
     {
+      "uri": "http://qudt.org/vocab/unit/J-PER-GM",
+      "symbol": "J/g",
+      "label": "Joule per Gram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 1000.0,
+      "conversion_offset": 0.0
+    },
+    {
       "uri": "http://qudt.org/vocab/unit/J-PER-GM-DEG_C",
       "symbol": "J/(g\u00b7\u00b0C)",
       "label": "joule per gram degree celsius",
@@ -2408,6 +2538,16 @@
       "conversion_offset": 0.0
     },
     {
+      "uri": "http://qudt.org/vocab/unit/J-PER-KiloGM",
+      "symbol": "J/kg",
+      "label": "Joule per Kilogram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 1.0,
+      "conversion_offset": 0.0
+    },
+    {
       "uri": "http://qudt.org/vocab/unit/J-PER-KiloGM-DEG_C",
       "symbol": "J/(kg\u00b7\u00b0C)",
       "label": "joule per kilogram degree celsius",
@@ -2423,6 +2563,16 @@
       "label": "Joule per Kilogram Kelvin",
       "quantity_kinds": [
         "http://qudt.org/vocab/quantitykind/SpecificHeatCapacity"
+      ],
+      "conversion_multiplier": 1.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/J-PER-M3",
+      "symbol": "J/m\u00b3",
+      "label": "Joule per Cubic Metre",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/EnergyDensity"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -2452,9 +2602,9 @@
       "symbol": "K",
       "label": "kelvin",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/MeltingPoint",
-        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature"
+        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature",
+        "http://qudt.org/vocab/quantitykind/Temperature"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -2504,8 +2654,8 @@
       "symbol": "kip/in\u00b2",
       "label": "Kip per Square Inch",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 6894757.89,
       "conversion_offset": 0.0
@@ -2608,6 +2758,16 @@
         "http://qudt.org/vocab/quantitykind/ThermalConductivity"
       ],
       "conversion_multiplier": 418400.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/KiloCAL-PER-GM",
+      "symbol": "kcal/g",
+      "label": "Kilocalorie per Gram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 4184000.0,
       "conversion_offset": 0.0
     },
     {
@@ -2831,6 +2991,16 @@
       "conversion_offset": 0.0
     },
     {
+      "uri": "http://qudt.org/vocab/unit/KiloJ-PER-KiloGM",
+      "symbol": "kJ/kg",
+      "label": "Kilojoule per Kilogram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 1000.0,
+      "conversion_offset": 0.0
+    },
+    {
       "uri": "http://qudt.org/vocab/unit/KiloJ-PER-KiloGM-K",
       "symbol": "kJ/(kg\u00b7K)",
       "label": "Kilojoule per Kilogram Kelvin",
@@ -2881,12 +3051,22 @@
       "conversion_offset": 0.0
     },
     {
+      "uri": "http://qudt.org/vocab/unit/KiloLB_F-FT-PER-LB",
+      "symbol": "klbf\u00b7ft/lbm",
+      "label": "Pound Force Foot per Pound",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 2989.067,
+      "conversion_offset": 0.0
+    },
+    {
       "uri": "http://qudt.org/vocab/unit/KiloLB_F-PER-IN2",
       "symbol": "klbf/in\u00b2",
       "label": "Kilopound Force per Square Inch",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 6894757.89,
       "conversion_offset": 0.0
@@ -3006,8 +3186,8 @@
       "symbol": "kPa",
       "label": "Kilopascal",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 1000.0,
       "conversion_offset": 0.0
@@ -3267,8 +3447,18 @@
       "symbol": "lbf/in\u00b2",
       "label": "Pound Force per Square Inch",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
+      ],
+      "conversion_multiplier": 6894.75789,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/LB_F-PER-IN2-SEC",
+      "symbol": "lbf/(in\u00b2\u00b7s)",
+      "label": "Pound Force per Square Inch Second",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/ForcePerAreaTime"
       ],
       "conversion_multiplier": 6894.75789,
       "conversion_offset": 0.0
@@ -3754,6 +3944,26 @@
       "conversion_offset": 0.0
     },
     {
+      "uri": "http://qudt.org/vocab/unit/MegaJ-PER-KiloGM",
+      "symbol": "MJ/kg",
+      "label": "Megajoule per Kilogram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 1000000.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/MegaJ-PER-M3",
+      "symbol": "MJ/m\u00b3",
+      "label": "Megajoule per Cubic Metre",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/EnergyDensity"
+      ],
+      "conversion_multiplier": 1000000.0,
+      "conversion_offset": 0.0
+    },
+    {
       "uri": "http://qudt.org/vocab/unit/MegaJ-PER-SEC",
       "symbol": "MJ/s",
       "label": "Megajoule per Second",
@@ -3808,8 +4018,8 @@
       "symbol": "MPa",
       "label": "Megapascal",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 1000000.0,
       "conversion_offset": 0.0
@@ -3839,8 +4049,8 @@
       "symbol": "Mpsi",
       "label": "MPSI",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 6894757800.0,
       "conversion_offset": 0.0
@@ -4170,8 +4380,8 @@
       "symbol": "\u03bcPa",
       "label": "Micropascal",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 1e-06,
       "conversion_offset": 0.0
@@ -4291,8 +4501,8 @@
       "symbol": "m\u00b0C",
       "label": "Millidegree Celsius",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Temperature",
-        "http://qudt.org/vocab/quantitykind/MeltingPoint"
+        "http://qudt.org/vocab/quantitykind/MeltingPoint",
+        "http://qudt.org/vocab/quantitykind/Temperature"
       ],
       "conversion_multiplier": 0.001,
       "conversion_offset": 273150.0
@@ -4415,6 +4625,16 @@
         "http://qudt.org/vocab/quantitykind/Energy"
       ],
       "conversion_multiplier": 0.001,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/MilliJ-PER-GM",
+      "symbol": "mJ/g",
+      "label": "Millijoule per Gram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
     },
     {
@@ -4582,8 +4802,8 @@
       "symbol": "mPa",
       "label": "Millipascal",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 0.001,
       "conversion_offset": 0.0
@@ -4649,11 +4869,31 @@
       "conversion_offset": 0.0
     },
     {
+      "uri": "http://qudt.org/vocab/unit/MilliW-PER-M2-NanoM",
+      "symbol": "mW/(m\u00b2\u00b7nm)",
+      "label": "Milliwatts per square metre nanometre",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/ForcePerAreaTime"
+      ],
+      "conversion_multiplier": 1000000.0,
+      "conversion_offset": 0.0
+    },
+    {
       "uri": "http://qudt.org/vocab/unit/N",
       "symbol": "N",
       "label": "newton",
       "quantity_kinds": [
         "http://qudt.org/vocab/quantitykind/Force"
+      ],
+      "conversion_multiplier": 1.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/N-M-PER-KiloGM",
+      "symbol": "N\u00b7m/kg",
+      "label": "Newton Metre per Kilogram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -4713,8 +4953,8 @@
       "symbol": "#",
       "label": "Number",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Dimensionless",
-        "http://qudt.org/vocab/quantitykind/DimensionlessRatio"
+        "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
+        "http://qudt.org/vocab/quantitykind/Dimensionless"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -5054,8 +5294,8 @@
       "symbol": "Pa",
       "label": "pascal",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -5076,6 +5316,36 @@
       "label": "Pascal Cubic Metre per Second",
       "quantity_kinds": [
         "http://qudt.org/vocab/quantitykind/Power"
+      ],
+      "conversion_multiplier": 1.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/PA-PER-HR",
+      "symbol": "Pa/h",
+      "label": "Pascal per Hour",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/ForcePerAreaTime"
+      ],
+      "conversion_multiplier": 0.000277777778,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/PA-PER-MIN",
+      "symbol": "Pa/min",
+      "label": "Pascal per Minute",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/ForcePerAreaTime"
+      ],
+      "conversion_multiplier": 0.0166666667,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/PA-PER-SEC",
+      "symbol": "Pa/s",
+      "label": "Pascal per Second",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/ForcePerAreaTime"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -5455,8 +5725,8 @@
       "symbol": "psi",
       "label": "PSI",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 6894.75789,
       "conversion_offset": 0.0
@@ -5666,8 +5936,8 @@
       "symbol": "pPa",
       "label": "PicoPascal",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/ForcePerArea",
-        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity"
+        "http://qudt.org/vocab/quantitykind/ModulusOfElasticity",
+        "http://qudt.org/vocab/quantitykind/ForcePerArea"
       ],
       "conversion_multiplier": 1e-12,
       "conversion_offset": 0.0
@@ -5817,9 +6087,9 @@
       "symbol": "plancktemperature",
       "label": "PlanckTemperature",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/MeltingPoint",
-        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature"
+        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature",
+        "http://qudt.org/vocab/quantitykind/Temperature"
       ],
       "conversion_multiplier": 1.416784e+32,
       "conversion_offset": 0.0
@@ -6449,8 +6719,8 @@
       "symbol": "\u4e00",
       "label": "Unitless",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/Dimensionless",
-        "http://qudt.org/vocab/quantitykind/DimensionlessRatio"
+        "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
+        "http://qudt.org/vocab/quantitykind/Dimensionless"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -6526,6 +6796,26 @@
       "conversion_offset": 0.0
     },
     {
+      "uri": "http://qudt.org/vocab/unit/W-HR-PER-KiloGM",
+      "symbol": "W\u00b7h/kg",
+      "label": "watt hour per kilogram",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/SpecificEnergy"
+      ],
+      "conversion_multiplier": 3600.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/W-HR-PER-M3",
+      "symbol": "W\u00b7h/m\u00b3",
+      "label": "Watthour per Cubic metre",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/EnergyDensity"
+      ],
+      "conversion_multiplier": 3600.0,
+      "conversion_offset": 0.0
+    },
+    {
       "uri": "http://qudt.org/vocab/unit/W-PER-M-DEG_C",
       "symbol": "W/(m\u00b7\u00b0C)",
       "label": "watt per metre degree Celsius",
@@ -6541,6 +6831,16 @@
       "label": "Watt per Metre Kelvin",
       "quantity_kinds": [
         "http://qudt.org/vocab/quantitykind/ThermalConductivity"
+      ],
+      "conversion_multiplier": 1.0,
+      "conversion_offset": 0.0
+    },
+    {
+      "uri": "http://qudt.org/vocab/unit/W-PER-M3",
+      "symbol": "W/m\u00b3",
+      "label": "Watt per Cubic Metre",
+      "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/ForcePerAreaTime"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0

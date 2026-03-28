@@ -402,7 +402,7 @@ dyn:PowerDensity rdf:type owl:NamedIndividual, dyn:SeriesType ;
     rdfs:label "Power Density"@en ;
     rdfs:comment "Deformation power per unit volume, sigma_true x eps_dot_true (Wright 2002)"@en ;
     dyn:hasDefaultColumnName "power_density" ;
-    qudt:hasQuantityKind qkdv:PowerDensity ;
+    qudt:hasQuantityKind qkdv:ForcePerAreaTime ;
     dyn:hasUnit unit:W-PER-M3 ;
     dyn:hasLegendTemplate "Power Density ({analysis_method})" ;
     dyn:hasDefaultSeriesClass dyn:ProcessedData ;
