@@ -322,13 +322,16 @@ def calculate_velocity_consistency(
     """Compute VCI_vel: velocity consistency between incident pulse and striker.
 
     Compares the estimated bar particle velocity (from 90% of peak incident
-    strain × bar wave speed) against the independently gate-measured striker
-    velocity.
+    strain × bar wave speed) against the expected particle velocity from
+    1D wave theory (v_striker / 2 for symmetric impact).
 
-        VCI_vel = (c_b × 0.9 × max(ε_i)) / v_striker
+        VCI_vel = (c_b × 0.9 × max(ε_i)) / (v_striker / 2)
 
     The 0.9 factor compensates for the typical overshoot at the pulse leading
     edge, giving a better estimate of the steady-state particle velocity.
+    The v_striker / 2 denominator reflects 1D elastic wave theory: when a
+    striker impacts a bar of equal impedance, conservation of momentum
+    requires both to move at half the striker velocity.
 
     References:
         Gray (2000) "Classic Split-Hopkinson Pressure Bar Testing", ASM Vol. 8.
@@ -367,8 +370,9 @@ def calculate_velocity_consistency(
         )
 
     # Estimated particle velocity from 90% of peak incident strain
+    # compared to expected particle velocity (v_striker / 2) from 1D theory
     v_estimated = bar_wave_speed * 0.9 * peak_strain
-    vci_vel = v_estimated / striker_velocity
+    vci_vel = v_estimated / (striker_velocity / 2.0)
 
     # Uncertainty: δVCI/VCI = sqrt(velocity_rel² + (δv_s/v_s)²)
     # velocity_rel_unc already includes bar c + gauge terms from calculator

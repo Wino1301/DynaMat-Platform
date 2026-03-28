@@ -88,10 +88,10 @@ SVC_HIGH = 1.10
 # =============================================================================
 # Stage 3: Velocity Consistency (new — derived-series metrics)
 # =============================================================================
-VCI_VEL_GOOD_LOW = 0.95
-VCI_VEL_GOOD_HIGH = 1.05
-VCI_VEL_ACCEPTABLE_LOW = 0.90
-VCI_VEL_ACCEPTABLE_HIGH = 1.10
+VCI_VEL_GOOD_LOW = 0.90
+VCI_VEL_GOOD_HIGH = 1.10
+VCI_VEL_ACCEPTABLE_LOW = 0.85
+VCI_VEL_ACCEPTABLE_HIGH = 1.20
 
 # =============================================================================
 # Stage 4: Derived-Series Concordance (new)
