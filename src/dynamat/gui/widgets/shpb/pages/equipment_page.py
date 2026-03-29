@@ -547,6 +547,24 @@ class EquipmentPage(BaseSHPBPage):
                 )
 
             self.state.pulse_characteristics = chars
+
+            # ---- Write uncertainties back into equipment_form_data ----
+            # The dependency system cannot propagate equipment-individual
+            # uncertainties (nested inputs are skipped).  Inject computed
+            # uncertainties into the QV dicts so the TTL writer includes
+            # qudt:standardUncertainty on all 5 pulse characteristic nodes.
+            unc_map = {
+                f"{DYN_NS}hasPulseDuration": chars.get('pulse_duration_unc'),
+                f"{DYN_NS}hasPulseLength": chars.get('pulse_length_unc'),
+                f"{DYN_NS}hasPulseSpeed": chars.get('pulse_speed_unc'),
+                f"{DYN_NS}hasPulseStrainAmplitude": chars.get('pulse_strain_amplitude_unc'),
+                f"{DYN_NS}hasPulseStressAmplitude": chars.get('pulse_stress_amplitude_unc'),
+            }
+            for uri, unc in unc_map.items():
+                qv = form_data.get(uri)
+                if isinstance(qv, dict) and unc is not None and unc > 0:
+                    qv['uncertainty'] = unc
+
             self.logger.info(
                 f"Pulse characteristics stored: {len(chars)} values, "
                 f"points={chars.get('pulse_points', 'N/A')}"
