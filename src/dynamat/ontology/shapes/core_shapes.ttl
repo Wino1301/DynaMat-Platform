@@ -250,8 +250,8 @@ dyn:AnalysisFileShape a sh:NodeShape ;
         sh:datatype xsd:string ;
         sh:maxCount 1 ;
         sh:name "File Format" ;
-        sh:description "Format of the data file (CSV, HDF5, JSON)" ;
-        sh:in ("csv"^^xsd:string "CSV"^^xsd:string "hdf5"^^xsd:string "HDF5"^^xsd:string "json"^^xsd:string "JSON"^^xsd:string) ;
+        sh:description "Format of the data file (CSV, HDF5, JSON, Parquet)" ;
+        sh:in ("csv"^^xsd:string "CSV"^^xsd:string "hdf5"^^xsd:string "HDF5"^^xsd:string "json"^^xsd:string "JSON"^^xsd:string "parquet"^^xsd:string "Parquet"^^xsd:string) ;
     ] ;
     sh:property [
         sh:path dyn:hasFileSize ;

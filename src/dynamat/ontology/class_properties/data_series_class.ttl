@@ -161,11 +161,10 @@ dyn:hasProcessedSeries rdf:type owl:ObjectProperty ;
 
 
 ###  https://dynamat.utep.edu/ontology#hasDataFile
-dyn:hasDataFile rdf:type owl:ObjectProperty ,
-                         owl:FunctionalProperty ;
+dyn:hasDataFile rdf:type owl:ObjectProperty ;
                 rdfs:domain dyn:DataSeries ;
                 rdfs:range dyn:AnalysisFile ;
-                rdfs:comment "Links data series to the file containing the actual data points"@en ;
+                rdfs:comment "Links data series to a file containing the actual data points. A series may reference multiple files (e.g., CSV and Parquet) that hold the same column."@en ;
                 rdfs:label "Data File"@en .
 
 
@@ -546,6 +545,24 @@ dyn:hasColumnCount rdf:type owl:DatatypeProperty ,
                    rdfs:range xsd:integer ;
                    rdfs:comment "Number of columns in the data file"@en ;
                    rdfs:label "Column Count"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasCompression
+dyn:hasCompression rdf:type owl:DatatypeProperty ,
+                            owl:FunctionalProperty ;
+                   rdfs:domain dyn:AnalysisFile ;
+                   rdfs:range xsd:string ;
+                   rdfs:comment "Compression codec used for binary data files (e.g., 'snappy', 'gzip', 'zstd', 'none'). Only applicable to columnar formats like Parquet."@en ;
+                   rdfs:label "Compression"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasRowGroupSize
+dyn:hasRowGroupSize rdf:type owl:DatatypeProperty ,
+                             owl:FunctionalProperty ;
+                    rdfs:domain dyn:AnalysisFile ;
+                    rdfs:range xsd:integer ;
+                    rdfs:comment "Number of rows per row group in columnar storage (Parquet). Controls read chunk granularity."@en ;
+                    rdfs:label "Row Group Size"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasDelimiter

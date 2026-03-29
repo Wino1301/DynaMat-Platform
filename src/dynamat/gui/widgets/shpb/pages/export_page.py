@@ -495,6 +495,51 @@ class ExportPage(BaseSHPBPage):
                 final.add((processed_file_node, DYN.hasFileSize, writer._convert_to_rdf_value(os.path.getsize(processed_path))))
                 final.add((processed_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(datetime.now().isoformat())))
 
+                # ── Parquet twin (dual-write) ────────────────────────────────
+                parquet_path = processed_dir / f"{test_id_clean}_processed.parquet"
+                row_group_size = 10000
+                df = pd.DataFrame(series_data)
+                try:
+                    df.to_parquet(
+                        parquet_path,
+                        engine="pyarrow",
+                        compression="snappy",
+                        row_group_size=row_group_size,
+                        index=False,
+                    )
+                except ImportError:
+                    self.logger.warning(
+                        "pyarrow not installed — skipping Parquet export. "
+                        "Install with: pip install pyarrow"
+                    )
+                    parquet_path = None
+
+                if parquet_path and parquet_path.exists():
+                    parquet_file_id = f"{test_id_clean}_processed_parquet"
+                    parquet_file_node = URIRef(writer._create_instance_uri(parquet_file_id))
+                    parquet_rel_path = parquet_path.relative_to(specimen_dir).as_posix()
+
+                    final.add((parquet_file_node, RDF.type, DYN.AnalysisFile))
+                    final.add((parquet_file_node, DYN.hasFilePath, writer._convert_to_rdf_value(parquet_rel_path)))
+                    final.add((parquet_file_node, DYN.hasFileName, writer._convert_to_rdf_value(parquet_path.name)))
+                    final.add((parquet_file_node, DYN.hasFileFormat, writer._convert_to_rdf_value("parquet")))
+                    final.add((parquet_file_node, DYN.hasFileSize, writer._convert_to_rdf_value(os.path.getsize(parquet_path))))
+                    final.add((parquet_file_node, DYN.hasDataPointCount, writer._convert_to_rdf_value(len(df))))
+                    final.add((parquet_file_node, DYN.hasColumnCount, writer._convert_to_rdf_value(len(df.columns))))
+                    final.add((parquet_file_node, DYN.hasCompression, writer._convert_to_rdf_value("snappy")))
+                    final.add((parquet_file_node, DYN.hasRowGroupSize, writer._convert_to_rdf_value(row_group_size)))
+                    final.add((parquet_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(datetime.now().isoformat())))
+
+                    # Link test → parquet AnalysisFile
+                    test_node = URIRef(writer._create_instance_uri(test_id_clean))
+                    final.add((test_node, DYN.hasAnalysisFile, parquet_file_node))
+
+                    # Link each DataSeries that references the CSV → also
+                    # reference the parquet file, so the parquet inherits unit,
+                    # uncertainty, and provenance through the DataSeries.
+                    for series in final.subjects(DYN.hasDataFile, processed_file_node):
+                        final.add((series, DYN.hasDataFile, parquet_file_node))
+
             # Final SHACL validation
             # Note: rdf:type triples for ontology-defined individuals are added
             # by InstanceWriter for sh:class validation; stripped after validation.

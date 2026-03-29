@@ -49,9 +49,8 @@ dyn:DataSeriesShape a sh:NodeShape ;
     sh:property [
         sh:path dyn:hasDataFile ;
         sh:minCount 1 ;
-        sh:maxCount 1 ;
         sh:class dyn:AnalysisFile ;
-        sh:message "Data series must reference a data file" ;
+        sh:message "Data series must reference at least one data file" ;
         sh:severity sh:Violation ;
     ] ;
 
@@ -187,6 +186,8 @@ dyn:AnalysisFileShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasDelimiter ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
     sh:property [ sh:path dyn:hasHeaderRow ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
     sh:property [ sh:path dyn:hasSkipRows ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
+    sh:property [ sh:path dyn:hasCompression ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path dyn:hasRowGroupSize ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
 
     # Optional: GUI visualization dispatch cue
     sh:property [
