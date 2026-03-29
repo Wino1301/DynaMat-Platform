@@ -230,7 +230,7 @@ dyn:hasPulseDuration rdf:type owl:ObjectProperty ,
                      qudt:hasQuantityKind qkdv:Time ;
                      rdfs:comment "Duration of the stress pulse generated (calculated: 2L/C)"@en ;
                      rdfs:label "Pulse Duration"@en ;
-                     dyn:hasUnit "unit:MicroSEC" ;
+                     dyn:hasUnit "unit:MilliSEC" ;
                      gui:hasDisplayName "Pulse Duration" ;
                      gui:hasFormGroup "PulseCharacteristics" ;
                      gui:hasGroupOrder 6 ;

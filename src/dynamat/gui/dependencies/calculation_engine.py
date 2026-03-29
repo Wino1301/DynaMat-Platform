@@ -434,101 +434,89 @@ class CalculationEngine:
     # These methods delegate to PulseCharacteristics for consistent formulas
 
     def _calc_pulse_duration(self, **kwargs) -> float:
-        """Pulse duration T = 2L / C (SI: meters, m/s → seconds).
+        """Pulse duration T = 2L / C (SI: metres, m/s → seconds).
 
         Delegates to PulseCharacteristics for consistent formula.
         """
-        striker_length_m = kwargs.get('striker_length')
-        bar_wave_speed_m_s = kwargs.get('bar_wave_speed')
+        striker_length = kwargs.get('striker_length')
+        bar_wave_speed = kwargs.get('bar_wave_speed')
 
-        if striker_length_m is None or bar_wave_speed_m_s is None:
+        if striker_length is None or bar_wave_speed is None:
             raise ValueError("striker_length and bar_wave_speed required")
 
-        # Convert to units expected by PulseCharacteristics (mm, m/s)
         calc = PulseCharacteristics(
-            striker_length_mm=striker_length_m * 1000.0,
-            bar_wave_speed_m_s=bar_wave_speed_m_s,
-            bar_density_kg_m3=1.0  # Not used for duration calculation
+            striker_length=striker_length,
+            bar_wave_speed=bar_wave_speed,
+            bar_density=1.0,  # Not used for duration
         )
-
-        # Calculate (velocity and sampling_interval not used for duration)
         result = calc.calculate(
-            striker_velocity_m_s=1.0,  # Not used for duration
-            sampling_interval_ms=1.0   # Not used for duration
+            striker_velocity=1.0,        # Not used for duration
+            sampling_interval=1.0,       # Not used for duration
         )
-
-        # Convert from ms to seconds, then to display units (/1e3)
-        return result.pulse_duration_ms / 1e6
+        return result.pulse_duration
 
     def _calc_pulse_length(self, **kwargs) -> float:
-        """Pulse spatial length = 2L (SI: meters → meters).
+        """Pulse spatial length = 2L (SI: metres → metres).
 
         Delegates to PulseCharacteristics for consistent formula.
         """
-        striker_length_m = kwargs.get('striker_length')
+        striker_length = kwargs.get('striker_length')
 
-        if striker_length_m is None:
+        if striker_length is None:
             raise ValueError("striker_length required")
 
         calc = PulseCharacteristics(
-            striker_length_mm=striker_length_m * 1000.0,
-            bar_wave_speed_m_s=1.0,    # Not used for length calculation
-            bar_density_kg_m3=1.0      # Not used for length calculation
+            striker_length=striker_length,
+            bar_wave_speed=1.0,   # Not used for length
+            bar_density=1.0,      # Not used for length
         )
-
         result = calc.calculate(
-            striker_velocity_m_s=1.0,  # Not used for length
-            sampling_interval_ms=1.0   # Not used for length
+            striker_velocity=1.0,
+            sampling_interval=1.0,
         )
-
-        # Convert from mm to meters, then to display units (/1e3)
-        return result.pulse_length_mm / 1e6
+        return result.pulse_length
 
     def _calc_pulse_speed(self, **kwargs) -> float:
         """Pulse speed = bar wave speed C (SI: m/s → m/s).
 
         Delegates to PulseCharacteristics for consistent formula.
         """
-        bar_wave_speed_m_s = kwargs.get('bar_wave_speed')
+        bar_wave_speed = kwargs.get('bar_wave_speed')
 
-        if bar_wave_speed_m_s is None:
+        if bar_wave_speed is None:
             raise ValueError("bar_wave_speed required")
 
         calc = PulseCharacteristics(
-            striker_length_mm=1.0,     # Not used for speed calculation
-            bar_wave_speed_m_s=bar_wave_speed_m_s,
-            bar_density_kg_m3=1.0      # Not used for speed calculation
+            striker_length=1.0,   # Not used for speed
+            bar_wave_speed=bar_wave_speed,
+            bar_density=1.0,      # Not used for speed
         )
-
         result = calc.calculate(
-            striker_velocity_m_s=1.0,  # Not used for speed
-            sampling_interval_ms=1.0   # Not used for speed
+            striker_velocity=1.0,
+            sampling_interval=1.0,
         )
-
-        return result.pulse_speed_m_s
+        return result.pulse_speed
 
     def _calc_pulse_strain_amplitude(self, **kwargs) -> float:
         """Strain amplitude = V / (2C) (SI: m/s, m/s → unitless).
 
         Delegates to PulseCharacteristics for consistent formula.
         """
-        bar_wave_speed_m_s = kwargs.get('bar_wave_speed')
-        striker_velocity_m_s = kwargs.get('hasStrikerVelocity')
+        bar_wave_speed = kwargs.get('bar_wave_speed')
+        striker_velocity = kwargs.get('hasStrikerVelocity')
 
-        if bar_wave_speed_m_s is None or striker_velocity_m_s is None:
+        if bar_wave_speed is None or striker_velocity is None:
             raise ValueError("bar_wave_speed and hasStrikerVelocity required")
 
         calc = PulseCharacteristics(
-            striker_length_mm=1.0,     # Not used for strain amplitude
-            bar_wave_speed_m_s=bar_wave_speed_m_s,
-            bar_density_kg_m3=1.0      # Not used for strain amplitude
+            striker_length=1.0,   # Not used for strain amplitude
+            bar_wave_speed=bar_wave_speed,
+            bar_density=1.0,      # Not used for strain amplitude
         )
-
         result = calc.calculate(
-            striker_velocity_m_s=striker_velocity_m_s,
-            sampling_interval_ms=1.0   # Not used for strain amplitude
+            striker_velocity=striker_velocity,
+            sampling_interval=1.0,
         )
-
         return result.pulse_strain_amplitude
 
     def _calc_pulse_stress_amplitude(self, **kwargs) -> float:
@@ -536,26 +524,23 @@ class CalculationEngine:
 
         Delegates to PulseCharacteristics for consistent formula.
         """
-        bar_wave_speed_m_s = kwargs.get('bar_wave_speed')
-        bar_density_kg_m3 = kwargs.get('bar_density')
-        striker_velocity_m_s = kwargs.get('hasStrikerVelocity')
+        bar_wave_speed = kwargs.get('bar_wave_speed')
+        bar_density = kwargs.get('bar_density')
+        striker_velocity = kwargs.get('hasStrikerVelocity')
 
-        if None in (bar_wave_speed_m_s, bar_density_kg_m3, striker_velocity_m_s):
+        if None in (bar_wave_speed, bar_density, striker_velocity):
             raise ValueError("bar_wave_speed, bar_density, and hasStrikerVelocity required")
 
         calc = PulseCharacteristics(
-            striker_length_mm=1.0,     # Not used for stress amplitude
-            bar_wave_speed_m_s=bar_wave_speed_m_s,
-            bar_density_kg_m3=bar_density_kg_m3
+            striker_length=1.0,   # Not used for stress amplitude
+            bar_wave_speed=bar_wave_speed,
+            bar_density=bar_density,
         )
-
         result = calc.calculate(
-            striker_velocity_m_s=striker_velocity_m_s,
-            sampling_interval_ms=1.0   # Not used for stress amplitude
+            striker_velocity=striker_velocity,
+            sampling_interval=1.0,
         )
-
-        # Convert from MPa to display units (*1e3)
-        return result.pulse_stress_amplitude_mpa * 1e9
+        return result.pulse_stress_amplitude
 
     # ============================================================================
     # UTILITY METHODS

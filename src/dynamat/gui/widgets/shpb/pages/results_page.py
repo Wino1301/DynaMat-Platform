@@ -360,6 +360,13 @@ class ResultsPage(BaseSHPBPage):
 
             results = self.state.calculation_results
 
+            # Build CSV column position lookup from results dict
+            # (dict insertion order = CSV column order in export)
+            csv_col_lookup = {
+                k: idx for idx, (k, v) in enumerate(results.items())
+                if hasattr(v, '__len__')
+            }
+
             # Determine data point count from results
             first_key = next(iter(results))
             n_points = len(results[first_key])
@@ -389,8 +396,6 @@ class ResultsPage(BaseSHPBPage):
                 'reflected_windowed': inc_gauge,  # Reflected is on incident bar
             }
 
-            proc_col_idx = 0  # Column index counter for processed CSV
-
             for series_name, meta in windowed_meta.items():
                 raw_source = meta.get('raw_source')
                 raw_uri = self.state.raw_series_uris.get(raw_source) if raw_source else None
@@ -416,8 +421,10 @@ class ResultsPage(BaseSHPBPage):
                 if gauge_uri and meta.get('requires_gauge'):
                     form_data[f"{DYN_NS}measuredBy"] = gauge_uri
 
-                form_data[f"{DYN_NS}hasColumnIndex"] = proc_col_idx
-                proc_col_idx += 1
+                # Use actual CSV column position from results dict order
+                form_data[f"{DYN_NS}hasColumnIndex"] = csv_col_lookup.get(
+                    series_name, 0
+                )
 
                 ref = self._add_data_series(
                     g, writer, form_data, meta, f"{test_id}_{series_name}"
@@ -429,8 +436,8 @@ class ResultsPage(BaseSHPBPage):
             series_meta = get_series_metadata()
 
             for col_name, data_array in results.items():
-                # Skip raw columns - already handled
-                if col_name in ('time', 'incident', 'transmitted', 'reflected'):
+                # Skip windowed columns - already handled above
+                if col_name.endswith('_windowed'):
                     continue
 
                 meta = series_meta.get(col_name)
@@ -483,8 +490,10 @@ class ResultsPage(BaseSHPBPage):
                 elif len(derived_uris) > 1:
                     form_data[f"{DYN_NS}derivedFrom"] = derived_uris
 
-                form_data[f"{DYN_NS}hasColumnIndex"] = proc_col_idx
-                proc_col_idx += 1
+                # Use actual CSV column position from results dict order
+                form_data[f"{DYN_NS}hasColumnIndex"] = csv_col_lookup.get(
+                    col_name, 0
+                )
 
                 ref = self._add_data_series(
                     g, writer, form_data, meta, f"{test_id}_{col_name}"
@@ -674,13 +683,24 @@ class ResultsPage(BaseSHPBPage):
             # Convert SI results back to series metadata display units
             # so downstream consumers (plots, CSV, labels) see familiar units
             series_meta = get_series_metadata()
+            windowed_meta = get_windowed_series_metadata()
+
+            # Map bare calculator keys to semantic windowed names for CSV/TTL
+            _windowed_rename = {
+                'time': 'time_windowed',
+                'incident': 'incident_windowed',
+                'transmitted': 'transmitted_windowed',
+                'reflected': 'reflected_windowed',
+            }
+
             results = {}
             for key, arr in results_si.items():
-                meta = series_meta.get(key)
+                out_key = _windowed_rename.get(key, key)
+                meta = series_meta.get(key) or windowed_meta.get(out_key)
                 if meta and meta.get('unit') and hasattr(arr, '__len__'):
-                    results[key] = converter.array_from_si(arr, meta['unit'])
+                    results[out_key] = converter.array_from_si(arr, meta['unit'])
                 else:
-                    results[key] = arr  # scalars (uncertainties) pass through
+                    results[out_key] = arr  # scalars (uncertainties) pass through
 
             # Store results (flat dict for backward compat)
             self.state.calculation_results = results

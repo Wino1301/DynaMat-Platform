@@ -4,6 +4,9 @@ Computes theoretical pulse properties from striker geometry and bar material
 properties. These values characterize the expected stress pulse before
 detection and are stored on the SHPBCompression test instance.
 
+All inputs and outputs are in SI base units. Callers are responsible for
+converting to/from display units (e.g. via PropertyUnitResolver).
+
 Classes
 -------
 PulseCharacteristicsResult : Dataclass holding computed pulse properties
@@ -20,40 +23,57 @@ Testing and Applications. Springer.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class PulseCharacteristicsResult:
-    """Computed theoretical pulse characteristics.
+    """Computed theoretical pulse characteristics (all SI units).
 
     All values are derived from striker geometry, bar material properties,
     and striker impact velocity.
 
     Attributes
     ----------
-    pulse_duration_ms : float
-        Theoretical pulse duration in milliseconds (2L/C).
-    pulse_length_mm : float
-        Physical length of the stress pulse in the bar (2L) in mm.
-    pulse_speed_m_s : float
+    pulse_duration : float
+        Theoretical pulse duration in seconds (2L/C).
+    pulse_length : float
+        Physical length of the stress pulse in the bar (2L) in metres.
+    pulse_speed : float
         Propagation speed of the stress pulse (bar wave speed C) in m/s.
     pulse_strain_amplitude : float
         Maximum strain amplitude of the incident pulse (V/2C), unitless.
-    pulse_stress_amplitude_mpa : float
-        Maximum stress amplitude of the incident pulse (rho*C*V/2) in MPa.
+    pulse_stress_amplitude : float
+        Maximum stress amplitude of the incident pulse (ρCV/2) in Pa.
     pulse_points : int
         Expected pulse duration in samples (duration / dt).
+    pulse_duration_unc : float or None
+        Absolute standard uncertainty of pulse duration (s).
+    pulse_length_unc : float or None
+        Absolute standard uncertainty of pulse length (m).
+    pulse_speed_unc : float or None
+        Absolute standard uncertainty of pulse speed (m/s).
+    pulse_strain_amplitude_unc : float or None
+        Absolute standard uncertainty of strain amplitude (unitless).
+    pulse_stress_amplitude_unc : float or None
+        Absolute standard uncertainty of stress amplitude (Pa).
     """
 
-    pulse_duration_ms: float
-    pulse_length_mm: float
-    pulse_speed_m_s: float
+    pulse_duration: float
+    pulse_length: float
+    pulse_speed: float
     pulse_strain_amplitude: float
-    pulse_stress_amplitude_mpa: float
+    pulse_stress_amplitude: float
     pulse_points: int
+    pulse_duration_unc: Optional[float] = None
+    pulse_length_unc: Optional[float] = None
+    pulse_speed_unc: Optional[float] = None
+    pulse_strain_amplitude_unc: Optional[float] = None
+    pulse_stress_amplitude_unc: Optional[float] = None
 
     def to_dict(self) -> dict:
         """Convert to dictionary for state storage.
@@ -61,16 +81,25 @@ class PulseCharacteristicsResult:
         Returns
         -------
         dict
-            Keys match attribute names.
+            Keys match attribute names. Uncertainty keys are only included
+            when non-None.
         """
-        return {
-            'pulse_duration': self.pulse_duration_ms,
-            'pulse_length': self.pulse_length_mm,
-            'pulse_speed': self.pulse_speed_m_s,
+        d = {
+            'pulse_duration': self.pulse_duration,
+            'pulse_length': self.pulse_length,
+            'pulse_speed': self.pulse_speed,
             'pulse_strain_amplitude': self.pulse_strain_amplitude,
-            'pulse_stress_amplitude': self.pulse_stress_amplitude_mpa,
+            'pulse_stress_amplitude': self.pulse_stress_amplitude,
             'pulse_points': self.pulse_points,
         }
+        for key in (
+            'pulse_duration_unc', 'pulse_length_unc', 'pulse_speed_unc',
+            'pulse_strain_amplitude_unc', 'pulse_stress_amplitude_unc',
+        ):
+            val = getattr(self, key)
+            if val is not None:
+                d[key] = val
+        return d
 
 
 class PulseCharacteristics:
@@ -81,118 +110,181 @@ class PulseCharacteristics:
     are used to configure pulse detection (expected window size) and to
     characterize the test conditions.
 
+    All inputs are in SI base units. Uncertainty propagation follows the
+    same pattern as :class:`StressStrainCalculator`: absolute uncertainties
+    are converted to relative in the constructor, then propagated via
+    standard error propagation (quadrature sum of relative uncertainties
+    for products/quotients).
+
     Parameters
     ----------
-    striker_length_mm : float
-        Length of the striker bar in millimeters.
-    bar_wave_speed_m_s : float
+    striker_length : float
+        Length of the striker bar in metres.
+    bar_wave_speed : float
         Longitudinal wave speed in the bar material in m/s.
-    bar_density_kg_m3 : float
-        Density of the bar material in kg/m^3.
+    bar_density : float
+        Density of the bar material in kg/m³.
+    striker_length_unc : float, optional
+        Absolute standard uncertainty of striker length (m). Default 0.
+    bar_wave_speed_unc : float, optional
+        Absolute standard uncertainty of bar wave speed (m/s). Default 0.
+    bar_density_unc : float, optional
+        Absolute standard uncertainty of bar density (kg/m³). Default 0.
 
     Examples
     --------
     >>> calc = PulseCharacteristics(
-    ...     striker_length_mm=457.2,
-    ...     bar_wave_speed_m_s=4953.3,
-    ...     bar_density_kg_m3=8050.0
+    ...     striker_length=0.4572,
+    ...     bar_wave_speed=4953.3,
+    ...     bar_density=8050.0,
     ... )
-    >>> result = calc.calculate(striker_velocity_m_s=25.22, sampling_interval_ms=0.0125)
-    >>> print(f"Duration: {result.pulse_duration_ms:.4f} ms")
-    Duration: 0.1846 ms
+    >>> result = calc.calculate(striker_velocity=25.22, sampling_interval=12.5e-6)
+    >>> print(f"Duration: {result.pulse_duration*1e6:.1f} μs")
+    Duration: 184.5 μs
     >>> print(f"Points: {result.pulse_points}")
-    Points: 14768
+    Points: 14763
     """
 
     def __init__(
         self,
-        striker_length_mm: float,
-        bar_wave_speed_m_s: float,
-        bar_density_kg_m3: float,
+        striker_length: float,
+        bar_wave_speed: float,
+        bar_density: float,
+        striker_length_unc: float = 0.0,
+        bar_wave_speed_unc: float = 0.0,
+        bar_density_unc: float = 0.0,
     ):
-        if striker_length_mm <= 0:
-            raise ValueError(f"striker_length_mm must be positive, got {striker_length_mm}")
-        if bar_wave_speed_m_s <= 0:
-            raise ValueError(f"bar_wave_speed_m_s must be positive, got {bar_wave_speed_m_s}")
-        if bar_density_kg_m3 <= 0:
-            raise ValueError(f"bar_density_kg_m3 must be positive, got {bar_density_kg_m3}")
+        if striker_length <= 0:
+            raise ValueError(f"striker_length must be positive, got {striker_length}")
+        if bar_wave_speed <= 0:
+            raise ValueError(f"bar_wave_speed must be positive, got {bar_wave_speed}")
+        if bar_density <= 0:
+            raise ValueError(f"bar_density must be positive, got {bar_density}")
 
-        self.striker_length_mm = striker_length_mm
-        self.bar_wave_speed_m_s = bar_wave_speed_m_s
-        self.bar_density_kg_m3 = bar_density_kg_m3
+        self.striker_length = striker_length
+        self.bar_wave_speed = bar_wave_speed
+        self.bar_density = bar_density
+
+        # Convert absolute uncertainties to relative (dimensionless).
+        self._L_rel = striker_length_unc / striker_length if striker_length_unc > 0 else 0.0
+        self._C_rel = bar_wave_speed_unc / bar_wave_speed if bar_wave_speed_unc > 0 else 0.0
+        self._rho_rel = bar_density_unc / bar_density if bar_density_unc > 0 else 0.0
 
     def calculate(
         self,
-        striker_velocity_m_s: float,
-        sampling_interval_ms: float,
+        striker_velocity: float,
+        sampling_interval: float,
+        striker_velocity_unc: float = 0.0,
     ) -> PulseCharacteristicsResult:
         """Compute theoretical pulse characteristics.
 
         Parameters
         ----------
-        striker_velocity_m_s : float
+        striker_velocity : float
             Impact velocity of the striker bar in m/s.
-        sampling_interval_ms : float
-            Time between consecutive data samples in milliseconds.
+        sampling_interval : float
+            Time between consecutive data samples in seconds.
+        striker_velocity_unc : float, optional
+            Absolute standard uncertainty of striker velocity (m/s).
+            Default 0.
 
         Returns
         -------
         PulseCharacteristicsResult
-            Computed pulse properties.
+            Computed pulse properties with uncertainties.
 
         Raises
         ------
         ValueError
-            If striker_velocity_m_s or sampling_interval_ms are not positive.
+            If striker_velocity or sampling_interval are not positive.
         """
-        if striker_velocity_m_s <= 0:
-            raise ValueError(f"striker_velocity_m_s must be positive, got {striker_velocity_m_s}")
-        if sampling_interval_ms <= 0:
-            raise ValueError(f"sampling_interval_ms must be positive, got {sampling_interval_ms}")
+        if striker_velocity <= 0:
+            raise ValueError(f"striker_velocity must be positive, got {striker_velocity}")
+        if sampling_interval <= 0:
+            raise ValueError(f"sampling_interval must be positive, got {sampling_interval}")
 
-        C = self.bar_wave_speed_m_s
-        L = self.striker_length_mm
-        rho = self.bar_density_kg_m3
-        V = striker_velocity_m_s
+        L = self.striker_length
+        C = self.bar_wave_speed
+        rho = self.bar_density
+        V = striker_velocity
 
-        # Pulse duration: T = 2L/C  (striker length in mm, wave speed in m/s → ms)
-        pulse_duration_ms = (2.0 * L) / C
+        # --- Value computations (all SI) ---
 
-        # Pulse spatial length: 2L (mm)
-        pulse_length_mm = 2.0 * L
+        # Pulse duration: T = 2L / C  [s]
+        pulse_duration = (2.0 * L) / C
 
-        # Pulse speed: bar wave speed (m/s)
-        pulse_speed_m_s = C
+        # Pulse spatial length: λ = 2L  [m]
+        pulse_length = 2.0 * L
 
-        # Strain amplitude: epsilon_i = V / (2C)  (unitless)
+        # Pulse speed: C  [m/s]
+        pulse_speed = C
+
+        # Strain amplitude: ε_i = V / (2C)  [unitless]
         pulse_strain_amplitude = 0.5 * (V / C)
 
-        # Stress amplitude: sigma_i = rho * C * V / 2  (Pa → MPa via /1e6)
-        # rho [kg/m^3] * C [m/s] * V [m/s] = [Pa]
-        pulse_stress_amplitude_mpa = (0.5 * rho * C * V) / 1e6
+        # Stress amplitude: σ_i = ρ C V / 2  [Pa]
+        pulse_stress_amplitude = 0.5 * rho * C * V
 
-        # Pulse points: duration / sampling interval
-        pulse_points = int(pulse_duration_ms / sampling_interval_ms)
+        # Pulse points: T / dt
+        pulse_points = int(pulse_duration / sampling_interval)
+
+        # --- Uncertainty propagation ---
+        # Relative uncertainties from constructor
+        L_rel = self._L_rel
+        C_rel = self._C_rel
+        rho_rel = self._rho_rel
+        V_rel = striker_velocity_unc / V if striker_velocity_unc > 0 else 0.0
+
+        has_unc = (L_rel > 0 or C_rel > 0 or rho_rel > 0 or V_rel > 0)
+
+        if has_unc:
+            # T = 2L/C  →  u(T)/T = sqrt( (u_L/L)² + (u_C/C)² )
+            dur_unc = pulse_duration * math.sqrt(L_rel**2 + C_rel**2)
+
+            # λ = 2L  →  u(λ)/λ = u_L/L
+            len_unc = pulse_length * L_rel
+
+            # speed = C  →  u(speed) = u_C
+            spd_unc = pulse_speed * C_rel
+
+            # ε = V/(2C)  →  u(ε)/ε = sqrt( (u_V/V)² + (u_C/C)² )
+            strain_unc = pulse_strain_amplitude * math.sqrt(V_rel**2 + C_rel**2)
+
+            # σ = ρCV/2  →  u(σ)/σ = sqrt( (u_ρ/ρ)² + (u_C/C)² + (u_V/V)² )
+            stress_unc = pulse_stress_amplitude * math.sqrt(
+                rho_rel**2 + C_rel**2 + V_rel**2
+            )
+        else:
+            dur_unc = None
+            len_unc = None
+            spd_unc = None
+            strain_unc = None
+            stress_unc = None
 
         result = PulseCharacteristicsResult(
-            pulse_duration_ms=pulse_duration_ms,
-            pulse_length_mm=pulse_length_mm,
-            pulse_speed_m_s=pulse_speed_m_s,
+            pulse_duration=pulse_duration,
+            pulse_length=pulse_length,
+            pulse_speed=pulse_speed,
             pulse_strain_amplitude=pulse_strain_amplitude,
-            pulse_stress_amplitude_mpa=pulse_stress_amplitude_mpa,
+            pulse_stress_amplitude=pulse_stress_amplitude,
             pulse_points=pulse_points,
+            pulse_duration_unc=dur_unc,
+            pulse_length_unc=len_unc,
+            pulse_speed_unc=spd_unc,
+            pulse_strain_amplitude_unc=strain_unc,
+            pulse_stress_amplitude_unc=stress_unc,
         )
 
         logger.info(
-            f"Pulse characteristics: duration={pulse_duration_ms:.4f} ms, "
-            f"points={pulse_points}, stress_amp={pulse_stress_amplitude_mpa:.1f} MPa"
+            f"Pulse characteristics: duration={pulse_duration*1e6:.1f} μs, "
+            f"points={pulse_points}, stress_amp={pulse_stress_amplitude/1e6:.1f} MPa"
         )
 
         return result
 
     def __repr__(self) -> str:
         return (
-            f"PulseCharacteristics(striker_length_mm={self.striker_length_mm}, "
-            f"bar_wave_speed_m_s={self.bar_wave_speed_m_s}, "
-            f"bar_density_kg_m3={self.bar_density_kg_m3})"
+            f"PulseCharacteristics(striker_length={self.striker_length}, "
+            f"bar_wave_speed={self.bar_wave_speed}, "
+            f"bar_density={self.bar_density})"
         )

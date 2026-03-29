@@ -20,7 +20,9 @@ from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
-from .....ontology.query.quantity_helpers import extract_numeric_value
+from .....ontology.query.quantity_helpers import extract_numeric_value, extract_uncertainty_value
+from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
+from .....mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
 from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
 from .....config import config
 from ....builders.customizable_form_builder import CustomizableFormBuilder
@@ -351,12 +353,18 @@ class EquipmentPage(BaseSHPBPage):
                         'material_uri': bar_props.get('hasMaterial'),
                     }
 
-                    # Extract bar dimensional uncertainty from QV BNode
+                    # Extract bar dimensional uncertainties from QV BNodes
                     cross_section_unc = self.specimen_loader.get_property_uncertainty(
                         uri, 'hasOriginalCrossSection'
                     )
                     if cross_section_unc is not None:
                         equipment[bar_type]['cross_section_unc'] = cross_section_unc
+
+                    length_unc = self.specimen_loader.get_property_uncertainty(
+                        uri, 'hasOriginalLength'
+                    )
+                    if length_unc is not None:
+                        equipment[bar_type]['length_unc'] = length_unc
 
                     # Get material properties
                     material_uri = bar_props.get('hasMaterial')
@@ -431,53 +439,119 @@ class EquipmentPage(BaseSHPBPage):
     def _store_pulse_characteristics(self) -> None:
         """Store pulse characteristics in state for cross-page use (detection page).
 
-        Reads the 5 constraint-computed values from form data and computes
-        pulse_points from equipment properties + state.sampling_interval.
+        Uses PulseCharacteristics to compute all 5 pulse values plus their
+        standard uncertainties from equipment properties.  All values are
+        converted to SI via PropertyUnitResolver (same pattern as results_page),
+        passed to the calculator, then converted back to ontology display units
+        for storage.
+
         The detection page reads state.pulse_characteristics to auto-fill
         hasPulsePoints in its PulseDetectionParams forms.
         """
-        form_data = self.state.equipment_form_data
-        if not form_data:
-            return
-
-        chars = {}
-
-        # Extract the 5 computed pulse values from form data
-        prop_map = {
-            f"{DYN_NS}hasPulseDuration": 'pulse_duration',
-            f"{DYN_NS}hasPulseLength": 'pulse_length',
-            f"{DYN_NS}hasPulseSpeed": 'pulse_speed',
-            f"{DYN_NS}hasPulseStrainAmplitude": 'pulse_strain_amplitude',
-            f"{DYN_NS}hasPulseStressAmplitude": 'pulse_stress_amplitude',
-        }
-
-        for uri, key in prop_map.items():
-            numeric = extract_numeric_value(form_data.get(uri))
-            if numeric is not None:
-                chars[key] = numeric
-
-        # Compute pulse_points from equipment properties + sampling interval
-        # Uses same approach as PulseCharacteristics: 2*L_mm / C_m_s gives ms
         equipment = self.state.equipment_properties
+        form_data = self.state.equipment_form_data
         sampling_interval = self.state.sampling_interval
 
-        if equipment and sampling_interval:
-            striker_length = extract_numeric_value(
-                equipment.get('striker_bar', {}).get('length'))
-            bar_wave_speed = extract_numeric_value(
-                equipment.get('incident_bar', {}).get('wave_speed'))
+        if not equipment or not form_data:
+            return
 
-            if striker_length and bar_wave_speed:
-                try:
-                    pulse_duration_ms = (2.0 * striker_length) / bar_wave_speed
-                    chars['pulse_points'] = int(pulse_duration_ms / float(sampling_interval))
-                except (ValueError, TypeError, ZeroDivisionError):
-                    pass
+        striker = equipment.get('striker_bar', {})
+        inc_bar = equipment.get('incident_bar', {})
 
-        if chars:
+        striker_length = extract_numeric_value(striker.get('length'))
+        bar_wave_speed = extract_numeric_value(inc_bar.get('wave_speed'))
+        bar_density = extract_numeric_value(inc_bar.get('density'))
+
+        # Striker velocity from form QV widget
+        velocity_qv = form_data.get(f"{DYN_NS}hasStrikerVelocity")
+        striker_velocity = extract_numeric_value(velocity_qv)
+
+        if not all((striker_length, bar_wave_speed, bar_density,
+                     striker_velocity, sampling_interval)):
+            self.logger.warning("Missing inputs for pulse characteristics")
+            return
+
+        try:
+            # ---- SI conversion (same pattern as results_page) ----
+            converter = QUDTConverter(self.ontology_manager.qudt_manager)
+            prop_resolver = PropertyUnitResolver(
+                self.ontology_manager.graph, converter
+            )
+            to_si = prop_resolver.property_value_to_si
+            from_si = prop_resolver.property_value_from_si
+
+            def _unc_si(val, prop):
+                """Convert absolute uncertainty to SI."""
+                return to_si(float(val), prop) if val else 0.0
+
+            # Input values → SI
+            L_si = to_si(float(striker_length), 'dyn:hasOriginalLength')
+            C_si = to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed')
+            rho_si = to_si(float(bar_density), 'dyn:hasDensity')
+            V_si = to_si(float(striker_velocity), 'dyn:hasStrikerVelocity')
+            dt_si = converter.to_si(float(sampling_interval), 'unit:MilliSEC')
+
+            # Input uncertainties → SI
+            L_unc_si = _unc_si(striker.get('length_unc'), 'dyn:hasOriginalLength')
+            C_unc_si = _unc_si(inc_bar.get('wave_speed_unc'), 'dyn:hasWaveSpeed')
+            rho_unc_si = _unc_si(inc_bar.get('density_unc'), 'dyn:hasDensity')
+            V_unc_si = _unc_si(
+                extract_uncertainty_value(velocity_qv), 'dyn:hasStrikerVelocity'
+            )
+
+            # ---- Compute ----
+            calc = PulseCharacteristics(
+                striker_length=L_si,
+                bar_wave_speed=C_si,
+                bar_density=rho_si,
+                striker_length_unc=L_unc_si,
+                bar_wave_speed_unc=C_unc_si,
+                bar_density_unc=rho_unc_si,
+            )
+            result = calc.calculate(
+                striker_velocity=V_si,
+                sampling_interval=dt_si,
+                striker_velocity_unc=V_unc_si,
+            )
+
+            # ---- Convert results back to ontology display units ----
+            chars = {
+                'pulse_duration': from_si(result.pulse_duration, 'dyn:hasPulseDuration'),
+                'pulse_length': from_si(result.pulse_length, 'dyn:hasPulseLength'),
+                'pulse_speed': from_si(result.pulse_speed, 'dyn:hasPulseSpeed'),
+                'pulse_strain_amplitude': result.pulse_strain_amplitude,
+                'pulse_stress_amplitude': from_si(
+                    result.pulse_stress_amplitude, 'dyn:hasPulseStressAmplitude'
+                ),
+                'pulse_points': result.pulse_points,
+            }
+
+            # Store uncertainties (same display units as values)
+            if result.pulse_duration_unc is not None:
+                chars['pulse_duration_unc'] = from_si(
+                    result.pulse_duration_unc, 'dyn:hasPulseDuration'
+                )
+            if result.pulse_length_unc is not None:
+                chars['pulse_length_unc'] = from_si(
+                    result.pulse_length_unc, 'dyn:hasPulseLength'
+                )
+            if result.pulse_speed_unc is not None:
+                chars['pulse_speed_unc'] = from_si(
+                    result.pulse_speed_unc, 'dyn:hasPulseSpeed'
+                )
+            if result.pulse_strain_amplitude_unc is not None:
+                chars['pulse_strain_amplitude_unc'] = result.pulse_strain_amplitude_unc
+            if result.pulse_stress_amplitude_unc is not None:
+                chars['pulse_stress_amplitude_unc'] = from_si(
+                    result.pulse_stress_amplitude_unc, 'dyn:hasPulseStressAmplitude'
+                )
+
             self.state.pulse_characteristics = chars
             self.logger.info(
                 f"Pulse characteristics stored: {len(chars)} values, "
                 f"points={chars.get('pulse_points', 'N/A')}"
             )
+
+        except Exception as e:
+            self.logger.error(f"Failed to compute pulse characteristics: {e}")
 

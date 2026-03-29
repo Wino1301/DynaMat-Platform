@@ -177,9 +177,9 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         return arr
 
     # Pulse strains (dimensionless — no conversion needed)
-    aligned_incident = results_raw.get('incident')
-    aligned_reflected = results_raw.get('reflected')
-    aligned_transmitted = results_raw.get('transmitted')
+    aligned_incident = results_raw.get('incident_windowed')
+    aligned_reflected = results_raw.get('reflected_windowed')
+    aligned_transmitted = results_raw.get('transmitted_windowed')
     # Stress, strain, strain rate, force → convert to SI for metrics
     stress_1w = _result_to_si('stress_1w')
     stress_3w = _result_to_si('stress_3w')
@@ -189,7 +189,7 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     strain_rate_3w = results_raw.get('strain_rate_3w')  # already 1/s
     bar_force_1w = results_raw.get('bar_force_1w')  # already N
     bar_force_3w = results_raw.get('bar_force_3w')  # already N
-    time = _result_to_si('time')
+    time = _result_to_si('time_windowed')
     if time is None:
         time = state.time_vector
 
