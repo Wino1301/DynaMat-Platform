@@ -138,14 +138,7 @@ class EquipmentPage(BaseSHPBPage):
         # Save to state
         self._save_to_state()
 
-        # Run SHACL validation on partial graph
-        validation_graph = self._build_validation_graph()
-        if validation_graph and not self._validate_page_data(
-            validation_graph, page_key="equipment"
-        ):
-            return False
-
-        # Extract equipment properties
+        # Extract equipment properties (needed for pulse uncertainty computation)
         if not self._extract_equipment_properties():
             self.show_warning(
                 "Property Error",
@@ -153,8 +146,16 @@ class EquipmentPage(BaseSHPBPage):
             )
             return False
 
-        # Store pulse characteristics in state for detection page
+        # Compute pulse characteristics and inject uncertainties into form data
+        # BEFORE building the validation graph so the graph includes them.
         self._store_pulse_characteristics()
+
+        # Run SHACL validation on partial graph (now includes pulse uncertainties)
+        validation_graph = self._build_validation_graph()
+        if validation_graph and not self._validate_page_data(
+            validation_graph, page_key="equipment"
+        ):
+            return False
 
         return True
 
