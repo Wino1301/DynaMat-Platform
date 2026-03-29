@@ -139,8 +139,8 @@ class PulseCharacteristics:
     ...     bar_density=8050.0,
     ... )
     >>> result = calc.calculate(striker_velocity=25.22, sampling_interval=12.5e-6)
-    >>> print(f"Duration: {result.pulse_duration*1e6:.1f} μs")
-    Duration: 184.5 μs
+    >>> print(f"Duration: {result.pulse_duration*1e3:.4f} ms")
+    Duration: 0.1845 ms
     >>> print(f"Points: {result.pulse_points}")
     Points: 14763
     """
@@ -276,7 +276,7 @@ class PulseCharacteristics:
         )
 
         logger.info(
-            f"Pulse characteristics: duration={pulse_duration*1e6:.1f} μs, "
+            f"Pulse characteristics: duration={pulse_duration*1e3:.4f} ms, "
             f"points={pulse_points}, stress_amp={pulse_stress_amplitude/1e6:.1f} MPa"
         )
 

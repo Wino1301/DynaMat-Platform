@@ -549,11 +549,12 @@ class EquipmentPage(BaseSHPBPage):
 
             self.state.pulse_characteristics = chars
 
-            # ---- Write uncertainties back into equipment_form_data ----
+            # ---- Write uncertainties back into form data + widgets ----
             # The dependency system cannot propagate equipment-individual
             # uncertainties (nested inputs are skipped).  Inject computed
             # uncertainties into the QV dicts so the TTL writer includes
-            # qudt:standardUncertainty on all 5 pulse characteristic nodes.
+            # qudt:standardUncertainty on all 5 pulse characteristic nodes,
+            # and update the form widgets so the user sees them.
             unc_map = {
                 f"{DYN_NS}hasPulseDuration": chars.get('pulse_duration_unc'),
                 f"{DYN_NS}hasPulseLength": chars.get('pulse_length_unc'),
@@ -561,10 +562,17 @@ class EquipmentPage(BaseSHPBPage):
                 f"{DYN_NS}hasPulseStrainAmplitude": chars.get('pulse_strain_amplitude_unc'),
                 f"{DYN_NS}hasPulseStressAmplitude": chars.get('pulse_stress_amplitude_unc'),
             }
+            form_fields = getattr(self.form_widget, 'form_fields', {})
             for uri, unc in unc_map.items():
                 qv = form_data.get(uri)
                 if isinstance(qv, dict) and unc is not None and unc > 0:
                     qv['uncertainty'] = unc
+
+                    # Update the widget spinbox so the uncertainty is visible
+                    field = form_fields.get(uri)
+                    if field and hasattr(field.widget, 'setShowUncertainty'):
+                        field.widget.setShowUncertainty(True)
+                        field.widget.uncertainty_spinbox.setValue(float(unc))
 
             self.logger.info(
                 f"Pulse characteristics stored: {len(chars)} values, "
