@@ -958,7 +958,7 @@ class ResultsPage(BaseSHPBPage):
             return
         try:
             plot.clear()
-            time = results.get('time', [])
+            time = results.get('time_windowed', results.get('time', []))
             if len(time) == 0:
                 return
 
@@ -1117,7 +1117,7 @@ class ResultsPage(BaseSHPBPage):
             return
         try:
             self.velocity_plot.clear()
-            time = results.get('time', [])
+            time = results.get('time_windowed', results.get('time', []))
             if len(time) == 0:
                 return
 
@@ -1185,7 +1185,7 @@ class ResultsPage(BaseSHPBPage):
             return
         try:
             self.geometry_plot.clear()
-            time = results.get('time', [])
+            time = results.get('time_windowed', results.get('time', []))
             if len(time) == 0:
                 return
 

@@ -245,18 +245,25 @@ class OntologyManager:
             For non-functional properties (multiple values): returns list of strings
             For object properties, returns the URI of the object(s)
             For datatype properties, returns the literal value(s)
-            For QuantityValue BNode properties: returns the numeric value as string
+            For QuantityValue BNode properties: returns a dict with keys
+                'value' (float), 'unit' (str), 'pattern' ('quantity_value'),
+                and optionally 'uncertainty' (float) and 'quantity_kind' (str)
         """
         # Build SPARQL query to get all requested properties
         property_values = {}
 
         for prop_uri in property_uris:
-            # COALESCE handles both direct literals and QuantityValue BNodes
+            # Extract full QuantityValue data (value, unit, uncertainty)
+            # when the property points to a QV BNode, otherwise return
+            # the raw literal/URI as a string.
             query = f"""
             PREFIX qudt: <http://qudt.org/schema/qudt/>
-            SELECT ?value WHERE {{
+            SELECT ?value ?unit ?uncertainty ?quantityKind WHERE {{
                 <{individual_uri}> <{prop_uri}> ?raw .
                 OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
+                OPTIONAL {{ ?raw qudt:unit ?unit }}
+                OPTIONAL {{ ?raw qudt:standardUncertainty ?uncertainty }}
+                OPTIONAL {{ ?raw qudt:hasQuantityKind ?quantityKind }}
                 BIND(COALESCE(?qvValue, ?raw) AS ?value)
             }}
             """
@@ -266,9 +273,25 @@ class OntologyManager:
             if results:
                 # Check if property has multiple values
                 if len(results) == 1:
-                    # Single value - return as string
-                    value = results[0]['value']
-                    property_values[prop_uri] = str(value)
+                    row = results[0]
+                    unit = row.get('unit')
+                    if unit:
+                        # QuantityValue BNode — return full measurement dict
+                        qv_data = {
+                            'value': float(str(row['value'])),
+                            'unit': str(unit),
+                            'pattern': 'quantity_value',
+                        }
+                        uncertainty = row.get('uncertainty')
+                        if uncertainty is not None:
+                            qv_data['uncertainty'] = float(str(uncertainty))
+                        quantity_kind = row.get('quantityKind')
+                        if quantity_kind:
+                            qv_data['quantity_kind'] = str(quantity_kind)
+                        property_values[prop_uri] = qv_data
+                    else:
+                        # Simple literal or URI — return as string
+                        property_values[prop_uri] = str(row['value'])
                 else:
                     # Multiple values - return as list
                     values = [str(result['value']) for result in results]

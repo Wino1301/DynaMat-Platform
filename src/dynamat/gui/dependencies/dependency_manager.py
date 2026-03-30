@@ -1623,7 +1623,10 @@ class DependencyManager(QObject):
         elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
             widget.setValue(float(value))
         elif QuantityValueWidget and isinstance(widget, QuantityValueWidget):
-            widget.setValue(float(value))
+            if isinstance(value, dict):
+                widget.setData(value)
+            else:
+                widget.setValue(float(value))
         elif isinstance(widget, QCheckBox):
             widget.setChecked(bool(value))
         elif isinstance(widget, QComboBox):

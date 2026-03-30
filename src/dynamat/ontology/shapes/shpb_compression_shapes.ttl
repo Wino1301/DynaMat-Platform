@@ -145,14 +145,6 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     # =========================================================================
 
     sh:property [
-        sh:path dyn:hasPulseShaper ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:class dyn:PulseShaper ;
-        sh:message "Consider specifying pulse shaper for complete test documentation" ;
-        sh:severity sh:Info ;
-    ] ;
-
-    sh:property [
         sh:path dyn:hasMomentumTrap ;
         sh:minCount 1 ; sh:maxCount 1 ;
         sh:class dyn:MomentumTrap ;
