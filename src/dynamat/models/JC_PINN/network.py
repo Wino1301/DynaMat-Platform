@@ -17,8 +17,8 @@ class JCPINNNetwork(nn.Module):
     def __init__(self, hidden_dims=(64, 64, 64), activation="tanh",
                  output_activation="softplus"):
         super().__init__()
-        self._input_min = None  # set by set_normalization
-        self._input_range = None
+        self.register_buffer("_input_min", None)  # set by set_normalization
+        self.register_buffer("_input_range", None)
 
         act = {"tanh": nn.Tanh, "relu": nn.ReLU, "silu": nn.SiLU}[activation]
         out_act = {"softplus": nn.Softplus, "relu": nn.ReLU}[output_activation]
@@ -53,13 +53,16 @@ class JCPINNNetwork(nn.Module):
         log_edot_min = math.log(max(edot_range[0], 1.0))
         log_edot_max = math.log(max(edot_range[1], 1.0 + 1e-8))
 
+        # Determine device from existing parameters
+        device = next(self.parameters()).device
+
         mins = torch.tensor([eps_range[0], log_edot_min, Tstar_range[0]],
-                            dtype=torch.float32)
+                            dtype=torch.float32, device=device)
         ranges = torch.tensor([
             max(eps_range[1] - eps_range[0], 1e-8),
             max(log_edot_max - log_edot_min, 1e-8),
             max(Tstar_range[1] - Tstar_range[0], 1e-8),
-        ], dtype=torch.float32)
+        ], dtype=torch.float32, device=device)
         self.register_buffer("_input_min", mins)
         self.register_buffer("_input_range", ranges)
 
