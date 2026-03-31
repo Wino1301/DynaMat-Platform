@@ -29,6 +29,16 @@ class TrainingConfig:
     lambda_energy: float = 0.1
     lambda_reg: float = 0.01
 
+    # JC parameter optimizer
+    jc_optimizer: str = "sgd"       # "sgd" or "adam"
+    jc_lr: float = 1e-2             # JC learning rate (independent of NN lr)
+    jc_lr_final: float = 1e-4       # JC LR for cosine annealing in Phase 3
+    jc_momentum: float = 0.9        # SGD momentum (ignored if adam)
+    jc_grad_clip: float = 10.0      # Max gradient norm for JC delta params
+
+    # Minimum stress threshold (MPa) — points below this are zeroed in w_point
+    min_stress_threshold: float = 10.0
+
     # Convergence criteria (checked every 100 epochs)
     convergence_check_interval: int = 100
     data_loss_rel_tol: float = 0.01       # <1% change over 100 epochs

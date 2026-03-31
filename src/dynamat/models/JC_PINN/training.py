@@ -94,11 +94,19 @@ class JCPINNTrainer:
             ratio=config.collocation_ratio,
         )
 
-        # Optimizer: NN params + JC params
-        self.optimizer = torch.optim.Adam([
-            {"params": self.network.parameters(), "lr": config.lr_initial},
-            {"params": self.jc_layer.parameters(), "lr": config.lr_initial},
-        ])
+        # Separate optimizers for NN and JC layer to avoid Adam moment explosion
+        self.opt_nn = torch.optim.Adam(
+            self.network.parameters(), lr=config.lr_initial,
+        )
+        if config.jc_optimizer == "sgd":
+            self.opt_jc = torch.optim.SGD(
+                self.jc_layer.parameters(), lr=config.jc_lr,
+                momentum=config.jc_momentum,
+            )
+        else:
+            self.opt_jc = torch.optim.Adam(
+                self.jc_layer.parameters(), lr=config.jc_lr,
+            )
 
         # LR scheduler for Phase 3 — cosine annealing from lr_initial to lr_final
         self.scheduler = None  # Created when Phase 3 starts
@@ -134,9 +142,12 @@ class JCPINNTrainer:
             lambdas = self._get_lambdas(epoch, phase)
             lr = self._get_lr(epoch, phase)
 
-            # Update LR
-            for pg in self.optimizer.param_groups:
+            # Update LR (independent schedules for NN and JC)
+            for pg in self.opt_nn.param_groups:
                 pg["lr"] = lr
+            jc_lr = self._get_jc_lr(epoch, phase)
+            for pg in self.opt_jc.param_groups:
+                pg["lr"] = jc_lr
 
             # Shuffle test order
             test_indices = np.random.permutation(len(self._test_tensors))
@@ -204,8 +215,15 @@ class JCPINNTrainer:
                 )
 
             # Backward + step
-            self.optimizer.zero_grad()
+            self.opt_nn.zero_grad()
+            self.opt_jc.zero_grad()
             total_loss.backward()
+
+            # Clip JC parameter gradients to prevent moment explosion
+            if self.cfg.jc_grad_clip > 0:
+                nn.utils.clip_grad_norm_(
+                    self.jc_layer.parameters(), self.cfg.jc_grad_clip,
+                )
 
             # Capture gradient norms after backward, before step clears them
             grad_metrics = {
@@ -216,13 +234,17 @@ class JCPINNTrainer:
                 **diag_grads,
             }
 
-            self.optimizer.step()
+            self.opt_nn.step()
+            self.opt_jc.step()
 
             # --- Logging ---
             jc_params = self.jc_layer.get_params()
             jc_raw = self.jc_layer.get_raw()
             jc_sig = self.jc_layer.get_sigmoid_values()
             emas = self.ema.get_emas()
+
+            rmse_data = math.sqrt(max(L_data_mean.item(), 0.0))
+            rmse_phys = math.sqrt(max(L_phys.item(), 0.0))
 
             metrics = {
                 "epoch": epoch,
@@ -236,6 +258,8 @@ class JCPINNTrainer:
                 "L_phys_raw": L_phys.item(),
                 "L_energy_raw": L_energy_mean.item(),
                 "L_reg_raw": L_reg.item(),
+                "RMSE_data": rmse_data,
+                "RMSE_phys": rmse_phys,
                 "EMA_data": emas[0],
                 "EMA_phys": emas[1],
                 "EMA_energy": emas[2],
@@ -288,7 +312,7 @@ class JCPINNTrainer:
             if epoch % 500 == 0 or epoch == self.cfg.max_epochs - 1:
                 logger.info(
                     f"Epoch {epoch}/{self.cfg.max_epochs} | Phase {phase} | "
-                    f"L_data={dl:.6f} L_phys={pl:.6f} | "
+                    f"RMSE_data={rmse_data:.2f} MPa  RMSE_phys={rmse_phys:.2f} MPa | "
                     f"A={jc_params['A']:.1f} B={jc_params['B']:.1f} "
                     f"n={jc_params['n']:.3f} C={jc_params['C']:.4f} m={jc_params['m']:.3f}"
                 )
@@ -344,6 +368,14 @@ class JCPINNTrainer:
         cosine_decay = 0.5 * (1.0 + math.cos(math.pi * phase3_epoch / max(phase3_total, 1)))
         return self.cfg.lr_final + (self.cfg.lr_initial - self.cfg.lr_final) * cosine_decay
 
+    def _get_jc_lr(self, epoch: int, phase: int) -> float:
+        if phase < 3:
+            return self.cfg.jc_lr
+        phase3_epoch = epoch - self.cfg.phase2_end
+        phase3_total = self.cfg.max_epochs - self.cfg.phase2_end
+        cosine_decay = 0.5 * (1.0 + math.cos(math.pi * phase3_epoch / max(phase3_total, 1)))
+        return self.cfg.jc_lr_final + (self.cfg.jc_lr - self.cfg.jc_lr_final) * cosine_decay
+
     # ------------------------------------------------------------------
     # Data preparation
     # ------------------------------------------------------------------
@@ -354,7 +386,12 @@ class JCPINNTrainer:
         self._total_data_points = 0
 
         for test in self.dataset.tests:
-            w = test.w_point
+            w = test.w_point.copy()
+
+            # Zero out Tukey weight where stress is below threshold
+            if self.cfg.min_stress_threshold > 0:
+                below = np.abs(test.stress) < self.cfg.min_stress_threshold
+                w[below] = 0.0
 
             # Specimen volume (for energy loss V_s scaling)
             V_s = test.specimen_volume_m3 if test.specimen_volume_m3 else 1.0
@@ -405,7 +442,8 @@ class JCPINNTrainer:
         torch.save({
             "network_state": self.network.state_dict(),
             "jc_layer_state": self.jc_layer.state_dict(),
-            "optimizer_state": self.optimizer.state_dict(),
+            "opt_nn_state": self.opt_nn.state_dict(),
+            "opt_jc_state": self.opt_jc.state_dict(),
             "jc_params": self.jc_layer.get_params(),
             "sigmoid_values": self.jc_layer.get_sigmoid_values(),
             "tag": tag,
@@ -508,14 +546,16 @@ class JCPINNTrainer:
         result = {}
 
         def _nn_grad_norm_from(loss_tensor):
-            self.optimizer.zero_grad()
+            self.opt_nn.zero_grad()
+            self.opt_jc.zero_grad()
             if loss_tensor.requires_grad and loss_tensor.item() != 0.0:
                 loss_tensor.backward(retain_graph=True)
                 return self._grad_norm(self.network.parameters())
             return 0.0
 
         def _jc_grad_norm_from(loss_tensor):
-            self.optimizer.zero_grad()
+            self.opt_nn.zero_grad()
+            self.opt_jc.zero_grad()
             if loss_tensor.requires_grad and loss_tensor.item() != 0.0:
                 loss_tensor.backward(retain_graph=True)
                 return self._grad_norm(self.jc_layer.parameters())
@@ -537,7 +577,8 @@ class JCPINNTrainer:
             result["grad_L_energy_phi"] = 0.0
 
         # Clean up — zero grads so the next epoch starts fresh
-        self.optimizer.zero_grad()
+        self.opt_nn.zero_grad()
+        self.opt_jc.zero_grad()
         return result
 
     # ------------------------------------------------------------------

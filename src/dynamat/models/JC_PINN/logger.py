@@ -27,6 +27,7 @@ class TrainingLogger:
         "epoch", "phase", "lr",
         "lambda_data", "lambda_phys", "lambda_energy", "lambda_reg",
         "L_data_raw", "L_phys_raw", "L_energy_raw", "L_reg_raw",
+        "RMSE_data", "RMSE_phys",
         "EMA_data", "EMA_phys", "EMA_energy", "EMA_reg",
         "L_data_norm", "L_phys_norm", "L_energy_norm", "L_reg_norm",
         "L_total",
