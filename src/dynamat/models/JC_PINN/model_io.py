@@ -116,7 +116,7 @@ def material_from_dataset(dataset) -> MaterialProperties:
     """Extract MaterialProperties from a CalibrationDataset.
 
     Args:
-        dataset: CalibrationDataset with density, specific_heat, melting_point, T_room, beta.
+        dataset: CalibrationDataset with density, specific_heat, melting_point, T_room.
 
     Returns:
         MaterialProperties instance.
@@ -126,5 +126,4 @@ def material_from_dataset(dataset) -> MaterialProperties:
         specific_heat=dataset.specific_heat,
         melting_point=dataset.melting_point,
         T_room=dataset.T_room,
-        beta=dataset.beta,
     )

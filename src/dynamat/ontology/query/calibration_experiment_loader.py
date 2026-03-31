@@ -2,8 +2,8 @@
 CalibrationExperimentLoader — loads SHPB test data for JC-PINN calibration.
 
 Discovers all SHPB compression tests for a given material via SPARQL,
-loads processed CSV data, computes adiabatic temperature rise T*(t),
-applies science-window weighting, and resolves JC parameter bounds
+loads processed CSV data (including pre-computed ATR for T*), applies
+Tukey-window per-point weighting, and resolves JC parameter bounds
 from the 2-level ontology hierarchy.
 """
 
@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
-from scipy.integrate import cumulative_trapezoid
 
 from dynamat.config import config
+from dynamat.mechanical.shpb.core.tukey_window import TukeyWindow
 from dynamat.ontology.query.quantity_helpers import extract_numeric_value
 from dynamat.ontology.qudt import QUDTConverter
 
@@ -46,18 +46,18 @@ class TestData:
     # Per-point science-window weight (1.0 inside window, 0.0 outside)
     w_point: np.ndarray
 
-    # Per-test weight (placeholder — 1.0 until DQV gating exists)
+    # Per-test weight (placeholder — 1.0 until soft weighting exists)
     w_test: float = 1.0
 
     # Observed specific work W_spec = ∫ σ·|ε̇| dt  (Pa·/s·s = Pa, SI)
     W_spec: float = 0.0
 
     # Energy balance metric (1.0 = full trust, <1 = degraded)
-    # TODO: populate from DQV card when gating is ready
     E_bal: float = 1.0
 
-    # Equilibrium metrics (if available)
-    fbc_plateau: Optional[float] = None
+    # All DQV quality measurements queried from ScienceTrustCard
+    # Keys are full metric URIs, values are floats.
+    dqv_metrics: Optional[Dict[str, float]] = None
 
     # Specimen volume in m^3 (for energy loss)
     specimen_volume_m3: Optional[float] = None
@@ -73,7 +73,7 @@ class TestManifestEntry:
     specimen_id: str
     included: bool
     exclusion_reason: Optional[str] = None
-    fbc_plateau: Optional[float] = None
+    dqv_metrics: Optional[Dict[str, float]] = None
     n_points: int = 0
     strain_rate_mean: float = 0.0
 
@@ -116,17 +116,14 @@ class CalibrationDataset:
     # Reference strain rate (code constant, not from ontology)
     edot_ref: float = 1.0
 
-    # Taylor-Quinney coefficient
-    beta: float = 0.9
-
     # Normalization ranges (computed from all passing tests)
     strain_range: Tuple[float, float] = (0.0, 1.0)
     strain_rate_range: Tuple[float, float] = (1.0, 1.0)
     T_star_range: Tuple[float, float] = (0.0, 1.0)
 
-    # Threshold config actually applied (for recording on activity TTL)
-    exclusion_thresholds: Optional[Dict[str, float]] = None
-    weighting_params: Optional[Dict[str, float]] = None
+    # Criteria config actually applied (for recording on activity TTL)
+    quality_measurement_criteria: Optional[Dict[str, tuple]] = None
+    quality_assessment_criteria: Optional[Dict[str, bool]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -150,6 +147,13 @@ class CalibrationExperimentLoader:
     STRAIN_RATE_COL = "true_strain_rate_3w"
     TIME_COL = "time_windowed"
     TIME_COL_FALLBACK = "time"  # raw CSV or legacy exports
+    ATR_COL = "adiabatic_temp_rise_1w"  # pre-computed ATR in Kelvin
+
+    # Default Tukey alpha when test TTL has no hasTukeyAlpha
+    DEFAULT_TUKEY_ALPHA = 0.75
+
+    # Default room temperature (K) when not available from test
+    DEFAULT_T_ROOM = 293.0
 
     # Bounds property mapping: JC param name → ontology property on JCParameterBounds
     _BOUNDS_PROPS = {
@@ -173,10 +177,8 @@ class CalibrationExperimentLoader:
     def load(
         self,
         material_uri: str,
-        exclusion_thresholds: Optional[Dict[str, float]] = None,
-        weighting_params: Optional[Dict[str, float]] = None,
-        T_room: float = 293.0,
-        beta: float = 0.9,
+        quality_measurement_criteria: Optional[Dict[str, tuple]] = None,
+        quality_assessment_criteria: Optional[Dict[str, bool]] = None,
         edot_ref: float = 1.0,
         specimens_dir: Optional[Path] = None,
     ) -> CalibrationDataset:
@@ -184,16 +186,21 @@ class CalibrationExperimentLoader:
 
         Args:
             material_uri: Material URI (e.g. ``"dyn:A356"`` or full URI).
-            exclusion_thresholds: Future DQV gating thresholds (currently unused).
-            weighting_params: Science-window parameters (defaults from calibration_defaults).
-            T_room: Room temperature in Kelvin.
-            beta: Taylor-Quinney coefficient.
-            edot_ref: Reference strain rate (code constant).
+            quality_measurement_criteria: DQV metric gates — dict mapping metric
+                URIs to ``(operator, threshold)`` tuples.  Supported operators:
+                ``>=``, ``<=``, ``>``, ``<``, ``==``.  Example::
+
+                    {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
+
+            quality_assessment_criteria: DQV annotation gates — dict mapping
+                annotation body URIs to ``True`` (must be present) or ``False``
+                (must be absent).  Example::
+
+                    {"dyn:ValidForPlasticFlow": True, "dyn:BarrelingDetected": False}
+
+            edot_ref: Reference strain rate (code constant, default 1.0 /s).
             specimens_dir: Override for specimen data directory.
         """
-        from dynamat.models.calibration_defaults import WEIGHTING_DEFAULTS
-
-        wp = {**WEIGHTING_DEFAULTS, **(weighting_params or {})}
         specimens_dir = specimens_dir or config.SPECIMENS_DIR
 
         # QUDT converter for unit conversions (replaces hardcoded factors)
@@ -217,6 +224,7 @@ class CalibrationExperimentLoader:
         density_kgm3 = converter.to_si(mat_props["density"], 'unit:GM-PER-DeciM3')
         cp = mat_props["specific_heat"]                     # J/(kg·K) — already SI
         T_melt_K = converter.to_si(mat_props["melting_point"], 'unit:DEG_C')
+        T_room_K = self.DEFAULT_T_ROOM
         material_name = mat_props.get("name", material_uri)
 
         # 4. Resolve JC bounds (Level 2 → Level 1 fallback)
@@ -241,12 +249,18 @@ class CalibrationExperimentLoader:
             )
 
             try:
-                # Get equilibrium metrics
-                fbc_plateau = self._get_fbc_plateau(test_uri)
-                entry.fbc_plateau = fbc_plateau
+                # DQV quality gating
+                passed, reason, metrics, _ = self._apply_quality_gate(
+                    test_uri,
+                    quality_measurement_criteria,
+                    quality_assessment_criteria,
+                )
+                entry.dqv_metrics = metrics
 
-                # TODO: DQV quality gating — skip tests below thresholds.
-                # Currently all tests are included.
+                if not passed:
+                    entry.exclusion_reason = reason
+                    manifest.append(entry)
+                    continue
 
                 # Resolve processed CSV path
                 csv_path = self._resolve_csv_path(test_uri, specimen_id, specimens_dir)
@@ -273,18 +287,22 @@ class CalibrationExperimentLoader:
                     )
                 time_s = converter.array_to_si(time_ms, 'unit:MilliSEC')
 
-                # Compute T*(t) = β/(ρ·Cp·(T_melt−T_room)) · ∫σ·ε̇ dt
-                T_star = self._compute_T_star(
-                    converter.array_to_si(stress, 'unit:MegaPA'),
-                    strain_rate,
-                    time_s,
-                    density_kgm3, cp, T_melt_K, T_room, beta,
-                )
+                # T*(t) from pre-computed ATR in CSV: T* = ATR / (T_melt - T_room)
+                if self.ATR_COL in df:
+                    atr_K = df[self.ATR_COL]
+                else:
+                    raise KeyError(
+                        f"ATR column '{self.ATR_COL}' not found in CSV"
+                    )
+                dT_melt = T_melt_K - T_room_K
+                if dT_melt > 0:
+                    T_star = np.clip(atr_K / dT_melt, 0.0, 1.0)
+                else:
+                    T_star = np.zeros_like(atr_K)
 
-                # Science-window mask
-                w_point = self._compute_science_window(
-                    stress, wp["science_window_lower"], wp["science_window_upper"]
-                )
+                # Per-point weighting from Tukey window
+                tukey_alpha = self._get_tukey_alpha(test_uri)
+                w_point = TukeyWindow(tukey_alpha).generate(len(stress))
 
                 # Specimen volume (for energy loss)
                 vol_m3 = self._get_specimen_volume(specimen_uri)
@@ -307,7 +325,7 @@ class CalibrationExperimentLoader:
                     w_test=1.0,
                     W_spec=W_spec,
                     E_bal=1.0,
-                    fbc_plateau=fbc_plateau,
+                    dqv_metrics=metrics,
                     specimen_volume_m3=vol_m3,
                 )
                 tests.append(td)
@@ -353,15 +371,14 @@ class CalibrationExperimentLoader:
             density=density_kgm3,
             specific_heat=cp,
             melting_point=T_melt_K,
-            T_room=T_room,
+            T_room=T_room_K,
             jc_bounds=jc_bounds,
             edot_ref=edot_ref,
-            beta=beta,
             strain_range=strain_range,
             strain_rate_range=strain_rate_range,
             T_star_range=T_star_range,
-            exclusion_thresholds=exclusion_thresholds,
-            weighting_params=wp,
+            quality_measurement_criteria=quality_measurement_criteria,
+            quality_assessment_criteria=quality_assessment_criteria,
         )
 
     # ------------------------------------------------------------------
@@ -464,20 +481,155 @@ class CalibrationExperimentLoader:
             "melting_point": self._to_float(r["tmelt"]),    # °C
         }
 
-    def _get_fbc_plateau(self, test_uri: str) -> Optional[float]:
-        """Get FBC Plateau metric from the DQV ScienceTrustCard."""
+    def _get_quality_measurements(self, test_uri: str) -> Dict[str, float]:
+        """Fetch all DQV metric values from the ScienceTrustCard.
+
+        Returns:
+            Dict mapping full metric URI (e.g. ``"dyn:Metric_FBC_Plateau"``)
+            to its float value.  Empty dict if no trust card exists.
+        """
         query = f"""
-        SELECT ?fbc WHERE {{
+        SELECT ?metric ?value WHERE {{
             <{test_uri}> dyn:hasScienceTrustCard ?card .
             ?card dqv:hasQualityMeasurement ?m .
-            ?m dqv:isMeasurementOf dyn:Metric_FBC_Plateau .
-            ?m dqv:value ?fbc .
+            ?m dqv:isMeasurementOf ?metric .
+            ?m dqv:value ?value .
+        }}
+        """
+        results = self.sparql.execute_query(query)
+        metrics: Dict[str, float] = {}
+        dyn_ns = str(self.ns.DYN)
+        for r in results:
+            uri = str(r["metric"])
+            # Normalize to short prefix form for user-facing keys
+            if uri.startswith(dyn_ns):
+                uri = "dyn:" + uri[len(dyn_ns):]
+            metrics[uri] = self._to_float(r["value"])
+        return metrics
+
+    def _get_quality_annotations(self, test_uri: str) -> set:
+        """Fetch all QualityCertificate annotation body URIs from the trust card.
+
+        Returns:
+            Set of annotation body URIs (e.g. ``{"dyn:ValidForPlasticFlow", ...}``).
+            Empty set if no trust card exists.
+        """
+        query = f"""
+        SELECT ?body WHERE {{
+            <{test_uri}> dyn:hasScienceTrustCard ?card .
+            ?card dqv:hasQualityAnnotation ?ann .
+            ?ann oa:hasBody ?body .
+        }}
+        """
+        results = self.sparql.execute_query(query)
+        dyn_ns = str(self.ns.DYN)
+        annotations = set()
+        for r in results:
+            uri = str(r["body"])
+            if uri.startswith(dyn_ns):
+                uri = "dyn:" + uri[len(dyn_ns):]
+            annotations.add(uri)
+        return annotations
+
+    # Supported comparison operators for measurement criteria
+    _OPS = {
+        ">=": lambda v, t: v >= t,
+        "<=": lambda v, t: v <= t,
+        ">":  lambda v, t: v > t,
+        "<":  lambda v, t: v < t,
+        "==": lambda v, t: v == t,
+    }
+
+    def _apply_quality_gate(
+        self,
+        test_uri: str,
+        measurement_criteria: Optional[Dict[str, tuple]],
+        assessment_criteria: Optional[Dict[str, bool]],
+    ) -> tuple:
+        """Apply DQV quality gating to a single test.
+
+        Args:
+            test_uri: Full test URI.
+            measurement_criteria: ``{metric_uri: (op, threshold), ...}`` or None.
+            assessment_criteria: ``{annotation_uri: required_bool, ...}`` or None.
+
+        Returns:
+            ``(passed, reason, metrics_dict, annotations_set)`` where *reason*
+            is ``None`` when *passed* is ``True``.
+        """
+        has_criteria = bool(measurement_criteria) or bool(assessment_criteria)
+
+        if not has_criteria:
+            return (True, None, {}, set())
+
+        # Query DQV data from trust card
+        metrics = self._get_quality_measurements(test_uri)
+        annotations = self._get_quality_annotations(test_uri)
+
+        # If criteria were provided but no trust card exists, exclude
+        if not metrics and not annotations:
+            return (False, "no ScienceTrustCard found", metrics, annotations)
+
+        # Check measurement criteria
+        if measurement_criteria:
+            for metric_uri, (op, threshold) in measurement_criteria.items():
+                if metric_uri not in metrics:
+                    return (
+                        False,
+                        f"{metric_uri} not found on trust card",
+                        metrics,
+                        annotations,
+                    )
+                value = metrics[metric_uri]
+                cmp_fn = self._OPS.get(op)
+                if cmp_fn is None:
+                    raise ValueError(f"Unsupported operator '{op}' for {metric_uri}")
+                if not cmp_fn(value, threshold):
+                    return (
+                        False,
+                        f"{metric_uri} = {value:.6g} (requires {op} {threshold})",
+                        metrics,
+                        annotations,
+                    )
+
+        # Check assessment criteria
+        if assessment_criteria:
+            for ann_uri, required in assessment_criteria.items():
+                present = ann_uri in annotations
+                if required and not present:
+                    return (
+                        False,
+                        f"{ann_uri} annotation not present (required)",
+                        metrics,
+                        annotations,
+                    )
+                if not required and present:
+                    return (
+                        False,
+                        f"{ann_uri} annotation present (must be absent)",
+                        metrics,
+                        annotations,
+                    )
+
+        return (True, None, metrics, annotations)
+
+    def _get_tukey_alpha(self, test_uri: str) -> float:
+        """Get the Tukey window alpha from the test TTL.
+
+        Falls back to ``DEFAULT_TUKEY_ALPHA`` if not present.
+        """
+        query = f"""
+        SELECT ?alpha WHERE {{
+            <{test_uri}> dyn:hasTukeyAlpha ?alpha .
         }}
         """
         results = self.sparql.execute_query(query)
         if results:
-            return self._to_float(results[0].get("fbc"))
-        return None
+            try:
+                return float(results[0]["alpha"])
+            except (ValueError, KeyError):
+                pass
+        return self.DEFAULT_TUKEY_ALPHA
 
     def _resolve_csv_path(
         self, test_uri: str, specimen_id: str, specimens_dir: Path
@@ -530,69 +682,6 @@ class CalibrationExperimentLoader:
                     data[h.strip()].append(float(v))
 
         return {k: np.array(v) for k, v in data.items()}
-
-    def _compute_T_star(
-        self,
-        stress_pa: np.ndarray,
-        strain_rate: np.ndarray,
-        time_s: np.ndarray,
-        rho: float,
-        cp: float,
-        T_melt: float,
-        T_room: float,
-        beta: float,
-    ) -> np.ndarray:
-        """Compute homologous temperature T*(t) from adiabatic heating.
-
-        T*(t) = β / (ρ · Cp · (T_melt − T_room)) · ∫₀ᵗ σ · |ε̇| dt
-        """
-        denom = rho * cp * (T_melt - T_room)
-        if denom <= 0:
-            return np.zeros_like(stress_pa)
-
-        integrand = stress_pa * np.abs(strain_rate)
-        integral = cumulative_trapezoid(integrand, time_s, initial=0.0)
-        T_star = beta / denom * integral
-        return np.clip(T_star, 0.0, 1.0)
-
-    def _compute_science_window(
-        self,
-        stress: np.ndarray,
-        lower_frac: float,
-        upper_frac: float,
-    ) -> np.ndarray:
-        """Compute science-window weights: 1.0 within [lower, upper] of σ_peak."""
-        sigma_peak = np.max(np.abs(stress))
-        if sigma_peak <= 0:
-            return np.ones_like(stress)
-
-        abs_stress = np.abs(stress)
-        lower_threshold = lower_frac * sigma_peak
-        upper_threshold = upper_frac * sigma_peak
-
-        # Find the region where stress is between lower and upper fractions
-        # of peak (during loading phase)
-        w = np.zeros_like(stress)
-        above_lower = abs_stress >= lower_threshold
-        below_upper = abs_stress <= upper_threshold
-
-        # Find peak index — science window is before peak
-        peak_idx = np.argmax(abs_stress)
-
-        # Window: points before peak that are in [lower, upper] range
-        mask = above_lower & below_upper
-        mask[peak_idx:] = False  # Only pre-peak loading phase
-        if not np.any(mask):
-            # Fallback: use points from lower threshold to peak
-            mask = above_lower.copy()
-            mask[peak_idx:] = False
-
-        # If still empty, use all points up to peak
-        if not np.any(mask):
-            mask[:peak_idx] = True
-
-        w[mask] = 1.0
-        return w
 
     def _get_specimen_volume(self, specimen_uri: str) -> Optional[float]:
         """Get specimen volume in m³ from original dimensions."""

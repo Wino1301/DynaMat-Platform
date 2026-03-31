@@ -1,21 +1,29 @@
 """Default thresholds and weighting parameters for JC-PINN calibration."""
 
-# Quality gating thresholds — tests below these are excluded from training.
-# Currently unused (all tests included) until DQV metrics infrastructure exists.
-EXCLUSION_DEFAULTS = {
-    "FBC_Plateau_min": 0.90,
-    "SCD_max": 0,
-    "PSC_min": 1.0,
-    "CCC_min": 0.93,
-    "BI_max": 1.05,
-    "KEI_max": 0.10,
-    "ISC_max": 0.05,
+# ---------------------------------------------------------------------------
+# DQV Quality Measurement Criteria (numeric metric gates)
+#
+# Keys are ontology metric URIs (dyn:Metric_*).  Values are
+# (operator, threshold) tuples — the test metric value must satisfy
+# ``value  <op>  threshold`` to pass.  Supported operators: >=, <=, >, <, ==.
+# ---------------------------------------------------------------------------
+MEASUREMENT_CRITERIA_DEFAULTS = {
+    "dyn:Metric_FBC_Plateau": (">=", 0.90),
+    "dyn:Metric_SCD": ("<=", 0),
+    "dyn:Metric_PSC": (">=", 1.0),
+    "dyn:Metric_CCC": (">=", 0.93),
+    "dyn:Metric_BI": ("<=", 1.05),
+    "dyn:Metric_KEI": ("<=", 0.10),
+    "dyn:Metric_ISC": ("<=", 0.05),
 }
 
-# Weighting parameters for science window and FBC sigmoid.
-WEIGHTING_DEFAULTS = {
-    "fbc_sigmoid_center": 0.875,
-    "fbc_sigmoid_width": 0.025,
-    "science_window_lower": 0.30,
-    "science_window_upper": 0.85,
+# ---------------------------------------------------------------------------
+# DQV Quality Assessment Criteria (annotation-based gates)
+#
+# Keys are ontology annotation body URIs (fitness labels or diagnostic flags).
+# True  = test MUST have this annotation to be included.
+# False = test must NOT have this annotation (presence → exclude).
+# ---------------------------------------------------------------------------
+ASSESSMENT_CRITERIA_DEFAULTS = {
+    "dyn:ValidForPlasticFlow": True,
 }

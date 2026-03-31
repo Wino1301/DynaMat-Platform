@@ -95,18 +95,35 @@ class CalibrationTTLWriter:
             config_bnode = BNode()
             g.add((activity_uri, DYN.hasCalibrationConfig, config_bnode))
             g.add((config_bnode, RDF.type, DYN.CalibrationConfig))
-            config_props = {
-                "hasFBCThreshold": "FBC_Plateau_min",
-                "hasCCCThreshold": "CCC_min",
-                "hasBIThreshold": "BI_max",
-                "hasKEIThreshold": "KEI_max",
-                "hasISCThreshold": "ISC_max",
+
+            # Measurement criteria: {metric_uri: (op, threshold)}
+            meas = cfg.get("quality_measurement_criteria", {})
+            for metric_uri, (op, threshold) in meas.items():
+                crit_bnode = BNode()
+                g.add((config_bnode, DYN.hasMeasurementCriterion, crit_bnode))
+                g.add((crit_bnode, DYN.hasMetric, self._uri(metric_uri)))
+                g.add((crit_bnode, DYN.hasOperator,
+                       Literal(op, datatype=XSD.string)))
+                g.add((crit_bnode, DYN.hasThreshold,
+                       Literal(float(threshold), datatype=XSD.double)))
+
+            # Assessment criteria: {annotation_uri: True/False}
+            assess = cfg.get("quality_assessment_criteria", {})
+            for ann_uri, required in assess.items():
+                crit_bnode = BNode()
+                g.add((config_bnode, DYN.hasAssessmentCriterion, crit_bnode))
+                g.add((crit_bnode, DYN.hasAnnotation, self._uri(ann_uri)))
+                g.add((crit_bnode, DYN.hasRequired,
+                       Literal(bool(required), datatype=XSD.boolean)))
+
+            # Weighting parameters (flat scalars)
+            weighting_props = {
                 "hasScienceWindowLower": "science_window_lower",
                 "hasScienceWindowUpper": "science_window_upper",
                 "hasFBCSigmoidCenter": "fbc_sigmoid_center",
                 "hasFBCSigmoidWidth": "fbc_sigmoid_width",
             }
-            for ont_prop, cfg_key in config_props.items():
+            for ont_prop, cfg_key in weighting_props.items():
                 if cfg_key in cfg:
                     g.add((config_bnode, DYN[ont_prop],
                            Literal(float(cfg[cfg_key]), datatype=XSD.double)))
