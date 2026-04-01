@@ -87,6 +87,9 @@ user_data/
 /dynamat/ontology/qudt/cache
 .claude/settings.local.json
 
+# JC-PINN notebook outputs (checkpoints, logs, surfaces)
+notebooks/JC-PINN/output/
+
 # Claude Code temporary files
 tmpclaude-*-cwd
 

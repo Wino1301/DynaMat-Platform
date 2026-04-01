@@ -12,22 +12,20 @@ logger = logging.getLogger(__name__)
 class HessianUncertainty:
     """Compute standard errors via profile-likelihood Hessian.
 
-    Profile loss: L_profile(θ) = MSE(σ_NN_frozen, σ_JC(θ))
-    where the NN is detached (no gradient through it).
+    Profile loss: L_profile(θ) = MSE(σ_JC(θ), σ_obs)
+    evaluated at valid-window data points against observed stress.
 
     Hessian → Covariance → SE:
-        s² = L_profile(θ*) / (N_col − 5)
+        s² = L_profile(θ*) / (N − 5)
         Cov = s² · H⁻¹
         SE = √diag(Cov)
 
     Args:
-        network: Trained JCPINNNetwork (used frozen for profile loss).
         jc_layer: Trained JCParameterLayer.
         device: Torch device.
     """
 
-    def __init__(self, network, jc_layer, device="cpu"):
-        self.network = network
+    def __init__(self, jc_layer, device="cpu", **kwargs):
         self.jc_layer = jc_layer
         self.device = torch.device(device)
 
@@ -36,15 +34,18 @@ class HessianUncertainty:
         eps: torch.Tensor,
         edot: torch.Tensor,
         Tstar: torch.Tensor,
+        sigma_obs: torch.Tensor = None,
         n_col: int = 10000,
     ) -> Dict:
         """Compute Hessian-based uncertainty estimates.
 
         Args:
-            eps: Collocation strain points (M,).
-            edot: Collocation strain rate points (M,).
-            Tstar: Collocation T* points (M,).
-            n_col: Number of collocation points used.
+            eps: Strain points (M,).
+            edot: Strain rate points (M,).
+            Tstar: T* points (M,).
+            sigma_obs: Observed stress (M,). If provided, profile loss
+                is computed against data; otherwise falls back to zeros.
+            n_col: Number of points (used for DoF calculation).
 
         Returns:
             Dict with keys:
@@ -54,32 +55,48 @@ class HessianUncertainty:
                 'profile_loss': float
                 'identifiability_flag_m': str
         """
-        self.network.eval()
+        if sigma_obs is None:
+            sigma_obs = torch.zeros_like(eps)
 
-        # Profile loss: NN output is frozen (detached)
-        with torch.no_grad():
-            sigma_nn = self.network(eps, edot, Tstar).detach()
+        target = sigma_obs.detach()
+        n_pts = len(eps)
 
-        def profile_loss(delta_vec):
-            """Compute profile loss as a function of raw δ parameters."""
-            # Temporarily set delta
-            old_delta = self.jc_layer.delta.data.clone()
-            self.jc_layer.delta.data = delta_vec
-            sigma_jc = self.jc_layer(eps, edot, Tstar)
-            loss = torch.mean((sigma_nn - sigma_jc) ** 2)
-            self.jc_layer.delta.data = old_delta
-            return loss
+        # Subsample for Hessian efficiency (full data not needed for curvature)
+        max_hessian_pts = 20000
+        if n_pts > max_hessian_pts:
+            idx = np.random.choice(n_pts, max_hessian_pts, replace=False)
+            idx.sort()
+            eps_h = eps[idx]
+            edot_h = edot[idx]
+            Tstar_h = Tstar[idx]
+            target_h = target[idx]
+        else:
+            eps_h = eps
+            edot_h = edot
+            Tstar_h = Tstar
+            target_h = target
 
-        # Compute Hessian at current δ*
+        # Pre-clamp inputs (same as JCParameterLayer.forward)
+        eps_safe = torch.clamp(eps_h, min=1e-10)
+        edot_safe = torch.clamp(torch.abs(edot_h), min=self.jc_layer.edot_ref)
+        Tstar_safe = torch.clamp(Tstar_h, min=0.0, max=1.0 - 1e-7)
+
+        # Buffers for inline JC computation
+        theta_min = self.jc_layer.theta_min
+        theta_max = self.jc_layer.theta_max
+        edot_ref = self.jc_layer.edot_ref
+
+        # Compute Hessian at current δ* using inline JC (preserves autograd graph)
         delta_star = self.jc_layer.delta.data.clone().requires_grad_(True)
 
         def loss_fn(d):
-            old = self.jc_layer.delta.data.clone()
-            self.jc_layer.delta.data = d
-            sigma_jc = self.jc_layer(eps, edot, Tstar)
-            loss = torch.mean((sigma_nn - sigma_jc) ** 2)
-            self.jc_layer.delta.data = old
-            return loss
+            theta = theta_min + (theta_max - theta_min) * torch.sigmoid(d)
+            A, B, n, C, m = theta[0], theta[1], theta[2], theta[3], theta[4]
+            hardening = A + B * torch.pow(eps_safe, n)
+            rate = 1.0 + C * torch.log(edot_safe / edot_ref)
+            thermal = 1.0 - torch.pow(Tstar_safe, m)
+            sigma_jc = hardening * rate * thermal
+            return torch.mean((target_h - sigma_jc) ** 2)
 
         try:
             H = torch.autograd.functional.hessian(loss_fn, delta_star)
@@ -88,14 +105,14 @@ class HessianUncertainty:
             logger.warning(f"Hessian computation failed: {e}")
             return self._empty_result()
 
-        # Profile loss at optimum
+        # Profile loss at optimum (full data)
         with torch.no_grad():
             sigma_jc_star = self.jc_layer(eps, edot, Tstar)
-            L_star = torch.mean((sigma_nn - sigma_jc_star) ** 2).item()
+            L_star = torch.mean((target - sigma_jc_star) ** 2).item()
 
         # Variance estimate: s² = L* / (N - p)
         p = 5  # number of parameters
-        dof = max(n_col - p, 1)
+        dof = max(n_pts - p, 1)
         s2 = L_star / dof
 
         # Covariance = s² · H⁻¹

@@ -25,11 +25,11 @@ class TrainingLogger:
 
     EPOCH_COLS = [
         "epoch", "phase", "lr",
-        "lambda_data", "lambda_phys", "lambda_energy", "lambda_reg",
-        "L_data_raw", "L_phys_raw", "L_energy_raw", "L_reg_raw",
-        "RMSE_data", "RMSE_phys",
-        "EMA_data", "EMA_phys", "EMA_energy", "EMA_reg",
-        "L_data_norm", "L_phys_norm", "L_energy_norm", "L_reg_norm",
+        "lambda_data", "lambda_phys", "lambda_jc_direct",
+        "L_data_raw", "L_phys_raw", "L_jc_direct_raw",
+        "RMSE_NN", "RMSE_PHYS", "RMSE_JC",
+        "EMA_data", "EMA_phys", "EMA_jc_direct",
+        "L_data_norm", "L_phys_norm", "L_jc_direct_norm",
         "L_total",
         "A", "B", "n", "C", "m",
         "delta_0", "delta_1", "delta_2", "delta_3", "delta_4",
@@ -40,7 +40,7 @@ class TrainingLogger:
         "epoch",
         "grad_phi_total", "grad_delta_total",
         "grad_L_data_phi", "grad_L_phys_phi",
-        "grad_L_phys_delta", "grad_L_energy_phi",
+        "grad_L_phys_delta",
         "grad_W1", "grad_W2", "grad_W3", "grad_Wout",
     ]
 
@@ -78,7 +78,6 @@ class TrainingLogger:
         """Write one row to epoch_metrics.csv."""
         row = {k: metrics.get(k, "") for k in self.EPOCH_COLS}
         self._epoch_writer.writerow(row)
-        self._epoch_file.flush()
 
     def log_gradients(self, metrics: Dict):
         """Write one row to gradient_norms.csv.
@@ -88,7 +87,6 @@ class TrainingLogger:
         """
         row = {k: metrics.get(k, "") for k in self.GRAD_COLS}
         self._grad_writer.writerow(row)
-        self._grad_file.flush()
 
     def log_health(self, rows: Union[Dict, List[Dict]]):
         """Write one or more rows to network_health.csv.
@@ -101,7 +99,11 @@ class TrainingLogger:
         for row_data in rows:
             row = {k: row_data.get(k, "") for k in self.HEALTH_COLS}
             self._health_writer.writerow(row)
-        self._health_file.flush()
+
+    def flush(self):
+        """Flush all CSV files to disk."""
+        for f in [self._epoch_file, self._grad_file, self._health_file]:
+            f.flush()
 
     def close(self):
         """Flush and close all CSV files."""

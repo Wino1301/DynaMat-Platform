@@ -74,6 +74,22 @@ def compute_energy_loss(
     return g_ebal * ((W_pred - W_spec) / (torch.abs(W_spec) + 1e-8)) ** 2
 
 
+def compute_jc_direct_loss(
+    sigma_jc: torch.Tensor,
+    sigma_obs: torch.Tensor,
+) -> torch.Tensor:
+    """MSE between JC prediction and observed stress at valid-window data points.
+
+    Gives JC parameters a direct gradient from observed data,
+    bypassing the NN intermediary.
+
+    Args:
+        sigma_jc: JC predicted stress at valid-window points (K,).
+        sigma_obs: Observed stress at valid-window points (K,).
+    """
+    return torch.mean((sigma_jc - sigma_obs) ** 2)
+
+
 def compute_reg_loss(jc_layer) -> torch.Tensor:
     """L2 regularization on raw JC parameters δ.
 

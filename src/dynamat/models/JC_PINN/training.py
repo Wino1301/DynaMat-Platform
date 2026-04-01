@@ -13,9 +13,8 @@ import torch.nn as nn
 from .config import TrainingConfig
 from .network import JCPINNNetwork
 from .jc_layer import JCParameterLayer
-from .losses import compute_data_loss, compute_physics_loss, compute_energy_loss, compute_reg_loss
+from .losses import compute_data_loss, compute_physics_loss, compute_jc_direct_loss
 from .ema_normalizer import EMANormalizer
-from .collocation import CollocationSampler
 from .logger import TrainingLogger
 
 logger = logging.getLogger(__name__)
@@ -86,14 +85,6 @@ class JCPINNTrainer:
         # Prepare test-level data tensors
         self._prepare_data()
 
-        # Collocation sampler
-        self.collocation = CollocationSampler(
-            strain_range=self._global_range("strain"),
-            strain_rate_range=self._global_range("strain_rate"),
-            T_star_range=self._global_range("T_star"),
-            ratio=config.collocation_ratio,
-        )
-
         # Separate optimizers for NN and JC layer to avoid Adam moment explosion
         self.opt_nn = torch.optim.Adam(
             self.network.parameters(), lr=config.lr_initial,
@@ -111,8 +102,8 @@ class JCPINNTrainer:
         # LR scheduler for Phase 3 — cosine annealing from lr_initial to lr_final
         self.scheduler = None  # Created when Phase 3 starts
 
-        # EMA normalizer
-        self.ema = EMANormalizer(n_losses=4, alpha=config.ema_alpha)
+        # EMA normalizer (3 losses: data, phys, jc_direct)
+        self.ema = EMANormalizer(n_losses=3, alpha=config.ema_alpha)
 
         # Logger
         self.logger = TrainingLogger(self.output_dir)
@@ -149,69 +140,50 @@ class JCPINNTrainer:
             for pg in self.opt_jc.param_groups:
                 pg["lr"] = jc_lr
 
-            # Shuffle test order
-            test_indices = np.random.permutation(len(self._test_tensors))
+            is_log_epoch = (epoch % self.cfg.log_interval == 0
+                            or epoch == self.cfg.max_epochs - 1)
 
-            # Clear activation stats before the forward passes for this epoch
+            # Clear activation stats (hooks only read on log epochs)
             self.network.clear_activation_stats()
 
-            total_loss = torch.tensor(0.0, device=self.device)
-            L_data_acc = torch.tensor(0.0, device=self.device)
-            L_phys_acc = torch.tensor(0.0, device=self.device)
-            L_energy_acc = torch.tensor(0.0, device=self.device)
+            # --- Batched data loss (single forward pass for all tests) ---
+            sigma_nn_all = self.network(
+                self._batch_strain, self._batch_strain_rate, self._batch_T_star
+            )
+            residual_sq = (sigma_nn_all - self._batch_stress) ** 2
+            L_data_mean = (residual_sq * self._batch_w_norm).sum()
 
-            # --- Per-test data loss ---
-            for idx in test_indices:
-                td = self._test_tensors[idx]
-                sigma_nn = self.network(td["strain"], td["strain_rate"], td["T_star"])
-                L_data = compute_data_loss(sigma_nn, td["stress"], td["w_point"], td["w_test"])
-                L_data_acc = L_data_acc + L_data
-
-                # Energy loss
-                if phase >= 3 and lambdas["energy"] > 0:
-                    L_e = compute_energy_loss(
-                        sigma_nn, td["strain_rate"], td["time"], td["W_spec"],
-                        g_ebal=td["g_ebal"], V_s=td["V_s"],
-                    )
-                    L_energy_acc = L_energy_acc + L_e
-
-            L_data_mean = L_data_acc / len(self._test_tensors)
-            L_energy_mean = L_energy_acc / max(len(self._test_tensors), 1)
-
-            # --- Collocation physics loss ---
+            # --- Collocation physics loss (on-trajectory, pre-computed) ---
             L_phys = torch.tensor(0.0, device=self.device)
             if lambdas["phys"] > 0:
-                eps_col, edot_col, Tstar_col = self.collocation.sample(
-                    self._total_data_points, self.device
-                )
-                sigma_nn_col = self.network(eps_col, edot_col, Tstar_col)
-                sigma_jc_col = self.jc_layer(eps_col, edot_col, Tstar_col)
+                sigma_nn_col = self.network(self._col_eps, self._col_edot, self._col_Tstar)
+                sigma_jc_col = self.jc_layer(self._col_eps, self._col_edot, self._col_Tstar)
                 L_phys = compute_physics_loss(sigma_nn_col, sigma_jc_col)
 
-            # --- Regularization ---
-            L_reg = compute_reg_loss(self.jc_layer)
+            # --- Direct JC-to-data loss (valid window only) ---
+            L_jc_direct = torch.tensor(0.0, device=self.device)
+            if lambdas["jc_direct"] > 0:
+                sigma_jc_vw = self.jc_layer(self._vw_strain, self._vw_rate, self._vw_Tstar)
+                L_jc_direct = compute_jc_direct_loss(sigma_jc_vw, self._vw_stress)
 
             # --- EMA normalization ---
             L_data_norm = self.ema.normalize(0, L_data_mean)
             L_phys_norm = self.ema.normalize(1, L_phys)
-            L_energy_norm = self.ema.normalize(2, L_energy_mean)
-            L_reg_norm = self.ema.normalize(3, L_reg)
+            L_jc_direct_norm = self.ema.normalize(2, L_jc_direct)
 
             # --- Weighted total ---
             total_loss = (
                 lambdas["data"] * L_data_norm
                 + lambdas["phys"] * L_phys_norm
-                + lambdas["energy"] * L_energy_norm
-                + lambdas["reg"] * L_reg_norm
+                + lambdas["jc_direct"] * L_jc_direct_norm
             )
 
-            # --- Per-loss diagnostic gradients (Gap #2, before main backward) ---
-            is_diagnostic = (epoch > 0
-                             and epoch % self.cfg.convergence_check_interval == 0)
+            # --- Per-loss diagnostic gradients (only on log epochs) ---
             diag_grads = {}
-            if is_diagnostic:
+            if (is_log_epoch and epoch > 0
+                    and epoch % self.cfg.convergence_check_interval == 0):
                 diag_grads = self._compute_diagnostic_gradients(
-                    L_data_mean, L_phys, L_energy_mean, lambdas,
+                    L_data_mean, L_phys, lambdas,
                 )
 
             # Backward + step
@@ -225,14 +197,19 @@ class JCPINNTrainer:
                     self.jc_layer.parameters(), self.cfg.jc_grad_clip,
                 )
 
-            # Capture gradient norms after backward, before step clears them
-            grad_metrics = {
-                "epoch": epoch,
-                "grad_phi_total": self._grad_norm(self.network.parameters()),
-                "grad_delta_total": self._grad_norm(self.jc_layer.parameters()),
-                **self._per_layer_grad_norms(),
-                **diag_grads,
-            }
+            # Gradient norms + health only on log epochs (saves ~15ms/epoch)
+            if is_log_epoch:
+                grad_metrics = {
+                    "epoch": epoch,
+                    "grad_phi_total": self._grad_norm(self.network.parameters()),
+                    "grad_delta_total": self._grad_norm(self.jc_layer.parameters()),
+                    **self._per_layer_grad_norms(),
+                    **diag_grads,
+                }
+                self.logger.log_gradients(grad_metrics)
+
+                health_rows = self._build_health_rows(epoch)
+                self.logger.log_health(health_rows)
 
             self.opt_nn.step()
             self.opt_jc.step()
@@ -240,11 +217,11 @@ class JCPINNTrainer:
             # --- Logging ---
             jc_params = self.jc_layer.get_params()
             jc_raw = self.jc_layer.get_raw()
-            jc_sig = self.jc_layer.get_sigmoid_values()
             emas = self.ema.get_emas()
 
-            rmse_data = math.sqrt(max(L_data_mean.item(), 0.0))
+            rmse_nn = math.sqrt(max(L_data_mean.item(), 0.0))
             rmse_phys = math.sqrt(max(L_phys.item(), 0.0))
+            rmse_jc = math.sqrt(max(L_jc_direct.item(), 0.0))
 
             metrics = {
                 "epoch": epoch,
@@ -252,33 +229,29 @@ class JCPINNTrainer:
                 "lr": lr,
                 "lambda_data": lambdas["data"],
                 "lambda_phys": lambdas["phys"],
-                "lambda_energy": lambdas["energy"],
-                "lambda_reg": lambdas["reg"],
+                "lambda_jc_direct": lambdas["jc_direct"],
                 "L_data_raw": L_data_mean.item(),
                 "L_phys_raw": L_phys.item(),
-                "L_energy_raw": L_energy_mean.item(),
-                "L_reg_raw": L_reg.item(),
-                "RMSE_data": rmse_data,
-                "RMSE_phys": rmse_phys,
+                "L_jc_direct_raw": L_jc_direct.item(),
+                "RMSE_NN": rmse_nn,
+                "RMSE_PHYS": rmse_phys,
+                "RMSE_JC": rmse_jc,
                 "EMA_data": emas[0],
                 "EMA_phys": emas[1],
-                "EMA_energy": emas[2],
-                "EMA_reg": emas[3],
+                "EMA_jc_direct": emas[2],
                 "L_data_norm": L_data_norm.item(),
                 "L_phys_norm": L_phys_norm.item(),
-                "L_energy_norm": L_energy_norm.item(),
-                "L_reg_norm": L_reg_norm.item(),
+                "L_jc_direct_norm": L_jc_direct_norm.item(),
                 "L_total": total_loss.item(),
                 **{k: v for k, v in jc_params.items()},
                 **{f"delta_{i}": v for i, (_, v) in enumerate(jc_raw.items())},
                 "converged": converged,
             }
             self.logger.log_epoch(metrics)
-            self.logger.log_gradients(grad_metrics)
 
-            # --- Network health: per-layer rows (Gap #3) ---
-            health_rows = self._build_health_rows(epoch)
-            self.logger.log_health(health_rows)
+            # Flush CSV files periodically
+            if is_log_epoch:
+                self.logger.flush()
 
             self._history.append(metrics)
 
@@ -312,7 +285,7 @@ class JCPINNTrainer:
             if epoch % 500 == 0 or epoch == self.cfg.max_epochs - 1:
                 logger.info(
                     f"Epoch {epoch}/{self.cfg.max_epochs} | Phase {phase} | "
-                    f"RMSE_data={rmse_data:.2f} MPa  RMSE_phys={rmse_phys:.2f} MPa | "
+                    f"RMSE_NN={rmse_nn:.2f}  RMSE_JC={rmse_jc:.2f}  RMSE_PHYS={rmse_phys:.2f} MPa | "
                     f"A={jc_params['A']:.1f} B={jc_params['B']:.1f} "
                     f"n={jc_params['n']:.3f} C={jc_params['C']:.4f} m={jc_params['m']:.3f}"
                 )
@@ -346,17 +319,18 @@ class JCPINNTrainer:
         return 3
 
     def _get_lambdas(self, epoch: int, phase: int) -> Dict[str, float]:
-        lam = {"data": 1.0, "phys": 0.0, "energy": 0.0, "reg": self.cfg.lambda_reg}
+        lam = {"data": 1.0, "phys": 0.0, "jc_direct": 0.0}
         if phase >= 2:
-            # Linear ramp from 0 → 1
+            # Linear ramp from 0 → λ_max
             progress = min(
                 (epoch - self.cfg.phase2_start) / max(self.cfg.phase2_end - self.cfg.phase2_start, 1),
                 1.0,
             )
-            lam["phys"] = progress
+            lam["phys"] = progress * self.cfg.lambda_phys
+            lam["jc_direct"] = progress * self.cfg.lambda_jc_direct
         if phase >= 3:
-            lam["phys"] = 1.0
-            lam["energy"] = self.cfg.lambda_energy
+            lam["phys"] = self.cfg.lambda_phys
+            lam["jc_direct"] = self.cfg.lambda_jc_direct
         return lam
 
     def _get_lr(self, epoch: int, phase: int) -> float:
@@ -413,6 +387,116 @@ class JCPINNTrainer:
             }
             self._test_tensors.append(td)
             self._total_data_points += len(test.stress)
+
+        # Build batched tensors for vectorized forward pass (1 call instead of N)
+        self._batch_strain = torch.cat([td["strain"] for td in self._test_tensors])
+        self._batch_strain_rate = torch.cat([td["strain_rate"] for td in self._test_tensors])
+        self._batch_T_star = torch.cat([td["T_star"] for td in self._test_tensors])
+        self._batch_stress = torch.cat([td["stress"] for td in self._test_tensors])
+
+        # Per-test slice boundaries for energy loss (Phase 3)
+        offset = 0
+        self._test_slices = []
+        for td in self._test_tensors:
+            n = td["strain"].shape[0]
+            self._test_slices.append((offset, offset + n))
+            offset += n
+
+        # Pre-compute normalized weights for fully vectorized data loss:
+        # w_norm_j = w_j * w_test / (denom * N_tests) so that
+        # L_data_mean = sum(residual² * w_norm)  — single dot product, no loop
+        n_tests = len(self._test_tensors)
+        batch_w_parts = []
+        for td in self._test_tensors:
+            denom = torch.clamp(td["w_point"].sum(), min=1.0)
+            batch_w_parts.append(td["w_point"] * td["w_test"] / (denom * n_tests))
+        self._batch_w_norm = torch.cat(batch_w_parts)
+
+        # Valid-window data tensors for L_jc_direct (strain ∈ [floor, ceil])
+        floor = self.cfg.collocation_strain_floor
+        ceil_frac = self.cfg.collocation_strain_ceil_frac
+        vw_strain, vw_rate, vw_Tstar, vw_stress = [], [], [], []
+        for td in self._test_tensors:
+            strain = td["strain"]
+            eps_ceil = ceil_frac * strain.max().item()
+            mask = (strain >= floor) & (strain <= eps_ceil)
+            vw_strain.append(td["strain"][mask])
+            vw_rate.append(td["strain_rate"][mask])
+            vw_Tstar.append(td["T_star"][mask])
+            vw_stress.append(td["stress"][mask])
+        self._vw_strain = torch.cat(vw_strain)
+        self._vw_rate = torch.cat(vw_rate)
+        self._vw_Tstar = torch.cat(vw_Tstar)
+        self._vw_stress = torch.cat(vw_stress)
+
+        logger.info(f"Valid-window data for L_jc_direct: {len(self._vw_strain)} points")
+
+        # On-trajectory collocation: interpolate along each test's actual
+        # (time → ε, ε̇, T*) trajectory with skewed early sampling.
+        # This produces physically correlated triplets, not independent draws.
+        all_col_eps, all_col_edot, all_col_Tstar = [], [], []
+        floor = self.cfg.collocation_strain_floor
+        ceil_frac = self.cfg.collocation_strain_ceil_frac
+        early_strain = self.cfg.collocation_early_strain
+        early_frac = self.cfg.collocation_early_frac
+
+        for td in self._test_tensors:
+            n_col = max(1, int(self.cfg.collocation_ratio * td["strain"].shape[0]))
+
+            strain_np = td["strain"].cpu().numpy()
+            time_np = td["time"].cpu().numpy()
+            edot_np = td["strain_rate"].cpu().numpy()
+            Tstar_np = td["T_star"].cpu().numpy()
+
+            eps_ceil = ceil_frac * strain_np.max()
+
+            # Valid window indices (loading phase, plastic flow)
+            valid = (strain_np >= floor) & (strain_np <= eps_ceil)
+            if valid.sum() < 2:
+                continue
+            valid_idx = np.where(valid)[0]
+            t_floor = time_np[valid_idx[0]]
+            t_ceil = time_np[valid_idx[-1]]
+
+            # Find time at early_strain boundary
+            early_idx = np.where(strain_np >= min(early_strain, eps_ceil))[0]
+            if len(early_idx) > 0 and time_np[early_idx[0]] > t_floor:
+                t_early = min(time_np[early_idx[0]], t_ceil)
+            else:
+                t_early = t_floor + (t_ceil - t_floor) * 0.3
+
+            # Early region: uniform in [t_floor, t_early] — dense hardening sampling
+            n_early = max(1, int(early_frac * n_col))
+            n_later = max(1, n_col - n_early)
+            t_early_samples = np.random.uniform(t_floor, t_early, n_early)
+
+            # Later region: normal distribution centered in [t_early, t_ceil]
+            t_mid = (t_early + t_ceil) / 2
+            t_std = max((t_ceil - t_early) / 3, 1e-10)
+            t_later_samples = np.clip(
+                np.random.normal(t_mid, t_std, n_later), t_early, t_ceil
+            )
+
+            t_samples = np.concatenate([t_early_samples, t_later_samples])
+
+            # Interpolate (ε, ε̇, T*) along the test trajectory
+            col_eps = np.interp(t_samples, time_np, strain_np)
+            col_edot = np.interp(t_samples, time_np, edot_np)
+            col_Tstar = np.interp(t_samples, time_np, Tstar_np)
+
+            all_col_eps.append(torch.tensor(col_eps, dtype=torch.float32, device=self.device))
+            all_col_edot.append(torch.tensor(col_edot, dtype=torch.float32, device=self.device))
+            all_col_Tstar.append(torch.tensor(col_Tstar, dtype=torch.float32, device=self.device))
+
+        self._col_eps = torch.cat(all_col_eps)
+        self._col_edot = torch.cat(all_col_edot)
+        self._col_Tstar = torch.cat(all_col_Tstar)
+
+        logger.info(
+            f"On-trajectory collocation: {len(self._col_eps)} points, "
+            f"strain ∈ [{floor}, {ceil_frac}×ε_peak], "
+            f"early [{floor}–{early_strain}] {early_frac:.0%}, {len(self._test_tensors)} tests"
+        )
 
     def _set_normalization(self):
         """Compute global bounding box from data and set NN normalization."""
@@ -534,13 +618,12 @@ class JCPINNTrainer:
         self,
         L_data: torch.Tensor,
         L_phys: torch.Tensor,
-        L_energy: torch.Tensor,
         lambdas: Dict[str, float],
     ) -> Dict[str, float]:
-        """Per-loss gradient decomposition (periodic diagnostic, Gap #2).
+        """Per-loss gradient decomposition (periodic diagnostic).
 
         Requires separate backward passes per loss component. Called only at
-        convergence_check_interval epochs to avoid paying 4x backward cost
+        convergence_check_interval epochs to avoid paying extra backward cost
         every epoch.
         """
         result = {}
@@ -569,12 +652,6 @@ class JCPINNTrainer:
 
         # grad_L_phys_delta — physics loss gradient on JC params
         result["grad_L_phys_delta"] = _jc_grad_norm_from(L_phys)
-
-        # grad_L_energy_phi — energy loss gradient on NN
-        if lambdas["energy"] > 0:
-            result["grad_L_energy_phi"] = _nn_grad_norm_from(L_energy)
-        else:
-            result["grad_L_energy_phi"] = 0.0
 
         # Clean up — zero grads so the next epoch starts fresh
         self.opt_nn.zero_grad()

@@ -25,18 +25,26 @@ class TrainingConfig:
 
     # Loss weights
     ema_alpha: float = 0.01
-    collocation_ratio: int = 3
-    lambda_energy: float = 0.1
-    lambda_reg: float = 0.01
+    collocation_ratio: float = 1.0
+    lambda_phys: float = 0.3        # Physics coupling weight (NN↔JC)
+    lambda_jc_direct: float = 1.0    # Direct JC-to-data loss weight
 
     # JC parameter optimizer
     jc_optimizer: str = "sgd"       # "sgd" or "adam"
-    jc_lr: float = 1e-2             # JC learning rate (independent of NN lr)
+    jc_lr: float = 1e-1             # JC learning rate (independent of NN lr)
     jc_lr_final: float = 1e-4       # JC LR for cosine annealing in Phase 3
-    jc_momentum: float = 0.9        # SGD momentum (ignored if adam)
+    jc_momentum: float = 0.0        # SGD momentum (0 avoids oscillation from collocation noise)
     jc_grad_clip: float = 10.0      # Max gradient norm for JC delta params
 
+    # Collocation grid — on-trajectory interpolation with skewed early sampling
+    collocation_strain_floor: float = 0.05   # Exclude elastic region (engineering threshold)
+    collocation_strain_ceil_frac: float = 0.90  # Fraction of peak strain per test (exclude unloading)
+    collocation_early_strain: float = 0.20   # Upper bound of early dense-sampling region
+    collocation_early_frac: float = 0.50     # Fraction of points in early region [floor, early_strain]
+
     # Minimum stress threshold (MPa) — points below this are zeroed in w_point
+    # Logging interval — gradient norms, health rows, and CSV flush every N epochs
+    log_interval: int = 100
     min_stress_threshold: float = 10.0
 
     # Convergence criteria (checked every 100 epochs)
