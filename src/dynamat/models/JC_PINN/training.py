@@ -158,7 +158,8 @@ class JCPINNTrainer:
             if lambdas["phys"] > 0:
                 sigma_nn_col = self.network(self._col_eps, self._col_edot, self._col_Tstar)
                 sigma_jc_col = self.jc_layer(self._col_eps, self._col_edot, self._col_Tstar)
-                L_phys = compute_physics_loss(sigma_nn_col, sigma_jc_col)
+                # Detach NN: only JC receives gradient from L_phys (NN stays data-driven)
+                L_phys = compute_physics_loss(sigma_nn_col.detach(), sigma_jc_col)
 
             # --- Direct JC-to-data loss (valid window only) ---
             L_jc_direct = torch.tensor(0.0, device=self.device)
@@ -366,6 +367,10 @@ class JCPINNTrainer:
             if self.cfg.min_stress_threshold > 0:
                 below = np.abs(test.stress) < self.cfg.min_stress_threshold
                 w[below] = 0.0
+
+            # Zero out Tukey weight in elastic regime (ε < min_strain_threshold)
+            if self.cfg.min_strain_threshold > 0:
+                w[test.strain < self.cfg.min_strain_threshold] = 0.0
 
             # Specimen volume (for energy loss V_s scaling)
             V_s = test.specimen_volume_m3 if test.specimen_volume_m3 else 1.0

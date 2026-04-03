@@ -43,9 +43,14 @@ class TrainingConfig:
     collocation_early_frac: float = 0.50     # Fraction of points in early region [floor, early_strain]
 
     # Minimum stress threshold (MPa) — points below this are zeroed in w_point
+    min_stress_threshold: float = 10.0
+
+    # Elastic regime threshold — points with ε < this value are excluded from
+    # training (w_point zeroed) and replaced by σ = E·ε during prediction.
+    min_strain_threshold: float = 0.0  # 0.0 = disabled; typical value: 0.007
+
     # Logging interval — gradient norms, health rows, and CSV flush every N epochs
     log_interval: int = 100
-    min_stress_threshold: float = 10.0
 
     # Convergence criteria (checked every 100 epochs)
     convergence_check_interval: int = 100

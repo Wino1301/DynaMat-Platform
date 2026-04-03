@@ -116,6 +116,9 @@ class CalibrationDataset:
     # Reference strain rate (code constant, not from ontology)
     edot_ref: float = 1.0
 
+    # Elastic modulus (MPa, from ontology material card)
+    elastic_modulus: Optional[float] = None
+
     # Normalization ranges (computed from all passing tests)
     strain_range: Tuple[float, float] = (0.0, 1.0)
     strain_rate_range: Tuple[float, float] = (1.0, 1.0)
@@ -179,6 +182,7 @@ class CalibrationExperimentLoader:
         material_uri: str,
         quality_measurement_criteria: Optional[Dict[str, tuple]] = None,
         quality_assessment_criteria: Optional[Dict[str, bool]] = None,
+        batch_uris: Optional[List[str]] = None,
         edot_ref: float = 1.0,
         specimens_dir: Optional[Path] = None,
     ) -> CalibrationDataset:
@@ -198,6 +202,9 @@ class CalibrationExperimentLoader:
 
                     {"dyn:ValidForPlasticFlow": True, "dyn:BarrelingDetected": False}
 
+            batch_uris: Optional list of SpecimenBatchID URIs to filter by
+                (e.g. ``["dyn:Batch_SS316_002_PrintMachined"]``).  When provided,
+                only specimens linked to one of these batches are included.
             edot_ref: Reference strain rate (code constant, default 1.0 /s).
             specimens_dir: Override for specimen data directory.
         """
@@ -215,8 +222,13 @@ class CalibrationExperimentLoader:
         # 1. Load specimen TTL files into graph (filtered by material code)
         self._load_specimen_files(specimens_dir, material_code=material_code)
 
+        # Resolve batch URIs to full form
+        resolved_batch_uris = None
+        if batch_uris:
+            resolved_batch_uris = [self._resolve_uri(u) for u in batch_uris]
+
         # 2. Discover tests via SPARQL
-        test_rows = self._discover_tests(material_full)
+        test_rows = self._discover_tests(material_full, resolved_batch_uris)
         logger.info(f"Discovered {len(test_rows)} SHPB tests for {material_uri}")
 
         # 3. Extract material thermal properties
@@ -226,6 +238,7 @@ class CalibrationExperimentLoader:
         T_melt_K = converter.to_si(mat_props["melting_point"], 'unit:DEG_C')
         T_room_K = self.DEFAULT_T_ROOM
         material_name = mat_props.get("name", material_uri)
+        elastic_modulus_mpa = mat_props.get("elastic_modulus")  # MPa or None
 
         # 4. Resolve JC bounds (Level 2 → Level 1 fallback)
         jc_bounds = self._resolve_jc_bounds(material_full)
@@ -372,6 +385,7 @@ class CalibrationExperimentLoader:
             specific_heat=cp,
             melting_point=T_melt_K,
             T_room=T_room_K,
+            elastic_modulus=elastic_modulus_mpa,
             jc_bounds=jc_bounds,
             edot_ref=edot_ref,
             strain_range=strain_range,
@@ -425,12 +439,29 @@ class CalibrationExperimentLoader:
         logger.info(f"Loaded {count} specimen/test TTL files")
         return count
 
-    def _discover_tests(self, material_uri: str) -> List[Dict[str, Any]]:
-        """SPARQL: find all SHPB compression tests for a material."""
+    def _discover_tests(
+        self, material_uri: str, batch_uris: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
+        """SPARQL: find all SHPB compression tests for a material.
+
+        Args:
+            material_uri: Full material URI.
+            batch_uris: Optional list of full SpecimenBatchID URIs.
+                When provided, only specimens linked to one of these batches
+                are returned.
+        """
+        batch_clause = ""
+        if batch_uris:
+            values = " ".join(f"<{u}>" for u in batch_uris)
+            batch_clause = (
+                f"?specimen dyn:hasSpecimenBatchID ?batch .\n"
+                f"            VALUES ?batch {{ {values} }}"
+            )
         query = f"""
         SELECT ?specimen ?specimenId ?test ?testId WHERE {{
             ?specimen dyn:hasMaterial <{material_uri}> .
             ?specimen dyn:hasSHPBCompressionTest ?test .
+            {batch_clause}
             OPTIONAL {{ ?specimen dyn:hasSpecimenID ?specimenId }}
             OPTIONAL {{ ?test dyn:hasTestID ?testId }}
         }}
@@ -454,7 +485,7 @@ class CalibrationExperimentLoader:
         query applies the same COALESCE pattern used for specimen dimensions.
         """
         query = f"""
-        SELECT ?name ?density ?cp ?tmelt WHERE {{
+        SELECT ?name ?density ?cp ?tmelt ?emod WHERE {{
             <{material_uri}> dyn:hasMaterialName ?name .
 
             <{material_uri}> dyn:hasDensity ?dRaw .
@@ -468,18 +499,27 @@ class CalibrationExperimentLoader:
             <{material_uri}> dyn:hasMeltingPoint ?tmRaw .
             OPTIONAL {{ ?tmRaw qudt:numericValue ?tmQV }}
             BIND(COALESCE(?tmQV, ?tmRaw) AS ?tmelt)
+
+            OPTIONAL {{
+                <{material_uri}> dyn:hasElasticModulus ?emRaw .
+                OPTIONAL {{ ?emRaw qudt:numericValue ?emQV }}
+                BIND(COALESCE(?emQV, ?emRaw) AS ?emod)
+            }}
         }}
         """
         results = self.sparql.execute_query(query)
         if not results:
             raise ValueError(f"Material properties not found for {material_uri}")
         r = results[0]
-        return {
+        props = {
             "name": str(r["name"]),
             "density": self._to_float(r["density"]),       # g/cm³
             "specific_heat": self._to_float(r["cp"]),       # J/(kg·K)
             "melting_point": self._to_float(r["tmelt"]),    # °C
         }
+        if r.get("emod") is not None:
+            props["elastic_modulus"] = self._to_float(r["emod"])  # MPa
+        return props
 
     def _get_quality_measurements(self, test_uri: str) -> Dict[str, float]:
         """Fetch all DQV metric values from the ScienceTrustCard.

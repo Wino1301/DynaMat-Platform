@@ -161,13 +161,23 @@ def constitutive_predict(
     y0 = [0.0, Tstar_0]
     n_evals_counter = [0]
 
+    E_mpa = material.elastic_modulus  # MPa or None
+
+    def _elastic_cap(eps, sigma_model):
+        """σ = min(E·ε, σ_model)."""
+        if E_mpa is not None:
+            return min(E_mpa * max(eps, 0.0), sigma_model)
+        return sigma_model
+
     def rhs(t, y):
         eps, Tstar = y[0], y[1]
         Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)  # clamp
         edot_val = edot_fn(t)
 
         with torch.no_grad():
-            sigma_MPa = _query_nn_no_grad(network, eps, abs(edot_val), Tstar, device)
+            sigma_model = _query_nn_no_grad(network, max(eps, 1e-10), abs(edot_val), Tstar, device)
+
+        sigma_MPa = _elastic_cap(eps, sigma_model)
 
         sigma_Pa = sigma_MPa * MPa_to_Pa
         dTstar_dt = (
@@ -198,9 +208,10 @@ def constitutive_predict(
     stress_eval = np.empty(n_eval)
     with torch.no_grad():
         for i in range(n_eval):
-            stress_eval[i] = _query_nn_no_grad(
-                network, eps_eval[i], abs(edot_eval[i]), Tstar_eval[i], device,
+            sigma_model = _query_nn_no_grad(
+                network, max(eps_eval[i], 1e-10), abs(edot_eval[i]), Tstar_eval[i], device,
             )
+            stress_eval[i] = _elastic_cap(eps_eval[i], sigma_model)
 
     return ConstitutivePredictionResult(
         time=t_eval,
@@ -279,6 +290,7 @@ def shpb_predict(
 
     # Estimate specimen density from material
     rho_specimen = material.density
+    E_mpa = material.elastic_modulus  # MPa or None
 
     # State: y = [eps, T*]
     y0 = [0.0, 0.0]  # start at T_room, T* = 0
@@ -293,13 +305,19 @@ def shpb_predict(
         # Use previous edot for NN query (explicit stepping)
         edot_for_query = abs(edot_prev[0]) if abs(edot_prev[0]) > 1.0 else 1.0
 
-        # Query NN with tangent modulus (need autograd for E_tan)
-        sigma_MPa, E_tan_MPa = _query_nn_with_tangent(
-            network, max(eps, 1e-10), edot_for_query, Tstar, device,
-        )
-
-        # Clamp tangent modulus
-        E_tan_MPa = max(E_tan_MPa, 1.0)
+        # Elastic cap: use E directly for stress and tangent when E·ε < σ_model
+        if E_mpa is not None and E_mpa * max(eps, 0.0) < _query_nn_no_grad(
+            network, max(eps, 1e-10), edot_for_query, Tstar, device
+        ):
+            sigma_MPa = E_mpa * max(eps, 0.0)
+            E_tan_MPa = E_mpa
+        else:
+            # Query NN with tangent modulus (need autograd for E_tan)
+            sigma_MPa, E_tan_MPa = _query_nn_with_tangent(
+                network, max(eps, 1e-10), edot_for_query, Tstar, device,
+            )
+            # Clamp tangent modulus
+            E_tan_MPa = max(E_tan_MPa, 1.0)
 
         # Specimen wave speed and impedance
         c_s = math.sqrt(E_tan_MPa * MPa_to_Pa / rho_specimen)
@@ -357,11 +375,18 @@ def shpb_predict(
 
         eps_i = _incident_pulse(t, eps_i_max, T_pulse, pulse_shaper)
 
-        # Query NN using previous iteration's edot (same bootstrap as RHS)
-        sigma_MPa, E_tan_MPa = _query_nn_with_tangent(
-            network, max(eps, 1e-10), max(abs(edot_recon), 1.0), Tstar, device,
-        )
-        E_tan_MPa = max(E_tan_MPa, 1.0)
+        # Elastic cap or NN query (same logic as RHS)
+        edot_query = max(abs(edot_recon), 1.0)
+        if E_mpa is not None and E_mpa * max(eps, 0.0) < _query_nn_no_grad(
+            network, max(eps, 1e-10), edot_query, Tstar, device
+        ):
+            sigma_MPa = E_mpa * max(eps, 0.0)
+            E_tan_MPa = E_mpa
+        else:
+            sigma_MPa, E_tan_MPa = _query_nn_with_tangent(
+                network, max(eps, 1e-10), edot_query, Tstar, device,
+            )
+            E_tan_MPa = max(E_tan_MPa, 1.0)
 
         c_s = math.sqrt(E_tan_MPa * MPa_to_Pa / rho_specimen)
         Z_s = rho_specimen * c_s * specimen.area

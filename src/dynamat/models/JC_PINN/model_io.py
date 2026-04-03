@@ -21,6 +21,7 @@ class MaterialProperties:
     melting_point: float    # K
     T_room: float = 293.0   # K
     beta: float = 0.9       # Taylor-Quinney coefficient
+    elastic_modulus: Optional[float] = None  # MPa (for elastic regime)
 
 
 @dataclass
@@ -126,4 +127,5 @@ def material_from_dataset(dataset) -> MaterialProperties:
         specific_heat=dataset.specific_heat,
         melting_point=dataset.melting_point,
         T_room=dataset.T_room,
+        elastic_modulus=getattr(dataset, 'elastic_modulus', None),
     )

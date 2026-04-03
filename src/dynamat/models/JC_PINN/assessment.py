@@ -26,12 +26,14 @@ class ModelAssessor:
         device: Torch device.
     """
 
-    def __init__(self, network, jc_layer, dataset, output_dir, device="cpu"):
+    def __init__(self, network, jc_layer, dataset, output_dir, device="cpu",
+                 elastic_modulus=None):
         self.network = network
         self.jc_layer = jc_layer
         self.dataset = dataset
         self.output_dir = Path(output_dir)
         self.device = torch.device(device)
+        self.E_mpa = elastic_modulus  # MPa or None
 
         self.assessment_dir = self.output_dir / "assessment"
         self.residuals_dir = self.assessment_dir / "residuals"
@@ -57,6 +59,12 @@ class ModelAssessor:
 
             sigma_nn = self.network(eps, edot, Ts).cpu().numpy()
             sigma_jc = self.jc_layer(eps, edot, Ts).cpu().numpy()
+
+            # Elastic cap: σ = min(E·ε, σ_model)
+            if self.E_mpa is not None:
+                elastic = self.E_mpa * np.maximum(test.strain, 0.0)
+                sigma_nn = np.minimum(elastic, sigma_nn)
+                sigma_jc = np.minimum(elastic, sigma_jc)
 
             # Apply science window
             mask = w > 0

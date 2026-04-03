@@ -26,28 +26,50 @@ class SurfaceGenerator:
         device: Torch device.
     """
 
-    def __init__(self, network, jc_layer, output_dir, device="cpu"):
+    def __init__(self, network, jc_layer, output_dir, device="cpu",
+                 elastic_modulus=None):
         self.network = network
         self.jc_layer = jc_layer
         self.output_dir = Path(output_dir) / "surfaces"
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.device = torch.device(device)
+        self.E_mpa = elastic_modulus  # MPa or None
 
     def generate_all(
         self,
         eps_range=(0.0, 0.5),
         edot_range=(500.0, 5000.0),
         Tstar_range=(0.0, 0.3),
+        Tstar_ref=None,
+        tests=None,
     ):
-        """Generate all surface CSVs."""
-        self.generate_sigma_vs_eps(eps_range, edot_range)
-        self.generate_sigma_vs_edot(eps_range, edot_range)
+        """Generate all surface CSVs.
+
+        Args:
+            Tstar_ref: Reference T* for surface slices. If None, uses
+                       midpoint of Tstar_range.
+            tests: List of TestData objects for trajectory predictions.
+        """
+        if Tstar_ref is None:
+            Tstar_ref = (Tstar_range[0] + Tstar_range[1]) / 2
+        logger.info(f"Elastic modulus for surfaces: {self.E_mpa} MPa")
+        self.generate_sigma_vs_eps(eps_range, edot_range, Tstar_ref=Tstar_ref)
+        self.generate_sigma_vs_edot(eps_range, edot_range, Tstar_ref=Tstar_ref)
         self.generate_residual_surface(eps_range, edot_range, Tstar_range)
         self.generate_sensitivity(eps_range, edot_range, Tstar_range)
+        if tests is not None:
+            self.generate_trajectory_predictions(tests)
+
+    def _elastic_cap(self, eps: float, sigma_model: float) -> float:
+        """Apply elastic cap: σ = min(E·ε, σ_model)."""
+        if self.E_mpa is not None:
+            return min(self.E_mpa * max(eps, 0.0), sigma_model)
+        return sigma_model
 
     @torch.no_grad()
-    def generate_sigma_vs_eps(self, eps_range, edot_range, n_eps=200, n_rates=5):
-        """σ vs ε curves at fixed rates, T*=0."""
+    def generate_sigma_vs_eps(self, eps_range, edot_range, n_eps=200, n_rates=5,
+                               Tstar_ref=0.0):
+        """σ vs ε curves at fixed rates and reference T*."""
         eps_np = np.linspace(eps_range[0] + 1e-4, eps_range[1], n_eps)
         rates = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_rates)
 
@@ -57,23 +79,24 @@ class SurfaceGenerator:
             header = ["strain"] + [f"sigma_nn_{r:.0f}" for r in rates] + [f"sigma_jc_{r:.0f}" for r in rates]
             writer.writerow(header)
 
+            Ts_t = torch.tensor([Tstar_ref], dtype=torch.float32, device=self.device)
             for i, e in enumerate(eps_np):
                 row = [e]
+                eps_t = torch.tensor([e], dtype=torch.float32, device=self.device)
                 for r in rates:
-                    eps_t = torch.tensor([e], dtype=torch.float32, device=self.device)
                     edot_t = torch.tensor([r], dtype=torch.float32, device=self.device)
-                    Ts_t = torch.zeros(1, dtype=torch.float32, device=self.device)
-                    row.append(self.network(eps_t, edot_t, Ts_t).item())
+                    s_nn = self.network(eps_t, edot_t, Ts_t).item()
+                    row.append(self._elastic_cap(e, s_nn))
                 for r in rates:
-                    eps_t = torch.tensor([e], dtype=torch.float32, device=self.device)
                     edot_t = torch.tensor([r], dtype=torch.float32, device=self.device)
-                    Ts_t = torch.zeros(1, dtype=torch.float32, device=self.device)
-                    row.append(self.jc_layer(eps_t, edot_t, Ts_t).item())
+                    s_jc = self.jc_layer(eps_t, edot_t, Ts_t).item()
+                    row.append(self._elastic_cap(e, s_jc))
                 writer.writerow(row)
 
     @torch.no_grad()
-    def generate_sigma_vs_edot(self, eps_range, edot_range, n_strains=5, n_edot=50):
-        """σ vs ε̇ curves at fixed strains, T*=0."""
+    def generate_sigma_vs_edot(self, eps_range, edot_range, n_strains=5, n_edot=50,
+                                Tstar_ref=0.0):
+        """σ vs ε̇ curves at fixed strains and reference T*."""
         strains = np.linspace(eps_range[0] + 0.01, eps_range[1], n_strains)
         edots = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_edot)
 
@@ -83,17 +106,15 @@ class SurfaceGenerator:
             header = ["strain_rate"] + [f"sigma_nn_eps{e:.2f}" for e in strains] + [f"sigma_jc_eps{e:.2f}" for e in strains]
             writer.writerow(header)
 
+            Ts_t = torch.tensor([Tstar_ref], dtype=torch.float32, device=self.device)
             for ed in edots:
                 row = [ed]
+                edot_t = torch.tensor([ed], dtype=torch.float32, device=self.device)
                 for e in strains:
                     eps_t = torch.tensor([e], dtype=torch.float32, device=self.device)
-                    edot_t = torch.tensor([ed], dtype=torch.float32, device=self.device)
-                    Ts_t = torch.zeros(1, dtype=torch.float32, device=self.device)
                     row.append(self.network(eps_t, edot_t, Ts_t).item())
                 for e in strains:
                     eps_t = torch.tensor([e], dtype=torch.float32, device=self.device)
-                    edot_t = torch.tensor([ed], dtype=torch.float32, device=self.device)
-                    Ts_t = torch.zeros(1, dtype=torch.float32, device=self.device)
                     row.append(self.jc_layer(eps_t, edot_t, Ts_t).item())
                 writer.writerow(row)
 
@@ -155,3 +176,38 @@ class SurfaceGenerator:
                     grads_nn[0].item(), grads_nn[1].item(), grads_nn[2].item(),
                     grads_jc[0].item(), grads_jc[1].item(), grads_jc[2].item(),
                 ])
+
+    @torch.no_grad()
+    def generate_trajectory_predictions(self, tests):
+        """Evaluate NN and JC along each test's actual (ε, ε̇, T*) trajectory.
+
+        Args:
+            tests: List of TestData objects from CalibrationDataset.
+        """
+        path = self.output_dir / "trajectory_predictions.csv"
+        with open(path, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                "test_id", "strain", "strain_rate", "T_star",
+                "stress_obs", "sigma_nn", "sigma_jc", "w_point",
+            ])
+
+            for test in tests:
+                eps_t = torch.tensor(test.strain, dtype=torch.float32, device=self.device)
+                edot_t = torch.tensor(test.strain_rate, dtype=torch.float32, device=self.device)
+                Ts_t = torch.tensor(test.T_star, dtype=torch.float32, device=self.device)
+
+                sigma_nn_raw = self.network(eps_t, edot_t, Ts_t).cpu().numpy()
+                sigma_jc_raw = self.jc_layer(eps_t, edot_t, Ts_t).cpu().numpy()
+
+                for j in range(len(test.strain)):
+                    e = test.strain[j]
+                    writer.writerow([
+                        test.test_id, e, test.strain_rate[j],
+                        test.T_star[j], test.stress[j],
+                        self._elastic_cap(e, float(sigma_nn_raw[j])),
+                        self._elastic_cap(e, float(sigma_jc_raw[j])),
+                        test.w_point[j],
+                    ])
+
+        logger.info(f"Trajectory predictions: {len(tests)} tests → {path}")
