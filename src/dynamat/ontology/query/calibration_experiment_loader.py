@@ -2,9 +2,9 @@
 CalibrationExperimentLoader — loads SHPB test data for JC-PINN calibration.
 
 Discovers all SHPB compression tests for a given material via SPARQL,
-loads processed CSV data (including pre-computed ATR for T*), applies
-Tukey-window per-point weighting, and resolves JC parameter bounds
-from the 2-level ontology hierarchy.
+loads processed CSV data (including pre-computed ATR for T*), detects
+the plastic-flow loading window per test, and resolves JC parameter
+bounds from the 2-level ontology hierarchy.
 """
 
 import logging
@@ -16,7 +16,6 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from dynamat.config import config
-from dynamat.mechanical.shpb.core.tukey_window import TukeyWindow
 from dynamat.ontology.query.quantity_helpers import extract_numeric_value
 from dynamat.ontology.qudt import QUDTConverter
 
@@ -43,8 +42,16 @@ class TestData:
     strain_rate: np.ndarray     # /s   (true_strain_rate_3w)
     T_star: np.ndarray          # -    homologous temperature rise
 
-    # Per-point science-window weight (1.0 inside window, 0.0 outside)
+    # Per-point loading-window weight (1.0 inside window, 0.0 outside)
     w_point: np.ndarray
+
+    # Loading window boundaries (indices into the arrays)
+    loading_start: int = 0
+    loading_end: int = 0
+
+    # Assessment window (science window from DQV, or loading window fallback)
+    assessment_start: int = 0
+    assessment_end: int = 0
 
     # Per-test weight (placeholder — 1.0 until soft weighting exists)
     w_test: float = 1.0
@@ -152,11 +159,13 @@ class CalibrationExperimentLoader:
     TIME_COL_FALLBACK = "time"  # raw CSV or legacy exports
     ATR_COL = "adiabatic_temp_rise_1w"  # pre-computed ATR in Kelvin
 
-    # Default Tukey alpha when test TTL has no hasTukeyAlpha
-    DEFAULT_TUKEY_ALPHA = 0.75
-
     # Default room temperature (K) when not available from test
     DEFAULT_T_ROOM = 293.0
+
+    # Default loading-window stress-drop fraction: the window ends when
+    # stress drops below this fraction of peak stress (searching forward
+    # from the peak-stress index).
+    DEFAULT_STRESS_DROP_FRACTION = 0.80
 
     # Bounds property mapping: JC param name → ontology property on JCParameterBounds
     _BOUNDS_PROPS = {
@@ -185,6 +194,7 @@ class CalibrationExperimentLoader:
         batch_uris: Optional[List[str]] = None,
         edot_ref: float = 1.0,
         specimens_dir: Optional[Path] = None,
+        stress_drop_fraction: Optional[float] = None,
     ) -> CalibrationDataset:
         """Load all SHPB tests for *material_uri* and return a CalibrationDataset.
 
@@ -207,8 +217,13 @@ class CalibrationExperimentLoader:
                 only specimens linked to one of these batches are included.
             edot_ref: Reference strain rate (code constant, default 1.0 /s).
             specimens_dir: Override for specimen data directory.
+            stress_drop_fraction: Loading window ends when stress drops below
+                this fraction of peak stress (default 0.80).  Set to ``None``
+                to use the class default.
         """
         specimens_dir = specimens_dir or config.SPECIMENS_DIR
+        drop_frac = (stress_drop_fraction if stress_drop_fraction is not None
+                     else self.DEFAULT_STRESS_DROP_FRACTION)
 
         # QUDT converter for unit conversions (replaces hardcoded factors)
         converter = QUDTConverter(self.om.qudt_manager)
@@ -233,7 +248,7 @@ class CalibrationExperimentLoader:
 
         # 3. Extract material thermal properties
         mat_props = self._get_material_properties(material_full)
-        density_kgm3 = converter.to_si(mat_props["density"], 'unit:GM-PER-DeciM3')
+        density_kgm3 = converter.to_si(mat_props["density"], 'unit:GM-PER-CentiM3')
         cp = mat_props["specific_heat"]                     # J/(kg·K) — already SI
         T_melt_K = converter.to_si(mat_props["melting_point"], 'unit:DEG_C')
         T_room_K = self.DEFAULT_T_ROOM
@@ -313,9 +328,20 @@ class CalibrationExperimentLoader:
                 else:
                     T_star = np.zeros_like(atr_K)
 
-                # Per-point weighting from Tukey window
-                tukey_alpha = self._get_tukey_alpha(test_uri)
-                w_point = TukeyWindow(tukey_alpha).generate(len(stress))
+                # Detect loading window: START=time≥0, END=stress drops to X%
+                i_start, i_end = self._detect_loading_window(
+                    stress, time_s, drop_frac,
+                )
+                w_point = np.zeros(len(stress), dtype=np.float64)
+                w_point[i_start:i_end + 1] = 1.0
+
+                # Assessment window: science window from DQV if available,
+                # otherwise fall back to the loading window
+                sw = self._get_science_window(test_uri)
+                if sw is not None:
+                    a_start, a_end = sw
+                else:
+                    a_start, a_end = i_start, i_end
 
                 # Specimen volume (for energy loss)
                 vol_m3 = self._get_specimen_volume(specimen_uri)
@@ -335,6 +361,10 @@ class CalibrationExperimentLoader:
                     strain_rate=strain_rate,
                     T_star=T_star,
                     w_point=w_point,
+                    loading_start=i_start,
+                    loading_end=i_end,
+                    assessment_start=a_start,
+                    assessment_end=a_end,
                     w_test=1.0,
                     W_spec=W_spec,
                     E_bal=1.0,
@@ -360,11 +390,17 @@ class CalibrationExperimentLoader:
             f"Loaded {len(tests)}/{len(test_rows)} tests for {material_name}"
         )
 
-        # Compute normalization ranges across all included tests
+        # Compute normalization ranges across loading-window data only
         if tests:
-            all_strain = np.concatenate([t.strain for t in tests])
-            all_rate = np.concatenate([t.strain_rate for t in tests])
-            all_Tstar = np.concatenate([t.T_star for t in tests])
+            all_strain = np.concatenate([
+                t.strain[t.w_point > 0] for t in tests
+            ])
+            all_rate = np.concatenate([
+                t.strain_rate[t.w_point > 0] for t in tests
+            ])
+            all_Tstar = np.concatenate([
+                t.T_star[t.w_point > 0] for t in tests
+            ])
             strain_range = (float(np.min(all_strain)), float(np.max(all_strain)))
             strain_rate_range = (
                 float(np.min(np.abs(all_rate[all_rate != 0]))) if np.any(all_rate != 0) else 1.0,
@@ -653,23 +689,70 @@ class CalibrationExperimentLoader:
 
         return (True, None, metrics, annotations)
 
-    def _get_tukey_alpha(self, test_uri: str) -> float:
-        """Get the Tukey window alpha from the test TTL.
+    @staticmethod
+    def _detect_loading_window(
+        stress: np.ndarray,
+        time_s: np.ndarray,
+        stress_drop_fraction: float = 0.80,
+    ) -> Tuple[int, int]:
+        """Detect the plastic-flow loading window for a single test.
 
-        Falls back to ``DEFAULT_TUKEY_ALPHA`` if not present.
+        START: first index where time >= 0 (windowed data may start negative).
+        END:   from peak stress, search forward to find where stress drops
+               below ``stress_drop_fraction * peak_stress``.
+
+        Falls back to (0, N-1) if detection fails.
+
+        Returns:
+            (i_start, i_end) — inclusive index bounds.
+        """
+        n = len(stress)
+        if n == 0:
+            return (0, 0)
+
+        # START: first index where time >= 0
+        i_start = 0
+        nonneg = np.where(time_s >= 0.0)[0]
+        if len(nonneg) > 0:
+            i_start = int(nonneg[0])
+
+        # Peak stress index
+        i_max_stress = int(np.argmax(stress))
+
+        # END: forward search from peak stress for the drop threshold
+        threshold = stress_drop_fraction * stress[i_max_stress]
+        i_end = n - 1  # fallback: keep everything
+        for j in range(i_max_stress, n):
+            if stress[j] < threshold:
+                i_end = max(j - 1, i_max_stress)  # one before the drop
+                break
+
+        # Ensure i_end >= i_start
+        if i_end < i_start:
+            i_end = n - 1
+
+        return (i_start, i_end)
+
+    def _get_science_window(self, test_uri: str) -> Optional[Tuple[int, int]]:
+        """Read hasScienceWindowStart/End from the ScienceTrustCard.
+
+        Returns:
+            ``(start_idx, end_idx)`` if both are present, else ``None``.
         """
         query = f"""
-        SELECT ?alpha WHERE {{
-            <{test_uri}> dyn:hasTukeyAlpha ?alpha .
+        SELECT ?sw_start ?sw_end WHERE {{
+            <{test_uri}> dyn:hasScienceTrustCard ?card .
+            ?card dyn:hasScienceWindowStart ?sw_start .
+            ?card dyn:hasScienceWindowEnd ?sw_end .
         }}
         """
         results = self.sparql.execute_query(query)
         if results:
             try:
-                return float(results[0]["alpha"])
+                return (int(results[0]["sw_start"]), int(results[0]["sw_end"]))
             except (ValueError, KeyError):
                 pass
-        return self.DEFAULT_TUKEY_ALPHA
+        return None
 
     def _resolve_csv_path(
         self, test_uri: str, specimen_id: str, specimens_dir: Path
