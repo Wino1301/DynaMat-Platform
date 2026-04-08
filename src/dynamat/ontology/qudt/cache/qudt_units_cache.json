@@ -975,8 +975,8 @@
       "symbol": "\u00b0C",
       "label": "degree Celsius",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/MeltingPoint",
-        "http://qudt.org/vocab/quantitykind/Temperature"
+        "http://qudt.org/vocab/quantitykind/Temperature",
+        "http://qudt.org/vocab/quantitykind/MeltingPoint"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 273.15
@@ -1026,8 +1026,8 @@
       "symbol": "\u00b0F",
       "label": "Degree Fahrenheit",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/MeltingPoint",
-        "http://qudt.org/vocab/quantitykind/Temperature"
+        "http://qudt.org/vocab/quantitykind/Temperature",
+        "http://qudt.org/vocab/quantitykind/MeltingPoint"
       ],
       "conversion_multiplier": 0.5555555555555556,
       "conversion_offset": 459.67
@@ -1067,9 +1067,9 @@
       "symbol": "\u00b0R",
       "label": "Degree Rankine",
       "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/MeltingPoint",
-        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature",
-        "http://qudt.org/vocab/quantitykind/Temperature"
+        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature"
       ],
       "conversion_multiplier": 0.5555555555555556,
       "conversion_offset": 0.0
@@ -2602,9 +2602,9 @@
       "symbol": "K",
       "label": "kelvin",
       "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/MeltingPoint",
-        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature",
-        "http://qudt.org/vocab/quantitykind/Temperature"
+        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -4501,8 +4501,8 @@
       "symbol": "m\u00b0C",
       "label": "Millidegree Celsius",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/MeltingPoint",
-        "http://qudt.org/vocab/quantitykind/Temperature"
+        "http://qudt.org/vocab/quantitykind/Temperature",
+        "http://qudt.org/vocab/quantitykind/MeltingPoint"
       ],
       "conversion_multiplier": 0.001,
       "conversion_offset": 273150.0
@@ -4953,8 +4953,8 @@
       "symbol": "#",
       "label": "Number",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
-        "http://qudt.org/vocab/quantitykind/Dimensionless"
+        "http://qudt.org/vocab/quantitykind/Dimensionless",
+        "http://qudt.org/vocab/quantitykind/DimensionlessRatio"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
@@ -6087,9 +6087,9 @@
       "symbol": "plancktemperature",
       "label": "PlanckTemperature",
       "quantity_kinds": [
+        "http://qudt.org/vocab/quantitykind/Temperature",
         "http://qudt.org/vocab/quantitykind/MeltingPoint",
-        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature",
-        "http://qudt.org/vocab/quantitykind/Temperature"
+        "http://qudt.org/vocab/quantitykind/ThermodynamicTemperature"
       ],
       "conversion_multiplier": 1.416784e+32,
       "conversion_offset": 0.0
@@ -6719,8 +6719,8 @@
       "symbol": "\u4e00",
       "label": "Unitless",
       "quantity_kinds": [
-        "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
-        "http://qudt.org/vocab/quantitykind/Dimensionless"
+        "http://qudt.org/vocab/quantitykind/Dimensionless",
+        "http://qudt.org/vocab/quantitykind/DimensionlessRatio"
       ],
       "conversion_multiplier": 1.0,
       "conversion_offset": 0.0
