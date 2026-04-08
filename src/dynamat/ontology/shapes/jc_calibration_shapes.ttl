@@ -191,12 +191,20 @@ dyn:JCCalibrationActivityShape a sh:NodeShape ;
 
     sh:property [
         sh:path dyn:hasMethod ;
-        sh:datatype xsd:string ;
+        sh:class dyn:CalibrationMethod ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:in ("PINN" "SimplifiedFit") ;
         sh:name "Method" ;
-        sh:description "Calibration method: PINN or SimplifiedFit" ;
+        sh:description "Calibration method individual (e.g., dyn:PINN, dyn:SimplifiedFit)" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasHyperparameterConfig ;
+        sh:class dyn:HyperparameterConfig ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Hyperparameter Config" ;
+        sh:description "Method-specific training/optimization configuration" ;
     ] ;
 
     sh:property [
@@ -325,6 +333,36 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         sh:minExclusive 0 ;
         sh:name "FBC Sigmoid Width" ;
         sh:description "Width of FBC sigmoid weighting function (must be positive)" ;
+    ] ;
+
+    # ── Data Window Properties (optional, validated when present) ──
+
+    sh:property [
+        sh:path dyn:hasMinStressThreshold ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Min Stress Threshold" ;
+        sh:description "Minimum stress threshold in MPa (non-negative)" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasMinStrainThreshold ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Min Strain Threshold" ;
+        sh:description "Minimum strain threshold (non-negative, 0.0 to disable)" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasStressDropFraction ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:maxInclusive 1 ;
+        sh:name "Stress Drop Fraction" ;
+        sh:description "Loading window drop fraction (0, 1]" ;
     ] ;
 
     # Cross-field constraint: upper > lower
@@ -524,4 +562,191 @@ dyn:JCParameterBoundsShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:name "Thermal Softening Coefficient Bounds (m)" ;
         sh:description "Bounds for Johnson-Cook m parameter" ;
+    ] .
+
+
+#################################################################
+#    6. PINNHyperparameterConfigShape
+#################################################################
+
+dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
+    sh:targetClass dyn:PINNHyperparameterConfig ;
+    rdfs:comment "Validates PINN training hyperparameter configuration" ;
+
+    # Required properties
+    sh:property [
+        sh:path dyn:hasNetworkType ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ("mlp" "separable") ;
+        sh:name "Network Type" ;
+        sh:description "Network architecture: mlp or separable" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasMaxEpochs ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Max Epochs" ;
+        sh:description "Maximum training epochs (must be positive)" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasLearningRateInitial ;
+        sh:datatype xsd:double ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Initial Learning Rate" ;
+        sh:description "Initial NN learning rate (must be positive)" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasLambdaPhysics ;
+        sh:datatype xsd:double ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Lambda Physics" ;
+        sh:description "Physics coupling weight (non-negative)" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasSeed ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Random Seed" ;
+        sh:description "Random seed for reproducibility" ;
+    ] ;
+
+    # Optional properties with value constraints
+    sh:property [
+        sh:path dyn:hasPhase1Epochs ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Phase 1 Epochs" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasPhase2Start ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Phase 2 Start" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasPhase2End ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Phase 2 End" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasLearningRateFinal ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Final Learning Rate" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasLambdaJCDirect ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Lambda JC Direct" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasLambdaPhysicsOff ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Lambda Physics Off-Trajectory" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasLambdaBound ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Lambda Bound" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasEMAAlpha ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:maxExclusive 1 ;
+        sh:name "EMA Alpha" ;
+        sh:description "EMA smoothing factor must be in (0, 1)" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasJCGradientClip ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "JC Gradient Clip" ;
+        sh:description "Must be positive" ;
+    ] .
+
+
+#################################################################
+#    7. SimplifiedFitHyperparameterConfigShape
+#################################################################
+
+dyn:SimplifiedFitHyperparameterConfigShape a sh:NodeShape ;
+    sh:targetClass dyn:SimplifiedFitHyperparameterConfig ;
+    rdfs:comment "Validates simplified fit optimizer configuration" ;
+
+    sh:property [
+        sh:path dyn:hasOptimizerMethod ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:in ("trf" "lm" "dogbox") ;
+        sh:name "Optimizer Method" ;
+        sh:description "scipy least_squares method: trf, lm, or dogbox" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasFTol ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Function Tolerance" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasXTol ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Variable Tolerance" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasGTol ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Gradient Tolerance" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasMaxFunctionEvaluations ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Max Function Evaluations" ;
+        sh:description "0 means unlimited" ;
     ] .

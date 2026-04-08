@@ -15,12 +15,25 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 26 individuals:
+# 28 individuals:
+#   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
 #   - 4 DQV Dimensions (quality assessment categories)
 #   - 12 DQV Metrics (9 single-run + 3 ensemble)
 #   - 7 SeriesType individuals (PINN output series)
 #   - 3 JCParameterBounds instances (Level 1 + Level 2 bounds)
 # =============================================================================
+
+#################################################################
+#    CalibrationMethod Individuals (2)
+#################################################################
+
+dyn:PINN rdf:type owl:NamedIndividual, dyn:CalibrationMethod ;
+    rdfs:label "PINN"@en ;
+    rdfs:comment "Physics-Informed Neural Network calibration using 3-phase curriculum training with simultaneous NN and JC parameter optimization."@en .
+
+dyn:SimplifiedFit rdf:type owl:NamedIndividual, dyn:CalibrationMethod ;
+    rdfs:label "Simplified Fit"@en ;
+    rdfs:comment "Standard nonlinear least-squares fit via scipy trust-region-reflective algorithm. Faster baseline without neural network."@en .
 
 #################################################################
 #    DQV Dimensions (4)

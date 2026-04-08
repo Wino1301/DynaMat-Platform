@@ -14,11 +14,11 @@
 # =============================================================================
 # JC CALIBRATION CLASS PROPERTIES
 # For DynaMat Platform - JC-PINN Calibration Ontology
-# 7 classes + 21 properties for Johnson-Cook constitutive model calibration
+# 8 classes + 25 properties for Johnson-Cook constitutive model calibration
 #
 # Classes: CalibrationActivity, JCCalibrationActivity, JCParameterCard,
 #          JCParameterBounds, CalibrationConfig, EnsembleCalibrationActivity,
-#          EnsembleParameterCard
+#          EnsembleParameterCard, CalibrationMethod
 #
 # Reused properties (NOT defined here):
 #   - 5 JC params (hasYieldStrength, etc.) — domain-free in material_class.ttl
@@ -26,6 +26,10 @@
 #   - dyn:hasAnalysisFile, dyn:hasDataSeries — in data_series_class.ttl
 #   - prov:used, prov:generated, prov:wasGeneratedBy, etc. — PROV-O
 #   - dqv:hasQualityMeasurement, dqv:isMeasurementOf, etc. — W3C DQV
+#
+# Hyperparameter classes defined separately in hyperparameter_config_class.ttl:
+#   - HyperparameterConfig (base), PINNHyperparameterConfig,
+#     SimplifiedFitHyperparameterConfig
 # =============================================================================
 
 #################################################################
@@ -64,15 +68,23 @@ dyn:EnsembleParameterCard rdf:type owl:Class ;
     rdfs:label "Ensemble Parameter Card"@en ;
     rdfs:comment "Consensus JC parameters from ensemble of seed runs. Also a prov:Collection whose members are per-seed JCParameterCards."@en .
 
+dyn:CalibrationMethod rdf:type owl:Class ;
+    rdfs:label "Calibration Method"@en ;
+    rdfs:comment "Extensible registry of constitutive model calibration methods. Individuals: PINN, SimplifiedFit, future methods (Zerilli-Armstrong, PTW, etc.)."@en .
+
 #################################################################
 #    Properties — CalibrationActivity (shared)
 #################################################################
 
-dyn:hasMethod rdf:type owl:DatatypeProperty ;
+dyn:hasMethod rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationActivity ;
-    rdfs:range xsd:string ;
+    rdfs:range dyn:CalibrationMethod ;
     rdfs:label "Method"@en ;
-    rdfs:comment "Calibration method identifier: 'PINN' or 'SimplifiedFit'."@en .
+    gui:hasDisplayName "Calibration Method" ;
+    gui:hasFormGroup "Method" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Calibration method used for this run. Points to a CalibrationMethod individual (e.g., dyn:PINN, dyn:SimplifiedFit)."@en .
 
 dyn:hasCalibrationConfig rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationActivity ;
@@ -84,7 +96,17 @@ dyn:usedJCBounds rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:CalibrationActivity ;
     rdfs:range dyn:JCParameterBounds ;
     rdfs:label "JC Bounds"@en ;
+    gui:hasDisplayName "Parameter Bounds" ;
+    gui:hasFormGroup "Method" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
     rdfs:comment "JCParameterBounds instance used for sigmoid parameter constraints during optimization."@en .
+
+dyn:hasHyperparameterConfig rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationActivity ;
+    rdfs:range dyn:HyperparameterConfig ;
+    rdfs:label "Hyperparameter Config"@en ;
+    rdfs:comment "Method-specific training/optimization configuration. Points to a PINNHyperparameterConfig or SimplifiedFitHyperparameterConfig instance."@en .
 
 #################################################################
 #    Properties — JCParameterCard
@@ -94,18 +116,32 @@ dyn:forMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:JCParameterCard ;
     rdfs:range dyn:Material ;
     rdfs:label "For Material"@en ;
+    gui:hasDisplayName "Material" ;
+    gui:hasFormGroup "Results" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    gui:isReadOnly true ;
     rdfs:comment "Material that these Johnson-Cook parameters describe."@en .
 
 dyn:hasSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:JCParameterCard ;
     rdfs:range xsd:integer ;
     rdfs:label "Random Seed"@en ;
-    rdfs:comment "Random seed used for this calibration run (ensures reproducibility)."@en .
+    gui:hasDisplayName "Random Seed" ;
+    gui:hasFormGroup "Results" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
+    gui:isReadOnly true ;
+    rdfs:comment "Random seed used for this calibration run (ensures reproducibility). Domain-free — used on both JCParameterCard and PINNHyperparameterConfig. SHACL enforces per-class."@en .
 
 dyn:hasIdentifiabilityFlag_M rdf:type owl:DatatypeProperty ;
     rdfs:domain dyn:JCParameterCard ;
     rdfs:range xsd:string ;
     rdfs:label "Identifiability Flag (m)"@en ;
+    gui:hasDisplayName "m Identifiability" ;
+    gui:hasFormGroup "Results" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 3 ;
+    gui:isReadOnly true ;
     rdfs:comment "Identifiability flag for thermal softening exponent m: 'identified', 'prior_dominated', or 'unidentifiable'."@en .
 
 dyn:hasApplicabilityCondition rdf:type owl:ObjectProperty ;
@@ -118,65 +154,142 @@ dyn:supersedes rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:JCParameterCard ;
     rdfs:range dyn:JCParameterCard ;
     rdfs:label "Supersedes"@en ;
+    gui:hasDisplayName "Supersedes" ;
+    gui:hasFormGroup "Provenance" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 1 ;
+    gui:isReadOnly true ;
     rdfs:comment "Links to the parameter card that this card replaces (versioning chain)."@en .
 
 #################################################################
 #    Properties — CalibrationConfig
 #################################################################
 
+# ── Exclusion Thresholds (hard gates) ──
+
 dyn:hasFBCThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:double ;
     rdfs:label "FBC Threshold"@en ;
+    gui:hasDisplayName "FBC Threshold" ;
+    gui:hasFormGroup "ExclusionThresholds" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
     rdfs:comment "Force Balance Criterion threshold (0-1). Tests below this are excluded from training."@en .
 
 dyn:hasCCCThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:double ;
     rdfs:label "CCC Threshold"@en ;
+    gui:hasDisplayName "CCC Threshold" ;
+    gui:hasFormGroup "ExclusionThresholds" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
     rdfs:comment "Concordance Correlation Coefficient threshold (0-1). Minimum acceptable fit quality."@en .
 
 dyn:hasBIThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:double ;
     rdfs:label "BI Threshold"@en ;
-    rdfs:comment "Bias Index threshold. Maximum acceptable systematic bias."@en .
+    gui:hasDisplayName "BI Threshold" ;
+    gui:hasFormGroup "ExclusionThresholds" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Barreling Index threshold. Maximum acceptable value."@en .
 
 dyn:hasKEIThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:double ;
     rdfs:label "KEI Threshold"@en ;
+    gui:hasDisplayName "KEI Threshold" ;
+    gui:hasFormGroup "ExclusionThresholds" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 4 ;
     rdfs:comment "Kinetic Energy Index threshold (0-1). Maximum acceptable kinetic energy ratio."@en .
 
 dyn:hasISCThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:double ;
     rdfs:label "ISC Threshold"@en ;
-    rdfs:comment "Integral of Stress Comparison threshold (0-1). Minimum acceptable stress integral match."@en .
+    gui:hasDisplayName "ISC Threshold" ;
+    gui:hasFormGroup "ExclusionThresholds" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Inertia Stress Correction threshold (0-1). Maximum acceptable stress correction magnitude."@en .
+
+# ── Weighting Parameters (soft, per-point) ──
 
 dyn:hasScienceWindowLower rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:double ;
     rdfs:label "Science Window Lower"@en ;
-    rdfs:comment "Lower bound of the science window for valid strain range."@en .
+    gui:hasDisplayName "Science Window Lower" ;
+    gui:hasFormGroup "WeightingParameters" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Lower bound of the science window as fraction of peak stress."@en .
 
 dyn:hasScienceWindowUpper rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:double ;
     rdfs:label "Science Window Upper"@en ;
-    rdfs:comment "Upper bound of the science window for valid strain range."@en .
+    gui:hasDisplayName "Science Window Upper" ;
+    gui:hasFormGroup "WeightingParameters" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Upper bound of the science window as fraction of peak stress."@en .
 
 dyn:hasFBCSigmoidCenter rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:double ;
     rdfs:label "FBC Sigmoid Center"@en ;
+    gui:hasDisplayName "FBC Sigmoid Center" ;
+    gui:hasFormGroup "WeightingParameters" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 3 ;
     rdfs:comment "Center point of the sigmoid weighting function applied to FBC scores."@en .
 
 dyn:hasFBCSigmoidWidth rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:double ;
     rdfs:label "FBC Sigmoid Width"@en ;
+    gui:hasDisplayName "FBC Sigmoid Width" ;
+    gui:hasFormGroup "WeightingParameters" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 4 ;
     rdfs:comment "Width of the sigmoid weighting function applied to FBC scores. Must be positive."@en .
+
+# ── Data Window Parameters (shared across all calibration methods) ──
+
+dyn:hasMinStressThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Min Stress Threshold"@en ;
+    gui:hasDisplayName "Min Stress Threshold (MPa)" ;
+    gui:hasFormGroup "DataWindow" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Minimum stress threshold in MPa. Points below this value are zeroed in w_point (excluded from training)."@en .
+
+dyn:hasMinStrainThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Min Strain Threshold"@en ;
+    gui:hasDisplayName "Min Strain Threshold" ;
+    gui:hasFormGroup "DataWindow" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Minimum strain threshold. Points below this value are excluded from training (elastic regime). Set to 0.0 to disable."@en .
+
+dyn:hasStressDropFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Loading Window Drop Fraction"@en ;
+    gui:hasDisplayName "Loading Window Drop Fraction" ;
+    gui:hasFormGroup "DataWindow" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Loading window end point: fraction of peak stress where unloading begins. Forward search from peak to where stress drops to this fraction. Default 0.80."@en .
 
 #################################################################
 #    Properties — JCParameterBounds
@@ -202,6 +315,10 @@ dyn:hasEnsembleSize rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:EnsembleCalibrationActivity ;
     rdfs:range xsd:integer ;
     rdfs:label "Ensemble Size"@en ;
+    gui:hasDisplayName "Number of Seeds" ;
+    gui:hasFormGroup "EnsembleConfig" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
     rdfs:comment "Number of single-seed calibration runs in this ensemble."@en .
 
 #################################################################

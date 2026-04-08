@@ -1,0 +1,463 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# HYPERPARAMETER CONFIG CLASS PROPERTIES
+# For DynaMat Platform - Calibration Hyperparameter Ontology
+#
+# 3 classes + 39 properties for method-specific calibration configuration
+#
+# Classes: HyperparameterConfig (base),
+#          PINNHyperparameterConfig (34 properties),
+#          SimplifiedFitHyperparameterConfig (5 properties)
+#
+# Extensible: future constitutive models add their own subclass of
+# HyperparameterConfig with method-specific properties.
+# =============================================================================
+
+#################################################################
+#    Classes
+#################################################################
+
+dyn:HyperparameterConfig rdf:type owl:Class ;
+    rdfs:label "Hyperparameter Config"@en ;
+    rdfs:comment "Base class for method-specific training and optimization configuration. Subclasses define properties for each calibration method (PINN, SimplifiedFit, etc.)."@en .
+
+dyn:PINNHyperparameterConfig rdf:type owl:Class ;
+    rdfs:subClassOf dyn:HyperparameterConfig ;
+    rdfs:label "PINN Hyperparameter Config"@en ;
+    rdfs:comment "Training hyperparameters for Physics-Informed Neural Network calibration. Maps 1:1 to TrainingConfig dataclass in models/JC_PINN/config.py."@en .
+
+dyn:SimplifiedFitHyperparameterConfig rdf:type owl:Class ;
+    rdfs:subClassOf dyn:HyperparameterConfig ;
+    rdfs:label "Simplified Fit Hyperparameter Config"@en ;
+    rdfs:comment "Optimizer settings for standard nonlinear least-squares calibration via scipy trust-region-reflective."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — Architecture (groupOrder 1)
+#################################################################
+
+dyn:hasNetworkType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "Network Type"@en ;
+    gui:hasDisplayName "Network Type" ;
+    gui:hasFormGroup "Architecture" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    gui:hasValidValues "mlp,separable" ;
+    rdfs:comment "Neural network architecture: 'mlp' (standard MLP) or 'separable' (1D branches + coupling network)."@en .
+
+dyn:hasHiddenDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "Hidden Dimensions"@en ;
+    gui:hasDisplayName "Hidden Dimensions" ;
+    gui:hasFormGroup "Architecture" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Comma-separated hidden layer widths for MLP (e.g., '64,64,64'). Each value is the number of neurons in that hidden layer."@en .
+
+dyn:hasActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "Activation"@en ;
+    gui:hasDisplayName "Activation Function" ;
+    gui:hasFormGroup "Architecture" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 3 ;
+    gui:hasValidValues "tanh,relu,silu" ;
+    rdfs:comment "Hidden layer activation function."@en .
+
+dyn:hasOutputActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "Output Activation"@en ;
+    gui:hasDisplayName "Output Activation" ;
+    gui:hasFormGroup "Architecture" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 4 ;
+    gui:hasValidValues "softplus,relu" ;
+    rdfs:comment "Output layer activation function. Softplus enforces strictly positive stress predictions."@en .
+
+dyn:hasSeparableBranchDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "Separable Branch Dims"@en ;
+    gui:hasDisplayName "Separable Branch Dims" ;
+    gui:hasFormGroup "Architecture" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Comma-separated hidden dimensions for each 1D branch in separable network (e.g., '32,32'). Only used when network_type='separable'."@en .
+
+dyn:hasSeparableCouplingDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "Separable Coupling Dims"@en ;
+    gui:hasDisplayName "Separable Coupling Dims" ;
+    gui:hasFormGroup "Architecture" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 6 ;
+    rdfs:comment "Comma-separated hidden dimensions for the coupling network in separable architecture (e.g., '16,16'). Only used when network_type='separable'."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — Curriculum (groupOrder 2)
+#################################################################
+
+dyn:hasPhase1Epochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Phase 1 Epochs"@en ;
+    gui:hasDisplayName "Phase 1 Epochs" ;
+    gui:hasFormGroup "Curriculum" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Number of epochs for Phase 1 (data-only warm-up, no physics coupling)."@en .
+
+dyn:hasPhase2Start rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Phase 2 Start"@en ;
+    gui:hasDisplayName "Phase 2 Start Epoch" ;
+    gui:hasFormGroup "Curriculum" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Epoch at which Phase 2 (physics ramp) begins."@en .
+
+dyn:hasPhase2End rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Phase 2 End"@en ;
+    gui:hasDisplayName "Phase 2 End Epoch" ;
+    gui:hasFormGroup "Curriculum" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Epoch at which Phase 2 (physics ramp) ends and Phase 3 begins."@en .
+
+dyn:hasMaxEpochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Max Epochs"@en ;
+    gui:hasDisplayName "Max Epochs" ;
+    gui:hasFormGroup "Curriculum" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Maximum number of training epochs (total across all phases)."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — NN Optimizer (groupOrder 3)
+#################################################################
+
+dyn:hasLearningRateInitial rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Initial Learning Rate"@en ;
+    gui:hasDisplayName "Initial Learning Rate" ;
+    gui:hasFormGroup "NNOptimizer" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Initial learning rate for the NN optimizer (Adam)."@en .
+
+dyn:hasLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Final Learning Rate"@en ;
+    gui:hasDisplayName "Final Learning Rate" ;
+    gui:hasFormGroup "NNOptimizer" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Final learning rate for cosine annealing in Phase 3."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — JC Optimizer (groupOrder 4)
+#################################################################
+
+dyn:hasJCOptimizer rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "JC Optimizer"@en ;
+    gui:hasDisplayName "JC Optimizer" ;
+    gui:hasFormGroup "JCOptimizer" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 1 ;
+    gui:hasValidValues "sgd,adam" ;
+    rdfs:comment "Optimizer for JC parameter layer: 'sgd' (recommended, avoids oscillation) or 'adam'."@en .
+
+dyn:hasJCLearningRate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "JC Learning Rate"@en ;
+    gui:hasDisplayName "JC Learning Rate" ;
+    gui:hasFormGroup "JCOptimizer" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Initial learning rate for JC parameter optimizer (independent of NN lr)."@en .
+
+dyn:hasJCLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "JC Learning Rate Final"@en ;
+    gui:hasDisplayName "JC LR Final" ;
+    gui:hasFormGroup "JCOptimizer" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Final JC learning rate for cosine annealing in Phase 3."@en .
+
+dyn:hasJCMomentum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "JC Momentum"@en ;
+    gui:hasDisplayName "JC Momentum" ;
+    gui:hasFormGroup "JCOptimizer" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "SGD momentum for JC parameter optimizer. 0.0 recommended to avoid oscillation from collocation noise."@en .
+
+dyn:hasJCGradientClip rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "JC Gradient Clip"@en ;
+    gui:hasDisplayName "JC Gradient Clip" ;
+    gui:hasFormGroup "JCOptimizer" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Maximum gradient norm for JC delta parameters."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — Loss Weights (groupOrder 5)
+#################################################################
+
+dyn:hasEMAAlpha rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "EMA Alpha"@en ;
+    gui:hasDisplayName "EMA Alpha" ;
+    gui:hasFormGroup "LossWeights" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Exponential moving average smoothing factor for loss normalization."@en .
+
+dyn:hasLambdaPhysics rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Lambda Physics"@en ;
+    gui:hasDisplayName "Lambda Physics (on-trajectory)" ;
+    gui:hasFormGroup "LossWeights" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Weight for on-trajectory physics coupling loss (NN to JC agreement)."@en .
+
+dyn:hasLambdaJCDirect rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Lambda JC Direct"@en ;
+    gui:hasDisplayName "Lambda JC Direct" ;
+    gui:hasFormGroup "LossWeights" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Weight for direct JC-to-data loss (gives JC parameters direct gradient signal)."@en .
+
+dyn:hasLambdaPhysicsOff rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Lambda Physics Off-Trajectory"@en ;
+    gui:hasDisplayName "Lambda Physics (off-trajectory)" ;
+    gui:hasFormGroup "LossWeights" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Weight for off-trajectory NN-to-JC regularization (Phase 3 only). Regularizes NN toward JC's smooth form where data doesn't constrain it."@en .
+
+dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Lambda Bound"@en ;
+    gui:hasDisplayName "Lambda Bound Penalty" ;
+    gui:hasFormGroup "LossWeights" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Weight for soft-wall penalty on JC params near sigmoid bounds (Phase 2+)."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — Collocation (groupOrder 6)
+#################################################################
+
+dyn:hasCollocationRatio rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Collocation Ratio"@en ;
+    gui:hasDisplayName "Collocation Ratio" ;
+    gui:hasFormGroup "Collocation" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "On-trajectory collocation points per test relative to test length."@en .
+
+dyn:hasCollocationEarlyStrain rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Collocation Early Strain"@en ;
+    gui:hasDisplayName "Collocation Early Strain" ;
+    gui:hasFormGroup "Collocation" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Upper bound of early dense-sampling region as fraction of strain range."@en .
+
+dyn:hasCollocationEarlyFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Collocation Early Fraction"@en ;
+    gui:hasDisplayName "Collocation Early Fraction" ;
+    gui:hasFormGroup "Collocation" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Fraction of collocation points concentrated in the early strain region."@en .
+
+dyn:hasOffTrajectoryNPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Off-Trajectory N Points"@en ;
+    gui:hasDisplayName "Off-Trajectory Points" ;
+    gui:hasFormGroup "Collocation" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Number of independent (eps, edot, T*) draws for off-trajectory NN surface regularization."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — Convergence (groupOrder 7)
+#################################################################
+
+dyn:hasConvergenceCheckInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Convergence Check Interval"@en ;
+    gui:hasDisplayName "Convergence Check Interval" ;
+    gui:hasFormGroup "Convergence" ;
+    gui:hasGroupOrder 7 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Number of epochs between convergence checks."@en .
+
+dyn:hasDataLossRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Data Loss Relative Tolerance"@en ;
+    gui:hasDisplayName "Data Loss Rel Tol" ;
+    gui:hasFormGroup "Convergence" ;
+    gui:hasGroupOrder 7 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Relative change threshold for data loss convergence (e.g., 0.01 = less than 1% change)."@en .
+
+dyn:hasPhysicsLossRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Physics Loss Relative Tolerance"@en ;
+    gui:hasDisplayName "Physics Loss Rel Tol" ;
+    gui:hasFormGroup "Convergence" ;
+    gui:hasGroupOrder 7 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Relative change threshold for physics loss convergence."@en .
+
+dyn:hasParamRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Parameter Relative Tolerance"@en ;
+    gui:hasDisplayName "Param Rel Tol" ;
+    gui:hasFormGroup "Convergence" ;
+    gui:hasGroupOrder 7 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Relative change threshold for JC parameter convergence (e.g., 0.005 = less than 0.5% change)."@en .
+
+dyn:hasSigmoidHealthyMin rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Sigmoid Healthy Min"@en ;
+    gui:hasDisplayName "Sigmoid Healthy Min" ;
+    gui:hasFormGroup "Convergence" ;
+    gui:hasGroupOrder 7 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Minimum healthy sigmoid value. Parameters with sigmoid below this are flagged as prior-dominated."@en .
+
+dyn:hasSigmoidHealthyMax rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Sigmoid Healthy Max"@en ;
+    gui:hasDisplayName "Sigmoid Healthy Max" ;
+    gui:hasFormGroup "Convergence" ;
+    gui:hasGroupOrder 7 ;
+    gui:hasDisplayOrder 6 ;
+    rdfs:comment "Maximum healthy sigmoid value. Parameters with sigmoid above this are flagged as prior-dominated."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — Reproducibility (groupOrder 8)
+#################################################################
+
+# Note: dyn:hasSeed is reused from jc_calibration_class.ttl (domain-free).
+# It appears on PINNHyperparameterConfig for training config and on
+# JCParameterCard for result recording. SHACL enforces per-class usage.
+
+dyn:hasLogInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Log Interval"@en ;
+    gui:hasDisplayName "Log Interval" ;
+    gui:hasFormGroup "Reproducibility" ;
+    gui:hasGroupOrder 8 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Gradient norms, health rows, and CSV flush every N epochs."@en .
+
+#################################################################
+#    SimplifiedFitHyperparameterConfig — Optimizer (groupOrder 1)
+#################################################################
+
+dyn:hasOptimizerMethod rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "Optimizer Method"@en ;
+    gui:hasDisplayName "Optimizer Method" ;
+    gui:hasFormGroup "Optimizer" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    gui:hasValidValues "trf,lm,dogbox" ;
+    rdfs:comment "scipy.optimize.least_squares method: 'trf' (trust region reflective, default), 'lm' (Levenberg-Marquardt), 'dogbox'."@en .
+
+dyn:hasFTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Function Tolerance"@en ;
+    gui:hasDisplayName "Function Tolerance" ;
+    gui:hasFormGroup "Optimizer" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Tolerance for termination by the change of the cost function."@en .
+
+dyn:hasXTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Variable Tolerance"@en ;
+    gui:hasDisplayName "Variable Tolerance" ;
+    gui:hasFormGroup "Optimizer" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Tolerance for termination by the change of the independent variables."@en .
+
+dyn:hasGTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    rdfs:label "Gradient Tolerance"@en ;
+    gui:hasDisplayName "Gradient Tolerance" ;
+    gui:hasFormGroup "Optimizer" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Tolerance for termination by the norm of the gradient."@en .
+
+dyn:hasMaxFunctionEvaluations rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Max Function Evaluations"@en ;
+    gui:hasDisplayName "Max Function Evaluations" ;
+    gui:hasFormGroup "Optimizer" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Maximum number of function evaluations. 0 means unlimited (default)."@en .
