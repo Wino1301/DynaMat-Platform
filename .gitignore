@@ -1,4 +1,7 @@
 
+# Lattice generation reference code (unrefactored notebooks/scripts)
+src/dynamat/lattice_generation/ref/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
