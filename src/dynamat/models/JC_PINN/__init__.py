@@ -15,6 +15,7 @@ def __getattr__(name):
     """Lazy import for torch-dependent classes."""
     _lazy = {
         "JCPINNNetwork": ".network",
+        "SeparableNetwork": ".network",
         "JCParameterLayer": ".jc_layer",
         "compute_data_loss": ".losses",
         "compute_physics_loss": ".losses",

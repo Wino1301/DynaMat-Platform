@@ -96,3 +96,28 @@ def compute_reg_loss(jc_layer) -> torch.Tensor:
     Keeps δ near 0 (sigmoid midpoint) to prevent extreme parameter values.
     """
     return torch.sum(jc_layer.delta ** 2)
+
+
+def compute_bound_penalty(
+    jc_layer,
+    inner_low: float = 0.10,
+    inner_high: float = 0.90,
+) -> torch.Tensor:
+    """Soft-wall penalty that activates only near sigmoid bounds.
+
+    Zero cost when sigmoid(δ) ∈ [inner_low, inner_high].  Outside that
+    corridor the penalty rises quadratically, discouraging parameters
+    from drifting to bounds without strong data support.
+
+    Args:
+        jc_layer: JCParameterLayer with ``.delta`` parameter.
+        inner_low:  Lower sigmoid threshold (default 0.10).
+        inner_high: Upper sigmoid threshold (default 0.90).
+
+    Returns:
+        Scalar penalty (sum over all 5 JC parameters).
+    """
+    sig = torch.sigmoid(jc_layer.delta)
+    penalty_low = torch.clamp(inner_low - sig, min=0.0) ** 2
+    penalty_high = torch.clamp(sig - inner_high, min=0.0) ** 2
+    return torch.sum(penalty_low + penalty_high)

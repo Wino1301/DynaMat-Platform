@@ -66,8 +66,13 @@ class ModelAssessor:
                 sigma_nn = np.minimum(elastic, sigma_nn)
                 sigma_jc = np.minimum(elastic, sigma_jc)
 
-            # Apply science window
-            mask = w > 0
+            # Apply assessment window (science window from DQV, or loading window)
+            a_start = getattr(test, "assessment_start", 0)
+            a_end = getattr(test, "assessment_end", len(sigma_obs) - 1)
+            mask = np.zeros(len(sigma_obs), dtype=bool)
+            mask[a_start:a_end + 1] = True
+            if not np.any(mask):
+                mask = w > 0
             if not np.any(mask):
                 mask = np.ones(len(sigma_obs), dtype=bool)
 

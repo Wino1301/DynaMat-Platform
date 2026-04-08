@@ -11,9 +11,12 @@ import torch
 import torch.nn as nn
 
 from .config import TrainingConfig
-from .network import JCPINNNetwork
+from .network import JCPINNNetwork, SeparableNetwork
 from .jc_layer import JCParameterLayer
-from .losses import compute_data_loss, compute_physics_loss, compute_jc_direct_loss
+from .losses import (
+    compute_data_loss, compute_physics_loss, compute_jc_direct_loss,
+    compute_bound_penalty,
+)
 from .ema_normalizer import EMANormalizer
 from .logger import TrainingLogger
 
@@ -64,11 +67,19 @@ class JCPINNTrainer:
         np.random.seed(self.seed)
 
         # Build models
-        self.network = JCPINNNetwork(
-            hidden_dims=config.hidden_dims,
-            activation=config.activation,
-            output_activation=config.output_activation,
-        ).to(self.device)
+        if config.network_type == "separable":
+            self.network = SeparableNetwork(
+                branch_dims=config.separable_branch_dims,
+                coupling_dims=config.separable_coupling_dims,
+                activation=config.activation,
+                output_activation=config.output_activation,
+            ).to(self.device)
+        else:
+            self.network = JCPINNNetwork(
+                hidden_dims=config.hidden_dims,
+                activation=config.activation,
+                output_activation=config.output_activation,
+            ).to(self.device)
 
         bounds_dict = {
             "A": dataset.jc_bounds.A,
@@ -102,8 +113,8 @@ class JCPINNTrainer:
         # LR scheduler for Phase 3 — cosine annealing from lr_initial to lr_final
         self.scheduler = None  # Created when Phase 3 starts
 
-        # EMA normalizer (3 losses: data, phys, jc_direct)
-        self.ema = EMANormalizer(n_losses=3, alpha=config.ema_alpha)
+        # EMA normalizer (5 losses: data, phys_on, jc_direct, phys_off, bound)
+        self.ema = EMANormalizer(n_losses=5, alpha=config.ema_alpha)
 
         # Logger
         self.logger = TrainingLogger(self.output_dir)
@@ -167,16 +178,38 @@ class JCPINNTrainer:
                 sigma_jc_vw = self.jc_layer(self._vw_strain, self._vw_rate, self._vw_Tstar)
                 L_jc_direct = compute_jc_direct_loss(sigma_jc_vw, self._vw_stress)
 
+            # --- Off-trajectory NN→JC regularization (Phase 3) ---
+            # Grads flow to NN only (JC detached) — NN learns to match JC
+            # where data doesn't constrain it, improving surface predictions.
+            L_phys_off = torch.tensor(0.0, device=self.device)
+            if lambdas["phys_off"] > 0:
+                sigma_nn_off = self.network(
+                    self._off_eps, self._off_edot, self._off_Tstar,
+                )
+                sigma_jc_off = self.jc_layer(
+                    self._off_eps, self._off_edot, self._off_Tstar,
+                )
+                L_phys_off = compute_physics_loss(sigma_nn_off, sigma_jc_off.detach())
+
+            # --- Soft-wall bound penalty (Phase 2+) ---
+            L_bound = torch.tensor(0.0, device=self.device)
+            if lambdas["bound"] > 0:
+                L_bound = compute_bound_penalty(self.jc_layer)
+
             # --- EMA normalization ---
             L_data_norm = self.ema.normalize(0, L_data_mean)
             L_phys_norm = self.ema.normalize(1, L_phys)
             L_jc_direct_norm = self.ema.normalize(2, L_jc_direct)
+            L_phys_off_norm = self.ema.normalize(3, L_phys_off)
+            L_bound_norm = self.ema.normalize(4, L_bound)
 
             # --- Weighted total ---
             total_loss = (
                 lambdas["data"] * L_data_norm
                 + lambdas["phys"] * L_phys_norm
                 + lambdas["jc_direct"] * L_jc_direct_norm
+                + lambdas["phys_off"] * L_phys_off_norm
+                + lambdas["bound"] * L_bound_norm
             )
 
             # --- Per-loss diagnostic gradients (only on log epochs) ---
@@ -223,6 +256,7 @@ class JCPINNTrainer:
             rmse_nn = math.sqrt(max(L_data_mean.item(), 0.0))
             rmse_phys = math.sqrt(max(L_phys.item(), 0.0))
             rmse_jc = math.sqrt(max(L_jc_direct.item(), 0.0))
+            rmse_phys_off = math.sqrt(max(L_phys_off.item(), 0.0))
 
             metrics = {
                 "epoch": epoch,
@@ -231,18 +265,27 @@ class JCPINNTrainer:
                 "lambda_data": lambdas["data"],
                 "lambda_phys": lambdas["phys"],
                 "lambda_jc_direct": lambdas["jc_direct"],
+                "lambda_phys_off": lambdas["phys_off"],
+                "lambda_bound": lambdas["bound"],
                 "L_data_raw": L_data_mean.item(),
                 "L_phys_raw": L_phys.item(),
                 "L_jc_direct_raw": L_jc_direct.item(),
+                "L_phys_off_raw": L_phys_off.item(),
+                "L_bound_raw": L_bound.item(),
                 "RMSE_NN": rmse_nn,
                 "RMSE_PHYS": rmse_phys,
                 "RMSE_JC": rmse_jc,
+                "RMSE_PHYS_OFF": rmse_phys_off,
                 "EMA_data": emas[0],
                 "EMA_phys": emas[1],
                 "EMA_jc_direct": emas[2],
+                "EMA_phys_off": emas[3],
+                "EMA_bound": emas[4],
                 "L_data_norm": L_data_norm.item(),
                 "L_phys_norm": L_phys_norm.item(),
                 "L_jc_direct_norm": L_jc_direct_norm.item(),
+                "L_phys_off_norm": L_phys_off_norm.item(),
+                "L_bound_norm": L_bound_norm.item(),
                 "L_total": total_loss.item(),
                 **{k: v for k, v in jc_params.items()},
                 **{f"delta_{i}": v for i, (_, v) in enumerate(jc_raw.items())},
@@ -284,9 +327,10 @@ class JCPINNTrainer:
 
             # Progress logging
             if epoch % 500 == 0 or epoch == self.cfg.max_epochs - 1:
+                off_str = f"  RMSE_OFF={rmse_phys_off:.2f}" if lambdas["phys_off"] > 0 else ""
                 logger.info(
                     f"Epoch {epoch}/{self.cfg.max_epochs} | Phase {phase} | "
-                    f"RMSE_NN={rmse_nn:.2f}  RMSE_JC={rmse_jc:.2f}  RMSE_PHYS={rmse_phys:.2f} MPa | "
+                    f"RMSE_NN={rmse_nn:.2f}  RMSE_JC={rmse_jc:.2f}  RMSE_PHYS={rmse_phys:.2f}{off_str} MPa | "
                     f"A={jc_params['A']:.1f} B={jc_params['B']:.1f} "
                     f"n={jc_params['n']:.3f} C={jc_params['C']:.4f} m={jc_params['m']:.3f}"
                 )
@@ -320,7 +364,8 @@ class JCPINNTrainer:
         return 3
 
     def _get_lambdas(self, epoch: int, phase: int) -> Dict[str, float]:
-        lam = {"data": 1.0, "phys": 0.0, "jc_direct": 0.0}
+        lam = {"data": 1.0, "phys": 0.0, "jc_direct": 0.0,
+               "phys_off": 0.0, "bound": 0.0}
         if phase >= 2:
             # Linear ramp from 0 → λ_max
             progress = min(
@@ -329,9 +374,12 @@ class JCPINNTrainer:
             )
             lam["phys"] = progress * self.cfg.lambda_phys
             lam["jc_direct"] = progress * self.cfg.lambda_jc_direct
+            # Soft-wall bound penalty (active from Phase 2)
+            lam["bound"] = self.cfg.lambda_bound
         if phase >= 3:
             lam["phys"] = self.cfg.lambda_phys
             lam["jc_direct"] = self.cfg.lambda_jc_direct
+            lam["phys_off"] = self.cfg.lambda_phys_off
         return lam
 
     def _get_lr(self, epoch: int, phase: int) -> float:
@@ -417,14 +465,11 @@ class JCPINNTrainer:
             batch_w_parts.append(td["w_point"] * td["w_test"] / (denom * n_tests))
         self._batch_w_norm = torch.cat(batch_w_parts)
 
-        # Valid-window data tensors for L_jc_direct (strain ∈ [floor, ceil])
-        floor = self.cfg.collocation_strain_floor
-        ceil_frac = self.cfg.collocation_strain_ceil_frac
+        # Valid-window data tensors for L_jc_direct — uses loading window
+        # (w_point > 0 marks the loading window set by the loader)
         vw_strain, vw_rate, vw_Tstar, vw_stress = [], [], [], []
         for td in self._test_tensors:
-            strain = td["strain"]
-            eps_ceil = ceil_frac * strain.max().item()
-            mask = (strain >= floor) & (strain <= eps_ceil)
+            mask = td["w_point"] > 0
             vw_strain.append(td["strain"][mask])
             vw_rate.append(td["strain_rate"][mask])
             vw_Tstar.append(td["T_star"][mask])
@@ -436,16 +481,14 @@ class JCPINNTrainer:
 
         logger.info(f"Valid-window data for L_jc_direct: {len(self._vw_strain)} points")
 
-        # On-trajectory collocation: interpolate along each test's actual
-        # (time → ε, ε̇, T*) trajectory with skewed early sampling.
-        # This produces physically correlated triplets, not independent draws.
+        # On-trajectory collocation: interpolate along each test's loading
+        # window (time → ε, ε̇, T*) with skewed early sampling.
         all_col_eps, all_col_edot, all_col_Tstar = [], [], []
-        floor = self.cfg.collocation_strain_floor
-        ceil_frac = self.cfg.collocation_strain_ceil_frac
         early_strain = self.cfg.collocation_early_strain
         early_frac = self.cfg.collocation_early_frac
 
-        for td in self._test_tensors:
+        for i, td in enumerate(self._test_tensors):
+            test = self.dataset.tests[i]
             n_col = max(1, int(self.cfg.collocation_ratio * td["strain"].shape[0]))
 
             strain_np = td["strain"].cpu().numpy()
@@ -453,33 +496,33 @@ class JCPINNTrainer:
             edot_np = td["strain_rate"].cpu().numpy()
             Tstar_np = td["T_star"].cpu().numpy()
 
-            eps_ceil = ceil_frac * strain_np.max()
-
-            # Valid window indices (loading phase, plastic flow)
-            valid = (strain_np >= floor) & (strain_np <= eps_ceil)
-            if valid.sum() < 2:
+            # Use loading window boundaries from the loader
+            i_start = test.loading_start
+            i_end = test.loading_end
+            if i_end - i_start < 2:
                 continue
-            valid_idx = np.where(valid)[0]
-            t_floor = time_np[valid_idx[0]]
-            t_ceil = time_np[valid_idx[-1]]
+            t_start = time_np[i_start]
+            t_end = time_np[i_end]
 
-            # Find time at early_strain boundary
-            early_idx = np.where(strain_np >= min(early_strain, eps_ceil))[0]
-            if len(early_idx) > 0 and time_np[early_idx[0]] > t_floor:
-                t_early = min(time_np[early_idx[0]], t_ceil)
+            # Find time at early_strain boundary within loading window
+            eps_in_window = strain_np[i_start:i_end + 1]
+            early_target = min(early_strain, eps_in_window.max())
+            early_idx = np.where(strain_np >= early_target)[0]
+            if len(early_idx) > 0 and time_np[early_idx[0]] > t_start:
+                t_early = min(time_np[early_idx[0]], t_end)
             else:
-                t_early = t_floor + (t_ceil - t_floor) * 0.3
+                t_early = t_start + (t_end - t_start) * 0.3
 
-            # Early region: uniform in [t_floor, t_early] — dense hardening sampling
+            # Early region: uniform in [t_start, t_early]
             n_early = max(1, int(early_frac * n_col))
             n_later = max(1, n_col - n_early)
-            t_early_samples = np.random.uniform(t_floor, t_early, n_early)
+            t_early_samples = np.random.uniform(t_start, t_early, n_early)
 
-            # Later region: normal distribution centered in [t_early, t_ceil]
-            t_mid = (t_early + t_ceil) / 2
-            t_std = max((t_ceil - t_early) / 3, 1e-10)
+            # Later region: normal distribution centered in [t_early, t_end]
+            t_mid = (t_early + t_end) / 2
+            t_std = max((t_end - t_early) / 3, 1e-10)
             t_later_samples = np.clip(
-                np.random.normal(t_mid, t_std, n_later), t_early, t_ceil
+                np.random.normal(t_mid, t_std, n_later), t_early, t_end,
             )
 
             t_samples = np.concatenate([t_early_samples, t_later_samples])
@@ -499,8 +542,33 @@ class JCPINNTrainer:
 
         logger.info(
             f"On-trajectory collocation: {len(self._col_eps)} points, "
-            f"strain ∈ [{floor}, {ceil_frac}×ε_peak], "
-            f"early [{floor}–{early_strain}] {early_frac:.0%}, {len(self._test_tensors)} tests"
+            f"loading window, "
+            f"early [0–{early_strain}] {early_frac:.0%}, {len(self._test_tensors)} tests"
+        )
+
+        # Off-trajectory collocation: independent (ε, ε̇, T*) draws for
+        # NN surface regularization. Sampled uniformly within the data
+        # bounding box but NOT along test trajectories.
+        n_off = self.cfg.off_trajectory_n_points
+        all_eps = np.concatenate([t.strain[t.w_point > 0] for t in self.dataset.tests])
+        all_edot = np.concatenate([t.strain_rate[t.w_point > 0] for t in self.dataset.tests])
+        all_Ts = np.concatenate([t.T_star[t.w_point > 0] for t in self.dataset.tests])
+
+        eps_off = np.random.uniform(all_eps.min(), all_eps.max(), n_off)
+        # Log-uniform for strain rate (spans orders of magnitude)
+        log_edot_min = np.log(max(np.abs(all_edot[all_edot != 0]).min(), 1.0))
+        log_edot_max = np.log(max(np.abs(all_edot).max(), 1.0 + 1e-8))
+        edot_off = np.exp(np.random.uniform(log_edot_min, log_edot_max, n_off))
+        Ts_off = np.random.uniform(all_Ts.min(), all_Ts.max(), n_off)
+
+        self._off_eps = torch.tensor(eps_off, dtype=torch.float32, device=self.device)
+        self._off_edot = torch.tensor(edot_off, dtype=torch.float32, device=self.device)
+        self._off_Tstar = torch.tensor(Ts_off, dtype=torch.float32, device=self.device)
+
+        logger.info(
+            f"Off-trajectory collocation: {n_off} points, "
+            f"ε∈[{all_eps.min():.4f},{all_eps.max():.4f}], "
+            f"ε̇∈[{np.exp(log_edot_min):.0f},{np.exp(log_edot_max):.0f}]"
         )
 
     def _set_normalization(self):
@@ -536,6 +604,13 @@ class JCPINNTrainer:
             "jc_params": self.jc_layer.get_params(),
             "sigmoid_values": self.jc_layer.get_sigmoid_values(),
             "tag": tag,
+            # Network architecture metadata for checkpoint loading
+            "network_type": self.cfg.network_type,
+            "hidden_dims": self.cfg.hidden_dims,
+            "activation": self.cfg.activation,
+            "output_activation": self.cfg.output_activation,
+            "separable_branch_dims": self.cfg.separable_branch_dims,
+            "separable_coupling_dims": self.cfg.separable_coupling_dims,
         }, path)
 
     # ------------------------------------------------------------------

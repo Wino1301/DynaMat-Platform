@@ -3,10 +3,11 @@
 import csv
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -23,17 +24,37 @@ DEFAULT_SEEDS = [42, 123, 256, 512, 789]
 
 @dataclass
 class EnsembleConfig:
-    """Configuration for ensemble analysis."""
+    """Configuration for ensemble analysis or hyperparameter comparison.
+
+    Two modes:
+
+    **Ensemble** (default): Same config, different seeds.
+        Set ``n_seeds`` and ``seeds``; all runs use ``training_config``.
+
+    **Sweep**: Different configs per run.
+        Set ``config_overrides`` — a list of dicts, each applied on top of
+        ``training_config`` via ``dataclasses.replace()``.  ``n_seeds`` is
+        inferred from the list length.  Use ``labels`` for readable output.
+    """
 
     n_seeds: int = 5
     seeds: Optional[List[int]] = None
     training_config: Optional[TrainingConfig] = None
+    config_overrides: Optional[List[Dict[str, Any]]] = None
+    labels: Optional[List[str]] = None
 
     def __post_init__(self):
+        if self.config_overrides:
+            self.n_seeds = len(self.config_overrides)
         if self.seeds is None:
             self.seeds = DEFAULT_SEEDS[:self.n_seeds]
         if self.training_config is None:
             self.training_config = TrainingConfig()
+        if self.labels is None:
+            if self.config_overrides:
+                self.labels = [f"run_{i + 1:02d}" for i in range(self.n_seeds)]
+            else:
+                self.labels = [f"seed_{i + 1:02d}" for i in range(self.n_seeds)]
 
 
 @dataclass
@@ -42,12 +63,14 @@ class SeedResult:
 
     seed: int
     seed_index: int           # 1-based
+    label: str                # human-readable run label
     training_result: object   # TrainingResult
     assessment: Dict          # from ModelAssessor.assess()
     uncertainty: Dict         # from HessianUncertainty.compute()
     output_dir: Path
     activity_id: str          # "CALIB_{material}_s{index}"
     card_id: str              # "PARAM_{material}_s{index}"
+    elapsed_seconds: float = 0.0
 
 
 @dataclass
@@ -95,7 +118,7 @@ class EnsembleRunner:
         self._mat_name = dataset.material_name.replace(" ", "").replace("-", "")
 
     def run(self) -> EnsembleResult:
-        """Run all N seeds sequentially and aggregate.
+        """Run all seeds sequentially and aggregate.
 
         Returns:
             EnsembleResult with consensus parameters and quality metrics.
@@ -103,25 +126,7 @@ class EnsembleRunner:
         Raises:
             RuntimeError: If fewer than 3 seeds succeed.
         """
-        seed_results = []
-        failed_seeds = []
-
-        for i, seed in enumerate(self.config.seeds):
-            seed_index = i + 1  # 1-based
-            try:
-                result = self._run_single_seed(seed, seed_index)
-                seed_results.append(result)
-                logger.info(
-                    f"Seed {seed_index}/{len(self.config.seeds)} "
-                    f"(seed={seed}) completed: "
-                    f"A={result.training_result.jc_params['A']:.1f}"
-                )
-            except Exception as e:
-                logger.error(
-                    f"Seed {seed_index}/{len(self.config.seeds)} "
-                    f"(seed={seed}) failed: {e}"
-                )
-                failed_seeds.append((seed, str(e)))
+        seed_results, failed_seeds = self._run_sequential()
 
         if len(seed_results) < 3:
             raise RuntimeError(
@@ -142,34 +147,72 @@ class EnsembleRunner:
         )
         return ensemble_result
 
+    def _run_sequential(self):
+        """Run all configurations one at a time."""
+        from dataclasses import replace as dc_replace
+
+        seed_results = []
+        failed_seeds = []
+        n_runs = self.config.n_seeds
+
+        for i, seed in enumerate(self.config.seeds[:n_runs]):
+            seed_index = i + 1
+            label = self.config.labels[i]
+
+            # Per-run config override (sweep mode)
+            if self.config.config_overrides:
+                cfg = dc_replace(self.config.training_config,
+                                 **self.config.config_overrides[i])
+            else:
+                cfg = self.config.training_config
+
+            try:
+                result = self._run_single_seed(seed, seed_index, cfg, label)
+                seed_results.append(result)
+                logger.info(
+                    f"[{label}] ({seed_index}/{n_runs}, seed={seed}) "
+                    f"completed ({result.elapsed_seconds:.0f}s): "
+                    f"A={result.training_result.jc_params['A']:.1f}"
+                )
+            except Exception as e:
+                logger.error(
+                    f"[{label}] ({seed_index}/{n_runs}, seed={seed}) "
+                    f"failed: {e}"
+                )
+                failed_seeds.append((seed, str(e)))
+
+        return seed_results, failed_seeds
+
     # ------------------------------------------------------------------
     # Single seed
     # ------------------------------------------------------------------
 
-    def _run_single_seed(self, seed: int, seed_index: int) -> SeedResult:
-        """Train, assess, and write outputs for one seed."""
+    def _run_single_seed(self, seed: int, seed_index: int,
+                         training_config: TrainingConfig = None,
+                         label: str = None) -> SeedResult:
+        """Train, assess, and write outputs for one run."""
         import torch
         from .training import JCPINNTrainer
         from .assessment import ModelAssessor
         from .uncertainty import HessianUncertainty
         from .surfaces import SurfaceGenerator
-        from .collocation import CollocationSampler
         from .ttl_writer import CalibrationTTLWriter
         from .json_writer import TrainingCardWriter
 
-        seed_dir = self.output_dir / f"seed_{seed_index:02d}"
+        cfg = training_config or self.config.training_config
+        label = label or f"seed_{seed_index:02d}"
+
+        seed_dir = self.output_dir / label
         seed_dir.mkdir(parents=True, exist_ok=True)
 
         activity_id = f"CALIB_{self._mat_name}_s{seed_index}"
         card_id = f"PARAM_{self._mat_name}_s{seed_index}"
 
+        t0 = time.time()
+
         # 1. Train
         trainer = JCPINNTrainer(
-            self.dataset,
-            self.config.training_config,
-            seed_dir,
-            self.device,
-            seed=seed,
+            self.dataset, cfg, seed_dir, self.device, seed=seed,
         )
         training_result = trainer.train()
 
@@ -179,20 +222,34 @@ class EnsembleRunner:
         # 2. Assess
         assessor = ModelAssessor(
             network, jc_layer, self.dataset, seed_dir, self.device,
+            elastic_modulus=getattr(self.dataset, "elastic_modulus", None),
         )
         assessment = assessor.assess()
 
-        # 3. Uncertainty
-        collocation = CollocationSampler(
-            strain_range=self.dataset.strain_range,
-            strain_rate_range=self.dataset.strain_rate_range,
-            T_star_range=self.dataset.T_star_range,
-        )
+        # 3. Uncertainty (profile-likelihood on valid-window data)
         device_t = torch.device(self.device)
-        eps_col, edot_col, Tstar_col = collocation.sample(10000, device_t)
+        vw_eps = torch.cat([
+            torch.tensor(t.strain[t.w_point > 0], dtype=torch.float32, device=device_t)
+            for t in self.dataset.tests
+        ])
+        vw_edot = torch.cat([
+            torch.tensor(t.strain_rate[t.w_point > 0], dtype=torch.float32, device=device_t)
+            for t in self.dataset.tests
+        ])
+        vw_Ts = torch.cat([
+            torch.tensor(t.T_star[t.w_point > 0], dtype=torch.float32, device=device_t)
+            for t in self.dataset.tests
+        ])
+        vw_stress = torch.cat([
+            torch.tensor(t.stress[t.w_point > 0], dtype=torch.float32, device=device_t)
+            for t in self.dataset.tests
+        ])
 
-        hessian = HessianUncertainty(network, jc_layer, self.device)
-        uncertainty = hessian.compute(eps_col, edot_col, Tstar_col, n_col=10000)
+        hessian = HessianUncertainty(jc_layer, device=self.device)
+        uncertainty = hessian.compute(
+            vw_eps, vw_edot, vw_Ts,
+            sigma_obs=vw_stress, n_col=len(vw_eps),
+        )
 
         # 4. Surfaces
         surfaces = SurfaceGenerator(network, jc_layer, seed_dir, self.device)
@@ -252,15 +309,19 @@ class EnsembleRunner:
             "timestamp": timestamp,
         }, seed_dir / "training_card.json")
 
+        elapsed = time.time() - t0
+
         return SeedResult(
             seed=seed,
             seed_index=seed_index,
+            label=label,
             training_result=training_result,
             assessment=assessment,
             uncertainty=uncertainty,
             output_dir=seed_dir,
             activity_id=activity_id,
             card_id=card_id,
+            elapsed_seconds=elapsed,
         )
 
     # ------------------------------------------------------------------
@@ -595,3 +656,39 @@ class EnsembleRunner:
                 "unit": "http://qudt.org/vocab/unit/UNITLESS",
             },
         ]
+
+    # ------------------------------------------------------------------
+    # Comparison table
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def print_comparison(result: 'EnsembleResult'):
+        """Print a comparison table of all runs (useful for sweep mode)."""
+        if not result.seed_results:
+            print("No results to compare.")
+            return
+
+        header = (
+            f"{'Label':<16} {'Seed':>5} {'RMSE':>8} {'CCC':>7} "
+            f"{'Adeq':>7} {'A':>8} {'B':>8} {'n':>7} {'C':>7} "
+            f"{'m':>7} {'Conv':>6} {'Time':>6}"
+        )
+        print(header)
+        print("-" * len(header))
+
+        for sr in result.seed_results:
+            s = sr.assessment.get("summary", {})
+            rmse = s.get("RMSE_median", float("nan"))
+            ccc = s.get("CCC_median", float("nan"))
+            adeq = s.get("adequacy_ratio_median", float("nan"))
+            conv = "Y" if sr.training_result.converged else "N"
+            ep = f"@{sr.training_result.convergence_epoch}" if sr.training_result.converged else ""
+            p = sr.training_result.jc_params
+
+            print(
+                f"{sr.label:<16} {sr.seed:>5} {rmse:>8.2f} {ccc:>7.3f} "
+                f"{adeq:>7.3f} {p['A']:>8.1f} "
+                f"{p['B']:>8.1f} {p['n']:>7.3f} "
+                f"{p['C']:>7.4f} {p['m']:>7.3f} "
+                f"{conv + ep:>6} {sr.elapsed_seconds:>5.0f}s"
+            )

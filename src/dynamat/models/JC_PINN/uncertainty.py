@@ -20,9 +20,12 @@ class HessianUncertainty:
         Cov = s² · H⁻¹
         SE = √diag(Cov)
 
+    The Hessian is always computed on CPU in float64 to avoid CUDA
+    numerical issues with ``torch.pow`` in the second backward pass.
+
     Args:
         jc_layer: Trained JCParameterLayer.
-        device: Torch device.
+        device: Torch device (used for profile loss only; Hessian runs on CPU).
     """
 
     def __init__(self, jc_layer, device="cpu", **kwargs):
@@ -76,18 +79,26 @@ class HessianUncertainty:
             Tstar_h = Tstar
             target_h = target
 
-        # Pre-clamp inputs (same as JCParameterLayer.forward)
-        eps_safe = torch.clamp(eps_h, min=1e-10)
-        edot_safe = torch.clamp(torch.abs(edot_h), min=self.jc_layer.edot_ref)
-        Tstar_safe = torch.clamp(Tstar_h, min=0.0, max=1.0 - 1e-7)
+        # Move to CPU float64 for Hessian numerical stability.
+        # CUDA float32 autograd through torch.pow(x, n) with small x
+        # can produce NaN in the second backward pass.
+        # Clamp floors must be strictly positive for torch.pow(x, n) to
+        # have finite second derivatives: d²(x^n)/dn² = x^n·ln(x)² which
+        # is NaN at x=0 because ln(0)=-inf.
+        eps_safe = torch.clamp(eps_h, min=1e-6).cpu().double()
+        edot_safe = torch.clamp(
+            torch.abs(edot_h), min=self.jc_layer.edot_ref,
+        ).cpu().double()
+        Tstar_safe = torch.clamp(Tstar_h, min=1e-6, max=1.0 - 1e-7).cpu().double()
+        target_cpu = target_h.cpu().double()
 
-        # Buffers for inline JC computation
-        theta_min = self.jc_layer.theta_min
-        theta_max = self.jc_layer.theta_max
+        # Buffers on CPU float64
+        theta_min = self.jc_layer.theta_min.cpu().double()
+        theta_max = self.jc_layer.theta_max.cpu().double()
         edot_ref = self.jc_layer.edot_ref
 
         # Compute Hessian at current δ* using inline JC (preserves autograd graph)
-        delta_star = self.jc_layer.delta.data.clone().requires_grad_(True)
+        delta_star = self.jc_layer.delta.data.cpu().double().clone().requires_grad_(True)
 
         def loss_fn(d):
             theta = theta_min + (theta_max - theta_min) * torch.sigmoid(d)
@@ -96,16 +107,24 @@ class HessianUncertainty:
             rate = 1.0 + C * torch.log(edot_safe / edot_ref)
             thermal = 1.0 - torch.pow(Tstar_safe, m)
             sigma_jc = hardening * rate * thermal
-            return torch.mean((target_h - sigma_jc) ** 2)
+            return torch.mean((target_cpu - sigma_jc) ** 2)
 
         try:
             H = torch.autograd.functional.hessian(loss_fn, delta_star)
-            H = H.detach().cpu().numpy()
+            H = H.detach().numpy()
         except Exception as e:
             logger.warning(f"Hessian computation failed: {e}")
             return self._empty_result()
 
-        # Profile loss at optimum (full data)
+        # Check for NaN/Inf in Hessian
+        if np.any(np.isnan(H)) or np.any(np.isinf(H)):
+            logger.warning(
+                f"Hessian contains NaN/Inf (diag={np.diag(H)}). "
+                "Returning empty result."
+            )
+            return self._empty_result()
+
+        # Profile loss at optimum (full data, on original device)
         with torch.no_grad():
             sigma_jc_star = self.jc_layer(eps, edot, Tstar)
             L_star = torch.mean((target - sigma_jc_star) ** 2).item()
@@ -125,14 +144,15 @@ class HessianUncertainty:
             Cov = s2 * H_inv
 
         # Standard errors
-        se_raw = np.sqrt(np.maximum(np.diag(Cov), 0.0))
+        diag_cov = np.diag(Cov)
+        se_raw = np.sqrt(np.maximum(diag_cov, 0.0))
 
         # Map SE from δ-space to θ-space via chain rule:
         # ∂θ/∂δ = (θ_max - θ_min) · σ(δ) · (1 - σ(δ))
         sig_vals = torch.sigmoid(self.jc_layer.delta).detach().cpu().numpy()
-        theta_min = self.jc_layer.theta_min.cpu().numpy()
-        theta_max = self.jc_layer.theta_max.cpu().numpy()
-        jacobian = (theta_max - theta_min) * sig_vals * (1.0 - sig_vals)
+        theta_min_np = self.jc_layer.theta_min.cpu().numpy()
+        theta_max_np = self.jc_layer.theta_max.cpu().numpy()
+        jacobian = (theta_max_np - theta_min_np) * sig_vals * (1.0 - sig_vals)
 
         se_theta = se_raw * np.abs(jacobian)
 
@@ -140,7 +160,7 @@ class HessianUncertainty:
         standard_errors = {name: float(se_theta[i]) for i, name in enumerate(param_names)}
 
         # Correlation matrix
-        diag_se = np.sqrt(np.maximum(np.diag(Cov), 1e-20))
+        diag_se = np.sqrt(np.maximum(diag_cov, 1e-20))
         R = Cov / np.outer(diag_se, diag_se)
         np.fill_diagonal(R, 1.0)
 
@@ -157,6 +177,12 @@ class HessianUncertainty:
             flag_m = "prior_dominated"
         else:
             flag_m = "identified"
+
+        logger.info(
+            f"Hessian: cond={np.linalg.cond(H):.2e}, "
+            f"diag={np.diag(H)}, "
+            f"SE(θ)={[f'{v:.4f}' for v in se_theta]}"
+        )
 
         return {
             "standard_errors": standard_errors,
