@@ -130,6 +130,9 @@ class JCPINNTrainer:
         self._best_data_loss = float("inf")
         self._best_phys_loss = float("inf")
 
+        # Overridable stop hook — GUI sets this to check threading.Event
+        self._should_stop = lambda: False
+
     def train(self) -> TrainingResult:
         """Run the full training loop.
 
@@ -140,6 +143,10 @@ class JCPINNTrainer:
         convergence_epoch = None
 
         for epoch in range(self.cfg.max_epochs):
+            if self._should_stop():
+                logger.info(f"Training stopped by user at epoch {epoch}")
+                break
+
             phase = self._get_phase(epoch)
             lambdas = self._get_lambdas(epoch, phase)
             lr = self._get_lr(epoch, phase)

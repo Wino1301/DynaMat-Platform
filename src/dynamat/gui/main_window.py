@@ -161,6 +161,7 @@ class MainWindow(QMainWindow):
             ("specimen", "Specimen", "Manage specimen metadata and properties"),
             ("individual", "Individual Manager", "Create and manage class individuals (Users, Materials, etc.)"),
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
+            ("calibration", "Calibration", "JC-PINN constitutive model calibration"),
             ("visualize", "Visualize", "View and analyze test data")
         ]
         
@@ -306,6 +307,8 @@ class MainWindow(QMainWindow):
                 self._show_individual_activity()
             elif activity_id == "mechanical":
                 self._show_mechanical_activity()
+            elif activity_id == "calibration":
+                self._show_calibration_activity()
             elif activity_id == "visualize":
                 self._show_visualize_activity()
             
@@ -411,7 +414,47 @@ class MainWindow(QMainWindow):
         """Handle SHPB analysis cancellation"""
         self.log_message("SHPB analysis cancelled by user")
         self.status_bar.showMessage("Analysis cancelled")
-    
+
+    def _show_calibration_activity(self):
+        """Show JC-PINN calibration wizard"""
+        self.content_title.setText("Calibration - JC-PINN")
+
+        if "calibration" not in self.activity_widgets:
+            try:
+                logger.info("Creating Calibration Wizard")
+                from .widgets.calibration import CalibrationWizard
+
+                wizard = CalibrationWizard(
+                    self.ontology_manager,
+                    main_window=self,
+                    parent=None,
+                )
+                wizard.calibration_completed.connect(self._on_calibration_completed)
+                wizard.calibration_cancelled.connect(self._on_calibration_cancelled)
+                self.activity_widgets["calibration"] = wizard
+                logger.info("Calibration Wizard created successfully")
+
+            except Exception as e:
+                logger.error(f"Failed to create Calibration Wizard: {e}", exc_info=True)
+                error_label = QLabel(f"Error loading Calibration:\n{str(e)}")
+                error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                error_label.setStyleSheet("color: red; font-size: 12px;")
+                self.activity_widgets["calibration"] = error_label
+
+        self.content_widget = self.activity_widgets["calibration"]
+        self.content_widget.show()
+        self.content_layout.addWidget(self.content_widget)
+
+    def _on_calibration_completed(self, file_path):
+        """Handle calibration completion"""
+        self.log_message(f"Calibration saved: {file_path}")
+        self.status_bar.showMessage(f"Calibration completed: {file_path}")
+
+    def _on_calibration_cancelled(self):
+        """Handle calibration cancellation"""
+        self.log_message("Calibration cancelled by user")
+        self.status_bar.showMessage("Calibration cancelled")
+
     def _show_visualize_activity(self):
         """Show visualization interface"""
         self.content_title.setText("Data Visualization")

@@ -1,0 +1,492 @@
+"""Training Configuration Page — Method selection, hyperparameters, training execution.
+
+Page 2 of the JC-PINN Calibration Wizard. Provides method-specific
+hyperparameter forms (auto-generated from ontology), ensemble controls,
+and a training logger with progress monitoring.
+"""
+
+import csv
+import logging
+from pathlib import Path
+from typing import Optional
+
+from PyQt6.QtWidgets import (
+    QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
+    QCheckBox, QSpinBox, QPlainTextEdit, QWidget,
+    QStackedWidget, QGroupBox, QSplitter, QScrollArea,
+)
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QFont, QTextCursor
+
+from ...base.base_wizard_page import BaseWizardPage
+from ....builders.customizable_form_builder import CustomizableFormBuilder
+from ..constants import (
+    DYN_NS, PINN_HYPERPARAMETER_URI, SIMPLIFIED_FIT_HYPERPARAMETER_URI,
+    METHOD_PINN, METHOD_SIMPLIFIED_FIT,
+)
+from ..workers.training_worker import TrainingWorker
+
+logger = logging.getLogger(__name__)
+
+
+class TrainingConfigPage(BaseWizardPage):
+    """Training configuration and execution page.
+
+    Features:
+    - Method selector (PINN / SimplifiedFit) from ontology individuals
+    - Dynamic form swapping via QStackedWidget
+    - Ensemble toggle with seed count spinner
+    - Training execution in QThread with text logger and progress bar
+    """
+
+    def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
+        super().__init__(state, ontology_manager, qudt_manager, parent)
+
+        self.setTitle("Training Configuration")
+        self.setSubTitle("Configure hyperparameters and run calibration.")
+
+        self._method_combo: Optional[QComboBox] = None
+        self._ensemble_check: Optional[QCheckBox] = None
+        self._seed_spinner: Optional[QSpinBox] = None
+        self._form_stack: Optional[QStackedWidget] = None
+        self._pinn_form: Optional[QWidget] = None
+        self._simplified_form: Optional[QWidget] = None
+        self._pinn_builder: Optional[CustomizableFormBuilder] = None
+        self._simplified_builder: Optional[CustomizableFormBuilder] = None
+        self._log_display: Optional[QPlainTextEdit] = None
+        self._epoch_label: Optional[QLabel] = None
+        self._start_btn: Optional[QPushButton] = None
+        self._stop_btn: Optional[QPushButton] = None
+        self._worker: Optional[TrainingWorker] = None
+        self._poll_timer: Optional[QTimer] = None
+        self._last_csv_line: int = 0  # track CSV read position
+        self._training_active: bool = False
+
+    def _setup_ui(self) -> None:
+        layout = self._create_base_layout()
+
+        # ── Top controls: method + ensemble ──
+        controls_layout = QHBoxLayout()
+
+        # Method selector
+        controls_layout.addWidget(QLabel("Method:"))
+        self._method_combo = QComboBox()
+        self._method_combo.addItem("PINN", METHOD_PINN)
+        self._method_combo.addItem("Simplified Fit", METHOD_SIMPLIFIED_FIT)
+        self._method_combo.currentIndexChanged.connect(self._on_method_changed)
+        controls_layout.addWidget(self._method_combo)
+
+        controls_layout.addSpacing(20)
+
+        # Ensemble controls
+        self._ensemble_check = QCheckBox("Ensemble mode")
+        self._ensemble_check.toggled.connect(self._on_ensemble_toggled)
+        controls_layout.addWidget(self._ensemble_check)
+
+        self._seed_spinner = QSpinBox()
+        self._seed_spinner.setRange(3, 20)
+        self._seed_spinner.setValue(5)
+        self._seed_spinner.setPrefix("Seeds: ")
+        self._seed_spinner.setEnabled(False)
+        controls_layout.addWidget(self._seed_spinner)
+
+        controls_layout.addStretch()
+        layout.addLayout(controls_layout)
+
+        # ── Dynamic form area (QStackedWidget) ──
+        self._form_stack = QStackedWidget()
+        self._build_forms()
+        layout.addWidget(self._form_stack, stretch=1)
+
+        # ── Training controls ──
+        training_group = self._create_group_box("Training")
+        training_layout = QVBoxLayout(training_group)
+
+        # Buttons + progress
+        btn_layout = QHBoxLayout()
+        self._start_btn = QPushButton("Start Training")
+        self._start_btn.clicked.connect(self._on_start_training)
+        btn_layout.addWidget(self._start_btn)
+
+        self._stop_btn = QPushButton("Stop Early")
+        self._stop_btn.setEnabled(False)
+        self._stop_btn.clicked.connect(self._on_stop_early)
+        btn_layout.addWidget(self._stop_btn)
+
+        btn_layout.addSpacing(20)
+        self._epoch_label = QLabel("Ready")
+        btn_layout.addWidget(self._epoch_label)
+        btn_layout.addStretch()
+        training_layout.addLayout(btn_layout)
+
+        # Text logger
+        self._log_display = QPlainTextEdit()
+        self._log_display.setReadOnly(True)
+        self._log_display.setMaximumBlockCount(2000)
+        font = QFont("Consolas", 9)
+        font.setStyleHint(QFont.StyleHint.Monospace)
+        self._log_display.setFont(font)
+        self._log_display.setMaximumHeight(200)
+        training_layout.addWidget(self._log_display)
+
+        layout.addWidget(training_group)
+
+        # Poll timer for CSV progress
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._poll_training_progress)
+
+        self._add_status_area()
+
+    def _build_forms(self) -> None:
+        """Build both hyperparameter forms and add to the stack."""
+        # PINN form (stack index 0)
+        self._pinn_builder = CustomizableFormBuilder(self.ontology_manager)
+        try:
+            self._pinn_form = self._pinn_builder.build_form(
+                PINN_HYPERPARAMETER_URI, parent=self,
+            )
+        except Exception as e:
+            logger.warning(f"Failed to build PINN form: {e}")
+            self._pinn_form = QLabel(f"PINN form unavailable: {e}")
+        self._form_stack.addWidget(self._pinn_form)
+
+        # SimplifiedFit form (stack index 1)
+        self._simplified_builder = CustomizableFormBuilder(self.ontology_manager)
+        try:
+            self._simplified_form = self._simplified_builder.build_form(
+                SIMPLIFIED_FIT_HYPERPARAMETER_URI, parent=self,
+            )
+        except Exception as e:
+            logger.warning(f"Failed to build SimplifiedFit form: {e}")
+            self._simplified_form = QLabel(f"SimplifiedFit form unavailable: {e}")
+        self._form_stack.addWidget(self._simplified_form)
+
+    # ==================== EVENT HANDLERS ====================
+
+    def _on_method_changed(self, index: int) -> None:
+        """Switch the visible form when method changes."""
+        # Save current form data before switching
+        self._save_active_form()
+        self._form_stack.setCurrentIndex(index)
+        self._restore_active_form()
+
+        method_uri = self._method_combo.currentData()
+        self.state.method_uri = method_uri
+
+    def _on_ensemble_toggled(self, checked: bool) -> None:
+        self._seed_spinner.setEnabled(checked)
+        self.state.ensemble_enabled = checked
+
+    def _save_active_form(self) -> None:
+        """Save the currently visible form data to the correct state field."""
+        method_uri = self._method_combo.currentData()
+        if method_uri == METHOD_PINN and self._pinn_builder and self._pinn_form:
+            try:
+                self.state.pinn_form_data = self._pinn_builder.get_form_data(
+                    self._pinn_form
+                )
+            except Exception:
+                pass
+        elif self._simplified_builder and self._simplified_form:
+            try:
+                self.state.simplified_form_data = self._simplified_builder.get_form_data(
+                    self._simplified_form
+                )
+            except Exception:
+                pass
+
+    def _restore_active_form(self) -> None:
+        """Restore form data for the currently visible form."""
+        method_uri = self._method_combo.currentData()
+        if method_uri == METHOD_PINN and self.state.pinn_form_data:
+            try:
+                self._pinn_builder.set_form_data(self._pinn_form, self.state.pinn_form_data)
+            except Exception:
+                pass
+        elif self.state.simplified_form_data:
+            try:
+                self._simplified_builder.set_form_data(
+                    self._simplified_form, self.state.simplified_form_data
+                )
+            except Exception:
+                pass
+
+    # ==================== TRAINING EXECUTION ====================
+
+    def _on_start_training(self) -> None:
+        """Build config from form and start training worker."""
+        self._save_active_form()
+
+        if not self.state.has_dataset():
+            self.show_warning("No Data", "Go back and load experiment data first.")
+            return
+
+        # Clear previous results
+        self.state.reset_from_training()
+        self._log_display.clear()
+        self._last_csv_line = 0
+
+        # Build TrainingConfig from form data
+        method_uri = self._method_combo.currentData()
+        self.state.method_uri = method_uri
+        self.state.ensemble_enabled = self._ensemble_check.isChecked()
+        self.state.ensemble_size = self._seed_spinner.value()
+
+        try:
+            training_config = self._build_training_config()
+        except Exception as e:
+            self.show_error("Config Error", f"Failed to build training config: {e}")
+            return
+
+        # Output directory
+        import tempfile
+        output_dir = Path(tempfile.mkdtemp(prefix="jcpinn_"))
+        self.state.output_dir = output_dir
+
+        # Start worker
+        self._worker = TrainingWorker(
+            dataset=self.state.dataset,
+            training_config=training_config,
+            output_dir=output_dir,
+            ensemble_enabled=self.state.ensemble_enabled,
+            ensemble_size=self.state.ensemble_size,
+            ontology_manager=self.ontology_manager,
+            parent=self,
+        )
+        self._worker.seed_started.connect(self._on_seed_started)
+        self._worker.finished_ok.connect(self._on_training_finished)
+        self._worker.finished_error.connect(self._on_training_error)
+
+        # UI state
+        self._training_active = True
+        self._start_btn.setEnabled(False)
+        self._stop_btn.setEnabled(True)
+        self._method_combo.setEnabled(False)
+        self._ensemble_check.setEnabled(False)
+        self.show_progress(indeterminate=True)
+        self.set_status("Training started...")
+
+        self._worker.start()
+        self._poll_timer.start(500)
+
+    def _on_stop_early(self) -> None:
+        if self._worker:
+            self._worker.stop_requested.set()
+            self._stop_btn.setEnabled(False)
+            self.set_status("Stop requested — waiting for current epoch...")
+
+    def _on_seed_started(self, seed_idx: int, total: int) -> None:
+        self._epoch_label.setText(f"Seed {seed_idx}/{total}")
+        self._log_display.appendPlainText(f"\n{'='*40}\nSeed {seed_idx}/{total}\n{'='*40}")
+        self._last_csv_line = 0  # reset for new seed's CSV
+
+    def _poll_training_progress(self) -> None:
+        """Poll the active epoch_metrics.csv for new lines."""
+        if not self._worker or not self._worker.active_csv_path:
+            return
+
+        csv_path = self._worker.active_csv_path
+        if not csv_path.exists():
+            return
+
+        try:
+            with open(csv_path, "r", newline="") as f:
+                reader = csv.DictReader(f)
+                rows = list(reader)
+
+            # Process new rows since last read
+            new_rows = rows[self._last_csv_line:]
+            self._last_csv_line = len(rows)
+
+            for row in new_rows:
+                epoch = row.get("epoch", "?")
+                phase = row.get("phase", "?")
+                rmse_nn = row.get("RMSE_NN", "?")
+                rmse_jc = row.get("RMSE_JC", "?")
+                A = row.get("A", "?")
+                B = row.get("B", "?")
+                n = row.get("n", "?")
+                C = row.get("C", "?")
+                m = row.get("m", "?")
+
+                line = (
+                    f"Epoch {epoch:>5s} | Phase {phase} | "
+                    f"RMSE_NN={rmse_nn:>8s} RMSE_JC={rmse_jc:>8s} | "
+                    f"A={A:>7s} B={B:>7s} n={n:>6s} C={C:>7s} m={m:>6s}"
+                )
+                self._log_display.appendPlainText(line)
+
+                # Update progress bar
+                try:
+                    ep = int(epoch)
+                    max_ep = self.state.dataset.tests[0].stress.shape[0] if self.state.dataset else 5000
+                    # Use max_epochs from config
+                    from_form = self.state.pinn_form_data or {}
+                    max_epochs_val = from_form.get(f"{DYN_NS}hasMaxEpochs", 5000)
+                    try:
+                        max_ep = int(max_epochs_val)
+                    except (ValueError, TypeError):
+                        max_ep = 5000
+                    self.show_progress(indeterminate=False, value=ep, maximum=max_ep)
+                    self._epoch_label.setText(f"Epoch {ep}/{max_ep} — Phase {phase}")
+                except (ValueError, TypeError):
+                    pass
+
+            # Auto-scroll to bottom
+            if new_rows:
+                self._log_display.moveCursor(QTextCursor.MoveOperation.End)
+
+        except Exception as e:
+            logger.debug(f"CSV poll error (non-fatal): {e}")
+
+    def _on_training_finished(self, result: dict) -> None:
+        """Handle training completion."""
+        self._poll_timer.stop()
+        self._poll_training_progress()  # final poll
+        self._training_active = False
+
+        # Restore UI
+        self._start_btn.setEnabled(True)
+        self._stop_btn.setEnabled(False)
+        self._method_combo.setEnabled(True)
+        self._ensemble_check.setEnabled(True)
+        self.hide_progress()
+
+        # Store results
+        self.state.training_result = result.get("training_result")
+        self.state.assessment = result.get("assessment")
+        self.state.uncertainty = result.get("uncertainty")
+        self.state.output_dir = result.get("output_dir")
+
+        stopped = result.get("stopped_early", False)
+        if stopped:
+            self.set_status("Training stopped early by user")
+            self._log_display.appendPlainText("\n--- Training stopped early ---")
+        else:
+            self.set_status("Training complete!")
+            self._log_display.appendPlainText("\n--- Training complete ---")
+
+        # Display final parameters
+        jc = self.state.get_jc_params()
+        if jc:
+            self._log_display.appendPlainText(
+                f"\nFinal JC params: A={jc['A']:.2f} B={jc['B']:.2f} "
+                f"n={jc['n']:.4f} C={jc['C']:.5f} m={jc['m']:.4f}"
+            )
+
+    def _on_training_error(self, error_msg: str) -> None:
+        """Handle training error."""
+        self._poll_timer.stop()
+        self._training_active = False
+        self._start_btn.setEnabled(True)
+        self._stop_btn.setEnabled(False)
+        self._method_combo.setEnabled(True)
+        self._ensemble_check.setEnabled(True)
+        self.hide_progress()
+
+        self.set_status("Training failed!", is_error=True)
+        self._log_display.appendPlainText(f"\n--- ERROR ---\n{error_msg}")
+        self.show_error("Training Error", "Training failed. See log for details.")
+
+    # ==================== CONFIG BUILDING ====================
+
+    def _build_training_config(self):
+        """Build a TrainingConfig from PINN form data."""
+        from dynamat.models.JC_PINN.config import TrainingConfig
+
+        form_data = self.state.pinn_form_data or {}
+
+        def _get(prop_name, default, dtype=float):
+            val = form_data.get(f"{DYN_NS}{prop_name}", default)
+            if val is None or val == "":
+                return default
+            try:
+                return dtype(val)
+            except (ValueError, TypeError):
+                return default
+
+        def _get_str(prop_name, default=""):
+            val = form_data.get(f"{DYN_NS}{prop_name}", default)
+            return str(val) if val else default
+
+        def _get_tuple(prop_name, default):
+            val = form_data.get(f"{DYN_NS}{prop_name}", "")
+            if not val:
+                return default
+            try:
+                return tuple(int(x.strip()) for x in str(val).split(","))
+            except (ValueError, TypeError):
+                return default
+
+        return TrainingConfig(
+            network_type=_get_str("hasNetworkType", "mlp"),
+            hidden_dims=_get_tuple("hasHiddenDims", (64, 64, 64)),
+            activation=_get_str("hasActivation", "tanh"),
+            output_activation=_get_str("hasOutputActivation", "softplus"),
+            separable_branch_dims=_get_tuple("hasSeparableBranchDims", (32, 32)),
+            separable_coupling_dims=_get_tuple("hasSeparableCouplingDims", (16, 16)),
+            phase1_epochs=_get("hasPhase1Epochs", 500, int),
+            phase2_start=_get("hasPhase2Start", 500, int),
+            phase2_end=_get("hasPhase2End", 2000, int),
+            max_epochs=_get("hasMaxEpochs", 5000, int),
+            lr_initial=_get("hasLearningRateInitial", 1e-3),
+            lr_final=_get("hasLearningRateFinal", 1e-5),
+            jc_optimizer=_get_str("hasJCOptimizer", "sgd"),
+            jc_lr=_get("hasJCLearningRate", 1e-1),
+            jc_lr_final=_get("hasJCLearningRateFinal", 1e-4),
+            jc_momentum=_get("hasJCMomentum", 0.0),
+            jc_grad_clip=_get("hasJCGradientClip", 10.0),
+            ema_alpha=_get("hasEMAAlpha", 0.01),
+            lambda_phys=_get("hasLambdaPhysics", 0.3),
+            lambda_jc_direct=_get("hasLambdaJCDirect", 1.0),
+            lambda_phys_off=_get("hasLambdaPhysicsOff", 0.1),
+            lambda_bound=_get("hasLambdaBound", 1.0),
+            collocation_ratio=_get("hasCollocationRatio", 1.0),
+            collocation_early_strain=_get("hasCollocationEarlyStrain", 0.20),
+            collocation_early_frac=_get("hasCollocationEarlyFraction", 0.50),
+            off_trajectory_n_points=_get("hasOffTrajectoryNPoints", 5000, int),
+            convergence_check_interval=_get("hasConvergenceCheckInterval", 100, int),
+            data_loss_rel_tol=_get("hasDataLossRelTol", 0.01),
+            phys_loss_rel_tol=_get("hasPhysicsLossRelTol", 0.01),
+            param_rel_tol=_get("hasParamRelTol", 0.005),
+            sigmoid_healthy_min=_get("hasSigmoidHealthyMin", 0.05),
+            sigmoid_healthy_max=_get("hasSigmoidHealthyMax", 0.95),
+            seed=_get("hasSeed", 42, int),
+            log_interval=_get("hasLogInterval", 100, int),
+        )
+
+    # ==================== LIFECYCLE ====================
+
+    def initializePage(self) -> None:
+        super().initializePage()
+        # Restore method selection
+        if self.state.method_uri:
+            for i in range(self._method_combo.count()):
+                if self._method_combo.itemData(i) == self.state.method_uri:
+                    self._method_combo.setCurrentIndex(i)
+                    break
+        self._restore_active_form()
+
+        # Restore ensemble settings
+        if self.state.ensemble_enabled:
+            self._ensemble_check.setChecked(True)
+            self._seed_spinner.setValue(self.state.ensemble_size)
+
+    def validatePage(self) -> bool:
+        """Require training result before advancing."""
+        self._save_active_form()
+
+        if self._training_active:
+            self.show_warning("Training Active", "Wait for training to complete.")
+            return False
+
+        if not self.state.has_training_result():
+            self.show_warning("No Results", "Please run training before continuing.")
+            return False
+
+        return True
+
+    def cleanupPage(self) -> None:
+        """Save form data when going back."""
+        self._save_active_form()
+        super().cleanupPage()
