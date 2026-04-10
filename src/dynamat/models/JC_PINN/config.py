@@ -8,19 +8,16 @@ from typing import Tuple
 class TrainingConfig:
     """Hyperparameters for JC-PINN training."""
 
-    # Architecture
-    network_type: str = "mlp"  # "mlp" (standard MLP) or "separable" (1D branches + coupling)
-    hidden_dims: Tuple[int, ...] = (64, 64, 64)           # MLP hidden layers
+    # Architecture (separable backbone: 1D branches + coupling)
+    branch_dims: Tuple[int, ...] = (32, 32)       # hidden dims for each 1D branch
+    coupling_dims: Tuple[int, ...] = (16, 16)     # hidden dims for coupling network
     activation: str = "tanh"
     output_activation: str = "softplus"
-    # Separable backbone (only used when network_type="separable")
-    separable_branch_dims: Tuple[int, ...] = (32, 32)     # hidden dims for each 1D branch
-    separable_coupling_dims: Tuple[int, ...] = (16, 16)   # hidden dims for coupling network
 
     # Curriculum phases
     phase1_epochs: int = 500        # data-only warm-up
     phase2_start: int = 500         # physics ramp start
-    phase2_end: int = 2000          # physics ramp end
+    phase3_start: int = 2000        # full-weight + cosine LR annealing start
     max_epochs: int = 5000          # total epochs
 
     # Optimizer

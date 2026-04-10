@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
 
+import numpy as np
+
 logger = logging.getLogger(__name__)
 
 
@@ -44,10 +46,30 @@ class SpecimenGeometry:
 
 @dataclass
 class PulseShaperConfig:
-    """Pulse shaper configuration for incident wave."""
+    """Pulse shaper configuration for incident wave.
 
-    type: str = "linear"     # "linear" | "exponential" | "none"
-    rise_time: float = 30e-6  # seconds
+    Supported types:
+        "none"        — flat top (ideal rectangular pulse)
+        "linear"      — linear ramp to peak over *rise_time*
+        "exponential"  — exponential rise (1 - e^{-t/rise_time})
+        "cosine"      — half-cosine bell (smooth, no sharp edges)
+    """
+
+    type: str = "cosine"      # "cosine" | "linear" | "exponential" | "none"
+    rise_time: float = 30e-6  # seconds (used by linear/exponential)
+
+
+@dataclass
+class MeasuredPulse:
+    """Measured incident pulse from experimental data.
+
+    Provides the actual incident strain time series for post-test
+    forward comparison. The solver interpolates this at ODE evaluation
+    times.
+    """
+
+    time: np.ndarray     # (N,) seconds — must start at or before 0
+    strain: np.ndarray   # (N,) incident strain (dimensionless)
 
 
 # ------------------------------------------------------------------
@@ -64,32 +86,44 @@ def load_constitutive_model(
     Args:
         checkpoint_path: Path to .pt checkpoint (format from training.py:_save_checkpoint).
         config: Optional TrainingConfig for architecture params.
-            Defaults to (64,64,64)/tanh/softplus.
+            Defaults to (32,32)/(16,16)/tanh/softplus.
         device: Torch device string.
 
     Returns:
         (network, jc_layer) tuple, both in eval mode.
     """
     import torch
-    from .network import JCPINNNetwork
+    from .network import SeparableNetwork
     from .jc_layer import JCParameterLayer
 
     checkpoint_path = Path(checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
 
-    # Architecture from config or defaults
+    # Architecture from checkpoint, config, or defaults
+    branch_dims = checkpoint.get("branch_dims")
+    coupling_dims = checkpoint.get("coupling_dims")
+    activation = checkpoint.get("activation")
+    output_activation = checkpoint.get("output_activation")
+
     if config is not None:
-        hidden_dims = config.hidden_dims
-        activation = config.activation
-        output_activation = config.output_activation
-    else:
-        hidden_dims = (64, 64, 64)
-        activation = "tanh"
-        output_activation = "softplus"
+        branch_dims = branch_dims or config.branch_dims
+        coupling_dims = coupling_dims or config.coupling_dims
+        activation = activation or config.activation
+        output_activation = output_activation or config.output_activation
+
+    branch_dims = branch_dims or (32, 32)
+    coupling_dims = coupling_dims or (16, 16)
+    activation = activation or "tanh"
+    output_activation = output_activation or "softplus"
+
+    # Ensure tuples (checkpoint may store lists)
+    branch_dims = tuple(branch_dims)
+    coupling_dims = tuple(coupling_dims)
 
     # Reconstruct network
-    network = JCPINNNetwork(
-        hidden_dims=hidden_dims,
+    network = SeparableNetwork(
+        branch_dims=branch_dims,
+        coupling_dims=coupling_dims,
         activation=activation,
         output_activation=output_activation,
     )

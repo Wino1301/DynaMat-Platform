@@ -19,7 +19,7 @@ class ModelAssessor:
     Aggregation: median ± IQR across included tests.
 
     Args:
-        network: Trained JCPINNNetwork.
+        network: Trained SeparableNetwork.
         jc_layer: Trained JCParameterLayer.
         dataset: CalibrationDataset.
         output_dir: Path for writing CSV outputs.

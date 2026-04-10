@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 
 from .config import TrainingConfig
-from .network import JCPINNNetwork, SeparableNetwork
+from .network import SeparableNetwork
 from .jc_layer import JCParameterLayer
 from .losses import (
     compute_data_loss, compute_physics_loss, compute_jc_direct_loss,
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 class TrainingResult:
     """Result returned by JCPINNTrainer.train()."""
 
-    network: JCPINNNetwork
+    network: SeparableNetwork
     jc_layer: JCParameterLayer
     jc_params: Dict[str, float]
     sigmoid_values: Dict[str, float]
@@ -43,8 +43,8 @@ class JCPINNTrainer:
     """Trains a JC-PINN model with 3-phase curriculum.
 
     Phase 1 (0–phase1_epochs): Data-only warm-up (λ_phys=0).
-    Phase 2 (phase2_start–phase2_end): λ_phys ramps 0→1 linearly.
-    Phase 3 (phase2_end–max_epochs): All losses active, cosine LR annealing.
+    Phase 2 (phase2_start–phase3_start): λ_phys ramps 0→1 linearly.
+    Phase 3 (phase3_start–max_epochs): All losses active, cosine LR annealing.
 
     Args:
         dataset: CalibrationDataset from the loader.
@@ -67,19 +67,12 @@ class JCPINNTrainer:
         np.random.seed(self.seed)
 
         # Build models
-        if config.network_type == "separable":
-            self.network = SeparableNetwork(
-                branch_dims=config.separable_branch_dims,
-                coupling_dims=config.separable_coupling_dims,
-                activation=config.activation,
-                output_activation=config.output_activation,
-            ).to(self.device)
-        else:
-            self.network = JCPINNNetwork(
-                hidden_dims=config.hidden_dims,
-                activation=config.activation,
-                output_activation=config.output_activation,
-            ).to(self.device)
+        self.network = SeparableNetwork(
+            branch_dims=config.branch_dims,
+            coupling_dims=config.coupling_dims,
+            activation=config.activation,
+            output_activation=config.output_activation,
+        ).to(self.device)
 
         bounds_dict = {
             "A": dataset.jc_bounds.A,
@@ -319,10 +312,10 @@ class JCPINNTrainer:
             # Checkpoints at phase boundaries
             if epoch == self.cfg.phase1_epochs:
                 self._save_checkpoint("phase1_end")
-            if epoch == (self.cfg.phase2_start + self.cfg.phase2_end) // 2:
+            if epoch == (self.cfg.phase2_start + self.cfg.phase3_start) // 2:
                 self._save_checkpoint("phase2_mid")
-            if epoch == self.cfg.phase2_end:
-                self._save_checkpoint("phase2_end")
+            if epoch == self.cfg.phase3_start:
+                self._save_checkpoint("phase3_start")
 
             # Convergence check
             if (epoch > 0 and epoch % self.cfg.convergence_check_interval == 0
@@ -366,7 +359,7 @@ class JCPINNTrainer:
     def _get_phase(self, epoch: int) -> int:
         if epoch < self.cfg.phase1_epochs:
             return 1
-        if epoch < self.cfg.phase2_end:
+        if epoch < self.cfg.phase3_start:
             return 2
         return 3
 
@@ -376,7 +369,7 @@ class JCPINNTrainer:
         if phase >= 2:
             # Linear ramp from 0 → λ_max
             progress = min(
-                (epoch - self.cfg.phase2_start) / max(self.cfg.phase2_end - self.cfg.phase2_start, 1),
+                (epoch - self.cfg.phase2_start) / max(self.cfg.phase3_start - self.cfg.phase2_start, 1),
                 1.0,
             )
             lam["phys"] = progress * self.cfg.lambda_phys
@@ -393,16 +386,16 @@ class JCPINNTrainer:
         if phase < 3:
             return self.cfg.lr_initial
         # Cosine annealing in Phase 3
-        phase3_epoch = epoch - self.cfg.phase2_end
-        phase3_total = self.cfg.max_epochs - self.cfg.phase2_end
+        phase3_epoch = epoch - self.cfg.phase3_start
+        phase3_total = self.cfg.max_epochs - self.cfg.phase3_start
         cosine_decay = 0.5 * (1.0 + math.cos(math.pi * phase3_epoch / max(phase3_total, 1)))
         return self.cfg.lr_final + (self.cfg.lr_initial - self.cfg.lr_final) * cosine_decay
 
     def _get_jc_lr(self, epoch: int, phase: int) -> float:
         if phase < 3:
             return self.cfg.jc_lr
-        phase3_epoch = epoch - self.cfg.phase2_end
-        phase3_total = self.cfg.max_epochs - self.cfg.phase2_end
+        phase3_epoch = epoch - self.cfg.phase3_start
+        phase3_total = self.cfg.max_epochs - self.cfg.phase3_start
         cosine_decay = 0.5 * (1.0 + math.cos(math.pi * phase3_epoch / max(phase3_total, 1)))
         return self.cfg.jc_lr_final + (self.cfg.jc_lr - self.cfg.jc_lr_final) * cosine_decay
 
@@ -612,12 +605,10 @@ class JCPINNTrainer:
             "sigmoid_values": self.jc_layer.get_sigmoid_values(),
             "tag": tag,
             # Network architecture metadata for checkpoint loading
-            "network_type": self.cfg.network_type,
-            "hidden_dims": self.cfg.hidden_dims,
             "activation": self.cfg.activation,
             "output_activation": self.cfg.output_activation,
-            "separable_branch_dims": self.cfg.separable_branch_dims,
-            "separable_coupling_dims": self.cfg.separable_coupling_dims,
+            "branch_dims": self.cfg.branch_dims,
+            "coupling_dims": self.cfg.coupling_dims,
         }, path)
 
     # ------------------------------------------------------------------

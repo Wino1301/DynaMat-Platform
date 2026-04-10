@@ -20,7 +20,7 @@ class SurfaceGenerator:
         - sensitivity.csv: ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* via autograd (NN) and analytical (JC)
 
     Args:
-        network: Trained JCPINNNetwork.
+        network: Trained SeparableNetwork.
         jc_layer: Trained JCParameterLayer.
         output_dir: Path for writing CSV outputs.
         device: Torch device.

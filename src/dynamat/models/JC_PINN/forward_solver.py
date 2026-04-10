@@ -5,6 +5,12 @@ Level 1 (constitutive_predict): ODE integration of the constitutive response
 
 Level 2 (shpb_predict): 1-D wave impedance-coupled ODE that simulates an SHPB
     experiment, including incident/reflected/transmitted pulses.
+
+Pulse source modes:
+    - Analytical: half-cosine (default), linear ramp, exponential, or flat pulse
+      generated from striker velocity — for experiment planning.
+    - Measured: interpolated incident strain from actual test data — for
+      post-test comparison / validation.
 """
 
 import logging
@@ -14,8 +20,12 @@ from typing import Callable, Optional, Tuple, TYPE_CHECKING, Union
 
 import numpy as np
 from scipy.integrate import solve_ivp
+from scipy.interpolate import interp1d
 
-from .model_io import BarConfig, MaterialProperties, PulseShaperConfig, SpecimenGeometry
+from .model_io import (
+    BarConfig, MaterialProperties, MeasuredPulse, PulseShaperConfig,
+    SpecimenGeometry,
+)
 
 if TYPE_CHECKING:
     from dynamat.ontology.qudt import QUDTConverter
@@ -96,16 +106,37 @@ def _query_nn_with_tangent(network, eps, edot, Tstar, device):
 
 
 def _incident_pulse(t, eps_i_max, T_pulse, shaper):
-    """Compute incident strain at time t."""
-    if t > T_pulse:
+    """Compute analytical incident strain at time *t*.
+
+    Shapes:
+        "none"         — flat top (ideal rectangular pulse)
+        "linear"       — linear ramp over *rise_time*, then flat
+        "exponential"  — exponential rise, then flat
+        "cosine"       — half-cosine bell over *T_pulse* (smooth, no plateau)
+    """
+    if t < 0.0 or t > T_pulse:
         return 0.0
     if shaper is None or shaper.type == "none":
         return eps_i_max
+    if shaper.type == "cosine":
+        return eps_i_max * math.sin(math.pi * t / T_pulse)
     if shaper.type == "linear":
         return eps_i_max * min(t / shaper.rise_time, 1.0)
     if shaper.type == "exponential":
         return eps_i_max * (1.0 - math.exp(-t / shaper.rise_time))
     return eps_i_max  # fallback
+
+
+def _build_pulse_interpolator(measured: MeasuredPulse) -> Callable[[float], float]:
+    """Build a fast interpolator from a measured incident pulse.
+
+    Returns a callable t → ε_i(t) that returns 0.0 outside the data range.
+    """
+    interp_fn = interp1d(
+        measured.time, measured.strain,
+        kind="linear", bounds_error=False, fill_value=0.0,
+    )
+    return lambda t: float(interp_fn(t))
 
 
 # ------------------------------------------------------------------
@@ -129,7 +160,7 @@ def constitutive_predict(
         dT*/dt = beta * sigma_hat * |edot| / (rho * Cp * dT_melt)
 
     Args:
-        network: Trained JCPINNNetwork (frozen, eval mode).
+        network: Trained SeparableNetwork (frozen, eval mode).
         strain_rate_profile: Constant float (/s) or callable t -> edot(t).
         material: MaterialProperties.
         t_span: (t_start, t_end) in seconds.
@@ -237,6 +268,7 @@ def shpb_predict(
     specimen: SpecimenGeometry,
     material: MaterialProperties,
     pulse_shaper: Optional[PulseShaperConfig] = None,
+    measured_pulse: Optional[MeasuredPulse] = None,
     t_span: Optional[Tuple[float, float]] = None,
     n_eval: int = 1000,
     device: str = "cpu",
@@ -244,21 +276,34 @@ def shpb_predict(
 ) -> SHPBPredictionResult:
     """Predict SHPB experiment via impedance-coupled ODE.
 
+    Two pulse-source modes:
+
+    **Planning mode** (default): analytical pulse from *v_striker* and
+    *L_striker*.  Shape controlled by *pulse_shaper* (default: half-cosine).
+
+    **Measured mode**: pass a :class:`MeasuredPulse` with the actual
+    incident strain time series.  *v_striker* / *L_striker* are still
+    required for pulse duration and metadata but the ODE uses the
+    interpolated measurement.
+
     Integrates:
-        eps_i(t) = incident pulse (analytical)
+        eps_i(t) = incident pulse (analytical or measured)
         eps_r    = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)  (impedance mismatch)
         edot     = -2 * c_bar / L_s * eps_r                (1-wave strain rate)
         d(eps)/dt = edot
         dT*/dt    = beta * sigma_hat * |edot| / (rho * Cp * dT_melt)
 
     Args:
-        network: Trained JCPINNNetwork.
+        network: Trained SeparableNetwork.
         v_striker: Striker velocity in m/s.
         L_striker: Striker length in m.
         bar: BarConfig.
         specimen: SpecimenGeometry.
         material: MaterialProperties.
-        pulse_shaper: Optional PulseShaperConfig.
+        pulse_shaper: Optional PulseShaperConfig (planning mode).
+            Default: cosine.
+        measured_pulse: Optional MeasuredPulse (measured mode).
+            When provided, overrides the analytical pulse.
         t_span: Optional (t_start, t_end). Default: (0, 1.5 * T_pulse).
         n_eval: Number of evaluation points.
         device: Torch device string.
@@ -284,6 +329,16 @@ def shpb_predict(
     L_s = specimen.height
     DT_melt = material.melting_point - material.T_room
 
+    # Build the pulse source function
+    if measured_pulse is not None:
+        _pulse_fn = _build_pulse_interpolator(measured_pulse)
+        logger.info("SHPB forward: using measured incident pulse (%d points)", len(measured_pulse.time))
+    else:
+        if pulse_shaper is None:
+            pulse_shaper = PulseShaperConfig()  # default: cosine
+        _pulse_fn = lambda t: _incident_pulse(t, eps_i_max, T_pulse, pulse_shaper)  # noqa: E731
+        logger.info("SHPB forward: analytical %s pulse, v_striker=%.2f m/s", pulse_shaper.type, v_striker)
+
     # Bootstrap strain rate estimate
     edot_prev = [v_striker / L_s]
     n_evals_counter = [0]
@@ -299,8 +354,8 @@ def shpb_predict(
         eps, Tstar = y[0], y[1]
         Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)
 
-        # Incident pulse
-        eps_i = _incident_pulse(t, eps_i_max, T_pulse, pulse_shaper)
+        # Incident pulse (analytical or measured)
+        eps_i = _pulse_fn(t)
 
         # Use previous edot for NN query (explicit stepping)
         edot_for_query = abs(edot_prev[0]) if abs(edot_prev[0]) > 1.0 else 1.0
@@ -373,7 +428,7 @@ def shpb_predict(
         eps = eps_eval[i]
         Tstar = float(Tstar_eval[i])
 
-        eps_i = _incident_pulse(t, eps_i_max, T_pulse, pulse_shaper)
+        eps_i = _pulse_fn(t)
 
         # Elastic cap or NN query (same logic as RHS)
         edot_query = max(abs(edot_recon), 1.0)

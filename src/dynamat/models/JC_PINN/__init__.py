@@ -14,7 +14,6 @@ from .json_writer import TrainingCardWriter
 def __getattr__(name):
     """Lazy import for torch-dependent classes."""
     _lazy = {
-        "JCPINNNetwork": ".network",
         "SeparableNetwork": ".network",
         "JCParameterLayer": ".jc_layer",
         "compute_data_loss": ".losses",
@@ -33,6 +32,7 @@ def __getattr__(name):
         "BarConfig": ".model_io",
         "SpecimenGeometry": ".model_io",
         "PulseShaperConfig": ".model_io",
+        "MeasuredPulse": ".model_io",
         "load_constitutive_model": ".model_io",
         "material_from_dataset": ".model_io",
         # Forward solver (forward_solver)

@@ -9,10 +9,10 @@
 # HYPERPARAMETER CONFIG CLASS PROPERTIES
 # For DynaMat Platform - Calibration Hyperparameter Ontology
 #
-# 3 classes + 39 properties for method-specific calibration configuration
+# 3 classes + 36 properties for method-specific calibration configuration
 #
 # Classes: HyperparameterConfig (base),
-#          PINNHyperparameterConfig (34 properties),
+#          PINNHyperparameterConfig (31 properties),
 #          SimplifiedFitHyperparameterConfig (5 properties)
 #
 # Extensible: future constitutive models add their own subclass of
@@ -41,26 +41,25 @@ dyn:SimplifiedFitHyperparameterConfig rdf:type owl:Class ;
 #    PINNHyperparameterConfig — Architecture (groupOrder 1)
 #################################################################
 
-dyn:hasNetworkType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasBranchDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:string ;
-    rdfs:label "Network Type"@en ;
-    gui:hasDisplayName "Network Type" ;
+    rdfs:label "Branch Dims"@en ;
+    gui:hasDisplayName "Branch Dims" ;
     gui:hasFormGroup "Architecture" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
-    gui:hasValidValues "mlp,separable" ;
-    rdfs:comment "Neural network architecture: 'mlp' (standard MLP) or 'separable' (1D branches + coupling network)."@en .
+    rdfs:comment "Comma-separated hidden dimensions for each 1D branch (e.g., '32,32')."@en .
 
-dyn:hasHiddenDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasCouplingDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:string ;
-    rdfs:label "Hidden Dimensions"@en ;
-    gui:hasDisplayName "Hidden Dimensions" ;
+    rdfs:label "Coupling Dims"@en ;
+    gui:hasDisplayName "Coupling Dims" ;
     gui:hasFormGroup "Architecture" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
-    rdfs:comment "Comma-separated hidden layer widths for MLP (e.g., '64,64,64'). Each value is the number of neurons in that hidden layer."@en .
+    rdfs:comment "Comma-separated hidden dimensions for the coupling network (e.g., '16,16')."@en .
 
 dyn:hasActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
@@ -83,26 +82,6 @@ dyn:hasOutputActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 4 ;
     gui:hasValidValues "softplus,relu" ;
     rdfs:comment "Output layer activation function. Softplus enforces strictly positive stress predictions."@en .
-
-dyn:hasSeparableBranchDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:PINNHyperparameterConfig ;
-    rdfs:range xsd:string ;
-    rdfs:label "Separable Branch Dims"@en ;
-    gui:hasDisplayName "Separable Branch Dims" ;
-    gui:hasFormGroup "Architecture" ;
-    gui:hasGroupOrder 1 ;
-    gui:hasDisplayOrder 5 ;
-    rdfs:comment "Comma-separated hidden dimensions for each 1D branch in separable network (e.g., '32,32'). Only used when network_type='separable'."@en .
-
-dyn:hasSeparableCouplingDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:PINNHyperparameterConfig ;
-    rdfs:range xsd:string ;
-    rdfs:label "Separable Coupling Dims"@en ;
-    gui:hasDisplayName "Separable Coupling Dims" ;
-    gui:hasFormGroup "Architecture" ;
-    gui:hasGroupOrder 1 ;
-    gui:hasDisplayOrder 6 ;
-    rdfs:comment "Comma-separated hidden dimensions for the coupling network in separable architecture (e.g., '16,16'). Only used when network_type='separable'."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Curriculum (groupOrder 2)
@@ -128,15 +107,15 @@ dyn:hasPhase2Start rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Epoch at which Phase 2 (physics ramp) begins."@en .
 
-dyn:hasPhase2End rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasPhase3Start rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:integer ;
-    rdfs:label "Phase 2 End"@en ;
-    gui:hasDisplayName "Phase 2 End Epoch" ;
+    rdfs:label "Phase 3 Start"@en ;
+    gui:hasDisplayName "Phase 3 Start Epoch" ;
     gui:hasFormGroup "Curriculum" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 3 ;
-    rdfs:comment "Epoch at which Phase 2 (physics ramp) ends and Phase 3 begins."@en .
+    rdfs:comment "Epoch at which Phase 3 (full-weight + cosine LR annealing) begins."@en .
 
 dyn:hasMaxEpochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
@@ -170,7 +149,7 @@ dyn:hasLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "NNOptimizer" ;
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 2 ;
-    rdfs:comment "Final learning rate for cosine annealing in Phase 3."@en .
+    rdfs:comment "Final learning rate for cosine annealing (Phase 3)."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — JC Optimizer (groupOrder 4)

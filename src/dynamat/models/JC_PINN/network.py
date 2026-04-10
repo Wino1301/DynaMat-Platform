@@ -1,8 +1,6 @@
 """JC-PINN neural network: maps (ε, ε̇, T*) → σ̂ (always positive).
 
-Two architectures:
-  - JCPINNNetwork: Standard MLP (3→hidden→1).
-  - SeparableNetwork: Multiplicative 1D branches + additive coupling correction.
+Separable architecture with multiplicative 1D branches + additive coupling:
     σ̂ = softplus(f_ε(ε) × f_rate(ε̇) × f_temp(T*) + δ(ε, ε̇, T*))
 """
 
@@ -81,73 +79,6 @@ def _register_act_hooks(sequential, stats_list, hooks_list, tag_offset=0):
 
             hooks_list.append(module.register_forward_hook(hook_fn))
     return layer_idx
-
-
-# ======================================================================
-# JCPINNNetwork — standard MLP
-# ======================================================================
-
-class JCPINNNetwork(nn.Module):
-    """Feed-forward network for constitutive-space stress prediction.
-
-    Input:  (ε, ε̇, T*) — 3D, internally normalized to ~[0,1].
-    Hidden: 3×64 tanh layers (default).
-    Output: σ̂ via softplus (strictly positive).
-    """
-
-    def __init__(self, hidden_dims=(64, 64, 64), activation="tanh",
-                 output_activation="softplus"):
-        super().__init__()
-        self.register_buffer("_input_min", None)
-        self.register_buffer("_input_range", None)
-
-        act = _ACT_MAP[activation]
-        out_act = _OUT_ACT_MAP[output_activation]
-        self.net = _build_sequential(3, hidden_dims, act, out_dim=1,
-                                     out_act_cls=out_act)
-
-        self._activation_stats: List[Dict[str, float]] = []
-        self._hooks: List[torch.utils.hooks.RemovableHook] = []
-
-    def set_normalization(self, eps_range, edot_range, Tstar_range):
-        """Store input ranges for normalization."""
-        device = next(self.parameters()).device
-        mins, ranges = _compute_norm_buffers(eps_range, edot_range,
-                                             Tstar_range, device)
-        self.register_buffer("_input_min", mins)
-        self.register_buffer("_input_range", ranges)
-
-    def forward(self, eps, edot, Tstar):
-        """Forward pass: (ε, ε̇, T*) → σ̂ (N,)."""
-        x = _normalize_inputs(eps, edot, Tstar,
-                              self._input_min, self._input_range)
-        return self.net(x).squeeze(-1)
-
-    # ------------------------------------------------------------------
-    # Activation hooks for network health diagnostics
-    # ------------------------------------------------------------------
-
-    def register_activation_hooks(self):
-        """Register forward hooks on activation layers to capture stats."""
-        self.remove_activation_hooks()
-        _register_act_hooks(self.net, self._activation_stats, self._hooks)
-
-    def get_activation_stats(self) -> List[Dict[str, float]]:
-        return list(self._activation_stats)
-
-    def clear_activation_stats(self):
-        # Clear in-place so hook closures still reference the same list
-        self._activation_stats.clear()
-
-    def remove_activation_hooks(self):
-        for h in self._hooks:
-            h.remove()
-        self._hooks.clear()
-        self._activation_stats.clear()
-
-    def get_linear_layers(self) -> List[nn.Linear]:
-        """Return all Linear layers in order (for per-layer gradient norms)."""
-        return [m for m in self.net if isinstance(m, nn.Linear)]
 
 
 # ======================================================================

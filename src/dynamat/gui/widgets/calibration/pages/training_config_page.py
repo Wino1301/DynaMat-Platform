@@ -419,15 +419,13 @@ class TrainingConfigPage(BaseWizardPage):
                 return default
 
         return TrainingConfig(
-            network_type=_get_str("hasNetworkType", "mlp"),
-            hidden_dims=_get_tuple("hasHiddenDims", (64, 64, 64)),
+            branch_dims=_get_tuple("hasBranchDims", (32, 32)),
+            coupling_dims=_get_tuple("hasCouplingDims", (16, 16)),
             activation=_get_str("hasActivation", "tanh"),
             output_activation=_get_str("hasOutputActivation", "softplus"),
-            separable_branch_dims=_get_tuple("hasSeparableBranchDims", (32, 32)),
-            separable_coupling_dims=_get_tuple("hasSeparableCouplingDims", (16, 16)),
             phase1_epochs=_get("hasPhase1Epochs", 500, int),
             phase2_start=_get("hasPhase2Start", 500, int),
-            phase2_end=_get("hasPhase2End", 2000, int),
+            phase3_start=_get("hasPhase3Start", 2000, int),
             max_epochs=_get("hasMaxEpochs", 5000, int),
             lr_initial=_get("hasLearningRateInitial", 1e-3),
             lr_final=_get("hasLearningRateFinal", 1e-5),
