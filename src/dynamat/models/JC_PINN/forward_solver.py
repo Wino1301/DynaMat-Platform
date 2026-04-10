@@ -7,10 +7,10 @@ Level 2 (shpb_predict): 1-D wave impedance-coupled ODE that simulates an SHPB
     experiment, including incident/reflected/transmitted pulses.
 
 Pulse source modes:
-    - Analytical: half-cosine (default), linear ramp, exponential, or flat pulse
-      generated from striker velocity — for experiment planning.
-    - Measured: interpolated incident strain from actual test data — for
-      post-test comparison / validation.
+    - Planning: :class:`StrikerPulse` (trapezoidal with cosine transitions)
+      generated from striker parameters — for experiment planning.
+    - Measured: :class:`MeasuredPulse` with interpolated incident strain from
+      actual test data — for post-test comparison / validation.
 """
 
 import logging
@@ -23,7 +23,7 @@ from scipy.integrate import solve_ivp
 from scipy.interpolate import interp1d
 
 from .model_io import (
-    BarConfig, MaterialProperties, MeasuredPulse, PulseShaperConfig,
+    BarConfig, MaterialProperties, MeasuredPulse, StrikerPulse,
     SpecimenGeometry,
 )
 
@@ -105,35 +105,17 @@ def _query_nn_with_tangent(network, eps, edot, Tstar, device):
     return sigma.item(), E_tan
 
 
-def _incident_pulse(t, eps_i_max, T_pulse, shaper):
-    """Compute analytical incident strain at time *t*.
-
-    Shapes:
-        "none"         — flat top (ideal rectangular pulse)
-        "linear"       — linear ramp over *rise_time*, then flat
-        "exponential"  — exponential rise, then flat
-        "cosine"       — half-cosine bell over *T_pulse* (smooth, no plateau)
-    """
-    if t < 0.0 or t > T_pulse:
-        return 0.0
-    if shaper is None or shaper.type == "none":
-        return eps_i_max
-    if shaper.type == "cosine":
-        return eps_i_max * math.sin(math.pi * t / T_pulse)
-    if shaper.type == "linear":
-        return eps_i_max * min(t / shaper.rise_time, 1.0)
-    if shaper.type == "exponential":
-        return eps_i_max * (1.0 - math.exp(-t / shaper.rise_time))
-    return eps_i_max  # fallback
-
-
 def _build_pulse_interpolator(measured: MeasuredPulse) -> Callable[[float], float]:
     """Build a fast interpolator from a measured incident pulse.
 
     Returns a callable t → ε_i(t) that returns 0.0 outside the data range.
+    The strain is forced to positive values (compressive magnitude) so that
+    the solver's positive-compressive convention is honoured regardless of
+    the sign convention used in the experimental data.
     """
+    strain_pos = np.abs(measured.strain)
     interp_fn = interp1d(
-        measured.time, measured.strain,
+        measured.time, strain_pos,
         kind="linear", bounds_error=False, fill_value=0.0,
     )
     return lambda t: float(interp_fn(t))
@@ -262,12 +244,10 @@ def constitutive_predict(
 
 def shpb_predict(
     network,
-    v_striker: float,
-    L_striker: float,
     bar: BarConfig,
     specimen: SpecimenGeometry,
     material: MaterialProperties,
-    pulse_shaper: Optional[PulseShaperConfig] = None,
+    striker_pulse: Optional[StrikerPulse] = None,
     measured_pulse: Optional[MeasuredPulse] = None,
     t_span: Optional[Tuple[float, float]] = None,
     n_eval: int = 1000,
@@ -276,35 +256,37 @@ def shpb_predict(
 ) -> SHPBPredictionResult:
     """Predict SHPB experiment via impedance-coupled ODE.
 
-    Two pulse-source modes:
+    Two pulse-source modes (exactly one must be provided):
 
-    **Planning mode** (default): analytical pulse from *v_striker* and
-    *L_striker*.  Shape controlled by *pulse_shaper* (default: half-cosine).
+    **Planning mode**: pass a :class:`StrikerPulse` built from striker
+    velocity, length, and bar wave speed.  The pulse shape is trapezoidal
+    with cosine rise/fall transitions controlled by ``rise_time``.
 
     **Measured mode**: pass a :class:`MeasuredPulse` with the actual
-    incident strain time series.  *v_striker* / *L_striker* are still
-    required for pulse duration and metadata but the ODE uses the
-    interpolated measurement.
+    incident strain time series from test data.
+
+    The ODE uses a **positive-compressive convention** internally: strain,
+    strain rate, and stress are all positive during compressive loading.
+    Measured pulse data is converted to this convention automatically
+    (via ``abs``).
 
     Integrates:
-        eps_i(t) = incident pulse (analytical or measured)
-        eps_r    = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)  (impedance mismatch)
-        edot     = -2 * c_bar / L_s * eps_r                (1-wave strain rate)
+        eps_i(t) = incident pulse (StrikerPulse or measured)
+        eps_r    = eps_i × (Z_bar − Z_s) / (Z_bar + Z_s)  (strain reflection)
+        edot     = 2 c_bar / L_s × eps_r                   (compressive ε̇)
         d(eps)/dt = edot
-        dT*/dt    = beta * sigma_hat * |edot| / (rho * Cp * dT_melt)
+        dT*/dt    = β σ |edot| / (ρ Cp ΔT_melt)
 
     Args:
         network: Trained SeparableNetwork.
-        v_striker: Striker velocity in m/s.
-        L_striker: Striker length in m.
         bar: BarConfig.
         specimen: SpecimenGeometry.
         material: MaterialProperties.
-        pulse_shaper: Optional PulseShaperConfig (planning mode).
-            Default: cosine.
-        measured_pulse: Optional MeasuredPulse (measured mode).
-            When provided, overrides the analytical pulse.
-        t_span: Optional (t_start, t_end). Default: (0, 1.5 * T_pulse).
+        striker_pulse: StrikerPulse for planning mode.
+        measured_pulse: MeasuredPulse for post-test comparison.
+        t_span: Optional (t_start, t_end).
+            Default: ``(0, 1.5 × T_pulse)`` for planning,
+            ``(t_min, t_max)`` of the measured data for measured mode.
         n_eval: Number of evaluation points.
         device: Torch device string.
         converter: Optional QUDTConverter for unit lookups. Falls back to
@@ -312,85 +294,100 @@ def shpb_predict(
 
     Returns:
         SHPBPredictionResult.
+
+    Raises:
+        ValueError: If neither or both pulse sources are provided.
     """
     import torch
-    device = torch.device(device)
 
+    if (striker_pulse is None) == (measured_pulse is None):
+        raise ValueError("Provide exactly one of striker_pulse or measured_pulse.")
+
+    device = torch.device(device)
     MPa_to_Pa = _resolve_mpa_to_pa(converter)
 
-    # Pulse parameters
-    T_pulse = 2.0 * L_striker / bar.wave_speed
-    if t_span is None:
-        t_span = (0.0, 1.5 * T_pulse)
+    # ---- Pulse source setup ----
+    if striker_pulse is not None:
+        _pulse_fn = striker_pulse
+        T_pulse = striker_pulse.T_pulse
+        eps_peak = striker_pulse.eps_max
+        logger.info(
+            "SHPB forward: planning pulse, v_striker=%.2f m/s, "
+            "rise=%.0f µs, T_pulse=%.0f µs",
+            striker_pulse.v_striker,
+            striker_pulse.rise_time * 1e6,
+            T_pulse * 1e6,
+        )
+    else:  # measured_pulse
+        _pulse_fn = _build_pulse_interpolator(measured_pulse)
+        T_pulse = float(measured_pulse.time[-1] - measured_pulse.time[0])
+        eps_peak = float(np.max(np.abs(measured_pulse.strain)))
+        logger.info(
+            "SHPB forward: measured incident pulse (%d points)",
+            len(measured_pulse.time),
+        )
 
-    eps_i_max = v_striker / (2.0 * bar.wave_speed)
+    if t_span is None:
+        if measured_pulse is not None:
+            t_span = (float(measured_pulse.time[0]), float(measured_pulse.time[-1]))
+        else:
+            t_span = (0.0, 1.5 * T_pulse)
+
+    # ---- Bar / specimen constants ----
     Z_bar = bar.density * bar.wave_speed * bar.area
     c_bar = bar.wave_speed
     L_s = specimen.height
     DT_melt = material.melting_point - material.T_room
-
-    # Build the pulse source function
-    if measured_pulse is not None:
-        _pulse_fn = _build_pulse_interpolator(measured_pulse)
-        logger.info("SHPB forward: using measured incident pulse (%d points)", len(measured_pulse.time))
-    else:
-        if pulse_shaper is None:
-            pulse_shaper = PulseShaperConfig()  # default: cosine
-        _pulse_fn = lambda t: _incident_pulse(t, eps_i_max, T_pulse, pulse_shaper)  # noqa: E731
-        logger.info("SHPB forward: analytical %s pulse, v_striker=%.2f m/s", pulse_shaper.type, v_striker)
-
-    # Bootstrap strain rate estimate
-    edot_prev = [v_striker / L_s]
-    n_evals_counter = [0]
-
-    # Estimate specimen density from material
     rho_specimen = material.density
     E_mpa = material.elastic_modulus  # MPa or None
 
-    # State: y = [eps, T*]
-    y0 = [0.0, 0.0]  # start at T_room, T* = 0
+    # Bootstrap strain rate estimate (positive-compressive)
+    edot_prev = [2.0 * c_bar * eps_peak / L_s]
+    n_evals_counter = [0]
+
+    # State: y = [eps, T*]   (positive-compressive convention)
+    y0 = [0.0, 0.0]
 
     def rhs(t, y):
         eps, Tstar = y[0], y[1]
         Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)
 
-        # Incident pulse (analytical or measured)
+        # Incident pulse (positive for compression)
         eps_i = _pulse_fn(t)
 
-        # Use previous edot for NN query (explicit stepping)
+        # Previous edot for NN query (explicit stepping)
         edot_for_query = abs(edot_prev[0]) if abs(edot_prev[0]) > 1.0 else 1.0
 
-        # Elastic cap: use E directly for stress and tangent when E·ε < σ_model
+        # Elastic cap: E·ε while below yield
         if E_mpa is not None and E_mpa * max(eps, 0.0) < _query_nn_no_grad(
             network, max(eps, 1e-10), edot_for_query, Tstar, device
         ):
             sigma_MPa = E_mpa * max(eps, 0.0)
             E_tan_MPa = E_mpa
         else:
-            # Query NN with tangent modulus (need autograd for E_tan)
             sigma_MPa, E_tan_MPa = _query_nn_with_tangent(
                 network, max(eps, 1e-10), edot_for_query, Tstar, device,
             )
-            # Clamp tangent modulus
             E_tan_MPa = max(E_tan_MPa, 1.0)
 
         # Specimen wave speed and impedance
         c_s = math.sqrt(E_tan_MPa * MPa_to_Pa / rho_specimen)
         Z_s = rho_specimen * c_s * specimen.area
 
-        # Reflected pulse from impedance mismatch
+        # Strain reflection coefficient (positive for Z_bar > Z_s)
         eps_r = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)
 
-        # Specimen strain rate
-        edot_val = -2.0 * c_bar / L_s * eps_r
+        # Compressive strain rate (positive convention, Gray 2000)
+        #   Engineering form: edot = −2c/L × eps_r  (negative for compression)
+        #   Here eps_r > 0 for soft specimens → flip sign for positive-compressive.
+        edot_val = (2.0 * c_bar / L_s) * eps_r
 
-        # Update bootstrap
         edot_prev[0] = edot_val
 
         # Temperature rise
         sigma_Pa = sigma_MPa * MPa_to_Pa
         dTstar_dt = (
-            material.beta * sigma_Pa * abs(edot_val)
+            material.beta * sigma_Pa * edot_val
             / (rho_specimen * material.specific_heat * DT_melt)
         )
 
@@ -406,13 +403,13 @@ def shpb_predict(
         max_step=dt_max,
     )
 
-    # Evaluate at dense output points
+    # ---- Dense output ----
     t_eval = np.linspace(t_span[0], t_span[1], n_eval)
     y_eval = sol.sol(t_eval)
     eps_eval = y_eval[0]
     Tstar_eval = np.clip(y_eval[1], 0.0, 1.0 - 1e-7)
 
-    # Reconstruct signals at each evaluation point
+    # ---- Reconstruct bar signals at each evaluation point ----
     stress_eval = np.empty(n_eval)
     edot_eval = np.empty(n_eval)
     incident_eval = np.empty(n_eval)
@@ -420,8 +417,7 @@ def shpb_predict(
     transmitted_eval = np.empty(n_eval)
     impedance_eval = np.empty(n_eval)
 
-    # Reset bootstrap for reconstruction pass
-    edot_recon = v_striker / L_s
+    edot_recon = 2.0 * c_bar * eps_peak / L_s  # bootstrap
 
     for i in range(n_eval):
         t = t_eval[i]
@@ -430,7 +426,7 @@ def shpb_predict(
 
         eps_i = _pulse_fn(t)
 
-        # Elastic cap or NN query (same logic as RHS)
+        # Same elastic-cap / NN logic as ODE RHS
         edot_query = max(abs(edot_recon), 1.0)
         if E_mpa is not None and E_mpa * max(eps, 0.0) < _query_nn_no_grad(
             network, max(eps, 1e-10), edot_query, Tstar, device
@@ -447,13 +443,13 @@ def shpb_predict(
         Z_s = rho_specimen * c_s * specimen.area
 
         eps_r = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)
-        edot_val = -2.0 * c_bar / L_s * eps_r
-
-        # Update bootstrap for next iteration
+        edot_val = (2.0 * c_bar / L_s) * eps_r
         edot_recon = edot_val
 
-        # Transmitted pulse: eps_t = eps_i + eps_r (continuity)
-        eps_t = eps_i + eps_r
+        # Transmitted strain from specimen stress (1-wave inverse)
+        #   σ = E_bar × (A_bar / A_spec) × ε_T  →  ε_T = σ A_spec / (E_bar A_bar)
+        sigma_Pa = sigma_MPa * MPa_to_Pa
+        eps_t = sigma_Pa * specimen.area / (bar.elastic_modulus * bar.area)
 
         stress_eval[i] = sigma_MPa
         edot_eval[i] = edot_val

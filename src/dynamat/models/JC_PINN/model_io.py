@@ -1,7 +1,8 @@
 """Model I/O: dataclasses for forward solver + checkpoint loading."""
 
 import logging
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -57,6 +58,78 @@ class PulseShaperConfig:
 
     type: str = "cosine"      # "cosine" | "linear" | "exponential" | "none"
     rise_time: float = 30e-6  # seconds (used by linear/exponential)
+
+
+@dataclass
+class StrikerPulse:
+    """Trapezoidal incident pulse with cosine rise/fall transitions.
+
+    Models the incident strain pulse from a striker bar impact.  The
+    envelope is flat-topped (duration ``T_pulse = 2L/c``) with smooth
+    cosine transitions whose widths are set by *rise_time* and
+    *fall_time*.  This approximates the effect of a pulse shaper on the
+    leading edge and the natural unloading on the trailing edge.
+
+    Parameters
+    ----------
+    v_striker : float
+        Striker velocity (m/s).
+    L_striker : float
+        Striker length (m).
+    bar_wave_speed : float
+        Elastic wave speed in bar material (m/s).
+    rise_time : float, default 30e-6
+        Rise-time of the cosine transition (s).  Set to 0 for a
+        rectangular pulse (no shaper).
+    fall_time : float or None
+        Fall-time of the cosine transition (s).  Defaults to
+        *rise_time* (symmetric transitions).
+    """
+
+    v_striker: float
+    L_striker: float
+    bar_wave_speed: float
+    rise_time: float = 30e-6
+    fall_time: Optional[float] = None
+
+    # Derived (computed in __post_init__)
+    eps_max: float = field(init=False, repr=False)
+    T_pulse: float = field(init=False, repr=False)
+
+    def __post_init__(self):
+        self.eps_max = self.v_striker / (2.0 * self.bar_wave_speed)
+        self.T_pulse = 2.0 * self.L_striker / self.bar_wave_speed
+        if self.fall_time is None:
+            self.fall_time = self.rise_time
+        # Clamp so rise + fall cannot exceed total pulse duration
+        total_transition = self.rise_time + self.fall_time
+        if total_transition > self.T_pulse:
+            scale = self.T_pulse / total_transition
+            self.rise_time *= scale
+            self.fall_time *= scale
+
+    def __call__(self, t: float) -> float:
+        """Return incident strain at time *t* (positive for compression).
+
+        Returns 0.0 outside ``[0, T_pulse]``.
+        """
+        if t < 0.0 or t > self.T_pulse:
+            return 0.0
+        # Cosine rise: 0 → eps_max
+        if t < self.rise_time:
+            return self.eps_max * 0.5 * (1.0 - math.cos(math.pi * t / self.rise_time))
+        # Cosine fall: eps_max → 0
+        t_fall_start = self.T_pulse - self.fall_time
+        if t > t_fall_start:
+            dt = t - t_fall_start
+            return self.eps_max * 0.5 * (1.0 + math.cos(math.pi * dt / self.fall_time))
+        # Plateau
+        return self.eps_max
+
+    @property
+    def duration(self) -> float:
+        """Total pulse duration (s)."""
+        return self.T_pulse
 
 
 @dataclass
