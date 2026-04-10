@@ -3,8 +3,10 @@
 Level 1 (constitutive_predict): ODE integration of the constitutive response
     at a prescribed strain-rate profile. No wave mechanics.
 
-Level 2 (shpb_predict): 1-D wave impedance-coupled ODE that simulates an SHPB
+Level 2 (shpb_predict): Equilibrium-based ODE that simulates an SHPB
     experiment, including incident/reflected/transmitted pulses.
+    Uses stress-equilibrium assumption (valid for short specimens with many
+    wave transits) rather than impedance matching.
 
 Pulse source modes:
     - Planning: :class:`StrikerPulse` (trapezoidal with cosine transitions)
@@ -14,7 +16,6 @@ Pulse source modes:
 """
 
 import logging
-import math
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple, TYPE_CHECKING, Union
 
@@ -73,7 +74,7 @@ class SHPBPredictionResult:
     incident: np.ndarray       # incident strain pulse
     reflected: np.ndarray      # reflected strain pulse
     transmitted: np.ndarray    # transmitted strain pulse
-    impedance_ratio: np.ndarray  # Z_s / Z_bar
+    impedance_ratio: np.ndarray  # eps_t / eps_i (transmission ratio)
     t_end: float
     pulse_duration: float      # seconds
     solve_status: int
@@ -93,16 +94,6 @@ def _query_nn_no_grad(network, eps, edot, Tstar, device) -> float:
         Ts_t = torch.tensor([Tstar], dtype=torch.float32, device=device)
         return network(eps_t, edot_t, Ts_t).item()
 
-
-def _query_nn_with_tangent(network, eps, edot, Tstar, device):
-    """Single-point NN query returning (stress_MPa, E_tan_MPa) via autograd."""
-    import torch
-    eps_t = torch.tensor([eps], dtype=torch.float32, device=device, requires_grad=True)
-    edot_t = torch.tensor([edot], dtype=torch.float32, device=device)
-    Ts_t = torch.tensor([Tstar], dtype=torch.float32, device=device)
-    sigma = network(eps_t, edot_t, Ts_t)
-    E_tan = torch.autograd.grad(sigma, eps_t, create_graph=False)[0].item()
-    return sigma.item(), E_tan
 
 
 def _build_pulse_interpolator(measured: MeasuredPulse) -> Callable[[float], float]:
@@ -250,32 +241,36 @@ def shpb_predict(
     striker_pulse: Optional[StrikerPulse] = None,
     measured_pulse: Optional[MeasuredPulse] = None,
     t_span: Optional[Tuple[float, float]] = None,
+    pulse_duration: Optional[float] = None,
     n_eval: int = 1000,
     device: str = "cpu",
     converter: Optional["QUDTConverter"] = None,
 ) -> SHPBPredictionResult:
-    """Predict SHPB experiment via impedance-coupled ODE.
+    """Predict SHPB experiment via equilibrium-based ODE.
+
+    Uses stress equilibrium (front-face force = back-face force) rather than
+    impedance matching.  Valid for short specimens with many wave transits,
+    which is the standard regime for SHPB compression tests.
 
     Two pulse-source modes (exactly one must be provided):
 
     **Planning mode**: pass a :class:`StrikerPulse` built from striker
-    velocity, length, and bar wave speed.  The pulse shape is trapezoidal
-    with cosine rise/fall transitions controlled by ``rise_time``.
+    velocity, length, and bar wave speed.
 
     **Measured mode**: pass a :class:`MeasuredPulse` with the actual
     incident strain time series from test data.
 
-    The ODE uses a **positive-compressive convention** internally: strain,
-    strain rate, and stress are all positive during compressive loading.
-    Measured pulse data is converted to this convention automatically
-    (via ``abs``).
+    The ODE uses a **positive-compressive convention** internally.
+    Measured pulse data is converted automatically (via ``abs``).
 
     Integrates:
-        eps_i(t) = incident pulse (StrikerPulse or measured)
-        eps_r    = eps_i × (Z_bar − Z_s) / (Z_bar + Z_s)  (strain reflection)
-        edot     = 2 c_bar / L_s × eps_r                   (compressive ε̇)
+        eps_i(t)  = incident pulse (StrikerPulse or measured)
+        sigma     = NN(eps, edot, T*)  (constitutive model)
+        eps_t     = sigma × A_s / (E_bar × A_bar)   (force balance on output bar)
+        eps_r     = eps_t − eps_i                     (equilibrium: eps_i + eps_r = eps_t)
+        edot      = 2 c_bar / L_s × (eps_i − eps_t)  (1-wave strain rate)
         d(eps)/dt = edot
-        dT*/dt    = β σ |edot| / (ρ Cp ΔT_melt)
+        dT*/dt    = beta × sigma × edot / (rho × Cp × DT_melt)
 
     Args:
         network: Trained SeparableNetwork.
@@ -284,13 +279,15 @@ def shpb_predict(
         material: MaterialProperties.
         striker_pulse: StrikerPulse for planning mode.
         measured_pulse: MeasuredPulse for post-test comparison.
-        t_span: Optional (t_start, t_end).
-            Default: ``(0, 1.5 × T_pulse)`` for planning,
-            ``(t_min, t_max)`` of the measured data for measured mode.
+        t_span: Optional (t_start, t_end). Overrides auto-computation.
+        pulse_duration: Pulse duration in seconds (``2L/c``). When
+            ``t_span`` is None, integration runs ``(0, pulse_duration)``.
+            Defaults to ``StrikerPulse.duration`` for planning mode.
+            For measured mode, pass the known ``2L/c`` from the test to
+            avoid integrating through noisy unloading tails.
         n_eval: Number of evaluation points.
         device: Torch device string.
-        converter: Optional QUDTConverter for unit lookups. Falls back to
-            hardcoded 1e6 if not provided.
+        converter: Optional QUDTConverter for unit lookups.
 
     Returns:
         SHPBPredictionResult.
@@ -328,28 +325,45 @@ def shpb_predict(
         )
 
     if t_span is None:
-        if measured_pulse is not None:
-            t_span = (float(measured_pulse.time[0]), float(measured_pulse.time[-1]))
+        if pulse_duration is not None:
+            t_end = pulse_duration
+        elif striker_pulse is not None:
+            t_end = striker_pulse.duration
         else:
-            t_span = (0.0, 1.5 * T_pulse)
+            # Measured mode without explicit duration: use data span
+            t_end = float(measured_pulse.time[-1])
+        t_span = (0.0, t_end)
+        logger.info(
+            "SHPB forward: t_span = (0, %.1f) µs",
+            t_span[1] * 1e6,
+        )
 
     # ---- Bar / specimen constants ----
-    Z_bar = bar.density * bar.wave_speed * bar.area
     c_bar = bar.wave_speed
+    E_bar_Pa = bar.elastic_modulus       # Pa
+    A_bar = bar.area                     # m^2
     L_s = specimen.height
     DT_melt = material.melting_point - material.T_room
     rho_specimen = material.density
-    E_mpa = material.elastic_modulus  # MPa or None
+    E_mpa = material.elastic_modulus     # MPa or None
 
     # Bootstrap strain rate estimate (positive-compressive)
     edot_prev = [2.0 * c_bar * eps_peak / L_s]
     n_evals_counter = [0]
+    peak_strain = [0.0]
+    loading_done = [False]
 
     # State: y = [eps, T*]   (positive-compressive convention)
     y0 = [0.0, 0.0]
 
     def rhs(t, y):
         eps, Tstar = y[0], y[1]
+
+        # Hard stop: once loading ends, return zeros so solver strides
+        # to t_end without further NN queries.
+        if loading_done[0]:
+            return [0.0, 0.0]
+
         Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)
 
         # Incident pulse (positive for compression)
@@ -363,29 +377,31 @@ def shpb_predict(
             network, max(eps, 1e-10), edot_for_query, Tstar, device
         ):
             sigma_MPa = E_mpa * max(eps, 0.0)
-            E_tan_MPa = E_mpa
         else:
-            sigma_MPa, E_tan_MPa = _query_nn_with_tangent(
+            sigma_MPa = _query_nn_no_grad(
                 network, max(eps, 1e-10), edot_for_query, Tstar, device,
             )
-            E_tan_MPa = max(E_tan_MPa, 1.0)
 
-        # Specimen wave speed and impedance
-        c_s = math.sqrt(E_tan_MPa * MPa_to_Pa / rho_specimen)
-        Z_s = rho_specimen * c_s * specimen.area
+        # Equilibrium-based strain rate:
+        #   eps_t = sigma * A_s / (E_bar * A_bar)   (output-bar force balance)
+        #   edot  = 2c/L * (eps_i - eps_t)          (1-wave)
+        sigma_Pa = sigma_MPa * MPa_to_Pa
+        A_current = specimen.area / max(1.0 - eps, 1e-3)  # volume conservation
+        eps_t = sigma_Pa * A_current / (E_bar_Pa * A_bar)
+        edot_val = (2.0 * c_bar / L_s) * (eps_i - eps_t)
 
-        # Strain reflection coefficient (positive for Z_bar > Z_s)
-        eps_r = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)
-
-        # Compressive strain rate (positive convention, Gray 2000)
-        #   Engineering form: edot = −2c/L × eps_r  (negative for compression)
-        #   Here eps_r > 0 for soft specimens → flip sign for positive-compressive.
-        edot_val = (2.0 * c_bar / L_s) * eps_r
+        # Track peak strain; once edot reverses after meaningful loading,
+        # declare loading finished — eliminates chattering at the
+        # edot=0 boundary that causes solver slowdown.
+        peak_strain[0] = max(peak_strain[0], eps)
+        if edot_val <= 0.0 and peak_strain[0] > 1e-4:
+            loading_done[0] = True
+            logger.debug("Loading ended at t=%.1f µs, eps=%.4f", t * 1e6, eps)
+            return [0.0, 0.0]
 
         edot_prev[0] = edot_val
 
         # Temperature rise
-        sigma_Pa = sigma_MPa * MPa_to_Pa
         dTstar_dt = (
             material.beta * sigma_Pa * edot_val
             / (rho_specimen * material.specific_heat * DT_melt)
@@ -418,6 +434,8 @@ def shpb_predict(
     impedance_eval = np.empty(n_eval)
 
     edot_recon = 2.0 * c_bar * eps_peak / L_s  # bootstrap
+    recon_done = False
+    last_good = {}  # frozen values after loading ends
 
     for i in range(n_eval):
         t = t_eval[i]
@@ -426,37 +444,54 @@ def shpb_predict(
 
         eps_i = _pulse_fn(t)
 
+        if recon_done:
+            # Fill with frozen final-loading values; pulse continues decaying
+            stress_eval[i] = last_good['stress']
+            edot_eval[i] = 0.0
+            incident_eval[i] = eps_i
+            reflected_eval[i] = last_good['eps_t'] - eps_i
+            transmitted_eval[i] = last_good['eps_t']
+            impedance_eval[i] = last_good['eps_t'] / eps_i if abs(eps_i) > 1e-15 else 0.0
+            continue
+
         # Same elastic-cap / NN logic as ODE RHS
         edot_query = max(abs(edot_recon), 1.0)
         if E_mpa is not None and E_mpa * max(eps, 0.0) < _query_nn_no_grad(
             network, max(eps, 1e-10), edot_query, Tstar, device
         ):
             sigma_MPa = E_mpa * max(eps, 0.0)
-            E_tan_MPa = E_mpa
         else:
-            sigma_MPa, E_tan_MPa = _query_nn_with_tangent(
+            sigma_MPa = _query_nn_no_grad(
                 network, max(eps, 1e-10), edot_query, Tstar, device,
             )
-            E_tan_MPa = max(E_tan_MPa, 1.0)
 
-        c_s = math.sqrt(E_tan_MPa * MPa_to_Pa / rho_specimen)
-        Z_s = rho_specimen * c_s * specimen.area
-
-        eps_r = eps_i * (Z_bar - Z_s) / (Z_bar + Z_s)
-        edot_val = (2.0 * c_bar / L_s) * eps_r
-        edot_recon = edot_val
-
-        # Transmitted strain from specimen stress (1-wave inverse)
-        #   σ = E_bar × (A_bar / A_spec) × ε_T  →  ε_T = σ A_spec / (E_bar A_bar)
+        # Equilibrium reconstruction (same as ODE RHS)
         sigma_Pa = sigma_MPa * MPa_to_Pa
-        eps_t = sigma_Pa * specimen.area / (bar.elastic_modulus * bar.area)
+        A_current = specimen.area / max(1.0 - eps, 1e-3)
+        eps_t = sigma_Pa * A_current / (E_bar_Pa * A_bar)
+        eps_r = eps_t - eps_i
+        edot_val = (2.0 * c_bar / L_s) * (eps_i - eps_t)
+
+        # Detect loading end (mirrors ODE logic)
+        if edot_val <= 0.0 and eps > 1e-4:
+            recon_done = True
+            last_good = {'stress': sigma_MPa, 'eps_t': eps_t}
+            stress_eval[i] = sigma_MPa
+            edot_eval[i] = 0.0
+            incident_eval[i] = eps_i
+            reflected_eval[i] = eps_r
+            transmitted_eval[i] = eps_t
+            impedance_eval[i] = eps_t / eps_i if abs(eps_i) > 1e-15 else 0.0
+            continue
+
+        edot_recon = edot_val
 
         stress_eval[i] = sigma_MPa
         edot_eval[i] = edot_val
         incident_eval[i] = eps_i
         reflected_eval[i] = eps_r
         transmitted_eval[i] = eps_t
-        impedance_eval[i] = Z_s / Z_bar if Z_bar > 0 else 0.0
+        impedance_eval[i] = eps_t / eps_i if abs(eps_i) > 1e-15 else 0.0
 
     return SHPBPredictionResult(
         time=t_eval,

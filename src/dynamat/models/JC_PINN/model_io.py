@@ -67,8 +67,14 @@ class StrikerPulse:
     Models the incident strain pulse from a striker bar impact.  The
     envelope is flat-topped (duration ``T_pulse = 2L/c``) with smooth
     cosine transitions whose widths are set by *rise_time* and
-    *fall_time*.  This approximates the effect of a pulse shaper on the
-    leading edge and the natural unloading on the trailing edge.
+    *fall_time*.
+
+    **Time convention**: t = 0 corresponds to the moment the pulse
+    reaches 0.08% of ``eps_max`` (the practical detection threshold).
+    The cosine rise occurs at t < 0, the plateau spans
+    ``[0, T_plateau]``, and the cosine fall follows.  This matches
+    standard SHPB testing practice where data acquisition triggers at
+    the leading-edge threshold.
 
     Parameters
     ----------
@@ -84,6 +90,8 @@ class StrikerPulse:
     fall_time : float or None
         Fall-time of the cosine transition (s).  Defaults to
         *rise_time* (symmetric transitions).
+    rise_threshold : float, default 0.0008
+        Fraction of ``eps_max`` that defines t = 0 (default 0.08%).
     """
 
     v_striker: float
@@ -91,10 +99,13 @@ class StrikerPulse:
     bar_wave_speed: float
     rise_time: float = 30e-6
     fall_time: Optional[float] = None
+    rise_threshold: float = 0.0008
 
     # Derived (computed in __post_init__)
     eps_max: float = field(init=False, repr=False)
     T_pulse: float = field(init=False, repr=False)
+    T_plateau: float = field(init=False, repr=False)
+    _t_offset: float = field(init=False, repr=False)
 
     def __post_init__(self):
         self.eps_max = self.v_striker / (2.0 * self.bar_wave_speed)
@@ -107,29 +118,41 @@ class StrikerPulse:
             scale = self.T_pulse / total_transition
             self.rise_time *= scale
             self.fall_time *= scale
+        self.T_plateau = self.T_pulse - self.rise_time - self.fall_time
+
+        # Time offset: shift so t=0 is where the cosine rise reaches
+        # rise_threshold * eps_max.  Solve: 0.5*(1 - cos(pi*t/rise)) = frac
+        # → t_thr = rise_time * arccos(1 - 2*frac) / pi
+        frac = max(min(self.rise_threshold, 1.0), 0.0)
+        if self.rise_time > 0 and frac > 0:
+            self._t_offset = self.rise_time * math.acos(1.0 - 2.0 * frac) / math.pi
+        else:
+            self._t_offset = 0.0
 
     def __call__(self, t: float) -> float:
         """Return incident strain at time *t* (positive for compression).
 
-        Returns 0.0 outside ``[0, T_pulse]``.
+        t = 0 is at the rise threshold; negative *t* is the early rise.
         """
-        if t < 0.0 or t > self.T_pulse:
+        # Map caller time to internal pulse time (rise starts at 0)
+        t_int = t + self._t_offset
+        if t_int < 0.0 or t_int > self.T_pulse:
             return 0.0
         # Cosine rise: 0 → eps_max
-        if t < self.rise_time:
-            return self.eps_max * 0.5 * (1.0 - math.cos(math.pi * t / self.rise_time))
+        if t_int < self.rise_time:
+            return self.eps_max * 0.5 * (1.0 - math.cos(math.pi * t_int / self.rise_time))
         # Cosine fall: eps_max → 0
-        t_fall_start = self.T_pulse - self.fall_time
-        if t > t_fall_start:
-            dt = t - t_fall_start
+        t_fall_start = self.rise_time + self.T_plateau
+        if t_int > t_fall_start:
+            dt = t_int - t_fall_start
             return self.eps_max * 0.5 * (1.0 + math.cos(math.pi * dt / self.fall_time))
         # Plateau
         return self.eps_max
 
     @property
     def duration(self) -> float:
-        """Total pulse duration (s)."""
-        return self.T_pulse
+        """Total pulse duration from t=0 to end of fall (s)."""
+        return self.T_pulse - self._t_offset
 
 
 @dataclass
