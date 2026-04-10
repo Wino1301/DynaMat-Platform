@@ -32,6 +32,7 @@ class DataLoaderWorker(QThread):
         quality_measurement_criteria: Optional[Dict] = None,
         quality_assessment_criteria: Optional[Dict] = None,
         stress_drop_fraction: Optional[float] = None,
+        batch_uris: Optional[list] = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -40,6 +41,7 @@ class DataLoaderWorker(QThread):
         self._qm_criteria = quality_measurement_criteria
         self._qa_criteria = quality_assessment_criteria
         self._stress_drop_fraction = stress_drop_fraction
+        self._batch_uris = batch_uris
 
     def run(self) -> None:
         try:
@@ -55,6 +57,7 @@ class DataLoaderWorker(QThread):
                 self._material_uri,
                 quality_measurement_criteria=self._qm_criteria,
                 quality_assessment_criteria=self._qa_criteria,
+                batch_uris=self._batch_uris,
                 stress_drop_fraction=self._stress_drop_fraction,
             )
 

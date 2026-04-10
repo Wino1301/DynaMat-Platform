@@ -232,7 +232,11 @@ class CalibrationExperimentLoader:
         material_full = self._resolve_uri(material_uri)
 
         # Extract material code for folder filtering (e.g. "dyn:A356" → "A356")
-        material_code = material_uri.rsplit("/", 1)[-1].replace("dyn:", "")
+        # Handle both prefixed ("dyn:SS316") and full URIs ("…ontology#SS316")
+        if "#" in material_uri:
+            material_code = material_uri.rsplit("#", 1)[-1]
+        else:
+            material_code = material_uri.rsplit("/", 1)[-1].replace("dyn:", "")
 
         # 1. Load specimen TTL files into graph (filtered by material code)
         self._load_specimen_files(specimens_dir, material_code=material_code)
@@ -348,7 +352,7 @@ class CalibrationExperimentLoader:
 
                 # Observed specific work: W_spec = ∫ σ·|ε̇| dt  (SI: Pa)
                 integrand_si = converter.array_to_si(stress, 'unit:MegaPA') * np.abs(strain_rate)
-                W_spec = float(np.trapz(integrand_si, time_s))
+                W_spec = float(np.trapezoid(integrand_si, time_s))
 
                 td = TestData(
                     test_uri=test_uri,
@@ -637,6 +641,19 @@ class CalibrationExperimentLoader:
 
         if not has_criteria:
             return (True, None, {}, set())
+
+        # Normalize criteria keys to dyn: prefix form (matching _get_quality_measurements)
+        dyn_ns = str(self.ns.DYN)
+        if measurement_criteria:
+            measurement_criteria = {
+                ("dyn:" + k[len(dyn_ns):] if k.startswith(dyn_ns) else k): v
+                for k, v in measurement_criteria.items()
+            }
+        if assessment_criteria:
+            assessment_criteria = {
+                ("dyn:" + k[len(dyn_ns):] if k.startswith(dyn_ns) else k): v
+                for k, v in assessment_criteria.items()
+            }
 
         # Query DQV data from trust card
         metrics = self._get_quality_measurements(test_uri)
