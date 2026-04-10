@@ -49,6 +49,7 @@ dyn:hasBranchDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Architecture" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasDefaultValue "32,32" ;
     rdfs:comment "Comma-separated hidden dimensions for each 1D branch (e.g., '32,32')."@en .
 
 dyn:hasCouplingDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -59,6 +60,7 @@ dyn:hasCouplingDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Architecture" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue "16,16" ;
     rdfs:comment "Comma-separated hidden dimensions for the coupling network (e.g., '16,16')."@en .
 
 dyn:hasActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -70,6 +72,7 @@ dyn:hasActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
     gui:hasValidValues "tanh,relu,silu" ;
+    gui:hasDefaultValue "tanh" ;
     rdfs:comment "Hidden layer activation function."@en .
 
 dyn:hasOutputActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -81,7 +84,20 @@ dyn:hasOutputActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 4 ;
     gui:hasValidValues "softplus,relu" ;
+    gui:hasDefaultValue "softplus" ;
     rdfs:comment "Output layer activation function. Softplus enforces strictly positive stress predictions."@en .
+
+dyn:hasNetworkType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:string ;
+    rdfs:label "Network Type"@en ;
+    gui:hasDisplayName "Network Type" ;
+    gui:hasFormGroup "Architecture" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 5 ;
+    gui:hasValidValues "mlp,separable" ;
+    gui:hasDefaultValue "separable" ;
+    rdfs:comment "Network architecture: 'separable' (1D branches + coupling) or 'mlp' (single monolithic MLP). Separable is the default and recommended architecture."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Curriculum (groupOrder 2)
@@ -95,6 +111,7 @@ dyn:hasPhase1Epochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Curriculum" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasDefaultValue 500 ;
     rdfs:comment "Number of epochs for Phase 1 (data-only warm-up, no physics coupling)."@en .
 
 dyn:hasPhase2Start rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -105,6 +122,7 @@ dyn:hasPhase2Start rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Curriculum" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue 500 ;
     rdfs:comment "Epoch at which Phase 2 (physics ramp) begins."@en .
 
 dyn:hasPhase3Start rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -115,6 +133,7 @@ dyn:hasPhase3Start rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Curriculum" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 3 ;
+    gui:hasDefaultValue 2000 ;
     rdfs:comment "Epoch at which Phase 3 (full-weight + cosine LR annealing) begins."@en .
 
 dyn:hasMaxEpochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -125,6 +144,7 @@ dyn:hasMaxEpochs rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Curriculum" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 4 ;
+    gui:hasDefaultValue 5000 ;
     rdfs:comment "Maximum number of training epochs (total across all phases)."@en .
 
 #################################################################
@@ -139,6 +159,7 @@ dyn:hasLearningRateInitial rdf:type owl:DatatypeProperty, owl:FunctionalProperty
     gui:hasFormGroup "NNOptimizer" ;
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasDefaultValue 0.001 ;
     rdfs:comment "Initial learning rate for the NN optimizer (Adam)."@en .
 
 dyn:hasLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -149,6 +170,7 @@ dyn:hasLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "NNOptimizer" ;
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue 0.00001 ;
     rdfs:comment "Final learning rate for cosine annealing (Phase 3)."@en .
 
 #################################################################
@@ -164,6 +186,7 @@ dyn:hasJCOptimizer rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 1 ;
     gui:hasValidValues "sgd,adam" ;
+    gui:hasDefaultValue "sgd" ;
     rdfs:comment "Optimizer for JC parameter layer: 'sgd' (recommended, avoids oscillation) or 'adam'."@en .
 
 dyn:hasJCLearningRate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -174,6 +197,7 @@ dyn:hasJCLearningRate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "JCOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue 0.1 ;
     rdfs:comment "Initial learning rate for JC parameter optimizer (independent of NN lr)."@en .
 
 dyn:hasJCLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -184,6 +208,7 @@ dyn:hasJCLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty
     gui:hasFormGroup "JCOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 3 ;
+    gui:hasDefaultValue 0.0001 ;
     rdfs:comment "Final JC learning rate for cosine annealing in Phase 3."@en .
 
 dyn:hasJCMomentum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -194,6 +219,7 @@ dyn:hasJCMomentum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "JCOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 4 ;
+    gui:hasDefaultValue 0.0 ;
     rdfs:comment "SGD momentum for JC parameter optimizer. 0.0 recommended to avoid oscillation from collocation noise."@en .
 
 dyn:hasJCGradientClip rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -204,6 +230,7 @@ dyn:hasJCGradientClip rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "JCOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 5 ;
+    gui:hasDefaultValue 10.0 ;
     rdfs:comment "Maximum gradient norm for JC delta parameters."@en .
 
 #################################################################
@@ -218,6 +245,7 @@ dyn:hasEMAAlpha rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "LossWeights" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasDefaultValue 0.01 ;
     rdfs:comment "Exponential moving average smoothing factor for loss normalization."@en .
 
 dyn:hasLambdaPhysics rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -228,6 +256,7 @@ dyn:hasLambdaPhysics rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "LossWeights" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue 0.3 ;
     rdfs:comment "Weight for on-trajectory physics coupling loss (NN to JC agreement)."@en .
 
 dyn:hasLambdaJCDirect rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -238,6 +267,7 @@ dyn:hasLambdaJCDirect rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "LossWeights" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 3 ;
+    gui:hasDefaultValue 1.0 ;
     rdfs:comment "Weight for direct JC-to-data loss (gives JC parameters direct gradient signal)."@en .
 
 dyn:hasLambdaPhysicsOff rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -248,6 +278,7 @@ dyn:hasLambdaPhysicsOff rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "LossWeights" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
+    gui:hasDefaultValue 0.1 ;
     rdfs:comment "Weight for off-trajectory NN-to-JC regularization (Phase 3 only). Regularizes NN toward JC's smooth form where data doesn't constrain it."@en .
 
 dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -258,6 +289,7 @@ dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "LossWeights" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 5 ;
+    gui:hasDefaultValue 1.0 ;
     rdfs:comment "Weight for soft-wall penalty on JC params near sigmoid bounds (Phase 2+)."@en .
 
 #################################################################
@@ -272,6 +304,7 @@ dyn:hasCollocationRatio rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Collocation" ;
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasDefaultValue 1.0 ;
     rdfs:comment "On-trajectory collocation points per test relative to test length."@en .
 
 dyn:hasCollocationEarlyStrain rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -282,6 +315,7 @@ dyn:hasCollocationEarlyStrain rdf:type owl:DatatypeProperty, owl:FunctionalPrope
     gui:hasFormGroup "Collocation" ;
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue 0.2 ;
     rdfs:comment "Upper bound of early dense-sampling region as fraction of strain range."@en .
 
 dyn:hasCollocationEarlyFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -292,6 +326,7 @@ dyn:hasCollocationEarlyFraction rdf:type owl:DatatypeProperty, owl:FunctionalPro
     gui:hasFormGroup "Collocation" ;
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 3 ;
+    gui:hasDefaultValue 0.5 ;
     rdfs:comment "Fraction of collocation points concentrated in the early strain region."@en .
 
 dyn:hasOffTrajectoryNPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -302,6 +337,7 @@ dyn:hasOffTrajectoryNPoints rdf:type owl:DatatypeProperty, owl:FunctionalPropert
     gui:hasFormGroup "Collocation" ;
     gui:hasGroupOrder 6 ;
     gui:hasDisplayOrder 4 ;
+    gui:hasDefaultValue 5000 ;
     rdfs:comment "Number of independent (eps, edot, T*) draws for off-trajectory NN surface regularization."@en .
 
 #################################################################
@@ -316,6 +352,7 @@ dyn:hasConvergenceCheckInterval rdf:type owl:DatatypeProperty, owl:FunctionalPro
     gui:hasFormGroup "Convergence" ;
     gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasDefaultValue 100 ;
     rdfs:comment "Number of epochs between convergence checks."@en .
 
 dyn:hasDataLossRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -326,6 +363,7 @@ dyn:hasDataLossRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Convergence" ;
     gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue 0.01 ;
     rdfs:comment "Relative change threshold for data loss convergence (e.g., 0.01 = less than 1% change)."@en .
 
 dyn:hasPhysicsLossRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -336,6 +374,7 @@ dyn:hasPhysicsLossRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Convergence" ;
     gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 3 ;
+    gui:hasDefaultValue 0.01 ;
     rdfs:comment "Relative change threshold for physics loss convergence."@en .
 
 dyn:hasParamRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -346,6 +385,7 @@ dyn:hasParamRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Convergence" ;
     gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 4 ;
+    gui:hasDefaultValue 0.005 ;
     rdfs:comment "Relative change threshold for JC parameter convergence (e.g., 0.005 = less than 0.5% change)."@en .
 
 dyn:hasSigmoidHealthyMin rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -356,6 +396,7 @@ dyn:hasSigmoidHealthyMin rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Convergence" ;
     gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 5 ;
+    gui:hasDefaultValue 0.05 ;
     rdfs:comment "Minimum healthy sigmoid value. Parameters with sigmoid below this are flagged as prior-dominated."@en .
 
 dyn:hasSigmoidHealthyMax rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -366,6 +407,7 @@ dyn:hasSigmoidHealthyMax rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Convergence" ;
     gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 6 ;
+    gui:hasDefaultValue 0.95 ;
     rdfs:comment "Maximum healthy sigmoid value. Parameters with sigmoid above this are flagged as prior-dominated."@en .
 
 #################################################################
@@ -384,6 +426,7 @@ dyn:hasLogInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Reproducibility" ;
     gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasDefaultValue 100 ;
     rdfs:comment "Gradient norms, health rows, and CSV flush every N epochs."@en .
 
 #################################################################

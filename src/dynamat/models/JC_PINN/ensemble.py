@@ -174,8 +174,8 @@ class EnsembleRunner:
                     f"completed ({result.elapsed_seconds:.0f}s): "
                     f"A={result.training_result.jc_params['A']:.1f}"
                 )
-            except Exception as e:
-                logger.error(
+            except (RuntimeError, ValueError, np.linalg.LinAlgError) as e:
+                logger.exception(
                     f"[{label}] ({seed_index}/{n_runs}, seed={seed}) "
                     f"failed: {e}"
                 )
@@ -426,7 +426,13 @@ class EnsembleRunner:
             n_edot,
         )
 
+        # Vectorized grid: (n_eps * n_edot,) flat tensors
+        eps_grid, edot_grid = np.meshgrid(eps_vals, edot_vals, indexing="ij")
         device = torch.device(self.device)
+        eps_flat = torch.tensor(eps_grid.ravel(), dtype=torch.float32, device=device)
+        edot_flat = torch.tensor(edot_grid.ravel(), dtype=torch.float32, device=device)
+        Ts_flat = torch.zeros_like(eps_flat)
+
         n_seeds = len(seed_results)
         grid_size = n_eps * n_edot
         sigma_all = np.empty((n_seeds, grid_size))
@@ -435,31 +441,24 @@ class EnsembleRunner:
             network = sr.training_result.network
             network.eval()
             with torch.no_grad():
-                k = 0
-                for eps in eps_vals:
-                    for edot in edot_vals:
-                        eps_t = torch.tensor([eps], dtype=torch.float32, device=device)
-                        edot_t = torch.tensor([edot], dtype=torch.float32, device=device)
-                        Ts_t = torch.zeros(1, dtype=torch.float32, device=device)
-                        sigma_all[s_idx, k] = network(eps_t, edot_t, Ts_t).item()
-                        k += 1
+                sigma_all[s_idx] = network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
 
         # Per-point statistics across seeds
         point_median = np.median(sigma_all, axis=0)
         point_iqr = np.percentile(sigma_all, 75, axis=0) - np.percentile(sigma_all, 25, axis=0)
 
         # Build grid data for CSV output
-        grid_data = []
-        k = 0
-        for eps in eps_vals:
-            for edot in edot_vals:
-                grid_data.append({
-                    "eps": float(eps),
-                    "edot": float(edot),
-                    "sigma_median": float(point_median[k]),
-                    "sigma_iqr": float(point_iqr[k]),
-                })
-                k += 1
+        eps_ravel = eps_grid.ravel()
+        edot_ravel = edot_grid.ravel()
+        grid_data = [
+            {
+                "eps": float(eps_ravel[k]),
+                "edot": float(edot_ravel[k]),
+                "sigma_median": float(point_median[k]),
+                "sigma_iqr": float(point_iqr[k]),
+            }
+            for k in range(grid_size)
+        ]
 
         return float(np.median(point_iqr)), grid_data
 

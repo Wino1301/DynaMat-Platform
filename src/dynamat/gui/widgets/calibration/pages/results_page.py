@@ -388,6 +388,7 @@ class ResultsPage(BaseWizardPage):
                 "card_uri": f"{DYN_NS}PARAM_{material_name}",
                 "timestamp": "",
                 "config": {},
+                "training_config": self.state.training_config,
             }
 
             card_data = {

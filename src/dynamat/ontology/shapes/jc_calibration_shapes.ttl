@@ -641,11 +641,11 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasPhase2End ;
+        sh:path dyn:hasPhase3Start ;
         sh:datatype xsd:integer ;
         sh:maxCount 1 ;
         sh:minInclusive 0 ;
-        sh:name "Phase 2 End" ;
+        sh:name "Phase 3 Start" ;
     ] ;
 
     sh:property [
@@ -656,6 +656,72 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:name "Final Learning Rate" ;
     ] ;
 
+    # Architecture
+    sh:property [
+        sh:path dyn:hasBranchDims ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:name "Branch Dims" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCouplingDims ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:name "Coupling Dims" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasActivation ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:in ("tanh" "relu" "silu") ;
+        sh:name "Activation Function" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasOutputActivation ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:in ("softplus" "relu") ;
+        sh:name "Output Activation" ;
+    ] ;
+
+    # JC Optimizer
+    sh:property [
+        sh:path dyn:hasJCOptimizer ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:in ("sgd" "adam") ;
+        sh:name "JC Optimizer" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasJCLearningRate ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "JC Learning Rate" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasJCLearningRateFinal ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "JC LR Final" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasJCMomentum ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 1 ;
+        sh:name "JC Momentum" ;
+    ] ;
+
+    # Loss Weights
     sh:property [
         sh:path dyn:hasLambdaJCDirect ;
         sh:datatype xsd:double ;
@@ -696,7 +762,104 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:minExclusive 0 ;
         sh:name "JC Gradient Clip" ;
-        sh:description "Must be positive" ;
+    ] ;
+
+    # Collocation
+    sh:property [
+        sh:path dyn:hasCollocationRatio ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Collocation Ratio" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCollocationEarlyStrain ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 1 ;
+        sh:name "Collocation Early Strain" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCollocationEarlyFraction ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxInclusive 1 ;
+        sh:name "Collocation Early Fraction" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasOffTrajectoryNPoints ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Off-Trajectory N Points" ;
+    ] ;
+
+    # Convergence
+    sh:property [
+        sh:path dyn:hasConvergenceCheckInterval ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Convergence Check Interval" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasDataLossRelTol ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:maxExclusive 1 ;
+        sh:name "Data Loss Rel Tol" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasPhysicsLossRelTol ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:maxExclusive 1 ;
+        sh:name "Physics Loss Rel Tol" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasParamRelTol ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:maxExclusive 1 ;
+        sh:name "Param Rel Tol" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasSigmoidHealthyMin ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:maxExclusive 1 ;
+        sh:name "Sigmoid Healthy Min" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasSigmoidHealthyMax ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:maxInclusive 1 ;
+        sh:name "Sigmoid Healthy Max" ;
+    ] ;
+
+    # Logging
+    sh:property [
+        sh:path dyn:hasLogInterval ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Log Interval" ;
     ] .
 
 

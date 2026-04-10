@@ -238,6 +238,8 @@ class TrainingConfigPage(BaseWizardPage):
             self.show_error("Config Error", f"Failed to build training config: {e}")
             return
 
+        self.state.training_config = training_config
+
         # Output directory
         import tempfile
         output_dir = Path(tempfile.mkdtemp(prefix="jcpinn_"))

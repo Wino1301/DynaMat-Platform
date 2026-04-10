@@ -583,12 +583,6 @@ class JCPINNTrainer:
             Tstar_range=(float(all_Ts.min()), float(all_Ts.max())),
         )
 
-    def _global_range(self, field: str):
-        """Get (min, max) across all tests for a field."""
-        arrays = [getattr(t, field) for t in self.dataset.tests]
-        combined = np.concatenate(arrays)
-        return (float(combined.min()), float(combined.max()))
-
     # ------------------------------------------------------------------
     # Checkpoints
     # ------------------------------------------------------------------

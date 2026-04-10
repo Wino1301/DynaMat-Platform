@@ -112,9 +112,9 @@ class HessianUncertainty:
         try:
             H = torch.autograd.functional.hessian(loss_fn, delta_star)
             H = H.detach().numpy()
-        except Exception as e:
-            logger.warning(f"Hessian computation failed: {e}")
-            return self._empty_result()
+        except (RuntimeError, ValueError) as e:
+            logger.warning(f"Hessian computation failed: {e}", exc_info=True)
+            return self._empty_result(reason=f"hessian_failed: {e}")
 
         # Check for NaN/Inf in Hessian
         if np.any(np.isnan(H)) or np.any(np.isinf(H)):
@@ -122,7 +122,7 @@ class HessianUncertainty:
                 f"Hessian contains NaN/Inf (diag={np.diag(H)}). "
                 "Returning empty result."
             )
-            return self._empty_result()
+            return self._empty_result(reason="hessian_nan_inf")
 
         # Profile loss at optimum (full data, on original device)
         with torch.no_grad():
@@ -193,7 +193,7 @@ class HessianUncertainty:
         }
 
     @staticmethod
-    def _empty_result() -> Dict:
+    def _empty_result(reason: str = "unknown") -> Dict:
         names = ("A", "B", "n", "C", "m")
         return {
             "standard_errors": {n: float("nan") for n in names},
@@ -201,4 +201,6 @@ class HessianUncertainty:
             "correlation_matrix": np.full((5, 5), float("nan")),
             "profile_loss": float("nan"),
             "identifiability_flag_m": "unidentifiable",
+            "failed": True,
+            "failure_reason": reason,
         }

@@ -5,22 +5,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
-from rdflib import BNode, Graph, Literal, Namespace, RDF, RDFS, URIRef, XSD
+from rdflib import BNode, Graph, Literal, RDF, RDFS, URIRef, XSD
 
+from .namespaces import (
+    DYN, GUI, QUDT, UNIT, QKDV, PROV, DQV, DC, OWL, bind_namespaces,
+)
 from .ttl_writer import CalibrationTTLWriter
 
 logger = logging.getLogger(__name__)
-
-# Namespaces (mirrored from CalibrationTTLWriter)
-DYN = Namespace("https://dynamat.utep.edu/ontology#")
-GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
-QUDT = Namespace("http://qudt.org/schema/qudt/")
-UNIT = Namespace("http://qudt.org/vocab/unit/")
-QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
-PROV = Namespace("http://www.w3.org/ns/prov#")
-DQV = Namespace("http://www.w3.org/ns/dqv#")
-DC = Namespace("http://purl.org/dc/terms/")
-OWL = Namespace("http://www.w3.org/2002/07/owl#")
 
 
 class EnsembleTTLWriter:

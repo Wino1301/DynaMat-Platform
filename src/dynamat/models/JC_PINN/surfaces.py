@@ -73,24 +73,28 @@ class SurfaceGenerator:
         eps_np = np.linspace(eps_range[0] + 1e-4, eps_range[1], n_eps)
         rates = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_rates)
 
+        # Vectorized: build (n_eps * n_rates,) flat tensors
+        eps_grid, rate_grid = np.meshgrid(eps_np, rates, indexing="ij")
+        eps_flat = torch.tensor(eps_grid.ravel(), dtype=torch.float32, device=self.device)
+        rate_flat = torch.tensor(rate_grid.ravel(), dtype=torch.float32, device=self.device)
+        Ts_flat = torch.full_like(eps_flat, Tstar_ref)
+
+        sigma_nn_all = self.network(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
+        sigma_jc_all = self.jc_layer(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
+
+        # Apply elastic cap
+        if self.E_mpa is not None:
+            elastic_limit = self.E_mpa * np.maximum(eps_grid, 0.0)
+            sigma_nn_all = np.minimum(elastic_limit, sigma_nn_all)
+            sigma_jc_all = np.minimum(elastic_limit, sigma_jc_all)
+
         path = self.output_dir / "sigma_vs_eps.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
             header = ["strain"] + [f"sigma_nn_{r:.0f}" for r in rates] + [f"sigma_jc_{r:.0f}" for r in rates]
             writer.writerow(header)
-
-            Ts_t = torch.tensor([Tstar_ref], dtype=torch.float32, device=self.device)
             for i, e in enumerate(eps_np):
-                row = [e]
-                eps_t = torch.tensor([e], dtype=torch.float32, device=self.device)
-                for r in rates:
-                    edot_t = torch.tensor([r], dtype=torch.float32, device=self.device)
-                    s_nn = self.network(eps_t, edot_t, Ts_t).item()
-                    row.append(self._elastic_cap(e, s_nn))
-                for r in rates:
-                    edot_t = torch.tensor([r], dtype=torch.float32, device=self.device)
-                    s_jc = self.jc_layer(eps_t, edot_t, Ts_t).item()
-                    row.append(self._elastic_cap(e, s_jc))
+                row = [e] + sigma_nn_all[i].tolist() + sigma_jc_all[i].tolist()
                 writer.writerow(row)
 
     @torch.no_grad()
@@ -100,22 +104,22 @@ class SurfaceGenerator:
         strains = np.linspace(eps_range[0] + 0.01, eps_range[1], n_strains)
         edots = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_edot)
 
+        # Vectorized: build (n_edot * n_strains,) flat tensors
+        edot_grid, strain_grid = np.meshgrid(edots, strains, indexing="ij")
+        edot_flat = torch.tensor(edot_grid.ravel(), dtype=torch.float32, device=self.device)
+        strain_flat = torch.tensor(strain_grid.ravel(), dtype=torch.float32, device=self.device)
+        Ts_flat = torch.full_like(edot_flat, Tstar_ref)
+
+        sigma_nn_all = self.network(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
+        sigma_jc_all = self.jc_layer(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
+
         path = self.output_dir / "sigma_vs_edot.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
             header = ["strain_rate"] + [f"sigma_nn_eps{e:.2f}" for e in strains] + [f"sigma_jc_eps{e:.2f}" for e in strains]
             writer.writerow(header)
-
-            Ts_t = torch.tensor([Tstar_ref], dtype=torch.float32, device=self.device)
-            for ed in edots:
-                row = [ed]
-                edot_t = torch.tensor([ed], dtype=torch.float32, device=self.device)
-                for e in strains:
-                    eps_t = torch.tensor([e], dtype=torch.float32, device=self.device)
-                    row.append(self.network(eps_t, edot_t, Ts_t).item())
-                for e in strains:
-                    eps_t = torch.tensor([e], dtype=torch.float32, device=self.device)
-                    row.append(self.jc_layer(eps_t, edot_t, Ts_t).item())
+            for i, ed in enumerate(edots):
+                row = [ed] + sigma_nn_all[i].tolist() + sigma_jc_all[i].tolist()
                 writer.writerow(row)
 
     @torch.no_grad()
@@ -125,19 +129,26 @@ class SurfaceGenerator:
         eps_np = np.linspace(eps_range[0] + 1e-4, eps_range[1], n_eps)
         edots = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_edot)
 
+        # Vectorized: build (n_eps * n_edot,) flat tensors
+        eps_grid, edot_grid = np.meshgrid(eps_np, edots, indexing="ij")
+        eps_flat = torch.tensor(eps_grid.ravel(), dtype=torch.float32, device=self.device)
+        edot_flat = torch.tensor(edot_grid.ravel(), dtype=torch.float32, device=self.device)
+        Ts_flat = torch.zeros_like(eps_flat)
+
+        sigma_nn_flat = self.network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
+        sigma_jc_flat = self.jc_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
+
         path = self.output_dir / "residual_surface.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["strain", "strain_rate", "sigma_nn", "sigma_jc", "residual"])
-
-            for e in eps_np:
-                for ed in edots:
-                    eps_t = torch.tensor([e], dtype=torch.float32, device=self.device)
-                    edot_t = torch.tensor([ed], dtype=torch.float32, device=self.device)
-                    Ts_t = torch.zeros(1, dtype=torch.float32, device=self.device)
-                    s_nn = self.network(eps_t, edot_t, Ts_t).item()
-                    s_jc = self.jc_layer(eps_t, edot_t, Ts_t).item()
-                    writer.writerow([e, ed, s_nn, s_jc, s_nn - s_jc])
+            for k in range(len(eps_flat)):
+                s_nn, s_jc = float(sigma_nn_flat[k]), float(sigma_jc_flat[k])
+                writer.writerow([
+                    float(eps_grid.ravel()[k]),
+                    float(edot_grid.ravel()[k]),
+                    s_nn, s_jc, s_nn - s_jc,
+                ])
 
     def generate_sensitivity(self, eps_range, edot_range, Tstar_range, n_pts=100):
         """Sensitivity: ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* via autograd."""

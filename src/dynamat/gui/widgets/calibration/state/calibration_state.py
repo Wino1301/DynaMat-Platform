@@ -38,6 +38,8 @@ class CalibrationState:
     simplified_form_data: Optional[Dict[str, Any]] = None
 
     # ==================== Training Results (populated by worker) ====================
+    # TrainingConfig used for the run (for TTL serialization)
+    training_config: Optional[Any] = None
     # Single-seed: TrainingResult; Ensemble: EnsembleResult
     training_result: Optional[Any] = None
     assessment: Optional[Dict] = None       # from ModelAssessor.assess()
@@ -105,6 +107,7 @@ class CalibrationState:
 
     def reset_from_training(self) -> None:
         """Clear training results and downstream state."""
+        self.training_config = None
         self.training_result = None
         self.assessment = None
         self.uncertainty = None

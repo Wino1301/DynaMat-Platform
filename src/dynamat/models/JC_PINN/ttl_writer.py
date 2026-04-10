@@ -5,20 +5,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from rdflib import BNode, Graph, Literal, Namespace, RDF, RDFS, URIRef, XSD
+from rdflib import BNode, Graph, Literal, RDF, RDFS, URIRef, XSD
+
+from .namespaces import (
+    DYN, GUI, QUDT, UNIT, QKDV, PROV, DQV, DC, OWL, bind_namespaces,
+)
 
 logger = logging.getLogger(__name__)
-
-# Namespaces
-DYN = Namespace("https://dynamat.utep.edu/ontology#")
-GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
-QUDT = Namespace("http://qudt.org/schema/qudt/")
-UNIT = Namespace("http://qudt.org/vocab/unit/")
-QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
-PROV = Namespace("http://www.w3.org/ns/prov#")
-DQV = Namespace("http://www.w3.org/ns/dqv#")
-DC = Namespace("http://purl.org/dc/terms/")
-OWL = Namespace("http://www.w3.org/2002/07/owl#")
 
 
 class CalibrationTTLWriter:
@@ -127,6 +120,11 @@ class CalibrationTTLWriter:
                 if cfg_key in cfg:
                     g.add((config_bnode, DYN[ont_prop],
                            Literal(float(cfg[cfg_key]), datatype=XSD.double)))
+
+        # HyperparameterConfig BNode (full training reproducibility)
+        training_config = data.get("training_config")
+        if training_config is not None:
+            self._write_hyperparameter_config(g, activity_uri, training_config)
 
         # Analysis files
         for af in data.get("analysis_files", []):
@@ -249,21 +247,68 @@ class CalibrationTTLWriter:
         return path
 
     # ------------------------------------------------------------------
+    # Hyperparameter config serialization
+    # ------------------------------------------------------------------
+
+    # Mapping: ontology local name → (config field, XSD datatype, converter)
+    _PINN_HYPERPARAMETER_MAP = {
+        "hasNetworkType":              ("network_type", "string", str),
+        "hasBranchDims":               ("branch_dims", "string", lambda t: ",".join(str(x) for x in t)),
+        "hasCouplingDims":             ("coupling_dims", "string", lambda t: ",".join(str(x) for x in t)),
+        "hasActivation":               ("activation", "string", str),
+        "hasOutputActivation":         ("output_activation", "string", str),
+        "hasPhase1Epochs":             ("phase1_epochs", "integer", int),
+        "hasPhase2Start":              ("phase2_start", "integer", int),
+        "hasPhase3Start":              ("phase3_start", "integer", int),
+        "hasMaxEpochs":                ("max_epochs", "integer", int),
+        "hasLearningRateInitial":      ("lr_initial", "double", float),
+        "hasLearningRateFinal":        ("lr_final", "double", float),
+        "hasJCOptimizer":              ("jc_optimizer", "string", str),
+        "hasJCLearningRate":           ("jc_lr", "double", float),
+        "hasJCLearningRateFinal":      ("jc_lr_final", "double", float),
+        "hasJCMomentum":               ("jc_momentum", "double", float),
+        "hasJCGradientClip":           ("jc_grad_clip", "double", float),
+        "hasEMAAlpha":                 ("ema_alpha", "double", float),
+        "hasLambdaPhysics":            ("lambda_phys", "double", float),
+        "hasLambdaJCDirect":           ("lambda_jc_direct", "double", float),
+        "hasLambdaPhysicsOff":         ("lambda_phys_off", "double", float),
+        "hasLambdaBound":              ("lambda_bound", "double", float),
+        "hasCollocationRatio":         ("collocation_ratio", "double", float),
+        "hasCollocationEarlyStrain":   ("collocation_early_strain", "double", float),
+        "hasCollocationEarlyFraction": ("collocation_early_frac", "double", float),
+        "hasOffTrajectoryNPoints":     ("off_trajectory_n_points", "integer", int),
+        "hasConvergenceCheckInterval": ("convergence_check_interval", "integer", int),
+        "hasDataLossRelTol":           ("data_loss_rel_tol", "double", float),
+        "hasPhysicsLossRelTol":        ("phys_loss_rel_tol", "double", float),
+        "hasParamRelTol":              ("param_rel_tol", "double", float),
+        "hasSigmoidHealthyMin":        ("sigmoid_healthy_min", "double", float),
+        "hasSigmoidHealthyMax":        ("sigmoid_healthy_max", "double", float),
+        "hasLogInterval":              ("log_interval", "integer", int),
+        "hasSeed":                     ("seed", "integer", int),
+    }
+
+    _XSD_TYPE_MAP = {"string": XSD.string, "integer": XSD.integer, "double": XSD.double}
+
+    def _write_hyperparameter_config(self, g, activity_uri, training_config):
+        """Create a PINNHyperparameterConfig BNode and attach to activity."""
+        hp_bnode = BNode()
+        g.add((activity_uri, DYN.hasHyperparameterConfig, hp_bnode))
+        g.add((hp_bnode, RDF.type, DYN.PINNHyperparameterConfig))
+
+        for ont_name, (field_name, xsd_key, converter) in self._PINN_HYPERPARAMETER_MAP.items():
+            value = getattr(training_config, field_name, None)
+            if value is not None:
+                xsd_type = self._XSD_TYPE_MAP[xsd_key]
+                g.add((hp_bnode, DYN[ont_name],
+                       Literal(converter(value), datatype=xsd_type)))
+
+    # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
     @staticmethod
     def _bind_namespaces(g: Graph):
-        g.bind("dyn", DYN)
-        g.bind("gui", GUI)
-        g.bind("qudt", QUDT)
-        g.bind("unit", UNIT)
-        g.bind("qkdv", QKDV)
-        g.bind("prov", PROV)
-        g.bind("dqv", DQV)
-        g.bind("dc", DC)
-        g.bind("owl", OWL)
-        g.bind("xsd", XSD)
+        bind_namespaces(g)
 
     @staticmethod
     def _uri(uri_str: str) -> URIRef:

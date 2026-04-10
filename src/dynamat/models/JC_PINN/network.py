@@ -159,6 +159,11 @@ class SeparableNetwork(nn.Module):
         Computes the multiplicative backbone and additive coupling,
         then applies softplus to ensure positivity.
         """
+        if self._input_min is None:
+            raise RuntimeError(
+                "SeparableNetwork.set_normalization() must be called before "
+                "forward(). Input ranges are not set."
+            )
         x = _normalize_inputs(eps, edot, Tstar,
                               self._input_min, self._input_range)
 
