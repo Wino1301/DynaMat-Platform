@@ -201,10 +201,22 @@ dyn:Displacement rdf:type owl:NamedIndividual, dyn:SeriesType ;
     dyn:requiresStrainGauge false .
 
 
+###  https://dynamat.utep.edu/ontology#ParticleVelocity
+dyn:ParticleVelocity rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "Particle Velocity"@en ;
+    rdfs:comment "Bar particle velocity at bar-specimen interface. 1-wave: v = c_b * eps_t, 3-wave: v = c_b * (eps_i + eps_r) (Gray 2000, Chen & Song 2011)"@en ;
+    dyn:hasDefaultColumnName "particle_velocity" ;
+    qudt:hasQuantityKind qkdv:Velocity ;
+    dyn:hasUnit unit:M-PER-SEC ;
+    dyn:hasLegendTemplate "Particle Velocity ({analysis_method})" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+
 ###  https://dynamat.utep.edu/ontology#BarDisplacement
 dyn:BarDisplacement rdf:type owl:NamedIndividual, dyn:SeriesType ;
     rdfs:label "Bar Displacement"@en ;
-    rdfs:comment "Displacement of SHPB bar interface"@en ;
+    rdfs:comment "Cumulative displacement of SHPB bar interface via time integration of particle velocity. 1-wave: u = c_b * integral(eps_t)dt, 3-wave: u = c_b * integral(eps_i + eps_r)dt (Chen & Song 2011)"@en ;
     dyn:hasDefaultColumnName "bar_displacement" ;
     qudt:hasQuantityKind qkdv:Length ;
     dyn:hasUnit unit:MilliM ;

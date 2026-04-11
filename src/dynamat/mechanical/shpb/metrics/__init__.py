@@ -16,6 +16,7 @@ from .stage_1_signal import assess_baseline_quality, assess_range_utilization
 from .stage_2_preconditions import (
     calculate_geometry_deviation, calculate_impedance_ratio,
     calculate_secondary_reflection, calculate_dispersion_severity,
+    calculate_transmission_coefficient,
 )
 from .stage_3_equilibrium import (
     calculate_time_to_equilibrium, calculate_inelastic_onset,
@@ -46,7 +47,7 @@ from .stage_8_annotations import generate_annotations
 
 logger = logging.getLogger(__name__)
 
-__all__ = ['evaluate_all', 'MetricsResult', 'MetricValue', 'ScienceWindow']
+__all__ = ['evaluate_all', 'evaluate_elastic', 'MetricsResult', 'MetricValue', 'ScienceWindow']
 
 
 def evaluate_all(
@@ -356,4 +357,91 @@ def evaluate_all(
         critical_failure=critical_failure,
         science_window=science_window,
         evaluation_stages_completed=stages_completed,
+    )
+
+
+def evaluate_elastic(
+    # Raw signals (full arrays before windowing)
+    raw_signals: dict[str, np.ndarray],
+    time: np.ndarray,
+    # Aligned pulses (incident + transmitted only)
+    aligned_incident: np.ndarray,
+    aligned_transmitted: np.ndarray,
+    # Equipment properties
+    bar_diameter: float,
+    bar_wave_speed: float,
+    striker_length: float,
+    gauge_to_specimen: float,
+    # Pulse boundaries
+    pulse_start_idx: int,
+    pulse_end_idx: int,
+    # Optional ADC metadata
+    adc_full_scale: float | None = None,
+    adc_bits: int | None = None,
+) -> MetricsResult:
+    """Evaluate reduced signal-quality metrics for elastic bar-to-bar tests.
+
+    Runs a subset of stages applicable without a specimen or reflected pulse:
+    - Stage 0: Clipping detection, pulse separation check
+    - Stage 1: Baseline quality, range utilization
+    - Stage 2 (partial): Dispersion severity (incident + transmitted)
+    - Stage 6 (partial): Transmitted SNR
+
+    Returns a MetricsResult with the computed metrics and annotations.
+    """
+    metrics: dict[str, MetricValue] = {}
+    critical_failure = False
+
+    def add(m):
+        if isinstance(m, list):
+            for item in m:
+                metrics[item.name] = item
+        else:
+            metrics[m.name] = m
+
+    # Stage 0 — Critical Pre-Check
+    logger.debug("Elastic Stage 0: Critical pre-check")
+    add(detect_clipping(raw_signals, adc_full_scale, adc_bits))
+    add(check_pulse_separation(gauge_to_specimen, bar_wave_speed, striker_length))
+
+    scd = metrics.get("SCD")
+    if scd and scd.value > 0:
+        critical_failure = True
+
+    # Stage 1 — Signal Quality
+    if not critical_failure:
+        logger.debug("Elastic Stage 1: Signal quality")
+        add(assess_baseline_quality(raw_signals, pulse_start_idx, adc_full_scale))
+        add(assess_range_utilization(raw_signals, adc_full_scale))
+
+    # Stage 2 — Dispersion (incident + transmitted)
+    logger.debug("Elastic Stage 2: Dispersion severity")
+    add(calculate_dispersion_severity(
+        aligned_incident, time, bar_diameter, bar_wave_speed, metric_name="DSI",
+    ))
+    add(calculate_dispersion_severity(
+        aligned_transmitted, time, bar_diameter, bar_wave_speed, metric_name="DSI_trs",
+    ))
+
+    # Stage 2 — Transmission Coefficient (elastic-specific)
+    logger.debug("Elastic Stage 2: Transmission coefficient")
+    add(calculate_transmission_coefficient(aligned_incident, aligned_transmitted))
+
+    # Stage 6 — Transmitted SNR
+    if not critical_failure:
+        logger.debug("Elastic Stage 6: Transmitted SNR")
+        add(calculate_transmitted_snr(
+            raw_signals, aligned_transmitted, pulse_start_idx, pulse_end_idx,
+        ))
+
+    # Annotations
+    fitness_annotations, diagnostic_annotations = generate_annotations(metrics)
+
+    return MetricsResult(
+        metrics=metrics,
+        fitness_annotations=fitness_annotations,
+        diagnostic_annotations=diagnostic_annotations,
+        critical_failure=critical_failure,
+        science_window=None,
+        evaluation_stages_completed=3,  # Stages 0, 1, 2 (partial), 6 (partial)
     )

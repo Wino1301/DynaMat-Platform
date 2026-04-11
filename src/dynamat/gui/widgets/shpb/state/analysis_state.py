@@ -33,6 +33,9 @@ class SHPBAnalysisState:
     as the user advances through wizard pages.
     """
 
+    # ==================== TEST MODE ====================
+    is_elastic: bool = False  # True for elastic bar-to-bar calibration tests
+
     # ==================== SPECIMEN (from EntitySelectorWidget) ====================
     specimen_uri: Optional[str] = None
     specimen_id: Optional[str] = None
@@ -179,18 +182,27 @@ class SHPBAnalysisState:
         return self.raw_df is not None and not self.raw_df.empty
 
     def has_detected_pulses(self) -> bool:
-        """Check if all pulse windows have been detected."""
-        required = {'incident', 'transmitted', 'reflected'}
+        """Check if all required pulse windows have been detected."""
+        if self.is_elastic:
+            required = {'incident', 'transmitted'}
+        else:
+            required = {'incident', 'transmitted', 'reflected'}
         return required <= set(self.pulse_windows.keys())
 
     def has_segmented_pulses(self) -> bool:
-        """Check if all pulses have been segmented."""
-        required = {'incident', 'transmitted', 'reflected'}
+        """Check if all required pulses have been segmented."""
+        if self.is_elastic:
+            required = {'incident', 'transmitted'}
+        else:
+            required = {'incident', 'transmitted', 'reflected'}
         return required <= set(self.segmented_pulses.keys())
 
     def has_aligned_pulses(self) -> bool:
-        """Check if pulses have been aligned."""
-        required = {'incident', 'transmitted', 'reflected'}
+        """Check if all required pulses have been aligned."""
+        if self.is_elastic:
+            required = {'incident', 'transmitted'}
+        else:
+            required = {'incident', 'transmitted', 'reflected'}
         return required <= set(self.aligned_pulses.keys())
 
     def has_results(self) -> bool:
@@ -241,6 +253,7 @@ class SHPBAnalysisState:
             stage: Stage number (1-12) to reset from
         """
         if stage <= 1:
+            self.is_elastic = False
             self._loaded_from_previous = False
             # Clear cumulative validation graphs from all stages
             self.page_graphs = {}

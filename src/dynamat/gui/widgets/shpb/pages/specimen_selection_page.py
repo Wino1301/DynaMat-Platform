@@ -1,23 +1,28 @@
 """Specimen Selection Page - First page of SHPB Analysis Wizard.
 
 Allows user to select a specimen from the database using the EntitySelectorWidget.
+Also discovers and displays previous elastic bar-to-bar calibration tests.
 """
 
 import logging
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QVBoxLayout, QGroupBox, QMessageBox
+from PyQt6.QtWidgets import QVBoxLayout, QGroupBox, QMessageBox, QPushButton
 
 from .base_page import BaseSHPBPage
 from ...base.entity_selector import EntitySelectorConfig, EntitySelectorWidget
 from .....ontology.query.instance_query_builder import InstanceQueryBuilder
+from .....ontology.query.domain_queries import discover_elastic_tests
 from .....config import config
 from ..state.test_ttl_loader import TestTTLLoader
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
+
+# Sentinel URI prefix for elastic test entries injected into the specimen table
+_ELASTIC_URI_PREFIX = f"{DYN_NS}ELASTIC_"
 
 
 class SpecimenSelectionPage(BaseSHPBPage):
@@ -32,14 +37,17 @@ class SpecimenSelectionPage(BaseSHPBPage):
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
 
-        self.setTitle("Select Specimen")
-        self.setSubTitle("Choose a specimen from the database to analyze.")
+        self.setTitle("Select Specimen or Elastic Test")
+        self.setSubTitle("Choose a specimen from the database, load a previous elastic test, or start a new one.")
 
         # Query builder for specimen lookup
         self.query_builder: Optional[InstanceQueryBuilder] = None
 
         # Entity selector widget
         self._entity_selector: Optional[EntitySelectorWidget] = None
+
+        # Cached elastic test metadata from discovery
+        self._elastic_tests: List[Dict[str, Any]] = []
 
         # Track the last specimen URI that was forwarded from this page so
         # that returning via Back always resets _loaded_from_previous.
@@ -73,11 +81,20 @@ class SpecimenSelectionPage(BaseSHPBPage):
         self._entity_selector.selection_changed.connect(self._on_selection_changed)
         self._entity_selector.entity_selected.connect(self._on_entity_selected)
         self._entity_selector.loading_started.connect(self._on_loading_started)
-        self._entity_selector.loading_finished.connect(self._on_loading_finished)
+        self._entity_selector.loading_finished.connect(self._on_loading_finished_and_inject_elastic)
         self._entity_selector.error_occurred.connect(self._on_error)
 
         selector_layout.addWidget(self._entity_selector)
         layout.addWidget(selector_group)
+
+        # Elastic calibration test button
+        self._elastic_btn = QPushButton("Start Elastic Calibration Test")
+        self._elastic_btn.setToolTip(
+            "Start a bar-to-bar elastic test without a specimen. "
+            "Used for equipment calibration and alignment verification."
+        )
+        self._elastic_btn.clicked.connect(self._start_elastic_test)
+        layout.addWidget(self._elastic_btn)
 
         self._add_status_area()
 
@@ -133,6 +150,92 @@ class SpecimenSelectionPage(BaseSHPBPage):
         self.state._loaded_from_previous = False
         self._forwarded_specimen_uri = None
 
+    def _start_elastic_test(self) -> None:
+        """Start elastic bar-to-bar calibration test (no specimen)."""
+        self.state.is_elastic = True
+        self.state.specimen_uri = None
+        self.state.specimen_id = None
+        self.state.specimen_data = None
+        self.state._loaded_from_previous = True  # Skip previous-test dialog
+        self._forwarded_specimen_uri = None
+        self.set_status("Elastic calibration test mode")
+        self.logger.info("Starting elastic bar-to-bar calibration test")
+        self.wizard().next()
+
+    def _select_elastic_test(self, data: Dict[str, Any]) -> None:
+        """Handle selection of an elastic test row in the table.
+
+        Sets up state so validatePage knows to load the elastic test TTL.
+        """
+        # When switching from a specimen to an elastic test (or vice versa),
+        # reset downstream state and force re-prompt.
+        if not self.state.is_elastic or self.state.specimen_uri != data.get('uri'):
+            self.state.reset_from_stage(2)
+            self.state._loaded_from_previous = False
+            self.state.page_graphs = {}
+
+        self.state.is_elastic = True
+        self.state.specimen_uri = data.get('uri')
+        self.state.specimen_id = None
+        self.state.specimen_data = data
+        self._forwarded_specimen_uri = None
+        test_id = data.get(f"{DYN_NS}hasTestID", "")
+        self.set_status(f"Selected elastic test: {test_id}")
+
+    def _offer_load_elastic_test(self) -> Optional[bool]:
+        """Show dialog asking whether to load the selected elastic test.
+
+        Returns True if loaded, False if user chose new analysis, None if
+        dialog was dismissed.
+        """
+        data = self.state.specimen_data
+        test_id = data.get(f"{DYN_NS}hasTestID", "") if data else ""
+
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Icon.Question)
+        msg.setWindowTitle("Previous Elastic Test Found")
+        msg.setText(
+            f"You selected elastic test: {test_id}\n\n"
+            "Would you like to load its parameters, or start a fresh elastic test?"
+        )
+        load_btn = msg.addButton("Load Previous Test", QMessageBox.ButtonRole.ActionRole)
+        new_btn = msg.addButton("Start New Analysis", QMessageBox.ButtonRole.ActionRole)
+        msg.setWindowFlags(
+            msg.windowFlags() & ~Qt.WindowType.WindowCloseButtonHint
+        )
+        msg.exec()
+
+        clicked = msg.clickedButton()
+        if clicked is None or clicked not in (load_btn, new_btn):
+            return None
+
+        if clicked == new_btn:
+            self.state.reset_from_stage(2)
+            self.state._loaded_from_previous = True
+            return False
+
+        # Load the elastic test TTL
+        file_path_str = data.get('file_path') if data else None
+        if not file_path_str:
+            self.show_warning("Error", "Could not locate the elastic test TTL file.")
+            return None
+
+        ttl_path = Path(file_path_str)
+        if not ttl_path.exists():
+            self.show_warning("File Not Found", f"Test file not found: {ttl_path}")
+            return None
+
+        loader = TestTTLLoader()
+        success = loader.load(ttl_path, self.state)
+
+        if success:
+            self.set_status(f"Loaded elastic test: {test_id}")
+            self.logger.info(f"Loaded previous elastic test from {ttl_path}")
+            return True
+
+        self.show_warning("Load Failed", "Failed to parse the elastic test TTL.")
+        return None
+
     def validatePage(self) -> bool:
         """Validate before allowing Next.
 
@@ -140,6 +243,18 @@ class SpecimenSelectionPage(BaseSHPBPage):
         user hasn't already loaded it, offer to prefill the wizard state
         from the previous test TTL.
         """
+        # Elastic mode: new elastic test (button) or already loaded/dismissed
+        if self.state.is_elastic and self.state._loaded_from_previous:
+            return True
+
+        # Elastic mode: selected a previous elastic test from table
+        if self.state.is_elastic and self.state.specimen_data:
+            choice = self._offer_load_elastic_test()
+            if choice is None:
+                return False
+            self._forwarded_specimen_uri = self.state.specimen_uri
+            return True
+
         if not self.state.specimen_uri:
             self.show_warning("Selection Required", "Please select a specimen before continuing.")
             return False
@@ -313,21 +428,75 @@ class SpecimenSelectionPage(BaseSHPBPage):
             self.set_status(f"Error: {e}", is_error=True)
 
     def _on_selection_changed(self, data: Dict[str, Any]) -> None:
-        """Handle selection change - load full specimen details."""
-        self._load_specimen_details(data)
+        """Handle selection change - load specimen or elastic test details."""
+        if data.get('_is_elastic'):
+            self._select_elastic_test(data)
+        else:
+            self._load_specimen_details(data)
 
     def _on_entity_selected(self, data: Dict[str, Any]) -> None:
-        """Handle double-click selection - same as selection change."""
-        self._load_specimen_details(data)
+        """Handle double-click selection."""
+        if data.get('_is_elastic'):
+            self._select_elastic_test(data)
+        else:
+            self._load_specimen_details(data)
 
     def _on_loading_started(self) -> None:
         """Handle loading started."""
         self.show_progress()
 
-    def _on_loading_finished(self, count: int) -> None:
-        """Handle loading finished."""
+    def _on_loading_finished_and_inject_elastic(self, specimen_count: int) -> None:
+        """Handle loading finished — inject elastic tests into the table."""
         self.hide_progress()
-        self.set_status(f"Found {count} specimen(s)")
+
+        # Discover elastic tests from disk
+        self._elastic_tests = discover_elastic_tests(config.ELASTIC_DIR)
+
+        if self._elastic_tests and self._entity_selector:
+            self._inject_elastic_rows()
+
+        elastic_msg = f", {len(self._elastic_tests)} elastic test(s)" if self._elastic_tests else ""
+        self.set_status(f"Found {specimen_count} specimen(s){elastic_msg}")
+
+    def _inject_elastic_rows(self) -> None:
+        """Append elastic test entries to the entity selector table."""
+        table = self._entity_selector._table
+        display_props = self._entity_selector.config.get_normalized_display_properties()
+
+        table.setSortingEnabled(False)
+        existing_rows = table.rowCount()
+
+        from PyQt6.QtWidgets import QTableWidgetItem
+
+        for i, test in enumerate(self._elastic_tests):
+            row = existing_rows + i
+            table.setRowCount(row + 1)
+
+            # Build a pseudo-instance dict so the selection handler can
+            # distinguish elastic tests from specimens via the URI prefix.
+            instance_data = {
+                'uri': test['uri'],
+                'file_path': test['file_path'],
+                f"{DYN_NS}hasTestID": test['test_id'],
+                f"{DYN_NS}hasTestDate": test['test_date'],
+                '_is_elastic': True,
+            }
+
+            # Map elastic metadata into specimen table columns
+            cell_values = {}
+            cell_values[f"{DYN_NS}hasSpecimenID"] = test['test_id']
+            cell_values[f"{DYN_NS}hasMaterial"] = test['test_date']
+            cell_values[f"{DYN_NS}hasShape"] = "Elastic Test"
+
+            for col_idx, prop in enumerate(display_props):
+                text = str(cell_values.get(prop, ""))
+                item = QTableWidgetItem(text)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                if col_idx == 0:
+                    item.setData(Qt.ItemDataRole.UserRole, instance_data)
+                table.setItem(row, col_idx, item)
+
+        table.setSortingEnabled(True)
 
     def _on_error(self, error: str) -> None:
         """Handle error from entity selector."""

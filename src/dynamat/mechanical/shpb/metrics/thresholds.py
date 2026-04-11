@@ -122,6 +122,14 @@ WHR_SNR_GOOD = 10.0       # dB
 WHR_SNR_ACCEPTABLE = 5.0  # dB
 
 # =============================================================================
+# Stage 2: Transmission Coefficient (elastic bar-to-bar tests)
+# =============================================================================
+TC_PASS_LOW = 0.95
+TC_PASS_HIGH = 1.05
+TC_ACCEPTABLE_LOW = 0.90
+TC_ACCEPTABLE_HIGH = 1.10
+
+# =============================================================================
 # Taylor-Quinney coefficient
 # =============================================================================
 TAYLOR_QUINNEY_BETA = 0.9
@@ -383,3 +391,12 @@ def assess_whr_snr(value: float) -> tuple[str, str]:
         return "Acceptable", "Acceptable"
     else:
         return "Noisy", "Failed"
+
+
+def assess_tc(value: float) -> tuple[str, str]:
+    if TC_PASS_LOW <= value <= TC_PASS_HIGH:
+        return "ExcellentTransmission", "Pass"
+    elif TC_ACCEPTABLE_LOW <= value <= TC_ACCEPTABLE_HIGH:
+        return "MinorTransmissionLoss", "Acceptable"
+    else:
+        return "SignificantTransmissionLoss", "Failed"

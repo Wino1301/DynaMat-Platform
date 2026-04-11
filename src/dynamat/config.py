@@ -39,6 +39,7 @@ class Config:
 
     # Specific user data subdirectories within the new USER_DATA_DIR
     SPECIMENS_DIR = USER_DATA_DIR / "specimens"
+    ELASTIC_DIR = USER_DATA_DIR / "shpb_elastic"
     USER_INDIVIDUALS_DIR = USER_DATA_DIR / "individuals"
 
     # Ontology URIs
@@ -81,6 +82,7 @@ class Config:
         # User-specific data dirs (handled by platformdirs for USER_DATA_ROOT)
         cls.USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
         cls.SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
+        cls.ELASTIC_DIR.mkdir(parents=True, exist_ok=True)
         cls.USER_INDIVIDUALS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Create global config instance

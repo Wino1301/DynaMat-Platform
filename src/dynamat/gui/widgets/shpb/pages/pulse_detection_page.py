@@ -45,6 +45,13 @@ class PulseDetectionPage(BaseSHPBPage):
         self._pulse_forms: Dict[str, QWidget] = {}  # pulse_type -> form widget
         self._form_fields: Dict[str, Dict[str, Any]] = {}  # pulse_type -> {uri -> FormField}
 
+    @property
+    def _active_pulse_types(self) -> list:
+        """Pulse types for the current test mode."""
+        if self.state.is_elastic:
+            return ['incident', 'transmitted']
+        return ['incident', 'transmitted', 'reflected']
+
     def _setup_ui(self) -> None:
         """Setup page UI with ontology-driven forms."""
         layout = self._create_base_layout()
@@ -57,7 +64,7 @@ class PulseDetectionPage(BaseSHPBPage):
         self.pulse_tabs = QTabWidget()
 
         DYN_CLASS = f"{DYN_NS}PulseDetectionParams"
-        for pulse_type in ['incident', 'transmitted', 'reflected']:
+        for pulse_type in self._active_pulse_types:
             form_widget = self.form_builder.build_form(DYN_CLASS, parent=self.pulse_tabs)
 
             self._pulse_forms[pulse_type] = form_widget
@@ -116,7 +123,7 @@ class PulseDetectionPage(BaseSHPBPage):
 
     def _clear_display(self) -> None:
         """Reset result labels and detectors to default state."""
-        for pulse_type in ['incident', 'transmitted', 'reflected']:
+        for pulse_type in self._active_pulse_types:
             self._update_result_label(pulse_type, None)
         self.detectors.clear()
 
@@ -166,7 +173,7 @@ class PulseDetectionPage(BaseSHPBPage):
             }
 
             detection_refs = {}
-            for pulse_type in ["incident", "transmitted", "reflected"]:
+            for pulse_type in self._active_pulse_types:
                 form_data = self.state.detection_form_data.get(pulse_type, {})
                 if not form_data:
                     continue
@@ -206,21 +213,22 @@ class PulseDetectionPage(BaseSHPBPage):
         """
         overrides: Dict[str, Dict[str, Any]] = {}
 
-        # --- Reflected polarity → Tensile ---
-        tensile_uri = self._find_polarity_uri("tensile")
-        if tensile_uri:
-            reflected_form = self._pulse_forms.get('reflected')
-            if reflected_form:
-                current = self.form_builder.get_form_data(
-                    reflected_form, ignore_visibility=True
-                )
-                current_polarity = current.get(f"{DYN_NS}hasDetectionPolarity")
-                # Only override if still at the compressive default
-                compressive_uri = self._find_polarity_uri("compressive")
-                if not current_polarity or current_polarity == compressive_uri:
-                    overrides.setdefault('reflected', {})[
-                        f"{DYN_NS}hasDetectionPolarity"
-                    ] = tensile_uri
+        # --- Reflected polarity → Tensile (specimen tests only) ---
+        if not self.state.is_elastic:
+            tensile_uri = self._find_polarity_uri("tensile")
+            if tensile_uri:
+                reflected_form = self._pulse_forms.get('reflected')
+                if reflected_form:
+                    current = self.form_builder.get_form_data(
+                        reflected_form, ignore_visibility=True
+                    )
+                    current_polarity = current.get(f"{DYN_NS}hasDetectionPolarity")
+                    # Only override if still at the compressive default
+                    compressive_uri = self._find_polarity_uri("compressive")
+                    if not current_polarity or current_polarity == compressive_uri:
+                        overrides.setdefault('reflected', {})[
+                            f"{DYN_NS}hasDetectionPolarity"
+                        ] = tensile_uri
 
         # --- Pulse points from equipment characteristics ---
         chars = self.state.pulse_characteristics
@@ -228,7 +236,7 @@ class PulseDetectionPage(BaseSHPBPage):
             pulse_points = chars.get('pulse_points')
             if pulse_points is not None:
                 pp_uri = f"{DYN_NS}hasPulsePoints"
-                for pulse_type in ['incident', 'transmitted', 'reflected']:
+                for pulse_type in self._active_pulse_types:
                     overrides.setdefault(pulse_type, {})[pp_uri] = int(pulse_points)
 
         # Apply all overrides
@@ -314,8 +322,8 @@ class PulseDetectionPage(BaseSHPBPage):
             return None
 
     def _restore_params(self) -> None:
-        """Restore parameters from state form data to all three forms."""
-        for pulse_type in ['incident', 'transmitted', 'reflected']:
+        """Restore parameters from state form data to active pulse forms."""
+        for pulse_type in self._active_pulse_types:
             form_data = self.state.detection_form_data.get(pulse_type)
             if form_data:
                 form_widget = self._pulse_forms[pulse_type]
@@ -336,7 +344,7 @@ class PulseDetectionPage(BaseSHPBPage):
         if self.state.pulse_characteristics:
             computed_pulse_points = self.state.pulse_characteristics.get('pulse_points')
 
-        for pulse_type in ['incident', 'transmitted', 'reflected']:
+        for pulse_type in self._active_pulse_types:
             form_widget = self._pulse_forms[pulse_type]
             form_data = self.form_builder.get_form_data(
                 form_widget, ignore_visibility=True
@@ -353,19 +361,20 @@ class PulseDetectionPage(BaseSHPBPage):
                 form_data[f"{DYN_NS}hasEndIndex"] = window[1]
                 form_data[f"{DYN_NS}hasWindowLength"] = window[1] - window[0]
 
-            # Inject appliedToSeries link
+            # Inject appliedToSeries link using the URI stored by raw_data_page
             # Reflected detection is applied to the incident bar signal
-            # Compute test_id from specimen_id to match raw_data_page URIs
-            # Note: _create_instance_uri replaces hyphens with underscores,
-            # so we must apply the same normalization here.
-            raw_id = (
-                f"{self.state.specimen_id}_SHPBTest"
-                if self.state.specimen_id
-                else "_val"
-            )
-            clean_id = raw_id.replace(" ", "_").replace("-", "_")
             series_key = 'incident' if pulse_type == 'reflected' else pulse_type
-            form_data[f"{DYN_NS}appliedToSeries"] = f"dyn:{clean_id}_{series_key}"
+            series_uri = self.state.raw_series_uris.get(series_key)
+            if series_uri:
+                form_data[f"{DYN_NS}appliedToSeries"] = series_uri
+            else:
+                # Fallback: reconstruct URI from test_id (matches raw_data_page logic)
+                raw_id = (
+                    self.state.test_id
+                    or (f"{self.state.specimen_id}_SHPBTest" if self.state.specimen_id else "_val")
+                )
+                clean_id = raw_id.replace(" ", "_").replace("-", "_")
+                form_data[f"{DYN_NS}appliedToSeries"] = f"dyn:{clean_id}_{series_key}"
 
             self.state.detection_form_data[pulse_type] = form_data
 
@@ -407,7 +416,7 @@ class PulseDetectionPage(BaseSHPBPage):
     def _detect_current_pulse(self) -> None:
         """Detect pulse for currently selected tab."""
         tab_index = self.pulse_tabs.currentIndex()
-        pulse_type = ['incident', 'transmitted', 'reflected'][tab_index]
+        pulse_type = self._active_pulse_types[tab_index]
         try:
             self._detect_pulse(pulse_type)
         except Exception as e:
@@ -419,7 +428,7 @@ class PulseDetectionPage(BaseSHPBPage):
         self.set_status("Detecting pulses...")
 
         failures = []
-        for pulse_type in ['incident', 'transmitted', 'reflected']:
+        for pulse_type in self._active_pulse_types:
             try:
                 self._detect_pulse(pulse_type)
             except Exception as e:
@@ -532,7 +541,7 @@ class PulseDetectionPage(BaseSHPBPage):
 
     def _update_results_display(self) -> None:
         """Update all result labels from state."""
-        for pulse_type in ['incident', 'transmitted', 'reflected']:
+        for pulse_type in self._active_pulse_types:
             window = self.state.pulse_windows.get(pulse_type)
             self._update_result_label(pulse_type, window)
 

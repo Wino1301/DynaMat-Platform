@@ -215,8 +215,7 @@ class TukeyWindowPage(BaseSHPBPage):
             self.tukey_window = TukeyWindow(alpha=alpha)
 
             # Apply to each aligned pulse
-            for pulse_type in ['incident', 'transmitted', 'reflected']:
-                aligned = self.state.aligned_pulses.get(pulse_type)
+            for pulse_type, aligned in self.state.aligned_pulses.items():
                 if aligned is not None:
                     tapered = self.tukey_window.apply(aligned)
                     self.state.tapered_pulses[pulse_type] = tapered

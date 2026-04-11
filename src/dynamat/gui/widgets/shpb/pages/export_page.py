@@ -147,21 +147,41 @@ class ExportPage(BaseSHPBPage):
         summary_group = self._create_group_box("Test Summary")
         summary_layout = QGridLayout(summary_group)
 
-        summary_items = [
-            ("Specimen:", "specimen"),
+        # Common items
+        self._common_summary_defs = [
             ("Test Date:", "date"),
             ("Equipment:", "equipment"),
-            ("Peak Stress:", "stress"),
-            ("Peak Strain:", "strain"),
+        ]
+        # Specimen-test items
+        self._specimen_summary_defs = [
+            ("Specimen:", "specimen"),
+            ("Peak Stress (1-wave):", "stress_1w"),
+            ("Peak Strain (1-wave):", "strain_1w"),
             ("FBC (Plateau):", "fbc"),
         ]
+        # Elastic-test items
+        self._elastic_summary_defs = [
+            ("Transmission Coeff:", "tc"),
+            ("Peak Bar Force (1-wave):", "bar_force_1w"),
+            ("Peak Particle Vel. (1-wave):", "particle_velocity_1w"),
+            ("Peak Displacement (1-wave):", "displacement_1w"),
+        ]
+
+        all_defs = (
+            self._common_summary_defs
+            + self._specimen_summary_defs
+            + self._elastic_summary_defs
+        )
 
         self.summary_labels = {}
-        for row, (label, key) in enumerate(summary_items):
-            summary_layout.addWidget(QLabel(label), row, 0)
-            value_label = QLabel("--")
-            self.summary_labels[key] = value_label
-            summary_layout.addWidget(value_label, row, 1)
+        self._summary_label_widgets = {}  # key → (QLabel, QLabel)
+        for row, (label_text, key) in enumerate(all_defs):
+            lbl = QLabel(label_text)
+            val = QLabel("--")
+            summary_layout.addWidget(lbl, row, 0)
+            summary_layout.addWidget(val, row, 1)
+            self.summary_labels[key] = val
+            self._summary_label_widgets[key] = (lbl, val)
 
         content_layout.addWidget(summary_group)
 
@@ -224,6 +244,9 @@ class ExportPage(BaseSHPBPage):
                 self._override_notes.setVisible(True)
                 if override_reason:
                     self._override_notes.setText(str(override_reason))
+
+        # Configure summary labels visibility for test mode
+        self._configure_summary_for_test_mode()
 
         # Update summary and output path
         self._update_summary()
@@ -307,13 +330,14 @@ class ExportPage(BaseSHPBPage):
                     graph.add((test_node, DYN.hasTukeyAlpha,
                                writer._convert_to_rdf_value(alpha)))
 
-            # Link detection params (3×) using typed properties
+            # Link detection params using typed properties
             if "pulse_detection" in self.state.page_graphs:
                 DETECTION_PROPERTY_MAP = {
                     "incident": DYN.hasIncidentDetectionParams,
                     "transmitted": DYN.hasTransmittedDetectionParams,
-                    "reflected": DYN.hasReflectedDetectionParams,
                 }
+                if not self.state.is_elastic:
+                    DETECTION_PROPERTY_MAP["reflected"] = DYN.hasReflectedDetectionParams
                 for pulse_type, prop in DETECTION_PROPERTY_MAP.items():
                     target = URIRef(writer._create_instance_uri(f"_val_{pulse_type}_detection"))
                     graph.add((test_node, prop, target))
@@ -344,15 +368,14 @@ class ExportPage(BaseSHPBPage):
     # ── Instance ID renaming ──────────────────────────────────────────────────
 
     def _rename_instance_ids(self, graph: Graph, test_id: str) -> Graph:
-        """Rename validation-time instance IDs to production IDs."""
+        """Rename validation-time instance IDs to production IDs.
+
+        Raw series URIs are read from ``state.raw_series_uris`` because
+        the raw-data page runs before the equipment page and may use a
+        ``_val`` fallback prefix instead of the final test ID.
+        """
         DYN = Namespace(DYN_NS)
         test_id_clean = test_id.replace('-', '_')
-
-        old_test_id = (
-            f"{self.state.specimen_id}_SHPBTest"
-            if self.state.specimen_id
-            else "_val"
-        ).replace(" ", "_").replace("-", "_")
 
         replacements = {
             str(DYN["_val_equipment"]): str(DYN[test_id_clean]),
@@ -362,33 +385,46 @@ class ExportPage(BaseSHPBPage):
             str(DYN["_val_incident_daq"]): str(DYN[f"{test_id_clean}_incident_daq"]),
             str(DYN["_val_transmitted_daq"]): str(DYN[f"{test_id_clean}_transmitted_daq"]),
         }
-        for pulse_type in ["incident", "transmitted", "reflected"]:
+        # Detection instance IDs (skip reflected for elastic tests)
+        active_pulse_types = (
+            ["incident", "transmitted"]
+            if self.state.is_elastic
+            else ["incident", "transmitted", "reflected"]
+        )
+        for pulse_type in active_pulse_types:
             replacements[str(DYN[f"_val_{pulse_type}_detection"])] = str(
                 DYN[f"{test_id_clean}_{pulse_type}_detect"]
             )
 
+        # Raw series URIs — use actual stored URIs (may have _val prefix
+        # because raw_data page runs before equipment page sets test_id)
         for key in ('time', 'incident', 'transmitted'):
-            replacements[str(DYN[f"{old_test_id}_{key}"])] = str(
-                DYN[f"{test_id_clean}_{key}"]
+            old_uri = self.state.raw_series_uris.get(key)
+            if old_uri:
+                replacements[old_uri] = str(DYN[f"{test_id_clean}_{key}"])
+
+        # Raw CSV URI — derive from same prefix as raw series
+        # (raw_data page uses f"{test_id}_raw_csv" with same test_id)
+        sample_uri = next(iter(self.state.raw_series_uris.values()), None)
+        if sample_uri:
+            # Extract prefix: "https://...#_val_time" → "https://...#_val"
+            # by stripping the last "_key" segment
+            prefix = sample_uri.rsplit('_', 1)[0]
+            old_raw_csv = f"{prefix}_raw_csv"
+            replacements[old_raw_csv] = str(DYN[f"{test_id_clean}_raw_csv"])
+
+        # Windowed + processed series URIs — use actual stored URIs
+        for key, uri in self.state.windowed_series_uris.items():
+            replacements[uri] = str(DYN[f"{test_id_clean}_{key}"])
+
+        for key, uri in self.state.processed_series_uris.items():
+            replacements[uri] = str(DYN[f"{test_id_clean}_{key}"])
+
+        # Processed CSV URI — use actual stored URI
+        if self.state.processed_file_uri:
+            replacements[self.state.processed_file_uri] = str(
+                DYN[f"{test_id_clean}_processed_csv"]
             )
-
-        replacements[str(DYN[f"{old_test_id}_raw_csv"])] = str(
-            DYN[f"{test_id_clean}_raw_csv"]
-        )
-
-        for key in self.state.windowed_series_uris:
-            replacements[str(DYN[f"{old_test_id}_{key}"])] = str(
-                DYN[f"{test_id_clean}_{key}"]
-            )
-
-        for key in self.state.processed_series_uris:
-            replacements[str(DYN[f"{old_test_id}_{key}"])] = str(
-                DYN[f"{test_id_clean}_{key}"]
-            )
-
-        replacements[str(DYN[f"{old_test_id}_processed_csv"])] = str(
-            DYN[f"{test_id_clean}_processed_csv"]
-        )
 
         final = Graph()
         self._instance_writer._setup_namespaces(final)
@@ -431,17 +467,22 @@ class ExportPage(BaseSHPBPage):
             # Rename _val_ prefixed URIs to production test ID
             final = self._rename_instance_ids(merged, test_id)
 
-            # Resolve specimen directory
-            specimen_id = self.state.specimen_id
-            if not specimen_id:
-                raise ValueError("No specimen ID available")
-
-            specimen_dir = config.SPECIMENS_DIR / specimen_id
-            if not specimen_dir.exists():
-                raise FileNotFoundError(f"Specimen directory not found: {specimen_dir}")
+            # Resolve save directory
+            if self.state.is_elastic:
+                test_id_clean = test_id.replace('-', '_')
+                save_dir = config.ELASTIC_DIR / test_id_clean
+                save_dir.mkdir(parents=True, exist_ok=True)
+                specimen_id = None
+            else:
+                specimen_id = self.state.specimen_id
+                if not specimen_id:
+                    raise ValueError("No specimen ID available")
+                save_dir = config.SPECIMENS_DIR / specimen_id
+                if not save_dir.exists():
+                    raise FileNotFoundError(f"Specimen directory not found: {save_dir}")
 
             # Save raw CSV
-            raw_dir = specimen_dir / "raw"
+            raw_dir = save_dir / "raw"
             raw_dir.mkdir(parents=True, exist_ok=True)
 
             raw_df = self.state.raw_df
@@ -462,7 +503,7 @@ class ExportPage(BaseSHPBPage):
             DYN = Namespace(DYN_NS)
             raw_file_id = f"{test_id_clean}_raw_csv"
             raw_file_node = URIRef(writer._create_instance_uri(raw_file_id))
-            raw_rel_path = csv_path.relative_to(specimen_dir).as_posix()
+            raw_rel_path = csv_path.relative_to(save_dir).as_posix()
             final.remove((raw_file_node, DYN.hasFilePath, None))
             final.add((raw_file_node, DYN.hasFilePath, writer._convert_to_rdf_value(raw_rel_path)))
             final.add((raw_file_node, DYN.hasFileName, writer._convert_to_rdf_value(csv_path.name)))
@@ -472,7 +513,7 @@ class ExportPage(BaseSHPBPage):
             # Save processed CSV if results available
             if self.state.calculation_results:
                 import pandas as pd
-                processed_dir = specimen_dir / "processed"
+                processed_dir = save_dir / "processed"
                 processed_dir.mkdir(parents=True, exist_ok=True)
                 processed_path = processed_dir / f"{test_id_clean}_processed.csv"
                 # Exclude scalar uncertainty channels — they are constant
@@ -488,7 +529,7 @@ class ExportPage(BaseSHPBPage):
 
                 processed_file_id = f"{test_id_clean}_processed_csv"
                 processed_file_node = URIRef(writer._create_instance_uri(processed_file_id))
-                processed_rel_path = processed_path.relative_to(specimen_dir).as_posix()
+                processed_rel_path = processed_path.relative_to(save_dir).as_posix()
                 final.remove((processed_file_node, DYN.hasFilePath, None))
                 final.add((processed_file_node, DYN.hasFilePath, writer._convert_to_rdf_value(processed_rel_path)))
                 final.add((processed_file_node, DYN.hasFileName, writer._convert_to_rdf_value(processed_path.name)))
@@ -517,7 +558,7 @@ class ExportPage(BaseSHPBPage):
                 if parquet_path and parquet_path.exists():
                     parquet_file_id = f"{test_id_clean}_processed_parquet"
                     parquet_file_node = URIRef(writer._create_instance_uri(parquet_file_id))
-                    parquet_rel_path = parquet_path.relative_to(specimen_dir).as_posix()
+                    parquet_rel_path = parquet_path.relative_to(save_dir).as_posix()
 
                     final.add((parquet_file_node, RDF.type, DYN.AnalysisFile))
                     final.add((parquet_file_node, DYN.hasFilePath, writer._convert_to_rdf_value(parquet_rel_path)))
@@ -561,11 +602,12 @@ class ExportPage(BaseSHPBPage):
                     final.remove((s, RDF.type, o))
 
             # Serialize to TTL
-            output_path = specimen_dir / f"{test_id_clean}.ttl"
+            output_path = save_dir / f"{test_id_clean}.ttl"
             writer._save_graph(final, output_path)
 
-            # Link test to specimen
-            self._link_test_to_specimen(specimen_dir, test_id_clean)
+            # Link test to specimen (skip for elastic tests)
+            if not self.state.is_elastic:
+                self._link_test_to_specimen(save_dir, test_id_clean)
 
             self.state.exported_file_path = str(output_path)
             self.set_status(f"Exported successfully: {output_path}")
@@ -719,12 +761,28 @@ class ExportPage(BaseSHPBPage):
             self._fitness_label.setText("Assessment Error")
             self._diagnostics_label.setText("")
 
+    def _configure_summary_for_test_mode(self) -> None:
+        """Show/hide summary labels based on elastic vs specimen test."""
+        is_elastic = self.state.is_elastic
+        common_keys = {k for _, k in self._common_summary_defs}
+        specimen_keys = {k for _, k in self._specimen_summary_defs}
+        elastic_keys = {k for _, k in self._elastic_summary_defs}
+
+        for key, (lbl, val) in self._summary_label_widgets.items():
+            if key in common_keys:
+                visible = True
+            elif is_elastic:
+                visible = key in elastic_keys
+            else:
+                visible = key in specimen_keys
+            lbl.setVisible(visible)
+            val.setVisible(visible)
+
     def _update_summary(self) -> None:
         """Update test summary display."""
         import numpy as np
 
-        self.summary_labels['specimen'].setText(self.state.specimen_id or "--")
-
+        # Common fields
         test_date = self.state.get_equipment_value('hasTestDate')
         self.summary_labels['date'].setText(str(test_date) if test_date else "--")
 
@@ -736,27 +794,62 @@ class ExportPage(BaseSHPBPage):
             self.summary_labels['equipment'].setText("--")
 
         results = self.state.calculation_results
-        if results:
-            stress_1w = results.get('stress_1w', [])
-            strain_1w = results.get('strain_1w', [])
-            if len(stress_1w) > 0:
-                self.summary_labels['stress'].setText(f"{np.max(np.abs(stress_1w)):.1f} MPa")
-            if len(strain_1w) > 0:
-                self.summary_labels['strain'].setText(f"{np.max(np.abs(strain_1w)):.4f}")
 
-        # Show FBC from Science Trust Card metrics
-        fbc_metric = self.state.get_metric('FBC_Plateau') if self.state.has_metrics() else None
-        if fbc_metric is not None and not fbc_metric.skipped:
-            self.summary_labels['fbc'].setText(f"{fbc_metric.value:.4f}")
+        if self.state.is_elastic:
+            # Elastic-specific summary
+            if results:
+                tc = results.get('transmission_coefficient', [])
+                if len(tc) > 0:
+                    self.summary_labels['tc'].setText(f"{tc[0]:.4f}")
+
+                force_1w = results.get('bar_force_1w', [])
+                if len(force_1w) > 0:
+                    peak_kn = np.max(np.abs(force_1w)) / 1e3
+                    self.summary_labels['bar_force_1w'].setText(f"{peak_kn:.2f} kN")
+
+                pv_1w = results.get('particle_velocity_1w', [])
+                if len(pv_1w) > 0:
+                    peak_v = np.max(np.abs(pv_1w))
+                    self.summary_labels['particle_velocity_1w'].setText(f"{peak_v:.4f} m/s")
+
+                disp_1w = results.get('bar_displacement_1w', [])
+                if len(disp_1w) > 0:
+                    peak_mm = np.max(np.abs(disp_1w))
+                    self.summary_labels['displacement_1w'].setText(f"{peak_mm:.4f} mm")
+        else:
+            # Specimen-test summary
+            self.summary_labels['specimen'].setText(self.state.specimen_id or "--")
+
+            if results:
+                stress_1w = results.get('stress_1w', [])
+                strain_1w = results.get('strain_1w', [])
+                if len(stress_1w) > 0:
+                    self.summary_labels['stress_1w'].setText(f"{np.max(np.abs(stress_1w)):.1f} MPa")
+                if len(strain_1w) > 0:
+                    self.summary_labels['strain_1w'].setText(f"{np.max(np.abs(strain_1w)):.4f}")
+
+            # Show FBC from Science Trust Card metrics
+            fbc_metric = self.state.get_metric('FBC_Plateau') if self.state.has_metrics() else None
+            if fbc_metric is not None and not fbc_metric.skipped:
+                self.summary_labels['fbc'].setText(f"{fbc_metric.value:.4f}")
 
     def _update_output_path(self) -> None:
         """Update output path display."""
         test_id = self.state.test_id
-        specimen_id = self.state.specimen_id
 
-        if test_id and specimen_id:
+        if test_id:
             test_id_clean = test_id.replace('-', '_')
-            output_path = config.SPECIMENS_DIR / specimen_id / f"{test_id_clean}.ttl"
-            self.output_label.setText(str(output_path))
-        else:
+            if self.state.is_elastic:
+                output_path = config.ELASTIC_DIR / test_id_clean / f"{test_id_clean}.ttl"
+            else:
+                specimen_id = self.state.specimen_id
+                if specimen_id:
+                    output_path = config.SPECIMENS_DIR / specimen_id / f"{test_id_clean}.ttl"
+                else:
+                    output_path = None
+
+            if output_path:
+                self.output_label.setText(str(output_path))
+                return
+        # Fallback
             self.output_label.setText("(will be determined on export)")

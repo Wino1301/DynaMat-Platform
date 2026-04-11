@@ -1,4 +1,4 @@
-"""Stage 2 — Pre-Conditions: GDI, IMR, SRI, DSI.
+"""Stage 2 — Pre-Conditions: GDI, IMR, SRI, DSI, TC.
 
 Geometric, impedance, and dispersion checks derived from test setup metadata.
 Always computable regardless of Stage 0 status.
@@ -225,4 +225,56 @@ def calculate_dispersion_severity(
         name=metric_name, value=dsi, unit=None,
         assessment=assessment, stage=2, category="SetupValidation",
         tier=tier, context={"rise_time_s": float(t_rise_sec), "lambda_dominant_m": lambda_dom},
+    )
+
+
+def calculate_transmission_coefficient(
+    aligned_incident: np.ndarray,
+    aligned_transmitted: np.ndarray,
+) -> MetricValue:
+    """Compute Transmission Coefficient (TC) for elastic bar-to-bar tests.
+
+    TC = peak(|transmitted|) / peak(|incident|)
+
+    For identical bars in perfect contact TC ≈ 1.0.  Values below 1.0
+    indicate energy loss at the interface (misalignment, surface finish,
+    impedance mismatch).  Values above 1.0 suggest measurement error or
+    gauge gain mismatch.
+
+    Args:
+        aligned_incident: Aligned incident pulse (dimensionless strain).
+        aligned_transmitted: Aligned transmitted pulse (dimensionless strain).
+    """
+    if aligned_incident is None or len(aligned_incident) < 10:
+        return MetricValue(
+            name="TC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=2, category="SetupValidation",
+            tier="Skipped", skipped=True, skip_reason="Insufficient incident data",
+        )
+
+    if aligned_transmitted is None or len(aligned_transmitted) < 10:
+        return MetricValue(
+            name="TC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=2, category="SetupValidation",
+            tier="Skipped", skipped=True, skip_reason="Insufficient transmitted data",
+        )
+
+    peak_inc = float(np.max(np.abs(aligned_incident)))
+    peak_trs = float(np.max(np.abs(aligned_transmitted)))
+
+    if peak_inc <= 0:
+        return MetricValue(
+            name="TC", value=float('nan'), unit=None,
+            assessment="Skipped", stage=2, category="SetupValidation",
+            tier="Skipped", skipped=True, skip_reason="Zero incident amplitude",
+        )
+
+    tc = peak_trs / peak_inc
+
+    assessment, tier = T.assess_tc(tc)
+    return MetricValue(
+        name="TC", value=tc, unit=None,
+        assessment=assessment, stage=2, category="SetupValidation",
+        tier=tier,
+        context={"peak_incident": peak_inc, "peak_transmitted": peak_trs},
     )

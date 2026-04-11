@@ -238,26 +238,38 @@ class EquipmentPage(BaseSHPBPage):
 
         form_fields = self.form_widget.form_fields
 
-        # Get specimen info from state (set on previous page)
-        specimen_id = getattr(self.state, 'specimen_id', None)
-        specimen_uri = getattr(self.state, 'specimen_uri', None)
-
-        if not specimen_id and not specimen_uri:
-            self.logger.debug("No specimen selected, skipping identification population")
-            return
-
         # 1. Generate and set Test ID
         test_id_uri = f"{DYN_NS}hasTestID"
         if test_id_uri in form_fields:
             test_id_field = form_fields[test_id_uri]
             widget = test_id_field.widget
 
-            # Generate test ID from specimen ID
-            if specimen_id:
-                test_id = f"{specimen_id.replace('-', '_')}_SHPBTest"
+            if self.state.is_elastic:
+                if self.state._loaded_from_previous and self.state.test_id:
+                    # Preserve test ID loaded from a previous elastic test
+                    test_id = self.state.test_id
+                else:
+                    # Get date from form (hasTestDate widget)
+                    test_date = self._get_form_test_date()
+                    test_id = self._generate_elastic_test_id(test_date)
+
+                # Connect date change signal to recompute test ID
+                self._connect_date_change_signal()
             else:
-                local_name = specimen_uri.split('#')[-1] if '#' in specimen_uri else specimen_uri.split('/')[-1]
-                test_id = f"{local_name}_SHPBTest"
+                # Get specimen info from state (set on previous page)
+                specimen_id = getattr(self.state, 'specimen_id', None)
+                specimen_uri = getattr(self.state, 'specimen_uri', None)
+
+                if not specimen_id and not specimen_uri:
+                    self.logger.debug("No specimen selected, skipping identification population")
+                    return
+
+                # Generate test ID from specimen ID
+                if specimen_id:
+                    test_id = f"{specimen_id.replace('-', '_')}_SHPBTest"
+                else:
+                    local_name = specimen_uri.split('#')[-1] if '#' in specimen_uri else specimen_uri.split('/')[-1]
+                    test_id = f"{local_name}_SHPBTest"
 
             if isinstance(widget, QLineEdit):
                 widget.setText(test_id)
@@ -270,23 +282,132 @@ class EquipmentPage(BaseSHPBPage):
 
             self.state.test_id = test_id
 
-        # 2. Set Test Specimen reference
-        test_specimen_uri = f"{DYN_NS}performedOn"
-        if test_specimen_uri in form_fields and specimen_uri:
-            test_specimen_field = form_fields[test_specimen_uri]
-            widget = test_specimen_field.widget
-
+        # 2. Set Test Type for elastic tests
+        test_type_uri = f"{DYN_NS}hasTestType"
+        if self.state.is_elastic and test_type_uri in form_fields:
+            test_type_field = form_fields[test_type_uri]
+            widget = test_type_field.widget
+            elastic_uri = f"{DYN_NS}ElasticTest"
             if isinstance(widget, QComboBox):
-                index = widget.findData(specimen_uri)
+                index = widget.findData(elastic_uri)
                 if index >= 0:
                     widget.setCurrentIndex(index)
                 else:
-                    display_name = specimen_id or specimen_uri.split('#')[-1]
-                    widget.addItem(display_name, specimen_uri)
+                    widget.addItem("Elastic Calibration Test", elastic_uri)
                     widget.setCurrentIndex(widget.count() - 1)
-
                 widget.setEnabled(False)
-                self.logger.info(f"Set Test Specimen: {specimen_uri} (read-only)")
+                self.logger.info("Set Test Type: ElasticTest (read-only)")
+
+        # 3. Set Test Specimen reference (skip for elastic)
+        if not self.state.is_elastic:
+            specimen_id = getattr(self.state, 'specimen_id', None)
+            specimen_uri = getattr(self.state, 'specimen_uri', None)
+            test_specimen_uri = f"{DYN_NS}performedOn"
+            if test_specimen_uri in form_fields and specimen_uri:
+                test_specimen_field = form_fields[test_specimen_uri]
+                widget = test_specimen_field.widget
+
+                if isinstance(widget, QComboBox):
+                    index = widget.findData(specimen_uri)
+                    if index >= 0:
+                        widget.setCurrentIndex(index)
+                    else:
+                        display_name = specimen_id or specimen_uri.split('#')[-1]
+                        widget.addItem(display_name, specimen_uri)
+                        widget.setCurrentIndex(widget.count() - 1)
+
+                    widget.setEnabled(False)
+                    self.logger.info(f"Set Test Specimen: {specimen_uri} (read-only)")
+
+    def _get_form_test_date(self) -> str:
+        """Read the test date from the hasTestDate form widget.
+
+        Returns:
+            Date string in YYYYMMDD format.
+        """
+        from datetime import date as date_cls
+
+        if not self.form_widget or not hasattr(self.form_widget, 'form_fields'):
+            return date_cls.today().strftime('%Y%m%d')
+
+        date_uri = f"{DYN_NS}hasTestDate"
+        form_fields = self.form_widget.form_fields
+        if date_uri in form_fields:
+            widget = form_fields[date_uri].widget
+            # QDateEdit or QDateTimeEdit
+            if hasattr(widget, 'date'):
+                qdate = widget.date()
+                return qdate.toString("yyyyMMdd")
+
+        return date_cls.today().strftime('%Y%m%d')
+
+    def _connect_date_change_signal(self) -> None:
+        """Connect the test date widget's change signal to recompute elastic test ID."""
+        if not self.form_widget or not hasattr(self.form_widget, 'form_fields'):
+            return
+
+        date_uri = f"{DYN_NS}hasTestDate"
+        form_fields = self.form_widget.form_fields
+        if date_uri in form_fields:
+            widget = form_fields[date_uri].widget
+            if hasattr(widget, 'dateChanged'):
+                widget.dateChanged.connect(self._on_elastic_date_changed)
+
+    def _on_elastic_date_changed(self) -> None:
+        """Recompute elastic test ID when the user changes the test date."""
+        if not self.state.is_elastic:
+            return
+
+        test_date = self._get_form_test_date()
+        test_id = self._generate_elastic_test_id(test_date)
+
+        # Update the test ID widget
+        test_id_uri = f"{DYN_NS}hasTestID"
+        form_fields = self.form_widget.form_fields
+        if test_id_uri in form_fields:
+            widget = form_fields[test_id_uri].widget
+            if isinstance(widget, QLineEdit):
+                widget.setText(test_id)
+            elif isinstance(widget, QComboBox):
+                widget.setCurrentText(test_id)
+
+        self.state.test_id = test_id
+        self.logger.info(f"Elastic test ID updated: {test_id}")
+
+    def _generate_elastic_test_id(self, test_date: str = None) -> str:
+        """Generate auto-incremented elastic test ID.
+
+        Format: ELASTIC_SHPB_{YYYYMMDD}_{XXXX}
+        Scans ELASTIC_DIR for existing tests on the same date.
+
+        Args:
+            test_date: Date string in YYYYMMDD format.
+                       Defaults to today if not provided.
+        """
+        from datetime import date as date_cls
+        from .....config import config
+
+        if not test_date:
+            test_date = date_cls.today().strftime('%Y%m%d')
+
+        prefix = f"ELASTIC_SHPB_{test_date}_"
+
+        # Find existing elastic tests for this date
+        seq = 1
+        if config.ELASTIC_DIR.exists():
+            existing = [
+                d.name for d in config.ELASTIC_DIR.iterdir()
+                if d.is_dir() and d.name.startswith(prefix)
+            ]
+            if existing:
+                for name in existing:
+                    try:
+                        num = int(name[len(prefix):])
+                        seq = max(seq, num + 1)
+                    except ValueError:
+                        pass
+
+        return f"{prefix}{seq:04d}"
 
     def _restore_selections(self) -> None:
         """Restore previous selections from state equipment form data."""

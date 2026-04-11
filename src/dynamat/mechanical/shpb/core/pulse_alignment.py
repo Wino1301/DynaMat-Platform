@@ -417,6 +417,205 @@ class PulseAligner:
 
         return inc_aligned, trs_aligned, ref_aligned, shift_t, shift_r
 
+    # ------------------------------------------------------------------
+    # Elastic (bar-to-bar) alignment — 2-pulse variant
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _elastic_ncc(
+        inc: np.ndarray,
+        trs: np.ndarray,
+        idx: np.ndarray,
+    ) -> float:
+        """Normalized cross-correlation between incident and transmitted.
+
+        Parameters
+        ----------
+        inc, trs : np.ndarray
+            Pulse arrays.
+        idx : np.ndarray
+            Indices to evaluate (linear region).
+
+        Returns
+        -------
+        float
+            NCC in [-1, 1]. 1.0 = perfect correlation.
+        """
+        x = inc[idx]
+        y = trs[idx]
+        mx, my = np.mean(x), np.mean(y)
+        sx, sy = np.std(x), np.std(y)
+        if sx == 0 or sy == 0:
+            return 0.0
+        return float(np.mean((x - mx) * (y - my)) / (sx * sy))
+
+    @staticmethod
+    def _elastic_nrmse(
+        inc: np.ndarray,
+        trs: np.ndarray,
+        idx: np.ndarray,
+    ) -> float:
+        """Amplitude-normalized NRMSE between incident and transmitted.
+
+        Scales transmitted to match incident amplitude before computing
+        RMSE, so the metric measures shape similarity not amplitude.
+
+        Parameters
+        ----------
+        inc, trs : np.ndarray
+            Pulse arrays.
+        idx : np.ndarray
+            Indices to evaluate (linear region).
+
+        Returns
+        -------
+        float
+            NRMSE in [0, inf). 0.0 = perfect shape match.
+        """
+        x = inc[idx]
+        y = trs[idx]
+        # Scale transmitted to incident amplitude
+        peak_x = np.max(np.abs(x))
+        peak_y = np.max(np.abs(y))
+        if peak_y == 0 or peak_x == 0:
+            return float('inf')
+        alpha = peak_x / peak_y
+        y_scaled = y * alpha
+        rmse = float(np.sqrt(np.mean((x - y_scaled) ** 2)))
+        return rmse / np.mean(np.abs(x))
+
+    def _elastic_fitness(
+        self,
+        shifts: Sequence[float],
+        inc: np.ndarray,
+        trs: np.ndarray,
+        idx: np.ndarray,
+    ) -> float:
+        """Negative fitness for elastic 2-pulse alignment (minimization).
+
+        Combines NCC and NRMSE with equal weights.
+
+        Parameters
+        ----------
+        shifts : Sequence[float]
+            [shift_transmitted].
+        inc, trs : np.ndarray
+            Pulse arrays.
+        idx : np.ndarray
+            Linear region indices.
+
+        Returns
+        -------
+        float
+            Negative weighted fitness (lower is better).
+        """
+        (shift_t,) = shifts
+        T = self._shift_signal(trs, shift_t)
+
+        ncc = self._elastic_ncc(inc, T, idx)
+        nrmse = self._elastic_nrmse(inc, T, idx)
+
+        sim_ncc = max(0.0, ncc)
+        sim_nrmse = 1.0 / (1.0 + nrmse)
+
+        fitness = 0.5 * sim_ncc + 0.5 * sim_nrmse
+        return -fitness if not np.isnan(fitness) else 1e3
+
+    def align_elastic(
+        self,
+        incident: np.ndarray,
+        transmitted: np.ndarray,
+        time_vector: np.ndarray,
+        search_bounds_t: Tuple[int, int] | None = None,
+        debug: bool = False,
+    ) -> Tuple[np.ndarray, np.ndarray, int]:
+        """Align transmitted pulse to incident for elastic bar-to-bar tests.
+
+        Uses differential evolution with a 1-D search (transmitted shift
+        only) and a 2-pulse fitness function (NCC + NRMSE) that measures
+        shape similarity between incident and transmitted.
+
+        Parameters
+        ----------
+        incident : np.ndarray
+            Incident pulse (reference, not shifted).
+        transmitted : np.ndarray
+            Transmitted pulse to align.
+        time_vector : np.ndarray
+            Time axis (ms), same length as pulses.
+        search_bounds_t : Tuple[int, int], optional
+            Search bounds for transmitted shift (min, max) in samples.
+            Defaults to ±N/2 where N is pulse length.
+        debug : bool
+            Print optimization diagnostics.
+
+        Returns
+        -------
+        inc_aligned : np.ndarray
+            Incident pulse (unchanged).
+        trs_aligned : np.ndarray
+            Transmitted pulse shifted.
+        shift_t : int
+            Optimal transmitted shift (samples).
+
+        Raises
+        ------
+        ValueError
+            If input arrays have different lengths.
+        """
+        N = len(incident)
+        if len(transmitted) != N or len(time_vector) != N:
+            msg = (
+                f"All inputs must have same length. Got: "
+                f"incident={N}, transmitted={len(transmitted)}, "
+                f"time={len(time_vector)}"
+            )
+            logger.error(msg)
+            raise ValueError(msg)
+
+        if search_bounds_t is None:
+            search_bounds_t = (-N // 2, N // 2)
+
+        # Find linear region of incident pulse (same approach as 3-pulse)
+        grad_inc = np.gradient(incident)
+        target_val = np.min(grad_inc) * self.k_linear
+        min_idx = np.argmin(grad_inc)
+        fall_start = np.where(grad_inc[:min_idx] >= target_val)[0][-1]
+        fall_end = np.where(grad_inc[min_idx:] >= target_val)[0][0] + min_idx
+        idx_linear = np.arange(fall_start, fall_end)
+
+        if debug:
+            logger.debug(
+                f"Elastic alignment — linear region: [{fall_start}, {fall_end}] "
+                f"({len(idx_linear)} points)"
+            )
+            logger.debug(f"Search bounds: transmitted={search_bounds_t}")
+
+        # 1-D differential evolution
+        bounds = [search_bounds_t]
+        result = differential_evolution(
+            self._elastic_fitness,
+            bounds,
+            args=(incident, transmitted, idx_linear),
+            strategy="best2bin",
+            popsize=50,
+            maxiter=250,
+            tol=5e-5,
+            polish=True,
+            disp=debug,
+        )
+
+        shift_t = int(round(result.x[0]))
+
+        if debug:
+            logger.debug(f"Optimal transmitted shift: {shift_t:+d} samples")
+            logger.debug(f"Final fitness: {-result.fun:.6f}")
+
+        inc_aligned = incident.copy()
+        trs_aligned = self._shift_signal(transmitted, shift_t)
+
+        return inc_aligned, trs_aligned, shift_t
+
     @staticmethod
     def compute_aligned_time(
         incident: np.ndarray,

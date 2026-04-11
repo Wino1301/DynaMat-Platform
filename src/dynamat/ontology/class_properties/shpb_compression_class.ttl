@@ -484,6 +484,7 @@ dyn:SHPBCompression dyn:hasProcessedSeries dyn:WindowedTime ,
                                            dyn:StrainRate ,
                                            dyn:TrueStrainRate ,
                                            dyn:BarForce ,
+                                           dyn:ParticleVelocity ,
                                            dyn:BarDisplacement .
 
 

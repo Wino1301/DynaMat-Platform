@@ -156,19 +156,32 @@ class ResultsPage(BaseSHPBPage):
         chars_group = self._create_group_box("Calculated Characteristics")
         chars_layout = QGridLayout(chars_group)
 
-        char_labels = [
+        # Specimen-test labels
+        self._specimen_char_defs = [
             ("Peak Stress (1-wave):", "peak_stress_1w"),
             ("Peak Strain (1-wave):", "peak_strain_1w"),
             ("Max Strain Rate:", "max_strain_rate"),
             ("Flow Stress:", "flow_stress"),
         ]
+        # Elastic-test labels
+        self._elastic_char_defs = [
+            ("Transmission Coefficient:", "transmission_coefficient"),
+            ("Peak Bar Force (1-wave):", "peak_bar_force_1w"),
+            ("Peak Particle Vel. (1-wave):", "peak_particle_velocity_1w"),
+            ("Peak Displacement (1-wave):", "peak_displacement_1w"),
+        ]
 
         self.char_labels = {}
-        for row, (label, key) in enumerate(char_labels):
-            chars_layout.addWidget(QLabel(label), row, 0)
-            value_label = QLabel("--")
-            self.char_labels[key] = value_label
-            chars_layout.addWidget(value_label, row, 1)
+        self._char_label_widgets = {}  # key → (QLabel, QLabel) for show/hide
+        row = 0
+        for label_text, key in self._specimen_char_defs + self._elastic_char_defs:
+            lbl = QLabel(label_text)
+            val = QLabel("--")
+            chars_layout.addWidget(lbl, row, 0)
+            chars_layout.addWidget(val, row, 1)
+            self.char_labels[key] = val
+            self._char_label_widgets[key] = (lbl, val)
+            row += 1
 
         left_layout.addWidget(chars_group)
 
@@ -186,6 +199,9 @@ class ResultsPage(BaseSHPBPage):
         )
         self.strain_time_plot = self._create_plot(
             tab_widget=self.plot_tabs, tab_name="Strain vs Time"
+        )
+        self.particle_velocity_plot = self._create_plot(
+            tab_widget=self.plot_tabs, tab_name="Particle Velocity"
         )
         self.displacement_plot = self._create_plot(
             tab_widget=self.plot_tabs, tab_name="Bar Displacement"
@@ -218,6 +234,16 @@ class ResultsPage(BaseSHPBPage):
             tab_widget=self.plot_tabs, tab_name="Adiabatic Temp Rise"
         )
 
+        # Tab indices for elastic visibility control (order matches creation above)
+        # 0=Stress-Strain, 1=Strain Rate, 2=Stress vs Time, 3=Strain vs Time,
+        # 4=Particle Velocity, 5=Bar Displacement, 6=Bar Force, 7=Face Velocity, ...
+        self._elastic_visible_tabs = {
+            4,   # Particle Velocity
+            5,   # Bar Displacement
+            6,   # Bar Force
+        }
+        self._specimen_tab_count = self.plot_tabs.count()
+
         right_layout.addWidget(self.plot_tabs)
 
         layout.addWidget(splitter)
@@ -228,9 +254,29 @@ class ResultsPage(BaseSHPBPage):
 
         Called by BaseSHPBPage.initializePage() after _clear_display().
         """
+        self._configure_for_test_mode()
         if self.state.has_results():
             self._build_trust_card()
             self._update_plots()
+
+    def _configure_for_test_mode(self) -> None:
+        """Show/hide tabs and characteristic labels based on elastic vs specimen test."""
+        is_elastic = self.state.is_elastic
+
+        # Toggle plot tabs
+        for idx in range(self._specimen_tab_count):
+            self.plot_tabs.setTabVisible(idx, (idx in self._elastic_visible_tabs) if is_elastic else True)
+
+        # Toggle characteristic labels
+        specimen_keys = {k for _, k in self._specimen_char_defs}
+        elastic_keys = {k for _, k in self._elastic_char_defs}
+        for key, (lbl, val) in self._char_label_widgets.items():
+            if is_elastic:
+                visible = key in elastic_keys
+            else:
+                visible = key in specimen_keys
+            lbl.setVisible(visible)
+            val.setVisible(visible)
 
     def _clear_display(self) -> None:
         """Reset trust card, characteristic labels, and all plots."""
@@ -254,8 +300,8 @@ class ResultsPage(BaseSHPBPage):
         # Clear all plots
         for plot in [self.stress_strain_plot, self.strain_rate_plot,
                      self.stress_time_plot, self.strain_time_plot,
-                     self.displacement_plot, self.force_plot,
-                     self.velocity_plot, self.sed_plot,
+                     self.particle_velocity_plot, self.displacement_plot,
+                     self.force_plot, self.velocity_plot, self.sed_plot,
                      self.power_density_plot, self.whr_plot,
                      self.geometry_plot, self.energy_plot,
                      self.sea_plot, self.temp_rise_plot]:
@@ -353,9 +399,8 @@ class ResultsPage(BaseSHPBPage):
             writer._setup_namespaces(g)
 
             test_id = (
-                f"{self.state.specimen_id}_SHPBTest"
-                if self.state.specimen_id
-                else "_val"
+                self.state.test_id
+                or (f"{self.state.specimen_id}_SHPBTest" if self.state.specimen_id else "_val")
             )
 
             results = self.state.calculation_results
@@ -384,8 +429,15 @@ class ResultsPage(BaseSHPBPage):
             )
             self.state.processed_file_uri = str(processed_file_ref)
 
-            # ---- Windowed DataSeries (4 instances) ----
+            # ---- Windowed DataSeries ----
             windowed_meta = get_windowed_series_metadata()
+
+            # Skip reflected_windowed for elastic bar-to-bar tests
+            if self.state.is_elastic:
+                windowed_meta = {
+                    k: v for k, v in windowed_meta.items()
+                    if k != 'reflected_windowed'
+                }
 
             # Gauge URI mapping for windowed series
             inc_gauge = self.state.gauge_mapping.get('incident')
@@ -546,49 +598,57 @@ class ResultsPage(BaseSHPBPage):
         if not all([bar_area, bar_wave_speed, bar_modulus]):
             raise ValueError("Missing bar properties")
 
-        # ---- Specimen geometry ----
+        # ---- Specimen geometry (skip for elastic tests) ----
         specimen_data = self.state.specimen_data or {}
-        specimen_area = extract_numeric_value(
-            specimen_data.get(f'{DYN_NS}hasOriginalCrossSection'))
-        specimen_height = extract_numeric_value(
-            specimen_data.get(f'{DYN_NS}hasOriginalHeight'))
-        if not specimen_area or not specimen_height:
-            raise ValueError("Missing specimen dimensions")
-
-        specimen_area_unc = extract_uncertainty_value(
-            specimen_data.get(f'{DYN_NS}hasOriginalCrossSection')) or 0.0
-        specimen_height_unc = extract_uncertainty_value(
-            specimen_data.get(f'{DYN_NS}hasOriginalHeight')) or 0.0
-
-        # ---- Material properties (density, Cp) ----
+        specimen_area = None
+        specimen_height = None
+        specimen_area_unc = 0.0
+        specimen_height_unc = 0.0
         specimen_density = None
         specimen_density_unc = 0.0
         specimen_cp = None
         specimen_cp_unc = 0.0
-        material_uri = specimen_data.get(f'{DYN_NS}hasMaterial')
-        if material_uri:
-            from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
-            _loader = SpecimenLoader(self.ontology_manager)
-            mat_props = _loader.get_multiple_properties(
-                material_uri, ['hasDensity', 'hasSpecificHeat']
-            )
-            specimen_density = mat_props.get('hasDensity')
-            specimen_cp = mat_props.get('hasSpecificHeat')
-            if specimen_density is not None:
-                unc = _loader.get_property_uncertainty(material_uri, 'hasDensity')
-                if unc is not None:
-                    specimen_density_unc = unc
-            if specimen_cp is not None:
-                unc = _loader.get_property_uncertainty(material_uri, 'hasSpecificHeat')
-                if unc is not None:
-                    specimen_cp_unc = unc
+
+        if not self.state.is_elastic:
+            specimen_area = extract_numeric_value(
+                specimen_data.get(f'{DYN_NS}hasOriginalCrossSection'))
+            specimen_height = extract_numeric_value(
+                specimen_data.get(f'{DYN_NS}hasOriginalHeight'))
+            if not specimen_area or not specimen_height:
+                raise ValueError("Missing specimen dimensions")
+
+            specimen_area_unc = extract_uncertainty_value(
+                specimen_data.get(f'{DYN_NS}hasOriginalCrossSection')) or 0.0
+            specimen_height_unc = extract_uncertainty_value(
+                specimen_data.get(f'{DYN_NS}hasOriginalHeight')) or 0.0
+
+            # ---- Material properties (density, Cp) ----
+            material_uri = specimen_data.get(f'{DYN_NS}hasMaterial')
+            if material_uri:
+                from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
+                _loader = SpecimenLoader(self.ontology_manager)
+                mat_props = _loader.get_multiple_properties(
+                    material_uri, ['hasDensity', 'hasSpecificHeat']
+                )
+                specimen_density = mat_props.get('hasDensity')
+                specimen_cp = mat_props.get('hasSpecificHeat')
+                if specimen_density is not None:
+                    unc = _loader.get_property_uncertainty(material_uri, 'hasDensity')
+                    if unc is not None:
+                        specimen_density_unc = unc
+                if specimen_cp is not None:
+                    unc = _loader.get_property_uncertainty(material_uri, 'hasSpecificHeat')
+                    if unc is not None:
+                        specimen_cp_unc = unc
 
         # ---- Aligned pulses ----
         incident = self.state.aligned_pulses.get('incident')
         transmitted = self.state.aligned_pulses.get('transmitted')
-        reflected = self.state.aligned_pulses.get('reflected')
-        if incident is None or transmitted is None or reflected is None:
+        reflected = self.state.aligned_pulses.get('reflected')  # None for elastic
+        if incident is None or transmitted is None:
             raise ValueError("Aligned pulses not available")
+        if not self.state.is_elastic and reflected is None:
+            raise ValueError("Reflected aligned pulse not available")
 
         # ---- Gauge params & uncertainties ----
         inc_gauge_unc = equipment.get('incident_gauge', {}).get('uncertainties')
@@ -636,12 +696,22 @@ class ResultsPage(BaseSHPBPage):
         def _unc_si(val, prop):
             return to_si(float(val), prop) if val else 0.0
 
+        # Specimen dimensions → SI (None for elastic tests)
+        specimen_area_si = (
+            to_si(float(specimen_area), 'dyn:hasOriginalCrossSection')
+            if specimen_area else None
+        )
+        specimen_height_si = (
+            to_si(float(specimen_height), 'dyn:hasOriginalHeight')
+            if specimen_height else None
+        )
+
         calculator = StressStrainCalculator(
             bar_area=to_si(float(bar_area), 'dyn:hasOriginalCrossSection'),
             bar_wave_speed=to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed'),
             bar_elastic_modulus=to_si(float(bar_modulus), 'dyn:hasElasticModulus'),
-            specimen_area=to_si(float(specimen_area), 'dyn:hasOriginalCrossSection'),
-            specimen_height=to_si(float(specimen_height), 'dyn:hasOriginalHeight'),
+            specimen_area=specimen_area_si,
+            specimen_height=specimen_height_si,
             strain_scale_factor=1.0,
             use_voltage_input=True,
             incident_reflected_gauge_params=inc_gauge_params,
@@ -651,8 +721,8 @@ class ResultsPage(BaseSHPBPage):
             bar_area_uncertainty=_unc_si(bar_area_unc, 'dyn:hasOriginalCrossSection'),
             bar_elastic_modulus_uncertainty=_unc_si(bar_modulus_unc, 'dyn:hasElasticModulus'),
             bar_wave_speed_uncertainty=_unc_si(bar_wave_speed_unc, 'dyn:hasWaveSpeed'),
-            specimen_area_uncertainty=_unc_si(specimen_area_unc, 'dyn:hasOriginalCrossSection'),
-            specimen_height_uncertainty=_unc_si(specimen_height_unc, 'dyn:hasOriginalHeight'),
+            specimen_area_uncertainty=_unc_si(specimen_area_unc, 'dyn:hasOriginalCrossSection') if specimen_area else 0.0,
+            specimen_height_uncertainty=_unc_si(specimen_height_unc, 'dyn:hasOriginalHeight') if specimen_height else 0.0,
             specimen_density=density_si,
             specimen_specific_heat=cp_si,
             specimen_density_uncertainty=density_unc_si,
@@ -673,10 +743,11 @@ class ResultsPage(BaseSHPBPage):
             )
 
             # Calculate results (all outputs in SI: Pa, m, 1/s, N)
+            # For elastic tests, reflected is None → only bar-level results returned
             results_si = self.calculator.calculate(
                 incident,
                 transmitted,
-                reflected,
+                reflected,  # None for elastic tests
                 time_si,
             )
 
@@ -690,8 +761,9 @@ class ResultsPage(BaseSHPBPage):
                 'time': 'time_windowed',
                 'incident': 'incident_windowed',
                 'transmitted': 'transmitted_windowed',
-                'reflected': 'reflected_windowed',
             }
+            if not self.state.is_elastic:
+                _windowed_rename['reflected'] = 'reflected_windowed'
 
             results = {}
             for key, arr in results_si.items():
@@ -705,41 +777,113 @@ class ResultsPage(BaseSHPBPage):
             # Store results (flat dict for backward compat)
             self.state.calculation_results = results
 
-            # Evaluate contextual validity metrics (29 metrics, 8 stages)
-            self.set_status("Evaluating contextual validity metrics...")
+            # Evaluate contextual validity metrics
+            if self.state.is_elastic:
+                # Elastic tests: reduced signal-quality metrics
+                self.set_status("Evaluating elastic signal-quality metrics...")
 
-            from .....mechanical.shpb.metrics import evaluate_all
-            from .....mechanical.shpb.metrics.bridge import (
-                extract_metrics_inputs, metrics_result_to_form_data
-            )
+                from .....mechanical.shpb.metrics import evaluate_elastic
+                from .....mechanical.shpb.metrics.bridge import metrics_result_to_form_data
+                from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
 
-            inputs = extract_metrics_inputs(self.state, self.ontology_manager)
-            metrics_result = evaluate_all(**inputs)
-            self.state.metrics_result = metrics_result
+                bridge_converter = QUDTConverter(self.ontology_manager.qudt_manager)
+                bridge_resolver = PropertyUnitResolver(
+                    self.ontology_manager.graph, bridge_converter
+                )
+                _to_si = bridge_resolver.property_value_to_si
 
-            # Convert to DQV form data for InstanceWriter serialization
-            # Clean hyphens→underscores to match InstanceWriter._create_instance_uri()
-            clean_id = self.state.specimen_id.replace('-', '_') if self.state.specimen_id else None
-            test_uri = (
-                f"dyn:{clean_id}_SHPBTest"
-                if clean_id
-                else "dyn:_val_equipment"
-            )
-            self.state.metrics_form_data = metrics_result_to_form_data(
-                metrics_result, test_uri
-            )
+                equipment = self.state.equipment_properties or {}
+                inc_bar = equipment.get('incident_bar', {})
+                inc_gauge = equipment.get('incident_gauge', {})
+                striker = equipment.get('striker_bar', {})
+
+                # Build raw signals dict (only incident + transmitted for elastic)
+                raw_inc = self.state.get_raw_signal('incident')
+                raw_trs = self.state.get_raw_signal('transmitted')
+                raw_signals = {}
+                if raw_inc is not None:
+                    raw_signals['incident'] = raw_inc
+                if raw_trs is not None:
+                    raw_signals['transmitted'] = raw_trs
+
+                # DAQ metadata
+                daq = getattr(self.state, 'daq_config', None) or {}
+                inc_daq = daq.get('incident', {})
+                from .....ontology.query.quantity_helpers import extract_numeric_value as _env
+                adc_fs = _env(inc_daq.get('adc_full_scale'))
+                adc_bits_raw = inc_daq.get('adc_bits')
+                adc_bits = int(adc_bits_raw) if adc_bits_raw is not None else None
+
+                # Pulse boundaries from detection
+                inc_window = self.state.pulse_windows.get('incident', (0, 0))
+
+                metrics_result = evaluate_elastic(
+                    raw_signals=raw_signals,
+                    time=self.state.time_vector,
+                    aligned_incident=self.state.aligned_pulses['incident'],
+                    aligned_transmitted=self.state.aligned_pulses['transmitted'],
+                    bar_diameter=_to_si(
+                        inc_bar.get('diameter', 0.0) or 0.0, 'dyn:hasOriginalDiameter'),
+                    bar_wave_speed=_to_si(
+                        inc_bar.get('wave_speed', 0.0) or 0.0, 'dyn:hasWaveSpeed'),
+                    striker_length=_to_si(
+                        striker.get('length', 0.0) or 0.0, 'dyn:hasOriginalLength'),
+                    gauge_to_specimen=_to_si(
+                        inc_gauge.get('distance_from_specimen', 0.0) or 0.0,
+                        'dyn:hasDistanceFromSpecimen'),
+                    pulse_start_idx=inc_window[0],
+                    pulse_end_idx=inc_window[1],
+                    adc_full_scale=adc_fs,
+                    adc_bits=adc_bits,
+                )
+                self.state.metrics_result = metrics_result
+
+                test_uri = f"dyn:{self.state.test_id.replace('-', '_')}" if self.state.test_id else "dyn:_val_equipment"
+                self.state.metrics_form_data = metrics_result_to_form_data(
+                    metrics_result, test_uri
+                )
+                self.logger.info(
+                    f"Elastic metrics: {len(metrics_result.metrics)} evaluated"
+                )
+            else:
+                # Standard test: full 29 metrics across 8 stages
+                self.set_status("Evaluating contextual validity metrics...")
+
+                from .....mechanical.shpb.metrics import evaluate_all
+                from .....mechanical.shpb.metrics.bridge import (
+                    extract_metrics_inputs, metrics_result_to_form_data
+                )
+
+                inputs = extract_metrics_inputs(self.state, self.ontology_manager)
+                metrics_result = evaluate_all(**inputs)
+                self.state.metrics_result = metrics_result
+
+                # Convert to DQV form data for InstanceWriter serialization
+                clean_id = self.state.specimen_id.replace('-', '_') if self.state.specimen_id else None
+                test_uri = (
+                    f"dyn:{clean_id}_SHPBTest"
+                    if clean_id
+                    else "dyn:_val_equipment"
+                )
+                self.state.metrics_form_data = metrics_result_to_form_data(
+                    metrics_result, test_uri
+                )
 
             # Update display
             self._build_trust_card()
             self._update_plots()
 
             self.set_status("Calculation completed successfully")
-            self.logger.info(
-                f"Stress-strain calculation completed. "
-                f"Metrics: {len(metrics_result.metrics)} evaluated, "
-                f"stages={metrics_result.evaluation_stages_completed}, "
-                f"critical_failure={metrics_result.critical_failure}"
-            )
+            if self.state.metrics_result:
+                mr = self.state.metrics_result
+                self.logger.info(
+                    f"Stress-strain calculation completed. "
+                    f"Metrics: {len(mr.metrics)} evaluated, "
+                    f"stages={mr.evaluation_stages_completed}, "
+                    f"critical_failure={mr.critical_failure}"
+                )
+            else:
+                self.logger.info("Elastic test calculation completed (no metrics)")
 
         except Exception as e:
             self.logger.error(f"Calculation failed: {e}")
@@ -884,6 +1028,13 @@ class ResultsPage(BaseSHPBPage):
         if not results:
             return
 
+        if self.state.is_elastic:
+            self._update_elastic_characteristics(results)
+        else:
+            self._update_specimen_characteristics(results)
+
+    def _update_specimen_characteristics(self, results: Dict) -> None:
+        """Update characteristic labels for specimen tests."""
         stress_1w = results.get('stress_1w', [])
         strain_1w = results.get('strain_1w', [])
         strain_rate_1w = results.get('strain_rate_1w', [])
@@ -904,26 +1055,55 @@ class ResultsPage(BaseSHPBPage):
             flow = np.mean(np.abs(stress_1w[mid_start:mid_end]))
             self.char_labels['flow_stress'].setText(f"{flow:.1f} MPa")
 
+    def _update_elastic_characteristics(self, results: Dict) -> None:
+        """Update characteristic labels for elastic bar-to-bar tests."""
+        tc = results.get('transmission_coefficient', [])
+        if len(tc) > 0:
+            self.char_labels['transmission_coefficient'].setText(f"{tc[0]:.4f}")
+
+        # Force is in N after unit conversion (series unit = unit:N)
+        force_1w = results.get('bar_force_1w', [])
+        if len(force_1w) > 0:
+            peak_kn = np.max(np.abs(force_1w)) / 1e3
+            self.char_labels['peak_bar_force_1w'].setText(f"{peak_kn:.2f} kN")
+
+        # Particle velocity in m/s after unit conversion (series unit = unit:M-PER-SEC)
+        pv_1w = results.get('particle_velocity_1w', [])
+        if len(pv_1w) > 0:
+            peak_v = np.max(np.abs(pv_1w))
+            self.char_labels['peak_particle_velocity_1w'].setText(f"{peak_v:.4f} m/s")
+
+        # Displacement in mm after SI→MilliM conversion
+        disp_1w = results.get('bar_displacement_1w', [])
+        if len(disp_1w) > 0:
+            peak_mm = np.max(np.abs(disp_1w))
+            self.char_labels['peak_displacement_1w'].setText(f"{peak_mm:.4f} mm")
+
     def _update_plots(self) -> None:
         """Update plots with results."""
         results = self.state.calculation_results
         if not results:
             return
 
-        self._update_stress_strain_plot(results)
-        self._update_strain_rate_plot(results)
-        self._update_stress_time_plot(results)
-        self._update_strain_time_plot(results)
+        # Bar-level plots (always available)
+        self._update_particle_velocity_plot(results)
         self._update_displacement_plot(results)
         self._update_force_plot(results)
         self._update_velocity_plot(results)
-        self._update_sed_plot(results)
-        self._update_power_density_plot(results)
-        self._update_whr_plot(results)
-        self._update_geometry_plot(results)
-        self._update_energy_plot(results)
-        self._update_sea_plot(results)
-        self._update_temp_rise_plot(results)
+
+        # Specimen-dependent plots (skip for elastic tests)
+        if not self.state.is_elastic:
+            self._update_stress_strain_plot(results)
+            self._update_strain_rate_plot(results)
+            self._update_stress_time_plot(results)
+            self._update_strain_time_plot(results)
+            self._update_sed_plot(results)
+            self._update_power_density_plot(results)
+            self._update_whr_plot(results)
+            self._update_geometry_plot(results)
+            self._update_energy_plot(results)
+            self._update_sea_plot(results)
+            self._update_temp_rise_plot(results)
 
     # ------------------------------------------------------------------ #
     #  Plot helpers                                                        #
@@ -1097,11 +1277,18 @@ class ResultsPage(BaseSHPBPage):
             label='strain vs time',
         )
 
+    def _update_particle_velocity_plot(self, results: Dict) -> None:
+        self._plot_time_series(
+            self.particle_velocity_plot, results,
+            y_key='particle_velocity', y_series_uri='dyn:ParticleVelocity',
+            has_true=False, label='particle velocity',
+        )
+
     def _update_displacement_plot(self, results: Dict) -> None:
         self._plot_time_series(
             self.displacement_plot, results,
             y_key='bar_displacement', y_series_uri='dyn:BarDisplacement',
-            has_true=False, label='displacement',
+            has_true=False, label='bar displacement',
         )
 
     def _update_force_plot(self, results: Dict) -> None:

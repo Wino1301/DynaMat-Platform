@@ -406,9 +406,8 @@ class RawDataPage(BaseSHPBPage):
             writer._setup_namespaces(g)
 
             test_id = (
-                f"{self.state.specimen_id}_SHPBTest"
-                if self.state.specimen_id
-                else "_val"
+                self.state.test_id
+                or (f"{self.state.specimen_id}_SHPBTest" if self.state.specimen_id else "_val")
             )
 
             # AnalysisFile node

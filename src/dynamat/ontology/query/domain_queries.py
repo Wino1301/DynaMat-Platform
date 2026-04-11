@@ -5,13 +5,86 @@ Extracted from manager.py and consolidated with query_builder.py functionality
 """
 
 import logging
+from pathlib import Path
 from typing import Dict, List, Optional, Any, Union
 from datetime import datetime, date
+
+from rdflib import Graph, Namespace, URIRef, Literal
+from rdflib.namespace import RDF, XSD
 
 from .sparql_executor import SPARQLExecutor
 from ..core.namespace_manager import NamespaceManager
 
 logger = logging.getLogger(__name__)
+
+DYN_NS = "https://dynamat.utep.edu/ontology#"
+
+
+def discover_elastic_tests(elastic_dir: Path) -> List[Dict[str, Any]]:
+    """Discover elastic bar-to-bar calibration tests from the file system.
+
+    Scans subdirectories of *elastic_dir* for TTL files containing
+    ``dyn:SHPBCompression`` instances with ``dyn:hasTestType dyn:ElasticTest``.
+    Returns lightweight metadata dicts suitable for table display.
+
+    Args:
+        elastic_dir: Root directory for elastic test data
+            (e.g., ``config.ELASTIC_DIR``).
+
+    Returns:
+        List of dicts, each with keys:
+        - ``test_id``: str — e.g. ``"ELASTIC_SHPB_20260410_0002"``
+        - ``test_date``: str — ISO date
+        - ``incident_bar``: str — URI local name of incident bar
+        - ``transmission_bar``: str — URI local name of transmission bar
+        - ``file_path``: str — absolute path to the TTL file
+        - ``uri``: str — full instance URI
+    """
+    DYN = Namespace(DYN_NS)
+
+    if not elastic_dir.exists():
+        return []
+
+    tests: List[Dict[str, Any]] = []
+
+    for folder in sorted(elastic_dir.iterdir()):
+        if not folder.is_dir():
+            continue
+
+        for ttl_file in folder.glob("*.ttl"):
+            try:
+                g = Graph()
+                g.parse(ttl_file, format="turtle")
+
+                # Find SHPBCompression instances with ElasticTest type
+                for subject in g.subjects(RDF.type, DYN.SHPBCompression):
+                    test_type = g.value(subject, DYN.hasTestType)
+                    if test_type is None or str(test_type) != str(DYN.ElasticTest):
+                        continue
+
+                    def _local(uri):
+                        s = str(uri)
+                        return s.split('#')[-1] if '#' in s else s.split('/')[-1]
+
+                    def _literal(pred):
+                        val = g.value(subject, pred)
+                        return val.toPython() if isinstance(val, Literal) else (str(val) if val else "")
+
+                    tests.append({
+                        'test_id': _literal(DYN.hasTestID),
+                        'test_date': str(_literal(DYN.hasTestDate)),
+                        'incident_bar': _local(g.value(subject, DYN.hasIncidentBar) or ""),
+                        'transmission_bar': _local(g.value(subject, DYN.hasTransmissionBar) or ""),
+                        'file_path': str(ttl_file.absolute()),
+                        'uri': str(subject),
+                    })
+
+            except Exception as e:
+                logger.warning(f"Failed to parse elastic test {ttl_file}: {e}")
+                continue
+
+    logger.info(f"Discovered {len(tests)} elastic test(s) in {elastic_dir}")
+    return tests
 
 
 class DomainQueries:

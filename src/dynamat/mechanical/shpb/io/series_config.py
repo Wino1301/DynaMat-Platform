@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 SHPB_DERIVATION_MAP = {
     '1-wave': {
+        'particle_velocity': ['transmitted'],
         'bar_displacement': ['transmitted'],
         'bar_force': ['transmitted'],
         'strain_rate': ['reflected'],
@@ -48,6 +49,7 @@ SHPB_DERIVATION_MAP = {
         'adiabatic_temp_rise': ['reflected', 'transmitted'],
     },
     '3-wave': {
+        'particle_velocity': ['incident', 'reflected'],
         'bar_displacement': ['incident', 'reflected'],
         'bar_force': ['incident', 'reflected'],
         'strain_rate': ['incident', 'reflected', 'transmitted'],
@@ -89,6 +91,7 @@ UNCERTAINTY_KEY_MAP: Dict[str, str] = {
     'true_strain': 'relative_uncertainty_true_strain',
     'strain_rate': 'relative_uncertainty_strain_rate',
     'true_strain_rate': 'relative_uncertainty_true_strain_rate',
+    'particle_velocity': 'relative_uncertainty_velocity',
     'bar_displacement': 'relative_uncertainty_velocity',
     'bar_force': 'relative_uncertainty_stress',
     'input_face_velocity': 'relative_uncertainty_velocity',
