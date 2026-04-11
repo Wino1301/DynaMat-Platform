@@ -233,7 +233,7 @@ dyn:hasSpecificHeat rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     dyn:hasUnit "unit:J-PER-KiloGM-K" ;
     rdfs:comment "Specific heat capacity"@en .
 
-dyn:hasWaveSpeed rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasWaveSpeed rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Velocity ;

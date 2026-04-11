@@ -21,8 +21,8 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 from PyQt6.QtCore import Qt
-from rdflib import Graph, Namespace, URIRef
-from rdflib.namespace import RDF
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.namespace import RDF, XSD
 
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.io.csv_data_handler import CSVDataHandler
@@ -581,6 +581,143 @@ class ExportPage(BaseSHPBPage):
                     for series in final.subjects(DYN.hasDataFile, processed_file_node):
                         final.add((series, DYN.hasDataFile, parquet_file_node))
 
+            # ── Measured pulse properties (all tests) ────────────────────────
+            QUDT = Namespace("http://qudt.org/schema/qudt/")
+            QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
+            UNIT = Namespace("http://qudt.org/vocab/unit/")
+            test_node = DYN[test_id_clean]
+
+            # Rise time — incident pulse, 10%-85% (from DSI metric context)
+            if self.state.has_metrics():
+                dsi_metric = self.state.get_metric('DSI')
+                if dsi_metric and not dsi_metric.skipped and dsi_metric.context:
+                    rise_time_s = dsi_metric.context.get('rise_time_s')
+                    if rise_time_s is not None and rise_time_s > 0:
+                        rise_time_us = rise_time_s * 1e6  # s -> us
+                        # Uncertainty: sampling interval as time resolution
+                        dt_s = (self.state.sampling_interval or 0) * 1e-3  # ms -> s
+                        rise_unc_us = dt_s * 1e6 if dt_s > 0 else 0.0
+
+                        rt_bnode = BNode()
+                        final.add((test_node, DYN.hasPulseRiseTime, rt_bnode))
+                        final.add((rt_bnode, RDF.type, QUDT.QuantityValue))
+                        final.add((rt_bnode, QUDT.numericValue,
+                                   Literal(rise_time_us, datatype=XSD.double)))
+                        final.add((rt_bnode, QUDT.unit, UNIT.MicroSEC))
+                        final.add((rt_bnode, QUDT.hasQuantityKind, QKDV.Time))
+                        if rise_unc_us > 0:
+                            final.add((rt_bnode, QUDT.standardUncertainty,
+                                       Literal(rise_unc_us, datatype=XSD.double)))
+
+                        self.logger.info(
+                            f"Added hasPulseRiseTime: {rise_time_us:.2f} "
+                            f"+/- {rise_unc_us:.2f} us"
+                        )
+
+            # Measured wave speed — elastic tests only (raw signal timing)
+            if self.state.is_elastic:
+                try:
+                    from .....mechanical.shpb.core.pulse_characteristics import (
+                        calculate_measured_wave_speed,
+                    )
+
+                    inc_props = (self.state.equipment_properties or {}).get(
+                        'incident_gauge', {})
+                    trs_props = (self.state.equipment_properties or {}).get(
+                        'transmission_gauge', {})
+
+                    d_inc_mm = inc_props.get('distance_from_specimen')
+                    d_trs_mm = trs_props.get('distance_from_specimen')
+                    raw_inc = self.state.get_raw_signal('incident')
+                    raw_trs = self.state.get_raw_signal('transmitted')
+                    dt_ms = self.state.sampling_interval  # milliseconds
+
+                    if (d_inc_mm and d_trs_mm and raw_inc is not None
+                            and raw_trs is not None and dt_ms):
+                        import numpy as np
+                        # Build time array in seconds from raw signal length
+                        dt_s = dt_ms * 1e-3
+                        n_pts = len(raw_inc)
+                        time_s = np.arange(n_pts) * dt_s
+
+                        # Gauge distance uncertainties (mm -> m)
+                        inc_uncs = inc_props.get('uncertainties', {})
+                        trs_uncs = trs_props.get('uncertainties', {})
+                        d_inc_unc_m = inc_uncs.get('distance_unc', 0.5e-3)
+                        d_trs_unc_m = trs_uncs.get('distance_unc', 0.5e-3)
+
+                        c, c_unc = calculate_measured_wave_speed(
+                            raw_incident=raw_inc,
+                            raw_transmitted=raw_trs,
+                            time=time_s,
+                            d_incident=d_inc_mm * 1e-3,       # mm -> m
+                            d_transmitted=d_trs_mm * 1e-3,     # mm -> m
+                            sampling_interval=dt_s,
+                            d_incident_unc=d_inc_unc_m,
+                            d_transmitted_unc=d_trs_unc_m,
+                        )
+
+                        ws_bnode = BNode()
+                        final.add((test_node, DYN.hasMeasuredWaveSpeed, ws_bnode))
+                        final.add((ws_bnode, RDF.type, QUDT.QuantityValue))
+                        final.add((ws_bnode, QUDT.numericValue,
+                                   Literal(c, datatype=XSD.double)))
+                        final.add((ws_bnode, QUDT.unit, UNIT['M-PER-SEC']))
+                        final.add((ws_bnode, QUDT.hasQuantityKind, QKDV.Velocity))
+                        final.add((ws_bnode, QUDT.standardUncertainty,
+                                   Literal(c_unc, datatype=XSD.double)))
+
+                        self.logger.info(
+                            f"Added hasMeasuredWaveSpeed: {c:.1f} "
+                            f"+/- {c_unc:.1f} m/s"
+                        )
+                except Exception as e:
+                    self.logger.warning(f"Wave speed measurement skipped: {e}")
+
+            # ── Gauge Calibration Certificate (elastic tests only) ─────────
+            if self.state.is_elastic and self.state.has_metrics():
+                tc_metric = self.state.get_metric('TC')
+                inc_gauge = self.state.gauge_mapping.get('incident')
+                trs_gauge = self.state.gauge_mapping.get('transmitted')
+                test_date = self.state.get_equipment_value('hasTestDate')
+
+                if (tc_metric and not tc_metric.skipped
+                        and inc_gauge and trs_gauge and test_date):
+                    PROV = Namespace("http://www.w3.org/ns/prov#")
+                    DQV_NS = Namespace("http://www.w3.org/ns/dqv#")
+
+                    cert_id = f"CalCert_{test_id_clean}"
+                    cert_uri = DYN[cert_id]
+                    test_uri = DYN[test_id_clean]
+
+                    # Certificate triples
+                    final.add((cert_uri, RDF.type, DYN.GaugeCalibrationCertificate))
+                    final.add((cert_uri, DYN.hasIncidentGauge, URIRef(inc_gauge)))
+                    final.add((cert_uri, DYN.hasTransmissionGauge, URIRef(trs_gauge)))
+                    final.add((cert_uri, PROV.wasGeneratedBy, test_uri))
+                    final.add((cert_uri, PROV.generatedAtTime,
+                               Literal(str(test_date), datatype=XSD.date)))
+
+                    # TC quality measurement BNode
+                    tc_bnode = BNode()
+                    final.add((cert_uri, DQV_NS.hasQualityMeasurement, tc_bnode))
+                    final.add((tc_bnode, DQV_NS.isMeasurementOf, DYN.Metric_TC))
+                    final.add((tc_bnode, DQV_NS.value,
+                               Literal(tc_metric.value, datatype=XSD.double)))
+
+                    # Link test -> certificate
+                    final.add((test_uri, DYN.hasCalibrationCertificate, cert_uri))
+
+                    # rdf:type hints for SHACL sh:class validation
+                    final.add((URIRef(inc_gauge), RDF.type, DYN.StrainGauge))
+                    final.add((URIRef(trs_gauge), RDF.type, DYN.StrainGauge))
+                    final.add((DYN.Metric_TC, RDF.type, DQV_NS.Metric))
+
+                    self.logger.info(
+                        f"Added GaugeCalibrationCertificate {cert_id} "
+                        f"with TC={tc_metric.value:.4f}"
+                    )
+
             # Final SHACL validation
             # Note: rdf:type triples for ontology-defined individuals are added
             # by InstanceWriter for sh:class validation; stripped after validation.
@@ -612,6 +749,34 @@ class ExportPage(BaseSHPBPage):
             self.state.exported_file_path = str(output_path)
             self.set_status(f"Exported successfully: {output_path}")
             self.logger.info(f"Test exported to {output_path}")
+
+            # ── Consensus trigger (non-blocking, post-write) ─────────────
+            try:
+                from .....ontology.consensus import ConsensusRunner
+                runner = ConsensusRunner(self._ontology_manager)
+
+                bar_material = (self.state.equipment_properties or {}).get(
+                    'incident_bar', {}).get('material_uri')
+                shaper = (self.state.equipment_form_data or {}).get(
+                    f"{DYN_NS}hasPulseShaper")
+
+                if bar_material and self.state.is_elastic:
+                    n = runner.count_tests(bar_material, "hasWaveSpeed")
+                    if (n >= config.MIN_CONSENSUS_TESTS
+                            and n % config.CONSENSUS_TRIGGER_INTERVAL == 0):
+                        runner.run(bar_material, property_name="hasWaveSpeed")
+                        self.logger.info(
+                            f"Wave speed consensus updated (N={n})")
+
+                if shaper:
+                    n = runner.count_tests(shaper, "hasRiseTime")
+                    if (n >= config.MIN_CONSENSUS_TESTS
+                            and n % config.CONSENSUS_TRIGGER_INTERVAL == 0):
+                        runner.run(shaper, property_name="hasRiseTime")
+                        self.logger.info(
+                            f"Rise time consensus updated (N={n})")
+            except Exception as e:
+                self.logger.warning(f"Consensus update skipped: {e}")
 
             # Summarize fitness annotations for display
             fitness_summary = "None"

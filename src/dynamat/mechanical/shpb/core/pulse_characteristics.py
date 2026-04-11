@@ -25,7 +25,9 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -288,3 +290,128 @@ class PulseCharacteristics:
             f"bar_wave_speed={self.bar_wave_speed}, "
             f"bar_density={self.bar_density})"
         )
+
+
+# ── Experimental wave speed measurement ──────────────────────────────────────
+
+
+def _find_threshold_crossing(
+    signal: np.ndarray,
+    time: np.ndarray,
+    threshold_pct: float,
+) -> float:
+    """Find time at which |signal| first crosses threshold_pct of its peak.
+
+    Parameters
+    ----------
+    signal : np.ndarray
+        Raw pulse signal (1D).
+    time : np.ndarray
+        Corresponding time array (same length, seconds).
+    threshold_pct : float
+        Fraction of peak amplitude (e.g., 0.10 for 10%).
+
+    Returns
+    -------
+    float
+        Time value at threshold crossing (same units as *time*).
+
+    Raises
+    ------
+    ValueError
+        If the signal never crosses the threshold.
+    """
+    abs_signal = np.abs(signal)
+    peak = np.max(abs_signal)
+    if peak <= 0:
+        raise ValueError("Signal has zero amplitude")
+
+    threshold = threshold_pct * peak
+    idx = np.argmax(abs_signal >= threshold)
+
+    if abs_signal[idx] < threshold:
+        raise ValueError(
+            f"Signal does not cross {threshold_pct*100:.0f}% threshold"
+        )
+
+    return float(time[idx])
+
+
+def calculate_measured_wave_speed(
+    raw_incident: np.ndarray,
+    raw_transmitted: np.ndarray,
+    time: np.ndarray,
+    d_incident: float,
+    d_transmitted: float,
+    sampling_interval: float,
+    d_incident_unc: float = 0.0,
+    d_transmitted_unc: float = 0.0,
+    threshold_pct: float = 0.10,
+) -> Tuple[float, float]:
+    """Measure bar wave speed from raw signal arrival times.
+
+    Uses the 10% peak-amplitude threshold crossing on each raw pulse
+    to determine the pulse travel time between gauges.  Must be called
+    on the **raw** (unwindowed, unaligned) signals to preserve the
+    original spatial-temporal reference.
+
+    Parameters
+    ----------
+    raw_incident : np.ndarray
+        Raw incident pulse signal.
+    raw_transmitted : np.ndarray
+        Raw transmitted pulse signal.
+    time : np.ndarray
+        Time array corresponding to the raw signals (seconds).
+    d_incident : float
+        Distance from incident gauge to bar-bar interface (metres).
+    d_transmitted : float
+        Distance from transmitted gauge to bar-bar interface (metres).
+    sampling_interval : float
+        Time between consecutive samples (seconds).
+    d_incident_unc : float, optional
+        Standard uncertainty of incident gauge distance (metres).
+    d_transmitted_unc : float, optional
+        Standard uncertainty of transmitted gauge distance (metres).
+    threshold_pct : float, optional
+        Fraction of peak for threshold crossing (default 0.10).
+
+    Returns
+    -------
+    tuple of (float, float)
+        (wave_speed_m_s, uncertainty_m_s).
+
+    Raises
+    ------
+    ValueError
+        If threshold crossing cannot be determined on either signal,
+        or if the computed travel time is non-positive.
+    """
+    t1 = _find_threshold_crossing(raw_incident, time, threshold_pct)
+    t2 = _find_threshold_crossing(raw_transmitted, time, threshold_pct)
+
+    dt = t2 - t1
+    if dt <= 0:
+        raise ValueError(
+            f"Non-positive travel time: t_incident={t1:.6e}, "
+            f"t_transmitted={t2:.6e} (dt={dt:.6e})"
+        )
+
+    total_distance = d_incident + d_transmitted
+    c = total_distance / dt
+
+    # Uncertainty: u(c)/c = sqrt((u_d/d)^2 + (u_t/dt)^2)
+    # u_d = sqrt(u_d_inc^2 + u_d_trs^2) for combined distance
+    # u_t = sampling_interval (time quantisation is the dominant time error)
+    d_unc = math.sqrt(d_incident_unc**2 + d_transmitted_unc**2)
+    d_rel = d_unc / total_distance if total_distance > 0 and d_unc > 0 else 0.0
+    t_rel = sampling_interval / dt if dt > 0 else 0.0
+
+    c_unc = c * math.sqrt(d_rel**2 + t_rel**2)
+
+    logger.info(
+        f"Measured wave speed: {c:.1f} +/- {c_unc:.1f} m/s "
+        f"(dt={dt*1e6:.1f} us, d={total_distance*1e3:.1f} mm)"
+    )
+
+    return c, c_unc

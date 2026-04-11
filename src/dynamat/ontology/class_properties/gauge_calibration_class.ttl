@@ -1,0 +1,64 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix dqv: <http://www.w3.org/ns/dqv#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@base <http://www.w3.org/2002/07/owl#> .
+
+[ rdf:type owl:Ontology ] .
+
+# =============================================================================
+# Gauge Calibration Certificate — DQV Quality Certificate
+#
+# Links an elastic bar-to-bar calibration test to the strain gauge pair it
+# validated, with the Transmission Coefficient (TC) as a DQV quality
+# measurement.  Certificates are written into the elastic test TTL at
+# export time; gauge individuals carry no back-links.
+# =============================================================================
+
+#################################################################
+#    Classes
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#GaugeCalibrationCertificate
+dyn:GaugeCalibrationCertificate rdf:type owl:Class ;
+    rdfs:subClassOf dqv:QualityCertificate ;
+    rdfs:label "Gauge Calibration Certificate"@en ;
+    rdfs:comment "DQV quality certificate for elastic bar-to-bar gauge calibration. Links a gauge pair to the elastic test that generated the calibration, with the Transmission Coefficient (TC) as the quality measurement."@en .
+
+
+#################################################################
+#    Object Properties — Certificate -> Gauges
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#hasIncidentGauge
+dyn:hasIncidentGauge rdf:type owl:ObjectProperty ,
+                              owl:FunctionalProperty ;
+    rdfs:domain dyn:GaugeCalibrationCertificate ;
+    rdfs:range dyn:StrainGauge ;
+    rdfs:label "Incident Gauge"@en ;
+    rdfs:comment "Incident bar strain gauge used in the elastic calibration test."@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasTransmissionGauge
+dyn:hasTransmissionGauge rdf:type owl:ObjectProperty ,
+                                  owl:FunctionalProperty ;
+    rdfs:domain dyn:GaugeCalibrationCertificate ;
+    rdfs:range dyn:StrainGauge ;
+    rdfs:label "Transmission Gauge"@en ;
+    rdfs:comment "Transmission bar strain gauge used in the elastic calibration test."@en .
+
+
+#################################################################
+#    Object Property — Test -> Certificate
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#hasCalibrationCertificate
+dyn:hasCalibrationCertificate rdf:type owl:ObjectProperty ,
+                                       owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBCompression ;
+    rdfs:range dyn:GaugeCalibrationCertificate ;
+    rdfs:label "Calibration Certificate"@en ;
+    rdfs:comment "Links an SHPB elastic test to its gauge calibration certificate containing the TC measurement."@en .

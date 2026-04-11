@@ -1,0 +1,306 @@
+"""Consensus runner — query test TTL files, aggregate, and write consensus.
+
+Scans elastic and specimen test directories for measured properties
+(``hasMeasuredWaveSpeed``, ``hasPulseRiseTime``), computes an
+inverse-variance weighted mean, and writes the result as a consensus
+``qudt:QuantityValue`` BNode on the target catalog individual.
+
+The literature BNode (``dc:source "Literature"``) is never modified.
+Only the consensus BNode (``dc:source "Consensus"``) is replaced on
+each update.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.namespace import RDF, XSD
+
+from ...config import config
+from .aggregation import ConsensusResult, inverse_variance_weighted_mean
+
+logger = logging.getLogger(__name__)
+
+DYN_NS = "https://dynamat.utep.edu/ontology#"
+DYN = Namespace(DYN_NS)
+QUDT = Namespace("http://qudt.org/schema/qudt/")
+QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
+UNIT = Namespace("http://qudt.org/vocab/unit/")
+PROV = Namespace("http://www.w3.org/ns/prov#")
+DC = Namespace("http://purl.org/dc/terms/")
+
+# Maps consensus property name → (measured property on test, unit URI,
+# quantity kind URI, scan dirs function, SPARQL link pattern)
+_PROPERTY_CONFIG = {
+    "hasWaveSpeed": {
+        "measured_prop": DYN.hasMeasuredWaveSpeed,
+        "unit": UNIT["M-PER-SEC"],
+        "quantity_kind": QKDV.Velocity,
+        "target_file": "material_individuals.ttl",
+    },
+    "hasRiseTime": {
+        "measured_prop": DYN.hasPulseRiseTime,
+        "unit": UNIT.MicroSEC,
+        "quantity_kind": QKDV.Time,
+        "target_file": "mechanical_testing_individuals.ttl",
+    },
+}
+
+
+class ConsensusRunner:
+    """Query test files, aggregate measured values, write consensus.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Provides the loaded ontology graph for resolving bar→material
+        links and namespace management.
+    """
+
+    def __init__(self, ontology_manager):
+        self.om = ontology_manager
+
+    def count_tests(
+        self, individual_uri: str, property_name: str,
+    ) -> int:
+        """Count tests contributing measurements for a property.
+
+        Parameters
+        ----------
+        individual_uri : str
+            Full URI of the target individual (material or pulse shaper).
+        property_name : str
+            Consensus property name (``"hasWaveSpeed"`` or ``"hasRiseTime"``).
+
+        Returns
+        -------
+        int
+            Number of tests with valid measured values.
+        """
+        measurements = self._collect_measurements(individual_uri, property_name)
+        return len(measurements)
+
+    def run(
+        self, individual_uri: str, property_name: str,
+    ) -> bool:
+        """Run consensus aggregation and write result.
+
+        Parameters
+        ----------
+        individual_uri : str
+            Full URI of the target individual.
+        property_name : str
+            Consensus property name.
+
+        Returns
+        -------
+        bool
+            ``True`` if consensus was written, ``False`` if insufficient data.
+        """
+        cfg = _PROPERTY_CONFIG.get(property_name)
+        if cfg is None:
+            logger.warning(f"Unknown consensus property: {property_name}")
+            return False
+
+        measurements = self._collect_measurements(individual_uri, property_name)
+
+        result = inverse_variance_weighted_mean(
+            measurements,
+            min_tests=config.MIN_CONSENSUS_TESTS,
+        )
+
+        if result is None:
+            logger.info(
+                f"Consensus skipped for {property_name} on "
+                f"{individual_uri} — {len(measurements)} measurements "
+                f"(need {config.MIN_CONSENSUS_TESTS})"
+            )
+            return False
+
+        target_file = (
+            config.ONTOLOGY_DIR / "class_individuals" / cfg["target_file"]
+        )
+
+        self._write_consensus(
+            individual_uri=individual_uri,
+            property_name=property_name,
+            result=result,
+            unit_uri=cfg["unit"],
+            qkdv_uri=cfg["quantity_kind"],
+            target_file=target_file,
+        )
+
+        logger.info(
+            f"Consensus written: {property_name} on "
+            f"{individual_uri.split('#')[-1]} = "
+            f"{result.value:.4f} +/- {result.uncertainty:.4f} "
+            f"(N={result.n_tests})"
+        )
+        return True
+
+    # ── Private helpers ──────────────────────────────────────────────────
+
+    def _collect_measurements(
+        self, individual_uri: str, property_name: str,
+    ) -> List[Tuple[float, float, str]]:
+        """Scan test TTL files and extract measured QV values.
+
+        Returns list of (value, uncertainty, test_uri) tuples.
+        """
+        cfg = _PROPERTY_CONFIG.get(property_name)
+        if cfg is None:
+            return []
+
+        measured_prop = cfg["measured_prop"]
+
+        # Determine which directories to scan
+        if property_name == "hasWaveSpeed":
+            scan_dirs = [config.ELASTIC_DIR]
+        else:
+            # Rise time: elastic + specimen tests
+            scan_dirs = [config.ELASTIC_DIR, config.SPECIMENS_DIR]
+
+        measurements: List[Tuple[float, float, str]] = []
+
+        for scan_dir in scan_dirs:
+            if not scan_dir.exists():
+                continue
+
+            for folder in sorted(scan_dir.iterdir()):
+                if not folder.is_dir():
+                    continue
+
+                for ttl_file in folder.glob("*.ttl"):
+                    results = self._extract_from_file(
+                        ttl_file, individual_uri, property_name,
+                        measured_prop,
+                    )
+                    measurements.extend(results)
+
+        return measurements
+
+    def _extract_from_file(
+        self,
+        ttl_file: Path,
+        individual_uri: str,
+        property_name: str,
+        measured_prop: URIRef,
+    ) -> List[Tuple[float, float, str]]:
+        """Parse a single test TTL and extract relevant measurements."""
+        results: List[Tuple[float, float, str]] = []
+
+        try:
+            g = Graph()
+            g.parse(ttl_file, format="turtle")
+
+            for test_subj in g.subjects(RDF.type, DYN.SHPBCompression):
+                # Check if this test references the target individual
+                if not self._test_matches(
+                    g, test_subj, individual_uri, property_name
+                ):
+                    continue
+
+                # Extract the measured QV BNode
+                qv_bnode = g.value(test_subj, measured_prop)
+                if qv_bnode is None:
+                    continue
+
+                value = g.value(qv_bnode, QUDT.numericValue)
+                unc = g.value(qv_bnode, QUDT.standardUncertainty)
+
+                if value is None:
+                    continue
+
+                val_f = float(value.toPython())
+                unc_f = float(unc.toPython()) if unc is not None else 0.0
+
+                results.append((val_f, unc_f, str(test_subj)))
+
+        except Exception as e:
+            logger.debug(f"Skipping {ttl_file}: {e}")
+
+        return results
+
+    def _test_matches(
+        self,
+        g: Graph,
+        test_subj: URIRef,
+        individual_uri: str,
+        property_name: str,
+    ) -> bool:
+        """Check if a test instance references the target individual."""
+        target = URIRef(individual_uri)
+
+        if property_name == "hasWaveSpeed":
+            # Test → hasIncidentBar → bar → hasMaterial → target material
+            inc_bar = g.value(test_subj, DYN.hasIncidentBar)
+            if inc_bar is None:
+                return False
+
+            # The bar's hasMaterial triple may be in the ontology graph,
+            # not in the test file.  Check both.
+            bar_material = g.value(inc_bar, DYN.hasMaterial)
+            if bar_material is None and self.om:
+                bar_material = self.om.graph.value(inc_bar, DYN.hasMaterial)
+
+            return bar_material is not None and bar_material == target
+
+        elif property_name == "hasRiseTime":
+            # Test → hasPulseShaper → target shaper
+            shaper = g.value(test_subj, DYN.hasPulseShaper)
+            return shaper is not None and shaper == target
+
+        return False
+
+    def _write_consensus(
+        self,
+        individual_uri: str,
+        property_name: str,
+        result: ConsensusResult,
+        unit_uri: URIRef,
+        qkdv_uri: URIRef,
+        target_file: Path,
+    ) -> None:
+        """Write consensus QV BNode to the target individual's TTL file."""
+        g = Graph()
+        g.parse(target_file, format="turtle")
+
+        individual_ref = URIRef(individual_uri)
+        property_ref = DYN[property_name]
+
+        # Remove existing Consensus BNode (keep Literature)
+        for qv_bnode in list(g.objects(individual_ref, property_ref)):
+            if not isinstance(qv_bnode, BNode):
+                continue
+            source = g.value(qv_bnode, DC.source)
+            if source is not None and str(source) == "Consensus":
+                self._remove_bnode_tree(g, qv_bnode)
+                g.remove((individual_ref, property_ref, qv_bnode))
+
+        # Write new Consensus BNode
+        bnode = BNode()
+        g.add((individual_ref, property_ref, bnode))
+        g.add((bnode, RDF.type, QUDT.QuantityValue))
+        g.add((bnode, QUDT.numericValue,
+               Literal(result.value, datatype=XSD.double)))
+        g.add((bnode, QUDT.unit, unit_uri))
+        g.add((bnode, QUDT.hasQuantityKind, qkdv_uri))
+        g.add((bnode, QUDT.standardUncertainty,
+               Literal(result.uncertainty, datatype=XSD.double)))
+        g.add((bnode, DC.source, Literal("Consensus")))
+
+        for test_uri in result.test_uris:
+            g.add((bnode, PROV.wasDerivedFrom, URIRef(test_uri)))
+
+        g.serialize(target_file, format="turtle")
+
+    @staticmethod
+    def _remove_bnode_tree(g: Graph, bnode: BNode) -> None:
+        """Recursively remove all triples where *bnode* is the subject."""
+        for _, _, obj in list(g.triples((bnode, None, None))):
+            if isinstance(obj, BNode):
+                ConsensusRunner._remove_bnode_tree(g, obj)
+        g.remove((bnode, None, None))

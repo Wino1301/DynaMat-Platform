@@ -50,6 +50,11 @@ class Config:
     DEFAULT_SAMPLING_RATE = 1e6  # Hz
     DEFAULT_WAVE_SPEED = 5000    # m/s
 
+    # Consensus settings — evidence-to-consensus pipeline
+    PREFER_EXPERIMENTAL_PROPERTIES = True   # Prefer consensus over literature
+    MIN_CONSENSUS_TESTS = 3                 # Minimum tests before consensus
+    CONSENSUS_TRIGGER_INTERVAL = 5          # Recompute every Nth test
+
     # GUI settings
     WINDOW_TITLE = "DynaMat Platform"
     DEFAULT_THEME = "fusion"

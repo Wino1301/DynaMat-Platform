@@ -1,0 +1,36 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@base <http://www.w3.org/2002/07/owl#> .
+
+[ rdf:type owl:Ontology ] .
+
+# =============================================================================
+# Pulse Shaper Properties
+#
+# Properties specific to dyn:PulseShaper individuals. The class itself is
+# defined in DynaMat_core.ttl; this file adds measurement properties.
+#
+# NOTE: dyn:PulseShaper class is defined in DynaMat_core.ttl —
+# do not redeclare here.
+# =============================================================================
+
+#################################################################
+#    Pulse Shaper Measurement Properties
+#################################################################
+
+###  https://dynamat.utep.edu/ontology#hasRiseTime
+dyn:hasRiseTime rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:PulseShaper ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Time ;
+    rdfs:label "Rise Time"@en ;
+    gui:hasDisplayName "Typical Rise Time" ;
+    gui:hasDisplayOrder 3 ;
+    dyn:hasUnit "unit:MicroSEC" ;
+    rdfs:comment "Typical pulse rise time (10%-85%) for this shaper, aggregated from experimental measurements via inverse-variance consensus."@en .

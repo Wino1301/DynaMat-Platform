@@ -172,6 +172,14 @@ dyn:Metric_SRI a dqv:Metric ;
     gui:hasGroupOrder 2 ;
     rdfs:comment "Secondary reflection round-trip to pulse duration ratio. SRI < 1.5 = tail contamination risk."@en .
 
+dyn:Metric_TC a dqv:Metric ;
+    skos:prefLabel "Transmission Coefficient"@en ;
+    dqv:expectedDataType xsd:double ;
+    dqv:inDimension dyn:DIM_SignalQuality ;
+    gui:hasFormGroup "Pre-Conditions" ;
+    gui:hasGroupOrder 2 ;
+    rdfs:comment "Peak transmitted / peak incident strain ratio for elastic bar-to-bar tests. TC ~1.0 for identical bars in perfect contact; below 1.0 indicates energy loss at the bar interface."@en .
+
 
 #################################################################
 #    Metric Individuals — Stage 3: Equilibrium & Timing

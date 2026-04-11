@@ -308,9 +308,24 @@ dyn:hasPulseRiseTime rdf:type owl:ObjectProperty ,
                      rdfs:domain dyn:SHPBCompression ;
                      rdfs:range qudt:QuantityValue ;
                      qudt:hasQuantityKind qkdv:Time ;
-                     rdfs:comment "Time for pulse to rise from 10% to 90% of maximum amplitude"@en ;
+                     rdfs:comment "Time for pulse to rise from 10% to 85% of maximum amplitude"@en ;
                      rdfs:label "Pulse Rise Time"@en ;
                      dyn:hasUnit "unit:MicroSEC" .
+
+
+###  https://dynamat.utep.edu/ontology#hasMeasuredWaveSpeed
+dyn:hasMeasuredWaveSpeed rdf:type owl:ObjectProperty ,
+                                  owl:FunctionalProperty ;
+                         rdfs:domain dyn:SHPBCompression ;
+                         rdfs:range qudt:QuantityValue ;
+                         qudt:hasQuantityKind qkdv:Velocity ;
+                         rdfs:comment "Experimentally measured bar wave speed from raw signal 10% threshold timing and strain gauge distances. Only computed for elastic bar-to-bar tests."@en ;
+                         rdfs:label "Measured Wave Speed"@en ;
+                         dyn:hasUnit "unit:M-PER-SEC" ;
+                         gui:hasFormGroup "PulseCharacteristics" ;
+                         gui:hasGroupOrder 6 ;
+                         gui:hasDisplayOrder 7 ;
+                         gui:isReadOnly true .
 
 
 # NOTE: dyn:hasSamplingInterval is defined in data_series_class.ttl

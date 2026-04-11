@@ -203,6 +203,7 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     ] ;
     sh:property [ sh:path dyn:hasPulseSpeed ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasPulseRiseTime ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
+    sh:property [ sh:path dyn:hasMeasuredWaveSpeed ; sh:maxCount 1 ; sh:node dyn:QuantityValueShape ] ;
     sh:property [ sh:path dyn:hasPulsePoints ; sh:maxCount 1 ; sh:datatype xsd:integer ] ;
 
     # Processing parameters (sub-instance links)

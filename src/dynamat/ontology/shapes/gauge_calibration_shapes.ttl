@@ -1,0 +1,69 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix dqv: <http://www.w3.org/ns/dqv#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+
+# =============================================================================
+# DynaMat Platform - Gauge Calibration Certificate SHACL Shapes
+# =============================================================================
+#
+# Validates GaugeCalibrationCertificate instances written during elastic
+# bar-to-bar test export.  Reuses dyn:QualityMeasurementShape from
+# dqv_shapes.ttl for the TC quality measurement BNode.
+# =============================================================================
+
+
+#################################################################
+#    GaugeCalibrationCertificate Shape
+#################################################################
+
+dyn:GaugeCalibrationCertificateShape a sh:NodeShape ;
+    sh:targetClass dyn:GaugeCalibrationCertificate ;
+    rdfs:comment "Validation rules for GaugeCalibrationCertificate instances" ;
+
+    # Incident gauge (required, exactly 1)
+    sh:property [
+        sh:path dyn:hasIncidentGauge ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:class dyn:StrainGauge ;
+        sh:message "Certificate must reference exactly one incident strain gauge" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # Transmission gauge (required, exactly 1)
+    sh:property [
+        sh:path dyn:hasTransmissionGauge ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:class dyn:StrainGauge ;
+        sh:message "Certificate must reference exactly one transmission strain gauge" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # Provenance — which elastic test generated this certificate
+    sh:property [
+        sh:path prov:wasGeneratedBy ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:message "Certificate must link to the elastic test that generated it" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # Generation date
+    sh:property [
+        sh:path prov:generatedAtTime ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:datatype xsd:date ;
+        sh:message "Certificate must have a generation date" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    # Quality measurement BNodes (at least TC)
+    sh:property [
+        sh:path dqv:hasQualityMeasurement ;
+        sh:minCount 1 ;
+        sh:node dyn:QualityMeasurementShape ;
+        sh:message "Certificate must contain at least one quality measurement (TC)" ;
+        sh:severity sh:Violation ;
+    ] .
