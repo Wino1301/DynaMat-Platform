@@ -45,6 +45,11 @@ def __getattr__(name):
         "EnsembleResult": ".ensemble",
         "SeedResult": ".ensemble",
         "EnsembleTTLWriter": ".ensemble_writer",
+        # Ensemble predictor
+        "EnsemblePredictor": ".ensemble_predictor",
+        "EnsemblePrediction": ".ensemble_predictor",
+        "Mode1Curve": ".ensemble_predictor",
+        "Mode2Curve": ".ensemble_predictor",
     }
     if name in _lazy:
         import importlib

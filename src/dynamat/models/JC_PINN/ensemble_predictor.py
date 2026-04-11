@@ -1,0 +1,488 @@
+"""Ensemble predictor: load N trained checkpoints and produce averaged predictions.
+
+Given a CalibrationDataset and a list of seed checkpoint directories, this module:
+
+1. Loads each seed's network + JC layer from disk.
+2. Extracts JC parameters → median (consensus) and IQR.
+3. Mode 1 (aggregate curve): evaluates each seed's NN along every test trajectory,
+   interpolates onto a common strain grid, then takes the pointwise median across
+   seeds.  This mirrors Section 5 of the evaluation notebook.
+4. Mode 2 (rate-indexed table): runs ``constitutive_predict`` at each prescribed
+   constant strain rate with adiabatic heating, then takes the pointwise median
+   across seeds.  This mirrors Section 8 and produces MAT_224 Table 1.
+
+All outputs are exported as CSV files.
+"""
+
+import csv
+import logging
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+from scipy.interpolate import interp1d
+
+from .config import TrainingConfig
+
+logger = logging.getLogger(__name__)
+
+
+# ------------------------------------------------------------------
+# Result dataclasses
+# ------------------------------------------------------------------
+
+@dataclass
+class Mode1Curve:
+    """Aggregate stress-strain curve (Section 5 style)."""
+
+    strain: np.ndarray           # (N,) common strain grid
+    stress_median: np.ndarray    # (N,) pointwise median across seeds
+    stress_iqr: np.ndarray       # (N,) pointwise IQR across seeds
+    n_seeds: int
+    n_tests: int
+
+
+@dataclass
+class Mode2Curve:
+    """Single rate forward-prediction curve."""
+
+    strain: np.ndarray
+    stress_median: np.ndarray
+    stress_iqr: np.ndarray
+    T_star_median: np.ndarray
+    rate: float
+
+
+@dataclass
+class EnsemblePrediction:
+    """Complete ensemble prediction output."""
+
+    # JC parameters
+    jc_params_median: Dict[str, float]
+    jc_params_iqr: Dict[str, float]
+    per_seed_params: List[Dict[str, float]]
+
+    # Mode 1: aggregate curve
+    mode1: Mode1Curve
+
+    # Mode 2: rate-indexed table
+    mode2: Dict[int, Mode2Curve]        # rate → curve
+    prediction_rates: List[int]
+
+    # Metadata
+    n_seeds: int
+    median_seed_index: int              # 0-based index of closest-to-median seed
+
+
+# ------------------------------------------------------------------
+# EnsemblePredictor
+# ------------------------------------------------------------------
+
+class EnsemblePredictor:
+    """Load N trained checkpoints and produce ensemble-averaged predictions.
+
+    Args:
+        dataset: CalibrationDataset from the loader.
+        checkpoint_dirs: Paths to seed output directories.  Each must contain
+            a ``checkpoint.pt`` file (or specify ``checkpoint_name``).
+        config: TrainingConfig for architecture reconstruction.  If None,
+            architecture is read from each checkpoint.
+        device: Torch device string.
+        checkpoint_name: Filename of the checkpoint inside each directory.
+    """
+
+    def __init__(
+        self,
+        dataset,
+        checkpoint_dirs: List[Path],
+        config: Optional[TrainingConfig] = None,
+        device: str = "cpu",
+        checkpoint_name: str = "checkpoint.pt",
+    ):
+        self.dataset = dataset
+        self.checkpoint_dirs = [Path(d) for d in checkpoint_dirs]
+        self.config = config
+        self.device = device
+        self.checkpoint_name = checkpoint_name
+
+        # Loaded on first call to predict()
+        self._models: List[Tuple] = []   # [(network, jc_layer), ...]
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def predict(
+        self,
+        output_dir: Path,
+        target_strain: float = 2.0,
+        rate_step: int = 500,
+        T0: float = 293.0,
+        n_eval: int = 1000,
+        grid_points: int = 1000,
+    ) -> EnsemblePrediction:
+        """Run ensemble predictions and export results.
+
+        Args:
+            output_dir: Directory for CSV outputs.
+            target_strain: Maximum strain for Mode 2 curves.
+            rate_step: Strain-rate grid spacing (/s).
+            T0: Initial temperature (K).
+            n_eval: Evaluation points per forward-solver curve.
+            grid_points: Interpolation grid size for Mode 1.
+
+        Returns:
+            EnsemblePrediction with all results.
+        """
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Load models
+        self._load_models()
+
+        # 2. Extract JC parameters
+        jc_median, jc_iqr, per_seed_params, median_idx = self._extract_jc_params()
+
+        # 3. Mode 1: aggregate trajectory curve
+        mode1 = self._predict_mode1(grid_points=grid_points)
+
+        # 4. Mode 2: rate-indexed forward predictions
+        rates = self._auto_detect_rates(rate_step)
+        mode2 = self._predict_mode2(
+            rates, target_strain=target_strain, T0=T0, n_eval=n_eval,
+        )
+
+        result = EnsemblePrediction(
+            jc_params_median=jc_median,
+            jc_params_iqr=jc_iqr,
+            per_seed_params=per_seed_params,
+            mode1=mode1,
+            mode2=mode2,
+            prediction_rates=rates,
+            n_seeds=len(self._models),
+            median_seed_index=median_idx,
+        )
+
+        # 5. Export
+        self._export(result, output_dir)
+
+        return result
+
+    # ------------------------------------------------------------------
+    # Model loading
+    # ------------------------------------------------------------------
+
+    def _load_models(self):
+        """Load all checkpoints from disk."""
+        if self._models:
+            return  # already loaded
+
+        from .model_io import load_constitutive_model
+
+        for d in self.checkpoint_dirs:
+            ckpt = d / self.checkpoint_name
+            if not ckpt.exists():
+                logger.warning("Checkpoint not found: %s, skipping", ckpt)
+                continue
+            network, jc_layer = load_constitutive_model(
+                ckpt, config=self.config, device=self.device,
+            )
+            self._models.append((network, jc_layer))
+            logger.info("Loaded checkpoint: %s", ckpt)
+
+        if len(self._models) < 2:
+            raise RuntimeError(
+                f"Need at least 2 checkpoints, found {len(self._models)}"
+            )
+        logger.info("Loaded %d seed models", len(self._models))
+
+    # ------------------------------------------------------------------
+    # JC parameter extraction
+    # ------------------------------------------------------------------
+
+    def _extract_jc_params(self):
+        """Extract JC params from all seeds, compute median and IQR.
+
+        Returns:
+            (median_dict, iqr_dict, per_seed_list, median_seed_index)
+        """
+        param_names = ("A", "B", "n", "C", "m")
+        per_seed = [jc.get_params() for _, jc in self._models]
+
+        values = {p: np.array([s[p] for s in per_seed]) for p in param_names}
+
+        median = {p: float(np.median(values[p])) for p in param_names}
+        iqr = {
+            p: float(np.percentile(values[p], 75) - np.percentile(values[p], 25))
+            for p in param_names
+        }
+
+        # Find median seed (min normalised L1 distance)
+        best_idx, best_score = 0, float("inf")
+        for idx, params in enumerate(per_seed):
+            score = sum(
+                abs(params[p] - median[p]) / max(iqr[p], 1e-10)
+                for p in param_names
+            )
+            if score < best_score:
+                best_score = score
+                best_idx = idx
+
+        return median, iqr, per_seed, best_idx
+
+    # ------------------------------------------------------------------
+    # Mode 1: aggregate trajectory curve
+    # ------------------------------------------------------------------
+
+    def _predict_mode1(self, grid_points: int = 1000) -> Mode1Curve:
+        """Evaluate each seed's NN along test trajectories, then median across seeds."""
+        import torch
+
+        device = torch.device(self.device)
+
+        # Strain grid spanning full dataset range
+        eps_min = min(
+            t.strain[t.w_point > 0].min() for t in self.dataset.tests
+        )
+        eps_max = max(
+            t.strain[t.w_point > 0].max() for t in self.dataset.tests
+        )
+        eps_grid = np.linspace(eps_min, eps_max, grid_points)
+
+        n_seeds = len(self._models)
+        # Per-seed: interpolate NN prediction from each test onto grid, then nanmedian
+        seed_curves = np.full((n_seeds, grid_points), np.nan)
+
+        E_mpa = getattr(self.dataset, "elastic_modulus", None)
+
+        for s_idx, (network, _jc) in enumerate(self._models):
+            network.eval()
+            test_interp = []
+
+            for test in self.dataset.tests:
+                mask = test.w_point > 0
+                if mask.sum() < 10:
+                    continue
+                eps = test.strain[mask]
+                eps_t = torch.tensor(eps, dtype=torch.float32, device=device)
+                edot_t = torch.tensor(
+                    test.strain_rate[mask], dtype=torch.float32, device=device,
+                )
+                Ts_t = torch.tensor(
+                    test.T_star[mask], dtype=torch.float32, device=device,
+                )
+                with torch.no_grad():
+                    s_nn = network(eps_t, edot_t, Ts_t).cpu().numpy()
+
+                # Elastic cap
+                if E_mpa is not None:
+                    elastic = E_mpa * np.maximum(eps, 0.0)
+                    s_nn = np.minimum(elastic, s_nn)
+
+                f_nn = interp1d(
+                    eps, s_nn, bounds_error=False, fill_value=np.nan,
+                )
+                test_interp.append(f_nn(eps_grid))
+
+            if test_interp:
+                seed_curves[s_idx] = np.nanmedian(
+                    np.array(test_interp), axis=0,
+                )
+
+        stress_median = np.nanmedian(seed_curves, axis=0)
+        stress_iqr = (
+            np.nanpercentile(seed_curves, 75, axis=0)
+            - np.nanpercentile(seed_curves, 25, axis=0)
+        )
+
+        return Mode1Curve(
+            strain=eps_grid,
+            stress_median=stress_median,
+            stress_iqr=stress_iqr,
+            n_seeds=n_seeds,
+            n_tests=len(self.dataset.tests),
+        )
+
+    # ------------------------------------------------------------------
+    # Mode 2: rate-indexed forward predictions
+    # ------------------------------------------------------------------
+
+    def _auto_detect_rates(self, rate_step: int) -> List[int]:
+        """Determine prediction rates from dataset, rounded to rate_step grid."""
+        test_mean_rates = np.array([
+            np.mean(np.abs(t.strain_rate[t.w_point > 0]))
+            for t in self.dataset.tests
+        ])
+        rate_lo = math.floor(test_mean_rates.min() / rate_step) * rate_step
+        rate_hi = math.ceil(test_mean_rates.max() / rate_step) * rate_step
+        rate_lo = max(rate_lo, rate_step)
+        rates = list(range(rate_lo, rate_hi + rate_step, rate_step))
+        logger.info(
+            "Auto-detected rates: %s /s (dataset %.0f–%.0f /s)",
+            rates, test_mean_rates.min(), test_mean_rates.max(),
+        )
+        return rates
+
+    def _predict_mode2(
+        self,
+        rates: List[int],
+        target_strain: float = 2.0,
+        T0: float = 293.0,
+        n_eval: int = 1000,
+    ) -> Dict[int, Mode2Curve]:
+        """Run constitutive_predict at each rate for all seeds, then median."""
+        from .forward_solver import constitutive_predict
+        from .model_io import material_from_dataset
+
+        material = material_from_dataset(self.dataset)
+        n_seeds = len(self._models)
+
+        mode2 = {}
+        for rate in rates:
+            t_end = target_strain / rate
+
+            # Collect predictions from all seeds
+            stress_all = np.empty((n_seeds, n_eval))
+            Tstar_all = np.empty((n_seeds, n_eval))
+            strain_ref = None
+
+            for s_idx, (network, _jc) in enumerate(self._models):
+                network.eval()
+                pred = constitutive_predict(
+                    network=network,
+                    strain_rate_profile=float(rate),
+                    material=material,
+                    t_span=(0.0, t_end),
+                    T0=T0,
+                    n_eval=n_eval,
+                    device=self.device,
+                )
+                stress_all[s_idx] = pred.stress
+                Tstar_all[s_idx] = pred.T_star
+                if strain_ref is None:
+                    strain_ref = pred.strain
+
+            stress_median = np.median(stress_all, axis=0)
+            stress_iqr = (
+                np.percentile(stress_all, 75, axis=0)
+                - np.percentile(stress_all, 25, axis=0)
+            )
+            Tstar_median = np.median(Tstar_all, axis=0)
+
+            mode2[rate] = Mode2Curve(
+                strain=strain_ref,
+                stress_median=stress_median,
+                stress_iqr=stress_iqr,
+                T_star_median=Tstar_median,
+                rate=float(rate),
+            )
+            logger.info(
+                "  Rate %d/s: max_strain=%.4f, max_T*=%.4f, "
+                "stress_iqr_median=%.1f MPa",
+                rate, strain_ref[-1], Tstar_median[-1],
+                float(np.median(stress_iqr)),
+            )
+
+        return mode2
+
+    # ------------------------------------------------------------------
+    # CSV export
+    # ------------------------------------------------------------------
+
+    def _export(self, result: EnsemblePrediction, output_dir: Path):
+        """Write all ensemble outputs as CSV files."""
+        self._export_jc_params(result, output_dir)
+        self._export_mode1(result, output_dir)
+        self._export_mode2(result, output_dir)
+        logger.info("Ensemble predictions exported to %s", output_dir)
+
+    @staticmethod
+    def _export_jc_params(result: EnsemblePrediction, output_dir: Path):
+        """jc_params_ensemble.csv: param, median, iqr, per-seed values."""
+        path = output_dir / "jc_params_ensemble.csv"
+        param_names = ("A", "B", "n", "C", "m")
+
+        header = ["param", "median", "iqr"]
+        for i in range(result.n_seeds):
+            header.append(f"seed_{i+1}")
+
+        with open(path, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(header)
+            for p in param_names:
+                row = [p, result.jc_params_median[p], result.jc_params_iqr[p]]
+                for seed_params in result.per_seed_params:
+                    row.append(seed_params[p])
+                writer.writerow(row)
+
+        logger.info("  JC params: %s", path)
+
+    @staticmethod
+    def _export_mode1(result: EnsemblePrediction, output_dir: Path):
+        """mode1_aggregate.csv: strain, stress_median, stress_iqr."""
+        path = output_dir / "mode1_aggregate.csv"
+        with open(path, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                "effective_plastic_strain",
+                "effective_stress_MPa_median",
+                "effective_stress_MPa_iqr",
+            ])
+            for i in range(len(result.mode1.strain)):
+                writer.writerow([
+                    result.mode1.strain[i],
+                    result.mode1.stress_median[i],
+                    result.mode1.stress_iqr[i],
+                ])
+        logger.info("  Mode 1 aggregate: %s", path)
+
+    @staticmethod
+    def _export_mode2(result: EnsemblePrediction, output_dir: Path):
+        """MAT_224 table: per-rate CSVs and combined table."""
+        mat224_dir = output_dir / "mat224"
+        mat224_dir.mkdir(parents=True, exist_ok=True)
+
+        # Individual load curves
+        for rate, curve in result.mode2.items():
+            path = mat224_dir / f"load_curve_{rate}s.csv"
+            with open(path, "w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow([
+                    "effective_plastic_strain",
+                    "effective_stress_MPa_median",
+                    "effective_stress_MPa_iqr",
+                    "T_star_median",
+                ])
+                for i in range(len(curve.strain)):
+                    writer.writerow([
+                        curve.strain[i],
+                        curve.stress_median[i],
+                        curve.stress_iqr[i],
+                        curve.T_star_median[i],
+                    ])
+
+        # Combined table
+        path = mat224_dir / "mat224_table1_ensemble.csv"
+        with open(path, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                "strain_rate",
+                "effective_plastic_strain",
+                "effective_stress_MPa_median",
+                "effective_stress_MPa_iqr",
+                "T_star_median",
+            ])
+            for rate in sorted(result.mode2.keys()):
+                curve = result.mode2[rate]
+                for i in range(len(curve.strain)):
+                    writer.writerow([
+                        rate,
+                        curve.strain[i],
+                        curve.stress_median[i],
+                        curve.stress_iqr[i],
+                        curve.T_star_median[i],
+                    ])
+
+        logger.info("  Mode 2 MAT_224: %s", mat224_dir)
