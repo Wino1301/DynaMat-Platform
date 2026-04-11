@@ -1,7 +1,7 @@
 """TrainingConfig dataclass for JC-PINN hyperparameters."""
 
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing import Optional, Tuple
 
 
 @dataclass
@@ -10,7 +10,7 @@ class TrainingConfig:
 
     # Architecture (separable backbone: 1D branches + coupling)
     branch_dims: Tuple[int, ...] = (32, 32)       # hidden dims for each 1D branch
-    coupling_dims: Tuple[int, ...] = (16, 16)     # hidden dims for coupling network
+    coupling_dims: Optional[Tuple[int, ...]] = (16, 16)  # None = pure separable (no coupling)
     activation: str = "tanh"
     output_activation: str = "softplus"
 

@@ -195,26 +195,38 @@ def load_constitutive_model(
     checkpoint_path = Path(checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
 
-    # Architecture from checkpoint, config, or defaults
-    branch_dims = checkpoint.get("branch_dims")
-    coupling_dims = checkpoint.get("coupling_dims")
-    activation = checkpoint.get("activation")
-    output_activation = checkpoint.get("output_activation")
+    # Architecture from checkpoint, config, or defaults.
+    # Use sentinel to distinguish "key absent" from "key explicitly None"
+    # (coupling_dims=None means pure separable, no coupling network).
+    _ABSENT = object()
+    branch_dims = checkpoint.get("branch_dims", _ABSENT)
+    coupling_dims = checkpoint.get("coupling_dims", _ABSENT)
+    activation = checkpoint.get("activation", _ABSENT)
+    output_activation = checkpoint.get("output_activation", _ABSENT)
 
     if config is not None:
-        branch_dims = branch_dims or config.branch_dims
-        coupling_dims = coupling_dims or config.coupling_dims
-        activation = activation or config.activation
-        output_activation = output_activation or config.output_activation
+        if branch_dims is _ABSENT:
+            branch_dims = config.branch_dims
+        if coupling_dims is _ABSENT:
+            coupling_dims = config.coupling_dims
+        if activation is _ABSENT:
+            activation = config.activation
+        if output_activation is _ABSENT:
+            output_activation = config.output_activation
 
-    branch_dims = branch_dims or (32, 32)
-    coupling_dims = coupling_dims or (16, 16)
-    activation = activation or "tanh"
-    output_activation = output_activation or "softplus"
+    if branch_dims is _ABSENT:
+        branch_dims = (32, 32)
+    if coupling_dims is _ABSENT:
+        coupling_dims = (16, 16)
+    if activation is _ABSENT:
+        activation = "tanh"
+    if output_activation is _ABSENT:
+        output_activation = "softplus"
 
-    # Ensure tuples (checkpoint may store lists)
+    # Ensure tuples (checkpoint may store lists); None stays None
     branch_dims = tuple(branch_dims)
-    coupling_dims = tuple(coupling_dims)
+    if coupling_dims is not None:
+        coupling_dims = tuple(coupling_dims)
 
     # Reconstruct network
     network = SeparableNetwork(

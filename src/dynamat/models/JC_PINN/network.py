@@ -5,7 +5,7 @@ Separable architecture with multiplicative 1D branches + additive coupling:
 """
 
 import math
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -112,7 +112,7 @@ class SeparableNetwork(nn.Module):
     def __init__(
         self,
         branch_dims: Tuple[int, ...] = (32, 32),
-        coupling_dims: Tuple[int, ...] = (16, 16),
+        coupling_dims: Optional[Tuple[int, ...]] = (16, 16),
         activation: str = "silu",
         output_activation: str = "softplus",
     ):
@@ -135,9 +135,12 @@ class SeparableNetwork(nn.Module):
         )
 
         # Coupling network: (ε, ε̇, T*) → raw correction scalar
-        self.coupling = _build_sequential(
-            3, coupling_dims, act, out_dim=1, out_act_cls=None,
-        )
+        # When coupling_dims is None, pure separable model (no coupling)
+        self.coupling = None
+        if coupling_dims is not None:
+            self.coupling = _build_sequential(
+                3, coupling_dims, act, out_dim=1, out_act_cls=None,
+            )
 
         # Final output activation
         self.out_act = out_act()
@@ -172,22 +175,32 @@ class SeparableNetwork(nn.Module):
         f_edot = self.branch_edot(x[..., 1:2]).squeeze(-1)     # (N,)
         f_Tstar = self.branch_Tstar(x[..., 2:3]).squeeze(-1)   # (N,)
 
-        # Coupling correction — receives all 3 features
-        delta = self.coupling(x).squeeze(-1)                   # (N,)
+        backbone = f_eps * f_edot * f_Tstar
 
-        # Multiplicative backbone + additive correction → softplus
-        return self.out_act(f_eps * f_edot * f_Tstar + delta)
+        # Coupling correction (when enabled)
+        if self.coupling is not None:
+            delta = self.coupling(x).squeeze(-1)               # (N,)
+            backbone = backbone + delta
+
+        return self.out_act(backbone)
 
     # ------------------------------------------------------------------
     # Activation hooks
     # ------------------------------------------------------------------
 
+    def _sub_networks(self):
+        """Yield all active sub-networks (skips None coupling)."""
+        yield self.branch_eps
+        yield self.branch_edot
+        yield self.branch_Tstar
+        if self.coupling is not None:
+            yield self.coupling
+
     def register_activation_hooks(self):
         """Register forward hooks on activation layers in all sub-networks."""
         self.remove_activation_hooks()
         offset = 0
-        for seq in (self.branch_eps, self.branch_edot,
-                    self.branch_Tstar, self.coupling):
+        for seq in self._sub_networks():
             offset = _register_act_hooks(
                 seq, self._activation_stats, self._hooks, tag_offset=offset,
             )
@@ -207,7 +220,6 @@ class SeparableNetwork(nn.Module):
     def get_linear_layers(self) -> List[nn.Linear]:
         """Return all Linear layers across all sub-networks."""
         linears = []
-        for seq in (self.branch_eps, self.branch_edot,
-                    self.branch_Tstar, self.coupling):
+        for seq in self._sub_networks():
             linears.extend(m for m in seq if isinstance(m, nn.Linear))
         return linears
