@@ -45,6 +45,7 @@ class TrainingConfig:
 
     # Off-trajectory collocation — independent (ε, ε̇, T*) draws for NN surface
     off_trajectory_n_points: int = 5000  # Number of off-trajectory collocation points
+    off_trajectory_resample_interval: int = 0  # 0 = fixed at init; N > 0 = resample every N epochs
 
     # Minimum stress threshold (MPa) — points below this are zeroed in w_point
     min_stress_threshold: float = 10.0

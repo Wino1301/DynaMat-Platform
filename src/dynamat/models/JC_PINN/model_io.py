@@ -228,21 +228,27 @@ def load_constitutive_model(
     if coupling_dims is not None:
         coupling_dims = tuple(coupling_dims)
 
-    # Reconstruct network
+    # Reconstruct network.  Normalization buffers must exist (as tensors,
+    # not None) before load_state_dict can assign to them; use dummy ranges
+    # that will be overwritten by the checkpoint's saved buffers.
     network = SeparableNetwork(
         branch_dims=branch_dims,
         coupling_dims=coupling_dims,
         activation=activation,
         output_activation=output_activation,
     )
+    network.set_normalization((0.0, 1.0), (1.0, 10.0), (0.0, 1.0))
     network.load_state_dict(checkpoint["network_state"])
     network.to(device)
     network.eval()
 
     # Reconstruct JCParameterLayer with dummy bounds, then load_state_dict
     # which restores theta_min, theta_max, and delta buffers/params.
+    # edot_ref is a Python attribute (not a buffer) — read from checkpoint
+    # if present, else fall back to 1.0 (the constructor default).
+    edot_ref = float(checkpoint.get("edot_ref", 1.0))
     dummy_bounds = {p: (0.0, 1.0) for p in JCParameterLayer.PARAM_NAMES}
-    jc_layer = JCParameterLayer(dummy_bounds)
+    jc_layer = JCParameterLayer(dummy_bounds, edot_ref=edot_ref)
     jc_layer.load_state_dict(checkpoint["jc_layer_state"])
     jc_layer.to(device)
     jc_layer.eval()

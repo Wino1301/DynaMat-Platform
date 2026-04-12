@@ -144,6 +144,13 @@ class JCPINNTrainer:
             lambdas = self._get_lambdas(epoch, phase)
             lr = self._get_lr(epoch, phase)
 
+            # Resample off-trajectory collocation when enabled and due.
+            # Only relevant while L_phys_off is active (Phase 3).
+            resample_iv = self.cfg.off_trajectory_resample_interval
+            if (resample_iv > 0 and epoch > 0 and lambdas["phys_off"] > 0
+                    and epoch % resample_iv == 0):
+                self._sample_off_trajectory(log=False)
+
             # Update LR (independent schedules for NN and JC)
             for pg in self.opt_nn.param_groups:
                 pg["lr"] = lr
@@ -549,27 +556,51 @@ class JCPINNTrainer:
         # Off-trajectory collocation: independent (ε, ε̇, T*) draws for
         # NN surface regularization. Sampled uniformly within the data
         # bounding box but NOT along test trajectories.
-        n_off = self.cfg.off_trajectory_n_points
+        # Bounding box computed once; (re)sampling happens via _sample_off_trajectory.
         all_eps = np.concatenate([t.strain[t.w_point > 0] for t in self.dataset.tests])
         all_edot = np.concatenate([t.strain_rate[t.w_point > 0] for t in self.dataset.tests])
         all_Ts = np.concatenate([t.T_star[t.w_point > 0] for t in self.dataset.tests])
 
-        eps_off = np.random.uniform(all_eps.min(), all_eps.max(), n_off)
-        # Log-uniform for strain rate (spans orders of magnitude)
-        log_edot_min = np.log(max(np.abs(all_edot[all_edot != 0]).min(), 1.0))
-        log_edot_max = np.log(max(np.abs(all_edot).max(), 1.0 + 1e-8))
-        edot_off = np.exp(np.random.uniform(log_edot_min, log_edot_max, n_off))
-        Ts_off = np.random.uniform(all_Ts.min(), all_Ts.max(), n_off)
+        self._off_eps_range = (float(all_eps.min()), float(all_eps.max()))
+        self._off_log_edot_range = (
+            float(np.log(max(np.abs(all_edot[all_edot != 0]).min(), 1.0))),
+            float(np.log(max(np.abs(all_edot).max(), 1.0 + 1e-8))),
+        )
+        self._off_Tstar_range = (float(all_Ts.min()), float(all_Ts.max()))
+
+        self._sample_off_trajectory(log=True)
+
+    def _sample_off_trajectory(self, log: bool = False):
+        """Draw a fresh batch of off-trajectory collocation points.
+
+        Uses the bounding box stored during prepare() — uniform in ε and T*,
+        log-uniform in ε̇. Tensors are assigned to self._off_eps/edot/Tstar.
+
+        Args:
+            log: If True, emit an INFO log line (used at init only).
+        """
+        n_off = self.cfg.off_trajectory_n_points
+        eps_lo, eps_hi = self._off_eps_range
+        log_lo, log_hi = self._off_log_edot_range
+        T_lo, T_hi = self._off_Tstar_range
+
+        eps_off = np.random.uniform(eps_lo, eps_hi, n_off)
+        edot_off = np.exp(np.random.uniform(log_lo, log_hi, n_off))
+        Ts_off = np.random.uniform(T_lo, T_hi, n_off)
 
         self._off_eps = torch.tensor(eps_off, dtype=torch.float32, device=self.device)
         self._off_edot = torch.tensor(edot_off, dtype=torch.float32, device=self.device)
         self._off_Tstar = torch.tensor(Ts_off, dtype=torch.float32, device=self.device)
 
-        logger.info(
-            f"Off-trajectory collocation: {n_off} points, "
-            f"ε∈[{all_eps.min():.4f},{all_eps.max():.4f}], "
-            f"ε̇∈[{np.exp(log_edot_min):.0f},{np.exp(log_edot_max):.0f}]"
-        )
+        if log:
+            interval = self.cfg.off_trajectory_resample_interval
+            mode = f"resample every {interval} epochs" if interval > 0 else "fixed"
+            logger.info(
+                f"Off-trajectory collocation: {n_off} points, "
+                f"ε∈[{eps_lo:.4f},{eps_hi:.4f}], "
+                f"ε̇∈[{np.exp(log_lo):.0f},{np.exp(log_hi):.0f}], "
+                f"mode={mode}"
+            )
 
     def _set_normalization(self):
         """Compute global bounding box from data and set NN normalization."""
@@ -603,6 +634,8 @@ class JCPINNTrainer:
             "output_activation": self.cfg.output_activation,
             "branch_dims": self.cfg.branch_dims,
             "coupling_dims": self.cfg.coupling_dims,
+            # JC reference rate (attribute, not buffer — not in state_dict)
+            "edot_ref": self.jc_layer.edot_ref,
         }, path)
 
     # ------------------------------------------------------------------
