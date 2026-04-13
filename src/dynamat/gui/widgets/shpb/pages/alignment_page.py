@@ -378,7 +378,7 @@ class AlignmentPage(BaseSHPBPage):
             FRONT_THRESH = 0.08
             aligned_inc_arr = self.state.aligned_pulses['incident']
             time_aligned, front_idx = PulseAligner.compute_aligned_time(
-                aligned_inc_arr, sampling_interval, front_thresh=FRONT_THRESH
+                aligned_inc_arr, dt_ms, front_thresh=FRONT_THRESH
             )
             self.state.time_vector = time_aligned
 

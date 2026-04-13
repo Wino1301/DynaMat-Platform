@@ -630,13 +630,13 @@ class ExportPage(BaseSHPBPage):
                     d_trs_mm = trs_props.get('distance_from_specimen')
                     raw_inc = self.state.get_raw_signal('incident')
                     raw_trs = self.state.get_raw_signal('transmitted')
-                    dt_ms = self.state.sampling_interval  # milliseconds
+                    dt_us = self.state.sampling_interval  # microseconds
 
                     if (d_inc_mm and d_trs_mm and raw_inc is not None
-                            and raw_trs is not None and dt_ms):
+                            and raw_trs is not None and dt_us):
                         import numpy as np
                         # Build time array in seconds from raw signal length
-                        dt_s = dt_ms * 1e-3
+                        dt_s = dt_us * 1e-6
                         n_pts = len(raw_inc)
                         time_s = np.arange(n_pts) * dt_s
 
@@ -753,7 +753,7 @@ class ExportPage(BaseSHPBPage):
             # ── Consensus trigger (non-blocking, post-write) ─────────────
             try:
                 from .....ontology.consensus import ConsensusRunner
-                runner = ConsensusRunner(self._ontology_manager)
+                runner = ConsensusRunner(self.ontology_manager)
 
                 bar_material = (self.state.equipment_properties or {}).get(
                     'incident_bar', {}).get('material_uri')
