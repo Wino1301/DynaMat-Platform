@@ -595,7 +595,7 @@ class ExportPage(BaseSHPBPage):
                     if rise_time_s is not None and rise_time_s > 0:
                         rise_time_us = rise_time_s * 1e6  # s -> us
                         # Uncertainty: sampling interval as time resolution
-                        dt_s = (self.state.sampling_interval or 0) * 1e-3  # ms -> s
+                        dt_s = (self.state.sampling_interval or 0) * 1e-6  # us -> s
                         rise_unc_us = dt_s * 1e6 if dt_s > 0 else 0.0
 
                         rt_bnode = BNode()

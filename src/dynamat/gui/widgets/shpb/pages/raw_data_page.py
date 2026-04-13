@@ -429,8 +429,8 @@ class RawDataPage(BaseSHPBPage):
                 g, file_form_data, f"{DYN_NS}AnalysisFile", f"{test_id}_raw_csv"
             )
 
-            # Compute sampling rate from time column
-            sampling_rate = self._compute_sampling_rate()
+            # Sampling interval (μs) already stored on state
+            sampling_interval_us = self.state.sampling_interval
 
             # Gauge URI mapping
             inc_gauge = self.state.gauge_mapping.get("incident")
@@ -471,17 +471,15 @@ class RawDataPage(BaseSHPBPage):
                 if self.state.total_samples is not None:
                     series_form_data[f"{DYN_NS}hasDataPointCount"] = self.state.total_samples
 
-                if sampling_rate is not None:
-                    # Convert rate (Hz) → interval (µs) for QV storage
-                    interval_us = 1e6 / sampling_rate
+                if sampling_interval_us is not None and sampling_interval_us > 0:
                     series_form_data[f"{DYN_NS}hasSamplingInterval"] = {
-                        'value': interval_us,
+                        'value': float(sampling_interval_us),
                         'unit': 'http://qudt.org/vocab/unit/MicroSEC',
                         'quantity_kind': 'http://qudt.org/vocab/quantitykind/Time',
                     }
                 else:
                     self.logger.warning(
-                        "Could not determine sampling rate from time column — "
+                        "No sampling interval available — "
                         "SHACL validation will flag missing hasSamplingInterval"
                     )
 
@@ -555,33 +553,34 @@ class RawDataPage(BaseSHPBPage):
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
 
-    def _compute_sampling_rate(self) -> Optional[float]:
-        """Compute sampling rate in Hz from the time column.
+    def _compute_sampling_interval_us(
+        self, df, column_mapping: Dict[str, str]
+    ) -> Optional[float]:
+        """Compute sampling interval in microseconds from the normalized
+        time column.
 
-        Uses the median of consecutive time differences for robustness
-        (handles jitter, non-uniform spacing).  Falls back to
-        ``state.sampling_interval`` if the time column is unavailable.
+        Assumes ``_normalize_units`` has already converted the time column
+        into its ontology default unit (MilliSEC).  Converts to μs for
+        consistent state storage.
 
         Returns:
-            Sampling rate in Hz, or None if undetermined.
+            Sampling interval in μs, or None if the time column is missing.
         """
+        time_col = column_mapping.get("time")
+        if not time_col or df is None or time_col not in df.columns:
+            return None
         try:
-            time_arr = self.state.get_raw_signal("time")
-            if time_arr is not None and len(time_arr) >= 2:
-                import numpy as np
-                diffs = np.diff(time_arr[:min(len(time_arr), 1000)].astype(float))
-                dt = float(np.median(np.abs(diffs)))
-                if dt > 0:
-                    return 1.0 / dt
-
-            # Fallback: sampling_interval is in ms
-            if self.state.sampling_interval is not None and self.state.sampling_interval > 0:
-                return 1000.0 / self.state.sampling_interval
-
-        except Exception as e:
-            self.logger.warning(f"Could not compute sampling rate: {e}")
-
-        return None
+            import numpy as np
+            time_arr = df[time_col].values[: min(len(df), 1000)].astype(float)
+            if len(time_arr) < 2:
+                return None
+            dt_ms = float(np.median(np.abs(np.diff(time_arr))))
+            if dt_ms <= 0:
+                return None
+            return dt_ms * 1e3  # ms → μs
+        except Exception as exc:
+            self.logger.warning(f"Could not compute sampling interval: {exc}")
+            return None
 
     # ------------------------------------------------------------------
     # Signal handlers
@@ -653,7 +652,9 @@ class RawDataPage(BaseSHPBPage):
         self.state.csv_file_path = data['file_path']
         self.state.column_mapping = column_mapping
         self.state.unit_mapping = unit_mapping
-        self.state.sampling_interval = data.get('sampling_interval')
+        self.state.sampling_interval = self._compute_sampling_interval_us(
+            df, column_mapping
+        )
         self.state.total_samples = data['total_samples']
 
         # Compute file metadata for RDF export
@@ -695,7 +696,9 @@ class RawDataPage(BaseSHPBPage):
             self.state.csv_file_path = data['file_path']
             self.state.column_mapping = column_mapping
             self.state.unit_mapping = unit_mapping
-            self.state.sampling_interval = data.get('sampling_interval')
+            self.state.sampling_interval = self._compute_sampling_interval_us(
+                df, column_mapping
+            )
             self.state.total_samples = data['total_samples']
         self._save_gauge_selection()
         self._save_daq_config()

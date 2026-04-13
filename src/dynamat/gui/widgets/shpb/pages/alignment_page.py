@@ -285,9 +285,9 @@ class AlignmentPage(BaseSHPBPage):
             if incident is None or transmitted is None:
                 raise ValueError("Segmented pulses not available")
 
-            # Create time vector
-            sampling_interval = self.state.sampling_interval or 0.001  # ms
-            time_vector = np.arange(len(incident)) * sampling_interval
+            # Create time vector in ms (PulseAligner convention: mm/ms, mm, ms)
+            dt_ms = (self.state.sampling_interval or 1.0) * 1e-3  # μs → ms
+            time_vector = np.arange(len(incident)) * dt_ms
 
             # Attach a temporary log handler and capture scipy's disp output
             log_handler = _TextWidgetLogHandler(self.log_display)

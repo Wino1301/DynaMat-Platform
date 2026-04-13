@@ -47,7 +47,7 @@ class SHPBAnalysisState:
     csv_separator: str = ","
     column_mapping: Dict[str, str] = field(default_factory=dict)
     unit_mapping: Dict[str, Dict[str, str]] = field(default_factory=dict)
-    sampling_interval: Optional[float] = None  # ms
+    sampling_interval: Optional[float] = None  # microseconds (μs)
     total_samples: Optional[int] = None
     # Auto-computed file metadata (property_uri -> value)
     raw_file_metadata: Optional[Dict[str, Any]] = None

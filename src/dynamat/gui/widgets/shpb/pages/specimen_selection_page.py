@@ -225,7 +225,7 @@ class SpecimenSelectionPage(BaseSHPBPage):
             self.show_warning("File Not Found", f"Test file not found: {ttl_path}")
             return None
 
-        loader = TestTTLLoader()
+        loader = TestTTLLoader(qudt_manager=self.qudt_manager)
         success = loader.load(ttl_path, self.state)
 
         if success:
@@ -342,7 +342,7 @@ class SpecimenSelectionPage(BaseSHPBPage):
             return None
 
         # Load TTL into state
-        loader = TestTTLLoader()
+        loader = TestTTLLoader(qudt_manager=self.qudt_manager)
         success = loader.load(ttl_path, self.state)
 
         if success:

@@ -611,7 +611,7 @@ class EquipmentPage(BaseSHPBPage):
             C_si = to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed')
             rho_si = to_si(float(bar_density), 'dyn:hasDensity')
             V_si = to_si(float(striker_velocity), 'dyn:hasStrikerVelocity')
-            dt_si = converter.to_si(float(sampling_interval), 'unit:MilliSEC')
+            dt_si = converter.to_si(float(sampling_interval), 'unit:MicroSEC')
 
             # Input uncertainties → SI
             L_unc_si = _unc_si(striker.get('length_unc'), 'dyn:hasOriginalLength')

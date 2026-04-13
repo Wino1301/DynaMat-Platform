@@ -302,9 +302,9 @@ class SegmentationPage(BaseSHPBPage):
 
             n_points = self._get_n_points()
 
-            # Create time vector for segment
-            sampling_interval = self.state.sampling_interval or 1.0
-            time = np.arange(n_points) * sampling_interval
+            # Create time vector for segment preview (μs)
+            dt_us = self.state.sampling_interval or 1.0
+            time = np.arange(n_points) * dt_us
 
             # Plot each segment
             colors = {

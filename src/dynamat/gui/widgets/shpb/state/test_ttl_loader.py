@@ -20,8 +20,12 @@ logger = logging.getLogger(__name__)
 from ..constants import DYN_NS
 DYN = Namespace(DYN_NS)
 QUDT = Namespace("http://qudt.org/schema/qudt/")
+UNIT = Namespace("http://qudt.org/vocab/unit/")
 DQV = Namespace("http://www.w3.org/ns/dqv#")
 OA = Namespace("http://www.w3.org/ns/oa#")
+
+# Target unit for state.sampling_interval (SHPB-native timescale)
+_SAMPLING_INTERVAL_TARGET_UNIT = str(UNIT.MicroSEC)
 
 # Properties on SHPBCompression that link to sub-instances (not equipment form data)
 _SUB_INSTANCE_PREDICATES = {
@@ -43,10 +47,19 @@ _SERIES_TYPE_TO_KEY = {
 class TestTTLLoader:
     """Parses a test TTL file and populates SHPBAnalysisState fields."""
 
-    def __init__(self):
+    def __init__(self, qudt_manager=None):
+        """Args:
+            qudt_manager: Optional QUDTManager for ontology-driven unit
+                conversion (e.g. hasSamplingInterval → μs).  If omitted,
+                unit-sensitive extractions fall back to raw numeric values.
+        """
         self._graph: Optional[Graph] = None
         self._test_uri: Optional[URIRef] = None
         self._specimen_dir: Optional[Path] = None
+        self._converter = None
+        if qudt_manager is not None:
+            from ....ontology.qudt import QUDTConverter
+            self._converter = QUDTConverter(qudt_manager)
 
     def load(self, ttl_path: Path, state: SHPBAnalysisState) -> bool:
         """Load a test TTL file into analysis state.
@@ -158,11 +171,11 @@ class TestTTLLoader:
             if gauge_uri and key and key != "time":
                 state.gauge_mapping[key] = str(gauge_uri)
 
-            # Extract sampling interval from time signal
+            # Extract sampling interval from time signal (normalize to μs)
             if key == "time":
-                si = self._get_literal(signal_uri, DYN.hasSamplingInterval)
-                if si is not None:
-                    state.sampling_interval = float(si)
+                state.sampling_interval = self._read_sampling_interval_us(
+                    signal_uri
+                )
 
         # Build raw file metadata
         if raw_file_uri:
@@ -326,6 +339,53 @@ class TestTTLLoader:
             else:
                 props[key] = value
         return props
+
+    def _read_sampling_interval_us(
+        self, signal_uri: URIRef
+    ) -> Optional[float]:
+        """Extract hasSamplingInterval and normalize to microseconds via
+        :class:`QUDTConverter`.
+
+        Supports both QuantityValue BNodes (new format) and legacy flat
+        literals (assumed to already be in ms for backward compatibility).
+        """
+        for obj in self._graph.objects(signal_uri, DYN.hasSamplingInterval):
+            if self._is_quantity_value(obj):
+                qv = self._extract_quantity_value(obj)
+                value = qv.get('value')
+                unit = qv.get('unit')
+                if value is None or not unit:
+                    continue
+                if self._converter is None:
+                    logger.warning(
+                        "TestTTLLoader has no QUDTManager; cannot normalize "
+                        "hasSamplingInterval unit — returning raw value"
+                    )
+                    return float(value)
+                try:
+                    return self._converter.convert(
+                        float(value), str(unit),
+                        _SAMPLING_INTERVAL_TARGET_UNIT,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"Sampling-interval unit conversion failed "
+                        f"({unit} → μs): {exc}"
+                    )
+                    return float(value)
+            if isinstance(obj, Literal):
+                # Legacy flat literal — historically stored as ms
+                if self._converter is not None:
+                    try:
+                        return self._converter.convert(
+                            float(obj.toPython()),
+                            str(UNIT.MilliSEC),
+                            _SAMPLING_INTERVAL_TARGET_UNIT,
+                        )
+                    except Exception:
+                        pass
+                return float(obj.toPython()) * 1e3
+        return None
 
     def _get_literal(self, subject: URIRef, predicate: URIRef) -> Any:
         """Get a single literal value for subject+predicate.
