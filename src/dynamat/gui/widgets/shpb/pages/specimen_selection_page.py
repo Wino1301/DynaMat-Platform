@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QVBoxLayout, QGroupBox, QMessageBox, QPushButton
+from PyQt6.QtWidgets import (
+    QVBoxLayout, QGroupBox, QMessageBox, QPushButton, QCheckBox,
+)
 
 from .base_page import BaseSHPBPage
 from ...base.entity_selector import EntitySelectorConfig, EntitySelectorWidget
@@ -86,6 +88,18 @@ class SpecimenSelectionPage(BaseSHPBPage):
 
         selector_layout.addWidget(self._entity_selector)
         layout.addWidget(selector_group)
+
+        # Elastic-tests toggle: shown/hidden from the specimen table.
+        # Auto-overridden (hidden) whenever a material filter is active,
+        # since elastic tests have no specimen or material association.
+        self._show_elastic_cb = QCheckBox("Show Elastic Tests in table")
+        self._show_elastic_cb.setChecked(True)
+        self._show_elastic_cb.setToolTip(
+            "Include previously recorded elastic calibration tests alongside "
+            "specimens.  Automatically hidden when a material filter is set."
+        )
+        self._show_elastic_cb.toggled.connect(self._on_show_elastic_toggled)
+        layout.addWidget(self._show_elastic_cb)
 
         # Elastic calibration test button
         self._elastic_btn = QPushButton("Start Elastic Calibration Test")
@@ -446,17 +460,47 @@ class SpecimenSelectionPage(BaseSHPBPage):
         self.show_progress()
 
     def _on_loading_finished_and_inject_elastic(self, specimen_count: int) -> None:
-        """Handle loading finished — inject elastic tests into the table."""
+        """Handle loading finished — inject elastic tests into the table.
+
+        Elastic tests are suppressed when either (a) the user has turned
+        off the "Show Elastic Tests" toggle, or (b) a material filter is
+        active in the entity selector.  Elastic tests carry no specimen
+        or material association, so surfacing them under a material
+        filter would be misleading.
+        """
         self.hide_progress()
 
-        # Discover elastic tests from disk
-        self._elastic_tests = discover_elastic_tests(config.ELASTIC_DIR)
+        show_elastic = self._show_elastic_cb.isChecked()
+        material_filter_active = self._has_material_filter()
 
-        if self._elastic_tests and self._entity_selector:
-            self._inject_elastic_rows()
+        if show_elastic and not material_filter_active:
+            self._elastic_tests = discover_elastic_tests(config.ELASTIC_DIR)
+            if self._elastic_tests and self._entity_selector:
+                self._inject_elastic_rows()
+        else:
+            self._elastic_tests = []
 
-        elastic_msg = f", {len(self._elastic_tests)} elastic test(s)" if self._elastic_tests else ""
+        if material_filter_active:
+            elastic_msg = " (elastic tests hidden by material filter)"
+        elif not show_elastic:
+            elastic_msg = " (elastic tests hidden)"
+        elif self._elastic_tests:
+            elastic_msg = f", {len(self._elastic_tests)} elastic test(s)"
+        else:
+            elastic_msg = ""
         self.set_status(f"Found {specimen_count} specimen(s){elastic_msg}")
+
+    def _has_material_filter(self) -> bool:
+        """True iff the entity selector has an active hasMaterial filter."""
+        if not self._entity_selector or not self._entity_selector._filter_panel:
+            return False
+        filters = self._entity_selector._filter_panel.get_filter_values() or {}
+        return any("hasMaterial" in str(key) for key in filters)
+
+    def _on_show_elastic_toggled(self, _checked: bool) -> None:
+        """Refresh the table when the elastic-tests toggle changes."""
+        if self._entity_selector:
+            self._entity_selector.refresh()
 
     def _inject_elastic_rows(self) -> None:
         """Append elastic test entries to the entity selector table."""
