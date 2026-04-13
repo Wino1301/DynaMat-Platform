@@ -575,16 +575,6 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
 
     # Required properties
     sh:property [
-        sh:path dyn:hasNetworkType ;
-        sh:datatype xsd:string ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:in ("mlp" "separable") ;
-        sh:name "Network Type" ;
-        sh:description "Network architecture: mlp or separable" ;
-    ] ;
-
-    sh:property [
         sh:path dyn:hasMaxEpochs ;
         sh:datatype xsd:integer ;
         sh:minCount 1 ;

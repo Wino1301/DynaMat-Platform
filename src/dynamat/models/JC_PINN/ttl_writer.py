@@ -252,7 +252,6 @@ class CalibrationTTLWriter:
 
     # Mapping: ontology local name → (config field, XSD datatype, converter)
     _PINN_HYPERPARAMETER_MAP = {
-        "hasNetworkType":              ("network_type", "string", str),
         "hasBranchDims":               ("branch_dims", "string", lambda t: ",".join(str(x) for x in t)),
         "hasCouplingDims":             ("coupling_dims", "string", lambda t: ",".join(str(x) for x in t)),
         "hasActivation":               ("activation", "string", str),

@@ -302,20 +302,20 @@ dyn:SS316_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasHardeningConstant [
-        qudt:lowerBound "200.0"^^xsd:double ;
+        qudt:lowerBound "800.0"^^xsd:double ;
         qudt:upperBound "1500.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasHardeningExponent [
-        qudt:lowerBound "0.1"^^xsd:double ;
-        qudt:upperBound "0.8"^^xsd:double
+        qudt:lowerBound "0.10"^^xsd:double ;
+        qudt:upperBound "0.50"^^xsd:double
     ] ;
     dyn:hasStrainRateCoefficient [
         qudt:lowerBound "0.01"^^xsd:double ;
-        qudt:upperBound "0.1"^^xsd:double
+        qudt:upperBound "0.06"^^xsd:double
     ] ;
     dyn:hasThermalSofteningCoefficient [
-        qudt:lowerBound "0.5"^^xsd:double ;
-        qudt:upperBound "2.0"^^xsd:double
+        qudt:lowerBound "0.9"^^xsd:double ;
+        qudt:upperBound "1.2"^^xsd:double
     ] .

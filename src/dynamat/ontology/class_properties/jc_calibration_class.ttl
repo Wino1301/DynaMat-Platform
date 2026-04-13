@@ -141,8 +141,9 @@ dyn:hasIdentifiabilityFlag_M rdf:type owl:DatatypeProperty ;
     gui:hasFormGroup "Results" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
+    gui:hasValidValues "identified,prior_dominated,unidentifiable" ;
     gui:isReadOnly true ;
-    rdfs:comment "Identifiability flag for thermal softening exponent m: 'identified', 'prior_dominated', or 'unidentifiable'."@en .
+    rdfs:comment "Identifiability flag for thermal softening exponent m. Values: 'identified' (max off-diagonal correlation with m below 0.95), 'prior_dominated' (sigmoid saturated near a bound), 'unidentifiable' (Hessian correlation >= 0.95 with another parameter). Derived from Gauss-Newton covariance analysis; does NOT reflect physical data coverage (e.g., narrow T* range)."@en .
 
 dyn:hasApplicabilityCondition rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:JCParameterCard ;

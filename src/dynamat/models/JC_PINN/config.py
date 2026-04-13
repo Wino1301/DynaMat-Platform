@@ -48,13 +48,6 @@ class TrainingConfig:
     off_trajectory_n_points: int = 5000  # Number of off-trajectory collocation points
     off_trajectory_resample_interval: int = 0  # 0 = fixed at init; N > 0 = resample every N epochs
 
-    # Minimum stress threshold (MPa) — points below this are zeroed in w_point
-    min_stress_threshold: float = 10.0
-
-    # Elastic regime threshold — points with ε < this value are excluded from
-    # training (w_point zeroed) and replaced by σ = E·ε during prediction.
-    min_strain_threshold: float = 0.0  # 0.0 = disabled; typical value: 0.007
-
     # Logging interval — gradient norms, health rows, and CSV flush every N epochs
     log_interval: int = 100
 

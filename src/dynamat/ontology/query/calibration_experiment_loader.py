@@ -195,6 +195,8 @@ class CalibrationExperimentLoader:
         edot_ref: float = 1.0,
         specimens_dir: Optional[Path] = None,
         stress_drop_fraction: Optional[float] = None,
+        min_stress_threshold: float = 0.0,
+        min_strain_threshold: float = 0.0,
     ) -> CalibrationDataset:
         """Load all SHPB tests for *material_uri* and return a CalibrationDataset.
 
@@ -220,6 +222,11 @@ class CalibrationExperimentLoader:
             stress_drop_fraction: Loading window ends when stress drops below
                 this fraction of peak stress (default 0.80).  Set to ``None``
                 to use the class default.
+            min_stress_threshold: Minimum stress (MPa). Points below this are
+                zeroed in ``w_point`` (excluded from downstream training).
+                0.0 = disabled.
+            min_strain_threshold: Minimum strain. Points below this are zeroed
+                in ``w_point`` (excludes the elastic regime). 0.0 = disabled.
         """
         specimens_dir = specimens_dir or config.SPECIMENS_DIR
         drop_frac = (stress_drop_fraction if stress_drop_fraction is not None
@@ -338,6 +345,14 @@ class CalibrationExperimentLoader:
                 )
                 w_point = np.zeros(len(stress), dtype=np.float64)
                 w_point[i_start:i_end + 1] = 1.0
+
+                # CalibrationConfig data-window gates applied once at dataset
+                # build time.  Downstream training/fitting code consumes
+                # w_point as-is; it does not reapply these thresholds.
+                if min_stress_threshold > 0.0:
+                    w_point[np.abs(stress) < min_stress_threshold] = 0.0
+                if min_strain_threshold > 0.0:
+                    w_point[strain < min_strain_threshold] = 0.0
 
                 # Assessment window: science window from DQV if available,
                 # otherwise fall back to the loading window

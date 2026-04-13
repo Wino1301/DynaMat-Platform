@@ -87,18 +87,6 @@ dyn:hasOutputActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue "softplus" ;
     rdfs:comment "Output layer activation function. Softplus enforces strictly positive stress predictions."@en .
 
-dyn:hasNetworkType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:PINNHyperparameterConfig ;
-    rdfs:range xsd:string ;
-    rdfs:label "Network Type"@en ;
-    gui:hasDisplayName "Network Type" ;
-    gui:hasFormGroup "Architecture" ;
-    gui:hasGroupOrder 1 ;
-    gui:hasDisplayOrder 5 ;
-    gui:hasValidValues "mlp,separable" ;
-    gui:hasDefaultValue "separable" ;
-    rdfs:comment "Network architecture: 'separable' (1D branches + coupling) or 'mlp' (single monolithic MLP). Separable is the default and recommended architecture."@en .
-
 #################################################################
 #    PINNHyperparameterConfig — Curriculum (groupOrder 2)
 #################################################################
@@ -279,7 +267,7 @@ dyn:hasLambdaPhysicsOff rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
     gui:hasDefaultValue 0.1 ;
-    rdfs:comment "Weight for off-trajectory NN-to-JC regularization (Phase 3 only). Regularizes NN toward JC's smooth form where data doesn't constrain it."@en .
+    rdfs:comment "Weight for off-trajectory NN-to-JC regularization. Ramps linearly with lambda_phys and lambda_jc_direct during Phase 2, held at full weight in Phase 3. Regularizes the NN toward JC's smooth form in (ε, ε̇, T*) regions unreached by real test trajectories."@en .
 
 dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
@@ -329,6 +317,17 @@ dyn:hasCollocationEarlyFraction rdf:type owl:DatatypeProperty, owl:FunctionalPro
     gui:hasDefaultValue 0.5 ;
     rdfs:comment "Fraction of collocation points concentrated in the early strain region."@en .
 
+dyn:hasOnTrajectoryResampleInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "On-Trajectory Resample Interval"@en ;
+    gui:hasDisplayName "On-Trajectory Resample Interval" ;
+    gui:hasFormGroup "Collocation" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 4 ;
+    gui:hasDefaultValue 0 ;
+    rdfs:comment "Epoch interval for redrawing on-trajectory collocation points along the loading window. 0 = fixed at init; N > 0 = resample every N epochs whenever L_phys is active (Phase 2+)."@en .
+
 dyn:hasOffTrajectoryNPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:integer ;
@@ -336,9 +335,20 @@ dyn:hasOffTrajectoryNPoints rdf:type owl:DatatypeProperty, owl:FunctionalPropert
     gui:hasDisplayName "Off-Trajectory Points" ;
     gui:hasFormGroup "Collocation" ;
     gui:hasGroupOrder 6 ;
-    gui:hasDisplayOrder 4 ;
+    gui:hasDisplayOrder 5 ;
     gui:hasDefaultValue 5000 ;
     rdfs:comment "Number of independent (eps, edot, T*) draws for off-trajectory NN surface regularization."@en .
+
+dyn:hasOffTrajectoryResampleInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Off-Trajectory Resample Interval"@en ;
+    gui:hasDisplayName "Off-Trajectory Resample Interval" ;
+    gui:hasFormGroup "Collocation" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 6 ;
+    gui:hasDefaultValue 0 ;
+    rdfs:comment "Epoch interval for redrawing off-trajectory (ε, ε̇, T*) collocation points within the data bounding box. 0 = fixed at init; N > 0 = resample every N epochs whenever L_phys_off is active (Phase 2+)."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Convergence (groupOrder 7)

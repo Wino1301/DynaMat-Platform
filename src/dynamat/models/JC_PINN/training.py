@@ -424,16 +424,10 @@ class JCPINNTrainer:
         self._total_data_points = 0
 
         for test in self.dataset.tests:
+            # w_point is authored by the loader from the CalibrationConfig
+            # data-window gates (stress_drop_fraction, min_stress_threshold,
+            # min_strain_threshold).  Consumed as-is here — no re-gating.
             w = test.w_point.copy()
-
-            # Zero out Tukey weight where stress is below threshold
-            if self.cfg.min_stress_threshold > 0:
-                below = np.abs(test.stress) < self.cfg.min_stress_threshold
-                w[below] = 0.0
-
-            # Zero out Tukey weight in elastic regime (ε < min_strain_threshold)
-            if self.cfg.min_strain_threshold > 0:
-                w[test.strain < self.cfg.min_strain_threshold] = 0.0
 
             # Specimen volume (for energy loss V_s scaling)
             V_s = test.specimen_volume_m3 if test.specimen_volume_m3 else 1.0
