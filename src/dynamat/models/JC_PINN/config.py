@@ -42,6 +42,7 @@ class TrainingConfig:
     collocation_ratio: float = 1.0   # Points per test relative to test length
     collocation_early_strain: float = 0.20   # Upper bound of early dense-sampling region
     collocation_early_frac: float = 0.50     # Fraction of points in early region
+    on_trajectory_resample_interval: int = 0  # 0 = fixed at init; N > 0 = resample every N epochs
 
     # Off-trajectory collocation — independent (ε, ε̇, T*) draws for NN surface
     off_trajectory_n_points: int = 5000  # Number of off-trajectory collocation points

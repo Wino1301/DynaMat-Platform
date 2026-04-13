@@ -86,7 +86,7 @@ class EnsemblePredictor:
     Args:
         dataset: CalibrationDataset from the loader.
         checkpoint_dirs: Paths to seed output directories.  Each must contain
-            a ``checkpoint.pt`` file (or specify ``checkpoint_name``).
+            a ``checkpoint_final.pt`` file (or specify ``checkpoint_name``).
         config: TrainingConfig for architecture reconstruction.  If None,
             architecture is read from each checkpoint.
         device: Torch device string.
@@ -99,7 +99,7 @@ class EnsemblePredictor:
         checkpoint_dirs: List[Path],
         config: Optional[TrainingConfig] = None,
         device: str = "cpu",
-        checkpoint_name: str = "checkpoint.pt",
+        checkpoint_name: str = "checkpoint_final.pt",
     ):
         self.dataset = dataset
         self.checkpoint_dirs = [Path(d) for d in checkpoint_dirs]

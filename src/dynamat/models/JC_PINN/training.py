@@ -144,8 +144,15 @@ class JCPINNTrainer:
             lambdas = self._get_lambdas(epoch, phase)
             lr = self._get_lr(epoch, phase)
 
+            # Resample on-trajectory collocation when enabled and due.
+            # Only relevant while L_phys is active (Phase 2 ramp onward).
+            on_resample_iv = self.cfg.on_trajectory_resample_interval
+            if (on_resample_iv > 0 and epoch > 0 and lambdas["phys"] > 0
+                    and epoch % on_resample_iv == 0):
+                self._sample_on_trajectory(log=False)
+
             # Resample off-trajectory collocation when enabled and due.
-            # Only relevant while L_phys_off is active (Phase 3).
+            # Only relevant while L_phys_off is active (Phase 2 ramp onward).
             resample_iv = self.cfg.off_trajectory_resample_interval
             if (resample_iv > 0 and epoch > 0 and lambdas["phys_off"] > 0
                     and epoch % resample_iv == 0):
@@ -185,7 +192,7 @@ class JCPINNTrainer:
                 sigma_jc_vw = self.jc_layer(self._vw_strain, self._vw_rate, self._vw_Tstar)
                 L_jc_direct = compute_jc_direct_loss(sigma_jc_vw, self._vw_stress)
 
-            # --- Off-trajectory NN→JC regularization (Phase 3) ---
+            # --- Off-trajectory NN→JC regularization (Phase 2 ramp onward) ---
             # Grads flow to NN only (JC detached) — NN learns to match JC
             # where data doesn't constrain it, improving surface predictions.
             L_phys_off = torch.tensor(0.0, device=self.device)
@@ -374,13 +381,14 @@ class JCPINNTrainer:
         lam = {"data": 1.0, "phys": 0.0, "jc_direct": 0.0,
                "phys_off": 0.0, "bound": 0.0}
         if phase >= 2:
-            # Linear ramp from 0 → λ_max
+            # Linear ramp from 0 → λ_max across Phase 2
             progress = min(
                 (epoch - self.cfg.phase2_start) / max(self.cfg.phase3_start - self.cfg.phase2_start, 1),
                 1.0,
             )
             lam["phys"] = progress * self.cfg.lambda_phys
             lam["jc_direct"] = progress * self.cfg.lambda_jc_direct
+            lam["phys_off"] = progress * self.cfg.lambda_phys_off
             # Soft-wall bound penalty (active from Phase 2)
             lam["bound"] = self.cfg.lambda_bound
         if phase >= 3:
@@ -488,70 +496,8 @@ class JCPINNTrainer:
 
         logger.info(f"Valid-window data for L_jc_direct: {len(self._vw_strain)} points")
 
-        # On-trajectory collocation: interpolate along each test's loading
-        # window (time → ε, ε̇, T*) with skewed early sampling.
-        all_col_eps, all_col_edot, all_col_Tstar = [], [], []
-        early_strain = self.cfg.collocation_early_strain
-        early_frac = self.cfg.collocation_early_frac
-
-        for i, td in enumerate(self._test_tensors):
-            test = self.dataset.tests[i]
-            n_col = max(1, int(self.cfg.collocation_ratio * td["strain"].shape[0]))
-
-            strain_np = td["strain"].cpu().numpy()
-            time_np = td["time"].cpu().numpy()
-            edot_np = td["strain_rate"].cpu().numpy()
-            Tstar_np = td["T_star"].cpu().numpy()
-
-            # Use loading window boundaries from the loader
-            i_start = test.loading_start
-            i_end = test.loading_end
-            if i_end - i_start < 2:
-                continue
-            t_start = time_np[i_start]
-            t_end = time_np[i_end]
-
-            # Find time at early_strain boundary within loading window
-            eps_in_window = strain_np[i_start:i_end + 1]
-            early_target = min(early_strain, eps_in_window.max())
-            early_idx = np.where(strain_np >= early_target)[0]
-            if len(early_idx) > 0 and time_np[early_idx[0]] > t_start:
-                t_early = min(time_np[early_idx[0]], t_end)
-            else:
-                t_early = t_start + (t_end - t_start) * 0.3
-
-            # Early region: uniform in [t_start, t_early]
-            n_early = max(1, int(early_frac * n_col))
-            n_later = max(1, n_col - n_early)
-            t_early_samples = np.random.uniform(t_start, t_early, n_early)
-
-            # Later region: normal distribution centered in [t_early, t_end]
-            t_mid = (t_early + t_end) / 2
-            t_std = max((t_end - t_early) / 3, 1e-10)
-            t_later_samples = np.clip(
-                np.random.normal(t_mid, t_std, n_later), t_early, t_end,
-            )
-
-            t_samples = np.concatenate([t_early_samples, t_later_samples])
-
-            # Interpolate (ε, ε̇, T*) along the test trajectory
-            col_eps = np.interp(t_samples, time_np, strain_np)
-            col_edot = np.interp(t_samples, time_np, edot_np)
-            col_Tstar = np.interp(t_samples, time_np, Tstar_np)
-
-            all_col_eps.append(torch.tensor(col_eps, dtype=torch.float32, device=self.device))
-            all_col_edot.append(torch.tensor(col_edot, dtype=torch.float32, device=self.device))
-            all_col_Tstar.append(torch.tensor(col_Tstar, dtype=torch.float32, device=self.device))
-
-        self._col_eps = torch.cat(all_col_eps)
-        self._col_edot = torch.cat(all_col_edot)
-        self._col_Tstar = torch.cat(all_col_Tstar)
-
-        logger.info(
-            f"On-trajectory collocation: {len(self._col_eps)} points, "
-            f"loading window, "
-            f"early [0–{early_strain}] {early_frac:.0%}, {len(self._test_tensors)} tests"
-        )
+        # On-trajectory collocation — initial draw.
+        self._sample_on_trajectory(log=True)
 
         # Off-trajectory collocation: independent (ε, ε̇, T*) draws for
         # NN surface regularization. Sampled uniformly within the data
@@ -569,6 +515,78 @@ class JCPINNTrainer:
         self._off_Tstar_range = (float(all_Ts.min()), float(all_Ts.max()))
 
         self._sample_off_trajectory(log=True)
+
+    def _sample_on_trajectory(self, log: bool = False):
+        """Draw a fresh batch of on-trajectory collocation points.
+
+        Interpolates along each test's loading window (time → ε, ε̇, T*) with
+        skewed early sampling (uniform in early region, normal-centered later).
+        Tensors are assigned to self._col_eps/edot/Tstar.
+
+        Args:
+            log: If True, emit an INFO log line (used at init only).
+        """
+        all_col_eps, all_col_edot, all_col_Tstar = [], [], []
+        early_strain = self.cfg.collocation_early_strain
+        early_frac = self.cfg.collocation_early_frac
+
+        for i, td in enumerate(self._test_tensors):
+            test = self.dataset.tests[i]
+            n_col = max(1, int(self.cfg.collocation_ratio * td["strain"].shape[0]))
+
+            strain_np = td["strain"].cpu().numpy()
+            time_np = td["time"].cpu().numpy()
+            edot_np = td["strain_rate"].cpu().numpy()
+            Tstar_np = td["T_star"].cpu().numpy()
+
+            i_start = test.loading_start
+            i_end = test.loading_end
+            if i_end - i_start < 2:
+                continue
+            t_start = time_np[i_start]
+            t_end = time_np[i_end]
+
+            eps_in_window = strain_np[i_start:i_end + 1]
+            early_target = min(early_strain, eps_in_window.max())
+            early_idx = np.where(strain_np >= early_target)[0]
+            if len(early_idx) > 0 and time_np[early_idx[0]] > t_start:
+                t_early = min(time_np[early_idx[0]], t_end)
+            else:
+                t_early = t_start + (t_end - t_start) * 0.3
+
+            n_early = max(1, int(early_frac * n_col))
+            n_later = max(1, n_col - n_early)
+            t_early_samples = np.random.uniform(t_start, t_early, n_early)
+
+            t_mid = (t_early + t_end) / 2
+            t_std = max((t_end - t_early) / 3, 1e-10)
+            t_later_samples = np.clip(
+                np.random.normal(t_mid, t_std, n_later), t_early, t_end,
+            )
+
+            t_samples = np.concatenate([t_early_samples, t_later_samples])
+
+            col_eps = np.interp(t_samples, time_np, strain_np)
+            col_edot = np.interp(t_samples, time_np, edot_np)
+            col_Tstar = np.interp(t_samples, time_np, Tstar_np)
+
+            all_col_eps.append(torch.tensor(col_eps, dtype=torch.float32, device=self.device))
+            all_col_edot.append(torch.tensor(col_edot, dtype=torch.float32, device=self.device))
+            all_col_Tstar.append(torch.tensor(col_Tstar, dtype=torch.float32, device=self.device))
+
+        self._col_eps = torch.cat(all_col_eps)
+        self._col_edot = torch.cat(all_col_edot)
+        self._col_Tstar = torch.cat(all_col_Tstar)
+
+        if log:
+            interval = self.cfg.on_trajectory_resample_interval
+            mode = f"resample every {interval} epochs" if interval > 0 else "fixed"
+            logger.info(
+                f"On-trajectory collocation: {len(self._col_eps)} points, "
+                f"loading window, "
+                f"early [0–{early_strain}] {early_frac:.0%}, "
+                f"{len(self._test_tensors)} tests, mode={mode}"
+            )
 
     def _sample_off_trajectory(self, log: bool = False):
         """Draw a fresh batch of off-trajectory collocation points.

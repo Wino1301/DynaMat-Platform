@@ -10,22 +10,37 @@ logger = logging.getLogger(__name__)
 
 
 class HessianUncertainty:
-    """Compute standard errors via profile-likelihood Hessian.
+    """Compute standard errors via Gauss-Newton Hessian of the profile loss.
 
-    Profile loss: L_profile(θ) = MSE(σ_JC(θ), σ_obs)
-    evaluated at valid-window data points against observed stress.
+    Profile residuals: r_i(δ) = σ_JC_i(δ) - σ_obs_i
+    Profile loss:      L(δ) = (1/N) Σ r_i²
 
-    Hessian → Covariance → SE:
-        s² = L_profile(θ*) / (N − 5)
-        Cov = s² · H⁻¹
-        SE = √diag(Cov)
+    Gauss-Newton Hessian (always positive semi-definite):
+        H_GN = (2/N) · J^T · J       where J[i,k] = ∂r_i/∂δ_k
+    Covariance / SE (δ-space):
+        s² = L(δ*) / (N − 5)
+        Cov_δ = s² · H_GN⁺           (pinv for degenerate directions)
+        SE_δ  = √diag(Cov_δ)
+    Chain rule to θ-space through the sigmoid bound transform:
+        ∂θ/∂δ = (θ_max - θ_min) · σ(δ) · (1 - σ(δ))
 
-    The Hessian is always computed on CPU in float64 to avoid CUDA
-    numerical issues with ``torch.pow`` in the second backward pass.
+    Why Gauss-Newton (not the true Hessian): training minimizes a joint
+    loss (data, phys, bound, ...), so δ* is not a stationary point of the
+    profile loss alone. The true ∂²L/∂δ² at a non-stationary point can be
+    indefinite, yielding negative covariance diagonals that get clipped to
+    zero. J^T J is PSD by construction and gives meaningful SEs even when
+    the profile and joint optima disagree.
+
+    Directions truly unidentifiable by the data (e.g. ``m`` when T* is
+    small across all tests) surface as very large SE or large correlation,
+    not as zeros — exactly the desired diagnostic behaviour.
+
+    Computed on CPU in float64 to avoid CUDA float32 autograd issues with
+    ``torch.pow`` near singular inputs.
 
     Args:
         jc_layer: Trained JCParameterLayer.
-        device: Torch device (used for profile loss only; Hessian runs on CPU).
+        device: Torch device (used for profile loss only; H runs on CPU).
     """
 
     def __init__(self, jc_layer, device="cpu", **kwargs):
@@ -97,32 +112,36 @@ class HessianUncertainty:
         theta_max = self.jc_layer.theta_max.cpu().double()
         edot_ref = self.jc_layer.edot_ref
 
-        # Compute Hessian at current δ* using inline JC (preserves autograd graph)
+        # Gauss-Newton Hessian: H ≈ (2/N) · J^T · J, where
+        # J[i,k] = ∂σ_JC_i/∂δ_k is the Jacobian of the JC prediction w.r.t.
+        # the unconstrained delta parameters.  Always PSD, numerically
+        # stable, and independent of whether δ* is a stationary point of
+        # the profile loss.
         delta_star = self.jc_layer.delta.data.cpu().double().clone().requires_grad_(True)
 
-        def loss_fn(d):
+        def predict_fn(d):
             theta = theta_min + (theta_max - theta_min) * torch.sigmoid(d)
             A, B, n, C, m = theta[0], theta[1], theta[2], theta[3], theta[4]
             hardening = A + B * torch.pow(eps_safe, n)
             rate = 1.0 + C * torch.log(edot_safe / edot_ref)
             thermal = 1.0 - torch.pow(Tstar_safe, m)
-            sigma_jc = hardening * rate * thermal
-            return torch.mean((target_cpu - sigma_jc) ** 2)
+            return hardening * rate * thermal  # (M,)
 
         try:
-            H = torch.autograd.functional.hessian(loss_fn, delta_star)
-            H = H.detach().numpy()
+            J = torch.autograd.functional.jacobian(predict_fn, delta_star)
+            J = J.detach().numpy()
         except (RuntimeError, ValueError) as e:
-            logger.warning(f"Hessian computation failed: {e}", exc_info=True)
-            return self._empty_result(reason=f"hessian_failed: {e}")
+            logger.warning(f"Jacobian computation failed: {e}", exc_info=True)
+            return self._empty_result(reason=f"jacobian_failed: {e}")
 
-        # Check for NaN/Inf in Hessian
-        if np.any(np.isnan(H)) or np.any(np.isinf(H)):
+        if np.any(np.isnan(J)) or np.any(np.isinf(J)):
             logger.warning(
-                f"Hessian contains NaN/Inf (diag={np.diag(H)}). "
-                "Returning empty result."
+                "Jacobian contains NaN/Inf. Returning empty result."
             )
-            return self._empty_result(reason="hessian_nan_inf")
+            return self._empty_result(reason="jacobian_nan_inf")
+
+        N_h = J.shape[0]
+        H = (2.0 / N_h) * (J.T @ J)
 
         # Profile loss at optimum (full data, on original device)
         with torch.no_grad():
@@ -134,16 +153,31 @@ class HessianUncertainty:
         dof = max(n_pts - p, 1)
         s2 = L_star / dof
 
-        # Covariance = s² · H⁻¹
+        # Covariance = s² · H⁻¹.  For unidentifiable directions (near-null
+        # eigenvalues of J^T J), naive pinv crushes SE to zero — the
+        # opposite of the desired signal.  Apply ridge regularization
+        # proportional to the largest eigenvalue so null directions become
+        # large finite SEs that loudly flag the unidentifiability.
+        eigvals = np.linalg.eigvalsh(H)          # ascending, all ≥ 0 for PSD H
+        lam_max = float(eigvals[-1])
+        rcond = 1e-10
+        ridge = rcond * lam_max
+        rank = int(np.sum(eigvals > ridge))
         try:
-            H_inv = np.linalg.inv(H)
-            Cov = s2 * H_inv
+            H_inv = np.linalg.inv(H + ridge * np.eye(5))
         except np.linalg.LinAlgError:
-            logger.warning("Hessian is singular — using pseudo-inverse")
-            H_inv = np.linalg.pinv(H)
-            Cov = s2 * H_inv
+            logger.warning("Ridge-regularized Hessian still singular — using pinv")
+            H_inv = np.linalg.pinv(H + ridge * np.eye(5))
+        Cov = s2 * H_inv
 
-        # Standard errors
+        if rank < 5:
+            logger.info(
+                f"Gauss-Newton H rank-deficient: rank={rank}/5, "
+                f"eigvals={eigvals}, λ_max={lam_max:.3e}. "
+                f"Unidentifiable directions will show large SE."
+            )
+
+        # Standard errors (all PSD → non-negative by construction; floor as safety)
         diag_cov = np.diag(Cov)
         se_raw = np.sqrt(np.maximum(diag_cov, 0.0))
 
@@ -179,7 +213,7 @@ class HessianUncertainty:
             flag_m = "identified"
 
         logger.info(
-            f"Hessian: cond={np.linalg.cond(H):.2e}, "
+            f"Gauss-Newton H: rank={rank}/5, cond={np.linalg.cond(H):.2e}, "
             f"diag={np.diag(H)}, "
             f"SE(θ)={[f'{v:.4f}' for v in se_theta]}"
         )
@@ -188,6 +222,8 @@ class HessianUncertainty:
             "standard_errors": standard_errors,
             "covariance_matrix": Cov,
             "correlation_matrix": R,
+            "hessian_rank": rank,
+            "hessian_eigvals": eigvals.tolist(),
             "profile_loss": L_star,
             "identifiability_flag_m": flag_m,
         }
