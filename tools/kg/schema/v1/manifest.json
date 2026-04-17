@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Knowledge Graph Manifest",
+  "description": "Build metadata for a knowledge graph layer",
+  "type": "object",
+  "required": ["schema_version", "built_at", "git_sha", "layers"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "built_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "git_sha": {
+      "type": "string"
+    },
+    "layers": {
+      "type": "object",
+      "description": "Per-layer build metadata",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "built_at": { "type": "string", "format": "date-time" },
+          "git_sha": { "type": "string" },
+          "node_count": { "type": "integer" },
+          "edge_count": { "type": "integer" },
+          "source_files_scanned": { "type": "integer" },
+          "extractor": { "type": "string" }
+        }
+      }
+    }
+  }
+}

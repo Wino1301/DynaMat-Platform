@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Code Graph Node",
+  "description": "A node in the code knowledge graph layer (modules, classes, functions, methods)",
+  "type": "object",
+  "required": ["id", "node_type", "label", "source_file"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "code:{relative_path}:{line}:{symbol_name}"
+    },
+    "label": {
+      "type": "string",
+      "description": "Symbol name"
+    },
+    "node_type": {
+      "type": "string",
+      "enum": ["module", "class", "function", "method", "variable"],
+      "description": "Code construct type"
+    },
+    "source_file": {
+      "type": "string",
+      "description": "Relative file path"
+    },
+    "line": {
+      "type": "integer",
+      "description": "Line number of definition"
+    },
+    "docstring": {
+      "type": "string",
+      "description": "First line of docstring if present"
+    },
+    "signature": {
+      "type": "string",
+      "description": "Function/method signature"
+    }
+  }
+}

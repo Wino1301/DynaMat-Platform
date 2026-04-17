@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ontology Graph Node",
+  "description": "A node in the ontology knowledge graph layer (classes, properties, shapes, individuals)",
+  "type": "object",
+  "required": ["id", "node_type", "label"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Full URI (e.g. https://dynamat.utep.edu/ontology#Specimen)"
+    },
+    "prefixed": {
+      "type": "string",
+      "description": "Prefixed form for display (e.g. dyn:Specimen)"
+    },
+    "label": {
+      "type": "string",
+      "description": "Human-readable label"
+    },
+    "node_type": {
+      "type": "string",
+      "enum": ["class", "object_property", "datatype_property", "functional_property", "shape", "individual"],
+      "description": "Ontology construct type"
+    },
+    "description": {
+      "type": "string",
+      "description": "rdfs:comment or similar documentation"
+    },
+    "source_file": {
+      "type": "string",
+      "description": "TTL file where this node is primarily defined"
+    },
+    "gui_annotations": {
+      "type": "object",
+      "description": "GUI-related annotations (display_name, form_group, display_order, group_order, widget_type)",
+      "properties": {
+        "display_name": { "type": "string" },
+        "form_group": { "type": "string" },
+        "display_order": { "type": "integer" },
+        "group_order": { "type": "integer" },
+        "widget_type": { "type": "string" }
+      }
+    },
+    "measurement": {
+      "type": "object",
+      "description": "Measurement metadata for QuantityValue properties",
+      "properties": {
+        "quantity_kind": { "type": "string" },
+        "default_unit": { "type": "string" },
+        "compatible_units": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "uri": { "type": "string" },
+              "symbol": { "type": "string" },
+              "label": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "domain": {
+      "type": "string",
+      "description": "rdfs:domain URI (for properties)"
+    },
+    "range": {
+      "type": "string",
+      "description": "rdfs:range URI (for properties)"
+    },
+    "data_type": {
+      "type": "string",
+      "description": "XSD data type for datatype properties"
+    },
+    "is_required": {
+      "type": "boolean"
+    },
+    "is_functional": {
+      "type": "boolean"
+    },
+    "parent_classes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "rdfs:subClassOf URIs (for classes)"
+    },
+    "rdf_types": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "rdf:type URIs (for individuals)"
+    },
+    "valid_values": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Enumerated valid values (for properties with restricted ranges)"
+    },
+    "shape_target": {
+      "type": "string",
+      "description": "sh:targetClass URI (for shapes)"
+    },
+    "shape_constraints": {
+      "type": "array",
+      "items": { "type": "object" },
+      "description": "SHACL constraint summaries (for shapes)"
+    }
+  }
+}

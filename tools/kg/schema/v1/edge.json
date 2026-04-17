@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Knowledge Graph Edge",
+  "description": "An edge in any layer of the federated knowledge graph",
+  "type": "object",
+  "required": ["source", "target", "relation"],
+  "properties": {
+    "source": {
+      "type": "string",
+      "description": "Source node ID"
+    },
+    "target": {
+      "type": "string",
+      "description": "Target node ID"
+    },
+    "relation": {
+      "type": "string",
+      "description": "Edge type from controlled vocabulary"
+    },
+    "confidence": {
+      "type": "string",
+      "enum": ["EXTRACTED", "INFERRED"],
+      "description": "How the edge was determined"
+    },
+    "source_file": {
+      "type": "string",
+      "description": "File where this relationship is defined"
+    },
+    "source_location": {
+      "type": "string",
+      "description": "Line number or section reference"
+    }
+  }
+}

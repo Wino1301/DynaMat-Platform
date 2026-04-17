@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Docs Graph Node",
+  "description": "A node in the documentation knowledge graph layer (entities, communities)",
+  "type": "object",
+  "required": ["id", "node_type", "label"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "doc:{file}#{section}:{entity_slug} or doc:community:{id}"
+    },
+    "label": {
+      "type": "string",
+      "description": "Entity name or community title"
+    },
+    "node_type": {
+      "type": "string",
+      "enum": ["entity", "community"],
+      "description": "Document construct type"
+    },
+    "entity_type": {
+      "type": "string",
+      "description": "Semantic type from controlled vocabulary (e.g. ontology_pattern, rdf_construct, module, workflow)"
+    },
+    "source_file": {
+      "type": "string",
+      "description": "Markdown file path"
+    },
+    "section": {
+      "type": "string",
+      "description": "Section heading where entity was extracted"
+    },
+    "line_range": {
+      "type": "array",
+      "items": { "type": "integer" },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "[start_line, end_line]"
+    },
+    "description": {
+      "type": "string",
+      "description": "Entity description or community summary"
+    },
+    "member_count": {
+      "type": "integer",
+      "description": "Number of member entities (for community nodes)"
+    }
+  }
+}
