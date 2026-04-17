@@ -270,6 +270,114 @@ class KGQuery:
         return result
 
     # ------------------------------------------------------------------
+    # search — fuzzy text search across all layers
+    # ------------------------------------------------------------------
+    def search(self, term: str, limit: int = 20) -> Dict[str, Any]:
+        term_lower = term.lower()
+        result: Dict[str, Any] = {"query": term, "matches": []}
+
+        if self._staleness_warning:
+            result["warning"] = self._staleness_warning
+
+        for layer_name, layer in [
+            ("ontology", self._ontology),
+            ("code", self._code),
+            ("docs", self._docs),
+        ]:
+            if not layer:
+                continue
+            for node in layer.get("nodes", []):
+                label = (node.get("label") or "").lower()
+                desc = (node.get("description") or node.get("docstring") or "").lower()
+                nid = (node.get("id") or "").lower()
+                if term_lower in label or term_lower in desc or term_lower in nid:
+                    result["matches"].append({
+                        "layer": layer_name,
+                        "id": shorten_uri(node.get("id", "")),
+                        "label": node.get("label"),
+                        "node_type": node.get("node_type"),
+                        "source_file": node.get("source_file", ""),
+                    })
+
+        result["matches"] = result["matches"][:limit]
+        result["match_count"] = len(result["matches"])
+        return result
+
+    # ------------------------------------------------------------------
+    # callers — who calls/references a code symbol (SCIP layer)
+    # ------------------------------------------------------------------
+    def callers(self, symbol_name: str) -> Dict[str, Any]:
+        result: Dict[str, Any] = {"query": symbol_name, "definitions": [], "references": []}
+
+        if self._staleness_warning:
+            result["warning"] = self._staleness_warning
+
+        if not self._code:
+            result["error"] = "code_graph.json not loaded"
+            return result
+
+        name_lower = symbol_name.lower()
+        target_ids = []
+        for node in self._code.get("nodes", []):
+            label = (node.get("label") or "").lower()
+            if name_lower == label or name_lower in label:
+                target_ids.append(node["id"])
+                result["definitions"].append({
+                    "id": node["id"],
+                    "label": node.get("label"),
+                    "node_type": node.get("node_type"),
+                    "source_file": node.get("source_file"),
+                    "line": node.get("line"),
+                })
+
+        target_set = set(target_ids)
+        for edge in self._code.get("edges", []):
+            if edge.get("target") in target_set:
+                result["references"].append({
+                    "file": edge.get("source_file"),
+                    "line": edge.get("source_location"),
+                    "relation": edge.get("relation"),
+                })
+
+        result["reference_count"] = len(result["references"])
+        return result
+
+    # ------------------------------------------------------------------
+    # properties — list properties for an ontology class
+    # ------------------------------------------------------------------
+    def properties(self, class_uri: str) -> Dict[str, Any]:
+        full_uri = expand_uri(class_uri)
+        result: Dict[str, Any] = {"uri": full_uri, "prefixed": shorten_uri(full_uri), "properties": []}
+
+        if self._staleness_warning:
+            result["warning"] = self._staleness_warning
+
+        for e in self._ont_edges():
+            if e["target"] == full_uri and e["relation"] == "has_domain":
+                prop_node = next(
+                    (n for n in self._ont_nodes() if n["id"] == e["source"]),
+                    None,
+                )
+                if prop_node:
+                    entry: Dict[str, Any] = {
+                        "uri": shorten_uri(prop_node["id"]),
+                        "label": prop_node.get("label"),
+                        "type": prop_node.get("node_type"),
+                        "range": shorten_uri(prop_node["range"]) if prop_node.get("range") else None,
+                    }
+                    if prop_node.get("gui_annotations"):
+                        gui = prop_node["gui_annotations"]
+                        entry["group"] = gui.get("form_group")
+                        entry["display"] = gui.get("display_name")
+                    if prop_node.get("measurement"):
+                        entry["unit"] = prop_node["measurement"].get("default_unit")
+                    result["properties"].append(entry)
+
+        result["properties"].sort(key=lambda p: (p.get("group", ""), p.get("display", "")))
+        result["count"] = len(result["properties"])
+        return result
+
+    # ------------------------------------------------------------------
     # summary — quick stats about loaded layers
     # ------------------------------------------------------------------
     def summary(self) -> Dict[str, Any]:
