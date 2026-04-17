@@ -76,9 +76,9 @@ class KFileExporter:
                     if coord not in grid_to_node:
                         grid_to_node[coord] = node_id
                         node_dict[node_id] = (
-                            coord[0] * scale,
-                            coord[1] * scale,
-                            coord[2] * scale,
+                            coord[0] * scale[0],
+                            coord[1] * scale[1],
+                            coord[2] * scale[2],
                         )
                         node_id += 1
                     corner_ids.append(grid_to_node[coord])

@@ -15,7 +15,12 @@ class LatticeConfig:
     topology_type: str = "gyroid"
     n_cells: Tuple[float, float, float] = (4.0, 4.0, 4.0)
     resolution: int = 30
-    cell_size_mm: float = 1.0
+    cell_lengths_mm: Tuple[float, float, float] = (1.0, 1.0, 1.0)
+
+    # --- Crystal transforms ---
+    beta_deg: float = 90.0
+    orientation_hkl: Optional[Tuple[int, int, int]] = None
+    origin_offset_frac: Tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     # --- TPMS-specific ---
     thickness: float = 1.5
@@ -42,9 +47,11 @@ class LatticeConfig:
     seed: int = 42
 
     @property
-    def voxel_to_mm(self) -> float:
-        """Scale factor converting voxel indices to mm."""
-        return self.cell_size_mm / self.resolution
+    def voxel_to_mm(self) -> Tuple[float, float, float]:
+        """Per-axis scale factors converting voxel indices to mm."""
+        a, b, c = self.cell_lengths_mm
+        r = self.resolution
+        return (a / r, b / r, c / r)
 
     @property
     def rod_thickness_voxels(self) -> int:
@@ -58,18 +65,20 @@ class LatticeConfig:
 
     @property
     def cylinder_radius_voxels(self) -> float:
-        """Cylinder radius in voxel units."""
-        return self.cylinder_radius_mm / self.voxel_to_mm
+        """Cylinder radius in voxel units (conservative: uses min XY scale)."""
+        scale_xy = min(self.voxel_to_mm[0], self.voxel_to_mm[1])
+        return self.cylinder_radius_mm / scale_xy
 
     @property
     def outer_ring_thickness_voxels(self) -> int:
         """Outer ring thickness in voxel units."""
-        return max(1, int(self.outer_ring_thickness_mm / self.voxel_to_mm))
+        scale_xy = min(self.voxel_to_mm[0], self.voxel_to_mm[1])
+        return max(1, int(self.outer_ring_thickness_mm / scale_xy))
 
     @property
     def ring_extension_voxels(self) -> int:
-        """Ring extension distance in voxel units."""
-        return max(1, int(self.ring_extension_mm / self.voxel_to_mm))
+        """Ring extension distance in voxel units (Z-axis)."""
+        return max(1, int(self.ring_extension_mm / self.voxel_to_mm[2]))
 
 
 @dataclass

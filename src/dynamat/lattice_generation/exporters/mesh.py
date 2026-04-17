@@ -71,7 +71,7 @@ class MeshExporter:
 
             voxel_grid = trimesh.voxel.VoxelGrid(mask)
             mesh = voxel_grid.marching_cubes
-            mesh.vertices *= scale
+            mesh.vertices *= np.array(scale)
 
             out_path = output_dir / f"{base_name}_{phase_name}.{fmt}"
             mesh.export(str(out_path))

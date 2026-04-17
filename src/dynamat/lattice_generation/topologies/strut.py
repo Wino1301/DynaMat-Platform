@@ -2,14 +2,23 @@
 
 Refactored from ref/scripts/sc_structure_gen.py and ref/scripts/svl_functions.py.
 The 3-lattice interface trick is encapsulated inside get_interface_mask().
+
+Supports non-cubic cells, monoclinic shear, crystal orientation, and
+origin offsets via transform-based cell placement.
 """
 
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from itertools import product as _product
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from dynamat.lattice_generation.topologies.base import TopologyBase
+from dynamat.lattice_generation.transforms import (
+    build_total_transform,
+    compute_build_shape,
+    compute_crop_slices,
+    compute_n_build,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -114,16 +123,15 @@ def _add_rod_voxels(
 
 
 # ---------------------------------------------------------------------------
-# Unit cell definitions
+# Unit cell definitions (fractional coordinates, resolution-independent)
 # ---------------------------------------------------------------------------
 
-def _simple_cubic_cell(n: int) -> Dict[str, Any]:
-    """Simple cubic unit cell: 8 corner nodes, 12 edges."""
-    last = n - 1
+def _simple_cubic_cell() -> Dict[str, Any]:
+    """Simple cubic: 8 corner nodes, 12 edges."""
     return {
         "nodes": [
-            (0, 0, 0), (0, 0, last), (0, last, 0), (0, last, last),
-            (last, 0, 0), (last, 0, last), (last, last, 0), (last, last, last),
+            (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
+            (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
         ],
         "connections": [
             (0, 1), (0, 2), (0, 4),
@@ -137,74 +145,135 @@ def _simple_cubic_cell(n: int) -> Dict[str, Any]:
     }
 
 
+def _monoclinic_p_cell() -> Dict[str, Any]:
+    """Primitive monoclinic: same topology as simple cubic.
+
+    The shear comes from beta_deg in the basis matrix, not from node
+    positions.  Defined separately for clarity and future extensibility.
+    """
+    return _simple_cubic_cell()
+
+
+def _monoclinic_c_cell() -> Dict[str, Any]:
+    """Base-centered monoclinic: 8 corners + 2 ab-face centers.
+
+    C-centering places additional lattice points at the center of the
+    top and bottom ab faces, connected to the four surrounding corners
+    and to each other.
+    """
+    return {
+        "nodes": [
+            # z=0 face corners
+            (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
+            # z=1 face corners
+            (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
+            # C-center: bottom ab-face
+            (0.5, 0.5, 0),
+            # C-center: top ab-face
+            (0.5, 0.5, 1),
+        ],
+        "connections": [
+            # 12 cube edges
+            (0, 1), (0, 2), (0, 4),
+            (1, 3), (1, 5),
+            (2, 3), (2, 6),
+            (3, 7),
+            (4, 5), (4, 6),
+            (5, 7),
+            (6, 7),
+            # bottom face-center to 4 corners
+            (8, 0), (8, 1), (8, 2), (8, 3),
+            # top face-center to 4 corners
+            (9, 4), (9, 5), (9, 6), (9, 7),
+            # vertical strut connecting face centers
+            (8, 9),
+        ],
+    }
+
+
 UNIT_CELLS: Dict[str, Any] = {
     "simple_cubic": _simple_cubic_cell,
+    "monoclinic_p": _monoclinic_p_cell,
+    "monoclinic_c": _monoclinic_c_cell,
 }
 
 
 # ---------------------------------------------------------------------------
-# Internal voxelization helpers
+# Transform-based voxelization
 # ---------------------------------------------------------------------------
 
-def _voxelize_single_cell(
-    cell: Dict[str, Any],
+def _frac_to_voxel(
+    frac: Tuple[float, float, float],
+    cell_index: Tuple[int, int, int],
+    origin_offset: Tuple[float, float, float],
     resolution: int,
+    M_total: np.ndarray,
+    grid_offset: np.ndarray,
+) -> Tuple[int, int, int]:
+    """Map a fractional node position to an integer voxel coordinate."""
+    fx, fy, fz = frac
+    ix, iy, iz = cell_index
+    ox, oy, oz = origin_offset
+    crystal = np.array([
+        (ix + fx + ox) * resolution,
+        (iy + fy + oy) * resolution,
+        (iz + fz + oz) * resolution,
+    ])
+    voxel = M_total @ crystal - grid_offset
+    return (int(round(voxel[0])), int(round(voxel[1])), int(round(voxel[2])))
+
+
+def _voxelize_with_transform(
+    cell: Dict[str, Any],
+    n_build: Tuple[int, int, int],
+    resolution: int,
+    M_total: np.ndarray,
+    build_shape: Tuple[int, int, int],
+    origin_offset: Tuple[float, float, float],
     rod_thickness: int,
     node_radius: int,
-    max_workers: int,
 ) -> np.ndarray:
-    """Voxelize a single unit cell into an (resolution,)*3 grid."""
-    grid = np.zeros((resolution, resolution, resolution), dtype=np.int8)
-    nodes = cell["nodes"]
+    """Place unit cells via the crystal transform into a voxel grid."""
+    grid = np.zeros(build_shape, dtype=np.int8)
+    nodes_frac = cell["nodes"]
     connections = cell["connections"]
     shape = grid.shape
 
-    if max_workers > 1:
-        with ProcessPoolExecutor(max_workers=max_workers) as pool:
-            # Nodes
-            node_futures = [
-                pool.submit(_add_node_voxels, pos, node_radius, shape)
-                for pos in nodes
-            ]
-            for fut in as_completed(node_futures):
-                for vx, vy, vz in fut.result():
+    # Compute grid offset: the minimum corner of the transformed space
+    extents = np.array([n * resolution for n in n_build], dtype=float)
+    from itertools import product as _prod
+    corners = np.array(list(_prod(*[[0, e] for e in extents])))
+    transformed = (M_total @ corners.T).T
+    grid_offset = transformed.min(axis=0)
+
+    for ix, iy, iz in _product(range(n_build[0]), range(n_build[1]),
+                                range(n_build[2])):
+        # Compute voxel positions for all nodes in this cell
+        voxel_positions = []
+        for frac in nodes_frac:
+            pos = _frac_to_voxel(
+                frac, (ix, iy, iz), origin_offset,
+                resolution, M_total, grid_offset,
+            )
+            voxel_positions.append(pos)
+
+            # Add node sphere
+            if node_radius > 0:
+                for vx, vy, vz in _add_node_voxels(pos, node_radius, shape):
                     grid[vx, vy, vz] = 1
-            # Rods
-            rod_futures = [
-                pool.submit(
-                    _add_rod_voxels,
-                    nodes[c[0]], nodes[c[1]], shape, rod_thickness,
-                )
-                for c in connections
-            ]
-            for fut in as_completed(rod_futures):
-                for vx, vy, vz in fut.result():
+
+        # Add rods between connected nodes
+        for n1, n2 in connections:
+            pos1 = voxel_positions[n1]
+            pos2 = voxel_positions[n2]
+            # Skip rods that are entirely out of bounds
+            if all(0 <= p < s for p, s in zip(pos1, shape)) or \
+               all(0 <= p < s for p, s in zip(pos2, shape)):
+                for vx, vy, vz in _add_rod_voxels(pos1, pos2, shape,
+                                                    rod_thickness):
                     grid[vx, vy, vz] = 1
-    else:
-        for pos in nodes:
-            for vx, vy, vz in _add_node_voxels(pos, node_radius, shape):
-                grid[vx, vy, vz] = 1
-        for c in connections:
-            for vx, vy, vz in _add_rod_voxels(
-                nodes[c[0]], nodes[c[1]], shape, rod_thickness,
-            ):
-                grid[vx, vy, vz] = 1
 
     return grid
-
-
-def _center_clip(
-    array: np.ndarray,
-    resolution: int,
-    n_cells: Tuple[float, float, float],
-) -> np.ndarray:
-    """Extract a centered sub-block for fractional cell counts."""
-    targets = [int(c * resolution) for c in n_cells]
-    slices = []
-    for dim, target in zip(array.shape, targets):
-        start = (dim - target) // 2
-        slices.append(slice(start, start + target))
-    return array[slices[0], slices[1], slices[2]]
 
 
 # ---------------------------------------------------------------------------
@@ -214,8 +283,9 @@ def _center_clip(
 class StrutTopology(TopologyBase):
     """Strut-based lattice topology (voxelized node-edge graph).
 
-    Supported unit cells: simple_cubic.
-    Extensible via *custom_cell* dict with ``"nodes"`` and ``"connections"`` keys.
+    Supported unit cells: simple_cubic, monoclinic_p, monoclinic_c.
+    Extensible via *custom_cell* dict with ``"nodes"`` and
+    ``"connections"`` keys (nodes in fractional [0, 1] coordinates).
     """
 
     def __init__(
@@ -241,10 +311,10 @@ class StrutTopology(TopologyBase):
     def name(self) -> str:
         return self._cell_name
 
-    def _get_cell(self, resolution: int) -> Dict[str, Any]:
+    def _get_cell(self) -> Dict[str, Any]:
         if self._custom_cell is not None:
             return self._custom_cell
-        return self._cell_factory(resolution)
+        return self._cell_factory()
 
     def _voxelize(
         self,
@@ -252,16 +322,37 @@ class StrutTopology(TopologyBase):
         n_cells: Tuple[float, float, float],
         rod_thickness: int,
         node_radius: int,
-        max_workers: int = 1,
+        config=None,
     ) -> np.ndarray:
-        """Full voxelization: single cell -> tile -> center clip."""
-        cell = self._get_cell(resolution)
-        unit = _voxelize_single_cell(
-            cell, resolution, rod_thickness, node_radius, max_workers,
+        """Full voxelization with transform-based cell placement."""
+        cell = self._get_cell()
+
+        if config is not None:
+            cell_lengths = config.cell_lengths_mm
+            beta_deg = config.beta_deg
+            orientation_hkl = config.orientation_hkl
+            origin_offset = config.origin_offset_frac
+        else:
+            cell_lengths = (1.0, 1.0, 1.0)
+            beta_deg = 90.0
+            orientation_hkl = None
+            origin_offset = (0.0, 0.0, 0.0)
+
+        M_total = build_total_transform(
+            cell_lengths, resolution, beta_deg, orientation_hkl,
         )
-        n_ceil = tuple(int(np.ceil(c)) for c in n_cells)
-        tiled = np.tile(unit, n_ceil)
-        return _center_clip(tiled, resolution, n_cells)
+
+        n_build = compute_n_build(n_cells, M_total, resolution)
+        build_shape = compute_build_shape(M_total, n_build, resolution)
+        target_shape = tuple(round(c * resolution) for c in n_cells)
+
+        grid = _voxelize_with_transform(
+            cell, n_build, resolution, M_total, build_shape,
+            origin_offset, rod_thickness, node_radius,
+        )
+
+        slices = compute_crop_slices(build_shape, target_shape)
+        return grid[slices[0], slices[1], slices[2]]
 
     def evaluate(
         self,
@@ -277,14 +368,15 @@ class StrutTopology(TopologyBase):
             Strut diameter in voxels.
         node_radius : int
             Junction sphere radius in voxels.
-        max_workers : int
-            Parallel workers for voxelization.
+        config : LatticeConfig, optional
+            Full config for transform parameters.
         """
         rod_thickness = kwargs.get("rod_thickness", max(1, int(resolution * 0.55)))
         node_radius = kwargs.get("node_radius", 0)
-        max_workers = kwargs.get("max_workers", 1)
+        config = kwargs.get("config")
         return self._voxelize(
-            resolution, n_cells, rod_thickness, node_radius, max_workers,
+            resolution, n_cells, rod_thickness, node_radius,
+            config=config,
         )
 
     def assign_phases(self, field: np.ndarray, config) -> np.ndarray:
@@ -304,7 +396,6 @@ class StrutTopology(TopologyBase):
 
         Internally generates two extra voxelizations at
         ``rod_thickness +/- interface_depth_voxels`` to define the shell.
-        The caller never manages the 3-lattice complexity.
         """
         rod_t = config.rod_thickness_voxels
         depth = config.interface_depth_voxels
@@ -316,13 +407,13 @@ class StrutTopology(TopologyBase):
             config.n_cells,
             rod_thickness=outer_t,
             node_radius=config.node_radius_voxels,
-            max_workers=config.max_workers,
+            config=config,
         )
         inner = self._voxelize(
             config.resolution,
             config.n_cells,
             rod_thickness=inner_t,
             node_radius=config.node_radius_voxels,
-            max_workers=config.max_workers,
+            config=config,
         )
         return (outer == 1) & (inner == 0)

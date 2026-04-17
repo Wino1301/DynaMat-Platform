@@ -2,6 +2,9 @@
 
 Refactored from ref/notebooks/database_function.py.
 Phase assignment separated from porosity injection.
+
+Supports non-cubic cells, monoclinic shear, crystal orientation, and
+origin offsets via an inverse-transform evaluation strategy.
 """
 
 from typing import Callable, Dict, Tuple
@@ -9,6 +12,12 @@ from typing import Callable, Dict, Tuple
 import numpy as np
 
 from dynamat.lattice_generation.topologies.base import TopologyBase
+from dynamat.lattice_generation.transforms import (
+    build_total_transform,
+    compute_build_shape,
+    compute_crop_slices,
+    compute_n_build,
+)
 
 
 def _gyroid(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> np.ndarray:
@@ -44,20 +53,6 @@ SURFACES: Dict[str, Callable] = {
 }
 
 
-def _center_clip(
-    array: np.ndarray,
-    resolution: int,
-    n_cells: Tuple[float, float, float],
-) -> np.ndarray:
-    """Extract a centered sub-block for fractional cell counts."""
-    targets = [int(c * resolution) for c in n_cells]
-    slices = []
-    for dim, target in zip(array.shape, targets):
-        start = (dim - target) // 2
-        slices.append(slice(start, start + target))
-    return array[slices[0], slices[1], slices[2]]
-
-
 class TPMSTopology(TopologyBase):
     """TPMS topology parameterized by an implicit surface function.
 
@@ -83,16 +78,59 @@ class TPMSTopology(TopologyBase):
         n_cells: Tuple[float, float, float],
         **kwargs,
     ) -> np.ndarray:
-        """Evaluate the implicit function over a tiled meshgrid.
+        """Evaluate the implicit function via inverse-transform mapping.
 
-        Returns the continuous scalar field (not yet thresholded).
+        Voxel indices are mapped back through the crystal basis (and
+        optional rotation) into fractional crystal coordinates, then
+        scaled to the [0, 2*pi] TPMS domain.  Periodicity is automatic.
+        An adaptive N+k build region ensures full coverage even for
+        highly skewed transforms.
         """
-        n_ceil = tuple(int(np.ceil(c)) for c in n_cells)
-        lin = np.linspace(0, 2 * np.pi, resolution, endpoint=False)
-        x, y, z = np.meshgrid(lin, lin, lin, indexing="ij")
-        unit_field = self._func(x, y, z)
-        tiled = np.tile(unit_field, n_ceil)
-        return _center_clip(tiled, resolution, n_cells)
+        config = kwargs.get("config")
+
+        if config is not None:
+            cell_lengths = config.cell_lengths_mm
+            beta_deg = config.beta_deg
+            orientation_hkl = config.orientation_hkl
+            origin_offset = config.origin_offset_frac
+        else:
+            cell_lengths = (1.0, 1.0, 1.0)
+            beta_deg = 90.0
+            orientation_hkl = None
+            origin_offset = (0.0, 0.0, 0.0)
+
+        M_total = build_total_transform(
+            cell_lengths, resolution, beta_deg, orientation_hkl,
+        )
+
+        n_build = compute_n_build(n_cells, M_total, resolution)
+        build_shape = compute_build_shape(M_total, n_build, resolution)
+        target_shape = tuple(round(c * resolution) for c in n_cells)
+
+        M_inv = np.linalg.inv(M_total)
+
+        I, J, K = np.indices(build_shape, dtype=np.float32)
+        ijk = np.stack([I.ravel(), J.ravel(), K.ravel()], axis=0)
+        frac = M_inv.astype(np.float32) @ ijk
+
+        ox, oy, oz = origin_offset
+        frac[0] += ox * resolution
+        frac[1] += oy * resolution
+        frac[2] += oz * resolution
+
+        scale = 2.0 * np.pi / resolution
+        x = frac[0] * scale
+        y = frac[1] * scale
+        z = frac[2] * scale
+
+        x = x.reshape(build_shape)
+        y = y.reshape(build_shape)
+        z = z.reshape(build_shape)
+
+        field = self._func(x, y, z)
+
+        slices = compute_crop_slices(build_shape, target_shape)
+        return field[slices[0], slices[1], slices[2]]
 
     def assign_phases(self, field: np.ndarray, config) -> np.ndarray:
         """Threshold the scalar field into two material phases.

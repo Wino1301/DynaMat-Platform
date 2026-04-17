@@ -5,7 +5,7 @@ from dynamat.lattice_generation.topologies.tpms import TPMSTopology
 from dynamat.lattice_generation.topologies.strut import StrutTopology
 
 TPMS_TYPES = {"gyroid", "schwarz_p", "bcc", "fcc"}
-STRUT_TYPES = {"simple_cubic"}
+STRUT_TYPES = {"simple_cubic", "monoclinic_p", "monoclinic_c"}
 
 
 def get_topology(topology_type: str) -> TopologyBase:

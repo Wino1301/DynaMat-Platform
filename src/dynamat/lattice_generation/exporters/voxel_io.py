@@ -35,8 +35,10 @@ def save_voxels(voxel_result, path) -> Path:
         "topology_type": config.topology_type,
         "n_cells": list(config.n_cells),
         "resolution": config.resolution,
-        "cell_size_mm": config.cell_size_mm,
-        "voxel_to_mm": voxel_result.voxel_to_mm,
+        "cell_lengths_mm": list(config.cell_lengths_mm),
+        "beta_deg": config.beta_deg,
+        "voxel_to_mm": list(voxel_result.voxel_to_mm),
+        "format_version": 2,
     }
 
     np.savez_compressed(
@@ -68,18 +70,32 @@ def load_voxels(path) -> "VoxelResult":
     data = np.load(path, allow_pickle=False)
 
     meta = json.loads(str(data["metadata"]))
+    version = meta.get("format_version", 1)
+
+    if version == 1:
+        s = meta["cell_size_mm"]
+        cell_lengths = (s, s, s)
+        vtm_raw = meta["voxel_to_mm"]
+        vtm = (vtm_raw, vtm_raw, vtm_raw)
+        beta = 90.0
+    else:
+        cell_lengths = tuple(meta["cell_lengths_mm"])
+        vtm = tuple(meta["voxel_to_mm"])
+        beta = meta.get("beta_deg", 90.0)
+
     config = LatticeConfig(
         topology_type=meta["topology_type"],
         n_cells=tuple(meta["n_cells"]),
         resolution=meta["resolution"],
-        cell_size_mm=meta["cell_size_mm"],
+        cell_lengths_mm=cell_lengths,
+        beta_deg=beta,
     )
 
     result = VoxelResult(
         phases=data["phases"],
         raw_field=data["raw_field"],
         config=config,
-        voxel_to_mm=meta["voxel_to_mm"],
+        voxel_to_mm=vtm,
     )
     logger.info("Loaded voxel grid from %s: %s", path, result.shape_voxels)
     return result

@@ -24,6 +24,13 @@ def __getattr__(name):
         "TPMSTopology": ".topologies.tpms",
         "StrutTopology": ".topologies.strut",
         "get_topology": ".topologies",
+        # Transforms
+        "crystal_basis_matrix": ".transforms",
+        "build_total_transform": ".transforms",
+        "orientation_rotation": ".transforms",
+        "compute_n_build": ".transforms",
+        "compute_build_shape": ".transforms",
+        "compute_crop_slices": ".transforms",
         # Voxelizer
         "VoxelGridBuilder": ".voxelizer",
         "VoxelResult": ".voxelizer",

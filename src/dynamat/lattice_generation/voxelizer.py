@@ -22,7 +22,7 @@ class VoxelResult:
     phases: np.ndarray
     raw_field: np.ndarray
     config: LatticeConfig
-    voxel_to_mm: float
+    voxel_to_mm: Tuple[float, float, float]
 
     @property
     def shape_voxels(self) -> Tuple[int, int, int]:
@@ -30,7 +30,7 @@ class VoxelResult:
 
     @property
     def shape_mm(self) -> Tuple[float, float, float]:
-        return tuple(s * self.voxel_to_mm for s in self.phases.shape)
+        return tuple(s * v for s, v in zip(self.phases.shape, self.voxel_to_mm))
 
     @property
     def phase1_count(self) -> int:
@@ -99,6 +99,7 @@ class VoxelGridBuilder:
         field = self.topology.evaluate(
             self.config.resolution,
             self.config.n_cells,
+            config=self.config,
             rod_thickness=self.config.rod_thickness_voxels,
             node_radius=self.config.node_radius_voxels,
             max_workers=self.config.max_workers,
