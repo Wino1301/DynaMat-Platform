@@ -1,26 +1,57 @@
-"""Consensus runner — query test TTL files, aggregate, and write consensus.
+"""
+Consensus runner — query test TTL files, aggregate, and write consensus.
 
-Scans elastic and specimen test directories for measured properties
-(``hasMeasuredWaveSpeed``, ``hasPulseRiseTime``), computes an
-inverse-variance weighted mean, and writes the result as a consensus
-``qudt:QuantityValue`` BNode on the target catalog individual.
+Role
+----
+Workflow layer of the consensus pipeline.  Scans elastic and specimen
+test directories for measured properties, delegates aggregation to
+:mod:`dynamat.ontology.consensus.aggregation`, and writes the result as
+a consensus ``qudt:QuantityValue`` BNode on the target catalog
+individual.  The literature BNode (``dc:source "Literature"``) is never
+modified — only the consensus BNode (``dc:source "Consensus"``) is
+replaced on each update.
 
-The literature BNode (``dc:source "Literature"``) is never modified.
-Only the consensus BNode (``dc:source "Consensus"``) is replaced on
-each update.
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` — test class scanned as the source of measured values
+- ``dyn:hasMeasuredWaveSpeed`` — measured wave-speed value read from each test
+- ``dyn:hasPulseRiseTime`` — measured rise-time value read from each test
+- ``dyn:hasWaveSpeed`` — consensus target property on material individuals
+- ``dyn:hasRiseTime`` — consensus target property on pulse-shaper individuals
+- ``dyn:hasIncidentBar`` — traversed to resolve a test's bar for material matching
+- ``dyn:hasMaterial`` — links bar to material; lives in the ontology graph, not the test file
+- ``dyn:hasPulseShaper`` — links test to pulse shaper for rise-time matching
+- ``qudt:QuantityValue`` — BNode pattern for the consensus value written back
+- ``qudt:numericValue`` — numeric payload of the consensus BNode
+- ``qudt:standardUncertainty`` — combined uncertainty from inverse-variance weighting
+- ``qudt:unit`` — ``unit:M-PER-SEC`` (wave speed) or ``unit:MicroSEC`` (rise time)
+- ``qudt:hasQuantityKind`` — ``qkdv:Velocity`` or ``qkdv:Time``
+- ``dc:source`` — provenance marker; only ``"Consensus"`` BNodes are replaced
+- ``prov:wasDerivedFrom`` — link from consensus BNode to each contributing test URI
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.consensus.aggregation` — pure-math aggregator consumed here.
+- :mod:`dynamat.config` — supplies ``ELASTIC_DIR``, ``SPECIMENS_DIR``,
+  ``ONTOLOGY_DIR``, and ``MIN_CONSENSUS_TESTS``.
+- :mod:`dynamat.gui.widgets.shpb.pages.export_page` — current caller;
+  invokes :meth:`ConsensusRunner.run` after a test export.
 """
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from ...config import config
 from .aggregation import ConsensusResult, inverse_variance_weighted_mean
+
+if TYPE_CHECKING:
+    from ..manager import OntologyManager
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +63,7 @@ UNIT = Namespace("http://qudt.org/vocab/unit/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 DC = Namespace("http://purl.org/dc/terms/")
 
-# Maps consensus property name → (measured property on test, unit URI,
+# Maps consensus property name -> (measured property on test, unit URI,
 # quantity kind URI, scan dirs function, SPARQL link pattern)
 _PROPERTY_CONFIG = {
     "hasWaveSpeed": {
@@ -51,22 +82,48 @@ _PROPERTY_CONFIG = {
 
 
 class ConsensusRunner:
-    """Query test files, aggregate measured values, write consensus.
+    """
+    Query test files, aggregate measured values, write consensus QV BNodes.
+
+    Workflow wrapper around :func:`inverse_variance_weighted_mean`.
+    Handles all TTL I/O: discovering tests that reference a target
+    catalog individual, extracting measured ``qudt:QuantityValue`` BNodes
+    from each test file, feeding values to the aggregator, and
+    serializing the result back to the correct catalog TTL.  The
+    ontology graph from ``ontology_manager`` is consulted when a test
+    file omits the bar -> material link (``dyn:hasMaterial``) and that
+    triple lives in the ontology itself.
 
     Parameters
     ----------
     ontology_manager : OntologyManager
-        Provides the loaded ontology graph for resolving bar→material
+        Provides the loaded ontology graph for resolving bar -> material
         links and namespace management.
+
+    Attributes
+    ----------
+    om : OntologyManager
+        The ontology manager supplied at construction time.
+
+    See Also
+    --------
+    dynamat.ontology.consensus.aggregation.inverse_variance_weighted_mean :
+        The math kernel this class wraps.
     """
 
-    def __init__(self, ontology_manager):
+    def __init__(self, ontology_manager: "OntologyManager") -> None:
         self.om = ontology_manager
 
     def count_tests(
         self, individual_uri: str, property_name: str,
     ) -> int:
-        """Count tests contributing measurements for a property.
+        """
+        Count tests contributing measurements for a property.
+
+        Discovery-only helper — scans the same TTL files
+        :meth:`run` would aggregate, but does not touch the catalog.
+        Useful for UI gating (e.g. showing "N tests available" before
+        offering a consensus button).
 
         Parameters
         ----------
@@ -78,7 +135,7 @@ class ConsensusRunner:
         Returns
         -------
         int
-            Number of tests with valid measured values.
+            Number of tests with a valid measured value for the property.
         """
         measurements = self._collect_measurements(individual_uri, property_name)
         return len(measurements)
@@ -86,19 +143,31 @@ class ConsensusRunner:
     def run(
         self, individual_uri: str, property_name: str,
     ) -> bool:
-        """Run consensus aggregation and write result.
+        """
+        Run consensus aggregation for one property and write the result.
+
+        Collects measurements, invokes
+        :func:`inverse_variance_weighted_mean` with the platform-wide
+        ``config.MIN_CONSENSUS_TESTS`` gate, and — on success — replaces
+        any existing ``dc:source "Consensus"`` BNode on the catalog
+        individual with the new value.  Any ``dc:source "Literature"``
+        BNode present on the same property is left untouched.
 
         Parameters
         ----------
         individual_uri : str
-            Full URI of the target individual.
+            Full URI of the target catalog individual (material or
+            pulse shaper).
         property_name : str
-            Consensus property name.
+            Consensus property name; must be a key of ``_PROPERTY_CONFIG``
+            (``"hasWaveSpeed"`` or ``"hasRiseTime"``).
 
         Returns
         -------
         bool
-            ``True`` if consensus was written, ``False`` if insufficient data.
+            ``True`` if a consensus BNode was written; ``False`` if the
+            property is unknown or fewer than
+            ``config.MIN_CONSENSUS_TESTS`` valid measurements were found.
         """
         cfg = _PROPERTY_CONFIG.get(property_name)
         if cfg is None:
@@ -235,7 +304,7 @@ class ConsensusRunner:
         target = URIRef(individual_uri)
 
         if property_name == "hasWaveSpeed":
-            # Test → hasIncidentBar → bar → hasMaterial → target material
+            # Test -> hasIncidentBar -> bar -> hasMaterial -> target material
             inc_bar = g.value(test_subj, DYN.hasIncidentBar)
             if inc_bar is None:
                 return False
@@ -249,7 +318,7 @@ class ConsensusRunner:
             return bar_material is not None and bar_material == target
 
         elif property_name == "hasRiseTime":
-            # Test → hasPulseShaper → target shaper
+            # Test -> hasPulseShaper -> target shaper
             shaper = g.value(test_subj, DYN.hasPulseShaper)
             return shaper is not None and shaper == target
 
