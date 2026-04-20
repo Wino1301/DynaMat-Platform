@@ -13,7 +13,7 @@ from .core.ontology_loader import OntologyLoader
 from .core.namespace_manager import NamespaceManager
 from .query.sparql_executor import SPARQLExecutor
 from .query.domain_queries import DomainQueries
-from .cache.metadata_cache import MetadataCache
+from .cache import MetadataCache
 from .schema.gui_schema_builder import GUISchemaBuilder, ClassMetadata
 from .qudt.qudt_manager import QUDTManager
 
