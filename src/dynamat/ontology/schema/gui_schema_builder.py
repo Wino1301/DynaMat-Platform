@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from rdflib import URIRef, Literal
 
 from ..query.sparql_executor import SPARQLExecutor
-from ..core.namespace_manager import NamespaceManager
+from ..core import NamespaceManager
 from ..cache import MetadataCache
 from ..qudt.qudt_manager import QUDTManager
 

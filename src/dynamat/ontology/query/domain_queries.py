@@ -13,7 +13,7 @@ from rdflib import Graph, Namespace, URIRef, Literal
 from rdflib.namespace import RDF, XSD
 
 from .sparql_executor import SPARQLExecutor
-from ..core.namespace_manager import NamespaceManager
+from ..core import NamespaceManager
 
 logger = logging.getLogger(__name__)
 

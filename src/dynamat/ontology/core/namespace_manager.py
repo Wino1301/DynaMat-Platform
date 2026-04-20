@@ -1,11 +1,48 @@
 """
-DynaMat Platform - Namespace Manager
-Handles all namespace setup and binding for RDF graphs
-Extracted from manager.py for better separation of concerns
+RDF namespace registry — binds prefixes and resolves prefixed URIs.
+
+Role
+----
+Extracted from :mod:`dynamat.ontology.manager` for separation of
+concerns.  Owns the canonical prefix → :class:`rdflib.Namespace` table
+for the platform, binds those prefixes onto newly loaded graphs, and
+resolves prefixed URI strings (``'dyn:Specimen'``, ``'unit:MilliM'``)
+into :class:`rdflib.URIRef` values for the writer and query layers.
+
+Ontology Terms
+--------------
+This module does not reference any specific class or property — it
+registers the *prefixes* under which those URIs live.  Registered
+families (``name : base URI``):
+
+- ``dyn:`` — ``https://dynamat.utep.edu/ontology#``
+- ``gui:`` — ``https://dynamat.utep.edu/ontology/gui#``
+- ``qudt:`` — ``http://qudt.org/schema/qudt/``
+- ``unit:`` — ``http://qudt.org/vocab/unit/``
+- ``qkdv:`` — ``http://qudt.org/vocab/quantitykind/``
+- ``sh:`` — ``http://www.w3.org/ns/shacl#``
+- ``dc:`` — ``http://purl.org/dc/terms/``
+- ``prov:`` — ``http://www.w3.org/ns/prov#``
+- ``dce:`` — ``http://purl.org/dc/elements/1.1/``
+- ``dqv:`` — ``http://www.w3.org/ns/dqv#``
+- ``oa:`` — ``http://www.w3.org/ns/oa#``
+- ``skos:`` — ``http://www.w3.org/2004/02/skos/core#``
+- Plus the stdlib ``rdf:``, ``rdfs:``, ``owl:``, ``xsd:`` from
+  :mod:`rdflib.namespace`.
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.manager` — primary consumer; constructs the
+  single platform-wide instance.
+- :mod:`dynamat.ontology.query.sparql_executor` — injects the prefix
+  block into SPARQL queries.
+- :mod:`dynamat.ontology.query.domain_queries`,
+  :mod:`dynamat.ontology.schema.gui_schema_builder` — resolve prefixed
+  URIs via :meth:`NamespaceManager.resolve_prefixed_uri`.
 """
 
 import logging
-from typing import Dict, Union
+from typing import Dict, Optional
 
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF, RDFS, OWL, XSD
@@ -15,36 +52,46 @@ logger = logging.getLogger(__name__)
 
 class NamespaceManager:
     """
-    Manages all RDF namespaces and their bindings.
-    
-    Responsibilities:
-    - Setup and bind all required namespaces
-    - Provide easy access to namespace objects
-    - Maintain namespace registry
-    """
-    
-    def __init__(self, graph=None):
-        """Initialize the namespace manager with optional graph."""
-        self.graph = graph
-        self.namespaces = {}
-        self.DYN = None
-        self.GUI = None
-        self.QUDT = None
-        self.UNIT = None
-        self.QKDV = None
-        self.SH = None
-        self.DC = None
-        self.PROV = None
-        self.DC_ELEMENTS = None
-        self.DQV = None
-        self.OA = None
-        self.SKOS = None
+    Registry of platform-wide RDF namespaces with binding and resolution helpers.
 
+    Initialises a fixed set of DynaMat and external-vocabulary
+    namespaces on construction.  Exposes each as a typed attribute
+    (``DYN``, ``QUDT``, ``UNIT``, …) for direct use by callers building
+    triples, and a prefix-keyed dict (``namespaces``) for generic
+    lookup, prefix binding on graphs, and prefixed-URI resolution.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph, optional
+        Optional graph to record as the default namespace source.  When
+        set, :meth:`get_all_namespaces` merges the graph's live
+        namespace bindings with the registry.  Does **not** bind
+        prefixes onto the graph — call :meth:`setup_graph_namespaces`
+        for that.
+
+    Attributes
+    ----------
+    graph : rdflib.Graph or None
+        The graph passed at construction (or ``None``).
+    namespaces : dict[str, rdflib.Namespace]
+        Prefix → Namespace registry; used by every lookup path.
+    DYN, GUI, QUDT, UNIT, QKDV, SH, DC, PROV, DC_ELEMENTS, DQV, OA, SKOS : rdflib.Namespace
+        Platform and external-vocabulary namespaces, exposed as
+        attributes for ergonomic triple construction.
+
+    See Also
+    --------
+    dynamat.ontology.manager.OntologyManager :
+        Constructs the single platform-wide instance.
+    """
+
+    def __init__(self, graph: Optional[Graph] = None):
+        self.graph = graph
         self._setup_namespace_uris()
         logger.info("Namespace manager initialized")
-    
+
     def _setup_namespace_uris(self):
-        """Setup all namespace URIs."""
+        """Populate the prefix → Namespace registry and mirror onto attributes."""
         # Core DynaMat namespace
         self.DYN = Namespace("https://dynamat.utep.edu/ontology#")
         self.GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
@@ -80,13 +127,19 @@ class NamespaceManager:
             'owl': OWL,
             'xsd': XSD
         }
-    
+
     def setup_graph_namespaces(self, graph: Graph):
         """
-        Bind all namespaces to the given graph.
-        
-        Args:
-            graph: RDF graph to bind namespaces to
+        Bind every registered prefix onto *graph*.
+
+        Calls :meth:`rdflib.Graph.bind` for each prefix/namespace pair
+        so subsequent serialisations emit short prefixed forms.  Safe
+        to call more than once on the same graph.
+
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            The graph to bind prefixes onto.
         """
         # Bind custom namespaces
         graph.bind("dyn", self.DYN)
@@ -107,28 +160,45 @@ class NamespaceManager:
         graph.bind("rdfs", RDFS)
         graph.bind("owl", OWL)
         graph.bind("xsd", XSD)
-        
+
         logger.debug("All namespaces bound to graph")
-    
+
     def get_namespace(self, prefix: str) -> Namespace:
         """
-        Get namespace by prefix.
-        
-        Args:
-            prefix: Namespace prefix (e.g., 'dyn', 'qudt')
-            
-        Returns:
-            Namespace object
-            
-        Raises:
-            KeyError: If prefix not found
+        Look up a registered namespace by prefix.
+
+        Parameters
+        ----------
+        prefix : str
+            Namespace prefix (e.g. ``'dyn'``, ``'qudt'``).
+
+        Returns
+        -------
+        rdflib.Namespace
+            The namespace object.
+
+        Raises
+        ------
+        KeyError
+            If *prefix* is not registered.
         """
         if prefix not in self.namespaces:
             raise KeyError(f"Namespace prefix '{prefix}' not found")
         return self.namespaces[prefix]
-    
-    def get_all_namespaces(self) -> Dict[str, str]:
-        """Get all registered namespaces."""
+
+    def get_all_namespaces(self) -> Dict[str, Namespace]:
+        """
+        Return a merged prefix → Namespace map.
+
+        When a graph was supplied at construction, the graph's live
+        namespace bindings are merged over the registry (graph wins on
+        prefix collisions).  Otherwise returns a copy of the registry.
+
+        Returns
+        -------
+        dict[str, rdflib.Namespace]
+            Prefix → Namespace mapping.
+        """
         if self.graph:
             # Get namespaces from the actual ontology graph
             graph_namespaces = dict(self.graph.namespaces())
@@ -138,40 +208,45 @@ class NamespaceManager:
         else:
             # Fallback to manually registered namespaces only
             return self.namespaces.copy()
-    
+
     def get_dyn_namespace(self) -> Namespace:
-        """Get the main DynaMat namespace."""
+        """Return the main ``dyn:`` namespace."""
         return self.DYN
-    
+
     def get_qudt_namespace(self) -> Namespace:
-        """Get the QUDT namespace."""
+        """Return the ``qudt:`` schema namespace."""
         return self.QUDT
-    
+
     def get_unit_namespace(self) -> Namespace:
-        """Get the UNIT namespace."""
+        """Return the ``unit:`` namespace."""
         return self.UNIT
-    
+
     def get_quantity_kind_namespace(self) -> Namespace:
-        """Get the quantity kind namespace."""
+        """Return the ``qkdv:`` quantity-kind namespace."""
         return self.QKDV
-    
+
     def get_shapes_namespace(self) -> Namespace:
-        """Get the SHACL shapes namespace."""
+        """Return the ``sh:`` SHACL namespace."""
         return self.SH
 
     def resolve_prefixed_uri(self, uri_string: str) -> URIRef:
-        """Resolve a prefixed or full URI string to an rdflib URIRef.
+        """
+        Resolve a prefixed or full URI string to an ``rdflib.URIRef``.
 
-        - Full HTTP(S) URIs are returned as-is.
-        - Prefixed URIs (e.g. ``'dyn:Specimen'``, ``'unit:MilliM'``) are
-          expanded using the registered namespace dict.
-        - Bare local names (no colon, no scheme) default to the DYN namespace.
+        Full ``http(s)://`` URIs pass through unchanged.  Prefixed
+        forms (``'dyn:Specimen'``, ``'unit:MilliM'``) expand via the
+        registry; unknown prefixes fall through as opaque URIRefs.
+        Bare local names (no colon, no scheme) default to ``dyn:``.
 
-        Args:
-            uri_string: Prefixed or full URI string.
+        Parameters
+        ----------
+        uri_string : str
+            Full URI, ``prefix:local`` form, or bare local name.
 
-        Returns:
-            rdflib.URIRef
+        Returns
+        -------
+        rdflib.URIRef
+            The resolved URI reference.
         """
         if uri_string.startswith("http"):
             return URIRef(uri_string)

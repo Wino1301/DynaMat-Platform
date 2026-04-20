@@ -11,7 +11,7 @@ import time
 from rdflib import Graph
 from rdflib.plugins.sparql import prepareQuery
 
-from ..core.namespace_manager import NamespaceManager
+from ..core import NamespaceManager
 
 logger = logging.getLogger(__name__)
 

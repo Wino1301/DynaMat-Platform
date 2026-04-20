@@ -9,8 +9,7 @@ from typing import Dict, List, Optional, Any
 from enum import Enum
 
 # Import specialized components
-from .core.ontology_loader import OntologyLoader
-from .core.namespace_manager import NamespaceManager
+from .core import NamespaceManager, OntologyLoader
 from .query.sparql_executor import SPARQLExecutor
 from .query.domain_queries import DomainQueries
 from .cache import MetadataCache
