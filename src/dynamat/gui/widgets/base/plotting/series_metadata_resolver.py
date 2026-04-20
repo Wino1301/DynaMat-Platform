@@ -212,7 +212,7 @@ class SeriesMetadataResolver:
 
         try:
             # Ensure QUDT is loaded
-            if not self.qudt_manager._is_loaded:
+            if not self.qudt_manager.is_loaded:
                 self.qudt_manager.load()
 
             unit = self.qudt_manager.get_unit_by_uri(normalized_uri)

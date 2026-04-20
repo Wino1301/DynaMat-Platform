@@ -1,29 +1,78 @@
 """
-DynaMat Platform - QUDT Unit Converter (Layered Architecture)
+Ontology-driven unit conversion stack: scalar, array, property, and QV-dict.
 
-Provides centralized, ontology-driven unit conversion in three layers:
+Role
+----
+Central unit-conversion entry point for the platform.  Turns ontology
+metadata (``dyn:hasUnit``, ``qudt:hasQuantityKind``) and runtime payloads
+(widget ``QuantityValue`` dicts, numpy arrays) into SI values for
+calculators and back again for display.  Structured in three
+progressively higher-level layers so callers can drop in at whichever
+abstraction matches their input shape.
 
-Layer 1 — QUDTConverter: Core math using QUDTManager data
-    convert(), convert_array(), to_si(), from_si(), resolve_si_unit_for()
-
-Layer 2 — PropertyUnitResolver: Reads dyn:hasUnit / qudt:hasQuantityKind
-    from the ontology graph for a given property URI
-
-Layer 3 — QVHelper: Works with QuantityValue dicts from widgets and
-    query builders (getData() / _extract_quantity_value() formats)
+Layers
+------
+- **Layer 1 — :class:`QUDTConverter`**: core math using
+  :class:`~dynamat.ontology.qudt.qudt_manager.QUDTManager` data.
+  Scalar + numpy-array conversion, SI auto-resolution, ratio-scale
+  conversion-factor helper.
+- **Layer 2 — :class:`PropertyUnitResolver`**: reads ``dyn:hasUnit`` and
+  ``qudt:hasQuantityKind`` from the RDF graph for a property URI and
+  runs Layer 1 conversions against those defaults.
+- **Layer 3 — :class:`QVHelper`**: consumes the ``QuantityValue`` dict
+  format emitted by widgets (``QuantityValueWidget.getData()``) and by
+  ``InstanceQueryBuilder._extract_quantity_value()``.
 
 Typical flow (widget → calculator):
-    widget.getData() → qv_to_si() → calculator(SI inputs) → from_si() → display
+``widget.getData()`` → :meth:`QVHelper.qv_to_si` → calculator(SI inputs)
+→ :meth:`QUDTConverter.from_si` → display.
+
+Ontology Terms
+--------------
+- ``dyn:hasUnit`` — read on property definitions to get the GUI default unit
+- ``qudt:hasQuantityKind`` — read on property definitions to get the quantity kind
+- ``unit:`` — unit URIs passed through all conversion calls (e.g. ``unit:MilliM``, ``unit:M-PER-SEC``)
+- ``qkdv:`` — quantity-kind URIs used to locate the SI base unit
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.qudt.qudt_manager` — supplies
+  :class:`QUDTManager` and :class:`QUDTUnit`; does the actual graph
+  traversal and the raw conversion formula.
+- :mod:`dynamat.gui.widgets.quantity_value_widget` — source of the
+  ``QuantityValue`` dicts that :class:`QVHelper` consumes.
+- :mod:`dynamat.ontology.query.instance_query` — another source of
+  ``QuantityValue`` dicts (read path).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, NotRequired, Optional, TypedDict, Union
 
+import numpy as np
+from rdflib import Graph, URIRef
+
+from ..core import NamespaceManager
 from .qudt_manager import QUDTManager, QUDTUnit
 
 logger = logging.getLogger(__name__)
+
+
+class QuantityValueDict(TypedDict):
+    """
+    Widget/query payload shape for a ``qudt:QuantityValue``.
+
+    Produced by :meth:`QuantityValueWidget.getData` and
+    :meth:`InstanceQueryBuilder._extract_quantity_value`.  ``value`` and
+    ``unit`` are required; the rest are context-dependent.
+    """
+    value: float
+    unit: str
+    unit_symbol: NotRequired[str]
+    quantity_kind: NotRequired[str]
+    pattern: NotRequired[str]
+    uncertainty: NotRequired[float]
 
 
 # ============================================================================
@@ -31,22 +80,55 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 
 class QUDTConverter:
-    """Centralized unit conversion using QUDT ontology data.
+    """
+    Scalar and numpy-array unit conversion backed by QUDT ontology data.
 
-    All conversions use the QUDT formula:
-        SI = (value + offset) × multiplier
-        target = (SI / to_multiplier) - to_offset
+    All conversions use the QUDT two-step formula:
 
-    SI base units are auto-resolved from QUDT data (no hardcoded map):
-    for a given quantity kind, the SI unit is the one with
-    conversion_multiplier == 1.0 and conversion_offset == 0.0.
+    - ``SI = (value + offset) x multiplier``
+    - ``target = (SI / to_multiplier) - to_offset``
+
+    For **ratio-scale** units (``offset == 0``) the formula collapses to
+    a single multiply, so :meth:`convert_array` hits a fast path.  For
+    **interval-scale** units (``offset ≠ 0``, e.g. temperature) the full
+    formula runs element-wise.
+
+    SI base units are auto-resolved from QUDT data — no hardcoded map.
+    For a given quantity kind, the SI unit is the one with
+    ``conversion_multiplier == 1.0`` and ``conversion_offset == 0.0``.
+
+    Parameters
+    ----------
+    qudt_manager : QUDTManager
+        Loaded QUDT manager instance.  If not yet loaded, ``load()`` is
+        called during construction.
+
+    Attributes
+    ----------
+    _qm : QUDTManager
+        The underlying data source.
+    _si_unit_cache : dict[str, str]
+        Unit URI → resolved SI unit URI, populated lazily by
+        :meth:`resolve_si_unit_for`.
+
+    Raises
+    ------
+    ValueError
+        If ``qudt_manager`` is falsy.
+
+    Notes
+    -----
+    Delegates URI normalisation to :meth:`QUDTManager.normalize_unit_uri`
+    and the load-state check to :attr:`QUDTManager.is_loaded`, so
+    conversion behaviour stays consistent with the underlying data
+    source without any private-attribute reach-through.
     """
 
     def __init__(self, qudt_manager: QUDTManager):
         if not qudt_manager:
             raise ValueError("QUDTManager instance is required")
         self._qm = qudt_manager
-        if not self._qm._is_loaded:
+        if not self._qm.is_loaded:
             self._qm.load()
         # Cache: unit URI → resolved SI unit URI
         self._si_unit_cache: Dict[str, str] = {}
@@ -54,70 +136,106 @@ class QUDTConverter:
     # ---- Scalar conversion ------------------------------------------------
 
     def convert(self, value: float, from_unit: str, to_unit: str) -> float:
-        """Convert a scalar value between two units.
+        """
+        Convert a scalar between two QUDT units.
 
-        Args:
-            value: Numeric value in from_unit.
-            from_unit: Source unit URI (full or prefixed, e.g. 'unit:MilliM').
-            to_unit: Target unit URI.
+        Parameters
+        ----------
+        value : float
+            Numeric value in ``from_unit``.
+        from_unit : str
+            Source unit URI (full or prefixed, e.g. ``'unit:MilliM'``).
+        to_unit : str
+            Target unit URI.
 
-        Returns:
-            Converted value.
+        Returns
+        -------
+        float
+            The value expressed in ``to_unit``.
 
-        Raises:
-            ValueError: If units not found or incompatible.
+        Raises
+        ------
+        ValueError
+            If either unit is unknown or the two are incompatible.
         """
         return self._qm.convert_value(value, from_unit, to_unit)
 
     def to_si(self, value: float, from_unit: str) -> float:
-        """Convert a scalar to its SI base unit.
+        """
+        Convert a scalar to the SI base unit of its quantity kind.
 
-        Auto-resolves the SI base unit from the source unit's quantity kind.
+        Resolves the SI base unit from ``from_unit``'s quantity kind and
+        delegates to :meth:`convert`.  Returns ``value`` unchanged when
+        ``from_unit`` is already SI.
 
-        Args:
-            value: Numeric value in from_unit.
-            from_unit: Source unit URI.
+        Parameters
+        ----------
+        value : float
+            Numeric value in ``from_unit``.
+        from_unit : str
+            Source unit URI.
 
-        Returns:
-            Value in SI base unit.
+        Returns
+        -------
+        float
+            The value in SI base unit.
         """
         si_unit = self.resolve_si_unit_for(from_unit)
-        if si_unit == self._qm._normalize_unit_uri(from_unit):
+        if si_unit == self._qm.normalize_unit_uri(from_unit):
             return value
         return self._qm.convert_value(value, from_unit, si_unit)
 
     def from_si(self, si_value: float, to_unit: str) -> float:
-        """Convert from SI base unit to target unit.
+        """
+        Convert a scalar from SI base unit to a target unit.
 
-        Auto-resolves the SI base unit from the target unit's quantity kind.
+        Resolves the SI base unit from ``to_unit``'s quantity kind and
+        delegates to :meth:`convert`.  Returns ``si_value`` unchanged
+        when ``to_unit`` is the SI unit.
 
-        Args:
-            si_value: Value in SI base unit.
-            to_unit: Target unit URI.
+        Parameters
+        ----------
+        si_value : float
+            Value in SI base unit.
+        to_unit : str
+            Target unit URI.
 
-        Returns:
-            Value in to_unit.
+        Returns
+        -------
+        float
+            The value expressed in ``to_unit``.
         """
         si_unit = self.resolve_si_unit_for(to_unit)
-        if si_unit == self._qm._normalize_unit_uri(to_unit):
+        if si_unit == self._qm.normalize_unit_uri(to_unit):
             return si_value
         return self._qm.convert_value(si_value, si_unit, to_unit)
 
     # ---- Array conversion -------------------------------------------------
 
-    def convert_array(self, array, from_unit: str, to_unit: str):
-        """Convert a numpy array between two units.
+    def convert_array(self, array: np.ndarray, from_unit: str, to_unit: str) -> np.ndarray:
+        """
+        Convert a numpy array between two QUDT units.
 
-        For ratio scales (offset=0), this is a single multiply — very fast.
-        For interval scales (offset≠0), uses the full formula element-wise.
+        Fast path for **ratio-scale** units: both offsets are zero, so
+        the array is multiplied by a single scalar factor.  Interval
+        scales (e.g. temperature) fall through to the full two-step
+        formula applied element-wise.
 
-        Args:
-            array: Input numpy array.
-            from_unit: Source unit URI.
-            to_unit: Target unit URI.
+        Parameters
+        ----------
+        array : numpy.ndarray
+            Input array in ``from_unit``.
+        from_unit : str
+            Source unit URI.
+        to_unit : str
+            Target unit URI.
 
-        Returns:
-            New numpy array with converted values.
+        Returns
+        -------
+        numpy.ndarray
+            New array in ``to_unit``.  When ``from_unit == to_unit`` the
+            returned array is ``array.copy()`` if available, otherwise
+            the input is returned unchanged.
         """
         from_u = self._resolve_unit(from_unit)
         to_u = self._resolve_unit(to_unit)
@@ -134,28 +252,40 @@ class QUDTConverter:
         si = (array + from_u.conversion_offset) * from_u.conversion_multiplier
         return (si / to_u.conversion_multiplier) - to_u.conversion_offset
 
-    def array_to_si(self, array, from_unit: str):
-        """Convert a numpy array to SI base units.
+    def array_to_si(self, array: np.ndarray, from_unit: str) -> np.ndarray:
+        """
+        Convert a numpy array to SI base units.
 
-        Args:
-            array: Input numpy array.
-            from_unit: Source unit URI.
+        Parameters
+        ----------
+        array : numpy.ndarray
+            Input array in ``from_unit``.
+        from_unit : str
+            Source unit URI.
 
-        Returns:
-            New numpy array in SI units.
+        Returns
+        -------
+        numpy.ndarray
+            Array in SI base units.
         """
         si_unit = self.resolve_si_unit_for(from_unit)
         return self.convert_array(array, from_unit, si_unit)
 
-    def array_from_si(self, si_array, to_unit: str):
-        """Convert a numpy array from SI base units to target unit.
+    def array_from_si(self, si_array: np.ndarray, to_unit: str) -> np.ndarray:
+        """
+        Convert a numpy array from SI base units to a target unit.
 
-        Args:
-            si_array: Input numpy array in SI units.
-            to_unit: Target unit URI.
+        Parameters
+        ----------
+        si_array : numpy.ndarray
+            Input array in SI base unit.
+        to_unit : str
+            Target unit URI.
 
-        Returns:
-            New numpy array in to_unit.
+        Returns
+        -------
+        numpy.ndarray
+            Array expressed in ``to_unit``.
         """
         si_unit = self.resolve_si_unit_for(to_unit)
         return self.convert_array(si_array, si_unit, to_unit)
@@ -163,20 +293,30 @@ class QUDTConverter:
     # ---- Conversion factor ------------------------------------------------
 
     def get_conversion_factor(self, from_unit: str, to_unit: str) -> float:
-        """Get the multiplicative factor between two ratio-scale units.
+        """
+        Return the multiplicative factor between two ratio-scale units.
 
-        Only valid when both units have conversion_offset == 0.
-        For interval-scale units (temperature), raises ValueError.
+        Valid only when both units have ``conversion_offset == 0``.
+        Interval-scale units (temperature) have no well-defined scalar
+        factor and raise instead.
 
-        Args:
-            from_unit: Source unit URI.
-            to_unit: Target unit URI.
+        Parameters
+        ----------
+        from_unit : str
+            Source unit URI.
+        to_unit : str
+            Target unit URI.
 
-        Returns:
-            Factor such that target_value = source_value * factor.
+        Returns
+        -------
+        float
+            Factor such that ``target_value = source_value * factor``.
+            Returns ``1.0`` if the two unit URIs resolve to the same unit.
 
-        Raises:
-            ValueError: If either unit has a non-zero offset.
+        Raises
+        ------
+        ValueError
+            If either unit has a non-zero offset.
         """
         from_u = self._resolve_unit(from_unit)
         to_u = self._resolve_unit(to_unit)
@@ -197,22 +337,34 @@ class QUDTConverter:
     # ---- SI resolution (from QUDT data, NOT hardcoded) --------------------
 
     def resolve_si_unit_for(self, unit_uri: str) -> str:
-        """Find the SI base unit for the given unit's quantity kind.
-
-        Looks up the unit's quantity kind(s) in QUDTManager, then finds
-        the unit with conversion_multiplier == 1.0 and conversion_offset == 0.0.
-        Results are cached for performance.
-
-        Args:
-            unit_uri: Any QUDT unit URI (full or prefixed).
-
-        Returns:
-            Full SI base unit URI.
-
-        Raises:
-            ValueError: If the unit is not found or no SI unit can be resolved.
         """
-        normalized = self._qm._normalize_unit_uri(unit_uri)
+        Find the SI base unit for a given unit's quantity kind.
+
+        Looks up the unit's quantity kind(s) in :class:`QUDTManager`,
+        then searches the units registered for each kind and picks the
+        one with ``conversion_multiplier == 1.0`` and
+        ``conversion_offset == 0.0``.  Results are memoised in
+        ``_si_unit_cache``.
+
+        Parameters
+        ----------
+        unit_uri : str
+            Any QUDT unit URI (full or prefixed).
+
+        Returns
+        -------
+        str
+            Full SI base unit URI.  If no SI candidate is found for the
+            unit's quantity kinds, the input unit is returned as a
+            fallback and a warning is logged (covers supplemental /
+            custom quantity kinds that lack a canonical base).
+
+        Raises
+        ------
+        ValueError
+            If ``unit_uri`` is unknown to :class:`QUDTManager`.
+        """
+        normalized = self._qm.normalize_unit_uri(unit_uri)
 
         # Check cache first
         if normalized in self._si_unit_cache:
@@ -246,13 +398,7 @@ class QUDTConverter:
         return normalized
 
     def _find_si_unit_for_qk(self, quantity_kind_uri: str) -> Optional[str]:
-        """Find the SI unit for a specific quantity kind.
-
-        Filters units to those with multiplier=1.0 and offset=0.0.
-        If multiple candidates, picks the one with the shortest URI
-        (heuristic: shorter URIs tend to be more fundamental, e.g.
-        'unit:M' vs 'unit:M_Planck').
-        """
+        """Find the SI unit for a quantity kind; shortest-URI heuristic on ties."""
         units = self._qm.get_units_for_quantity_kind(quantity_kind_uri)
         if not units:
             return None
@@ -279,8 +425,8 @@ class QUDTConverter:
     # ---- Internal helpers -------------------------------------------------
 
     def _resolve_unit(self, unit_uri: str) -> QUDTUnit:
-        """Look up a QUDTUnit, raising if not found."""
-        normalized = self._qm._normalize_unit_uri(unit_uri)
+        """Look up a :class:`QUDTUnit`, raising ``ValueError`` if not found."""
+        normalized = self._qm.normalize_unit_uri(unit_uri)
         unit = self._qm.get_unit_by_uri(normalized)
         if not unit:
             raise ValueError(f"Unit not found in QUDT: {unit_uri}")
@@ -292,58 +438,94 @@ class QUDTConverter:
 # ============================================================================
 
 class PropertyUnitResolver:
-    """Reads dyn:hasUnit and qudt:hasQuantityKind from the ontology graph.
+    """
+    Resolve ``dyn:hasUnit`` / ``qudt:hasQuantityKind`` for a property URI.
 
-    Given a property URI (e.g. 'dyn:hasOriginalLength'), resolves its
+    Given a property URI (e.g. ``dyn:hasOriginalLength``), reads its
     default unit and quantity kind directly from the RDF graph — no
-    hardcoded maps.
+    hardcoded maps — then runs Layer-1 conversions against those
+    defaults.  Both lookups are memoised per-instance.  All URI
+    resolution goes through
+    :class:`~dynamat.ontology.core.NamespaceManager`, so prefix handling
+    stays consistent with the rest of the platform.
 
-    Example:
-        >>> resolver = PropertyUnitResolver(ontology_graph, converter)
-        >>> resolver.get_property_unit('dyn:hasOriginalLength')
-        'unit:MilliM'
-        >>> resolver.property_value_to_si(6.5, 'dyn:hasOriginalLength')
-        0.0065
+    Parameters
+    ----------
+    ontology_graph : rdflib.Graph
+        Loaded ontology graph containing the property definitions.
+    converter : QUDTConverter
+        Layer-1 converter used to perform the actual conversions.
+    namespace_manager : NamespaceManager, optional
+        Namespace registry used for prefixed-URI resolution.  When
+        omitted, a fresh :class:`NamespaceManager` is constructed from
+        ``ontology_graph`` so legacy callers keep working unchanged.
+
+    Attributes
+    ----------
+    _graph : rdflib.Graph
+        The ontology graph.
+    _converter : QUDTConverter
+        The injected Layer-1 converter.
+    _ns : NamespaceManager
+        The namespace manager used for prefix resolution.
+    _has_unit_ref, _has_qk_ref : rdflib.URIRef
+        Pre-resolved predicate URIs for ``dyn:hasUnit`` and
+        ``qudt:hasQuantityKind``.
+    _unit_cache : dict[str, str or None]
+        Property URI → unit URI (or ``None`` if the property has no
+        ``dyn:hasUnit``).
+    _qk_cache : dict[str, str or None]
+        Property URI → quantity kind URI (or ``None``).
+
+    Examples
+    --------
+    >>> resolver = PropertyUnitResolver(ontology_graph, converter)
+    >>> resolver.get_property_unit('dyn:hasOriginalLength')
+    'unit:MilliM'
+    >>> resolver.property_value_to_si(6.5, 'dyn:hasOriginalLength')
+    0.0065
     """
 
-    # Namespace URIs (same as used throughout the platform)
-    DYN_NS = "https://dynamat.utep.edu/ontology#"
-    QUDT_NS = "http://qudt.org/schema/qudt/"
-
-    def __init__(self, ontology_graph, converter: QUDTConverter):
-        """
-        Args:
-            ontology_graph: RDFLib Graph containing the loaded ontology.
-            converter: QUDTConverter instance for performing conversions.
-        """
+    def __init__(
+        self,
+        ontology_graph: Graph,
+        converter: QUDTConverter,
+        namespace_manager: Optional[NamespaceManager] = None,
+    ):
         self._graph = ontology_graph
         self._converter = converter
+        self._ns = namespace_manager or NamespaceManager(ontology_graph)
+        # Pre-resolve the two predicate URIs used on every lookup
+        self._has_unit_ref = self._ns.resolve_prefixed_uri("dyn:hasUnit")
+        self._has_qk_ref = self._ns.resolve_prefixed_uri("qudt:hasQuantityKind")
         # Cache: property URI → unit URI
         self._unit_cache: Dict[str, Optional[str]] = {}
         # Cache: property URI → quantity kind URI
         self._qk_cache: Dict[str, Optional[str]] = {}
 
     def get_property_unit(self, property_uri: str) -> Optional[str]:
-        """Read dyn:hasUnit from ontology for a property.
-
-        Args:
-            property_uri: Property URI (prefixed or full).
-                e.g. 'dyn:hasOriginalLength' or full URI.
-
-        Returns:
-            Unit URI string (e.g. 'unit:MilliM') or None.
         """
-        normalized = self._normalize_property_uri(property_uri)
+        Read ``dyn:hasUnit`` from the ontology for a property.
+
+        Parameters
+        ----------
+        property_uri : str
+            Property URI (prefixed, e.g. ``'dyn:hasOriginalLength'``, or full).
+
+        Returns
+        -------
+        str or None
+            Unit URI (e.g. ``'unit:MilliM'``) or ``None`` if the property
+            has no ``dyn:hasUnit`` triple.
+        """
+        prop_ref = self._ns.resolve_prefixed_uri(property_uri)
+        normalized = str(prop_ref)
 
         if normalized in self._unit_cache:
             return self._unit_cache[normalized]
 
-        from rdflib import URIRef
-        prop_ref = URIRef(normalized)
-        has_unit = URIRef(f"{self.DYN_NS}hasUnit")
-
         try:
-            unit_value = self._graph.value(prop_ref, has_unit)
+            unit_value = self._graph.value(prop_ref, self._has_unit_ref)
             result = str(unit_value) if unit_value else None
             self._unit_cache[normalized] = result
             return result
@@ -353,25 +535,28 @@ class PropertyUnitResolver:
             return None
 
     def get_property_quantity_kind(self, property_uri: str) -> Optional[str]:
-        """Read qudt:hasQuantityKind from ontology for a property.
-
-        Args:
-            property_uri: Property URI (prefixed or full).
-
-        Returns:
-            Quantity kind URI or None.
         """
-        normalized = self._normalize_property_uri(property_uri)
+        Read ``qudt:hasQuantityKind`` from the ontology for a property.
+
+        Parameters
+        ----------
+        property_uri : str
+            Property URI (prefixed or full).
+
+        Returns
+        -------
+        str or None
+            Quantity-kind URI or ``None`` if the property has no
+            ``qudt:hasQuantityKind`` triple.
+        """
+        prop_ref = self._ns.resolve_prefixed_uri(property_uri)
+        normalized = str(prop_ref)
 
         if normalized in self._qk_cache:
             return self._qk_cache[normalized]
 
-        from rdflib import URIRef
-        prop_ref = URIRef(normalized)
-        has_qk = URIRef(f"{self.QUDT_NS}hasQuantityKind")
-
         try:
-            qk_value = self._graph.value(prop_ref, has_qk)
+            qk_value = self._graph.value(prop_ref, self._has_qk_ref)
             result = str(qk_value) if qk_value else None
             self._qk_cache[normalized] = result
             return result
@@ -381,17 +566,24 @@ class PropertyUnitResolver:
             return None
 
     def property_value_to_si(self, value: float, property_uri: str) -> float:
-        """Convert a value to SI using the property's ontology-defined unit.
+        """
+        Convert a value to SI using the property's ontology-defined unit.
 
-        Reads dyn:hasUnit from the ontology graph, then converts to SI.
-        Falls back to returning the value unchanged if no unit is defined.
+        Reads ``dyn:hasUnit`` for the property, then delegates to
+        :meth:`QUDTConverter.to_si`.  Falls back to returning ``value``
+        unchanged when no unit is defined or the conversion raises.
 
-        Args:
-            value: Numeric value in the property's default unit.
-            property_uri: Property URI.
+        Parameters
+        ----------
+        value : float
+            Numeric value in the property's default unit.
+        property_uri : str
+            Property URI.
 
-        Returns:
-            Value in SI base unit.
+        Returns
+        -------
+        float
+            Value in SI base unit, or ``value`` unchanged on fallback.
         """
         unit = self.get_property_unit(property_uri)
         if not unit:
@@ -403,14 +595,21 @@ class PropertyUnitResolver:
             return value
 
     def property_value_from_si(self, si_value: float, property_uri: str) -> float:
-        """Convert SI value back to property's ontology-defined unit.
+        """
+        Convert an SI value back to the property's ontology-defined unit.
 
-        Args:
-            si_value: Value in SI base unit.
-            property_uri: Property URI.
+        Parameters
+        ----------
+        si_value : float
+            Value in SI base unit.
+        property_uri : str
+            Property URI.
 
-        Returns:
-            Value in the property's default unit.
+        Returns
+        -------
+        float
+            Value in the property's default unit, or ``si_value`` on
+            fallback (no unit defined or conversion error).
         """
         unit = self.get_property_unit(property_uri)
         if not unit:
@@ -421,15 +620,21 @@ class PropertyUnitResolver:
             logger.debug(f"SI-to-display conversion failed for {property_uri} ({unit}): {e}")
             return si_value
 
-    def property_array_to_si(self, array, property_uri: str):
-        """Convert a numpy array to SI using the property's ontology-defined unit.
+    def property_array_to_si(self, array: np.ndarray, property_uri: str) -> np.ndarray:
+        """
+        Convert a numpy array to SI using the property's ontology-defined unit.
 
-        Args:
-            array: Numpy array in the property's default unit.
-            property_uri: Property URI.
+        Parameters
+        ----------
+        array : numpy.ndarray
+            Input array in the property's default unit.
+        property_uri : str
+            Property URI.
 
-        Returns:
-            Array in SI base unit.
+        Returns
+        -------
+        numpy.ndarray
+            Array in SI base units, or ``array`` unchanged on fallback.
         """
         unit = self.get_property_unit(property_uri)
         if not unit:
@@ -440,15 +645,22 @@ class PropertyUnitResolver:
             logger.debug(f"Array SI conversion failed for {property_uri} ({unit}): {e}")
             return array
 
-    def property_array_from_si(self, si_array, property_uri: str):
-        """Convert a numpy array from SI to the property's ontology-defined unit.
+    def property_array_from_si(self, si_array: np.ndarray, property_uri: str) -> np.ndarray:
+        """
+        Convert a numpy array from SI to the property's ontology-defined unit.
 
-        Args:
-            si_array: Numpy array in SI base unit.
-            property_uri: Property URI.
+        Parameters
+        ----------
+        si_array : numpy.ndarray
+            Input array in SI base unit.
+        property_uri : str
+            Property URI.
 
-        Returns:
-            Array in the property's default unit.
+        Returns
+        -------
+        numpy.ndarray
+            Array in the property's default unit, or ``si_array`` on
+            fallback.
         """
         unit = self.get_property_unit(property_uri)
         if not unit:
@@ -459,99 +671,133 @@ class PropertyUnitResolver:
             logger.debug(f"Array SI-to-display conversion failed for {property_uri} ({unit}): {e}")
             return si_array
 
-    @staticmethod
-    def _normalize_property_uri(prop_uri: str) -> str:
-        """Normalize a property URI to full form."""
-        if not prop_uri:
-            return ""
-        prop_uri = str(prop_uri).strip()
-        if prop_uri.startswith('http'):
-            return prop_uri
-        if prop_uri.startswith('dyn:'):
-            return f"{PropertyUnitResolver.DYN_NS}{prop_uri[4:]}"
-        if ':' in prop_uri:
-            # Unknown prefix — assume dyn namespace
-            _, local = prop_uri.split(':', 1)
-            return f"{PropertyUnitResolver.DYN_NS}{local}"
-        return f"{PropertyUnitResolver.DYN_NS}{prop_uri}"
-
 
 # ============================================================================
 # Layer 3 — Widget / QuantityValue Dict Helpers
 # ============================================================================
 
 class QVHelper:
-    """Helpers for QuantityValue dicts from widgets and query builders.
+    """
+    Conversion helpers for ``QuantityValue`` dicts from widgets and queries.
 
-    Works with dicts in the format produced by:
-    - QuantityValueWidget.getData():  {'value', 'unit', 'unit_symbol', 'quantity_kind', 'pattern'}
-    - InstanceQueryBuilder._extract_quantity_value():  {'value', 'unit', 'pattern', ...}
+    Consumes the :class:`QuantityValueDict` shape produced by:
 
-    Example:
-        >>> qv = QVHelper(converter)
-        >>> data = widget.getData()  # {'value': 6.5, 'unit': 'http://.../MilliM', ...}
-        >>> qv.qv_to_si(data)
-        0.0065
+    - :meth:`QuantityValueWidget.getData` —
+      ``{'value', 'unit', 'unit_symbol', 'quantity_kind', 'pattern'}``
+    - :meth:`InstanceQueryBuilder._extract_quantity_value` —
+      ``{'value', 'unit', 'pattern', ...}``
+
+    Only the ``value`` and ``unit`` keys are required; extra keys are
+    ignored.
+
+    Parameters
+    ----------
+    converter : QUDTConverter
+        Layer-1 converter used for the actual math.
+
+    Attributes
+    ----------
+    _converter : QUDTConverter
+        The injected Layer-1 converter.
+
+    Examples
+    --------
+    >>> qv = QVHelper(converter)
+    >>> data = widget.getData()  # {'value': 6.5, 'unit': 'http://.../MilliM', ...}
+    >>> qv.qv_to_si(data)
+    0.0065
     """
 
     def __init__(self, converter: QUDTConverter):
         self._converter = converter
 
-    def convert_qv(self, qv_dict: dict, to_unit: str) -> float:
-        """Extract value + unit from a QuantityValue dict and convert.
+    def convert_qv(self, qv_dict: QuantityValueDict, to_unit: str) -> float:
+        """
+        Extract value + unit from a QV dict and convert to ``to_unit``.
 
-        Args:
-            qv_dict: Dict with 'value' and 'unit' keys.
-            to_unit: Target unit URI.
+        Parameters
+        ----------
+        qv_dict : dict
+            Dict with ``'value'`` and ``'unit'`` keys.
+        to_unit : str
+            Target unit URI.
 
-        Returns:
+        Returns
+        -------
+        float
             Converted numeric value.
 
-        Raises:
-            KeyError: If 'value' or 'unit' missing from dict.
-            ValueError: If units are incompatible.
+        Raises
+        ------
+        KeyError
+            If ``qv_dict`` is missing ``'value'`` or ``'unit'``.
+        ValueError
+            If the units are unknown or incompatible (raised by the
+            underlying converter).
         """
         value = self._extract_value(qv_dict)
         from_unit = self._extract_unit(qv_dict)
         return self._converter.convert(value, from_unit, to_unit)
 
-    def qv_to_si(self, qv_dict: dict) -> float:
-        """Convert a QuantityValue dict's value to SI base unit.
+    def qv_to_si(self, qv_dict: QuantityValueDict) -> float:
+        """
+        Convert a QV dict's value to its SI base unit.
 
-        Args:
-            qv_dict: Dict with 'value' and 'unit' keys.
+        Parameters
+        ----------
+        qv_dict : dict
+            Dict with ``'value'`` and ``'unit'`` keys.
 
-        Returns:
+        Returns
+        -------
+        float
             Value in SI base unit.
+
+        Raises
+        ------
+        KeyError
+            If ``qv_dict`` is missing ``'value'`` or ``'unit'``.
         """
         value = self._extract_value(qv_dict)
         from_unit = self._extract_unit(qv_dict)
         return self._converter.to_si(value, from_unit)
 
-    def qv_from_si(self, si_value: float, qv_dict: dict) -> float:
-        """Convert an SI value to the unit specified in a QV dict.
+    def qv_from_si(self, si_value: float, qv_dict: QuantityValueDict) -> float:
+        """
+        Convert an SI value to the unit declared in a QV dict.
 
-        Args:
-            si_value: Value in SI base unit.
-            qv_dict: Dict with 'unit' key specifying the target unit.
+        Parameters
+        ----------
+        si_value : float
+            Value in SI base unit.
+        qv_dict : dict
+            Dict whose ``'unit'`` key specifies the target unit.  The
+            ``'value'`` key is ignored.
 
-        Returns:
+        Returns
+        -------
+        float
             Value in the QV dict's unit.
+
+        Raises
+        ------
+        KeyError
+            If ``qv_dict`` is missing the ``'unit'`` key.
         """
         to_unit = self._extract_unit(qv_dict)
         return self._converter.from_si(si_value, to_unit)
 
     @staticmethod
-    def _extract_value(qv_dict: dict) -> float:
-        """Extract numeric value from a QV dict."""
+    def _extract_value(qv_dict: QuantityValueDict) -> float:
+        """Extract numeric value from a QV dict; raise ``KeyError`` if missing."""
         value = qv_dict.get('value')
         if value is None:
             raise KeyError("QuantityValue dict missing 'value' key")
         return float(value)
 
     @staticmethod
-    def _extract_unit(qv_dict: dict) -> str:
-        """Extract unit URI from a QV dict."""
+    def _extract_unit(qv_dict: QuantityValueDict) -> str:
+        """Extract unit URI from a QV dict; raise ``KeyError`` if missing."""
         unit = qv_dict.get('unit')
         if not unit:
             raise KeyError("QuantityValue dict missing 'unit' key")

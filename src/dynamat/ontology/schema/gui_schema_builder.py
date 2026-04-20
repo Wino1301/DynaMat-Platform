@@ -13,7 +13,7 @@ from rdflib import URIRef, Literal
 from ..query.sparql_executor import SPARQLExecutor
 from ..core import NamespaceManager
 from ..cache import MetadataCache
-from ..qudt.qudt_manager import QUDTManager
+from ..qudt import QUDTManager
 
 logger = logging.getLogger(__name__)
 

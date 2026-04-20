@@ -14,7 +14,7 @@ from .query.sparql_executor import SPARQLExecutor
 from .query.domain_queries import DomainQueries
 from .cache import MetadataCache
 from .schema.gui_schema_builder import GUISchemaBuilder, ClassMetadata
-from .qudt.qudt_manager import QUDTManager
+from .qudt import QUDTManager
 
 from ..config import config
 
@@ -354,7 +354,7 @@ class OntologyManager:
             'health': {
                 'components': {
                     'loader_ready': self.loader.is_loaded(),
-                    'qudt_loaded': self.qudt_manager.is_loaded() if hasattr(self.qudt_manager, 'is_loaded') else None,
+                    'qudt_loaded': self.qudt_manager.is_loaded if hasattr(self.qudt_manager, 'is_loaded') else None,
                     'graph_initialized': self.graph is not None
                 }
             },

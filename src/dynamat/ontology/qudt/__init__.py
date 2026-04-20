@@ -2,10 +2,15 @@
 QUDT (Quantities, Units, Dimensions and Types) integration module.
 """
 
-from .qudt_manager import QUDTManager, QUDTUnit
-from .qudt_converter import QUDTConverter, PropertyUnitResolver, QVHelper
+from .qudt_manager import CacheInfo, QUDTManager, QUDTUnit
+from .qudt_converter import (
+    PropertyUnitResolver,
+    QUDTConverter,
+    QuantityValueDict,
+    QVHelper,
+)
 
 __all__ = [
-    'QUDTManager', 'QUDTUnit',
-    'QUDTConverter', 'PropertyUnitResolver', 'QVHelper',
+    'CacheInfo', 'QUDTManager', 'QUDTUnit',
+    'PropertyUnitResolver', 'QUDTConverter', 'QuantityValueDict', 'QVHelper',
 ]
