@@ -197,41 +197,6 @@ dyn:PropertyValueShape a sh:NodeShape ;
     ] .
 
 #################################################################
-#    Template Shape
-#################################################################
-
-dyn:TemplateShape a sh:NodeShape ;
-    sh:targetClass dyn:Template ;
-    sh:property [
-        sh:path dyn:hasVersion ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Version" ;
-        sh:description "Template version" ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasCategory ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Category" ;
-        sh:description "Category classification for the template" ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasTargetClass ;
-        sh:class owl:Class ;
-        sh:maxCount 1 ;
-        sh:name "Target Class" ;
-        sh:description "Class that this template applies to" ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasLastModified ;
-        sh:datatype xsd:date ;
-        sh:maxCount 1 ;
-        sh:name "Last Modified" ;
-        sh:description "Last modification date" ;
-    ] .
-
-#################################################################
 #    AnalysisFile Shape
 #################################################################
 

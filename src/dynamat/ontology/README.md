@@ -93,17 +93,9 @@ dynamat/ontology/
 │   ├── simulation_shapes.ttl
 │   └── information_object_shapes.ttl
 │
-├── constraints/                     # GUI behavior constraints
-│   ├── gui_constraint_vocabulary.ttl
-│   └── gui_specimen_rules.ttl
-│
-└── templates/                       # Reusable configurations
-    ├── equipment/
-    │   └── SHPB_compression_C350.ttl
-    ├── materials/
-    ├── structures/
-    ├── processes/
-    └── tests/
+└── constraints/                     # GUI behavior constraints
+    ├── gui_constraint_vocabulary.ttl
+    └── gui_specimen_rules.ttl
 ```
 
 ### Component Relationships
@@ -575,24 +567,6 @@ dyn:SpecimenShape a sh:NodeShape ;
     ] .
 ```
 
-### Templates (`templates/*/*.ttl`)
-
-Reusable configurations:
-
-```turtle
-# templates/equipment/SHPB_compression_C350.ttl
-template:shpb_standard_setup rdf:type dyn:Template ;
-    dyn:hasName "SHPB Standard C350 Setup" ;
-    dyn:hasCategory "equipment" ;
-    dyn:hasTargetClass dyn:SHPBCompression .
-
-template:shpb_c350_example rdf:type dyn:SHPBCompression ;
-    dyn:hasStrikerBar dyn:StrikerBar_C350_2ft ;
-    dyn:hasIncidentBar dyn:IncidentBar_C350_6ft ;
-    dyn:hasStrikerVelocity 15.0 ;
-    dyn:hasSamplingRate 2000000.0 .
-```
-
 ---
 
 ## API Reference
@@ -781,21 +755,6 @@ sh:property [
 ```
 
 6. Reload ontology: `manager.reload_ontology()`
-
-### Creating Templates
-
-1. Create TTL file in `templates/{category}/`
-2. Define template metadata and example:
-
-```turtle
-template:my_setup rdf:type dyn:Template ;
-    dyn:hasName "My Setup" ;
-    dyn:hasCategory "equipment" ;
-    dyn:hasTargetClass dyn:QuasistaticTest .
-
-template:my_setup_example rdf:type dyn:QuasistaticTest ;
-    # ... property values ...
-```
 
 ### Custom Validation Rules
 
