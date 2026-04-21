@@ -91,7 +91,7 @@ QVHelper(conv).qv_to_si(qv)  # 0.0065
   - Standard library (`json`, `urllib`, `logging`, `pathlib`, `datetime`, `dataclasses`, `typing`)
 - **Downstream** (what imports this module):
   - `dynamat.ontology.manager` — constructs the `QUDTManager` instance
-  - `dynamat.ontology.schema.gui_schema_builder` — looks up units for form widgets
+  - `dynamat.ontology.schema.gui_schema_builder` — looks up units for form widgets; wraps `QUDTUnit` results into `UnitInfo` dataclasses from `dynamat.ontology.schema.metadata`
   - `dynamat.gui.dependencies.dependency_manager` — wires `PropertyUnitResolver` into derived-value calculations
   - `dynamat.gui.widgets.base.plotting.series_metadata_resolver` — looks up symbols and labels for plot axes
   - `dynamat.gui.widgets.shpb.pages.{equipment_page, results_page}` — SI conversion during export

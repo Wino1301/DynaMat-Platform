@@ -12,7 +12,7 @@ from enum import Enum
 from .core import NamespaceManager, OntologyLoader
 from .query import DomainQueries, SPARQLExecutor
 from .cache import MetadataCache
-from .schema.gui_schema_builder import GUISchemaBuilder, ClassMetadata
+from .schema import ClassMetadata, GUISchemaBuilder
 from .qudt import QUDTManager
 
 from ..config import config

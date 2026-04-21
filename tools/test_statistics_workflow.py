@@ -19,7 +19,7 @@ from typing import Dict, Any, Tuple
 from dynamat.ontology import OntologyManager
 from dynamat.gui.core import WidgetFactory
 from dynamat.gui.builders import OntologyFormBuilder
-from dynamat.ontology.schema.gui_schema_builder import GUISchemaBuilder
+from dynamat.ontology import GUISchemaBuilder
 from dynamat.config import Config
 
 from PyQt6.QtWidgets import QApplication

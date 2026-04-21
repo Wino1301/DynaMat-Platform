@@ -47,7 +47,7 @@ cache.clear_property_cache()
 - **Downstream** (what imports this module):
   - `dynamat.ontology.manager` — primary consumer; populates and reads during form metadata construction
   - `dynamat.ontology.__init__` — re-export entry point
-  - `dynamat.ontology.schema.gui_schema_builder` — consumes metadata via the same instance
+  - `dynamat.ontology.schema.gui_schema_builder` — consumes and populates the cache (cached payloads are `ClassMetadata` instances from `dynamat.ontology.schema.metadata`)
 
 ## Notes / Gotchas
 

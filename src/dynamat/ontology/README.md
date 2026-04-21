@@ -61,7 +61,8 @@ dynamat/ontology/
 │   └── domain_queries.py            # High-level domain queries
 │
 ├── schema/                          # GUI schema generation
-│   └── gui_schema_builder.py       # Form metadata extraction
+│   ├── metadata.py                  # PropertyMetadata / ClassMetadata / UnitInfo dataclasses
+│   └── gui_schema_builder.py        # GUISchemaBuilder — produces the dataclasses from SPARQL
 │
 ├── cache/                           # Performance caching
 │   └── metadata_cache.py            # Multi-layer caching
@@ -190,7 +191,14 @@ query_builder = manager.domain_queries  # Direct access
 
 **Generates GUI form schemas from ontology annotations.**
 
-**Data Classes:**
+The `schema/` subpackage is split into two modules:
+
+- `schema/metadata.py` — pure dataclasses (`PropertyMetadata`, `ClassMetadata`, `UnitInfo`). Importable without pulling the SPARQL / QUDT / cache stack.
+- `schema/gui_schema_builder.py` — the `GUISchemaBuilder` producer plus its local TypedDicts (`SelectorRoleEntry`, `DisplayPropertyEntry`, `SchemaBuilderStatistics`, `SchemaBuilderSummary`).
+
+Both are re-exported at `dynamat.ontology.schema` and the dataclasses + builder are also re-exported at the top-level `dynamat.ontology`.
+
+**Data Classes (from `dynamat.ontology.schema.metadata`):**
 
 ```python
 @dataclass
@@ -600,12 +608,15 @@ from dynamat.ontology import (
     create_query_builder,
     create_validator,
 
-    # Data classes
+    # Data classes (defined in dynamat.ontology.schema.metadata)
     PropertyMetadata,
     ClassMetadata,
     UnitInfo,
     ValidationResult,
     ValidationIssue,
+
+    # Schema builder (defined in dynamat.ontology.schema.gui_schema_builder)
+    GUISchemaBuilder,
 
     # Shared TypedDicts (canonical in dynamat.ontology.types)
     QuantityValueDict,

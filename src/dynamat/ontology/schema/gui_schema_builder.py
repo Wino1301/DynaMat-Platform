@@ -1,197 +1,231 @@
 """
-DynaMat Platform - GUI Schema Builder
-Generates GUI-specific schemas and metadata from ontology definitions
-Extracted from manager.py for better separation of concerns
+Turn ontology class + property definitions into :class:`ClassMetadata` bundles for the form builder.
+
+Role
+----
+Consumes ``dyn:`` class definitions, ``gui:`` annotations, and QUDT unit
+metadata, and produces :class:`ClassMetadata` / :class:`PropertyMetadata`
+objects (defined in :mod:`~dynamat.ontology.schema.metadata`) that the
+form builder turns into PyQt widgets. Sits between the raw SPARQL layer
+(:class:`SPARQLExecutor`) and the GUI form builder — callers should
+never reach into the ontology directly for form-building data.
+
+Ontology Terms
+--------------
+- ``rdfs:domain`` / ``rdfs:range`` / ``rdfs:subClassOf`` — class hierarchy
+  traversal for property discovery
+- ``rdfs:label`` / ``rdfs:comment`` — human-readable labels and descriptions
+- ``gui:hasDisplayName`` — widget label
+- ``gui:hasFormGroup`` — section a property belongs to (properties without
+  this annotation are filtered out of forms)
+- ``gui:hasDisplayOrder`` / ``gui:hasGroupOrder`` — widget ordering
+- ``gui:isReadOnly`` — renders the widget as read-only
+- ``gui:hasDefaultValue`` — initial widget value
+- ``gui:hasSelectorRole`` — column / detail / filter role in selector dialogs
+- ``dyn:isRequired`` / ``dyn:hasMinValue`` / ``dyn:hasMaxValue`` /
+  ``dyn:hasUnit`` / ``dyn:hasWidgetType`` — extra GUI constraints
+- ``qudt:hasQuantityKind`` — measurement quantity kind (drives unit combo)
+- ``owl:FunctionalProperty`` — marks single-valued properties
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.schema.metadata` — dataclasses produced by this
+  builder (:class:`UnitInfo`, :class:`PropertyMetadata`,
+  :class:`ClassMetadata`)
+- :mod:`dynamat.ontology.query` — underlying :class:`SPARQLExecutor`
+- :mod:`dynamat.ontology.core` — :class:`NamespaceManager` for URI
+  resolution
+- :mod:`dynamat.ontology.cache` — :class:`MetadataCache` for memoised
+  schema lookups
+- :mod:`dynamat.ontology.qudt` — :class:`QUDTManager` for compatible-unit
+  expansion
+- :mod:`dynamat.gui.builders` — primary consumer that feeds
+  :class:`ClassMetadata` into the widget factory
+
+Notes
+-----
+Extracted from ``ontology.manager`` for separation of concerns. SPARQL
+queries here interpolate ``class_uri`` / ``property_uri`` via f-strings;
+tracked in the ``project_sparql_fstring_hardening`` memo — deferred to a
+dedicated pass.
 """
 
 import logging
-from typing import Dict, List, Optional, Any
-from dataclasses import dataclass, field
+import re
+from typing import Any, Dict, List, TypedDict
 
-from rdflib import URIRef, Literal
-
-from ..query import SPARQLExecutor
-from ..core import NamespaceManager
 from ..cache import MetadataCache
+from ..core import NamespaceManager
+from ..query import SPARQLExecutor
 from ..qudt import QUDTManager
+from .metadata import ClassMetadata, PropertyMetadata, UnitInfo
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass
-class UnitInfo:
-    """Information about a measurement unit from QUDT"""
-    symbol: str          # Display symbol (mm, kg, etc.)
-    uri: str            # QUDT URI (unit:MilliM, unit:KiloGM)
-    name: str           # Full name (Millimeter, Kilogram)
-    quantity_kind: str  # Quantity kind URI (qkdv:Length, qkdv:Mass)
-    is_default: bool = False
+# ---------------------------------------------------------------------------
+# Local TypedDicts (single-producer / single-consumer per module convention)
+# ---------------------------------------------------------------------------
 
 
-@dataclass 
-class CacheStatus:
-    """Status information about the QUDT cache"""
-    total_quantity_kinds: int
-    total_units: int
-    last_updated: Optional[float]
-    is_loaded: bool
+class BasicClassInfo(TypedDict, total=False):
+    """
+    Internal bundle returned by :meth:`GUISchemaBuilder._get_basic_class_info`.
 
+    All keys are optional because the class may be missing ``rdfs:label``,
+    ``rdfs:comment``, or ``rdfs:subClassOf`` triples.
+    """
 
-@dataclass
-class PropertyMetadata:
-    """Enhanced metadata for ontology properties used in GUI generation"""
-    uri: str
-    name: str
-    display_name: str
-    form_group: str
-    display_order: int
-    data_type: str
-    is_functional: bool
-    is_required: bool
-    valid_values: List[str]
-    default_unit: Optional[str]
-    range_class: Optional[str]
-    domain_class: Optional[str]
-    description: str
-    
-    # Enhanced fields for better GUI support
-    widget_type: Optional[str] = None
-    min_value: Optional[float] = None
-    max_value: Optional[float] = None
-    max_length: Optional[int] = None
-    pattern: Optional[str] = None
-    group_order: Optional[int] = None
-    is_read_only: bool = False
-
-    # Unit-related fields
-    quantity_kind: Optional[str] = None
-    compatible_units: Optional[List[UnitInfo]] = field(default_factory=list)
-    is_measurement_property: bool = False
-    default_value: Optional[Any] = None
-
-    def __post_init__(self):
-        """Validate and normalize after creation"""
-        self.data_type = self.data_type.lower()
-        if not self.display_name:
-            self.display_name = self._extract_display_name(self.name)
-        # Note: We no longer default to "General" - properties without formGroup are filtered out
-        if self.valid_values:
-            self.valid_values = [v.strip() for v in self.valid_values if v.strip()]
-            
-    def _extract_display_name(self, name: str) -> str:
-        """Extract human-readable name"""
-        if name.startswith("has") and len(name) > 3:
-            name = name[3:]
-        result = ""
-        for i, char in enumerate(name):
-            if char.isupper() and i > 0:
-                result += " "
-            result += char
-        return result.title()
-    
-    @property
-    def is_numeric(self) -> bool:
-        return self.data_type in ["integer", "double", "float"]
-    
-    @property
-    def is_text(self) -> bool:
-        return self.data_type in ["string", "data"]
-    
-    @property
-    def suggested_widget_type(self) -> str:
-        """Suggest best widget type"""
-        # 1. Explicit widget_type always wins
-        if self.widget_type:
-            return self.widget_type
-
-        # 2. For object properties, check if we have valid_values (enumeration-like)
-        if self.data_type == "object":
-            if self.valid_values and len(self.valid_values) > 0:
-                # Has enumeration values - use regular combo
-                return "combo"
-            else:
-                # No enumeration - query for instances
-                return "object_combo"
-
-        # 3. Then check for valid_values on data properties
-        if self.valid_values:
-            return "combo"
-
-        # 4. Rest of the checks...
-        elif self.data_type == "boolean":
-            return "checkbox"
-        elif self.data_type == "date":
-            return "date"
-        elif self.data_type == "integer":
-            return "spinbox"
-        elif self.data_type in ["double", "float"]:
-            return "double_spinbox"
-        elif "note" in self.description.lower():
-            return "text_area"
-        else:
-            return "line_edit"
-
-
-@dataclass
-class ClassMetadata:
-    """Enhanced metadata for ontology classes"""
-    uri: str
     name: str
     label: str
     description: str
     parent_classes: List[str]
-    properties: List[PropertyMetadata]
-    form_groups: Dict[str, List[PropertyMetadata]]
-    
-    # NEW: Additional metadata
-    is_abstract: bool = False
-    validation_rules: Dict[str, Any] = field(default_factory=dict)
-    creation_template: Optional[str] = None
+    is_abstract: bool
 
-    def __post_init__(self):
-        if not self.label:
-            self.label = self._extract_display_name(self.name)
-    
-    def _extract_display_name(self, name: str) -> str:
-        result = ""
-        for i, char in enumerate(name):
-            if char.isupper() and i > 0:
-                result += " "
-            result += char
-        return result.title()
-    
-    def get_required_properties(self) -> List[PropertyMetadata]:
-        return [prop for prop in self.properties if prop.is_required]
-    
-    def get_ordered_groups(self) -> List[str]:
-        def get_group_order(group_name: str) -> int:
-            group_props = self.form_groups.get(group_name, [])
-            return min(prop.group_order for prop in group_props) if group_props else 999
-        return sorted(self.form_groups.keys(), key=get_group_order)
+
+class SelectorRoleEntry(TypedDict):
+    """One row in the list returned per role by :meth:`GUISchemaBuilder.get_selector_roles`."""
+
+    uri: str
+    display_name: str
+    display_order: int
+
+
+class DisplayPropertyEntry(TypedDict):
+    """One row in the list returned by :meth:`GUISchemaBuilder.get_display_properties`."""
+
+    uri: str
+    display_name: str
+    display_order: int
+
+
+class MetadataBuildStats(TypedDict):
+    """Sub-tree of :class:`SchemaBuilderStatistics` — metadata-build counters."""
+
+    by_class: Dict[str, int]
+    total_builds: int
+    unique_classes: int
+
+
+class PropertyExtractionStats(TypedDict):
+    """Sub-tree of :class:`SchemaBuilderStatistics` — property-extraction counters."""
+
+    by_class: Dict[str, int]
+    average_properties_per_class: float
+
+
+class FormGroupStats(TypedDict):
+    """Sub-tree of :class:`SchemaBuilderStatistics` — form-group counters."""
+
+    by_class: Dict[str, int]
+    average_groups_per_class: float
+
+
+class ExecutionStats(TypedDict):
+    """Sub-tree of :class:`SchemaBuilderStatistics` — cumulative execution counters."""
+
+    metadata_builds: MetadataBuildStats
+    property_extraction: PropertyExtractionStats
+    form_groups: FormGroupStats
+
+
+class UnitLookupCounters(TypedDict):
+    """QUDT-unit lookup outcome counters accumulated across the builder's lifetime."""
+
+    success: int
+    failed: int
+    no_quantity_kind: int
+
+
+class HealthStats(TypedDict):
+    """Sub-tree of :class:`SchemaBuilderStatistics` — unit-lookup health indicators."""
+
+    unit_lookups: UnitLookupCounters
+    unit_lookup_success_rate: float
+
+
+class ConfigurationStats(TypedDict):
+    """Sub-tree of :class:`SchemaBuilderStatistics` — injected-component readiness flags."""
+
+    caching_enabled: bool
+    sparql_executor_ready: bool
+    namespace_manager_ready: bool
+    cache_ready: bool
+    qudt_manager_ready: bool
+
+
+class ContentStats(TypedDict):
+    """Sub-tree of :class:`SchemaBuilderStatistics` — widget-type inference tallies."""
+
+    widget_type_inferences: Dict[str, Dict[str, int]]
+
+
+class SchemaBuilderStatistics(TypedDict):
+    """Full statistics payload returned by :meth:`GUISchemaBuilder.get_statistics`."""
+
+    configuration: ConfigurationStats
+    execution: ExecutionStats
+    health: HealthStats
+    content: ContentStats
+
+
+class SchemaBuilderSummary(TypedDict):
+    """Condensed summary returned by :meth:`GUISchemaBuilder.get_class_metadata_summary`."""
+
+    classes_processed: List[str]
+    total_properties_extracted: int
+    total_form_groups: int
+    unit_lookup_success_rate: float
 
 
 class GUISchemaBuilder:
     """
-    Generates GUI-specific schemas and metadata from ontology.
-    
-    Responsibilities:
-    - Extract class metadata for form building
-    - Generate property metadata with GUI hints
-    - Handle form grouping and ordering
-    - Process QUDT units for measurement properties
+    Build GUI form schemas from ontology class and property definitions.
+
+    Turns raw SPARQL query results into :class:`ClassMetadata` bundles that
+    downstream form builders consume directly. Handles property discovery
+    (including inherited properties via ``rdfs:subClassOf``), data-type
+    resolution, form-group organisation, QUDT unit expansion for
+    measurement properties, and widget-type inference. Honours the
+    :data:`Config.USE_SCHEMA_CACHE` global flag to memoise results via
+    :class:`MetadataCache`; cache invalidation is driven externally by
+    :meth:`OntologyManager.reload_ontology`.
+
+    Parameters
+    ----------
+    sparql_executor : SPARQLExecutor
+        Executor used for all metadata queries.
+    namespace_manager : NamespaceManager
+        Used to resolve prefixed URIs; currently consulted only for the
+        ``DYN`` namespace in property queries.
+    cache : MetadataCache
+        Storage for memoised class metadata; shared with other builders.
+    qudt_manager : QUDTManager
+        Source of compatible units for measurement properties.
+
+    Attributes
+    ----------
+    sparql : SPARQLExecutor
+        Reference to the injected executor.
+    ns : NamespaceManager
+        Reference to the injected namespace manager.
+    cache : MetadataCache
+        Reference to the injected metadata cache.
+    qudt_manager : QUDTManager
+        Reference to the injected QUDT manager.
+
+    Notes
+    -----
+    SPARQL queries in this class interpolate URIs via f-strings; this is
+    tracked in ``project_sparql_fstring_hardening`` and deferred to a
+    dedicated pass. Statistics (``_metadata_build_counts``,
+    ``_property_extraction_counts``, ``_unit_lookup_stats``,
+    ``_form_group_stats``, ``_widget_type_inferences``) accumulate for the
+    lifetime of the instance and are surfaced by :meth:`get_statistics`.
     """
-    
+
     def __init__(self, sparql_executor: SPARQLExecutor, namespace_manager: NamespaceManager,
                  cache: MetadataCache, qudt_manager: QUDTManager):
-        """
-        Initialize the GUI schema builder.
-
-        Args:
-            sparql_executor: SPARQL query executor
-            namespace_manager: Namespace manager
-            cache: Metadata cache
-            qudt_manager: QUDT unit manager
-        """
         self.sparql = sparql_executor
         self.ns = namespace_manager
         self.cache = cache
@@ -212,15 +246,23 @@ class GUISchemaBuilder:
     
     def get_class_metadata_for_form(self, class_uri: str) -> ClassMetadata:
         """
-        Get comprehensive class metadata optimized for form building.
-        
-        This is the main method called by form_builder.py.
-        
-        Args:
-            class_uri: URI of the ontology class
-            
-        Returns:
-            ClassMetadata object with all form building information
+        Build the complete :class:`ClassMetadata` bundle for a given class.
+
+        The single public entry point used by ``form_builder``. Consults
+        :class:`MetadataCache` first when ``Config.USE_SCHEMA_CACHE`` is
+        enabled, otherwise queries the graph, resolves properties into
+        form groups, and caches the result.
+
+        Parameters
+        ----------
+        class_uri : str
+            URI of the ontology class (prefixed or full form).
+
+        Returns
+        -------
+        ClassMetadata
+            Fully populated metadata, including properties organised into
+            form groups.
         """
         from ...config import Config
 
@@ -271,8 +313,8 @@ class GUISchemaBuilder:
 
         return metadata
     
-    def _get_basic_class_info(self, class_uri: str) -> Dict[str, Any]:
-        """Get basic information about a class."""
+    def _get_basic_class_info(self, class_uri: str) -> BasicClassInfo:
+        """Query ``rdfs:label``, ``rdfs:comment``, and parent chain for a class."""
         query = """
         SELECT ?name ?label ?description ?parent
         WHERE {{
@@ -282,33 +324,30 @@ class GUISchemaBuilder:
             BIND(STRAFTER(STR(<{class_uri}>), "#") AS ?name)
         }}
         """.format(class_uri=class_uri)
-        
+
         results = self.sparql.execute_query(query)
-        
+
         if not results:
             # Fallback: extract name from URI
             name = class_uri.split('#')[-1] if '#' in class_uri else class_uri.split('/')[-1]
-            return {
-                'name': name,
-                'label': name,
-                'description': '',
-                'parent_classes': [],
-                'is_abstract': False
-            }
-        
-        # Process results
-        info = {
-            'name': results[0].get('name', ''),
-            'label': results[0].get('label', ''),
-            'description': results[0].get('description', ''),
-            'parent_classes': [r['parent'] for r in results if r.get('parent')],
-            'is_abstract': any(r.get('isAbstract') == 'true' for r in results)
-        }
-        
-        return info
+            return BasicClassInfo(
+                name=name,
+                label=name,
+                description='',
+                parent_classes=[],
+                is_abstract=False,
+            )
+
+        return BasicClassInfo(
+            name=results[0].get('name', ''),
+            label=results[0].get('label', ''),
+            description=results[0].get('description', ''),
+            parent_classes=[r['parent'] for r in results if r.get('parent')],
+            is_abstract=any(r.get('isAbstract') == 'true' for r in results),
+        )
     
     def _get_class_properties_for_class(self, class_uri: str) -> List[PropertyMetadata]:
-        """Get all properties for a class with complete metadata."""
+        """Discover all properties in a class's domain and wrap each as :class:`PropertyMetadata`."""
 
         # Make sure class_uri is a proper URI
         if not class_uri.startswith("http"):
@@ -359,15 +398,6 @@ class GUISchemaBuilder:
         
         results = self.sparql.execute_query(query)
 
-        # After the query results
-        for result in results:
-            prop_name = result.get('propertyName', '')
-            if 'Lattice' in prop_name:  # Debug specific properties
-                self.logger.debug(f"Property {prop_name}:")
-                self.logger.debug(f"  range: {result.get('range')}")
-                self.logger.debug(f"  defaultUnit: {result.get('defaultUnit')}")
-                self.logger.debug(f"  quantityKind: {result.get('quantityKind')}")
-        
         properties = []
         for result in results:
             # Skip properties without formGroup annotation - they shouldn't appear in forms
@@ -431,7 +461,7 @@ class GUISchemaBuilder:
         return properties
 
     def _extract_name_from_uri(self, uri: str) -> str:
-        """Extract property name from URI."""
+        """Return the local name (fragment or last path segment) from a URI."""
         if '#' in uri:
             return uri.split('#')[-1]
         elif '/' in uri:
@@ -439,23 +469,20 @@ class GUISchemaBuilder:
         return uri
     
     def _convert_name_to_display_name(self, name: str) -> str:
-        """Convert camelCase property name to display name."""
+        """Strip a ``has`` prefix and expand camelCase into a title-cased label."""
         if not name:
             return "Unknown Property"
-        
+
         # Remove "has" prefix if present
         if name.startswith("has") and len(name) > 3:
             name = name[3:]
-        
-        # Convert camelCase to spaced words
-        import re
-        # Insert space before uppercase letters
+
+        # Insert space before uppercase letters, then title-case
         spaced = re.sub('([a-z0-9])([A-Z])', r'\1 \2', name)
-        
         return spaced.title()
         
     def _determine_data_type_from_results(self, result: Dict[str, Any]) -> str:
-        """Determine property data type from SPARQL results."""
+        """Resolve the primitive data type of a property from its SPARQL row."""
          
         # Measurement properties have defaultUnit or quantityKind
         if result.get('defaultUnit') or result.get('quantityKind'):
@@ -486,7 +513,7 @@ class GUISchemaBuilder:
         return 'string'
 
     def _get_valid_values_for_property(self, property_uri: str) -> List[str]:
-        """Get valid values for properties that should have combo boxes."""
+        """List the labels of individuals whose type matches the property's range."""
         
         # Query for individuals of the range class for object properties
         query = """
@@ -506,84 +533,76 @@ class GUISchemaBuilder:
                 label = result.get('label') or self._extract_name_from_uri(result['individual'])
                 values.append(label)
             return values
-        except:
+        except Exception as exc:
+            logger.debug(f"Valid-values lookup failed for {property_uri}: {exc}")
             return []
-    
+
     def _is_functional_property(self, property_uri: str) -> bool:
-        """Check if property is functional."""
+        """Return ``True`` if the property is typed as ``owl:FunctionalProperty``."""
         query = """
         ASK {{
             <{property_uri}> rdf:type owl:FunctionalProperty .
         }}
         """.format(property_uri=property_uri)
-        
+
         try:
             return self.sparql.execute_ask_query(query)
-        except:
+        except Exception as exc:
+            logger.debug(f"Functional-property ASK failed for {property_uri}: {exc}")
             return False
     
-    def _get_compatible_units(self, quantity_kind_uri: str, default_unit_uri: str = None) -> List[UnitInfo]:
+    def _get_compatible_units(self, quantity_kind_uri: str, default_unit_uri: str | None = None) -> List[UnitInfo]:
         """
-        Get compatible units for a quantity kind from QUDT.
+        Expand a ``qudt:hasQuantityKind`` reference into the list of compatible units.
 
-        Args:
-            quantity_kind_uri: URI of the quantity kind (e.g., qkdv:Length)
-            default_unit_uri: URI of the default unit to mark as default
+        Parameters
+        ----------
+        quantity_kind_uri : str
+            URI of the quantity kind (e.g. ``qkdv:Length``).
+        default_unit_uri : str, optional
+            URI of the unit to flag as default on the resulting
+            :class:`UnitInfo` entries.
 
-        Returns:
-            List of UnitInfo objects for compatible units
+        Returns
+        -------
+        list of UnitInfo
+            Compatible units, one with ``is_default=True`` when
+            ``default_unit_uri`` matches. Empty list when no quantity
+            kind is given, the QUDT manager is missing, or the lookup
+            fails.
         """
         if not quantity_kind_uri:
             logger.warning("No quantity kind URI provided for unit lookup")
             self._unit_lookup_stats['no_quantity_kind'] += 1
             return []
-        
+
         # Check if QUDT manager is available
         if not self.qudt_manager:
             logger.error("QUDT manager not available, cannot retrieve units")
             return []
-        
-        # Normalize URIs for comparison
-        def normalize_uri(uri):
-            """Normalize URI for comparison."""
-            if not uri:
-                return None
-            uri = str(uri).strip()
-            # Remove quotes if present
-            uri = uri.strip('"\'')
-            # Ensure http:// prefix
-            if not uri.startswith('http://') and not uri.startswith('https://'):
-                # Handle namespace prefixes like "unit:MilliM2"
-                if ':' in uri:
-                    prefix, local = uri.split(':', 1)
-                    if prefix == 'unit':
-                        uri = f'http://qudt.org/vocab/unit/{local}'
-                    elif prefix == 'qkdv':
-                        uri = f'http://qudt.org/vocab/quantitykind/{local}'
-            return uri
-        
-        normalized_default = normalize_uri(default_unit_uri)
-        normalized_qk = normalize_uri(quantity_kind_uri)
-        
+
+        normalized_default = self.qudt_manager.normalize_unit_uri(default_unit_uri) if default_unit_uri else ""
+        normalized_qk = self.qudt_manager.normalize_unit_uri(quantity_kind_uri)
+
         logger.debug(f"Looking for units with quantity kind: {normalized_qk}")
         logger.debug(f"Default unit (normalized): {normalized_default}")
-        
+
         # Get units from QUDT manager
         try:
             qudt_units = self.qudt_manager.get_units_for_quantity_kind(normalized_qk)
-            
+
             if not qudt_units:
                 logger.warning(f"No QUDT units found for quantity kind {normalized_qk}")
                 available_qks = list(self.qudt_manager.units_by_quantity_kind.keys())
                 logger.debug(f"Available quantity kinds ({len(available_qks)}): {available_qks[:10]}...")
                 return []
-            
+
             # Convert to UnitInfo objects
             units = []
             for qudt_unit in qudt_units:
-                normalized_unit_uri = normalize_uri(qudt_unit.uri)
+                normalized_unit_uri = self.qudt_manager.normalize_unit_uri(qudt_unit.uri)
                 is_default = (normalized_unit_uri == normalized_default)
-                
+
                 units.append(UnitInfo(
                     symbol=qudt_unit.symbol,
                     uri=qudt_unit.uri,
@@ -591,23 +610,21 @@ class GUISchemaBuilder:
                     quantity_kind=normalized_qk,
                     is_default=is_default
                 ))
-                
+
                 if is_default:
                     logger.debug(f"Marked '{str(qudt_unit.symbol)}' as default unit")
-            
+
             logger.debug(f"Found {len(units)} units for quantity kind {normalized_qk}")
-            # Track successful lookup
             self._unit_lookup_stats['success'] += 1
             return units
 
         except Exception as e:
             logger.error(f"Failed to get units for {normalized_qk}: {e}", exc_info=True)
-            # Track failed lookup
             self._unit_lookup_stats['failed'] += 1
             return []
     
     def _organize_properties_into_groups(self, properties: List[PropertyMetadata]) -> Dict[str, List[PropertyMetadata]]:
-        """Organize properties into form groups."""
+        """Bucket properties by ``gui:hasFormGroup`` and sort each group by display order."""
         groups = {}
         
         for prop in properties:
@@ -622,28 +639,30 @@ class GUISchemaBuilder:
         
         return groups
     
-    def get_selector_data(self, class_uri: str) -> Dict[str, List[str]]:
-        """Get data for selector widgets (combo boxes)."""
-        # This method provides data for object property combo boxes
-        # Implementation would query for available individuals of range classes
-        return {}
-
-    def get_selector_roles(self, class_uri: str) -> Dict[str, List[Dict[str, Any]]]:
-        """Query gui:hasSelectorRole annotations for properties of a class.
-
-        Returns properties grouped by selector role ('column', 'detail',
-        'filter'), sorted by gui:hasDisplayOrder within each role.
-
-        Args:
-            class_uri: Full OWL class URI (e.g. 'https://dynamat.utep.edu/ontology#Specimen')
-
-        Returns:
-            Dict mapping role string to list of property dicts, each with
-            keys 'uri', 'display_name', 'display_order'.
+    def get_selector_roles(self, class_uri: str) -> Dict[str, List[SelectorRoleEntry]]:
         """
+        Group properties of a class by their ``gui:hasSelectorRole`` annotation.
+
+        Used to populate selector dialogs that show tabular columns,
+        detail panes, and filter controls. Roles are typically
+        ``column``, ``detail``, and ``filter``; results within each role
+        are sorted by ``gui:hasDisplayOrder``.
+
+        Parameters
+        ----------
+        class_uri : str
+            Full OWL class URI
+            (e.g. ``https://dynamat.utep.edu/ontology#Specimen``).
+
+        Returns
+        -------
+        dict of list of SelectorRoleEntry
+            Mapping of role name to property rows. Empty dict on query
+            failure.
+        """
+        # Prefixes (gui:, rdfs:) are prepended by SPARQLExecutor from the
+        # NamespaceManager registry — no manual PREFIX block needed.
         query = f"""
-        PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
-        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
         SELECT ?property ?role ?displayName ?displayOrder WHERE {{
             ?property rdfs:domain <{class_uri}> ;
                       gui:hasSelectorRole ?role .
@@ -659,18 +678,18 @@ class GUISchemaBuilder:
             logger.warning(f"Failed to query selector roles for {class_uri}: {e}")
             return {}
 
-        roles: Dict[str, List[Dict[str, Any]]] = {}
+        roles: Dict[str, List[SelectorRoleEntry]] = {}
         for row in results:
             role = str(row['role'])
             prop_uri = str(row['property'])
             display_name = str(row.get('displayName', '')) if row.get('displayName') else ''
             display_order = int(row['displayOrder']) if row.get('displayOrder') is not None else 999
 
-            roles.setdefault(role, []).append({
-                'uri': prop_uri,
-                'display_name': display_name,
-                'display_order': display_order,
-            })
+            roles.setdefault(role, []).append(SelectorRoleEntry(
+                uri=prop_uri,
+                display_name=display_name,
+                display_order=display_order,
+            ))
 
         # Sort each role group by display_order
         for role_list in roles.values():
@@ -682,23 +701,27 @@ class GUISchemaBuilder:
         )
         return roles
 
-    def get_display_properties(self, class_uri: str) -> List[Dict[str, Any]]:
-        """Query properties with gui:hasDisplayName for a class.
-
-        Returns all properties that have ``rdfs:domain`` matching the class
-        and a ``gui:hasDisplayName`` annotation, sorted by ``gui:hasDisplayOrder``.
-        Used by ``PropertyDisplayConfig.from_ontology()`` to build read-only
-        property display panels from ontology metadata.
-
-        Args:
-            class_uri: Full OWL class URI.
-
-        Returns:
-            List of dicts with keys 'uri', 'display_name', 'display_order'.
+    def get_display_properties(self, class_uri: str) -> List[DisplayPropertyEntry]:
         """
+        List properties of a class that carry a ``gui:hasDisplayName`` annotation.
+
+        Consumed by ``PropertyDisplayConfig.from_ontology()`` to render
+        read-only property panels. Sorted by ``gui:hasDisplayOrder``.
+
+        Parameters
+        ----------
+        class_uri : str
+            Full OWL class URI.
+
+        Returns
+        -------
+        list of DisplayPropertyEntry
+            Property rows, sorted by ``display_order``. Empty list on
+            query failure.
+        """
+        # Prefixes (gui:, rdfs:) are prepended by SPARQLExecutor from the
+        # NamespaceManager registry — no manual PREFIX block needed.
         query = f"""
-        PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
-        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
         SELECT ?property ?displayName ?displayOrder WHERE {{
             ?property rdfs:domain <{class_uri}> ;
                       gui:hasDisplayName ?displayName .
@@ -713,102 +736,128 @@ class GUISchemaBuilder:
             logger.warning(f"Failed to query display properties for {class_uri}: {e}")
             return []
 
-        props = []
+        props: List[DisplayPropertyEntry] = []
         for row in results:
-            props.append({
-                'uri': str(row['property']),
-                'display_name': str(row['displayName']),
-                'display_order': int(row['displayOrder']) if row.get('displayOrder') is not None else 999,
-            })
+            props.append(DisplayPropertyEntry(
+                uri=str(row['property']),
+                display_name=str(row['displayName']),
+                display_order=int(row['displayOrder']) if row.get('displayOrder') is not None else 999,
+            ))
 
         props.sort(key=lambda p: p['display_order'])
         logger.debug(f"Display properties for {class_uri}: {len(props)} found")
         return props
 
-    def get_measurement_schema(self, class_uri: str) -> Dict[str, Dict[str, Any]]:
-        """Get measurement schema for a class."""
-        # This method provides measurement-specific information
-        # Implementation would extract measurement properties and their units
-        return {}
-
     # ============================================================================
     # STATISTICS METHODS
     # ============================================================================
 
-    def get_statistics(self) -> Dict[str, Any]:
+    def get_statistics(self) -> SchemaBuilderStatistics:
         """
-        Get comprehensive GUI schema builder statistics for testing and debugging.
+        Report accumulated schema-building statistics for tests and diagnostics.
 
-        Returns:
-            Dictionary with statistics categories:
-            - configuration: Component setup state
-            - execution: Schema building statistics
-            - health: Component health indicators
-            - content: Schema content statistics
+        Returns
+        -------
+        SchemaBuilderStatistics
+            Nested payload with four top-level keys:
+
+            - ``configuration`` — readiness flags for each injected
+              component and the caching toggle.
+            - ``execution`` — metadata-build counts, per-class property
+              extraction totals, and form-group counts.
+            - ``health`` — unit-lookup outcomes and their success rate.
+            - ``content`` — widget-type inferences keyed by data type.
         """
         from ...config import Config
 
-        return {
-            'configuration': {
-                'caching_enabled': Config.USE_SCHEMA_CACHE,
-                'sparql_executor_ready': self.sparql is not None,
-                'namespace_manager_ready': self.ns is not None,
-                'cache_ready': self.cache is not None,
-                'qudt_manager_ready': self.qudt_manager is not None
-            },
-            'execution': {
-                'metadata_builds': {
-                    'by_class': dict(self._metadata_build_counts),
-                    'total_builds': sum(self._metadata_build_counts.values()),
-                    'unique_classes': len(self._metadata_build_counts)
-                },
-                'property_extraction': {
-                    'by_class': dict(self._property_extraction_counts),
-                    'average_properties_per_class': (
-                        sum(self._property_extraction_counts.values()) / len(self._property_extraction_counts)
-                        if self._property_extraction_counts else 0
-                    )
-                },
-                'form_groups': {
-                    'by_class': dict(self._form_group_stats),
-                    'average_groups_per_class': (
-                        sum(self._form_group_stats.values()) / len(self._form_group_stats)
-                        if self._form_group_stats else 0
-                    )
-                }
-            },
-            'health': {
-                'unit_lookups': dict(self._unit_lookup_stats),
-                'unit_lookup_success_rate': (
-                    self._unit_lookup_stats['success'] /
-                    (self._unit_lookup_stats['success'] + self._unit_lookup_stats['failed'])
-                    if (self._unit_lookup_stats['success'] + self._unit_lookup_stats['failed']) > 0
-                    else 0.0
-                )
-            },
-            'content': {
-                'widget_type_inferences': {
+        unit_attempts = self._unit_lookup_stats['success'] + self._unit_lookup_stats['failed']
+        unit_success_rate = (
+            self._unit_lookup_stats['success'] / unit_attempts if unit_attempts > 0 else 0.0
+        )
+
+        property_counts = self._property_extraction_counts.values()
+        property_average = (
+            sum(property_counts) / len(self._property_extraction_counts)
+            if self._property_extraction_counts else 0.0
+        )
+
+        form_group_counts = self._form_group_stats.values()
+        form_group_average = (
+            sum(form_group_counts) / len(self._form_group_stats)
+            if self._form_group_stats else 0.0
+        )
+
+        return SchemaBuilderStatistics(
+            configuration=ConfigurationStats(
+                caching_enabled=Config.USE_SCHEMA_CACHE,
+                sparql_executor_ready=self.sparql is not None,
+                namespace_manager_ready=self.ns is not None,
+                cache_ready=self.cache is not None,
+                qudt_manager_ready=self.qudt_manager is not None,
+            ),
+            execution=ExecutionStats(
+                metadata_builds=MetadataBuildStats(
+                    by_class=dict(self._metadata_build_counts),
+                    total_builds=sum(self._metadata_build_counts.values()),
+                    unique_classes=len(self._metadata_build_counts),
+                ),
+                property_extraction=PropertyExtractionStats(
+                    by_class=dict(self._property_extraction_counts),
+                    average_properties_per_class=property_average,
+                ),
+                form_groups=FormGroupStats(
+                    by_class=dict(self._form_group_stats),
+                    average_groups_per_class=form_group_average,
+                ),
+            ),
+            health=HealthStats(
+                unit_lookups=UnitLookupCounters(
+                    success=self._unit_lookup_stats['success'],
+                    failed=self._unit_lookup_stats['failed'],
+                    no_quantity_kind=self._unit_lookup_stats['no_quantity_kind'],
+                ),
+                unit_lookup_success_rate=unit_success_rate,
+            ),
+            content=ContentStats(
+                widget_type_inferences={
                     data_type: dict(widget_types)
                     for data_type, widget_types in self._widget_type_inferences.items()
                 }
-            }
-        }
+            ),
+        )
 
-    def get_class_metadata_summary(self) -> Dict[str, Any]:
+    def get_class_metadata_summary(self) -> SchemaBuilderSummary:
         """
-        Get summary of all class metadata built.
+        Condense accumulated statistics into a flat summary dict.
 
-        Returns:
-            Summary dictionary with processed classes and key metrics
+        Returns
+        -------
+        SchemaBuilderSummary
+            Carries keys ``classes_processed``,
+            ``total_properties_extracted``, ``total_form_groups``, and
+            ``unit_lookup_success_rate``.
         """
-        return {
-            'classes_processed': list(self._metadata_build_counts.keys()),
-            'total_properties_extracted': sum(self._property_extraction_counts.values()),
-            'total_form_groups': sum(self._form_group_stats.values()),
-            'unit_lookup_success_rate': (
-                self._unit_lookup_stats['success'] /
-                (self._unit_lookup_stats['success'] + self._unit_lookup_stats['failed'])
-                if (self._unit_lookup_stats['success'] + self._unit_lookup_stats['failed']) > 0
-                else 0.0
-            )
-        }
+        unit_attempts = self._unit_lookup_stats['success'] + self._unit_lookup_stats['failed']
+        unit_success_rate = (
+            self._unit_lookup_stats['success'] / unit_attempts if unit_attempts > 0 else 0.0
+        )
+
+        return SchemaBuilderSummary(
+            classes_processed=list(self._metadata_build_counts.keys()),
+            total_properties_extracted=sum(self._property_extraction_counts.values()),
+            total_form_groups=sum(self._form_group_stats.values()),
+            unit_lookup_success_rate=unit_success_rate,
+        )
+
+
+# Public API of this module. The dataclasses (UnitInfo, PropertyMetadata,
+# ClassMetadata) live in .metadata and are imported here only as a
+# dependency of GUISchemaBuilder — they are NOT re-exported. Import them
+# from `dynamat.ontology` or `dynamat.ontology.schema` instead.
+__all__ = [
+    "GUISchemaBuilder",
+    "SelectorRoleEntry",
+    "DisplayPropertyEntry",
+    "SchemaBuilderStatistics",
+    "SchemaBuilderSummary",
+]

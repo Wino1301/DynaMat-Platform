@@ -21,7 +21,7 @@ from dynamat.ontology import OntologyManager
 from dynamat.gui.core import WidgetFactory
 from dynamat.gui.builders import OntologyFormBuilder
 from dynamat.gui.dependencies import DependencyManager, ConstraintManager
-from dynamat.ontology.schema.gui_schema_builder import GUISchemaBuilder
+from dynamat.ontology import GUISchemaBuilder
 from dynamat.ontology.core.ontology_loader import OntologyLoader
 
 from tools.validators import (

@@ -17,10 +17,9 @@ from typing import Optional, Dict, Any, List
 
 
 
-from dynamat.ontology import OntologyManager
+from dynamat.ontology import OntologyManager, PropertyMetadata
 from dynamat.gui.dependencies import ConstraintManager
 from dynamat.gui.core import WidgetFactory
-from dynamat.ontology.schema.gui_schema_builder import PropertyMetadata
 
 from PyQt6.QtWidgets import QApplication, QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QCheckBox, QLabel, QDateEdit, QListWidget
 from PyQt6.QtCore import QDate

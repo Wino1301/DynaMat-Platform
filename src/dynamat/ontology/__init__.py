@@ -6,13 +6,8 @@ Provides ontology management and querying capabilities for the DynaMat platform.
 # Main manager class
 from .manager import OntologyManager, QueryMode
 
-# Data classes used by GUI components
-from .schema.gui_schema_builder import (
-    PropertyMetadata,
-    ClassMetadata,
-    UnitInfo,
-    CacheStatus
-)
+# Data classes used by GUI components + the builder that produces them
+from .schema import ClassMetadata, GUISchemaBuilder, PropertyMetadata, UnitInfo
 
 # Shared types
 from .types import QuantityValueDict
@@ -21,7 +16,6 @@ from .types import QuantityValueDict
 from .core import NamespaceManager, OntologyLoader
 from .query import DomainQueries, InstanceQueryBuilder, SPARQLExecutor
 from .cache import MetadataCache
-from .schema.gui_schema_builder import GUISchemaBuilder
 
 # Re-export validation classes from gui.core.form_validator (single source of truth)
 from ..gui.core.form_validator import (
@@ -58,7 +52,6 @@ __all__ = [
     'PropertyMetadata',
     'ClassMetadata',
     'UnitInfo',
-    'CacheStatus',
 
     # Shared types
     'QuantityValueDict',

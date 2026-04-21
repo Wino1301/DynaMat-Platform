@@ -1,5 +1,5 @@
 import pytest
-from dynamat.ontology.schema.gui_schema_builder import PropertyMetadata, ClassMetadata
+from dynamat.ontology import PropertyMetadata, ClassMetadata
 
 class TestGUISchemaBuilder:
     """Tests for the GUISchemaBuilder and form metadata generation."""
