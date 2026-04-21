@@ -22,7 +22,7 @@ PROJECT_ROOT = Path(__file__).parent.parent.parent
 
 # Import package modules
 from dynamat.gui.app import DynaMatApp, main as gui_main
-from dynamat.ontology.manager import OntologyManager
+from dynamat.ontology import OntologyManager
 from dynamat.config import Config, config
 
 

@@ -51,7 +51,7 @@ class TestResolveUri:
         assert result == URIRef("foo:bar")
 
     def test_with_namespace_manager(self):
-        from dynamat.ontology.core.namespace_manager import NamespaceManager
+        from dynamat.ontology import NamespaceManager
         ns_mgr = NamespaceManager()
         result = rdf_core.resolve_uri("dyn:Test", ns_mgr)
         assert result == URIRef(ns_mgr.DYN["Test"])
@@ -293,7 +293,7 @@ class TestSetupNamespaces:
         assert 'unit' in prefixes
 
     def test_with_ns_manager(self):
-        from dynamat.ontology.core.namespace_manager import NamespaceManager
+        from dynamat.ontology import NamespaceManager
         ns_mgr = NamespaceManager()
         g = Graph()
         rdf_core.setup_namespaces(g, ns_mgr)

@@ -16,7 +16,7 @@ from PyQt6.QtGui import QAction, QActionGroup
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer
 from PyQt6.QtGui import QIcon, QFont
 
-from ..ontology.manager import OntologyManager
+from ..ontology import OntologyManager
 from .widgets.forms.specimen_form import SpecimenFormWidget
 from .widgets.forms.individual_manager import IndividualManagerWidget
 from .widgets.terminal_widget import TerminalWidget

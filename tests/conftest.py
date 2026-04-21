@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
 from dynamat.ontology import OntologyManager
-from dynamat.ontology.qudt.qudt_manager import QUDTManager
+from dynamat.ontology.qudt import QUDTManager
 
 @pytest.fixture(scope="session")
 def ontology_manager():

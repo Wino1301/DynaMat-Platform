@@ -7,7 +7,7 @@ Layer 3 — QVHelper: QuantityValue dict helpers
 
 import pytest
 import numpy as np
-from dynamat.ontology.qudt.qudt_converter import (
+from dynamat.ontology.qudt import (
     QUDTConverter, PropertyUnitResolver, QVHelper,
 )
 

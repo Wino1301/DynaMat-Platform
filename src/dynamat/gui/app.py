@@ -14,7 +14,7 @@ from PyQt6.QtGui import QIcon, QPalette, QColor
 
 from .main_window import MainWindow
 from ..config import config
-from ..ontology.manager import OntologyManager
+from ..ontology import OntologyManager
 
 logger = logging.getLogger(__name__)
 

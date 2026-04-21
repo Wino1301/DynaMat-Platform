@@ -1,6 +1,6 @@
 import pytest
 import numpy as np
-from dynamat.ontology.qudt.qudt_manager import QUDTUnit
+from dynamat.ontology.qudt import QUDTUnit
 
 class TestQUDTManager:
     """Tests for QUDTManager and unit conversions."""

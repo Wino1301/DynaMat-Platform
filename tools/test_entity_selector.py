@@ -262,8 +262,7 @@ def test_integration_with_query_builder():
     """Test integration with actual query builder (if specimens exist)."""
     print("\n=== Testing Integration with Query Builder ===")
 
-    from dynamat.ontology import OntologyManager
-    from dynamat.ontology.query.instance_query_builder import InstanceQueryBuilder
+    from dynamat.ontology import OntologyManager, InstanceQueryBuilder
     from dynamat.gui.widgets.base.entity_selector import EntitySelectorConfig, EntitySelectorWidget
     from dynamat.config import config
 

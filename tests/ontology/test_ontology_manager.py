@@ -1,5 +1,5 @@
 import pytest
-from dynamat.ontology.manager import OntologyManager
+from dynamat.ontology import OntologyManager
 
 class TestOntologyManager:
     """Tests for the central OntologyManager."""

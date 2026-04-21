@@ -1,6 +1,54 @@
 """
-DynaMat Platform - Ontology Module
-Provides ontology management and querying capabilities for the DynaMat platform.
+Public entry point for the DynaMat ontology layer.
+
+Role
+----
+Top-level façade for the ontology package. Re-exports the primary
+classes from every sub-package (``core``, ``query``, ``cache``,
+``schema``, plus the ``types`` canonical-TypedDict home) and the
+orchestrator :class:`OntologyManager` so that external callers have
+one short public path::
+
+    from dynamat.ontology import OntologyManager, ClassMetadata
+
+Also surfaces the three factory helpers used by legacy callers:
+:func:`create_validator`, :func:`create_query_builder`,
+:func:`create_instance_query_builder`. SHACL validation classes are
+re-exported from :mod:`dynamat.gui.core.form_validator` (the single
+source of truth), so consumers can import everything they need for
+form-building, querying, and validation from this one package.
+
+Ontology Terms
+--------------
+None directly — this module is pure Python re-exports. Ontology term
+usage lives in the sub-packages:
+
+- :mod:`dynamat.ontology.schema.gui_schema_builder` — ``gui:*``,
+  ``qudt:hasQuantityKind``, ``owl:FunctionalProperty``
+- :mod:`dynamat.ontology.query.domain_queries` — ``dyn:*`` class
+  properties
+- :mod:`dynamat.ontology.core.ontology_loader` — loads ``dyn:*``,
+  ``gui:*``, ``qudt:*``, ``qkdv:*``, ``unit:*`` TTL files
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.manager` — :class:`OntologyManager`
+  orchestrator
+- :mod:`dynamat.ontology.schema` — form-metadata dataclasses + builder
+- :mod:`dynamat.ontology.query` — SPARQL executor + domain queries +
+  instance index
+- :mod:`dynamat.ontology.core` — TTL loader + namespace registry
+- :mod:`dynamat.ontology.cache` — metadata cache
+- :mod:`dynamat.ontology.qudt` — QUDT units / converter (accessed via
+  ``from dynamat.ontology.qudt import QUDTManager`` — not re-exported
+  here to keep the top-level surface lean)
+- :mod:`dynamat.ontology.consensus` — inverse-variance aggregation of
+  measured QV values (accessed via
+  ``from dynamat.ontology.consensus import ConsensusRunner``)
+- :mod:`dynamat.ontology.types` — canonical cross-cutting TypedDicts
+  (``QuantityValueDict``)
+- :mod:`dynamat.gui.core.form_validator` — SHACL validation classes
+  re-exported here
 """
 
 # Main manager class
