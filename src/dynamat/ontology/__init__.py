@@ -4,7 +4,7 @@ Provides ontology management and querying capabilities for the DynaMat platform.
 """
 
 # Main manager class
-from .manager import OntologyManager, QueryMode
+from .manager import OntologyManager
 
 # Data classes used by GUI components + the builder that produces them
 from .schema import ClassMetadata, GUISchemaBuilder, PropertyMetadata, UnitInfo
@@ -46,7 +46,6 @@ def create_instance_query_builder(ontology_manager: 'OntologyManager') -> Instan
 __all__ = [
     # Main interface
     'OntologyManager',
-    'QueryMode',
 
     # Data classes
     'PropertyMetadata',

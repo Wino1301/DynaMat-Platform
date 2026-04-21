@@ -23,11 +23,21 @@ Related Modules
 """
 
 from .metadata import ClassMetadata, PropertyMetadata, UnitInfo
-from .gui_schema_builder import GUISchemaBuilder
+from .gui_schema_builder import (
+    DisplayPropertyEntry,
+    GUISchemaBuilder,
+    SchemaBuilderStatistics,
+    SchemaBuilderSummary,
+    SelectorRoleEntry,
+)
 
 __all__ = [
     "ClassMetadata",
     "PropertyMetadata",
     "UnitInfo",
     "GUISchemaBuilder",
+    "SelectorRoleEntry",
+    "DisplayPropertyEntry",
+    "SchemaBuilderStatistics",
+    "SchemaBuilderSummary",
 ]

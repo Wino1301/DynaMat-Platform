@@ -1,18 +1,57 @@
 """
-DynaMat Platform - Ontology Manager
-Clean, focused manager for ontology operations
+Central orchestrator for the DynaMat ontology package.
+
+Role
+----
+Wires every ontology sub-package together into one public entry point.
+Loads TTL files via :class:`OntologyLoader`, registers prefixes with
+:class:`NamespaceManager`, runs SPARQL via :class:`SPARQLExecutor`,
+caches class metadata in :class:`MetadataCache`, produces form schemas
+through :class:`GUISchemaBuilder`, and resolves units via
+:class:`QUDTManager`. External callers import
+``from dynamat.ontology import OntologyManager`` and use it as the
+single public handle for the ontology layer; nothing outside this
+module should construct the individual components by hand.
+
+Ontology Terms
+--------------
+- ``owl:NamedIndividual`` — filter in :meth:`get_classes_with_individuals`
+- ``gui:allowsUserCreation`` — marks classes that may be authored by
+  users in the Individual Manager
+- ``rdf:type`` / ``rdfs:label`` — used to discover classes and their
+  human-readable names
+- ``qudt:numericValue`` / ``qudt:unit`` / ``qudt:standardUncertainty``
+  / ``qudt:hasQuantityKind`` — extracted by
+  :meth:`get_individual_property_values` from ``qudt:QuantityValue``
+  blank nodes
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.core` — :class:`OntologyLoader` and
+  :class:`NamespaceManager`
+- :mod:`dynamat.ontology.query` — :class:`SPARQLExecutor` and
+  :class:`DomainQueries`
+- :mod:`dynamat.ontology.cache` — :class:`MetadataCache`
+- :mod:`dynamat.ontology.schema` — :class:`GUISchemaBuilder` and the
+  :class:`ClassMetadata` payload
+- :mod:`dynamat.ontology.qudt` — :class:`QUDTManager`
+- :mod:`dynamat.config` — default paths and runtime configuration
 """
 
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Any
-from enum import Enum
+from typing import Any, Dict, List
 
 # Import specialized components
 from .core import NamespaceManager, OntologyLoader
 from .query import DomainQueries, SPARQLExecutor
 from .cache import MetadataCache
-from .schema import ClassMetadata, GUISchemaBuilder
+from .schema import (
+    ClassMetadata,
+    DisplayPropertyEntry,
+    GUISchemaBuilder,
+    SelectorRoleEntry,
+)
 from .qudt import QUDTManager
 
 from ..config import config
@@ -20,68 +59,80 @@ from ..config import config
 logger = logging.getLogger(__name__)
 
 
-class QueryMode(Enum):
-    """Query execution modes for different use cases"""
-    EXPLORATION = "exploration"
-    GUI_BUILDING = "gui_building" 
-    DATA_RETRIEVAL = "data_retrieval"
-
-
 class OntologyManager:
     """
-    Central manager for ontology operations.
-    
-    Coordinates specialized components to provide a clean interface
-    for GUI form building and data queries.
+    Central orchestrator for the DynaMat ontology package.
+
+    Wires the five specialised sub-packages (core, query, cache, schema,
+    qudt) together and exposes a small public surface that the GUI and
+    analysis modules depend on: form-metadata builders, individual
+    lookups, namespace shortcuts, and cache-management utilities. Loads
+    the ontology graph eagerly at construction; callers never interact
+    with the underlying sub-components directly.
+
+    Parameters
+    ----------
+    ontology_dir : Path or None, optional
+        Directory containing the ontology TTL tree. Defaults to this
+        module's own directory (``src/dynamat/ontology/``) when
+        ``None``.
+
+    Attributes
+    ----------
+    ontology_dir : Path
+        Root directory used by :class:`OntologyLoader`.
+    loader : OntologyLoader
+        Owns the loaded ``rdflib.Graph``.
+    namespace_manager : NamespaceManager
+        Prefix registry populated from the loaded graph.
+    cache : MetadataCache
+        Shared cache used by the schema builder.
+    qudt_manager : QUDTManager
+        Unit / quantity-kind registry loaded at init.
+    sparql_executor : SPARQLExecutor
+        Prefix-injecting executor for all SPARQL queries.
+    domain_queries : DomainQueries
+        High-level domain-query API (individuals, classes, SHPB series).
+    gui_schema_builder : GUISchemaBuilder
+        Builds :class:`ClassMetadata` payloads for form construction.
     """
-    
-    def __init__(self, ontology_dir: Optional[Path] = None):
-        """
-        Initialize the ontology manager.
-        
-        Args:
-            ontology_dir: Path to ontology TTL files directory
-        """
-        # Determine ontology directory
+
+    def __init__(self, ontology_dir: Path | None = None):
+        # Determine ontology directory — default to this module's own directory
         if ontology_dir is None:
-            # Instead of using config.PROJECT_ROOT, use a relative path
-            current_file = Path(__file__).parent
-            ontology_dir = current_file  # This should be dynamat/ontology/
-        
+            ontology_dir = Path(__file__).parent
+
         self.ontology_dir = Path(ontology_dir)
-        
-        self.ontology_dir = Path(ontology_dir)
-        
-        # Initialize components
+
+        # Initialize components that don't need the loaded graph yet
         self.loader = OntologyLoader(self.ontology_dir)
-        self.namespace_manager = NamespaceManager()
         self.cache = MetadataCache()
         self.qudt_manager = QUDTManager()
-        
-        # Load ontology and setup components
+
+        # Load ontology and wire up graph-dependent components
         self._initialize()
-        
+
         logger.info(f"Ontology manager initialized with {self.loader.get_files_loaded_count()} TTL files")
-    
+
     def _initialize(self):
-        """Load ontology and initialize all components."""
+        """Load ontology files and wire up every graph-dependent component."""
         # Load ontology files
         graph = self.loader.load_ontology_files()
-        
-        # Setup namespaces
+
+        # Setup namespaces against the loaded graph
         self.namespace_manager = NamespaceManager(graph)
         self.namespace_manager.setup_graph_namespaces(graph)
-        
+
         # Initialize query and schema components
         self.sparql_executor = SPARQLExecutor(graph, self.namespace_manager)
         self.domain_queries = DomainQueries(self.sparql_executor, self.namespace_manager, self.qudt_manager)
         self.gui_schema_builder = GUISchemaBuilder(
-                                                    self.sparql_executor, 
-                                                    self.namespace_manager, 
-                                                    self.cache,
-                                                    self.qudt_manager  
-                                                )
-                                                
+            self.sparql_executor,
+            self.namespace_manager,
+            self.cache,
+            self.qudt_manager,
+        )
+
         # Load QUDT data after initialization
         logger.info("Loading QUDT units data...")
         self.qudt_manager.load()
@@ -93,38 +144,84 @@ class OntologyManager:
     
     def get_class_metadata_for_form(self, class_uri: str) -> ClassMetadata:
         """
-        Get comprehensive class metadata for form building.
+        Build the :class:`ClassMetadata` payload used by the form builder.
 
-        This is the main method called by form_builder.py.
+        Delegates to :meth:`GUISchemaBuilder.get_class_metadata_for_form`.
+
+        Parameters
+        ----------
+        class_uri : str
+            Ontology class URI (prefixed or full form).
+
+        Returns
+        -------
+        ClassMetadata
+            Fully populated class metadata with properties organised
+            into form groups.
         """
         return self.gui_schema_builder.get_class_metadata_for_form(class_uri)
 
-    def get_selector_roles(self, class_uri: str):
-        """Get gui:hasSelectorRole annotations for entity selector widgets.
+    def get_selector_roles(self, class_uri: str) -> Dict[str, List[SelectorRoleEntry]]:
+        """
+        Query ``gui:hasSelectorRole`` annotations for entity selector widgets.
 
-        Returns properties grouped by role ('column', 'detail', 'filter'),
-        sorted by gui:hasDisplayOrder within each role.
+        Delegates to :meth:`GUISchemaBuilder.get_selector_roles`.
+
+        Parameters
+        ----------
+        class_uri : str
+            Full OWL class URI.
+
+        Returns
+        -------
+        dict
+            Mapping of role (``column`` / ``detail`` / ``filter``) to
+            list of property row dicts, sorted by
+            ``gui:hasDisplayOrder``.
         """
         return self.gui_schema_builder.get_selector_roles(class_uri)
 
-    def get_display_properties(self, class_uri: str):
-        """Get properties with gui:hasDisplayName for property display panels.
+    def get_display_properties(self, class_uri: str) -> List[DisplayPropertyEntry]:
+        """
+        Query properties carrying ``gui:hasDisplayName`` for read-only display panels.
 
-        Returns list of dicts with 'uri', 'display_name', 'display_order',
-        sorted by gui:hasDisplayOrder.
+        Delegates to :meth:`GUISchemaBuilder.get_display_properties`.
+
+        Parameters
+        ----------
+        class_uri : str
+            Full OWL class URI.
+
+        Returns
+        -------
+        list of dict
+            Rows with keys ``uri``, ``display_name``,
+            ``display_order``, sorted by ``gui:hasDisplayOrder``.
         """
         return self.gui_schema_builder.get_display_properties(class_uri)
 
-    def get_all_individuals(self, class_uri: Optional[str] = None, include_subclasses: bool = True) -> List[str]:
+    def get_all_individuals(self, class_uri: str | None = None, include_subclasses: bool = True) -> List[str]:
         """
-        Get all individuals of a class (backwards compatibility method).
+        Return URIs of individuals of a class — legacy-compatibility shim.
 
-        Args:
-            class_uri: URI of the class, or None for all individuals
-            include_subclasses: Whether to include instances of subclasses (default True)
+        Kept in the URI-list shape for callers that pre-date the richer
+        dict payloads returned by
+        :meth:`DomainQueries.get_instances_of_class`.
 
-        Returns:
-            List of individual URIs (not dicts, just URIs for legacy compatibility)
+        Parameters
+        ----------
+        class_uri : str or None, optional
+            Target class URI; ``None`` returns all individuals in the
+            graph.
+        include_subclasses : bool, optional
+            Whether to include individuals of ``rdfs:subClassOf``
+            descendants (default ``True``). Ignored when ``class_uri``
+            is ``None``.
+
+        Returns
+        -------
+        list of str
+            Individual URIs.
         """
         if class_uri:
             instances = self.domain_queries.get_instances_of_class(class_uri, include_subclasses=include_subclasses)
@@ -134,25 +231,28 @@ class OntologyManager:
 
     def get_classes_with_individuals(self) -> List[Dict[str, str]]:
         """
-        Get all classes that have NamedIndividual instances defined AND allow user creation.
+        List classes with ``owl:NamedIndividual`` instances and ``gui:allowsUserCreation``.
 
-        Used by Individual Manager to populate class selector dropdown.
-        Only returns classes marked with gui:allowsUserCreation true.
+        Feeds the Individual Manager's class-selector dropdown. Only
+        classes annotated ``gui:allowsUserCreation true`` are returned.
 
-        Returns:
-            List of dicts with 'uri' and 'label' keys
-            Example: [{'uri': 'dyn:User', 'label': 'User'}, ...]
+        Returns
+        -------
+        list of dict
+            Each dict carries ``uri`` (prefixed form), ``label``
+            (``rdfs:label`` text), and ``full_uri`` (absolute URI).
         """
-        query = """
+        dyn_namespace = str(self.namespace_manager.DYN)
+        query = f"""
             SELECT DISTINCT ?class ?label
-            WHERE {
+            WHERE {{
                 ?individual rdf:type owl:NamedIndividual ;
                            rdf:type ?class .
                 ?class rdfs:label ?label ;
                        gui:allowsUserCreation true .
                 FILTER(?class != owl:NamedIndividual)
-                FILTER(STRSTARTS(STR(?class), "https://dynamat.utep.edu/ontology#"))
-            }
+                FILTER(STRSTARTS(STR(?class), "{dyn_namespace}"))
+            }}
             ORDER BY ?label
         """
 
@@ -163,9 +263,8 @@ class OntologyManager:
         for result in results:
             class_uri = str(result['class'])
             # Convert full URI to prefixed form (dyn:ClassName)
-            if "#" in class_uri:
-                class_name = class_uri.split('#')[-1]
-                prefixed_uri = f"dyn:{class_name}"
+            if class_uri.startswith(dyn_namespace):
+                prefixed_uri = f"dyn:{class_uri[len(dyn_namespace):]}"
             else:
                 prefixed_uri = class_uri
 
@@ -231,21 +330,33 @@ class OntologyManager:
     
     def get_individual_property_values(self, individual_uri: str, property_uris: List[str]) -> Dict[str, Any]:
         """
-        Get property values for a specific individual.
+        Fetch property values for one individual, unwrapping QuantityValue BNodes.
 
-        Args:
-            individual_uri: URI of the individual to query
-            property_uris: List of property URIs to retrieve
+        For each requested property runs a SPARQL query that follows
+        the object through a possible ``qudt:QuantityValue`` blank node
+        and extracts ``qudt:numericValue``, ``qudt:unit``,
+        ``qudt:standardUncertainty``, and ``qudt:hasQuantityKind``.
 
-        Returns:
-            Dictionary mapping property_uri -> value(s)
-            For functional properties (single value): returns the value as string
-            For non-functional properties (multiple values): returns list of strings
-            For object properties, returns the URI of the object(s)
-            For datatype properties, returns the literal value(s)
-            For QuantityValue BNode properties: returns a dict with keys
-                'value' (float), 'unit' (str), 'pattern' ('quantity_value'),
-                and optionally 'uncertainty' (float) and 'quantity_kind' (str)
+        Parameters
+        ----------
+        individual_uri : str
+            Full URI of the individual.
+        property_uris : list of str
+            Full URIs of the properties to retrieve.
+
+        Returns
+        -------
+        dict
+            Mapping of ``property_uri`` → value. Shape depends on the
+            bound object:
+
+            - Scalar literal or object URI (single value): returned as
+              a plain string.
+            - ``qudt:QuantityValue`` BNode (single value): dict with
+              keys ``value`` (float), ``unit`` (str), ``pattern``
+              (``'quantity_value'``), plus optional ``uncertainty``
+              (float) and ``quantity_kind`` (str).
+            - Multi-valued property: list of strings.
         """
         # Build SPARQL query to get all requested properties
         property_values = {}
@@ -334,15 +445,21 @@ class OntologyManager:
     
     def get_statistics(self) -> Dict[str, Any]:
         """
-        Get comprehensive ontology manager statistics for testing and debugging.
+        Produce the unified statistics payload for testing and diagnostics.
 
-        Returns:
-            Dictionary following unified statistics structure:
-            - configuration: Directory and query mode
-            - execution: Query and cache operations
-            - health: Component status checks
-            - content: Ontology data content
-            - components: Nested component statistics
+        Returns
+        -------
+        dict
+            Nested payload with five top-level keys:
+
+            - ``configuration`` — ontology directory.
+            - ``execution`` — cache counters (classes / properties
+              cached, hit ratio, SPARQL query-cache size).
+            - ``health`` — per-component readiness flags.
+            - ``content`` — triple counts, class / individual / namespace
+              totals.
+            - ``components`` — nested statistics of the loader and
+              schema builder.
         """
         cache_stats = self.cache.get_cache_stats()
         query_stats = self.sparql_executor.get_cache_stats()
@@ -350,10 +467,8 @@ class OntologyManager:
         return {
             'configuration': {
                 'ontology_directory': str(self.ontology_dir),
-                'query_mode': 'memory'  # Future: track query mode if configurable
             },
             'execution': {
-                'total_queries': 0,  # Future: track queries if needed
                 'cache_operations': {
                     'classes_cached': cache_stats.classes_cached,
                     'properties_cached': cache_stats.properties_cached,
@@ -364,16 +479,16 @@ class OntologyManager:
             'health': {
                 'components': {
                     'loader_ready': self.loader.is_loaded(),
-                    'qudt_loaded': self.qudt_manager.is_loaded if hasattr(self.qudt_manager, 'is_loaded') else None,
+                    'qudt_loaded': self.qudt_manager.is_loaded,
                     'graph_initialized': self.graph is not None
                 }
             },
             'content': {
                 'ontology_data': {
                     'total_triples': self.sparql_executor.count_triples(),
-                    'total_classes': len(self.get_all_classes()) if hasattr(self, 'get_all_classes') else 0,
-                    'total_individuals': len(self.domain_queries.get_all_individuals()) if hasattr(self.domain_queries, 'get_all_individuals') else 0,
-                    'namespaces_bound': len(self.namespace_manager.get_all_namespaces()) if hasattr(self.namespace_manager, 'get_all_namespaces') else 0
+                    'total_classes': len(self.get_all_classes()),
+                    'total_individuals': len(self.domain_queries.get_all_individuals()),
+                    'namespaces_bound': len(self.namespace_manager.get_all_namespaces())
                 }
             },
             'components': {
