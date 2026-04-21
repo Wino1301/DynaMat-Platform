@@ -5,15 +5,20 @@ The 3-lattice interface trick is encapsulated inside get_interface_mask().
 
 Supports non-cubic cells, monoclinic shear, crystal orientation, and
 origin offsets via transform-based cell placement.
+
+Per-axis resolution: ``resolution`` may be an int or a 3-tuple; internally
+normalized to ``(rx, ry, rz)`` so voxels stay isotropic in physical mm
+when ``cell_lengths_mm`` are anisotropic.
 """
 
 from itertools import product as _product
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
 from dynamat.lattice_generation.topologies.base import TopologyBase
 from dynamat.lattice_generation.transforms import (
+    _as_res_tuple,
     build_total_transform,
     compute_build_shape,
     compute_crop_slices,
@@ -127,7 +132,6 @@ def _add_rod_voxels(
 # ---------------------------------------------------------------------------
 
 def _simple_cubic_cell() -> Dict[str, Any]:
-    """Simple cubic: 8 corner nodes, 12 edges."""
     return {
         "nodes": [
             (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
@@ -146,34 +150,18 @@ def _simple_cubic_cell() -> Dict[str, Any]:
 
 
 def _monoclinic_p_cell() -> Dict[str, Any]:
-    """Primitive monoclinic: same topology as simple cubic.
-
-    The shear comes from beta_deg in the basis matrix, not from node
-    positions.  Defined separately for clarity and future extensibility.
-    """
     return _simple_cubic_cell()
 
 
 def _monoclinic_c_cell() -> Dict[str, Any]:
-    """Base-centered monoclinic: 8 corners + 2 ab-face centers.
-
-    C-centering places additional lattice points at the center of the
-    top and bottom ab faces, connected to the four surrounding corners
-    and to each other.
-    """
     return {
         "nodes": [
-            # z=0 face corners
             (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
-            # z=1 face corners
             (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
-            # C-center: bottom ab-face
             (0.5, 0.5, 0),
-            # C-center: top ab-face
             (0.5, 0.5, 1),
         ],
         "connections": [
-            # 12 cube edges
             (0, 1), (0, 2), (0, 4),
             (1, 3), (1, 5),
             (2, 3), (2, 6),
@@ -181,11 +169,8 @@ def _monoclinic_c_cell() -> Dict[str, Any]:
             (4, 5), (4, 6),
             (5, 7),
             (6, 7),
-            # bottom face-center to 4 corners
             (8, 0), (8, 1), (8, 2), (8, 3),
-            # top face-center to 4 corners
             (9, 4), (9, 5), (9, 6), (9, 7),
-            # vertical strut connecting face centers
             (8, 9),
         ],
     }
@@ -198,35 +183,286 @@ UNIT_CELLS: Dict[str, Any] = {
 }
 
 
+ResolutionLike = Union[int, Tuple[int, int, int]]
+
+
 # ---------------------------------------------------------------------------
 # Transform-based voxelization
 # ---------------------------------------------------------------------------
+
+def _frac_to_voxel_coord(
+    frac: Tuple[float, float, float],
+    cell_index: Tuple[int, int, int],
+    origin_offset: Tuple[float, float, float],
+    resolution: Tuple[int, int, int],
+    M_total: np.ndarray,
+    grid_offset: np.ndarray,
+) -> Tuple[float, float, float]:
+    """Map a fractional node position to a float voxel coordinate."""
+    fx, fy, fz = frac
+    ix, iy, iz = cell_index
+    ox, oy, oz = origin_offset
+    rx, ry, rz = resolution
+    crystal = np.array([
+        (ix + fx + ox) * rx,
+        (iy + fy + oy) * ry,
+        (iz + fz + oz) * rz,
+    ])
+    voxel = M_total @ crystal - grid_offset
+    return (float(voxel[0]), float(voxel[1]), float(voxel[2]))
+
 
 def _frac_to_voxel(
     frac: Tuple[float, float, float],
     cell_index: Tuple[int, int, int],
     origin_offset: Tuple[float, float, float],
-    resolution: int,
+    resolution: Tuple[int, int, int],
     M_total: np.ndarray,
     grid_offset: np.ndarray,
 ) -> Tuple[int, int, int]:
     """Map a fractional node position to an integer voxel coordinate."""
-    fx, fy, fz = frac
-    ix, iy, iz = cell_index
-    ox, oy, oz = origin_offset
-    crystal = np.array([
-        (ix + fx + ox) * resolution,
-        (iy + fy + oy) * resolution,
-        (iz + fz + oz) * resolution,
-    ])
-    voxel = M_total @ crystal - grid_offset
-    return (int(round(voxel[0])), int(round(voxel[1])), int(round(voxel[2])))
+    x, y, z = _frac_to_voxel_coord(
+        frac, cell_index, origin_offset, resolution, M_total, grid_offset,
+    )
+    return (int(round(x)), int(round(y)), int(round(z)))
+
+
+# ---------------------------------------------------------------------------
+# SDF painters (analytic capsule / sphere rasterization, float endpoints)
+# ---------------------------------------------------------------------------
+
+def _paint_sphere(
+    grid: np.ndarray,
+    center: Tuple[float, float, float],
+    radius: float,
+) -> None:
+    """Paint a sphere into *grid* at a float center by SDF test."""
+    if radius <= 0.0:
+        return
+    cx, cy, cz = center
+    nx, ny, nz = grid.shape
+    x_min = max(int(np.floor(cx - radius)), 0)
+    x_max = min(int(np.ceil(cx + radius)) + 1, nx)
+    y_min = max(int(np.floor(cy - radius)), 0)
+    y_max = min(int(np.ceil(cy + radius)) + 1, ny)
+    z_min = max(int(np.floor(cz - radius)), 0)
+    z_max = min(int(np.ceil(cz + radius)) + 1, nz)
+    if x_min >= x_max or y_min >= y_max or z_min >= z_max:
+        return
+
+    xi, yi, zi = np.meshgrid(
+        np.arange(x_min, x_max, dtype=np.float32),
+        np.arange(y_min, y_max, dtype=np.float32),
+        np.arange(z_min, z_max, dtype=np.float32),
+        indexing="ij",
+    )
+    dist_sq = (xi - cx) ** 2 + (yi - cy) ** 2 + (zi - cz) ** 2
+    mask = dist_sq <= radius * radius
+    grid[x_min:x_max, y_min:y_max, z_min:z_max][mask] = 1
+
+
+def _paint_cylinder(
+    grid: np.ndarray,
+    start: Tuple[float, float, float],
+    end: Tuple[float, float, float],
+    radius: float,
+) -> None:
+    """Paint a flat-ended cylinder into *grid* via SDF (no endcaps).
+
+    Only voxels whose projection onto the segment falls within
+    ``t ∈ [0, 1]`` are painted — struts terminate at node centers with
+    flat circular cross-sections. Pair with ``node_radius_fraction > 0``
+    if a visible joint sphere is desired.
+    """
+    if radius <= 0.0:
+        return
+    sx, sy, sz = start
+    ex, ey, ez = end
+    nx, ny, nz = grid.shape
+    x_min = max(int(np.floor(min(sx, ex) - radius)), 0)
+    x_max = min(int(np.ceil(max(sx, ex) + radius)) + 1, nx)
+    y_min = max(int(np.floor(min(sy, ey) - radius)), 0)
+    y_max = min(int(np.ceil(max(sy, ey) + radius)) + 1, ny)
+    z_min = max(int(np.floor(min(sz, ez) - radius)), 0)
+    z_max = min(int(np.ceil(max(sz, ez) + radius)) + 1, nz)
+    if x_min >= x_max or y_min >= y_max or z_min >= z_max:
+        return
+
+    xi, yi, zi = np.meshgrid(
+        np.arange(x_min, x_max, dtype=np.float32),
+        np.arange(y_min, y_max, dtype=np.float32),
+        np.arange(z_min, z_max, dtype=np.float32),
+        indexing="ij",
+    )
+    dx = np.float32(ex - sx)
+    dy = np.float32(ey - sy)
+    dz = np.float32(ez - sz)
+    seg_len_sq = float(dx * dx + dy * dy + dz * dz)
+    if seg_len_sq < 1e-12:
+        return
+
+    # Unclamped projection parameter — outside [0, 1] means the voxel
+    # lies past an endpoint → excluded (no endcap).
+    t = ((xi - sx) * dx + (yi - sy) * dy + (zi - sz) * dz) / seg_len_sq
+    in_segment = (t >= 0.0) & (t <= 1.0)
+    cx = sx + t * dx
+    cy = sy + t * dy
+    cz = sz + t * dz
+    dist_sq = (xi - cx) ** 2 + (yi - cy) ** 2 + (zi - cz) ** 2
+    mask = in_segment & (dist_sq <= radius * radius)
+    grid[x_min:x_max, y_min:y_max, z_min:z_max][mask] = 1
+
+
+def _paint_capsule(
+    grid: np.ndarray,
+    start: Tuple[float, float, float],
+    end: Tuple[float, float, float],
+    radius: float,
+) -> None:
+    """Paint a capsule (cylinder + hemispherical caps) into *grid* via SDF.
+
+    Uses float endpoints + distance-to-segment test, producing smooth
+    isotropic struts regardless of orientation. OOB voxels are clipped
+    by the bounding box.
+    """
+    if radius <= 0.0:
+        return
+    sx, sy, sz = start
+    ex, ey, ez = end
+    nx, ny, nz = grid.shape
+    x_min = max(int(np.floor(min(sx, ex) - radius)), 0)
+    x_max = min(int(np.ceil(max(sx, ex) + radius)) + 1, nx)
+    y_min = max(int(np.floor(min(sy, ey) - radius)), 0)
+    y_max = min(int(np.ceil(max(sy, ey) + radius)) + 1, ny)
+    z_min = max(int(np.floor(min(sz, ez) - radius)), 0)
+    z_max = min(int(np.ceil(max(sz, ez) + radius)) + 1, nz)
+    if x_min >= x_max or y_min >= y_max or z_min >= z_max:
+        return
+
+    xi, yi, zi = np.meshgrid(
+        np.arange(x_min, x_max, dtype=np.float32),
+        np.arange(y_min, y_max, dtype=np.float32),
+        np.arange(z_min, z_max, dtype=np.float32),
+        indexing="ij",
+    )
+    dx = np.float32(ex - sx)
+    dy = np.float32(ey - sy)
+    dz = np.float32(ez - sz)
+    seg_len_sq = float(dx * dx + dy * dy + dz * dz)
+
+    if seg_len_sq < 1e-12:
+        dist_sq = (xi - sx) ** 2 + (yi - sy) ** 2 + (zi - sz) ** 2
+    else:
+        t = ((xi - sx) * dx + (yi - sy) * dy + (zi - sz) * dz) / seg_len_sq
+        np.clip(t, 0.0, 1.0, out=t)
+        cx = sx + t * dx
+        cy = sy + t * dy
+        cz = sz + t * dz
+        dist_sq = (xi - cx) ** 2 + (yi - cy) ** 2 + (zi - cz) ** 2
+
+    mask = dist_sq <= radius * radius
+    grid[x_min:x_max, y_min:y_max, z_min:z_max][mask] = 1
+
+
+def _voxelize_with_transform_cylinder(
+    cell: Dict[str, Any],
+    n_build: Tuple[int, int, int],
+    resolution: Tuple[int, int, int],
+    M_total: np.ndarray,
+    build_shape: Tuple[int, int, int],
+    origin_offset: Tuple[float, float, float],
+    rod_thickness: int,
+    node_radius: int,
+) -> np.ndarray:
+    """SDF-based voxelization with float endpoints and flat-ended cylinders.
+
+    Struts terminate at node centers without hemispherical caps. Use
+    ``node_radius > 0`` to add explicit joint spheres.
+    """
+    grid = np.zeros(build_shape, dtype=np.int8)
+    nodes_frac = cell["nodes"]
+    connections = cell["connections"]
+
+    rx, ry, rz = resolution
+    extents = np.array(
+        [n_build[0] * rx, n_build[1] * ry, n_build[2] * rz],
+        dtype=float,
+    )
+    corners = np.array(list(_product(*[[0, e] for e in extents])))
+    transformed = (M_total @ corners.T).T
+    grid_offset = transformed.min(axis=0)
+
+    rod_radius = 0.5 * float(rod_thickness)
+    sphere_radius = float(node_radius)
+
+    for ix, iy, iz in _product(range(n_build[0]), range(n_build[1]),
+                                range(n_build[2])):
+        positions: List[Tuple[float, float, float]] = []
+        for frac in nodes_frac:
+            pos = _frac_to_voxel_coord(
+                frac, (ix, iy, iz), origin_offset,
+                resolution, M_total, grid_offset,
+            )
+            positions.append(pos)
+            if sphere_radius > 0.0:
+                _paint_sphere(grid, pos, sphere_radius)
+
+        for n1, n2 in connections:
+            _paint_cylinder(grid, positions[n1], positions[n2], rod_radius)
+
+    return grid
+
+
+def _voxelize_with_transform_sdf(
+    cell: Dict[str, Any],
+    n_build: Tuple[int, int, int],
+    resolution: Tuple[int, int, int],
+    M_total: np.ndarray,
+    build_shape: Tuple[int, int, int],
+    origin_offset: Tuple[float, float, float],
+    rod_thickness: int,
+    node_radius: int,
+) -> np.ndarray:
+    """SDF-based voxelization with float endpoints and capsule struts."""
+    grid = np.zeros(build_shape, dtype=np.int8)
+    nodes_frac = cell["nodes"]
+    connections = cell["connections"]
+
+    rx, ry, rz = resolution
+    extents = np.array(
+        [n_build[0] * rx, n_build[1] * ry, n_build[2] * rz],
+        dtype=float,
+    )
+    corners = np.array(list(_product(*[[0, e] for e in extents])))
+    transformed = (M_total @ corners.T).T
+    grid_offset = transformed.min(axis=0)
+
+    # Radius in voxel units (capsule = strut; rod_thickness is the diameter).
+    rod_radius = 0.5 * float(rod_thickness)
+    sphere_radius = float(node_radius)
+
+    for ix, iy, iz in _product(range(n_build[0]), range(n_build[1]),
+                                range(n_build[2])):
+        positions: List[Tuple[float, float, float]] = []
+        for frac in nodes_frac:
+            pos = _frac_to_voxel_coord(
+                frac, (ix, iy, iz), origin_offset,
+                resolution, M_total, grid_offset,
+            )
+            positions.append(pos)
+            if sphere_radius > 0.0:
+                _paint_sphere(grid, pos, sphere_radius)
+
+        for n1, n2 in connections:
+            _paint_capsule(grid, positions[n1], positions[n2], rod_radius)
+
+    return grid
 
 
 def _voxelize_with_transform(
     cell: Dict[str, Any],
     n_build: Tuple[int, int, int],
-    resolution: int,
+    resolution: Tuple[int, int, int],
     M_total: np.ndarray,
     build_shape: Tuple[int, int, int],
     origin_offset: Tuple[float, float, float],
@@ -239,16 +475,17 @@ def _voxelize_with_transform(
     connections = cell["connections"]
     shape = grid.shape
 
-    # Compute grid offset: the minimum corner of the transformed space
-    extents = np.array([n * resolution for n in n_build], dtype=float)
-    from itertools import product as _prod
-    corners = np.array(list(_prod(*[[0, e] for e in extents])))
+    rx, ry, rz = resolution
+    extents = np.array(
+        [n_build[0] * rx, n_build[1] * ry, n_build[2] * rz],
+        dtype=float,
+    )
+    corners = np.array(list(_product(*[[0, e] for e in extents])))
     transformed = (M_total @ corners.T).T
     grid_offset = transformed.min(axis=0)
 
     for ix, iy, iz in _product(range(n_build[0]), range(n_build[1]),
                                 range(n_build[2])):
-        # Compute voxel positions for all nodes in this cell
         voxel_positions = []
         for frac in nodes_frac:
             pos = _frac_to_voxel(
@@ -257,16 +494,13 @@ def _voxelize_with_transform(
             )
             voxel_positions.append(pos)
 
-            # Add node sphere
             if node_radius > 0:
                 for vx, vy, vz in _add_node_voxels(pos, node_radius, shape):
                     grid[vx, vy, vz] = 1
 
-        # Add rods between connected nodes
         for n1, n2 in connections:
             pos1 = voxel_positions[n1]
             pos2 = voxel_positions[n2]
-            # Skip rods that are entirely out of bounds
             if all(0 <= p < s for p, s in zip(pos1, shape)) or \
                all(0 <= p < s for p, s in zip(pos2, shape)):
                 for vx, vy, vz in _add_rod_voxels(pos1, pos2, shape,
@@ -281,12 +515,7 @@ def _voxelize_with_transform(
 # ---------------------------------------------------------------------------
 
 class StrutTopology(TopologyBase):
-    """Strut-based lattice topology (voxelized node-edge graph).
-
-    Supported unit cells: simple_cubic, monoclinic_p, monoclinic_c.
-    Extensible via *custom_cell* dict with ``"nodes"`` and
-    ``"connections"`` keys (nodes in fractional [0, 1] coordinates).
-    """
+    """Strut-based lattice topology (voxelized node-edge graph)."""
 
     def __init__(
         self,
@@ -318,7 +547,7 @@ class StrutTopology(TopologyBase):
 
     def _voxelize(
         self,
-        resolution: int,
+        resolution: ResolutionLike,
         n_cells: Tuple[float, float, float],
         rod_thickness: int,
         node_radius: int,
@@ -332,22 +561,36 @@ class StrutTopology(TopologyBase):
             beta_deg = config.beta_deg
             orientation_hkl = config.orientation_hkl
             origin_offset = config.origin_offset_frac
+            rasterizer = getattr(config, "strut_rasterizer", "bresenham")
         else:
             cell_lengths = (1.0, 1.0, 1.0)
             beta_deg = 90.0
             orientation_hkl = None
             origin_offset = (0.0, 0.0, 0.0)
+            rasterizer = "bresenham"
+
+        res = _as_res_tuple(resolution)
 
         M_total = build_total_transform(
-            cell_lengths, resolution, beta_deg, orientation_hkl,
+            cell_lengths, res, beta_deg, orientation_hkl,
         )
 
-        n_build = compute_n_build(n_cells, M_total, resolution)
-        build_shape = compute_build_shape(M_total, n_build, resolution)
-        target_shape = tuple(round(c * resolution) for c in n_cells)
+        n_build = compute_n_build(n_cells, M_total, res, origin_offset)
+        build_shape = compute_build_shape(M_total, n_build, res)
+        target_shape = (
+            round(n_cells[0] * res[0]),
+            round(n_cells[1] * res[1]),
+            round(n_cells[2] * res[2]),
+        )
 
-        grid = _voxelize_with_transform(
-            cell, n_build, resolution, M_total, build_shape,
+        if rasterizer == "capsule_sdf":
+            voxelizer = _voxelize_with_transform_sdf
+        elif rasterizer == "cylinder_sdf":
+            voxelizer = _voxelize_with_transform_cylinder
+        else:
+            voxelizer = _voxelize_with_transform
+        grid = voxelizer(
+            cell, n_build, res, M_total, build_shape,
             origin_offset, rod_thickness, node_radius,
         )
 
@@ -356,26 +599,20 @@ class StrutTopology(TopologyBase):
 
     def evaluate(
         self,
-        resolution: int,
+        resolution: ResolutionLike,
         n_cells: Tuple[float, float, float],
         **kwargs,
     ) -> np.ndarray:
-        """Generate the binary voxel grid (1=solid, 0=void).
-
-        Keyword arguments
-        -----------------
-        rod_thickness : int
-            Strut diameter in voxels.
-        node_radius : int
-            Junction sphere radius in voxels.
-        config : LatticeConfig, optional
-            Full config for transform parameters.
-        """
-        rod_thickness = kwargs.get("rod_thickness", max(1, int(resolution * 0.55)))
+        """Generate the binary voxel grid (1=solid, 0=void)."""
+        res = _as_res_tuple(resolution)
+        # Default rod thickness: 0.55 * min resolution for an isotropic
+        # strut thickness in physical mm.
+        default_rod = max(1, int(min(res) * 0.55))
+        rod_thickness = kwargs.get("rod_thickness", default_rod)
         node_radius = kwargs.get("node_radius", 0)
         config = kwargs.get("config")
         return self._voxelize(
-            resolution, n_cells, rod_thickness, node_radius,
+            res, n_cells, rod_thickness, node_radius,
             config=config,
         )
 
@@ -392,25 +629,23 @@ class StrutTopology(TopologyBase):
         config,
         interface_width_pct: float = 0.05,
     ) -> np.ndarray:
-        """Compute the interface shell between thicker and thinner struts.
-
-        Internally generates two extra voxelizations at
-        ``rod_thickness +/- interface_depth_voxels`` to define the shell.
-        """
+        """Compute the interface shell between thicker and thinner struts."""
         rod_t = config.rod_thickness_voxels
         depth = config.interface_depth_voxels
         outer_t = rod_t + depth
         inner_t = max(1, rod_t - depth)
 
+        res = config.resolution_per_axis
+
         outer = self._voxelize(
-            config.resolution,
+            res,
             config.n_cells,
             rod_thickness=outer_t,
             node_radius=config.node_radius_voxels,
             config=config,
         )
         inner = self._voxelize(
-            config.resolution,
+            res,
             config.n_cells,
             rod_thickness=inner_t,
             node_radius=config.node_radius_voxels,

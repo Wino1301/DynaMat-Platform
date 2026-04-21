@@ -5,14 +5,19 @@ Phase assignment separated from porosity injection.
 
 Supports non-cubic cells, monoclinic shear, crystal orientation, and
 origin offsets via an inverse-transform evaluation strategy.
+
+Per-axis resolution: ``resolution`` may be an int or a 3-tuple; internally
+normalized to ``(rx, ry, rz)`` so voxels stay isotropic in physical mm
+when ``cell_lengths_mm`` are anisotropic.
 """
 
-from typing import Callable, Dict, Tuple
+from typing import Callable, Dict, Tuple, Union
 
 import numpy as np
 
 from dynamat.lattice_generation.topologies.base import TopologyBase
 from dynamat.lattice_generation.transforms import (
+    _as_res_tuple,
     build_total_transform,
     compute_build_shape,
     compute_crop_slices,
@@ -53,6 +58,9 @@ SURFACES: Dict[str, Callable] = {
 }
 
 
+ResolutionLike = Union[int, Tuple[int, int, int]]
+
+
 class TPMSTopology(TopologyBase):
     """TPMS topology parameterized by an implicit surface function.
 
@@ -74,18 +82,11 @@ class TPMSTopology(TopologyBase):
 
     def evaluate(
         self,
-        resolution: int,
+        resolution: ResolutionLike,
         n_cells: Tuple[float, float, float],
         **kwargs,
     ) -> np.ndarray:
-        """Evaluate the implicit function via inverse-transform mapping.
-
-        Voxel indices are mapped back through the crystal basis (and
-        optional rotation) into fractional crystal coordinates, then
-        scaled to the [0, 2*pi] TPMS domain.  Periodicity is automatic.
-        An adaptive N+k build region ensures full coverage even for
-        highly skewed transforms.
-        """
+        """Evaluate the implicit function via inverse-transform mapping."""
         config = kwargs.get("config")
 
         if config is not None:
@@ -99,13 +100,19 @@ class TPMSTopology(TopologyBase):
             orientation_hkl = None
             origin_offset = (0.0, 0.0, 0.0)
 
+        rx, ry, rz = _as_res_tuple(resolution)
+
         M_total = build_total_transform(
-            cell_lengths, resolution, beta_deg, orientation_hkl,
+            cell_lengths, (rx, ry, rz), beta_deg, orientation_hkl,
         )
 
-        n_build = compute_n_build(n_cells, M_total, resolution)
-        build_shape = compute_build_shape(M_total, n_build, resolution)
-        target_shape = tuple(round(c * resolution) for c in n_cells)
+        n_build = compute_n_build(n_cells, M_total, (rx, ry, rz), origin_offset)
+        build_shape = compute_build_shape(M_total, n_build, (rx, ry, rz))
+        target_shape = (
+            round(n_cells[0] * rx),
+            round(n_cells[1] * ry),
+            round(n_cells[2] * rz),
+        )
 
         M_inv = np.linalg.inv(M_total)
 
@@ -113,15 +120,22 @@ class TPMSTopology(TopologyBase):
         ijk = np.stack([I.ravel(), J.ravel(), K.ravel()], axis=0)
         frac = M_inv.astype(np.float32) @ ijk
 
+        # Origin offset is in fractional cell units on each crystal axis;
+        # multiply by that axis's resolution to convert to the same units
+        # as `frac` (crystal-fractional-units * resolution).
         ox, oy, oz = origin_offset
-        frac[0] += ox * resolution
-        frac[1] += oy * resolution
-        frac[2] += oz * resolution
+        frac[0] += np.float32(ox * rx)
+        frac[1] += np.float32(oy * ry)
+        frac[2] += np.float32(oz * rz)
 
-        scale = 2.0 * np.pi / resolution
-        x = frac[0] * scale
-        y = frac[1] * scale
-        z = frac[2] * scale
+        # Per-axis scale: each crystal axis has period 2π after division
+        # by its own resolution, so the TPMS wavelength matches the cell.
+        sx = np.float32(2.0 * np.pi / rx)
+        sy = np.float32(2.0 * np.pi / ry)
+        sz = np.float32(2.0 * np.pi / rz)
+        x = frac[0] * sx
+        y = frac[1] * sy
+        z = frac[2] * sz
 
         x = x.reshape(build_shape)
         y = y.reshape(build_shape)
@@ -133,12 +147,7 @@ class TPMSTopology(TopologyBase):
         return field[slices[0], slices[1], slices[2]]
 
     def assign_phases(self, field: np.ndarray, config) -> np.ndarray:
-        """Threshold the scalar field into two material phases.
-
-        Phase 1: field > thickness (e.g., matrix material).
-        Phase 2: field < thickness (e.g., infill material).
-        Voxels exactly at threshold remain void (0).
-        """
+        """Threshold the scalar field into two material phases."""
         grid = np.zeros(field.shape, dtype=np.uint8)
         grid[field > config.thickness] = 1
         grid[field < config.thickness] = 2
@@ -150,12 +159,7 @@ class TPMSTopology(TopologyBase):
         config,
         interface_width_pct: float = 0.05,
     ) -> np.ndarray:
-        """Identify interface voxels near the iso-surface.
-
-        Interface is defined as voxels whose distance from the thickness
-        threshold falls within the ``interface_width_pct`` percentile of
-        the full distance distribution.
-        """
+        """Identify interface voxels near the iso-surface."""
         distance = np.abs(field - config.thickness)
         threshold = np.percentile(distance, interface_width_pct * 100)
         return distance <= threshold

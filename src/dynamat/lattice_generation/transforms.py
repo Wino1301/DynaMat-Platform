@@ -4,10 +4,16 @@ Provides basis-matrix construction, reciprocal-lattice computation,
 hkl orientation rotation (Rodrigues), bounding-box helpers, and
 center-crop utilities.  All functions are pure numpy — no internal
 package dependencies.
+
+Per-axis resolution
+-------------------
+Since the rewrite to isotropic-voxel mode, ``resolution`` is always a
+3-tuple ``(rx, ry, rz)`` of voxels-per-unit-cell-edge per axis. Callers
+that still have a scalar should pass ``(r, r, r)``.
 """
 
 from itertools import product as _product
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -26,17 +32,6 @@ def crystal_basis_matrix(
         - c in the XZ plane, tilted by beta from a
 
     When beta=90 the result is diag(a, b, c).
-
-    Parameters
-    ----------
-    a, b, c : float
-        Lattice parameters (any consistent unit — mm, voxels, etc.).
-    beta_deg : float
-        Angle between *a* and *c* axes in degrees.
-
-    Returns
-    -------
-    np.ndarray, shape (3, 3)
     """
     beta = np.radians(beta_deg)
     return np.array([
@@ -47,11 +42,7 @@ def crystal_basis_matrix(
 
 
 def reciprocal_vectors(M: np.ndarray) -> np.ndarray:
-    """Reciprocal lattice vectors from a direct basis matrix.
-
-    Returns G such that ``G[:, i]`` is the i-th reciprocal vector.
-    Standard crystallographic convention: ``G = 2*pi * inv(M).T``.
-    """
+    """Reciprocal lattice vectors from a direct basis matrix."""
     return 2.0 * np.pi * np.linalg.inv(M).T
 
 
@@ -59,23 +50,7 @@ def orientation_rotation(
     hkl: Tuple[int, int, int],
     M: np.ndarray,
 ) -> np.ndarray:
-    """Rotation matrix aligning the (hkl) plane normal with Z=[0,0,1].
-
-    Uses the Rodrigues rotation formula.  Degenerate cases (n already
-    parallel or anti-parallel to Z) are handled explicitly.
-
-    Parameters
-    ----------
-    hkl : (h, k, l)
-        Miller indices of the target plane.
-    M : np.ndarray (3, 3)
-        Direct basis matrix (crystal_basis_matrix output).
-
-    Returns
-    -------
-    np.ndarray, shape (3, 3)
-        Rotation matrix R such that ``R @ n_hat ≈ [0, 0, 1]``.
-    """
+    """Rotation matrix aligning the (hkl) plane normal with Z=[0,0,1]."""
     G = reciprocal_vectors(M)
     h, k, l = hkl
     n = h * G[:, 0] + k * G[:, 1] + l * G[:, 2]
@@ -92,7 +67,6 @@ def orientation_rotation(
     if dot < -1.0 + 1e-10:
         return np.diag([1.0, -1.0, -1.0])
 
-    # Rodrigues formula
     axis = np.cross(n_hat, z_hat)
     axis /= np.linalg.norm(axis)
     cos_a = dot
@@ -106,39 +80,58 @@ def orientation_rotation(
     return np.eye(3) + sin_a * K + (1.0 - cos_a) * (K @ K)
 
 
+def _as_res_tuple(resolution) -> Tuple[int, int, int]:
+    """Normalize resolution to a 3-tuple of ints."""
+    if isinstance(resolution, (int, np.integer)):
+        r = int(resolution)
+        return (r, r, r)
+    if isinstance(resolution, (tuple, list, np.ndarray)):
+        if len(resolution) != 3:
+            raise ValueError(f"resolution must have 3 elements, got {len(resolution)}")
+        return (int(resolution[0]), int(resolution[1]), int(resolution[2]))
+    raise TypeError(
+        f"resolution must be int or 3-tuple, got {type(resolution).__name__}"
+    )
+
+
 def build_total_transform(
     cell_lengths_mm: Tuple[float, float, float],
-    resolution: int,
+    resolution,
     beta_deg: float = 90.0,
     orientation_hkl: Optional[Tuple[int, int, int]] = None,
 ) -> np.ndarray:
     """Compose crystal basis with optional hkl rotation.
 
-    The voxel grid gives each unit cell ``resolution`` voxels per axis,
-    regardless of ``cell_lengths_mm``.  Physical non-cubic scaling is
-    handled by the per-axis ``voxel_to_mm`` in exporters.
+    The voxel grid gives each unit cell ``resolution[i]`` voxels along
+    axis ``i`` — when the axes differ, voxels remain isotropic in
+    physical mm because ``cell_lengths_mm[i] / resolution[i]`` is the
+    same for every axis (by construction in LatticeConfig).
 
-    The returned M_total maps coordinates of the form
-    ``(cell_index + frac_pos) * resolution`` to voxel positions.
+    The returned M_total maps crystal-fractional coordinates scaled by
+    ``resolution`` into voxel indices.
 
     Parameters
     ----------
     cell_lengths_mm : (a, b, c)
-        Physical cell dimensions (mm).  Used only to compute the
-        orientation rotation via reciprocal lattice vectors.
-    resolution : int
-        Voxels per unit cell edge.
+        Physical cell dimensions (mm). Used only for the hkl rotation
+        via reciprocal lattice vectors.
+    resolution : int or (rx, ry, rz)
+        Voxels per unit cell edge, per axis (scalar broadcasts to all).
     beta_deg : float
         Monoclinic angle (degrees).
     orientation_hkl : (h, k, l) or None
-        If given, the lattice is rotated so this plane normal aligns
-        with Z.
+        If given, rotate so this plane normal aligns with Z.
 
     Returns
     -------
     np.ndarray, shape (3, 3)
         M_total that maps crystal-scaled coordinates to voxel indices.
     """
+    _as_res_tuple(resolution)  # validate shape only; scaling is external
+
+    # Unit-norm basis — resolution scaling is applied externally at the
+    # `extents` / `ijk` / `scale` level so per-axis resolution composes
+    # cleanly without doubling the scale factor.
     M_voxel = crystal_basis_matrix(1.0, 1.0, 1.0, beta_deg)
 
     if orientation_hkl is None:
@@ -153,71 +146,53 @@ def build_total_transform(
 def compute_n_build(
     n_cells: Tuple[float, float, float],
     M_total: np.ndarray,
-    resolution: int,
+    resolution,
+    origin_offset: Tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> Tuple[int, int, int]:
     """Determine how many cells to build per axis so the target region
     is fully covered after center-cropping.
 
-    For orthogonal transforms (beta=90, no rotation) this returns
-    ``ceil(n) + 1`` — the simple N+1 rule.  For highly skewed or
-    rotated lattices the padding increases automatically so that the
-    axis-aligned bounding box of the *target* region is fully contained
-    within the built super-cell.
-
-    Parameters
-    ----------
-    n_cells : (nx, ny, nz)
-        Desired (possibly fractional) cell counts.
-    M_total : (3, 3)
-        Total transform matrix (voxel-scale).
-    resolution : int
-        Voxels per unit-cell edge.
-
-    Returns
-    -------
-    (int, int, int)
-        Number of cells to build in each crystal-axis direction.
+    ``origin_offset`` (fractional cell units in [0, 1)) shifts the lattice
+    within the build grid; an extra cell is added per axis when the
+    offset on that axis is non-zero to prevent edge clipping.
     """
-    target = np.array([round(c * resolution) for c in n_cells], dtype=float)
+    rx, ry, rz = _as_res_tuple(resolution)
+    target = np.array(
+        [round(n_cells[0] * rx), round(n_cells[1] * ry), round(n_cells[2] * rz)],
+        dtype=float,
+    )
     M_inv = np.linalg.inv(M_total)
 
-    # Map the 8 corners of the target *voxel box* back into crystal
-    # fractional space to find the required extent per crystal axis.
     corners = np.array(list(_product(*[[0, t] for t in target])))
-    fractional = (M_inv @ corners.T).T  # (8, 3)
+    fractional = (M_inv @ corners.T).T
     extent = fractional.max(axis=0) - fractional.min(axis=0)
 
-    # Convert to cell counts, round up, then add 1 for safe margin.
-    n_build = tuple(int(np.ceil(e / resolution)) + 1 for e in extent)
+    # extent is in crystal-fractional-units-times-resolution (i.e. voxels
+    # along each crystal axis). Divide by that axis's resolution to get
+    # cell counts, round up, add 1 for shear safety, and one more per
+    # axis whose origin_offset shifts the lattice (prevents clipping).
+    res_per_axis = np.array([rx, ry, rz], dtype=float)
+    extra = tuple(1 if o > 0.0 else 0 for o in origin_offset)
+    n_build = tuple(
+        int(np.ceil(e / r)) + 1 + ex
+        for e, r, ex in zip(extent, res_per_axis, extra)
+    )
     return n_build
 
 
 def compute_build_shape(
     M_total: np.ndarray,
     n_build: Tuple[int, int, int],
-    resolution: int,
+    resolution,
 ) -> Tuple[int, int, int]:
-    """Axis-aligned bounding box of the transformed super-cell.
-
-    Maps all 8 corners of the fractional super-cell through *M_total*
-    and returns the enclosing integer grid dimensions.
-
-    Parameters
-    ----------
-    M_total : (3, 3)
-        Total transform (from build_total_transform).
-    n_build : (nx, ny, nz)
-        Number of cells to build per axis (from compute_n_build).
-    resolution : int
-        Voxels per unit-cell edge.
-
-    Returns
-    -------
-    (int, int, int)
-    """
-    extents = np.array([n * resolution for n in n_build], dtype=float)
+    """Axis-aligned bounding box of the transformed super-cell."""
+    rx, ry, rz = _as_res_tuple(resolution)
+    extents = np.array(
+        [n_build[0] * rx, n_build[1] * ry, n_build[2] * rz],
+        dtype=float,
+    )
     corners = np.array(list(_product(*[[0, e] for e in extents])))
-    transformed = (M_total @ corners.T).T  # (8, 3)
+    transformed = (M_total @ corners.T).T
     lo = transformed.min(axis=0)
     hi = transformed.max(axis=0)
     shape = np.ceil(hi - lo).astype(int)
@@ -228,11 +203,7 @@ def compute_crop_slices(
     build_shape: Tuple[int, int, int],
     target_shape: Tuple[int, int, int],
 ) -> Tuple[slice, slice, slice]:
-    """Center-crop slices from *build_shape* to *target_shape*.
-
-    Replaces the duplicated ``_center_clip`` helpers in tpms.py and
-    strut.py.
-    """
+    """Center-crop slices from *build_shape* to *target_shape*."""
     slices = []
     for b, t in zip(build_shape, target_shape):
         start = max(0, (b - t) // 2)

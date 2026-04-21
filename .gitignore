@@ -96,6 +96,9 @@ notebooks/JC-PINN/output/
 notebooks/JC-PINN/_ens_figs/
 notebooks/JC-PINN/_eval_figs/
 
+# Lattice generation notebook outputs (voxel grids, meshes, figures)
+notebooks/lattice/output/
+
 # Claude Code temporary files
 tmpclaude-*-cwd
 
