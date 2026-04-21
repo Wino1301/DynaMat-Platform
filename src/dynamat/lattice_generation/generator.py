@@ -139,6 +139,8 @@ class LatticeGenerator:
                     output_dir / base,
                     fmt=fmt,
                     phase_names=cfg.phase_names,
+                    step_size=cfg.mesh_step_size,
+                    simplify=cfg.mesh_simplify,
                 )
                 paths[fmt] = ps
 
