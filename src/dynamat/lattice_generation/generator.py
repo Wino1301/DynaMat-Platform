@@ -17,7 +17,7 @@ from dynamat.lattice_generation.config import (
     LatticeConfig,
     PorosityConfig,
 )
-from dynamat.lattice_generation.postprocessing import SpecimenClipper
+from dynamat.lattice_generation.postprocessing import SpecimenClipper, SymmetryCropper
 from dynamat.lattice_generation.voxelizer import VoxelGridBuilder, VoxelResult
 
 logger = logging.getLogger(__name__)
@@ -115,6 +115,10 @@ class LatticeGenerator:
         output_dir = Path(cfg.output_dir)
         base = f"{cfg.project_name}_{cfg.specimen_name}"
         paths: Dict[str, List[Path]] = {}
+
+        # Symmetry crop applies to every export format in this pass.
+        if cfg.symmetry != "full":
+            voxels = SymmetryCropper(cfg.symmetry).crop(voxels)
 
         for fmt in cfg.formats:
             if fmt == "kfile":

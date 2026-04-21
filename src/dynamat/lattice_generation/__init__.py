@@ -38,6 +38,7 @@ def __getattr__(name):
         "PorosityInjector": ".porosity",
         # Post-processing
         "SpecimenClipper": ".postprocessing",
+        "SymmetryCropper": ".postprocessing",
         # Exporters
         "KFileExporter": ".exporters.kfile",
         "MeshExporter": ".exporters.mesh",

@@ -321,10 +321,26 @@ class PorosityConfig:
 
 @dataclass
 class ExportConfig:
-    """Export configuration."""
+    """Export configuration.
+
+    ``symmetry`` crops the voxel grid to a half / quarter / octant before
+    export for FEA symmetry meshes. The kept octant is always the positive
+    end of each cropped axis, so symmetry planes sit on the min face
+    (x=0 / y=0 / z=0). Geometry-only; BCs are not emitted. Valid values:
+    ``"full"``, ``"half_x"``, ``"half_y"``, ``"half_z"``, ``"quarter_xy"``,
+    ``"octant"``.
+    """
 
     formats: Tuple[str, ...] = ("kfile",)
     output_dir: str = "."
     project_name: str = "lattice"
     specimen_name: str = "specimen_001"
     phase_names: Tuple[str, str] = ("Phase1", "Phase2")
+    symmetry: str = "full"
+
+    def __post_init__(self) -> None:
+        valid = ("full", "half_x", "half_y", "half_z", "quarter_xy", "octant")
+        if self.symmetry not in valid:
+            raise ValueError(
+                f"symmetry must be one of {valid}, got {self.symmetry!r}"
+            )
