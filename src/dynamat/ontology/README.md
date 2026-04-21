@@ -49,8 +49,7 @@ The module is designed around FAIR principles:
 dynamat/ontology/
 ├── __init__.py                      # Public API exports
 ├── manager.py                       # OntologyManager (main entry point)
-├── query_builder.py                 # Domain-specific query API
-├── temp_handler.py                  # Temporary instance editing
+├── types.py                         # Shared TypedDicts (QuantityValueDict)
 │
 ├── core/                            # Core ontology loading
 │   ├── ontology_loader.py           # TTL file loading with dependency ordering
@@ -600,12 +599,16 @@ from dynamat.ontology import (
     # Factory functions
     create_query_builder,
     create_validator,
+
     # Data classes
     PropertyMetadata,
     ClassMetadata,
     UnitInfo,
     ValidationResult,
     ValidationIssue,
+
+    # Shared TypedDicts (canonical in dynamat.ontology.types)
+    QuantityValueDict,
 
     # Enums
     ValidationSeverity,

@@ -335,9 +335,7 @@ class DataSelectionPage(BaseWizardPage):
     def _update_bounds_display(self, material_uri: str) -> None:
         """Update the JC bounds table from the ontology."""
         try:
-            from dynamat.ontology.query.calibration_experiment_loader import (
-                CalibrationExperimentLoader,
-            )
+            from dynamat.ontology.query import CalibrationExperimentLoader
             loader = CalibrationExperimentLoader(self.ontology_manager)
             bounds = loader._resolve_jc_bounds(material_uri)
             if bounds:

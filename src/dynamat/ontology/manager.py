@@ -10,8 +10,7 @@ from enum import Enum
 
 # Import specialized components
 from .core import NamespaceManager, OntologyLoader
-from .query.sparql_executor import SPARQLExecutor
-from .query.domain_queries import DomainQueries
+from .query import DomainQueries, SPARQLExecutor
 from .cache import MetadataCache
 from .schema.gui_schema_builder import GUISchemaBuilder, ClassMetadata
 from .qudt import QUDTManager
@@ -75,7 +74,7 @@ class OntologyManager:
         
         # Initialize query and schema components
         self.sparql_executor = SPARQLExecutor(graph, self.namespace_manager)
-        self.domain_queries = DomainQueries(self.sparql_executor, self.namespace_manager)
+        self.domain_queries = DomainQueries(self.sparql_executor, self.namespace_manager, self.qudt_manager)
         self.gui_schema_builder = GUISchemaBuilder(
                                                     self.sparql_executor, 
                                                     self.namespace_manager, 
@@ -304,20 +303,31 @@ class OntologyManager:
     # ============================================================================
     
     def reload_ontology(self):
-        """Reload the entire ontology from files."""
+        """
+        Reload the ontology graph and invalidate every downstream cache.
+
+        Clears the metadata cache and the SPARQL executor's query cache
+        before re-running :meth:`_initialize`, so the next query hits a
+        fresh graph with no stale memoisation.
+        """
         logger.info("Reloading ontology...")
-        
+
         # Clear all caches
         self.cache.clear_all_caches()
         self.sparql_executor.clear_cache()
-        
+
         # Reload ontology
         self._initialize()
-        
+
         logger.info("Ontology reloaded successfully")
-    
+
     def clear_caches(self):
-        """Clear all caches."""
+        """
+        Clear the metadata cache and the SPARQL executor's query cache.
+
+        Leaves the loaded graph intact — use :meth:`reload_ontology` if
+        the underlying TTL files changed.
+        """
         self.cache.clear_all_caches()
         self.sparql_executor.clear_cache()
         logger.info("All caches cleared")

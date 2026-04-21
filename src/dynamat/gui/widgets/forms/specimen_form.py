@@ -17,7 +17,7 @@ from PyQt6.QtGui import QFont, QAction
 
 from ....ontology import OntologyManager
 from ....ontology.qudt import QUDTManager
-from ....ontology.query.instance_query_builder import InstanceQueryBuilder
+from ....ontology.query import InstanceQueryBuilder
 from ...builders.ontology_form_builder import OntologyFormBuilder
 from ...builders.layout_manager import LayoutStyle
 from ...parsers.instance_writer import InstanceWriter

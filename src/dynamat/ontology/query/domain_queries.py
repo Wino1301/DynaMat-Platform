@@ -1,46 +1,97 @@
 """
-DynaMat Platform - Domain-Specific Queries
-High-level query methods that hide SPARQL complexity
-Extracted from manager.py and consolidated with query_builder.py functionality
+High-level domain-specific queries over the DynaMat ontology graph.
+
+Role
+----
+Wraps :class:`SPARQLExecutor` with query methods that speak in domain
+terms — materials, specimens, tests, series types — so callers do not
+need to write SPARQL.  Consolidates what previously lived in
+``manager.py`` exploration methods and the old ``query_builder.py``.
+Also hosts a file-system walker (:func:`discover_elastic_tests`) used
+by the SHPB specimen-selection page to surface elastic bar-to-bar
+calibration tests without loading them into the ontology graph.
+
+Ontology Terms
+--------------
+Classes:
+- ``dyn:Material`` — returned by :meth:`DomainQueries.get_available_materials`
+- ``dyn:Specimen`` — searched by :meth:`DomainQueries.find_specimens`
+- ``dyn:MechanicalTest`` — root class for :meth:`DomainQueries.find_tests`
+- ``dyn:SHPBCompression`` — filtered by :func:`discover_elastic_tests`
+- ``dyn:ElasticTest`` — ``dyn:hasTestType`` value used to pick elastic tests
+- ``dyn:SeriesType`` — queried for CSV-to-RDF metadata
+- ``dyn:RawSignal``, ``dyn:ProcessedData``, ``dyn:DataSeries`` —
+  default series classes surfaced in series-type metadata
+
+Properties:
+- ``dyn:hasMaterial``, ``dyn:hasMaterialName``, ``dyn:hasMaterialCode``,
+  ``dyn:hasAlloyDesignation``
+- ``dyn:hasSpecimenID``, ``dyn:hasShape``, ``dyn:hasSpecimenBatchID``,
+  ``dyn:hasManufacturedDate``
+- ``dyn:hasSpecimen``, ``dyn:hasDate``, ``dyn:hasOperator``
+- ``dyn:hasTestType``, ``dyn:hasTestID``, ``dyn:hasTestDate``,
+  ``dyn:hasIncidentBar``, ``dyn:hasTransmissionBar``
+- ``dyn:hasDefaultColumnName``, ``dyn:hasLegendTemplate``,
+  ``dyn:hasDefaultSeriesClass``, ``dyn:requiresStrainGauge``
+- ``dyn:hasRawSeries``, ``dyn:hasProcessedSeries``, ``dyn:hasUnit``,
+  ``dyn:hasPlottingLabel``, ``dyn:hasName``
+- ``qudt:hasQuantityKind``, ``qudt:numericValue``, ``qudt:unit``,
+  ``qudt:symbol``
+- ``gui:hasDisplayName``, ``rdfs:label``, ``rdfs:comment``,
+  ``rdfs:subClassOf``, ``rdf:type``, ``owl:Class``
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.sparql_executor` — runs the actual
+  SPARQL strings against the loaded graph.
+- :mod:`dynamat.ontology.core` — supplies
+  :class:`NamespaceManager` for URI resolution.
+- :mod:`dynamat.ontology.qudt` — supplies :class:`QUDTManager` for
+  unit-symbol lookup.
+- :mod:`dynamat.ontology.manager` — constructs the
+  :class:`DomainQueries` instance.
 """
 
 import logging
+from datetime import date
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Union
-from datetime import datetime, date
+from typing import Any, Dict, List, Optional, Union
 
-from rdflib import Graph, Namespace, URIRef, Literal
-from rdflib.namespace import RDF, XSD
+from rdflib import Graph, Literal, Namespace
+from rdflib.namespace import RDF
 
-from .sparql_executor import SPARQLExecutor
 from ..core import NamespaceManager
+from ..qudt import QUDTManager
+from .sparql_executor import SPARQLExecutor
 
 logger = logging.getLogger(__name__)
 
-DYN_NS = "https://dynamat.utep.edu/ontology#"
-
 
 def discover_elastic_tests(elastic_dir: Path) -> List[Dict[str, Any]]:
-    """Discover elastic bar-to-bar calibration tests from the file system.
+    """
+    Walk *elastic_dir* and return metadata for every elastic SHPB test found.
 
     Scans subdirectories of *elastic_dir* for TTL files containing
-    ``dyn:SHPBCompression`` instances with ``dyn:hasTestType dyn:ElasticTest``.
-    Returns lightweight metadata dicts suitable for table display.
+    ``dyn:SHPBCompression`` instances with
+    ``dyn:hasTestType dyn:ElasticTest``.  Returns lightweight metadata
+    suitable for table display without loading the tests into the main
+    ontology graph.
 
-    Args:
-        elastic_dir: Root directory for elastic test data
-            (e.g., ``config.ELASTIC_DIR``).
+    Parameters
+    ----------
+    elastic_dir : Path
+        Root directory for elastic test data (e.g. ``config.ELASTIC_DIR``).
 
-    Returns:
-        List of dicts, each with keys:
-        - ``test_id``: str — e.g. ``"ELASTIC_SHPB_20260410_0002"``
-        - ``test_date``: str — ISO date
-        - ``incident_bar``: str — URI local name of incident bar
-        - ``transmission_bar``: str — URI local name of transmission bar
-        - ``file_path``: str — absolute path to the TTL file
-        - ``uri``: str — full instance URI
+    Returns
+    -------
+    list of dict
+        One dict per test with keys ``test_id``, ``test_date``,
+        ``incident_bar``, ``transmission_bar``, ``file_path``, ``uri``.
+        Returns an empty list when the directory does not exist.
     """
-    DYN = Namespace(DYN_NS)
+    # Local namespace — this function intentionally stays independent of
+    # NamespaceManager because it does not have a graph-wide context.
+    DYN = Namespace("https://dynamat.utep.edu/ontology#")
 
     if not elastic_dir.exists():
         return []
@@ -90,40 +141,63 @@ def discover_elastic_tests(elastic_dir: Path) -> List[Dict[str, Any]]:
 class DomainQueries:
     """
     High-level domain-specific query methods.
-    
-    Provides intuitive interfaces for common DynaMat operations
-    without requiring SPARQL knowledge from users.
-    
-    Consolidates functionality from both manager.py exploration methods
-    and query_builder.py domain queries.
+
+    Wraps :class:`SPARQLExecutor` so callers can search materials,
+    specimens, tests, and series-type metadata without writing SPARQL.
+    All URI-handling goes through the injected :class:`NamespaceManager`
+    so prefix resolution stays consistent platform-wide, and unit-symbol
+    lookups go through the injected :class:`QUDTManager` so new QUDT
+    units surface automatically.
+
+    Parameters
+    ----------
+    sparql_executor : SPARQLExecutor
+        Runs the SPARQL strings against the loaded graph.
+    namespace_manager : NamespaceManager
+        Resolves prefixed URIs against the platform's prefix registry.
+    qudt_manager : QUDTManager
+        Supplies unit symbols for property-display results.
+
+    Attributes
+    ----------
+    sparql : SPARQLExecutor
+        The injected executor.
+    ns : NamespaceManager
+        The injected namespace registry.
+    qudt : QUDTManager
+        The injected QUDT registry.
     """
-    
-    def __init__(self, sparql_executor: SPARQLExecutor, namespace_manager: NamespaceManager):
-        """
-        Initialize domain queries.
-        
-        Args:
-            sparql_executor: SPARQL executor for running queries
-            namespace_manager: Namespace manager for query prefixes
-        """
+
+    def __init__(
+        self,
+        sparql_executor: SPARQLExecutor,
+        namespace_manager: NamespaceManager,
+        qudt_manager: QUDTManager,
+    ):
         self.sparql = sparql_executor
         self.ns = namespace_manager
-        
+        self.qudt = qudt_manager
+
         logger.info("Domain queries initialized")
-    
+
     # ============================================================================
     # ONTOLOGY EXPLORATION - General ontology navigation
     # ============================================================================
-    
+
     def get_all_classes(self, include_individuals: bool = False) -> List[str]:
         """
-        Get all classes defined in the ontology.
-        
-        Args:
-            include_individuals: Whether to include individual instances
-            
-        Returns:
-            List of class URIs
+        Return every ``owl:Class`` URI in the ontology.
+
+        Parameters
+        ----------
+        include_individuals : bool, optional
+            When ``True``, append the result of
+            :meth:`get_all_individuals` before deduplicating.
+
+        Returns
+        -------
+        list of str
+            Sorted, unique URIs.
         """
         query = """
         SELECT DISTINCT ?class WHERE {
@@ -131,18 +205,18 @@ class DomainQueries:
         }
         ORDER BY ?class
         """
-        
+
         results = self.sparql.execute_query(query)
         classes = [result['class'] for result in results]
-        
+
         if include_individuals:
             individuals = self.get_all_individuals()
             classes.extend(individuals)
-        
+
         return sorted(set(classes))
-    
+
     def get_all_individuals(self) -> List[str]:
-        """Get all individual instances in the ontology."""
+        """Return every individual whose ``rdf:type`` is itself an ``owl:Class``."""
         query = """
         SELECT DISTINCT ?individual WHERE {
             ?individual rdf:type ?class .
@@ -150,53 +224,67 @@ class DomainQueries:
         }
         ORDER BY ?individual
         """
-        
+
         results = self.sparql.execute_query(query)
         return [result['individual'] for result in results]
-    
+
     def get_class_hierarchy(self, root_class: Optional[str] = None) -> Dict[str, List[str]]:
         """
-        Get the class hierarchy starting from a root class.
-        
-        Args:
-            root_class: Root class URI, defaults to dyn:Entity
-            
-        Returns:
-            Dictionary mapping class URIs to their subclasses
+        Return the subclass hierarchy rooted at *root_class*.
+
+        Parameters
+        ----------
+        root_class : str, optional
+            Root URI.  Defaults to ``dyn:Entity``.
+
+        Returns
+        -------
+        dict[str, list[str]]
+            Parent class URI → list of direct child URIs.
         """
         if root_class is None:
             root_class = str(self.ns.DYN.Entity)
-        
+
         query = """
         SELECT ?class ?subclass WHERE {{
             ?subclass rdfs:subClassOf* <{root_class}> .
             ?subclass rdfs:subClassOf ?class .
         }}
         """.format(root_class=root_class)
-        
+
         results = self.sparql.execute_query(query)
-        
+
         hierarchy = {}
         for result in results:
             parent = result['class']
             child = result['subclass']
-            
+
             if parent not in hierarchy:
                 hierarchy[parent] = []
             hierarchy[parent].append(child)
-        
+
         return hierarchy
-        
+
     def get_instances_of_class(self, class_uri: str, include_subclasses: bool = True) -> List[Dict[str, Any]]:
         """
-        Get all instances of a specific class.
-        
-        Args:
-            class_uri: URI of the class
-            include_subclasses: Whether to include instances of subclasses
-            
-        Returns:
-            List of dictionaries with instance information (uri, name/label)
+        Return every instance of *class_uri* with a display name.
+
+        Display-name priority on each instance: ``dyn:hasName``,
+        ``dyn:hasMaterialName``, ``dyn:hasSpecimenID``,
+        ``rdfs:label``, fallback-from-URI.
+
+        Parameters
+        ----------
+        class_uri : str
+            Full class URI.
+        include_subclasses : bool, optional
+            When ``True`` (default), include instances of all subclasses.
+
+        Returns
+        -------
+        list of dict
+            Dicts with keys ``uri``, ``name``, ``label``.  Returns an
+            empty list on SPARQL error.
         """
         if include_subclasses:
             query = """
@@ -223,10 +311,10 @@ class DomainQueries:
             }}
             ORDER BY ?label ?name ?individual
             """.format(class_uri=class_uri)
-        
+
         try:
             results = self.sparql.execute_query(query)
-            
+
             instances = []
             for result in results:
                 # Extract display name (prefer name > label > extracted from URI)
@@ -239,32 +327,41 @@ class DomainQueries:
                     # Extract from URI
                     uri = str(result['individual'])
                     display_name = uri.split('#')[-1].split('/')[-1].replace('_', ' ')
-                
+
                 instances.append({
                     'uri': str(result['individual']),
                     'name': display_name,
                     'label': str(result.get('label', ''))
                 })
-            
+
             logger.debug(f"Found {len(instances)} instances of {class_uri}")
             return instances
-            
+
         except Exception as e:
             logger.error(f"Failed to get instances of class {class_uri}: {e}")
             return []
+
     # ============================================================================
     # MATERIAL QUERIES
     # ============================================================================
-    
+
     def get_available_materials(self) -> List[Dict[str, Any]]:
-        """Get all available materials with basic properties."""
+        """
+        Return every ``dyn:Material`` (and subclass) instance with basic properties.
+
+        Returns
+        -------
+        list of dict
+            Raw SPARQL rows with keys ``material``, ``materialName``,
+            ``materialCode``, ``alloyDesignation``, ``description``.
+        """
         query = """
         SELECT ?material ?materialName ?materialCode ?alloyDesignation ?description WHERE {
             { ?material rdf:type dyn:Material }
-            UNION 
+            UNION
             { ?material rdf:type ?materialType .
               ?materialType rdfs:subClassOf* dyn:Material }
-            
+
             OPTIONAL { ?material dyn:hasMaterialName ?materialName }
             OPTIONAL { ?material dyn:hasMaterialCode ?materialCode }
             OPTIONAL { ?material dyn:hasAlloyDesignation ?alloyDesignation }
@@ -272,27 +369,37 @@ class DomainQueries:
         }
         ORDER BY ?materialName ?material
         """
-        
+
         results = self.sparql.execute_query(query)
         return results
-    
+
     # ============================================================================
     # SPECIMEN QUERIES
     # ============================================================================
-    
-    def find_specimens(self, material_name: Optional[str] = None,
-                      shape: Optional[str] = None,
-                      batch_id: Optional[str] = None) -> List[Dict[str, Any]]:
+
+    def find_specimens(
+        self,
+        material_name: Optional[str] = None,
+        shape: Optional[str] = None,
+        batch_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         """
-        Find specimens based on criteria.
-        
-        Args:
-            material_name: Filter by material name
-            shape: Filter by specimen shape  
-            batch_id: Filter by batch ID
-            
-        Returns:
-            List of matching specimens
+        Return specimens matching any combination of filters.
+
+        Parameters
+        ----------
+        material_name : str, optional
+            Filter by ``dyn:hasMaterial/dyn:hasMaterialName``.
+        shape : str, optional
+            Filter by ``dyn:hasShape``.
+        batch_id : str, optional
+            Filter by ``dyn:hasSpecimenBatchID``.
+
+        Returns
+        -------
+        list of dict
+            Raw SPARQL rows with ``specimen``, ``specimenId``,
+            ``material``, ``shape``, ``batchId``, ``date``.
         """
         filters = []
         if material_name:
@@ -301,9 +408,9 @@ class DomainQueries:
             filters.append(f'?specimen dyn:hasShape "{shape}"')
         if batch_id:
             filters.append(f'?specimen dyn:hasSpecimenBatchID "{batch_id}"')
-        
+
         filter_clause = " . ".join(filters) if filters else ""
-        
+
         query = f"""
         SELECT ?specimen ?specimenId ?material ?shape ?batchId ?date WHERE {{
             ?specimen rdf:type/rdfs:subClassOf* dyn:Specimen .
@@ -318,33 +425,44 @@ class DomainQueries:
         }}
         ORDER BY DESC(?date)
         """
-        
+
         return self.sparql.execute_query(query)
-    
-    # ============================================================================  
+
+    # ============================================================================
     # TEST QUERIES
     # ============================================================================
-    
-    def find_tests(self, specimen_id: Optional[str] = None,
-                  material_name: Optional[str] = None,
-                  test_type: Optional[str] = None,
-                  date_from: Optional[Union[str, date]] = None,
-                  date_to: Optional[Union[str, date]] = None) -> List[Dict[str, Any]]:
+
+    def find_tests(
+        self,
+        specimen_id: Optional[str] = None,
+        material_name: Optional[str] = None,
+        test_type: Optional[str] = None,
+        date_from: Optional[Union[str, date]] = None,
+        date_to: Optional[Union[str, date]] = None,
+    ) -> List[Dict[str, Any]]:
         """
-        Find mechanical tests based on criteria.
-        
-        Args:
-            specimen_id: Filter by specimen ID
-            material_name: Filter by material name
-            test_type: Filter by test type
-            date_from: Filter by date range start
-            date_to: Filter by date range end
-            
-        Returns:
-            List of matching tests
+        Return mechanical tests matching any combination of filters.
+
+        Parameters
+        ----------
+        specimen_id : str, optional
+            Filter by ``dyn:hasSpecimen/dyn:hasSpecimenID``.
+        material_name : str, optional
+            Filter by ``dyn:hasSpecimen/dyn:hasMaterial/dyn:hasMaterialName``.
+        test_type : str, optional
+            Short class name under ``dyn:`` (e.g. ``"SHPBCompression"``).
+        date_from, date_to : str or datetime.date, optional
+            Inclusive range against ``dyn:hasDate``.  Strings are used
+            verbatim; date objects are stringified via ``.isoformat()``.
+
+        Returns
+        -------
+        list of dict
+            Raw SPARQL rows with ``test``, ``testType``, ``specimen``,
+            ``material``, ``date``, ``operator``.
         """
         filters = []
-        
+
         if specimen_id:
             filters.append(f'?test dyn:hasSpecimen/dyn:hasSpecimenID "{specimen_id}"')
         if material_name:
@@ -357,50 +475,50 @@ class DomainQueries:
         if date_to:
             date_str = date_to.isoformat() if hasattr(date_to, 'isoformat') else str(date_to)
             filters.append(f'?test dyn:hasDate ?filterDate . FILTER(?filterDate <= "{date_str}"^^xsd:date)')
-        
+
         filter_clause = " . ".join(filters) if filters else ""
-        
+
         query = f"""
         SELECT ?test ?testType ?specimen ?material ?date ?operator WHERE {{
             ?test rdf:type ?testType .
             ?testType rdfs:subClassOf* dyn:MechanicalTest .
-            
+
             OPTIONAL {{ ?test dyn:hasSpecimen ?specimen }}
             OPTIONAL {{ ?test dyn:hasSpecimen/dyn:hasMaterial ?material }}
             OPTIONAL {{ ?test dyn:hasDate ?date }}
             OPTIONAL {{ ?test dyn:hasOperator ?operator }}
-            
+
             {filter_clause}
         }}
         ORDER BY DESC(?date)
         """
-        
+
         return self.sparql.execute_query(query)
-    
+
     # ============================================================================
     # SERIES TYPE QUERIES (CSV-to-RDF Metadata)
     # ============================================================================
 
     def get_series_type_metadata(self, column_filter: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
         """
-        Get SeriesType individuals with CSV mapping metadata.
+        Return ``dyn:SeriesType`` individuals keyed by their CSV column name.
 
-        Args:
-            column_filter: Optional substring filter on column names.
-                           e.g., "_windowed" returns only windowed series types.
+        Parameters
+        ----------
+        column_filter : str, optional
+            Substring filter on column names (e.g. ``"_windowed"``).
 
-        Returns:
-            Dict mapping column names to metadata dict with keys:
-                - series_type: URI of the SeriesType individual
-                - quantity_kind: QUDT quantity kind URI
-                - unit: QUDT unit URI
-                - legend_template: Legend template string
-                - class_uri: Default series class (RawSignal/ProcessedData)
-                - requires_gauge: Whether strain gauge data is required
+        Returns
+        -------
+        dict[str, dict]
+            Column name → ``{series_type, quantity_kind, unit,
+            legend_template, class_uri, requires_gauge}``.
 
-        Note:
-            Derivation chains are handled by module-specific mappings (e.g., SHPB_DERIVATION_MAP)
-            not stored in the ontology, since derivations depend on analysis method.
+        Notes
+        -----
+        Derivation chains (e.g. ``SHPB_DERIVATION_MAP``) are handled by
+        module-specific mappings, not stored in the ontology, because
+        derivations depend on the analysis method (1-wave vs 3-wave).
         """
         filter_clause = ""
         if column_filter:
@@ -462,26 +580,24 @@ class DomainQueries:
 
     def get_series_metadata_for_shpb(self) -> Dict[str, Dict[str, Any]]:
         """
-        Get SERIES_METADATA dict for SHPB, expanding templates to method-specific entries.
+        Return SHPB series metadata with ``{analysis_method}`` templates expanded.
 
-        This method transforms ontology SeriesType metadata into the format expected
-        by the SHPB io module. It expands series with {analysis_method} placeholder
-        in their legend template into multiple entries (e.g., stress -> stress_1w, stress_3w).
+        Transforms ontology ``dyn:SeriesType`` metadata into the format
+        expected by the SHPB I/O module.  Series whose legend template
+        contains ``{analysis_method}`` are expanded into 1-wave and
+        3-wave entries (e.g. ``stress → stress_1w, stress_3w``).
 
-        Note:
-            Derivation chains (derived_from) are NOT included here. They are handled
-            by SHPB_DERIVATION_MAP in the SHPB module since derivations depend on the
-            specific analysis method (1-wave vs 3-wave).
+        Returns
+        -------
+        dict[str, dict]
+            Column name → ``{series_type, quantity_kind, unit,
+            legend_name, analysis_method, class_uri, requires_gauge?}``.
 
-        Returns:
-            Dict compatible with SERIES_METADATA format:
-                - series_type: dyn:SeriesType URI
-                - quantity_kind: QUDT quantity kind
-                - unit: QUDT unit
-                - legend_name: Formatted legend string
-                - analysis_method: '1-wave' or '3-wave' (for processed data)
-                - class_uri: dyn:RawSignal or dyn:ProcessedData
-                - requires_gauge: bool (for raw signals)
+        Notes
+        -----
+        Derivation chains (``derived_from``) are **not** included here.
+        They live in ``SHPB_DERIVATION_MAP`` since derivations depend
+        on the analysis method.
         """
         base_metadata = self.get_series_type_metadata()
         expanded = {}
@@ -529,23 +645,25 @@ class DomainQueries:
 
     def get_series_for_class(self, class_uri: str, relationship: str) -> List[Dict[str, Any]]:
         """
-        Query series linked to a test class via a given relationship property.
+        Return series linked to *class_uri* via *relationship*.
 
-        Args:
-            class_uri: e.g., "dyn:SHPBCompression"
-            relationship: e.g., "dyn:hasRawSeries" or "dyn:hasProcessedSeries"
+        Parameters
+        ----------
+        class_uri : str
+            Prefixed or full class URI (e.g. ``"dyn:SHPBCompression"``).
+        relationship : str
+            Prefixed or full property URI
+            (e.g. ``"dyn:hasRawSeries"``).
 
-        Returns:
-            List of dicts with keys:
-                - series_type_uri: str (full URI of SeriesType individual)
-                - label: str (from rdfs:label)
-                - default_column_name: str (from dyn:hasDefaultColumnName)
-                - quantity_kind: Optional[str] (QUDT URI)
-                - unit: Optional[str] (QUDT unit URI)
+        Returns
+        -------
+        list of dict
+            Dicts with keys ``series_type_uri``, ``label``,
+            ``default_column_name``, ``quantity_kind``, ``unit``.
+            Returns an empty list on SPARQL error.
         """
-        # Normalize URIs
-        normalized_class = self._normalize_property_uri(class_uri)
-        normalized_rel = self._normalize_property_uri(relationship)
+        normalized_class = str(self.ns.resolve_prefixed_uri(class_uri))
+        normalized_rel = str(self.ns.resolve_prefixed_uri(relationship))
 
         query = f"""
         SELECT ?seriesType ?label ?columnName ?quantityKind ?unit
@@ -580,24 +698,23 @@ class DomainQueries:
             return []
 
     def get_raw_series_for_class(self, class_uri: str) -> List[Dict[str, Any]]:
-        """Get raw input series required by a test class."""
+        """Return raw input series required by *class_uri* via ``dyn:hasRawSeries``."""
         return self.get_series_for_class(class_uri, "dyn:hasRawSeries")
 
     def get_windowed_series_metadata(self) -> Dict[str, Dict[str, Any]]:
         """
-        Get metadata for windowed series types from ontology.
+        Return metadata for ``_windowed`` series types with raw-source mapping.
 
-        Delegates to get_series_type_metadata with a "_windowed" filter and
-        enriches results with raw_source mapping and legend_name alias.
+        Delegates to :meth:`get_series_type_metadata` with a
+        ``"_windowed"`` filter, then enriches each entry with a
+        ``raw_source`` pointer to the source raw column and a
+        ``legend_name`` alias.
 
-        Returns:
-            Dict mapping windowed column names to metadata:
-                - series_type: dyn:SeriesType URI
-                - quantity_kind: QUDT quantity kind
-                - unit: QUDT unit
-                - legend_name: Display legend
-                - raw_source: Source raw column name (e.g., 'incident' for 'incident_windowed')
-                - requires_gauge: Whether strain gauge is required
+        Returns
+        -------
+        dict[str, dict]
+            Windowed column name → ``{series_type, quantity_kind, unit,
+            legend_name, raw_source, requires_gauge}``.
         """
         base = self.get_series_type_metadata(column_filter="_windowed")
 
@@ -630,44 +747,47 @@ class DomainQueries:
         self,
         individual_uri: str,
         property_uris: List[str],
-        follow_links: Optional[Dict[str, List[str]]] = None
+        follow_links: Optional[Dict[str, List[str]]] = None,
     ) -> Dict[str, Dict[str, Any]]:
         """
-        Get property values WITH labels and units for a specific individual.
+        Return property values annotated with display labels and unit symbols.
 
-        This method is optimized for GUI display, returning rich metadata about
-        each property including display labels and unit symbols.
+        Optimised for GUI display.  When *follow_links* is supplied, the
+        named object properties are traversed on the individual and the
+        listed nested properties are read from the linked individual
+        instead.  Labels use ``gui:hasDisplayName`` → ``rdfs:label`` →
+        auto-generated from URI, in priority order.
 
-        Args:
-            individual_uri: URI of the individual to query
-            property_uris: List of property URIs to retrieve
-            follow_links: Optional mapping of object properties to nested properties
-                          e.g., {'dyn:hasMaterial': ['dyn:hasWaveSpeed', 'dyn:hasElasticModulus']}
-                          When specified, follows the object property link and retrieves
-                          nested properties from the linked individual.
+        Parameters
+        ----------
+        individual_uri : str
+            Prefixed or full URI of the individual to query.
+        property_uris : list of str
+            Property URIs to retrieve.
+        follow_links : dict[str, list[str]], optional
+            Object property → nested properties to read on the target.
+            e.g. ``{'dyn:hasMaterial': ['dyn:hasWaveSpeed',
+            'dyn:hasElasticModulus']}``.
 
-        Returns:
-            Dictionary mapping property_uri -> {
-                'value': Any,
-                'label': str,  # from gui:hasDisplayName, rdfs:label, or auto-generated
-                'unit': Optional[str],
-                'unit_symbol': Optional[str]
-            }
+        Returns
+        -------
+        dict[str, dict]
+            Property URI → ``{value, label, unit, unit_symbol}``.
 
-        Example:
-            >>> props = domain_queries.get_individual_properties_with_labels(
-            ...     "dyn:IncidentBar_C350",
-            ...     ["dyn:hasWaveSpeed", "dyn:hasElasticModulus"],
-            ...     follow_links={"dyn:hasMaterial": ["dyn:hasWaveSpeed", "dyn:hasElasticModulus"]}
-            ... )
-            >>> props["dyn:hasWaveSpeed"]
-            {'value': 4953.3, 'label': 'Wave Speed', 'unit': 'unit:M-PER-SEC', 'unit_symbol': 'm/s'}
+        Examples
+        --------
+        >>> props = domain_queries.get_individual_properties_with_labels(
+        ...     "dyn:IncidentBar_C350",
+        ...     ["dyn:hasWaveSpeed", "dyn:hasElasticModulus"],
+        ...     follow_links={"dyn:hasMaterial": ["dyn:hasWaveSpeed", "dyn:hasElasticModulus"]}
+        ... )
+        >>> props["dyn:hasWaveSpeed"]
+        {'value': 4953.3, 'label': 'Wave Speed', 'unit': 'unit:M-PER-SEC', 'unit_symbol': 'm/s'}
         """
         result = {}
 
         # Normalize individual URI
-        if individual_uri.startswith('dyn:'):
-            individual_uri = f"https://dynamat.utep.edu/ontology#{individual_uri[4:]}"
+        individual_uri = str(self.ns.resolve_prefixed_uri(individual_uri))
 
         # Determine which properties to query directly vs via links
         direct_properties = list(property_uris)
@@ -690,7 +810,7 @@ class DomainQueries:
         if linked_properties:
             for link_prop, nested_props in linked_properties.items():
                 # First, get the linked individual URI
-                link_uri = self._normalize_property_uri(link_prop)
+                link_uri = str(self.ns.resolve_prefixed_uri(link_prop))
                 linked_individual = self._get_linked_individual(individual_uri, link_uri)
 
                 if linked_individual:
@@ -705,23 +825,14 @@ class DomainQueries:
     def _query_properties_with_labels(
         self,
         individual_uri: str,
-        property_uris: List[str]
+        property_uris: List[str],
     ) -> Dict[str, Dict[str, Any]]:
-        """
-        Query properties with labels and units from ontology.
-
-        Args:
-            individual_uri: URI of the individual
-            property_uris: List of property URIs to retrieve
-
-        Returns:
-            Dictionary mapping property_uri -> {value, label, unit, unit_symbol}
-        """
+        """Run the label/unit SPARQL per property and assemble the display dict."""
         result = {}
 
         for prop_uri in property_uris:
-            # Normalize property URI
-            normalized_prop = self._normalize_property_uri(prop_uri)
+            # Normalize property URI via NamespaceManager
+            normalized_prop = str(self.ns.resolve_prefixed_uri(prop_uri))
 
             # Query for value, label, unit — handles both plain literals and
             # qudt:QuantityValue blank nodes via COALESCE.
@@ -788,7 +899,7 @@ class DomainQueries:
                     unit = row.get('unit') if not value_is_uri else None
                     unit_symbol = row.get('unitSymbol') if not value_is_uri else None
 
-                    # If no symbol from query, extract from unit URI
+                    # If no symbol from query, fall back to QUDTManager
                     if unit and not unit_symbol:
                         unit_symbol = self._extract_unit_symbol_from_uri(str(unit))
 
@@ -805,16 +916,7 @@ class DomainQueries:
         return result
 
     def _get_linked_individual(self, individual_uri: str, link_property_uri: str) -> Optional[str]:
-        """
-        Get the URI of a linked individual via an object property.
-
-        Args:
-            individual_uri: URI of the source individual
-            link_property_uri: URI of the object property to follow
-
-        Returns:
-            URI of the linked individual, or None if not found
-        """
+        """Return the linked-individual URI via *link_property_uri*, or ``None``."""
         query = f"""
         SELECT ?linked WHERE {{
             <{individual_uri}> <{link_property_uri}> ?linked .
@@ -831,36 +933,8 @@ class DomainQueries:
 
         return None
 
-    def _normalize_property_uri(self, prop_uri: str) -> str:
-        """
-        Normalize a property URI to full form.
-
-        Args:
-            prop_uri: Property URI (may be prefixed like 'dyn:hasWaveSpeed')
-
-        Returns:
-            Full URI string
-        """
-        if prop_uri.startswith('dyn:'):
-            return f"https://dynamat.utep.edu/ontology#{prop_uri[4:]}"
-        elif prop_uri.startswith('http'):
-            return prop_uri
-        elif '#' in prop_uri:
-            return prop_uri
-        else:
-            # Assume dyn namespace
-            return f"https://dynamat.utep.edu/ontology#{prop_uri}"
-
     def _generate_label_from_uri(self, uri: str) -> str:
-        """
-        Generate a human-readable label from a property URI.
-
-        Args:
-            uri: Property URI (e.g., 'dyn:hasWaveSpeed')
-
-        Returns:
-            Label string (e.g., 'Wave Speed')
-        """
+        """Fallback label from a property URI (``'dyn:hasWaveSpeed'`` → ``'Wave Speed'``)."""
         # Extract local name
         if ':' in uri:
             local_name = uri.split(':')[-1]
@@ -885,41 +959,16 @@ class DomainQueries:
         return ''.join(result).strip()
 
     def _extract_unit_symbol_from_uri(self, unit_uri: str) -> str:
-        """
-        Extract a unit symbol from a unit URI.
+        """Look up the unit's short-form symbol via :class:`QUDTManager`; fall back to the URI local name."""
+        unit = self.qudt.get_unit_by_uri(unit_uri)
+        if unit and unit.symbol:
+            return unit.symbol
 
-        Args:
-            unit_uri: Full unit URI (e.g., 'http://qudt.org/vocab/unit/M-PER-SEC')
-
-        Returns:
-            Symbol string (e.g., 'm/s')
-        """
-        # Common unit mappings
-        unit_symbols = {
-            'M-PER-SEC': 'm/s',
-            'GigaPA': 'GPa',
-            'MegaPA': 'MPa',
-            'KiloGM-PER-M3': 'kg/m³',
-            'GM-PER-CentiM3': 'g/cm³',
-            'MilliM': 'mm',
-            'M': 'm',
-            'SEC': 's',
-            'PER-SEC': '1/s',
-            'GM': 'g',
-            'KiloGM': 'kg',
-            'NUM': '',  # Dimensionless
-            'OHM': 'Ω',
-            'V': 'V',
-        }
-
-        # Extract local name from URI
+        # Fallback: strip the URI to its local name
         if '/' in unit_uri:
-            local_name = unit_uri.split('/')[-1]
-        elif '#' in unit_uri:
-            local_name = unit_uri.split('#')[-1]
-        elif ':' in unit_uri:
-            local_name = unit_uri.split(':')[-1]
-        else:
-            local_name = unit_uri
-
-        return unit_symbols.get(local_name, local_name)
+            return unit_uri.split('/')[-1]
+        if '#' in unit_uri:
+            return unit_uri.split('#')[-1]
+        if ':' in unit_uri:
+            return unit_uri.split(':')[-1]
+        return unit_uri

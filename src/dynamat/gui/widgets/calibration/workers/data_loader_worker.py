@@ -45,9 +45,7 @@ class DataLoaderWorker(QThread):
 
     def run(self) -> None:
         try:
-            from dynamat.ontology.query.calibration_experiment_loader import (
-                CalibrationExperimentLoader,
-            )
+            from dynamat.ontology.query import CalibrationExperimentLoader
 
             self.status.emit("Discovering tests...")
             loader = CalibrationExperimentLoader(self._om)

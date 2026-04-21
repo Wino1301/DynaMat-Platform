@@ -14,14 +14,14 @@ from .schema.gui_schema_builder import (
     CacheStatus
 )
 
+# Shared types
+from .types import QuantityValueDict
+
 # Specialized components for advanced users
 from .core import NamespaceManager, OntologyLoader
-from .query.sparql_executor import SPARQLExecutor
-from .query.domain_queries import DomainQueries
+from .query import DomainQueries, InstanceQueryBuilder, SPARQLExecutor
 from .cache import MetadataCache
 from .schema.gui_schema_builder import GUISchemaBuilder
-
-from .query.instance_query_builder import InstanceQueryBuilder
 
 # Re-export validation classes from gui.core.form_validator (single source of truth)
 from ..gui.core.form_validator import (
@@ -59,6 +59,9 @@ __all__ = [
     'ClassMetadata',
     'UnitInfo',
     'CacheStatus',
+
+    # Shared types
+    'QuantityValueDict',
 
     # Specialized components
     'OntologyLoader',

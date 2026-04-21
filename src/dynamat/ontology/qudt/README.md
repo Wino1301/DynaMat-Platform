@@ -44,8 +44,8 @@ Classes:
 - `QVHelper` — Layer-3 `QuantityValueDict` conversion
 
 TypedDicts (return / payload shapes):
-- `CacheInfo` — diagnostic payload returned by `QUDTManager.get_cache_info()`
-- `QuantityValueDict` — widget / query payload shape; `value` + `unit` required, rest `NotRequired`
+- `CacheInfo` — diagnostic payload returned by `QUDTManager.get_cache_info()` (lives in `qudt_manager.py`)
+- `QuantityValueDict` — widget / query payload shape; `value` + `unit` required, rest `NotRequired`.  Canonical home: `dynamat.ontology.types`; re-exported here for convenience.
 
 All seven are re-exported from `dynamat.ontology.qudt`.
 

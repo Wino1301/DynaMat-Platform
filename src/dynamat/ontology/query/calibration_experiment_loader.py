@@ -1,22 +1,76 @@
 """
-CalibrationExperimentLoader — loads SHPB test data for JC-PINN calibration.
+Load SHPB calibration datasets for the JC-PINN training pipeline.
 
-Discovers all SHPB compression tests for a given material via SPARQL,
-loads processed CSV data (including pre-computed ATR for T*), detects
-the plastic-flow loading window per test, and resolves JC parameter
-bounds from the 2-level ontology hierarchy.
+Role
+----
+Domain-specific loader that bridges the ontology layer (specimen
+catalog, test instances, material properties, DQV trust cards, JC
+parameter bounds) and the JC-PINN Python training pipeline.  Given a
+material URI, it discovers every SHPB compression test for that
+material via SPARQL, loads the processed CSV arrays (stress, strain,
+strain rate, pre-computed ATR for ``T*``), detects the plastic-flow
+loading window, applies DQV quality gates, and resolves JC parameter
+bounds from the 2-level ontology hierarchy (target-material → class
+fallback).  Returns a :class:`CalibrationDataset` that the
+:class:`CalibrationExperimentLoader` caller feeds directly into
+``JC_PINN.training`` and related modules.
+
+Ontology Terms
+--------------
+Classes:
+- ``dyn:Specimen``, ``dyn:SHPBCompression`` — discovered via SPARQL
+- ``dyn:Material`` — provides thermal properties + elastic modulus
+- ``dyn:JCParameterBounds`` — Level 1 / Level 2 bounds cards
+- ``dyn:ScienceTrustCard`` — DQV payload container
+- ``dyn:AnalysisFile`` — processed CSV path resolution
+- ``dyn:SpecimenBatchID`` — optional batch-level filter
+
+Properties:
+- ``dyn:hasMaterial``, ``dyn:hasSHPBCompressionTest``,
+  ``dyn:hasSpecimenID``, ``dyn:hasSpecimenBatchID``, ``dyn:hasTestID``
+- ``dyn:hasMaterialName``, ``dyn:hasDensity``, ``dyn:hasSpecificHeat``,
+  ``dyn:hasMeltingPoint``, ``dyn:hasElasticModulus``
+- ``dyn:hasOriginalHeight``, ``dyn:hasOriginalDiameter``
+- ``dyn:hasScienceTrustCard``, ``dyn:hasScienceWindowStart``,
+  ``dyn:hasScienceWindowEnd``
+- ``dyn:hasAnalysisFile``, ``dyn:hasFilePath``, ``dyn:hasFileFormat``
+- ``dyn:hasTargetMaterial``, ``dyn:hasMaterialClass``,
+  ``dyn:hasYieldStrength``, ``dyn:hasHardeningConstant``,
+  ``dyn:hasHardeningExponent``, ``dyn:hasStrainRateCoefficient``,
+  ``dyn:hasThermalSofteningCoefficient``
+- ``qudt:numericValue``, ``qudt:lowerBound``, ``qudt:upperBound``
+- ``dqv:hasQualityMeasurement``, ``dqv:isMeasurementOf``, ``dqv:value``,
+  ``dqv:hasQualityAnnotation``
+- ``oa:hasBody`` (quality-annotation target)
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.manager` — supplies the graph, SPARQL
+  executor, namespace manager, and QUDT manager.
+- :mod:`dynamat.ontology.query.quantity_helpers` — canonical
+  coercion via :func:`extract_numeric_value`.
+- :mod:`dynamat.ontology.qudt.qudt_converter` — SI conversions for
+  density, temperature, time, and stress units.
+- :mod:`dynamat.models.JC_PINN` — downstream consumer of the returned
+  :class:`CalibrationDataset`.
+
+Notes
+-----
+SPARQL queries in this module interpolate URIs and literals via
+f-strings.  Migration to :func:`prepareQuery` + ``initBindings`` is
+tracked in ``memory/project_sparql_fstring_hardening.md`` and is
+deferred from the documentation pass.
 """
 
 import logging
 from dataclasses import dataclass, field
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
 from dynamat.config import config
-from dynamat.ontology.query.quantity_helpers import extract_numeric_value
+from .quantity_helpers import extract_numeric_value
 from dynamat.ontology.qudt import QUDTConverter
 
 logger = logging.getLogger(__name__)
@@ -28,7 +82,48 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class TestData:
-    """Per-test arrays consumed by the trainer."""
+    """
+    Per-test array bundle consumed by the JC-PINN trainer.
+
+    All 1-D arrays are aligned on the same time index.  ``w_point``
+    marks the plastic-flow loading window (1.0 inside, 0.0 outside);
+    the assessment window may be tighter when a DQV science-window is
+    present on the test's trust card.
+
+    Attributes
+    ----------
+    test_uri, specimen_uri : str
+        Full URIs of the test and specimen.
+    test_id, specimen_id : str
+        Short identifiers (``"DYNML-A356-0001_SHPB_2025-03-18"`` etc.).
+    time : numpy.ndarray
+        Time in seconds.
+    stress : numpy.ndarray
+        True stress in MPa (``true_stress_1w``).
+    strain : numpy.ndarray
+        True strain (``true_strain_3w``).
+    strain_rate : numpy.ndarray
+        True strain rate in 1/s (``true_strain_rate_3w``).
+    T_star : numpy.ndarray
+        Homologous temperature rise ``(T - T_room) / (T_melt - T_room)``,
+        clipped to ``[0, 1]``.
+    w_point : numpy.ndarray
+        Per-point loading-window weight.
+    loading_start, loading_end : int
+        Inclusive index bounds of the detected loading window.
+    assessment_start, assessment_end : int
+        Inclusive index bounds of the assessment window.
+    w_test : float
+        Per-test weight (placeholder; 1.0 until soft weighting lands).
+    W_spec : float
+        Observed specific work ``∫ σ·|ε̇| dt`` in SI (Pa).
+    E_bal : float
+        Energy-balance metric (1.0 = full trust, <1.0 = degraded).
+    dqv_metrics : dict[str, float] or None
+        All DQV metric values fetched from the test's trust card.
+    specimen_volume_m3 : float or None
+        Specimen volume in m³ (for energy-loss calculations).
+    """
 
     test_uri: str
     specimen_uri: str
@@ -56,13 +151,13 @@ class TestData:
     # Per-test weight (placeholder — 1.0 until soft weighting exists)
     w_test: float = 1.0
 
-    # Observed specific work W_spec = ∫ σ·|ε̇| dt  (Pa·/s·s = Pa, SI)
+    # Observed specific work W_spec = int sigma·|epsdot| dt  (Pa·/s·s = Pa, SI)
     W_spec: float = 0.0
 
     # Energy balance metric (1.0 = full trust, <1 = degraded)
     E_bal: float = 1.0
 
-    # All DQV quality measurements queried from ScienceTrustCard
+    # All DQV quality measurements queried from ScienceTrustCard.
     # Keys are full metric URIs, values are floats.
     dqv_metrics: Optional[Dict[str, float]] = None
 
@@ -72,7 +167,28 @@ class TestData:
 
 @dataclass
 class TestManifestEntry:
-    """Audit record for each discovered test."""
+    """
+    Audit record for each discovered test (included or excluded).
+
+    Attributes
+    ----------
+    test_uri, specimen_uri : str
+        Full URIs.
+    test_id, specimen_id : str
+        Short identifiers.
+    included : bool
+        ``True`` if the test made it into
+        :attr:`CalibrationDataset.tests`; ``False`` if excluded.
+    exclusion_reason : str or None
+        Human-readable reason set when ``included`` is ``False``.
+    dqv_metrics : dict[str, float] or None
+        Full DQV metrics fetched during gating.
+    n_points : int
+        Row count of the loaded CSV (0 if excluded before load).
+    strain_rate_mean : float
+        Mean absolute strain rate inside the loading window (0 if no
+        window was retained).
+    """
 
     test_uri: str
     specimen_uri: str
@@ -87,7 +203,22 @@ class TestManifestEntry:
 
 @dataclass
 class JCBounds:
-    """Sigmoid bounds for the five JC parameters."""
+    """
+    Sigmoid lower/upper bounds for the five Johnson-Cook parameters.
+
+    Attributes
+    ----------
+    A, B, n, C, m : (float, float)
+        ``(lower, upper)`` tuples for yield strength, hardening
+        constant, hardening exponent, strain-rate coefficient, and
+        thermal softening coefficient respectively.
+    source_uri : str
+        URI of the :class:`dyn:JCParameterBounds` individual the
+        bounds were read from.
+    level : int
+        ``2`` if bounds came from a target-material-specific card,
+        ``1`` if from the material-class fallback.
+    """
 
     A: Tuple[float, float]
     B: Tuple[float, float]
@@ -100,7 +231,40 @@ class JCBounds:
 
 @dataclass
 class CalibrationDataset:
-    """Complete dataset returned by the loader."""
+    """
+    Complete payload returned by :meth:`CalibrationExperimentLoader.load`.
+
+    Attributes
+    ----------
+    material_uri, material_name : str
+        Full URI and display name of the calibrated material.
+    tests : list of TestData
+        Included tests that passed DQV gating and CSV loading.
+    manifest : list of TestManifestEntry
+        Audit of every discovered test (included + excluded).
+    density : float
+        Mass density in kg/m³ (SI).
+    specific_heat : float
+        Specific heat in J/(kg·K) (SI).
+    melting_point : float
+        Melting temperature in K (SI).
+    T_room : float
+        Room-temperature reference in K.
+    jc_bounds : JCBounds
+        Resolved Johnson-Cook bounds card.
+    edot_ref : float, default 1.0
+        Reference strain rate (code constant, not from ontology).
+    elastic_modulus : float or None
+        Elastic modulus in MPa when available from the ontology.
+    strain_range, strain_rate_range, T_star_range : (float, float)
+        Normalisation ranges computed from the loading-window data of
+        every included test.
+    quality_measurement_criteria : dict or None
+        DQV measurement gates actually applied, for recording on the
+        activity TTL.
+    quality_assessment_criteria : dict or None
+        DQV annotation gates actually applied.
+    """
 
     material_uri: str
     material_name: str
@@ -141,14 +305,44 @@ class CalibrationDataset:
 # ---------------------------------------------------------------------------
 
 class CalibrationExperimentLoader:
-    """Load and prepare SHPB test data for JC-PINN calibration.
+    """
+    Load and assemble SHPB test data for JC-PINN calibration.
 
-    Usage::
+    Walks the ontology graph (optionally augmented with specimen TTL
+    files on demand) to discover SHPB compression tests for a material,
+    loads their processed CSV arrays, applies DQV quality gating, and
+    resolves JC parameter bounds.  The resulting
+    :class:`CalibrationDataset` is the single payload consumed by the
+    JC-PINN trainer.
 
-        from dynamat.ontology import OntologyManager
-        om = OntologyManager()
-        loader = CalibrationExperimentLoader(om)
-        dataset = loader.load("dyn:A356")
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Provides the loaded graph, the SPARQL executor, the namespace
+        manager (for URI resolution), and the QUDT manager (for unit
+        conversions).
+
+    Attributes
+    ----------
+    om : OntologyManager
+        The injected manager.
+    sparql : SPARQLExecutor
+        Short alias for ``om.sparql_executor``.
+    ns : NamespaceManager
+        Short alias for ``om.namespace_manager``.
+    _loaded_specimen_dirs : set
+        Guard set tracking directories already parsed into the graph
+        by :meth:`_load_specimen_files`, to avoid re-parsing on
+        subsequent loads within the same session.
+
+    Examples
+    --------
+    >>> from dynamat.ontology import OntologyManager
+    >>> om = OntologyManager()
+    >>> loader = CalibrationExperimentLoader(om)
+    >>> dataset = loader.load("dyn:A356")
+    >>> len(dataset.tests)
+    13
     """
 
     # CSV columns to extract (processed CSV from SHPB pipeline)
@@ -198,35 +392,66 @@ class CalibrationExperimentLoader:
         min_stress_threshold: float = 0.0,
         min_strain_threshold: float = 0.0,
     ) -> CalibrationDataset:
-        """Load all SHPB tests for *material_uri* and return a CalibrationDataset.
+        """
+        Load every SHPB test for *material_uri* and assemble a :class:`CalibrationDataset`.
 
-        Args:
-            material_uri: Material URI (e.g. ``"dyn:A356"`` or full URI).
-            quality_measurement_criteria: DQV metric gates — dict mapping metric
-                URIs to ``(operator, threshold)`` tuples.  Supported operators:
-                ``>=``, ``<=``, ``>``, ``<``, ``==``.  Example::
+        Parameters
+        ----------
+        material_uri : str
+            Material URI — prefixed (``"dyn:A356"``) or full.
+        quality_measurement_criteria : dict, optional
+            DQV metric gates as ``{metric_uri: (op, threshold)}``.
+            Supported operators: ``">="``, ``"<="``, ``">"``, ``"<"``,
+            ``"=="``.  Example::
 
-                    {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
+                {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
 
-            quality_assessment_criteria: DQV annotation gates — dict mapping
-                annotation body URIs to ``True`` (must be present) or ``False``
-                (must be absent).  Example::
+        quality_assessment_criteria : dict, optional
+            DQV annotation gates as ``{annotation_uri: required_bool}``.
+            ``True`` = must be present; ``False`` = must be absent.
+            Example::
 
-                    {"dyn:ValidForPlasticFlow": True, "dyn:BarrelingDetected": False}
+                {"dyn:ValidForPlasticFlow": True,
+                 "dyn:BarrelingDetected": False}
 
-            batch_uris: Optional list of SpecimenBatchID URIs to filter by
-                (e.g. ``["dyn:Batch_SS316_002_PrintMachined"]``).  When provided,
-                only specimens linked to one of these batches are included.
-            edot_ref: Reference strain rate (code constant, default 1.0 /s).
-            specimens_dir: Override for specimen data directory.
-            stress_drop_fraction: Loading window ends when stress drops below
-                this fraction of peak stress (default 0.80).  Set to ``None``
-                to use the class default.
-            min_stress_threshold: Minimum stress (MPa). Points below this are
-                zeroed in ``w_point`` (excluded from downstream training).
-                0.0 = disabled.
-            min_strain_threshold: Minimum strain. Points below this are zeroed
-                in ``w_point`` (excludes the elastic regime). 0.0 = disabled.
+        batch_uris : list of str, optional
+            When supplied, only specimens linked to one of these
+            :class:`dyn:SpecimenBatchID` URIs are included.
+        edot_ref : float, optional
+            Reference strain rate (code constant, default ``1.0``).
+        specimens_dir : Path, optional
+            Override for the specimen data directory.  Defaults to
+            :data:`config.SPECIMENS_DIR`.
+        stress_drop_fraction : float, optional
+            Loading-window end threshold — window closes when stress
+            drops below this fraction of peak stress.  Defaults to
+            :attr:`DEFAULT_STRESS_DROP_FRACTION` (``0.80``).
+        min_stress_threshold : float, optional
+            Points with ``|stress|`` below this are zeroed in
+            ``w_point``.  ``0.0`` disables.
+        min_strain_threshold : float, optional
+            Points with strain below this are zeroed in ``w_point``
+            (excludes the elastic regime).  ``0.0`` disables.
+
+        Returns
+        -------
+        CalibrationDataset
+            Complete dataset ready for the JC-PINN trainer.
+
+        Raises
+        ------
+        ValueError
+            If the material properties cannot be resolved or no JC
+            bounds card can be found for the material.
+
+        Notes
+        -----
+        Calls :meth:`_load_specimen_files` which parses specimen TTL
+        files directly into the shared ontology graph
+        (``self.om.loader.graph``).  This is an intentional
+        augmentation so subsequent SPARQL queries see specimen data,
+        but callers should be aware the graph is mutated as a
+        side-effect.
         """
         specimens_dir = specimens_dir or config.SPECIMENS_DIR
         drop_frac = (stress_drop_fraction if stress_drop_fraction is not None
@@ -365,7 +590,7 @@ class CalibrationExperimentLoader:
                 # Specimen volume (for energy loss)
                 vol_m3 = self._get_specimen_volume(specimen_uri)
 
-                # Observed specific work: W_spec = ∫ σ·|ε̇| dt  (SI: Pa)
+                # Observed specific work: W_spec = int sigma·|epsdot| dt  (SI: Pa)
                 integrand_si = converter.array_to_si(stress, 'unit:MegaPA') * np.abs(strain_rate)
                 W_spec = float(np.trapezoid(integrand_si, time_s))
 
@@ -455,22 +680,34 @@ class CalibrationExperimentLoader:
     # ------------------------------------------------------------------
 
     def _resolve_uri(self, uri: str) -> str:
-        """Expand ``dyn:Foo`` to full URI."""
-        if uri.startswith("http"):
-            return uri
-        if uri.startswith("dyn:"):
-            local = uri.replace("dyn:", "")
-            return str(self.ns.DYN) + local
-        return str(self.ns.DYN) + uri
+        """Expand a prefixed URI to full form via :class:`NamespaceManager`."""
+        return str(self.ns.resolve_prefixed_uri(uri))
 
     def _load_specimen_files(
         self, specimens_dir: Path, material_code: Optional[str] = None
     ) -> int:
-        """Parse TTL files under *specimens_dir* into the RDF graph.
+        """
+        Parse specimen TTL files into the shared ontology graph.
 
-        Uses a guard set to avoid re-parsing folders already loaded in a
-        previous call.  If *material_code* is provided (e.g. ``"A356"``),
-        only folders whose name contains that code are loaded.
+        Side-effect: mutates ``self.om.loader.graph`` by parsing every
+        matching TTL file under *specimens_dir* into it.  A guard set
+        (``_loaded_specimen_dirs``) skips directories already parsed in
+        prior calls within the same session.  When *material_code* is
+        supplied, only folders whose name contains that code (case-
+        insensitive) are loaded.
+
+        Parameters
+        ----------
+        specimens_dir : Path
+            Root directory holding per-specimen folders.
+        material_code : str, optional
+            Material short code (e.g. ``"A356"``) used as a folder-name
+            filter.  ``None`` loads every folder.
+
+        Returns
+        -------
+        int
+            Number of TTL files parsed on this call (not cumulative).
         """
         if not specimens_dir.exists():
             logger.warning(f"Specimens directory not found: {specimens_dir}")
@@ -497,13 +734,23 @@ class CalibrationExperimentLoader:
     def _discover_tests(
         self, material_uri: str, batch_uris: Optional[List[str]] = None
     ) -> List[Dict[str, Any]]:
-        """SPARQL: find all SHPB compression tests for a material.
+        """
+        Find every SHPB compression test for *material_uri* via SPARQL.
 
-        Args:
-            material_uri: Full material URI.
-            batch_uris: Optional list of full SpecimenBatchID URIs.
-                When provided, only specimens linked to one of these batches
-                are returned.
+        Parameters
+        ----------
+        material_uri : str
+            Full material URI.
+        batch_uris : list of str, optional
+            Full :class:`dyn:SpecimenBatchID` URIs.  When provided,
+            restricts results to specimens linked to one of these
+            batches via ``dyn:hasSpecimenBatchID``.
+
+        Returns
+        -------
+        list of dict
+            Rows with keys ``specimen_uri``, ``specimen_id``,
+            ``test_uri``, ``test_id``.
         """
         batch_clause = ""
         if batch_uris:
@@ -534,10 +781,29 @@ class CalibrationExperimentLoader:
         return rows
 
     def _get_material_properties(self, material_uri: str) -> Dict[str, Any]:
-        """Extract thermal properties from a material individual.
+        """
+        Extract thermal properties from a material individual via SPARQL.
 
-        Material properties use ``qudt:QuantityValue`` blank nodes, so the
-        query applies the same COALESCE pattern used for specimen dimensions.
+        Uses ``COALESCE(qudt:numericValue, raw)`` so the query handles
+        both the :class:`qudt:QuantityValue` BNode pattern and legacy
+        flat literals.
+
+        Parameters
+        ----------
+        material_uri : str
+            Full URI of the material individual.
+
+        Returns
+        -------
+        dict
+            Keys ``name``, ``density`` (g/cm³), ``specific_heat``
+            (J/(kg·K)), ``melting_point`` (°C), and optional
+            ``elastic_modulus`` (MPa).
+
+        Raises
+        ------
+        ValueError
+            When no results are returned for *material_uri*.
         """
         query = f"""
         SELECT ?name ?density ?cp ?tmelt ?emod WHERE {{
@@ -568,20 +834,29 @@ class CalibrationExperimentLoader:
         r = results[0]
         props = {
             "name": str(r["name"]),
-            "density": self._to_float(r["density"]),       # g/cm³
-            "specific_heat": self._to_float(r["cp"]),       # J/(kg·K)
-            "melting_point": self._to_float(r["tmelt"]),    # °C
+            "density": extract_numeric_value(r["density"]),       # g/cm³
+            "specific_heat": extract_numeric_value(r["cp"]),       # J/(kg·K)
+            "melting_point": extract_numeric_value(r["tmelt"]),    # °C
         }
         if r.get("emod") is not None:
-            props["elastic_modulus"] = self._to_float(r["emod"])  # MPa
+            props["elastic_modulus"] = extract_numeric_value(r["emod"])  # MPa
         return props
 
     def _get_quality_measurements(self, test_uri: str) -> Dict[str, float]:
-        """Fetch all DQV metric values from the ScienceTrustCard.
+        """
+        Fetch all DQV metric values from a test's :class:`dyn:ScienceTrustCard`.
 
-        Returns:
-            Dict mapping full metric URI (e.g. ``"dyn:Metric_FBC_Plateau"``)
-            to its float value.  Empty dict if no trust card exists.
+        Parameters
+        ----------
+        test_uri : str
+            Full test URI.
+
+        Returns
+        -------
+        dict[str, float]
+            Metric URI → float.  Metric URIs are normalised to the
+            short ``dyn:`` prefix form.  Empty dict if no trust card
+            exists.
         """
         query = f"""
         SELECT ?metric ?value WHERE {{
@@ -599,14 +874,22 @@ class CalibrationExperimentLoader:
             # Normalize to short prefix form for user-facing keys
             if uri.startswith(dyn_ns):
                 uri = "dyn:" + uri[len(dyn_ns):]
-            metrics[uri] = self._to_float(r["value"])
+            metrics[uri] = extract_numeric_value(r["value"])
         return metrics
 
     def _get_quality_annotations(self, test_uri: str) -> set:
-        """Fetch all QualityCertificate annotation body URIs from the trust card.
+        """
+        Fetch all :class:`dyn:QualityCertificate` annotation body URIs.
 
-        Returns:
-            Set of annotation body URIs (e.g. ``{"dyn:ValidForPlasticFlow", ...}``).
+        Parameters
+        ----------
+        test_uri : str
+            Full test URI.
+
+        Returns
+        -------
+        set of str
+            Annotation body URIs (normalised to short ``dyn:`` form).
             Empty set if no trust card exists.
         """
         query = f"""
@@ -641,16 +924,32 @@ class CalibrationExperimentLoader:
         measurement_criteria: Optional[Dict[str, tuple]],
         assessment_criteria: Optional[Dict[str, bool]],
     ) -> tuple:
-        """Apply DQV quality gating to a single test.
+        """
+        Decide whether a single test passes DQV measurement + annotation gates.
 
-        Args:
-            test_uri: Full test URI.
-            measurement_criteria: ``{metric_uri: (op, threshold), ...}`` or None.
-            assessment_criteria: ``{annotation_uri: required_bool, ...}`` or None.
+        Parameters
+        ----------
+        test_uri : str
+            Full test URI.
+        measurement_criteria : dict or None
+            ``{metric_uri: (op, threshold)}`` or ``None``.  Operators
+            resolved via :attr:`_OPS`.
+        assessment_criteria : dict or None
+            ``{annotation_uri: required_bool}`` or ``None``.
 
-        Returns:
-            ``(passed, reason, metrics_dict, annotations_set)`` where *reason*
-            is ``None`` when *passed* is ``True``.
+        Returns
+        -------
+        tuple
+            ``(passed, reason, metrics_dict, annotations_set)``.
+            *reason* is ``None`` when *passed* is ``True``.  When no
+            criteria are supplied, returns ``(True, None, {}, set())``
+            short-circuiting the DQV query.
+
+        Raises
+        ------
+        ValueError
+            If a measurement criterion uses an operator not in
+            :attr:`_OPS`.
         """
         has_criteria = bool(measurement_criteria) or bool(assessment_criteria)
 
@@ -727,16 +1026,30 @@ class CalibrationExperimentLoader:
         time_s: np.ndarray,
         stress_drop_fraction: float = 0.80,
     ) -> Tuple[int, int]:
-        """Detect the plastic-flow loading window for a single test.
+        """
+        Detect the plastic-flow loading window for one test.
 
-        START: first index where time >= 0 (windowed data may start negative).
-        END:   from peak stress, search forward to find where stress drops
-               below ``stress_drop_fraction * peak_stress``.
+        Start index is the first sample with ``time >= 0`` (windowed
+        data may start negative).  End index walks forward from peak
+        stress and stops at the first sample where stress drops below
+        ``stress_drop_fraction * peak_stress`` (one before the drop is
+        used).  Falls back to ``(0, N-1)`` when detection fails.
 
-        Falls back to (0, N-1) if detection fails.
+        Parameters
+        ----------
+        stress : numpy.ndarray
+            Stress array.
+        time_s : numpy.ndarray
+            Time array aligned with ``stress``.
+        stress_drop_fraction : float, optional
+            Drop threshold relative to peak stress.  Defaults to
+            ``0.80``.
 
-        Returns:
-            (i_start, i_end) — inclusive index bounds.
+        Returns
+        -------
+        tuple of (int, int)
+            Inclusive ``(i_start, i_end)`` index bounds.  Both are
+            ``0`` when ``stress`` is empty.
         """
         n = len(stress)
         if n == 0:
@@ -766,10 +1079,19 @@ class CalibrationExperimentLoader:
         return (i_start, i_end)
 
     def _get_science_window(self, test_uri: str) -> Optional[Tuple[int, int]]:
-        """Read hasScienceWindowStart/End from the ScienceTrustCard.
+        """
+        Read ``dyn:hasScienceWindowStart`` / ``End`` from the trust card.
 
-        Returns:
-            ``(start_idx, end_idx)`` if both are present, else ``None``.
+        Parameters
+        ----------
+        test_uri : str
+            Full test URI.
+
+        Returns
+        -------
+        tuple of (int, int) or None
+            ``(start_idx, end_idx)`` if both predicates are present,
+            otherwise ``None``.
         """
         query = f"""
         SELECT ?sw_start ?sw_end WHERE {{
@@ -789,7 +1111,28 @@ class CalibrationExperimentLoader:
     def _resolve_csv_path(
         self, test_uri: str, specimen_id: str, specimens_dir: Path
     ) -> Optional[Path]:
-        """Find the processed CSV file for a test."""
+        """
+        Locate the processed CSV file for a test.
+
+        Tries the ontology first (``dyn:hasAnalysisFile`` →
+        ``dyn:hasFilePath`` with ``FILTER(CONTAINS(..., "processed"))``).
+        Falls back to globbing ``{specimens_dir}/{specimen_id}/processed/*_processed.csv``.
+
+        Parameters
+        ----------
+        test_uri : str
+            Full test URI.
+        specimen_id : str
+            Specimen short ID, used to resolve the folder.
+        specimens_dir : Path
+            Root specimens directory.
+
+        Returns
+        -------
+        Path or None
+            Path to the processed CSV, or ``None`` if neither source
+            yields a file.
+        """
         # Try SPARQL first: look for AnalysisFile with hasFilePath
         query = f"""
         SELECT ?filePath WHERE {{
@@ -825,7 +1168,7 @@ class CalibrationExperimentLoader:
         return None
 
     def _load_csv(self, csv_path: Path) -> Dict[str, np.ndarray]:
-        """Load a processed CSV into a dict of {column_name: ndarray}."""
+        """Load a processed CSV into ``{column_name: ndarray}`` via stdlib ``csv``."""
         import csv
 
         with open(csv_path, "r") as f:
@@ -839,7 +1182,20 @@ class CalibrationExperimentLoader:
         return {k: np.array(v) for k, v in data.items()}
 
     def _get_specimen_volume(self, specimen_uri: str) -> Optional[float]:
-        """Get specimen volume in m³ from original dimensions."""
+        """
+        Compute the specimen volume (m³) from ``dyn:hasOriginalHeight`` / ``Diameter``.
+
+        Parameters
+        ----------
+        specimen_uri : str
+            Full specimen URI.
+
+        Returns
+        -------
+        float or None
+            Cylinder volume in m³, or ``None`` if either dimension is
+            missing.
+        """
         query = f"""
         SELECT ?height ?diameter WHERE {{
             <{specimen_uri}> dyn:hasOriginalHeight ?hRaw .
@@ -854,8 +1210,8 @@ class CalibrationExperimentLoader:
         results = self.sparql.execute_query(query)
         if not results:
             return None
-        h_mm = self._to_float(results[0].get("height"))
-        d_mm = self._to_float(results[0].get("diameter"))
+        h_mm = extract_numeric_value(results[0].get("height"))
+        d_mm = extract_numeric_value(results[0].get("diameter"))
         if h_mm is None or d_mm is None:
             return None
         # V = π/4 · d² · h  (mm³ → m³)
@@ -863,7 +1219,32 @@ class CalibrationExperimentLoader:
         return vol_mm3 * 1e-9
 
     def _resolve_jc_bounds(self, material_uri: str) -> JCBounds:
-        """Resolve JC bounds: Level 2 (target material) → Level 1 (class fallback)."""
+        """
+        Resolve :class:`JCBounds` by walking the 2-level bounds hierarchy.
+
+        Level 2 = target-material-specific card
+        (``dyn:hasTargetMaterial <material>``).  Level 1 = class
+        fallback — find the material's RDF class and look up a card
+        keyed on ``dyn:hasMaterialClass`` with no target.  Ultimate
+        fallback is ``dyn:MetalJCBounds``.
+
+        Parameters
+        ----------
+        material_uri : str
+            Full material URI.
+
+        Returns
+        -------
+        JCBounds
+            Bounds with ``level`` set to ``2`` (target-specific) or
+            ``1`` (class / metal fallback) and ``source_uri``
+            populated.
+
+        Raises
+        ------
+        ValueError
+            If no bounds card can be resolved at any level.
+        """
         # Level 2: exact material match
         query_l2 = f"""
         SELECT ?bounds WHERE {{
@@ -921,7 +1302,7 @@ class CalibrationExperimentLoader:
         raise ValueError(f"Could not resolve JC bounds for {material_uri}")
 
     def _extract_bounds(self, bounds_uri: str) -> Optional[JCBounds]:
-        """Extract (lower, upper) for each JC parameter from a JCParameterBounds instance."""
+        """Read ``(lower, upper)`` for each JC parameter from a bounds card."""
         param_bounds = {}
         for param_name, prop_uri in self._BOUNDS_PROPS.items():
             query = f"""
@@ -935,28 +1316,10 @@ class CalibrationExperimentLoader:
             if not results:
                 logger.warning(f"Missing bounds for {param_name} on {bounds_uri}")
                 return None
-            lower = self._to_float(results[0]["lower"])
-            upper = self._to_float(results[0]["upper"])
+            lower = extract_numeric_value(results[0]["lower"])
+            upper = extract_numeric_value(results[0]["upper"])
             if lower is None or upper is None:
                 return None
             param_bounds[param_name] = (lower, upper)
 
         return JCBounds(**param_bounds)
-
-    @staticmethod
-    def _to_float(value: Any) -> Optional[float]:
-        """Convert an RDF value to float."""
-        if value is None:
-            return None
-        if hasattr(value, "toPython"):
-            value = value.toPython()
-        if isinstance(value, Decimal):
-            return float(value)
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str):
-            try:
-                return float(value)
-            except ValueError:
-                return None
-        return None

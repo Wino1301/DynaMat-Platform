@@ -506,7 +506,7 @@ class EquipmentSelectorWithDetails(QWidget):
 The widget uses `DomainQueries.get_individual_properties_with_labels()` for rich property queries:
 
 ```python
-from dynamat.ontology.query.domain_queries import DomainQueries
+from dynamat.ontology.query import DomainQueries
 
 # Query properties with labels and units
 props = domain_queries.get_individual_properties_with_labels(

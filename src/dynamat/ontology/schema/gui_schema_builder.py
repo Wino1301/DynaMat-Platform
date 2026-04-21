@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from rdflib import URIRef, Literal
 
-from ..query.sparql_executor import SPARQLExecutor
+from ..query import SPARQLExecutor
 from ..core import NamespaceManager
 from ..cache import MetadataCache
 from ..qudt import QUDTManager

@@ -1,16 +1,68 @@
 """
-DynaMat Platform - Instance Query Builder
-SPARQL-based query system for finding and loading entity instances
+SPARQL-backed index and lazy loader for entity TTL files.
+
+Role
+----
+Maintains a lightweight in-memory **index graph** separate from the
+main ontology graph.  On demand (:meth:`InstanceQueryBuilder.scan_and_index`)
+it walks a directory of per-instance TTL folders, extracts a minimal
+metadata projection from each file, and stamps the index with the
+source file path so the full graph can be re-parsed lazily when the
+GUI actually needs it (:meth:`load_full_instance_data`).  Queries
+against the index are SPARQL strings run directly on that graph —
+this module deliberately bypasses :class:`SPARQLExecutor` because the
+index is a distinct graph from the ontology graph executed against
+elsewhere.
+
+Ontology Terms
+--------------
+- ``dyn:Specimen``, ``dyn:MechanicalTest`` and other classes whose
+  instances are indexed — caller supplies the class URI.
+- ``dyn:hasFilePath``, ``dyn:hasLastIndexed`` — custom index-only
+  predicates stamped on every indexed instance (defined on the
+  ``dyn:`` namespace attached to the index graph).
+- ``qudt:QuantityValue`` — BNode pattern decoded by
+  :meth:`_extract_quantity_value` into a :class:`QuantityValueDict`.
+- ``qudt:numericValue``, ``qudt:unit``, ``qudt:hasQuantityKind``,
+  ``qudt:standardUncertainty`` — QV payload predicates.
+- ``qudt:lowerBound``, ``qudt:upperBound`` — bounds BNode predicates
+  (pattern ``'bounds_quantity_value'``).
+- ``dc:source`` — Dublin Core provenance text (``"Literature"`` /
+  ``"Consensus"``).
+- ``prov:wasGeneratedBy`` — PROV-O traceability link from a measured
+  value to the test activity that produced it.
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.types` — defines :class:`QuantityValueDict`,
+  the shape produced by :meth:`_extract_quantity_value`.
+- :mod:`dynamat.ontology.core` — supplies
+  :class:`NamespaceManager` when an ontology manager is injected.
+- :mod:`dynamat.ontology.manager` — primary owner of this builder.
+
+Notes
+-----
+Query strings in :meth:`filter_instances` currently interpolate filter
+values via f-strings.  This is a latent SPARQL-injection vector; the
+fix lives in the queued parameterisation-hardening pass (see
+``memory/project_sparql_fstring_hardening.md``) and is intentionally
+deferred from the documentation pass.
 """
 
 import logging
-from typing import Dict, List, Optional, Any
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
-from rdflib import Graph, Namespace, RDF, RDFS, Literal, URIRef, BNode
+from rdflib import BNode, Graph, Literal, Namespace, RDF, URIRef
 from rdflib.namespace import XSD
 
+if TYPE_CHECKING:
+    from ..manager import OntologyManager
+
+# Fixed external namespaces used only for blank-node decoding.
+# These are independent of NamespaceManager because the index graph
+# can be built without a fully-initialised OntologyManager.
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 DC = Namespace("http://purl.org/dc/elements/1.1/")
@@ -20,58 +72,83 @@ logger = logging.getLogger(__name__)
 
 class InstanceQueryBuilder:
     """
-    Query builder for finding and loading entity instances using SPARQL.
+    Index, query, and lazy-load entity TTL files via SPARQL.
 
-    Uses a hybrid indexing approach:
-    1. Scans entity directories (e.g., specimens/) for TTL files
-    2. Builds lightweight index graph with key metadata
-    3. Provides SPARQL queries for fast searching
-    4. Supports lazy loading of full instance data
+    Hybrid indexing: scans each per-instance TTL folder (e.g.
+    ``user_data/specimens/DYNML-A356-0001/``), extracts a minimal
+    metadata projection per file, and stores it in an internal
+    ``rdflib.Graph`` with a synthetic ``dyn:hasFilePath`` triple per
+    instance.  Queries against this lightweight index are cheap; full
+    instance data is re-parsed from disk only when
+    :meth:`load_full_instance_data` is called.
 
-    Features:
-    - Find all instances of a class
-    - Filter by properties
-    - Get display metadata for lists/tables
-    - Load full instance data on demand
+    Parameters
+    ----------
+    ontology_manager : OntologyManager, optional
+        Supplies a :class:`NamespaceManager` for platform-consistent
+        prefix resolution when constructing the index graph's
+        ``dyn:`` / ``gui:`` namespaces.  When omitted, hardcoded
+        defaults are used — this keeps the class usable in lightweight
+        tests that do not need a full ontology load.
 
-    Example:
-        query_builder = InstanceQueryBuilder(ontology_manager)
-        query_builder.scan_and_index(
-            Path("specimens"),
-            "https://dynamat.utep.edu/ontology#Specimen",
-            "*_specimen.ttl"
-        )
-        specimens = query_builder.find_all_instances(
-            "https://dynamat.utep.edu/ontology#Specimen"
-        )
+    Attributes
+    ----------
+    ontology_manager : OntologyManager or None
+        The injected manager (or ``None``).
+    index_graph : rdflib.Graph
+        The in-memory index.
+    DYN, GUI : rdflib.Namespace
+        Namespaces bound onto the index graph.  Resolved via
+        ``ontology_manager.namespace_manager`` when available,
+        otherwise hardcoded.
+    FILE_PATH : rdflib.URIRef
+        Predicate URI for the synthetic ``dyn:hasFilePath`` triple.
+    LAST_INDEXED : rdflib.URIRef
+        Predicate URI for the synthetic ``dyn:hasLastIndexed`` triple.
+    indexed_classes : dict
+        Class URI → ``{'dir', 'pattern', 'count', 'last_scan'}``.
+
+    Examples
+    --------
+    >>> query_builder = InstanceQueryBuilder(ontology_manager)
+    >>> query_builder.scan_and_index(
+    ...     Path("specimens"),
+    ...     "https://dynamat.utep.edu/ontology#Specimen",
+    ...     "*_specimen.ttl",
+    ... )
+    >>> specimens = query_builder.find_all_instances(
+    ...     "https://dynamat.utep.edu/ontology#Specimen"
+    ... )
     """
 
-    def __init__(self, ontology_manager=None):
-        """
-        Initialize the query builder.
-
-        Args:
-            ontology_manager: Optional OntologyManager for namespace resolution
-        """
+    def __init__(self, ontology_manager: Optional["OntologyManager"] = None):
         self.logger = logging.getLogger(__name__)
         self.ontology_manager = ontology_manager
 
         # Index graph for fast queries
         self.index_graph = Graph()
 
-        # Setup namespaces
-        self.DYN = Namespace("https://dynamat.utep.edu/ontology#")
-        self.GUI = Namespace("https://dynamat.utep.edu/gui/constraints#")
+        # Platform namespaces — delegated to NamespaceManager when available.
+        if ontology_manager is not None and hasattr(ontology_manager, "namespace_manager"):
+            ns = ontology_manager.namespace_manager
+            self.DYN = ns.DYN
+            self.GUI = ns.GUI
+        else:
+            self.DYN = Namespace("https://dynamat.utep.edu/ontology#")
+            # Matches NamespaceManager's gui: prefix (ontology/gui annotations,
+            # NOT the separate /gui/constraints# vocabulary).
+            self.GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
+
         self.index_graph.bind("dyn", self.DYN)
         self.index_graph.bind("gui", self.GUI)
         self.index_graph.bind("xsd", XSD)
 
-        # Custom property for tracking file paths
+        # Custom index-only predicates (live on the dyn: namespace)
         self.FILE_PATH = self.DYN.hasFilePath
         self.LAST_INDEXED = self.DYN.hasLastIndexed
 
         # Index metadata
-        self.indexed_classes = {}  # class_uri -> {'dir': Path, 'pattern': str, 'count': int}
+        self.indexed_classes: Dict[str, Dict[str, Any]] = {}
 
         self.logger.info("InstanceQueryBuilder initialized")
 
@@ -81,21 +158,28 @@ class InstanceQueryBuilder:
 
     def scan_and_index(self, entity_dir: Path, class_uri: str, file_pattern: str = "*.ttl") -> int:
         """
-        Scan directory and build index for instances of a specific class.
+        Walk *entity_dir* and index every TTL file whose instance matches *class_uri*.
 
-        Builds a lightweight index containing:
-        - Instance URI and type
-        - Key display properties (ID, label, material, etc.)
-        - File path for lazy loading
-        - Last indexed timestamp
+        Extracts a minimal projection per file (instance URI, display
+        properties, inline ``qudt:QuantityValue`` / bounds BNodes) and
+        stamps the index with ``dyn:hasFilePath`` and
+        ``dyn:hasLastIndexed``.
 
-        Args:
-            entity_dir: Directory containing entity folders (e.g., specimens/)
-            class_uri: Full URI of the ontology class (e.g., "https://dynamat.utep.edu/ontology#Specimen")
-            file_pattern: Glob pattern for TTL files (default: "*.ttl")
+        Parameters
+        ----------
+        entity_dir : Path
+            Directory containing per-instance folders
+            (e.g. ``user_data/specimens``).
+        class_uri : str
+            Full URI of the target ontology class.
+        file_pattern : str, optional
+            Glob pattern for TTL files.  Defaults to ``"*.ttl"``.
 
-        Returns:
-            Number of instances indexed
+        Returns
+        -------
+        int
+            Number of instances successfully indexed.  Returns ``0``
+            if *entity_dir* does not exist or on top-level error.
         """
         try:
             self.logger.info(f"Scanning {entity_dir} for {class_uri} instances with pattern {file_pattern}")
@@ -135,7 +219,7 @@ class InstanceQueryBuilder:
                 'dir': entity_dir,
                 'pattern': file_pattern,
                 'count': indexed_count,
-                'last_scan': datetime.now()
+                'last_scan': datetime.now(),
             }
 
             self.logger.info(f"Indexed {indexed_count} instances of {class_uri}")
@@ -146,21 +230,7 @@ class InstanceQueryBuilder:
             return 0
 
     def _extract_index_metadata(self, ttl_file: Path, class_uri: URIRef) -> Optional[Dict[str, Any]]:
-        """
-        Extract minimal metadata from TTL file for indexing.
-
-        Extracts:
-        - Instance URI
-        - Instance type (to verify it matches class_uri)
-        - Display properties (ID, label, material, shape, etc.)
-
-        Args:
-            ttl_file: Path to TTL file
-            class_uri: Expected class URI
-
-        Returns:
-            Dictionary with metadata, or None if file invalid
-        """
+        """Parse *ttl_file* and return a flat metadata dict, or ``None`` on invalid file."""
         try:
             # Load TTL file
             graph = Graph()
@@ -177,9 +247,9 @@ class InstanceQueryBuilder:
                 return None
 
             # Extract common display properties
-            metadata = {
+            metadata: Dict[str, Any] = {
                 'uri': instance_uri,
-                'type': class_uri
+                'type': class_uri,
             }
 
             # Extract all properties for this instance
@@ -202,15 +272,8 @@ class InstanceQueryBuilder:
             self.logger.error(f"Failed to extract metadata from {ttl_file}: {e}")
             return None
 
-    def _add_to_index(self, metadata: Dict[str, Any], ttl_file: Path, class_uri: URIRef):
-        """
-        Add instance metadata to index graph.
-
-        Args:
-            metadata: Metadata dictionary from _extract_index_metadata
-            ttl_file: Path to source TTL file
-            class_uri: Class URI
-        """
+    def _add_to_index(self, metadata: Dict[str, Any], ttl_file: Path, class_uri: URIRef) -> None:
+        """Project *metadata* onto the index graph with file-path + timestamp stamps."""
         instance_uri = metadata['uri']
 
         # Add instance type
@@ -220,14 +283,14 @@ class InstanceQueryBuilder:
         self.index_graph.add((
             instance_uri,
             self.FILE_PATH,
-            Literal(str(ttl_file.absolute()))
+            Literal(str(ttl_file.absolute())),
         ))
 
         # Add last indexed timestamp
         self.index_graph.add((
             instance_uri,
             self.LAST_INDEXED,
-            Literal(datetime.now().isoformat(), datatype=XSD.dateTime)
+            Literal(datetime.now().isoformat(), datatype=XSD.dateTime),
         ))
 
         # Add all other properties from metadata
@@ -261,20 +324,30 @@ class InstanceQueryBuilder:
     # QUERY METHODS
     # ============================================================================
 
-    def find_all_instances(self, class_uri: str, display_properties: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    def find_all_instances(
+        self,
+        class_uri: str,
+        display_properties: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
         """
-        Find all instances of a specific class using SPARQL.
+        Return every indexed instance of *class_uri*.
 
-        Args:
-            class_uri: Full URI of the class to search for
-            display_properties: List of property URIs to include (if None, includes all)
+        Parameters
+        ----------
+        class_uri : str
+            Full URI of the target class.
+        display_properties : list of str, optional
+            When supplied, the returned dicts contain only these
+            property URIs (plus ``uri`` and ``file_path``).  When
+            ``None``, every property stamped on the index is returned.
 
-        Returns:
-            List of dictionaries containing instance data
+        Returns
+        -------
+        list of dict
+            One dict per instance with at least ``uri`` and
+            ``file_path`` keys.  Returns an empty list on error.
         """
         try:
-            class_uri_ref = URIRef(class_uri)
-
             # Build SPARQL query
             if display_properties:
                 # Include specific properties
@@ -317,7 +390,7 @@ class InstanceQueryBuilder:
                 for row in results:
                     instance_data = {
                         'uri': str(row.instance),
-                        'file_path': str(row.filePath)
+                        'file_path': str(row.filePath),
                     }
 
                     # Add display properties
@@ -332,14 +405,14 @@ class InstanceQueryBuilder:
                 return instances
             else:
                 # Group by instance URI
-                instances_dict = {}
+                instances_dict: Dict[str, Dict[str, Any]] = {}
                 for row in results:
                     uri = str(row.instance)
 
                     if uri not in instances_dict:
                         instances_dict[uri] = {
                             'uri': uri,
-                            'file_path': str(row.filePath)
+                            'file_path': str(row.filePath),
                         }
 
                     # Add property if present
@@ -356,14 +429,32 @@ class InstanceQueryBuilder:
 
     def filter_instances(self, class_uri: str, filters: Dict[str, Any]) -> List[Dict[str, Any]]:
         """
-        Filter instances by property values.
+        Return instances of *class_uri* whose property values match *filters*.
 
-        Args:
-            class_uri: Full URI of the class
-            filters: Dictionary of property_uri -> value to filter by
+        Parameters
+        ----------
+        class_uri : str
+            Full URI of the target class.
+        filters : dict
+            Property URI (prefixed or full) → value.  Value type
+            decides the SPARQL binding form: ``URIRef`` / URI string →
+            ``<uri>``; ``bool`` → ``"true"^^xsd:boolean`` /
+            ``"false"^^xsd:boolean``; ``int`` / ``float`` → numeric
+            literal; other strings → ``"s"^^xsd:string``.
 
-        Returns:
-            List of matching instances
+        Returns
+        -------
+        list of dict
+            Matching instances with every indexed property.  Empty on
+            error.
+
+        Notes
+        -----
+        String values are interpolated directly into the SPARQL text
+        (``"{value}"^^xsd:string``) — this is a latent injection vector
+        if callers ever pass untrusted input.  The fix is tracked in
+        ``memory/project_sparql_fstring_hardening.md`` and will move
+        the whole path to :func:`prepareQuery` + ``initBindings``.
         """
         try:
             # Build filter clauses
@@ -404,14 +495,14 @@ class InstanceQueryBuilder:
             results = self.index_graph.query(query)
 
             # Group by instance
-            instances_dict = {}
+            instances_dict: Dict[str, Dict[str, Any]] = {}
             for row in results:
                 uri = str(row.instance)
 
                 if uri not in instances_dict:
                     instances_dict[uri] = {
                         'uri': uri,
-                        'file_path': str(row.filePath)
+                        'file_path': str(row.filePath),
                     }
 
                 # Add property
@@ -432,13 +523,18 @@ class InstanceQueryBuilder:
 
     def get_instance_file_path(self, instance_uri: str) -> Optional[Path]:
         """
-        Get the file path for an instance from the index.
+        Return the ``dyn:hasFilePath`` for *instance_uri*, or ``None``.
 
-        Args:
-            instance_uri: URI of the instance
+        Parameters
+        ----------
+        instance_uri : str
+            Full URI of the instance.
 
-        Returns:
-            Path to TTL file, or None if not found
+        Returns
+        -------
+        pathlib.Path or None
+            Path to the TTL file, or ``None`` if the instance is not
+            indexed or on query error.
         """
         try:
             query = f"""
@@ -461,16 +557,24 @@ class InstanceQueryBuilder:
 
     def load_full_instance_data(self, instance_uri: str) -> Dict[str, Any]:
         """
-        Load complete instance data from TTL file (lazy loading).
+        Re-parse the source TTL file and return every property for *instance_uri*.
 
-        This re-parses the TTL file to get all property values in the format
-        expected by form widgets.
+        The index stores only a projection; this call walks the full
+        graph and returns each property in the format expected by form
+        widgets — literals as Python values, URIs as strings,
+        ``qudt:QuantityValue`` BNodes as :class:`QuantityValueDict`,
+        bounds BNodes as their ``'bounds_quantity_value'`` dict form.
 
-        Args:
-            instance_uri: URI of the instance to load
+        Parameters
+        ----------
+        instance_uri : str
+            Full URI of the instance.
 
-        Returns:
-            Dictionary of property_uri -> value for form population
+        Returns
+        -------
+        dict
+            Property URI → value.  Empty dict if the file is missing,
+            unreadable, or the instance is not in the index.
         """
         try:
             # Get file path from index
@@ -486,7 +590,7 @@ class InstanceQueryBuilder:
 
             # Extract all properties
             instance_ref = URIRef(instance_uri)
-            data = {}
+            data: Dict[str, Any] = {}
 
             for pred, obj in graph.predicate_objects(instance_ref):
                 pred_str = str(pred)
@@ -510,15 +614,17 @@ class InstanceQueryBuilder:
 
     @staticmethod
     def _is_bounds_bnode(graph: Graph, bnode: BNode) -> bool:
-        """Check if a BNode is a bounds node (has qudt:lowerBound)."""
+        """Return ``True`` if *bnode* has a ``qudt:lowerBound`` triple."""
         return any(graph.objects(bnode, QUDT.lowerBound))
 
     @staticmethod
     def _extract_bounds_quantity_value(graph: Graph, bnode: BNode) -> Dict[str, Any]:
-        """Extract bounds dict from a bounds BNode.
+        """
+        Return a bounds dict from a bounds BNode.
 
-        Reads qudt:lowerBound, qudt:upperBound, optional qudt:unit and
-        qudt:hasQuantityKind.
+        Reads ``qudt:lowerBound``, ``qudt:upperBound``, and optional
+        ``qudt:unit`` / ``qudt:hasQuantityKind``.  Tagged with
+        ``'pattern': 'bounds_quantity_value'``.
         """
         result: Dict[str, Any] = {'pattern': 'bounds_quantity_value'}
         for obj in graph.objects(bnode, QUDT.lowerBound):
@@ -539,10 +645,13 @@ class InstanceQueryBuilder:
 
     @staticmethod
     def _extract_quantity_value(graph: Graph, bnode: BNode) -> Dict[str, Any]:
-        """Extract full measurement dict from a QuantityValue BNode.
+        """
+        Return a :class:`QuantityValueDict` from a ``qudt:QuantityValue`` BNode.
 
-        Reads qudt:numericValue, qudt:unit, qudt:hasQuantityKind,
-        qudt:standardUncertainty, dc:source, and prov:wasGeneratedBy.
+        Reads ``qudt:numericValue``, ``qudt:unit``,
+        ``qudt:hasQuantityKind``, ``qudt:standardUncertainty``,
+        ``dc:source``, and ``prov:wasGeneratedBy``.  Tagged with
+        ``'pattern': 'quantity_value'``.
         """
         result: Dict[str, Any] = {'pattern': 'quantity_value'}
         for obj in graph.objects(bnode, QUDT.numericValue):
@@ -551,6 +660,9 @@ class InstanceQueryBuilder:
                 break
         for obj in graph.objects(bnode, QUDT.unit):
             result['unit'] = str(obj)
+            # FIXME: reference_unit duplicates 'unit' today. Investigate
+            # whether any caller actually distinguishes the two and
+            # remove the redundant key in a follow-up.
             result['reference_unit'] = str(obj)
             break
         for obj in graph.objects(bnode, QUDT.hasQuantityKind):
@@ -570,8 +682,3 @@ class InstanceQueryBuilder:
             result['activity'] = str(obj)
             break
         return result
-
-    # ============================================================================
-    # UTILITY METHODS
-    # ============================================================================
-

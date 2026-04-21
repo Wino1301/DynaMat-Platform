@@ -1,8 +1,13 @@
-# Hybrid Storage Architecture: TTL + SQLite Indexing
+# Hybrid Storage Architecture: TTL + Index + Columnar Data
 
-**Status**: 📋 Reference Document - NOT Currently Implemented
+**Status**: 🧭 Mixed — Phase 2 realised with a different backend; Phases 3–4 remain forward-looking.
 
-This document describes a future architectural approach for managing specimen and test data at scale while maintaining FAIR data principles.
+**Current reality (2026-04):**
+- **Phase 2 is implemented**, but via an **in-memory `rdflib` index** (`src/dynamat/ontology/query/instance_query_builder.py`), not SQLite. Scan + project + lazy-load from TTL files, no new dependency. Performant at the current 113+ specimen scale.
+- **Phase 3 is partial**: processed test data lives as **CSV** in each specimen's `processed/` subdirectory today. `CalibrationExperimentLoader` consumes it directly. Parquet/HDF5 remain aspirational for larger scale.
+- The SQLite design below is retained as a reference for the migration path when the in-memory index stops scaling, and for users who need disk-backed multi-process access.
+
+This document describes both the current hybrid-index implementation and the future column-store / SQLite architecture for managing specimen and test data at scale while maintaining FAIR data principles.
 
 ---
 
@@ -15,22 +20,22 @@ The DynaMat Platform will maintain **TTL files as the source of truth** for all 
 **TTL files remain authoritative, portable, and human-readable. The SQLite index is a generated cache that can be rebuilt at any time.**
 
 ```
-specimens/
-├── SPN-AL6061-001/
-│   ├── SPN-AL6061-001_specimen.ttl        ← SOURCE OF TRUTH (versioned, portable)
-│   ├── SPN-AL6061-001_SHPB_2024-01-15.ttl ← SOURCE OF TRUTH
-│   └── raw/
-│       └── test_2024-01-15.csv
+specimens/                                     (config.SPECIMENS_DIR)
+├── DYNML-A356-0001/
+│   ├── DYNML-A356-0001_specimen.ttl           ← SOURCE OF TRUTH (versioned, portable)
+│   ├── DYNML-A356-0001_SHPB_2025-03-18.ttl    ← SOURCE OF TRUTH (one per test activity)
+│   ├── raw/
+│   │   └── DYNML-A356-0001_2025-03-18_raw.csv
+│   └── processed/
+│       └── DYNML-A356-0001_2025-03-18_processed.csv
 │
-├── SPN-SS316L-002/
+├── DYNML-SS316-0001/
 │   └── ...
 │
-└── .index/
-    └── dynamat.db                          ← GENERATED CACHE (can rebuild)
-        ├── specimens table
-        ├── tests table
-        ├── materials table
-        └── index_metadata
+└── .index/                                    ← FUTURE disk-backed cache (SQLite)
+    └── dynamat.db                             — not used today; an in-memory
+                                                  rdflib index is built on demand
+                                                  by InstanceQueryBuilder.
 ```
 
 ---
@@ -46,12 +51,14 @@ specimens/
 
 ### Scales Efficiently
 
-| Dataset Size | Pure TTL Loading | With SQLite Index |
-|--------------|------------------|-------------------|
-| 10 specimens | ~100ms | ~100ms (no benefit) |
-| 100 specimens | ~1s | <10ms (100x faster) |
-| 1000 specimens | ~10s | <10ms (1000x faster) |
-| 10000 specimens | ~100s | <10ms (10000x faster) |
+| Dataset Size | Pure TTL load (every query) | In-memory rdflib index (today) | SQLite index (future) |
+|---|---|---|---|
+| 10 specimens | ~100 ms | ~10 ms | ~10 ms |
+| 100 specimens | ~1 s | ~100 ms | <10 ms |
+| 1 000 specimens | ~10 s | ~1 s | <10 ms |
+| 10 000 specimens | ~100 s | ~10 s (memory pressure) | <10 ms |
+
+The in-memory index that `InstanceQueryBuilder` builds on demand covers the current 113+ specimen scale with no perceptible latency. Migration to SQLite becomes attractive around the 1 000-specimen mark, when the full index stops comfortably fitting in memory alongside the main ontology graph.
 
 ### Graceful Degradation
 
@@ -75,27 +82,29 @@ specimens/
 ```sql
 -- Specimen index: Fast lookup by material, geometry, etc.
 CREATE TABLE specimens (
-    id TEXT PRIMARY KEY,                    -- SPN-AL6061-001
-    material_name TEXT,                     -- Al6061-T6
+    id TEXT PRIMARY KEY,                    -- DYNML-A356-0001
+    material_name TEXT,                     -- Al6061-T6 (from dyn:hasMaterialName)
     material_uri TEXT,                      -- Full URI for reasoning
-    structure_type TEXT,                    -- Monolithic, Composite, Layered
+    shape TEXT,                             -- Cylindrical, etc. (from dyn:hasShape)
 
-    -- Basic geometry (for filtering)
-    original_length REAL,                   -- mm
-    original_diameter REAL,                 -- mm
+    -- Basic geometry (QuantityValue BNodes in TTL; flattened to scalars here
+    -- after QUDT SI conversion)
+    original_length_mm REAL,                -- from dyn:hasOriginalLength
+    original_diameter_mm REAL,              -- from dyn:hasOriginalDiameter
 
     -- File management
-    ttl_file_path TEXT NOT NULL,           -- Path to specimen.ttl
-    last_modified INTEGER NOT NULL,        -- Unix timestamp
+    ttl_file_path TEXT NOT NULL,            -- Path to specimen.ttl
+    last_modified INTEGER NOT NULL,         -- Unix timestamp
 
     -- Indexing
-    created_date TEXT,                     -- ISO format: 2024-01-15
-    created_by TEXT
+    manufactured_date TEXT,                 -- ISO, from dyn:hasManufacturedDate
+    batch_id TEXT                           -- dyn:hasSpecimenBatchID local name
 );
 
 CREATE INDEX idx_specimens_material ON specimens(material_name);
-CREATE INDEX idx_specimens_structure ON specimens(structure_type);
-CREATE INDEX idx_specimens_created ON specimens(created_date);
+CREATE INDEX idx_specimens_shape ON specimens(shape);
+CREATE INDEX idx_specimens_manufactured ON specimens(manufactured_date);
+CREATE INDEX idx_specimens_batch ON specimens(batch_id);
 
 -- Test index: Fast lookup by type, date, specimen
 CREATE TABLE tests (
@@ -158,14 +167,14 @@ INSERT INTO index_metadata VALUES ('version', '1.0');
 
 ```
 specimens/
-└── SPN-{MaterialCode}-{Number}/
-    ├── SPN-*_specimen.ttl                 # Specimen metadata
-    ├── SPN-*_{TestType}_{Date}.ttl        # Test activities (multiple)
+└── DYNML-{MaterialCode}-{XXXX}/
+    ├── DYNML-*_specimen.ttl               # Specimen metadata
+    ├── DYNML-*_{TestType}_{Date}.ttl      # Test activities (multiple)
     ├── raw/
-    │   ├── test_{date}_raw.csv            # Raw signal data
+    │   ├── DYNML-*_{date}_raw.csv         # Raw signal data
     │   └── ...
     └── processed/
-        ├── test_{date}_processed.csv      # Calculated stress-strain
+        ├── DYNML-*_{date}_processed.csv   # Calculated stress-strain
         └── ...
 ```
 
@@ -234,11 +243,11 @@ class IndexManager:
         conn.execute("DELETE FROM tests")
 
         # Parse all specimen files
-        for specimen_ttl in self.specimens_dir.glob("*/SPN-*_specimen.ttl"):
+        for specimen_ttl in self.specimens_dir.glob("*/DYNML-*_specimen.ttl"):
             self._index_specimen_file(conn, specimen_ttl)
 
         # Parse all test files
-        for test_ttl in self.specimens_dir.glob("*/SPN-*_*_*.ttl"):
+        for test_ttl in self.specimens_dir.glob("*/DYNML-*_*_*.ttl"):
             if "_specimen.ttl" not in str(test_ttl):
                 self._index_test_file(conn, test_ttl)
 
@@ -257,21 +266,31 @@ class IndexManager:
         g = Graph()
         g.parse(ttl_path, format="turtle")
 
-        # Query for specimen data
+        # Query for specimen data.  Measurements are QuantityValue BNodes
+        # in TTL, so COALESCE(qudt:numericValue, raw) extracts the scalar.
         query = """
-            SELECT ?specimen ?id ?material ?materialName ?structureType
-                   ?length ?diameter ?createdDate
+            SELECT ?specimen ?id ?material ?materialName ?shape
+                   ?length ?diameter ?manufacturedDate ?batchId
             WHERE {
                 ?specimen a dyn:Specimen ;
                          dyn:hasSpecimenID ?id ;
-                         dyn:hasMaterial ?material ;
-                         dyn:hasStructureType ?structureType .
+                         dyn:hasMaterial ?material .
 
-                ?material dyn:hasName ?materialName .
+                OPTIONAL { ?material dyn:hasMaterialName ?materialName }
+                OPTIONAL { ?specimen dyn:hasShape ?shape }
+                OPTIONAL { ?specimen dyn:hasSpecimenBatchID ?batchId }
+                OPTIONAL { ?specimen dyn:hasManufacturedDate ?manufacturedDate }
 
-                OPTIONAL { ?specimen dyn:hasOriginalLength ?length }
-                OPTIONAL { ?specimen dyn:hasOriginalDiameter ?diameter }
-                OPTIONAL { ?specimen dyn:hasCreationDate ?createdDate }
+                OPTIONAL {
+                    ?specimen dyn:hasOriginalLength ?lRaw .
+                    OPTIONAL { ?lRaw qudt:numericValue ?lQV }
+                    BIND(COALESCE(?lQV, ?lRaw) AS ?length)
+                }
+                OPTIONAL {
+                    ?specimen dyn:hasOriginalDiameter ?dRaw .
+                    OPTIONAL { ?dRaw qudt:numericValue ?dQV }
+                    BIND(COALESCE(?dQV, ?dRaw) AS ?diameter)
+                }
             }
         """
 
@@ -279,20 +298,21 @@ class IndexManager:
         for row in results:
             conn.execute("""
                 INSERT OR REPLACE INTO specimens
-                (id, material_name, material_uri, structure_type,
-                 original_length, original_diameter, ttl_file_path,
-                 last_modified, created_date)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, material_name, material_uri, shape,
+                 original_length_mm, original_diameter_mm, ttl_file_path,
+                 last_modified, manufactured_date, batch_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 str(row.id),
-                str(row.materialName),
+                str(row.materialName) if row.materialName else None,
                 str(row.material),
-                str(row.structureType),
+                str(row.shape) if row.shape else None,
                 float(row.length) if row.length else None,
                 float(row.diameter) if row.diameter else None,
                 str(ttl_path),
                 int(ttl_path.stat().st_mtime),
-                str(row.createdDate) if row.createdDate else None
+                str(row.manufacturedDate) if row.manufacturedDate else None,
+                str(row.batchId) if row.batchId else None,
             ))
 ```
 
@@ -390,9 +410,9 @@ For large numerical datasets (stress-strain curves, time series signals), use co
 
 ```
 specimens/
-└── SPN-AL6061-001/
-    ├── SPN-AL6061-001_specimen.ttl
-    ├── SPN-AL6061-001_SHPB_2024-01-15.ttl      # Metadata + references data files
+└── DYNML-A356-0001/
+    ├── DYNML-A356-0001_specimen.ttl
+    ├── DYNML-A356-0001_SHPB_2024-01-15.ttl      # Metadata + references data files
     ├── raw/
     │   └── test_2024-01-15_raw.csv             # Original signal data
     └── processed/
@@ -405,11 +425,11 @@ specimens/
 **TTL file references the Parquet file:**
 
 ```turtle
-# SPN-AL6061-001_SHPB_2024-01-15.ttl
+# DYNML-A356-0001_SHPB_2024-01-15.ttl
 
 dyn:TEST_SHPB_001 a dyn:SHPBCompression ;
     dyn:hasTestID "TEST-SHPB-001" ;
-    dyn:hasSpecimen dyn:SPN_AL6061_001 ;
+    dyn:hasSpecimen dyn:DYNML_A356_0001 ;
     dyn:hasTestDate "2024-01-15"^^xsd:date ;
 
     # Reference to processed data
@@ -533,7 +553,7 @@ with h5py.File('raw/test_2024-01-15_raw.h5', 'w') as f:
     metadata = f.create_group('metadata')
     metadata.attrs['sample_rate_MHz'] = 10.0
     metadata.attrs['test_date'] = '2024-01-15'
-    metadata.attrs['specimen_id'] = 'SPN-AL6061-001'
+    metadata.attrs['specimen_id'] = 'DYNML-A356-0001'
 ```
 
 **Fast partial loading:**
@@ -573,44 +593,82 @@ with h5py.File('raw/test_2024-01-15_raw.h5', 'r') as f:
 
 ## Implementation Phases
 
-### Phase 1: Current State (File-Based TTL)
-✅ **Status**: Implemented
-- All data in TTL files
-- RDFLib in-memory graphs
-- Suitable for <100 specimens
+### Phase 1: File-Based TTL
+✅ **Status**: Implemented, still operational
+- All data in TTL files (`user_data/specimens/`)
+- `OntologyLoader` parses the platform graph at startup; per-specimen files are parsed on demand by `CalibrationExperimentLoader` and the `InstanceQueryBuilder`.
+- Verified performant at 113+ specimens with the in-memory index overlay.
 
-### Phase 2: SQLite Index for Metadata
-📋 **Status**: Reference (this document)
-**Triggers**:
-- Dataset exceeds 100 specimens
-- Query performance becomes noticeable (>1s)
-- Multi-user access needed
+### Phase 2: Metadata Index
+🟢 **Status**: Implemented with an **in-memory rdflib index** (not SQLite).
+**What shipped**:
+- `src/dynamat/ontology/query/instance_query_builder.py` builds a lightweight projection graph on demand via `scan_and_index()`, stamps each entry with `dyn:hasFilePath` + `dyn:hasLastIndexed`, and answers `find_all_instances`, `filter_instances`, `get_instance_file_path`, `load_full_instance_data` against it.
+- No new dependency, no disk cache to invalidate, no schema migration friction. The separate `index_graph` is never persisted; every session rebuilds from TTL.
 
-**Implementation**:
-1. Create `.index/dynamat.db` with schema above
-2. Implement `IndexManager` with lazy rebuild
-3. Update `OntologyManager` to use index for filtering
-4. Keep TTL loading for detailed reasoning
+**Why rdflib over SQLite (for now)**:
+- Avoids a second query engine (SPARQL stays the only language in the query layer).
+- Index lifecycle is trivial — `OntologyManager.reload_ontology()` / `clear_caches()` already invalidate the SPARQL executor's cache; the `InstanceQueryBuilder` is session-scoped so the index dies with the process.
+- At current scale, scan-and-index time is negligible (~50 ms for 113 specimens).
 
-### Phase 3: Parquet/HDF5 for Numerical Data
-📋 **Status**: Reference (this document)
-**Triggers**:
-- Analyzing multiple tests (plot 50 stress-strain curves)
-- Large signal datasets (>10 MB per test)
-- Integration with analysis pipelines
+**When to migrate to SQLite** (the design above still applies):
+- Specimen count enters the low thousands and startup scan time becomes noticeable.
+- Multi-process or multi-user access needs a shared, persisted index.
+- Disk pressure — holding the in-memory index alongside the main ontology graph becomes uncomfortable.
 
-**Implementation**:
-1. Add Parquet export for processed results
-2. Store raw signals in HDF5
-3. TTL files reference data files
-4. GUI loads data for visualization
+### Phase 3: Columnar Numerical Storage
+🟠 **Status**: Partial — processed data lives as **CSV** today; Parquet / HDF5 remain forward-looking.
+**What shipped**:
+- Each specimen's `processed/` subdirectory holds one CSV per test (columns: `time_windowed`, `true_strain_3w`, `true_stress_1w`, `true_strain_rate_3w`, `adiabatic_temp_rise_1w`, …).
+- `CalibrationExperimentLoader._load_csv()` reads them into numpy arrays via the stdlib `csv` module.
+- TTL files reference the CSVs via `dyn:hasAnalysisFile` / `dyn:hasFilePath`.
+
+**When to migrate to Parquet / HDF5** (the design below still applies):
+- Stress-strain aggregation across dozens of tests starts dominating wall time.
+- Raw SHPB signals grow large enough that selective-column / slice reads would meaningfully help (HDF5).
+- External analysis pipelines that already speak Parquet / HDF5 need to consume this data directly.
 
 ### Phase 4: Triple-Store (Enterprise Scale)
-📋 **Status**: Future consideration
+📋 **Status**: Future consideration, unchanged.
 **Triggers**:
-- Dataset exceeds 10,000 specimens
-- Multi-lab deployment
-- Advanced reasoning needed
+- Dataset exceeds ~10 000 specimens
+- Multi-lab deployment with shared infrastructure
+- Advanced reasoning (custom rule engines, federated queries)
+
+---
+
+## Patterns That Landed After This Document
+
+The original document was written while the core ontology vocabulary was still settling.  Several substantial patterns have entered the codebase since and intersect with the storage architecture.  Each has its own module README; cross-references are included here for discovery.
+
+### QuantityValue BNodes for Measurements
+Every measurement is now a `qudt:QuantityValue` blank node carrying `qudt:numericValue`, `qudt:unit`, `qudt:hasQuantityKind`, and (optionally) `qudt:standardUncertainty`.  This shape is the ontology-level source of truth for numeric data that lives in TTL rather than a columnar file.  When designing the SQLite index schema, the index flattens these BNodes to scalar columns after QUDT SI conversion — see the `original_length_mm` column in the schema above.
+- Python type: `dynamat.ontology.types.QuantityValueDict`
+- Read path: `InstanceQueryBuilder._extract_quantity_value`
+- Write path: `dynamat.gui.parsers.rdf_core.create_quantity_value`
+
+### DQV Quality Gating (ScienceTrustCard)
+Each test instance may carry a `dyn:ScienceTrustCard` with `dqv:hasQualityMeasurement` (numeric metrics) and `dqv:hasQualityAnnotation` (pass/fail tags via `oa:hasBody`).  `CalibrationExperimentLoader._apply_quality_gate` filters tests against operator-based criteria (`>=`, `<=`, `>`, `<`, `==`).
+- Implication for the SQLite index: promoting `is_valid` to a concrete DQV-backed column would require flattening whichever metric (e.g. `dyn:Metric_FBC_Plateau`) matters for the specific UI gate.
+- Current approach: gating happens on TTL parse (not in the index) because the criteria are caller-specified.
+
+### dc:source Provenance (Literature vs Consensus)
+QuantityValue BNodes on catalog individuals (materials, pulse shapers) carry `dc:source "Literature"` or `dc:source "Consensus"` plus `prov:wasDerivedFrom` links to the tests that produced the consensus.  The consensus module (`dynamat.ontology.consensus.ConsensusRunner`) aggregates measured test values via inverse-variance weighting and replaces only the Consensus BNode.
+- Implication for the SQLite index: a future catalog-values table would need a `source` column; the read path must not drop the Literature BNode when consensus is published.
+
+### PROV-O Traceability (wasGeneratedBy)
+Individual measured values point back to the test activity that produced them via `prov:wasGeneratedBy`.  The reader (`InstanceQueryBuilder._extract_quantity_value`) captures this as the `activity` key on the returned dict.
+
+### Current Cross-References
+| Concern | Module | Doc |
+|---|---|---|
+| Ontology + graph ownership | `src/dynamat/ontology/core/` | `core/README.md` |
+| Class / property metadata cache | `src/dynamat/ontology/cache/` | `cache/README.md` |
+| QUDT units + conversion | `src/dynamat/ontology/qudt/` | `qudt/README.md` |
+| Domain SPARQL queries | `src/dynamat/ontology/query/domain_queries.py` | (inline) |
+| Instance index + lazy load | `src/dynamat/ontology/query/instance_query_builder.py` | (inline) |
+| Calibration dataset builder | `src/dynamat/ontology/query/calibration_experiment_loader.py` | (inline) |
+| Consensus aggregation | `src/dynamat/ontology/consensus/` | `consensus/README.md` |
+| Shared ontology types | `src/dynamat/ontology/types.py` | (inline) |
 
 ---
 
@@ -626,13 +684,20 @@ with h5py.File('raw/test_2024-01-15_raw.h5', 'r') as f:
 
 ## References
 
+**External**:
 - **SQLite**: [https://www.sqlite.org/](https://www.sqlite.org/)
 - **Apache Parquet**: [https://parquet.apache.org/](https://parquet.apache.org/)
 - **HDF5**: [https://www.hdfgroup.org/solutions/hdf5/](https://www.hdfgroup.org/solutions/hdf5/)
 - **RDFLib**: [https://rdflib.readthedocs.io/](https://rdflib.readthedocs.io/)
 
+**Internal (current implementation)**:
+- `src/dynamat/ontology/query/instance_query_builder.py` — in-memory rdflib index
+- `src/dynamat/ontology/query/calibration_experiment_loader.py` — CSV-backed numerical loader + DQV gating
+- `src/dynamat/ontology/consensus/consensus_runner.py` — inverse-variance aggregation with `dc:source` provenance
+- `src/dynamat/ontology/types.py` — canonical `QuantityValueDict` shape
+
 ---
 
-**Document Version**: 1.0
-**Last Updated**: 2025-01-17
-**Status**: Reference Only - Not Implemented
+**Document Version**: 1.1
+**Last Updated**: 2026-04-20
+**Status**: Mixed — Phase 1 implemented; Phase 2 implemented with in-memory rdflib index (SQLite remains future); Phase 3 partial (CSV today; Parquet/HDF5 future); Phase 4 future consideration.

@@ -1,0 +1,145 @@
+# Ontology Query
+
+SPARQL execution, domain helpers, instance indexing, and calibration data assembly.
+
+## Role in the Platform
+
+The query layer sits above `core/` (graph + namespace manager) and `cache/` (metadata cache) and gives the GUI, SHPB pipeline, and JC-PINN trainer a domain-specific query API that avoids writing SPARQL at the call site.  Five concerns live here:
+
+1. **Low-level execution** (`SPARQLExecutor`) — runs SPARQL against the main ontology graph with automatic `PREFIX` injection from `NamespaceManager` and opt-in result caching.  `OntologyManager.reload_ontology()` / `clear_caches()` invalidate the cache automatically.
+2. **Domain queries** (`DomainQueries`) — wraps the executor with material / specimen / test / series-type lookups that callers use as ordinary Python method calls.  Delegates URI resolution to `NamespaceManager` and unit-symbol lookups to `QUDTManager`.
+3. **Instance indexing** (`InstanceQueryBuilder`) — scans per-specimen TTL folders, builds a lightweight in-memory index graph separate from the main ontology graph, and provides lazy TTL re-parsing via `load_full_instance_data()`.
+4. **Value coercion** (`extract_numeric_value`, `extract_uncertainty_value`) — tolerant adapters for the dual "QV dict vs bare scalar vs rdflib value" shape the read path can produce.  Used by every downstream consumer that might receive either.
+5. **Calibration datasets** (`CalibrationExperimentLoader`) — bridges the ontology (specimen catalog + test instances + DQV trust cards + JC bounds) and the JC-PINN trainer by assembling a self-contained `CalibrationDataset` per material.
+
+The forward-looking storage architecture (TTL + SQLite + Parquet/HDF5) is documented in [`hybrid_storage_architecture.md`](hybrid_storage_architecture.md) co-located in this directory.  Phase 2 is realised today via the in-memory rdflib index; SQLite remains a planned migration.
+
+## Ontology Terms Used
+
+Classes:
+- `dyn:Specimen`, `dyn:MechanicalTest`, `dyn:SHPBCompression` — instance-level targets of queries
+- `dyn:Material` — returned by domain material queries
+- `dyn:SeriesType`, `dyn:DataSeries`, `dyn:RawSignal`, `dyn:ProcessedData` — CSV-to-RDF metadata
+- `dyn:SpecimenBatchID` — optional batch-level filter
+- `dyn:AnalysisFile` — processed CSV path resolution in the calibration loader
+- `dyn:ScienceTrustCard`, `dyn:JCParameterBounds` — DQV gating + JC-PINN bounds resolution
+- `qudt:QuantityValue` — read via `_extract_quantity_value` into a `QuantityValueDict`
+
+Properties (selected, full list in each submodule docstring):
+- `dyn:hasMaterial`, `dyn:hasMaterialName`, `dyn:hasSpecimenID`, `dyn:hasShape`, `dyn:hasSpecimenBatchID`, `dyn:hasManufacturedDate`
+- `dyn:hasSHPBCompressionTest`, `dyn:hasTestID`, `dyn:hasIncidentBar`, `dyn:hasTransmissionBar`, `dyn:hasTestType`
+- `dyn:hasOriginalLength`, `dyn:hasOriginalDiameter`, `dyn:hasOriginalHeight`
+- `dyn:hasDensity`, `dyn:hasSpecificHeat`, `dyn:hasMeltingPoint`, `dyn:hasElasticModulus`
+- `dyn:hasScienceTrustCard`, `dyn:hasScienceWindowStart`, `dyn:hasScienceWindowEnd`
+- `dyn:hasRawSeries`, `dyn:hasProcessedSeries`, `dyn:hasDefaultColumnName`, `dyn:hasLegendTemplate`, `dyn:requiresStrainGauge`
+- `dyn:hasFilePath`, `dyn:hasFileFormat`, `dyn:hasAnalysisFile`
+- `dyn:hasTargetMaterial`, `dyn:hasMaterialClass`, `dyn:hasYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient`
+- `qudt:numericValue`, `qudt:unit`, `qudt:hasQuantityKind`, `qudt:standardUncertainty`, `qudt:symbol`, `qudt:lowerBound`, `qudt:upperBound`
+- `dqv:hasQualityMeasurement`, `dqv:isMeasurementOf`, `dqv:value`, `dqv:hasQualityAnnotation`
+- `oa:hasBody`, `dc:source`, `prov:wasGeneratedBy`
+- `gui:hasDisplayName`, `rdfs:label`, `rdfs:comment`, `rdfs:subClassOf`, `rdf:type`, `owl:Class`
+
+## Public API
+
+Classes:
+- `SPARQLExecutor` — low-level SPARQL runner with prefix injection + opt-in cache
+- `DomainQueries` — high-level material / specimen / test / series queries
+- `InstanceQueryBuilder` — in-memory TTL index with lazy full-load
+- `CalibrationExperimentLoader` — JC-PINN dataset builder
+
+Dataclasses (returned by `CalibrationExperimentLoader.load`):
+- `CalibrationDataset` — top-level payload (material props, tests, manifest, JC bounds, normalisation ranges)
+- `TestData` — per-test array bundle
+- `TestManifestEntry` — per-test audit record (included + excluded)
+- `JCBounds` — sigmoid bounds for the 5 Johnson-Cook parameters
+
+Functions:
+- `discover_elastic_tests(elastic_dir)` — standalone filesystem walker for elastic bar-to-bar tests, independent of the ontology graph
+- `extract_numeric_value(value)` — coerce QV dict / rdflib value / scalar to `float`
+- `extract_uncertainty_value(value)` — extract positive standard uncertainty from a QV dict
+
+All 11 names are re-exported from `dynamat.ontology.query`.
+
+## Usage
+
+```python
+from dynamat.ontology import OntologyManager
+from dynamat.ontology.query import (
+    CalibrationExperimentLoader,
+    InstanceQueryBuilder,
+    discover_elastic_tests,
+    extract_numeric_value,
+)
+
+om = OntologyManager()
+
+# Domain queries — high-level, no SPARQL at the call site
+dq = om.domain_queries                       # DomainQueries instance
+materials = dq.get_available_materials()
+series = dq.get_series_metadata_for_shpb()   # widget-ready metadata
+
+# Instance indexing — scan once, query many times
+qb = InstanceQueryBuilder(om)
+qb.scan_and_index(
+    entity_dir=config.SPECIMENS_DIR,
+    class_uri="https://dynamat.utep.edu/ontology#Specimen",
+    file_pattern="*_specimen.ttl",
+)
+specimens = qb.find_all_instances("https://dynamat.utep.edu/ontology#Specimen")
+# Lazy full graph load for one instance
+full = qb.load_full_instance_data(specimens[0]["uri"])
+
+# Calibration dataset (JC-PINN)
+loader = CalibrationExperimentLoader(om)
+dataset = loader.load("dyn:A356")
+print(f"{len(dataset.tests)} tests, {dataset.jc_bounds.level=}")
+
+# Value coercion — accepts whatever shape the read path returned
+from rdflib import Literal
+extract_numeric_value(Literal("6.35"))                               # 6.35
+extract_numeric_value({"value": 6.35, "unit": "unit:MilliM"})        # 6.35
+
+# Standalone filesystem walker for elastic tests (no ontology needed)
+from dynamat.config import config
+elastic = discover_elastic_tests(config.ELASTIC_DIR)
+```
+
+## Dependencies
+
+- **Upstream** (imports from):
+  - `rdflib` — graph parsing, SPARQL, namespaces
+  - `numpy` — arrays inside `CalibrationExperimentLoader`
+  - `dynamat.config` — `SPECIMENS_DIR`, `ELASTIC_DIR`
+  - `dynamat.ontology.core` — `NamespaceManager` for prefix resolution
+  - `dynamat.ontology.cache` — `MetadataCache` (indirect, via `OntologyManager`)
+  - `dynamat.ontology.qudt` — `QUDTManager` + `QUDTConverter` for unit handling
+  - `dynamat.ontology.types` — `QuantityValueDict` canonical shape
+- **Downstream** (imported by):
+  - `dynamat.ontology.manager` — owns `DomainQueries` and `SPARQLExecutor` instances
+  - `dynamat.ontology.__init__` — re-exports for convenience
+  - `dynamat.ontology.schema.gui_schema_builder` — uses the SPARQL executor
+  - `dynamat.gui.widgets.shpb.pages.*` — `extract_numeric_value`, `discover_elastic_tests`, `InstanceQueryBuilder`
+  - `dynamat.gui.widgets.calibration.*` — `CalibrationExperimentLoader`
+  - `dynamat.gui.widgets.forms.specimen_form` — `InstanceQueryBuilder`
+  - `dynamat.mechanical.shpb.metrics.bridge` — `extract_numeric_value`
+  - `dynamat.mechanical.shpb.utils.reanalysis` — `extract_numeric_value`
+
+## Notes / Gotchas
+
+- **`SPARQLExecutor` cache has no auto-invalidation of its own** — invalidation is driven by `OntologyManager.reload_ontology()` / `clear_caches()`, which both call `sparql_executor.clear_cache()`.  Ad-hoc callers do not need to invalidate by hand.
+- **`InstanceQueryBuilder` has its own graph.** The index lives in a separate `rdflib.Graph` instance, *not* the main ontology graph.  Queries against the index go directly to that graph — they do **not** flow through `SPARQLExecutor`.  This is deliberate: the index is session-scoped and rebuildable, not an ontology extension.
+- **`CalibrationExperimentLoader._load_specimen_files` side-effects the main ontology graph.** It parses specimen TTL files directly into `om.loader.graph` so subsequent SPARQL queries see the data.  A guard set prevents re-parsing within a session.  See the `Notes` block on `load()`.
+- **SPARQL f-string interpolation.** Most queries in this package build SPARQL via f-strings with URIs / literal values interpolated directly.  This is a latent injection vector when callers ever pass untrusted input.  Tracked in `memory/project_sparql_fstring_hardening.md`; the canonical fix is `rdflib.plugins.sparql.prepareQuery(...)` + `initBindings` (already the correct pattern in `SPARQLExecutor.execute_query`).  Deferred from the documentation passes.
+- **DQV gating short-circuits when no criteria are supplied.** `CalibrationExperimentLoader._apply_quality_gate` returns `(True, None, {}, set())` when both criteria dicts are empty — the DQV SPARQL is only fired when the caller actually asks for gating.
+- **`_to_float` was consolidated** into `extract_numeric_value` in `quantity_helpers`; the latter now handles `decimal.Decimal` and rdflib `toPython()` in addition to QV dicts and scalars.  One canonical coercion function platform-wide.
+- **`QuantityValueDict` canonical home is `dynamat.ontology.types`** (not this package).  The read path in `InstanceQueryBuilder._extract_quantity_value` populates every required + optional key of that TypedDict.
+
+## See Also
+
+- [`hybrid_storage_architecture.md`](hybrid_storage_architecture.md) — forward-looking storage design (co-located)
+- `src/dynamat/ontology/README.md` — top-level ontology module overview
+- `src/dynamat/ontology/core/README.md` — sibling module (graph + namespace manager)
+- `src/dynamat/ontology/cache/README.md` — sibling module (metadata cache)
+- `src/dynamat/ontology/qudt/README.md` — sibling module (units + conversion)
+- `src/dynamat/ontology/consensus/README.md` — sibling module (inverse-variance aggregation)
+- `memory/project_sparql_fstring_hardening.md` — tracked hardening task

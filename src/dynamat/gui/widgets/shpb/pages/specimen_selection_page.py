@@ -15,8 +15,7 @@ from PyQt6.QtWidgets import (
 
 from .base_page import BaseSHPBPage
 from ...base.entity_selector import EntitySelectorConfig, EntitySelectorWidget
-from .....ontology.query.instance_query_builder import InstanceQueryBuilder
-from .....ontology.query.domain_queries import discover_elastic_tests
+from .....ontology.query import InstanceQueryBuilder, discover_elastic_tests
 from .....config import config
 from ..state.test_ttl_loader import TestTTLLoader
 from ..constants import DYN_NS

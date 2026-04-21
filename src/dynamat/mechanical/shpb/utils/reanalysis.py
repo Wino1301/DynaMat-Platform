@@ -42,7 +42,7 @@ from dynamat.mechanical.shpb.core import (
 from dynamat.mechanical.shpb.io import (
     SpecimenLoader,
 )
-from dynamat.ontology.query.quantity_helpers import extract_numeric_value
+from dynamat.ontology.query import extract_numeric_value
 from dynamat.ontology.qudt import QUDTConverter, PropertyUnitResolver
 from dynamat.mechanical.shpb.io.series_config import get_series_metadata
 from dynamat.mechanical.shpb.metrics import evaluate_all, MetricsResult

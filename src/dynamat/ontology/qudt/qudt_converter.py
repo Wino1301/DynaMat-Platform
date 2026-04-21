@@ -39,40 +39,28 @@ Related Modules
 - :mod:`dynamat.ontology.qudt.qudt_manager` — supplies
   :class:`QUDTManager` and :class:`QUDTUnit`; does the actual graph
   traversal and the raw conversion formula.
+- :mod:`dynamat.ontology.types` — defines
+  :class:`QuantityValueDict`, the payload shape consumed by
+  :class:`QVHelper`.
 - :mod:`dynamat.gui.widgets.quantity_value_widget` — source of the
   ``QuantityValue`` dicts that :class:`QVHelper` consumes.
-- :mod:`dynamat.ontology.query.instance_query` — another source of
-  ``QuantityValue`` dicts (read path).
+- :mod:`dynamat.ontology.query.instance_query_builder` — another
+  source of ``QuantityValue`` dicts (read path).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, NotRequired, Optional, TypedDict, Union
+from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
 from rdflib import Graph, URIRef
 
 from ..core import NamespaceManager
+from ..types import QuantityValueDict
 from .qudt_manager import QUDTManager, QUDTUnit
 
 logger = logging.getLogger(__name__)
-
-
-class QuantityValueDict(TypedDict):
-    """
-    Widget/query payload shape for a ``qudt:QuantityValue``.
-
-    Produced by :meth:`QuantityValueWidget.getData` and
-    :meth:`InstanceQueryBuilder._extract_quantity_value`.  ``value`` and
-    ``unit`` are required; the rest are context-dependent.
-    """
-    value: float
-    unit: str
-    unit_symbol: NotRequired[str]
-    quantity_kind: NotRequired[str]
-    pattern: NotRequired[str]
-    uncertainty: NotRequired[float]
 
 
 # ============================================================================

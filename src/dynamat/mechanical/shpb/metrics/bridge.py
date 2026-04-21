@@ -83,7 +83,7 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     Returns:
         kwargs dict for evaluate_all() — all values in SI units.
     """
-    from dynamat.ontology.query.quantity_helpers import extract_numeric_value
+    from dynamat.ontology.query import extract_numeric_value
 
     # Set up SI converter from ontology-defined property units
     _to_si = _identity  # fallback: pass through unchanged
@@ -336,7 +336,7 @@ def _extract_striker_velocity(state) -> float | None:
     val = form.get(f'{DYN}hasStrikerVelocity')
     if val is None:
         return None
-    from dynamat.ontology.query.quantity_helpers import extract_numeric_value
+    from dynamat.ontology.query import extract_numeric_value
     return extract_numeric_value(val)
 
 

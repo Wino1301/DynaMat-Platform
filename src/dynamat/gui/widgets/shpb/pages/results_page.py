@@ -21,7 +21,7 @@ from rdflib.namespace import RDF, XSD
 
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.stress_strain import StressStrainCalculator
-from .....ontology.query.quantity_helpers import extract_numeric_value, extract_uncertainty_value
+from .....ontology.query import extract_numeric_value, extract_uncertainty_value
 from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
 from .....mechanical.shpb.io.series_config import (
     get_series_metadata, get_windowed_series_metadata,
@@ -809,7 +809,7 @@ class ResultsPage(BaseSHPBPage):
                 # DAQ metadata
                 daq = getattr(self.state, 'daq_config', None) or {}
                 inc_daq = daq.get('incident', {})
-                from .....ontology.query.quantity_helpers import extract_numeric_value as _env
+                from .....ontology.query import extract_numeric_value as _env
                 adc_fs = _env(inc_daq.get('adc_full_scale'))
                 adc_bits_raw = inc_daq.get('adc_bits')
                 adc_bits = int(adc_bits_raw) if adc_bits_raw is not None else None

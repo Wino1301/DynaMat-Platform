@@ -20,7 +20,7 @@ from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
-from .....ontology.query.quantity_helpers import extract_numeric_value, extract_uncertainty_value
+from .....ontology.query import extract_numeric_value, extract_uncertainty_value
 from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
 from .....mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
 from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
