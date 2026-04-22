@@ -238,6 +238,34 @@ class QuantityValueWidget(QWidget):
         """Set maximum value"""
         self.value_spinbox.setMaximum(maximum)
 
+    def setReadOnly(self, readonly: bool) -> None:
+        """Cascade read-only mode to every sub-widget.
+
+        Parameters
+        ----------
+        readonly : bool
+            When True, the numeric spinbox and uncertainty spinbox
+            become read-only and the unit combo box is disabled so
+            the user cannot interact with any of the three.  The
+            dependency and calculation engines can still update the
+            widget programmatically via :meth:`setData` /
+            :meth:`setValue` / :meth:`setUnit`, which is why this is
+            a ``setReadOnly`` cascade rather than a ``setEnabled``
+            toggle of the compound wrapper.
+
+        Notes
+        -----
+        Exposing this method lets
+        :meth:`dynamat.gui.core.widget_factory.WidgetFactory._apply_common_properties`
+        honour ``is_read_only`` on measurement properties uniformly
+        with every other widget type — the factory's ``hasattr``
+        probe no longer falls through to the "doesn't support read-
+        only mode directly" warning for ``QuantityValueWidget``.
+        """
+        self.value_spinbox.setReadOnly(readonly)
+        self.unit_combobox.setEnabled(not readonly)
+        self.uncertainty_spinbox.setReadOnly(readonly)
+
     def setRange(self, minimum: float, maximum: float):
         """Set the range for the value spinbox"""
         self.value_spinbox.setMinimum(minimum)
