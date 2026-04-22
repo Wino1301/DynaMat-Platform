@@ -1,89 +1,128 @@
-"""Form data handler for widget value operations.
+"""
+Value I/O between PyQt6 form widgets and the property-URI-keyed dicts the rest of the platform passes around.
 
-This module provides centralized logic for extracting and populating data
-from/to form widgets. It handles type-safe value operations across all
-supported PyQt6 widget types.
+Role
+----
+Thin adapter between the ontology-driven form layer and the instance
+writer.  Provides centralised, type-safe extraction and population
+logic so every call site — form save, dependency reveal, template
+pre-fill, reload — sees the same rules for every widget type.  Key
+behaviours:
 
-Classes
--------
-FormDataHandler
-    Handles data extraction and population for form widgets.
+- **Visibility-filtered extraction** — hidden fields (e.g. dependency-
+  gated) are excluded from the payload by default so the writer only
+  sees what the user actually filled in.
+- **Placeholder filtering** — empty strings, ``"(Select...)"``-style
+  combo-box defaults, and untouched spinbox minima are dropped so they
+  do not become spurious triples.
+- **QuantityValueWidget awareness** — round-trips the full
+  ``{value, unit, unit_symbol, quantity_kind, pattern, uncertainty}``
+  dict produced by :class:`QuantityValueWidget.getData`, keeping the
+  measurement pattern intact end-to-end.
 
-Supported Widget Types
-----------------------
-- QLabel (read-only display)
-- QLineEdit (single-line text)
-- QTextEdit (multi-line text)
-- QComboBox (dropdown selection)
-- QListWidget (multi-select list)
-- QSpinBox (integer values)
-- QDoubleSpinBox (floating-point values)
-- QDateEdit (date values)
-- QCheckBox (boolean values)
-- QuantityValueWidget (measurement with units)
+Ontology Terms
+--------------
+None — this module operates on PyQt widgets and typed Python dicts.
+URI-local-name derivation for combo-box matching is delegated to
+:meth:`dynamat.ontology.core.NamespaceManager.extract_local_name`.
 
-Example
--------
-::
-
-    handler = FormDataHandler()
-
-    # Extract data from form
-    data = handler.extract_form_data(form_widget)
-
-    # Populate form with data
-    handler.populate_form_data(form_widget, data)
-
-    # Validate form data
-    errors = handler.validate_form_data(form_widget)
+Related Modules
+---------------
+- :mod:`dynamat.gui.core.form_manager` — primary caller; wraps
+  :class:`FormDataHandler` for every form operation.
+- :mod:`dynamat.gui.parsers.rdf_core` — downstream consumer of the
+  extracted payload; its ``add_value_to_graph`` dispatch handles every
+  shape this module emits (scalars, lists, QV dicts, bounds dicts).
+- :mod:`dynamat.gui.widgets.base.quantity_value_widget` — the
+  ``QuantityValueWidget`` whose ``getData``/``setData`` contract is
+  honoured here.
 """
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional, Any, Union
-from datetime import datetime
+from typing import Any, Dict, List, Union
 
 from PyQt6.QtWidgets import (
     QWidget, QLabel, QLineEdit, QTextEdit, QComboBox,
     QSpinBox, QDoubleSpinBox, QDateEdit, QCheckBox,
-    QListWidget, QGroupBox, QFormLayout, QVBoxLayout, QHBoxLayout
+    QListWidget,
 )
 from PyQt6.QtCore import QDate, Qt
+
+from ...ontology.core import NamespaceManager
 
 logger = logging.getLogger(__name__)
 
 
-class FormDataHandler:
-    """Handles data extraction and population for form widgets.
+# Combo-box / line-edit display values that represent "user hasn't
+# chosen anything" rather than a real value.  Matched case-sensitively
+# against the string form of the widget value after stripping.
+_TEXT_PLACEHOLDERS: tuple[str, ...] = (
+    "(Select...)",
+    "(select...)",
+    "Select...",
+    "select...",
+    "(None)",
+    "(none)",
+    "---",
+    "N/A",
+    "n/a",
+    "",
+)
 
-    Provides centralized logic for getting/setting values from various
-    widget types while maintaining type safety and proper error handling.
-    Supports visibility-based filtering to exclude hidden fields from
-    data extraction.
+# QLabel-specific placeholders emitted by the dependency / calculation
+# engine when a derived value has not been computed yet.
+_LABEL_PLACEHOLDERS: tuple[str, ...] = ("(auto-generated)", "-")
+
+
+class FormDataHandler:
+    """
+    Extract values from and populate values into ontology-driven PyQt6 forms.
+
+    Centralises get/set logic for every widget type used by the form
+    layer, so callers can stay ignorant of widget specifics.  Extraction
+    honours widget visibility by default so dependency-hidden fields do
+    not leak into saved payloads; population is best-effort and logs
+    per-field outcomes.
 
     Attributes
     ----------
-    value_extractors : dict
-        Mapping of widget types to extractor functions.
-    value_setters : dict
-        Mapping of widget types to setter functions.
+    value_extractors : dict[type[QWidget], Callable[[QWidget], Any]]
+        Widget class → extractor-function lookup table.  Custom
+        :class:`QuantityValueWidget` is handled outside this table via
+        :meth:`_is_quantity_value_widget` / ``getData``.
+    value_setters : dict[type[QWidget], Callable[[QWidget, Any], bool]]
+        Widget class → setter-function lookup table.  :class:`QLabel`
+        is intentionally included so the dependency engine can push
+        computed strings into read-only display fields.
 
-    Example
-    -------
+    Notes
+    -----
+    :class:`QLabel` appears in :attr:`value_setters` even though labels
+    are user-read-only.  This is deliberate: calculation and dependency
+    engines push derived values (sums, unit conversions) into label
+    widgets programmatically.  Extraction from a QLabel filters the
+    derived-placeholder strings in :data:`_LABEL_PLACEHOLDERS` so those
+    placeholders never enter the saved payload.
+
+    Examples
+    --------
     ::
 
         handler = FormDataHandler()
 
-        # Get value from any widget
-        value = handler.get_widget_value(widget)
+        # Extract visible fields only
+        payload = handler.extract_form_data(form_widget)
 
-        # Set value on any widget
-        success = handler.set_widget_value(widget, new_value)
+        # Populate programmatically (e.g. from a template)
+        ok = handler.populate_form_data(form_widget, template_payload)
+
+        # Generic per-widget I/O
+        value = handler.get_widget_value(widget)
+        handler.set_widget_value(widget, new_value)
     """
 
     def __init__(self):
-        
-        # Value extractors by widget type
         self.value_extractors = {
             QLabel: self._extract_label_value,
             QLineEdit: self._extract_line_edit_value,
@@ -95,8 +134,7 @@ class FormDataHandler:
             QDateEdit: self._extract_date_edit_value,
             QCheckBox: self._extract_checkbox_value,
         }
-        
-        # Value setters by widget type
+
         self.value_setters = {
             QLabel: self._set_label_value,
             QLineEdit: self._set_line_edit_value,
@@ -108,33 +146,47 @@ class FormDataHandler:
             QDateEdit: self._set_date_edit_value,
             QCheckBox: self._set_checkbox_value,
         }
-    
+
     # ============================================================================
     # MAIN FORM DATA OPERATIONS
     # ============================================================================
-    
+
     def extract_form_data(
         self, form_widget: QWidget, *, ignore_visibility: bool = False
     ) -> Dict[str, Any]:
         """
-        Extract all data from a form widget.
+        Extract property-URI → value pairs from a form's filled-in fields.
 
-        By default only extracts data from visible widgets so that hidden
-        fields (due to dependencies or conditional display) are excluded.
+        Parameters
+        ----------
+        form_widget : QWidget
+            The form widget produced by
+            :meth:`dynamat.gui.core.form_manager.FormManager.create_form`.
+            Must expose a ``form_fields`` attribute
+            (``dict[str, FormField]``).
+        ignore_visibility : bool, optional
+            When True, include values from every field regardless of
+            widget visibility.  Use for forms that live on an inactive
+            :class:`QTabWidget` tab, where Qt reports the hosted
+            widgets as hidden even though the user filled them in.
 
-        Args:
-            form_widget: The form widget containing form fields.
-            ignore_visibility: When True, extract values from all fields
-                regardless of widget visibility.  Use this when reading a
-                form that lives on an inactive QTabWidget tab.
+        Returns
+        -------
+        dict[str, Any]
+            Property-URI-keyed dict with one entry per non-empty,
+            non-placeholder visible field.  Value types vary by widget:
+            str, int, float, bool, list[str], or a QuantityValue dict.
 
-        Returns:
-            Dictionary mapping property URI to value
+        Notes
+        -----
+        The visibility check walks the full parent chain — a widget is
+        only emitted when it *and* every ancestor is visible.  This
+        matches what the dependency manager shows to the user, so
+        hidden fields never sneak into the saved TTL.
         """
-        data = {}
+        data: Dict[str, Any] = {}
 
         try:
-            # Look for form_fields attribute (created by form builder)
             if hasattr(form_widget, 'form_fields'):
                 form_fields = form_widget.form_fields
 
@@ -142,15 +194,12 @@ class FormDataHandler:
                     try:
                         widget = form_field.widget
 
-                        # VISIBILITY CHECK: Skip if widget or its parent is hidden
                         if not ignore_visibility and not self._is_widget_visible(widget):
                             logger.debug(f"Skipping {property_uri}: widget not visible")
                             continue
 
-                        # Extract value from visible widget
                         value = self.get_widget_value(widget)
 
-                        # Skip None, empty strings, and placeholder values
                         if value is not None and value != "" and not self._is_placeholder_value(value, widget):
                             data[property_uri] = value
                         else:
@@ -168,26 +217,42 @@ class FormDataHandler:
         mode = "all fields" if ignore_visibility else "visibility-filtered"
         logger.info(f"Extracted data for {len(data)} properties ({mode})")
         return data
-    
+
     def populate_form_data(self, form_widget: QWidget, data: Dict[str, Any]) -> bool:
         """
-        Populate form with data.
-        
-        Args:
-            form_widget: The form widget to populate
-            data: Dictionary mapping property URI to value
-            
-        Returns:
-            True if successful, False otherwise
+        Push a payload dict back into the form's widgets.
+
+        Parameters
+        ----------
+        form_widget : QWidget
+            The form widget (must expose ``form_fields``).
+        data : dict[str, Any]
+            Property-URI → value payload, typically produced by
+            :meth:`extract_form_data` on another form or loaded from a
+            TTL file.
+
+        Returns
+        -------
+        bool
+            True when at least one field was populated successfully.
+            Unknown keys log a warning and are skipped; per-field
+            failures log but do not abort the rest of the population.
+
+        Notes
+        -----
+        Return is *partial-success-truthy* — callers needing a strict
+        "all-or-nothing" outcome should compare the log output or track
+        population explicitly.  This matches the GUI's behaviour of
+        rendering whatever fields successfully populated.
         """
         try:
             if not hasattr(form_widget, 'form_fields'):
                 logger.error("Form widget has no form_fields attribute")
                 return False
-            
+
             form_fields = form_widget.form_fields
             populated_count = 0
-            
+
             for property_uri, value in data.items():
                 if property_uri in form_fields:
                     try:
@@ -201,85 +266,84 @@ class FormDataHandler:
                     except Exception as e:
                         logger.error(f"Error setting value for {property_uri}: {e}")
                 else:
-                    # Extract short name for logging
-                    short_name = property_uri.split('#')[-1].split('/')[-1] if '#' in property_uri or '/' in property_uri else property_uri
+                    short_name = NamespaceManager.extract_local_name(property_uri)
                     logger.warning(f"Property {short_name} not found in form (full URI: {property_uri})")
 
             logger.info(f"Populated {populated_count}/{len(data)} fields successfully")
             return populated_count > 0
-            
+
         except Exception as e:
             logger.error(f"Error populating form data: {e}")
             return False
-    
+
     def validate_form_data(self, form_widget: QWidget) -> Dict[str, List[str]]:
         """
-        Validate form data and return validation errors.
-        
-        Args:
-            form_widget: The form widget to validate
-            
-        Returns:
-            Dictionary mapping property URI to list of error messages
+        Flag empty required fields so the UI can highlight them before save.
+
+        Parameters
+        ----------
+        form_widget : QWidget
+            The form widget to inspect.
+
+        Returns
+        -------
+        dict[str, list[str]]
+            Property-URI → list of error messages.  Empty when every
+            required field has a value.  A sentinel ``"form"`` key is
+            used when the form itself is malformed (no ``form_fields``).
+
+        Notes
+        -----
+        This is a *required-fields tripwire only* — despite the name,
+        it does not implement any constraint logic beyond emptiness
+        checks.  All real validation (types, ranges, patterns, cross-
+        field rules, cardinality) is performed by
+        :class:`dynamat.gui.core.form_validator.SHACLValidator` against
+        the serialised RDF graph, which is the single source of truth
+        for validation rules.  Do not extend this method with per-
+        property constraints — add the SHACL shape instead.
         """
-        errors = {}
-        
+        errors: Dict[str, List[str]] = {}
+
         try:
             if not hasattr(form_widget, 'form_fields'):
                 return {"form": ["Form has no fields to validate"]}
-            
+
             form_fields = form_widget.form_fields
-            
+
             for property_uri, form_field in form_fields.items():
-                field_errors = []
-                
+                field_errors: List[str] = []
+
                 try:
-                    # Check required fields
                     if form_field.required:
                         value = self.get_widget_value(form_field.widget)
                         if value is None or value == "":
                             field_errors.append("This field is required")
-                    
-                    # Add property-specific validation if needed
-                    # This can be extended based on PropertyMetadata constraints
-                    
+
                     if field_errors:
                         errors[property_uri] = field_errors
-                        
+
                 except Exception as e:
                     field_errors.append(f"Validation error: {e}")
                     errors[property_uri] = field_errors
-            
+
         except Exception as e:
             errors["form"] = [f"Form validation error: {e}"]
-        
+
         return errors
-    
+
     # ============================================================================
     # HELPER METHODS
     # ============================================================================
 
     def _is_widget_visible(self, widget: QWidget) -> bool:
-        """
-        Check if a widget is visible (considering parent visibility).
-
-        A widget is only truly visible if it AND all its parents are visible.
-        This aligns with dependency system hiding/showing fields.
-
-        Args:
-            widget: Widget to check
-
-        Returns:
-            True if widget is visible and should be included in form data
-        """
+        """Return True only when the widget and every ancestor is visible."""
         if not widget:
             return False
 
-        # Check widget itself
         if not widget.isVisible():
             return False
 
-        # Check all parents up the hierarchy
         parent = widget.parent()
         while parent:
             if not parent.isVisible():
@@ -288,60 +352,50 @@ class FormDataHandler:
 
         return True
 
-    def _is_placeholder_value(self, value: Any, widget: QWidget = None) -> bool:
+    def _is_placeholder_value(self, value: Any, widget: QWidget | None = None) -> bool:
         """
-        Check if a value is a placeholder (not real data).
+        Return True when *value* should be treated as "user did not fill this in".
 
-        With visibility-based validation, this is much simpler:
-        - String placeholders like "(Select...)"
-        - For numeric values: only treat 0 as placeholder if it's the default AND field is optional
+        Parameters
+        ----------
+        value : Any
+            The value returned by :meth:`get_widget_value`.
+        widget : QWidget, optional
+            The originating widget, used to disambiguate an intentional
+            zero from an untouched spinbox at its minimum.
 
-        Args:
-            value: The value to check
-            widget: Optional widget to check for context
+        Returns
+        -------
+        bool
+            True for recognised placeholder strings
+            (see :data:`_TEXT_PLACEHOLDERS`) and for zero numeric
+            values emitted by a spinbox that is still at its minimum.
+            A zero value the user explicitly entered (spinbox moved
+            off-minimum) returns False.
 
-        Returns:
-            True if the value is a placeholder
+        Notes
+        -----
+        The numeric heuristic requires the widget context to avoid
+        discarding legitimate zeros.  Without a widget, zero is
+        conservatively treated as a placeholder for backward
+        compatibility with earlier callers.
         """
-        # String placeholders
         if isinstance(value, str):
-            placeholders = [
-                "(Select...)",
-                "(select...)",
-                "Select...",
-                "select...",
-                "(None)",
-                "(none)",
-                "---",
-                "N/A",
-                "n/a",
-                ""
-            ]
-            return value.strip() in placeholders
+            return value.strip() in _TEXT_PLACEHOLDERS
 
-        # For unit value dictionaries, check if at default/unfilled state
         if isinstance(value, dict) and 'value' in value:
             numeric_val = value['value']
-            # Only treat 0 as placeholder if widget is at its minimum value
-            # This allows intentional 0 entries
             if numeric_val == 0 or numeric_val == 0.0:
-                # Check if this is just default unfilled state
                 if widget and hasattr(widget, 'value_spinbox'):
-                    # If user hasn't changed from default, it's a placeholder
                     spinbox = widget.value_spinbox
                     return spinbox.value() == spinbox.minimum()
-                # Default: treat 0 in dict as placeholder for backward compat
                 return True
             return False
 
-        # For plain numeric values (spinboxes without units)
-        # Only treat 0 as placeholder if it's at the widget's minimum value
         if isinstance(value, (int, float)):
             if value == 0 or value == 0.0:
-                # If we have widget context, check if user has changed it
                 if widget and isinstance(widget, (QSpinBox, QDoubleSpinBox)):
                     return widget.value() == widget.minimum()
-                # Default: treat 0 as placeholder
                 return True
             return False
 
@@ -353,209 +407,227 @@ class FormDataHandler:
 
     def get_widget_value(self, widget: QWidget) -> Any:
         """
-        Get value from any widget type.
-        
-        Args:
-            widget: The widget to extract value from
-            
-        Returns:
-            The widget's current value, or None if extraction fails
+        Return the current value of *widget*, whatever its type.
+
+        Parameters
+        ----------
+        widget : QWidget
+            Any widget produced by :class:`WidgetFactory`, including
+            custom :class:`QuantityValueWidget` instances and compound
+            widgets (QWidget hosts with a layout of sub-widgets).
+
+        Returns
+        -------
+        Any
+            Native Python type for scalar widgets; a structured dict
+            for :class:`QuantityValueWidget`; ``None`` when extraction
+            fails or the widget type is unknown.
         """
         try:
-            # Check for custom unit value widget
             if self._is_quantity_value_widget(widget):
                 return self._extract_quantity_value_widget_value(widget)
-            
-            # Check standard widget types
+
             widget_type = type(widget)
             if widget_type in self.value_extractors:
                 return self.value_extractors[widget_type](widget)
-            
-            # Handle compound widgets (widgets with layouts containing sub-widgets)
+
             if hasattr(widget, 'layout') and widget.layout():
                 return self._extract_compound_widget_value(widget)
-            
+
             logger.warning(f"No value extractor for widget type: {widget_type}")
             return None
-            
+
         except Exception as e:
             logger.error(f"Error extracting value from {type(widget)}: {e}")
             return None
-    
+
     def set_widget_value(self, widget: QWidget, value: Any) -> bool:
         """
-        Set value for any widget type.
-        
-        Args:
-            widget: The widget to set value for
-            value: The value to set
-            
-        Returns:
-            True if successful, False otherwise
+        Set *widget*'s value, regardless of its type.
+
+        Parameters
+        ----------
+        widget : QWidget
+            Target widget.
+        value : Any
+            Value to apply.  ``None`` short-circuits to a ``False``
+            return so clear-form / reset flows need not special-case
+            per-widget semantics.
+
+        Returns
+        -------
+        bool
+            True when the widget accepted the value; False when the
+            value could not be interpreted (e.g. non-numeric string
+            into a spinbox) or the widget type is unknown.
         """
         try:
-            # Handle None/empty values
             if value is None:
                 return False
-            
-            # Check for custom unit value widget
+
             if self._is_quantity_value_widget(widget):
                 return self._set_quantity_value_widget_value(widget, value)
-            
-            # Check standard widget types
+
             widget_type = type(widget)
             if widget_type in self.value_setters:
                 return self.value_setters[widget_type](widget, value)
-            
-            # Handle compound widgets
+
             if hasattr(widget, 'layout') and widget.layout():
                 return self._set_compound_widget_value(widget, value)
-            
+
             logger.warning(f"No value setter for widget type: {widget_type}")
             return False
-            
+
         except Exception as e:
             logger.error(f"Error setting value for {type(widget)}: {e}")
             return False
-    
+
     # ============================================================================
     # VALUE EXTRACTORS
     # ============================================================================
 
-    def _extract_label_value(self, widget: QLabel) -> str:
-        """Extract value from QLabel (for read-only fields)."""
+    def _extract_label_value(self, widget: QLabel) -> str | None:
+        """Return the label text, or None when the text is a derived placeholder."""
         text = widget.text().strip()
-        # Skip empty or placeholder values
-        if text and text != "(auto-generated)" and text != "-":
+        if text and text not in _LABEL_PLACEHOLDERS:
             return text
         return None
 
     def _extract_line_edit_value(self, widget: QLineEdit) -> str:
-        """Extract value from QLineEdit."""
+        """Return stripped line-edit text."""
         return widget.text().strip()
-    
+
     def _extract_text_edit_value(self, widget: QTextEdit) -> str:
-        """Extract value from QTextEdit."""
+        """Return stripped plain-text of the text-edit."""
         return widget.toPlainText().strip()
-    
+
     def _extract_combo_box_value(self, widget: QComboBox) -> Any:
-        """Extract value from QComboBox."""
-        # Try to get data first (URI), then text (display name)
+        """Return the combo's userData (URI), falling back to the display text."""
         data = widget.currentData()
         if data is not None and data != "":
             return data
         return widget.currentText()
 
-    def _extract_list_widget_value(self, widget: QListWidget) -> Union[List[str], str]:
+    def _extract_list_widget_value(self, widget: QListWidget) -> Union[List[str], str, None]:
         """
-        Extract value from QListWidget (for multi-select fields like manufacturing methods).
-        Returns list of selected items' data (URIs) or text if no data.
+        Return the list-widget's selection.
+
+        Returns
+        -------
+        str or list[str] or None
+            ``None`` when nothing is selected, a single ``str`` when
+            exactly one item is selected, or a ``list[str]`` for
+            multi-selection.  This inconsistency is intentional —
+            downstream writers (``rdf_core.add_value_to_graph``) and
+            the dependency manager already branch on ``isinstance(v, list)``
+            and treat the scalar path as a 1-item case.
         """
         selected_items = widget.selectedItems()
         if not selected_items:
             return None
 
-        values = []
+        values: List[str] = []
         for item in selected_items:
-            # Try to get data (URI) first, then fall back to text
             data = item.data(Qt.ItemDataRole.UserRole)
             if data is not None and data != "":
                 values.append(data)
             else:
                 values.append(item.text())
 
-        # Return single value if only one selected, otherwise return list
         if len(values) == 1:
             return values[0]
         return values
 
     def _extract_spinbox_value(self, widget: QSpinBox) -> int:
-        """Extract value from QSpinBox."""
+        """Return the spinbox integer value."""
         return widget.value()
-    
-    def _extract_double_spinbox_value(self, widget: QDoubleSpinBox) -> float:
-        """Extract value from QDoubleSpinBox."""
-        return widget.value()
-    
-    def _extract_date_edit_value(self, widget: QDateEdit) -> str:
-        """Extract value from QDateEdit."""
-        return widget.date().toString("yyyy-MM-dd")
-    
-    def _extract_checkbox_value(self, widget: QCheckBox) -> bool:
-        """Extract value from QCheckBox."""
-        return widget.isChecked()
-    
-    def _extract_quantity_value_widget_value(self, widget: QWidget) -> Dict[str, Any]:
-        """Extract value from QuantityValueWidget.
 
-        Delegates to widget.getData() which returns a complete dict including
-        value, unit, unit_symbol, quantity_kind, pattern, and uncertainty.
+    def _extract_double_spinbox_value(self, widget: QDoubleSpinBox) -> float:
+        """Return the double-spinbox float value."""
+        return widget.value()
+
+    def _extract_date_edit_value(self, widget: QDateEdit) -> str:
+        """Return the date as an ISO-8601 ``yyyy-MM-dd`` string."""
+        return widget.date().toString("yyyy-MM-dd")
+
+    def _extract_checkbox_value(self, widget: QCheckBox) -> bool:
+        """Return the checkbox checked state."""
+        return widget.isChecked()
+
+    def _extract_quantity_value_widget_value(self, widget: QWidget) -> Dict[str, Any] | None:
+        """
+        Return the full QV dict from a QuantityValueWidget.
+
+        Delegates to ``widget.getData()`` which returns
+        ``{value, unit, unit_symbol, quantity_kind, pattern,
+        uncertainty}``.
         """
         try:
             return widget.getData()
         except Exception as e:
             logger.error(f"Error extracting unit value widget: {e}")
             return None
-    
+
     def _extract_compound_widget_value(self, widget: QWidget) -> Any:
-        """Extract value from compound widgets (widgets with sub-widgets)."""
+        """Recurse into the first laid-out sub-widget and extract its value."""
         layout = widget.layout()
         if layout and layout.count() > 0:
-            # Try the first widget in the layout
             first_item = layout.itemAt(0)
             if first_item and first_item.widget():
                 return self.get_widget_value(first_item.widget())
         return None
-    
+
     # ============================================================================
     # VALUE SETTERS
     # ============================================================================
-    
+
     def _set_label_value(self, widget: QLabel, value: Any) -> bool:
-        """Set value for QLabel (read-only display fields)."""
+        """Write *value* (stringified) into the label — used by the dependency/calc engine."""
         widget.setText(str(value))
         return True
 
     def _set_line_edit_value(self, widget: QLineEdit, value: Any) -> bool:
-        """Set value for QLineEdit."""
+        """Write *value* (stringified) into the line-edit."""
         widget.setText(str(value))
         return True
-    
+
     def _set_text_edit_value(self, widget: QTextEdit, value: Any) -> bool:
-        """Set value for QTextEdit."""
+        """Write *value* (stringified) into the text-edit."""
         widget.setPlainText(str(value))
         return True
-    
-    @staticmethod
-    def _extract_local_name(uri: str) -> str:
-        """Extract the local name (fragment) from a URI or prefixed name.
-
-        Examples:
-            "https://dynamat.utep.edu/ontology#TensilePolarity" -> "TensilePolarity"
-            "dyn:TensilePolarity" -> "TensilePolarity"
-            "TensilePolarity" -> "TensilePolarity"
-        """
-        if '#' in uri:
-            return uri.rsplit('#', 1)[-1]
-        if ':' in uri:
-            return uri.rsplit(':', 1)[-1]
-        return uri
 
     def _set_combo_box_value(self, widget: QComboBox, value: Any) -> bool:
-        """Set value for QComboBox.
+        """
+        Select the combo-box entry matching *value*.
 
+        Parameters
+        ----------
+        widget : QComboBox
+            Target combo box.
+        value : Any
+            URI (``http://…#X`` / ``dyn:X``), display text, or plain
+            string to match.
+
+        Returns
+        -------
+        bool
+            True when a match was found and selected; False when no
+            entry matched and the combo is not editable.
+
+        Notes
+        -----
         Matching strategy (first match wins):
+
         1. Exact item-data match (fast path for identical URIs).
-        2. Local-name match — compare the fragment/suffix of the value
-           against each item's data fragment.  Handles full-URI vs
-           prefixed-URI mismatches (e.g. ``dyn:X`` vs
-           ``https://…/ontology#X``).
+        2. Local-name match on item data via
+           :meth:`NamespaceManager.extract_local_name` — handles
+           ``dyn:X`` vs ``https://…#X`` round-tripping.
         3. Exact display-text match (case-sensitive).
-        4. Case-insensitive display-text match — covers legacy TTL files
-           that store plain strings like ``"tensile"`` vs label ``"Tensile"``.
-        5. Case-insensitive local-name vs display-text — covers plain
-           string values like ``"tensile"`` matching combo text ``"Tensile"``.
-        6. Editable combo fallback — set as free text.
+        4. Case-insensitive display-text match — covers legacy TTL
+           files that store plain strings like ``"tensile"`` vs label
+           ``"Tensile"``.
+        5. Case-insensitive local-name vs display-text.
+        6. Editable-combo fallback — set as free text.
         """
         str_value = str(value)
 
@@ -565,12 +637,12 @@ class FormDataHandler:
                 widget.setCurrentIndex(i)
                 return True
 
-        # 2. Local-name match on item data (handles URI format mismatches)
-        value_local = self._extract_local_name(str_value)
+        # 2. Local-name match on item data
+        value_local = NamespaceManager.extract_local_name(str_value)
         for i in range(widget.count()):
             item_data = widget.itemData(i)
             if item_data:
-                if self._extract_local_name(str(item_data)) == value_local:
+                if NamespaceManager.extract_local_name(str(item_data)) == value_local:
                     widget.setCurrentIndex(i)
                     return True
 
@@ -595,7 +667,7 @@ class FormDataHandler:
                     widget.setCurrentIndex(i)
                     return True
 
-        # 6. Editable combo fallback
+        # 6. Editable-combo fallback
         if widget.isEditable():
             widget.setCurrentText(str_value)
             return True
@@ -604,13 +676,13 @@ class FormDataHandler:
 
     def _set_list_widget_value(self, widget: QListWidget, value: Any) -> bool:
         """
-        Set value for QListWidget (for multi-select fields).
-        Value can be a single item or a list of items.
+        Select items in a multi-select list by value.
+
+        Accepts a single item or a list of items.  Each target is
+        matched against item userData first, then display text.
         """
-        # Clear current selection
         widget.clearSelection()
 
-        # Normalize value to list
         if not isinstance(value, list):
             values = [value] if value else []
         else:
@@ -621,7 +693,6 @@ class FormDataHandler:
 
         success = False
         for val in values:
-            # Try to find and select by data first
             for i in range(widget.count()):
                 item = widget.item(i)
                 item_data = item.data(Qt.ItemDataRole.UserRole)
@@ -633,23 +704,23 @@ class FormDataHandler:
         return success
 
     def _set_spinbox_value(self, widget: QSpinBox, value: Any) -> bool:
-        """Set value for QSpinBox."""
+        """Coerce *value* to int and set; return False on coercion failure."""
         try:
             widget.setValue(int(value))
             return True
         except (ValueError, TypeError):
             return False
-    
+
     def _set_double_spinbox_value(self, widget: QDoubleSpinBox, value: Any) -> bool:
-        """Set value for QDoubleSpinBox."""
+        """Coerce *value* to float and set; return False on coercion failure."""
         try:
             widget.setValue(float(value))
             return True
         except (ValueError, TypeError):
             return False
-    
+
     def _set_date_edit_value(self, widget: QDateEdit, value: Any) -> bool:
-        """Set value for QDateEdit."""
+        """Parse an ISO-8601 ``yyyy-MM-dd`` string and apply it."""
         try:
             if isinstance(value, str):
                 date = QDate.fromString(value, "yyyy-MM-dd")
@@ -659,11 +730,10 @@ class FormDataHandler:
             return False
         except Exception:
             return False
-    
+
     def _set_checkbox_value(self, widget: QCheckBox, value: Any) -> bool:
-        """Set value for QCheckBox."""
+        """Coerce *value* (bool, str like 'true'/'1'/'yes'/'on', or numeric) to checked state."""
         try:
-            # Handle various boolean representations
             if isinstance(value, bool):
                 widget.setChecked(value)
             elif isinstance(value, str):
@@ -675,81 +745,99 @@ class FormDataHandler:
             return True
         except Exception:
             return False
-    
-    def _set_quantity_value_widget_value(self, widget: QWidget, value: Any) -> bool:
-        """Set value for QuantityValueWidget.
 
-        Delegates to widget.setData() when a dict is provided so that
-        uncertainty and unit are restored together with the numeric value.
+    def _set_quantity_value_widget_value(self, widget: QWidget, value: Any) -> bool:
+        """
+        Route a QV value into a QuantityValueWidget.
+
+        Parameters
+        ----------
+        widget : QWidget
+            The QuantityValueWidget instance.
+        value : dict or float-like
+            A QV dict (handed to ``widget.setData``) or a scalar
+            (handed to ``widget.setValue``).  Empty strings and
+            ``None`` short-circuit to False so the widget is not
+            reset to an invalid state.
         """
         try:
             if isinstance(value, dict):
                 if 'value' in value:
                     val = value['value']
-                    # Handle empty strings and None
                     if val is None or val == '':
                         return False
                 widget.setData(value)
                 return True
             else:
-                # Handle empty strings and None
                 if value is None or value == '':
                     return False
-                # Set just the numeric value
                 widget.setValue(float(value))
                 return True
         except Exception as e:
             logger.error(f"Error setting unit value widget: {e}")
             return False
-    
+
     def _set_compound_widget_value(self, widget: QWidget, value: Any) -> bool:
-        """Set value for compound widgets."""
+        """Recurse into the first laid-out sub-widget and set its value."""
         layout = widget.layout()
         if layout and layout.count() > 0:
-            # Try the first widget in the layout
             first_item = layout.itemAt(0)
             if first_item and first_item.widget():
                 return self.set_widget_value(first_item.widget(), value)
         return False
-    
+
     # ============================================================================
     # HELPER METHODS
     # ============================================================================
-    
+
     def _is_quantity_value_widget(self, widget: QWidget) -> bool:
-        """Check if widget is a QuantityValueWidget."""
-        return (hasattr(widget, 'getValue') and 
-                hasattr(widget, 'setValue') and 
-                hasattr(widget, 'getUnit') and 
-                hasattr(widget, 'setUnit'))
-    
+        """
+        Return True when *widget* is a :class:`QuantityValueWidget`.
+
+        Notes
+        -----
+        The import is deferred to method-call time to avoid a top-level
+        circular import — ``gui.core`` is a dependency of
+        ``gui.widgets.base``.  By the time this method runs (form data
+        extraction), both packages are fully loaded.
+        """
+        from ..widgets.base.quantity_value_widget import QuantityValueWidget
+        return isinstance(widget, QuantityValueWidget)
+
     def get_form_summary(self, form_widget: QWidget) -> Dict[str, Any]:
         """
-        Get a summary of form data for debugging/logging.
-        
-        Args:
-            form_widget: The form widget to summarize
-            
-        Returns:
-            Dictionary with form summary information
+        Build a diagnostic summary of a form's fields for logging.
+
+        Parameters
+        ----------
+        form_widget : QWidget
+            The form to inspect.
+
+        Returns
+        -------
+        dict[str, Any]
+            Keys: ``total_fields``, ``filled_fields``, ``empty_fields``,
+            ``error_fields`` (per-field extraction errors),
+            ``field_types`` (widget-class-name → count).  An
+            ``"error"`` key is added if the summary itself failed.
         """
-        summary = {
+        summary: Dict[str, Any] = {
             'total_fields': 0,
             'filled_fields': 0,
             'empty_fields': 0,
             'error_fields': 0,
-            'field_types': {}
+            'field_types': {},
         }
-        
+
         try:
             if hasattr(form_widget, 'form_fields'):
                 form_fields = form_widget.form_fields
                 summary['total_fields'] = len(form_fields)
-                
+
                 for property_uri, form_field in form_fields.items():
                     widget_type = type(form_field.widget).__name__
                     summary['field_types'][widget_type] = summary['field_types'].get(widget_type, 0) + 1
-                    
+
                     try:
                         value = self.get_widget_value(form_field.widget)
                         if value is not None and value != "":
@@ -758,8 +846,8 @@ class FormDataHandler:
                             summary['empty_fields'] += 1
                     except Exception:
                         summary['error_fields'] += 1
-                        
+
         except Exception as e:
             summary['error'] = str(e)
-        
+
         return summary
