@@ -46,7 +46,7 @@ Related Modules
   measured QV values (accessed via
   ``from dynamat.ontology.consensus import ConsensusRunner``)
 - :mod:`dynamat.ontology.types` — canonical cross-cutting TypedDicts
-  (``QuantityValueDict``)
+  (``QuantityValueDict``, ``InstanceResult``)
 - :mod:`dynamat.gui.core.form_validator` — SHACL validation classes
   re-exported here
 """
@@ -58,7 +58,7 @@ from .manager import OntologyManager
 from .schema import ClassMetadata, GUISchemaBuilder, PropertyMetadata, UnitInfo
 
 # Shared types
-from .types import QuantityValueDict
+from .types import InstanceResult, QuantityValueDict
 
 # Specialized components for advanced users
 from .core import NamespaceManager, OntologyLoader
@@ -101,6 +101,7 @@ __all__ = [
     'UnitInfo',
 
     # Shared types
+    'InstanceResult',
     'QuantityValueDict',
 
     # Specialized components

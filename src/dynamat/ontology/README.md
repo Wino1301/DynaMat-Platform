@@ -53,6 +53,7 @@ from dynamat.ontology import (
 
     # Cross-module types (canonical in dynamat.ontology.types)
     QuantityValueDict,
+    InstanceResult,
 
     # SHACL validation (re-exported from gui.core.form_validator)
     SHACLValidator,
@@ -81,7 +82,7 @@ Diagnostic TypedDicts (`SelectorRoleEntry`, `DisplayPropertyEntry`, `SchemaBuild
 dynamat/ontology/
 ├── __init__.py                      # Public API re-exports
 ├── manager.py                       # OntologyManager (orchestrator, package root)
-├── types.py                         # Cross-module TypedDicts (QuantityValueDict)
+├── types.py                         # Cross-module TypedDicts (QuantityValueDict, InstanceResult)
 │
 ├── core/                            # TTL loader + namespace registry
 │   ├── ontology_loader.py

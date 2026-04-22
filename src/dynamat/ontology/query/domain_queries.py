@@ -62,6 +62,7 @@ from rdflib.namespace import RDF
 
 from ..core import NamespaceManager
 from ..qudt import QUDTManager
+from ..types import InstanceResult
 from .sparql_executor import SPARQLExecutor
 
 logger = logging.getLogger(__name__)
@@ -265,7 +266,7 @@ class DomainQueries:
 
         return hierarchy
 
-    def get_instances_of_class(self, class_uri: str, include_subclasses: bool = True) -> List[Dict[str, Any]]:
+    def get_instances_of_class(self, class_uri: str, include_subclasses: bool = True) -> List[InstanceResult]:
         """
         Return every instance of *class_uri* with a display name.
 
@@ -282,9 +283,10 @@ class DomainQueries:
 
         Returns
         -------
-        list of dict
-            Dicts with keys ``uri``, ``name``, ``label``.  Returns an
-            empty list on SPARQL error.
+        list[InstanceResult]
+            Canonical shape defined in :class:`dynamat.ontology.types.InstanceResult`
+            — each element has ``uri`` / ``name`` / ``label`` keys.
+            Returns an empty list on SPARQL error.
         """
         if include_subclasses:
             query = """
@@ -315,23 +317,22 @@ class DomainQueries:
         try:
             results = self.sparql.execute_query(query)
 
-            instances = []
+            instances: List[InstanceResult] = []
             for result in results:
-                # Extract display name (prefer name > label > extracted from URI)
-                display_name = None
+                # Extract display name (prefer name > label > local-name from URI)
                 if result.get('name'):
                     display_name = str(result['name'])
                 elif result.get('label'):
                     display_name = str(result['label'])
                 else:
-                    # Extract from URI
-                    uri = str(result['individual'])
-                    display_name = uri.split('#')[-1].split('/')[-1].replace('_', ' ')
+                    display_name = NamespaceManager.extract_local_name(
+                        str(result['individual'])
+                    ).replace('_', ' ')
 
                 instances.append({
                     'uri': str(result['individual']),
                     'name': display_name,
-                    'label': str(result.get('label', ''))
+                    'label': str(result.get('label', '')),
                 })
 
             logger.debug(f"Found {len(instances)} instances of {class_uri}")
