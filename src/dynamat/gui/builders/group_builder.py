@@ -11,7 +11,7 @@ from typing import List, Dict, Tuple, Optional
 from PyQt6.QtWidgets import QWidget
 
 from ...ontology import PropertyMetadata
-from ..core.form_manager import FormField
+from ..core import FormField
 
 
 class GroupBuilder(ABC):

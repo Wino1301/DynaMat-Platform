@@ -1,91 +1,93 @@
-"""GUI Core module for ontology-driven form generation.
+"""
+Core building blocks for ontology-driven PyQt6 forms.
 
-This module provides the core components for creating dynamic forms from
-ontology metadata. It implements the ontology-first design philosophy where
-the GUI reads RDF ontology definitions and automatically generates appropriate
-form interfaces.
+Role
+----
+Top-of-flow for every form the platform renders.  Reads a class URI,
+resolves it to :class:`ClassMetadata` via the ontology schema layer,
+builds widgets with :class:`WidgetFactory`, lays them out via the
+sibling :mod:`dynamat.gui.builders` package, handles value I/O through
+:class:`FormDataHandler`, and runs SHACL validation with
+:class:`SHACLValidator` on save.  This package holds the four
+components that are concerned only with the form itself — the sibling
+``gui.builders`` owns layout composition, ``gui.dependencies`` owns
+inter-field reactivity, and ``gui.widgets`` owns the custom widgets.
 
-Architecture Overview
----------------------
+Ontology Terms
+--------------
+None referenced by URI.  Consumes :class:`ClassMetadata` /
+:class:`PropertyMetadata` from :mod:`dynamat.ontology.schema`; the
+ontology vocabulary lives one layer up.  SHACL validation works
+against the per-shape TTL files under ``dynamat/ontology/shapes/``
+loaded by :class:`SHACLValidator`.
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.manager.OntologyManager` — upstream; supplies
+  class metadata and the ``reload_count`` sentinel that drives
+  :class:`FormManager` cache invalidation.
+- :mod:`dynamat.gui.builders.layout_manager.LayoutManager` — layout
+  composition (imported lazily from :class:`FormManager.__init__`
+  because ``gui.builders`` depends on ``gui.core``).
+- :mod:`dynamat.gui.widgets.base.quantity_value_widget` — custom
+  compound widget produced by :class:`WidgetFactory` for measurement
+  properties.
+- :mod:`dynamat.gui.parsers.instance_writer` — downstream consumer;
+  uses :class:`SHACLValidator` to validate serialised RDF before
+  save.
+
+Architecture
+------------
 ::
 
-    Ontology Metadata
-           |
-           v
-    +-------------------+     +-------------------+
-    |   WidgetFactory   | --> |   FormManager     |
-    |  (Widget Creation)|     |  (Orchestration)  |
-    +-------------------+     +-------------------+
-                                      |
-                                      v
-                              +-------------------+
-                              |  FormDataHandler  |
-                              |  (Data I/O)       |
-                              +-------------------+
+    ClassMetadata  ──►  WidgetFactory  ──►  widgets dict
+                                              │
+                                              ▼
+                                        LayoutManager
+                                              │
+                                              ▼
+                                         form widget
+                                              │
+                      ┌───────────────────────┼────────────────────────┐
+                      ▼                       ▼                        ▼
+              FormDataHandler         FormManager caches         SHACLValidator
+              (extract / populate      (form + metadata,         (SHACL shapes,
+              / reset values)          reload_count driven)       severity split)
 
-Components
+Public API
 ----------
-WidgetFactory
-    Creates appropriate widgets from property metadata. Maps ontology data types
-    and annotations to PyQt6 widgets (line edits, spinboxes, combo boxes, etc.).
-
-FormManager
-    Coordinates form creation by combining widget factory, layout manager,
-    and data handler. Main entry point for creating complete forms.
-
-FormDataHandler
-    Handles extracting and populating data from/to form widgets. Provides
-    type-safe value operations across all supported widget types.
-
-SHACLValidator
-    Validates RDF instance data against SHACL shapes. Categorizes validation
-    results by severity (Violation, Warning, Info).
-
-Form Generation Flow
---------------------
-1. User requests form for a class URI (e.g., ``dyn:Specimen``)
-2. OntologyManager retrieves class metadata with properties
-3. WidgetFactory creates widgets based on property data types and annotations
-4. LayoutManager arranges widgets into grouped sections
-5. FormDataHandler manages data extraction and population
-
-Example
--------
-::
-
-    from dynamat.ontology import OntologyManager
-    from dynamat.gui.core import FormManager, FormStyle
-
-    # Initialize
-    ontology = OntologyManager()
-    form_manager = FormManager(ontology)
-
-    # Create form
-    form = form_manager.create_form("dyn:Specimen", style=FormStyle.GROUPED)
-
-    # Get/Set data
-    data = form_manager.get_form_data(form)
-    form_manager.set_form_data(form, existing_data)
-
-References
-----------
-PyQt6 Widgets: https://doc.qt.io/qtforpython-6/
-RDFLib: https://rdflib.readthedocs.io/
-SHACL Spec: https://www.w3.org/TR/shacl/
+>>> from dynamat.gui.core import (
+...     WidgetFactory, resolve_widget_type,
+...     FormManager, FormStyle, FormField,
+...     FormDataHandler,
+...     SHACLValidator, ValidationResult, ValidationIssue,
+...     ValidationSeverity,
+... )
 """
 
-from .widget_factory import WidgetFactory
+from .widget_factory import WidgetFactory, resolve_widget_type
 from .form_manager import FormManager, FormStyle, FormField
 from .data_handler import FormDataHandler
-from .form_validator import SHACLValidator, ValidationResult, ValidationIssue
+from .form_validator import (
+    SHACLValidator,
+    ValidationResult,
+    ValidationIssue,
+    ValidationSeverity,
+)
 
 __all__ = [
+    # Widget construction
     'WidgetFactory',
+    'resolve_widget_type',
+    # Form orchestration
     'FormManager',
     'FormStyle',
     'FormField',
+    # Value I/O
     'FormDataHandler',
+    # SHACL validation
     'SHACLValidator',
     'ValidationResult',
     'ValidationIssue',
+    'ValidationSeverity',
 ]

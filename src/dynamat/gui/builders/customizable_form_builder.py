@@ -10,7 +10,7 @@ from typing import Dict, Optional, Set
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QScrollArea
 
 from ...ontology import OntologyManager
-from ..core.form_manager import FormManager
+from ..core import FormManager
 from .group_builder import GroupBuilder
 from .default_group_builder import DefaultGroupBuilder
 

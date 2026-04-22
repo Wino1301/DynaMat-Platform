@@ -47,7 +47,7 @@ from PyQt6.QtCore import QObject, pyqtSignal, Qt
 from PyQt6.QtWidgets import QWidget, QLabel
 
 from ...ontology import OntologyManager
-from ..core.form_manager import FormManager
+from ..core import FormManager
 from .layout_manager import LayoutManager, LayoutStyle
 
 logger = logging.getLogger(__name__)

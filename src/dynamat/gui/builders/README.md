@@ -274,7 +274,7 @@ Abstract interface for building custom form groups from property metadata. Subcl
 ```python
 from dynamat.gui.builders import GroupBuilder
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QGroupBox, QFormLayout, QLabel
-from dynamat.gui.core.form_manager import FormField
+from dynamat.gui.core import FormField
 
 class MyCustomGroupBuilder(GroupBuilder):
     """Custom builder with intermediate display widget."""

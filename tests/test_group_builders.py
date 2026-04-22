@@ -171,7 +171,7 @@ class CustomTestGroupBuilder(GroupBuilder):
         form_fields = {}
         for prop in properties:
             if prop.uri in widgets:
-                from dynamat.gui.core.form_manager import FormField
+                from dynamat.gui.core import FormField
                 form_fields[prop.uri] = FormField(
                     widget=widgets[prop.uri],
                     property_uri=prop.uri,

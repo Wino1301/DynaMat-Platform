@@ -13,7 +13,7 @@ from rdflib import Graph, URIRef, Literal, BNode
 from rdflib.namespace import RDF
 
 from . import rdf_core
-from ..core.form_validator import SHACLValidator, ValidationResult
+from ..core import SHACLValidator, ValidationResult
 
 logger = logging.getLogger(__name__)
 

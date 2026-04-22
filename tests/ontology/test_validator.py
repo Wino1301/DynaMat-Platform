@@ -1,7 +1,7 @@
 import pytest
 from rdflib import Graph, URIRef, Literal, RDF, XSD, RDFS
 from dynamat.ontology import create_validator
-from dynamat.gui.core.form_validator import ValidationSeverity
+from dynamat.gui.core import ValidationSeverity
 
 class TestValidator:
     """Tests for SHACL validation."""

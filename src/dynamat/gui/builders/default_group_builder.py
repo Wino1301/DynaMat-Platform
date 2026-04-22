@@ -10,7 +10,7 @@ from typing import List, Dict, Tuple, Optional
 from PyQt6.QtWidgets import QWidget, QGroupBox, QFormLayout, QLabel
 
 from ...ontology import PropertyMetadata
-from ..core.form_manager import FormField
+from ..core import FormField
 from .group_builder import GroupBuilder
 
 

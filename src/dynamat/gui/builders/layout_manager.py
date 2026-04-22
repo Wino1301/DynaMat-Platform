@@ -57,6 +57,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 
 from ...ontology import PropertyMetadata
+from ..core import FormField
 
 logger = logging.getLogger(__name__)
 
@@ -148,10 +149,7 @@ class LayoutManager:
         """
         try:
             logger.info(f"Creating grouped form with {len(form_groups)} groups")
-            
-            # Import FormField here to avoid import issues
-            from ..core.form_manager import FormField
-            
+
             # Create main form widget
             form_widget = QWidget(parent)
             main_layout = QVBoxLayout(form_widget)
@@ -279,8 +277,6 @@ class LayoutManager:
         Returns:
             Tuple of (group_widget, form_fields_dict)
         """
-        from ..core.form_manager import FormField # avoid circular imports
-        
         try:
             # Create group box
             group_box = QGroupBox(self._format_group_name(group_name))

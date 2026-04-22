@@ -1,7 +1,7 @@
 import pytest
 from rdflib import Graph, URIRef, Literal, RDF, XSD, RDFS, BNode, Namespace
 from dynamat.ontology import create_validator
-from dynamat.gui.core.form_validator import ValidationSeverity
+from dynamat.gui.core import ValidationSeverity
 
 class TestSHPBValidator:
     """Tests for specialized SHPB validation rules."""
