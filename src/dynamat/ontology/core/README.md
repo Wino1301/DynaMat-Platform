@@ -35,7 +35,7 @@ Prefixes registered by `NamespaceManager`:
 
 Classes:
 - `OntologyLoader` — walks the TTL tree, builds a populated graph, tracks per-file statistics
-- `NamespaceManager` — prefix registry with binding and prefixed-URI resolution helpers
+- `NamespaceManager` — prefix registry with prefix binding, prefixed-URI resolution (`resolve_prefixed_uri`), and local-name extraction (`extract_local_name`, the `resolve_prefixed_uri` inverse; staticmethod, shared across GUI and ontology layers for display-name derivation)
 
 TypedDicts (return shape of `OntologyLoader.get_statistics()`):
 - `LoaderStatistics` — parent payload with `configuration` / `execution` / `health` / `performance` sub-sections
@@ -87,6 +87,7 @@ print(f"{stats['execution']['files_loaded']} files, "
 - **`reload_ontology()` zeroes every statistics counter** before reloading — a snapshot always reflects the most recent load in isolation, not cumulative history.
 - **`NamespaceManager` does not bind prefixes on construction** — even when a graph is passed, you must call `setup_graph_namespaces(graph)` explicitly.  The constructor only records the graph for the `get_all_namespaces()` merge path.
 - **`resolve_prefixed_uri` falls back to `dyn:`** for bare local names without a prefix — callers that want strict resolution should pre-check the input contains `:`.
+- **`extract_local_name` is a pure staticmethod** — callable as `NamespaceManager.extract_local_name(uri)` without an instance.  Handles `#`-fragment URIs (`…#Specimen` → `Specimen`), path-style URIs (`…/MilliM` → `MilliM`), prefixed short forms (`dyn:Specimen` → `Specimen`), and bare local names (pass-through).  Any code that needs the local name of a URI — form labels, validation messages, combo-box display text — should delegate here instead of re-implementing `split('#')[-1]`.
 - **TTL files co-located here** (`DynaMat_core.ttl`, `annotation_vocabulary.ttl`) are data, not code.  The loader is the only Python consumer; every other query/write layer goes through the loaded graph.
 
 ## See Also

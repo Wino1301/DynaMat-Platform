@@ -5,9 +5,12 @@ Role
 ----
 Extracted from :mod:`dynamat.ontology.manager` for separation of
 concerns.  Owns the canonical prefix → :class:`rdflib.Namespace` table
-for the platform, binds those prefixes onto newly loaded graphs, and
+for the platform, binds those prefixes onto newly loaded graphs,
 resolves prefixed URI strings (``'dyn:Specimen'``, ``'unit:MilliM'``)
-into :class:`rdflib.URIRef` values for the writer and query layers.
+into :class:`rdflib.URIRef` values, and extracts the inverse — the
+local name fragment — via :meth:`NamespaceManager.extract_local_name`.
+Every reader and writer in the platform relies on this single registry
+rather than hand-rolling prefix resolution.
 
 Ontology Terms
 --------------
@@ -257,3 +260,43 @@ class NamespaceManager:
                 return URIRef(ns[local])
             return URIRef(uri_string)
         return URIRef(self.DYN[uri_string])
+
+    @staticmethod
+    def extract_local_name(uri_string: str) -> str:
+        """
+        Inverse of :meth:`resolve_prefixed_uri` — return the local part of a URI.
+
+        Handles the three URI shapes that circulate through the platform:
+        full URIs with a ``#`` fragment (preferred form in DynaMat and
+        QUDT), full path-style URIs, and prefixed short forms.
+
+        Parameters
+        ----------
+        uri_string : str
+            Any of: full URI ``'…#Local'`` or ``'…/Local'``, prefixed
+            short form ``'prefix:Local'``, or a bare local name.
+
+        Returns
+        -------
+        str
+            The final fragment / local name.  Input with no separator
+            is returned unchanged.
+
+        Examples
+        --------
+        >>> NamespaceManager.extract_local_name(
+        ...     "https://dynamat.utep.edu/ontology#Specimen"
+        ... )
+        'Specimen'
+        >>> NamespaceManager.extract_local_name("dyn:Specimen")
+        'Specimen'
+        >>> NamespaceManager.extract_local_name("unit:MilliM")
+        'MilliM'
+        """
+        if "#" in uri_string:
+            return uri_string.rsplit("#", 1)[-1]
+        if uri_string.startswith("http"):
+            return uri_string.rsplit("/", 1)[-1]
+        if ":" in uri_string:
+            return uri_string.rsplit(":", 1)[-1]
+        return uri_string
