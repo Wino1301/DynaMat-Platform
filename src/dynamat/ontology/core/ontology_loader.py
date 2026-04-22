@@ -8,9 +8,12 @@ concerns.  Walks a fixed load order over the ontology tree (core
 vocabulary → class properties → SHACL shapes → individuals) and,
 optionally, ``user_data/individuals/`` for user-contributed instances.
 Tracks per-file triple counts, load times, and failures as always-on
-statistics so callers can expose a health/performance report.  Fails
-fast: a parse error aborts the whole load and leaves the graph
-partially populated.
+statistics so callers can expose a health/performance report.
+Tolerant of per-file parse errors: a bad file is recorded and skipped,
+the load continues, and a consolidated :class:`ValueError` is raised
+at the end listing every failure.  The partially populated graph
+stays on ``self.graph`` so callers can still inspect or work with
+what loaded successfully.
 
 Ontology Terms
 --------------

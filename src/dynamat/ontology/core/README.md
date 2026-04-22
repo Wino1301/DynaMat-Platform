@@ -1,71 +1,88 @@
 # Ontology Core
 
-TTL loader, namespace registry, and the core DynaMat RDF vocabulary.
+TTL loader, namespace registry, and the canonical RDF prefix table.
 
 ## Role in the Platform
 
-Foundation layer of the ontology package.  Owns two independent responsibilities:
+Foundation layer of `dynamat.ontology`.  Holds two responsibilities so every reader, writer, and query in the platform sees the same graph and the same prefix resolution:
 
-1. **Loading** — `OntologyLoader` walks a fixed dependency order (core vocabulary → class properties → SHACL shapes → individuals) and builds a populated `rdflib.Graph`.  Per-file parse failures are tracked without aborting the run; the loader raises a consolidated `ValueError` at the end if any file was bad, leaving the partial graph accessible for inspection.
-2. **Namespace registry** — `NamespaceManager` owns the canonical prefix → `rdflib.Namespace` table for the platform, binds those prefixes onto graphs before serialisation, and resolves prefixed URI strings (`'dyn:Specimen'`, `'unit:MilliM'`) into `rdflib.URIRef` values for the writer and query layers.
+1. **`OntologyLoader`** walks a fixed dependency order (`core/` vocabulary → `class_properties/` → `shapes/` SHACL → `class_individuals/` → optional `user_data/individuals/`) and builds the populated `rdflib.Graph` every other module queries against.  Per-file parse errors are captured and the run continues; a consolidated `ValueError` is raised at the end listing every bad file, with the partially-populated graph still accessible for inspection.
+2. **`NamespaceManager`** owns the canonical prefix → `rdflib.Namespace` registry.  Binds prefixes onto graphs before serialisation, resolves prefixed-URI strings (`dyn:Specimen`, `unit:MilliM`) into `rdflib.URIRef` values for triple construction, and extracts the inverse — the local-name fragment of any URI — via a pure staticmethod that every display / label / combo path in the platform delegates to.
 
-Co-located with the two authoritative TTL sources (`DynaMat_core.ttl`, `annotation_vocabulary.ttl`) — code and schema live side-by-side so a load order change and a schema change move together in git.
+The two TTL sources the loader picks up first — `DynaMat_core.ttl` and `annotation_vocabulary.ttl` — are co-located here so a load-order change and a schema change move together in git.
 
 ## Ontology Terms Used
 
-This module does not reference specific classes or properties — it registers the **prefix families** under which every URI in the platform lives.
+This module does not reference specific classes or properties from Python — it **registers the prefix families** that every URI in the platform resolves against, and co-locates the core TTL vocabulary the loader picks up first.
 
 Prefixes registered by `NamespaceManager`:
 
-- `dyn:` — `https://dynamat.utep.edu/ontology#`
-- `gui:` — `https://dynamat.utep.edu/ontology/gui#`
-- `qudt:` — `http://qudt.org/schema/qudt/`
-- `unit:` — `http://qudt.org/vocab/unit/`
-- `qkdv:` — `http://qudt.org/vocab/quantitykind/`
-- `sh:` — `http://www.w3.org/ns/shacl#`
-- `dc:` — `http://purl.org/dc/terms/`
-- `prov:` — `http://www.w3.org/ns/prov#`
-- `dce:` — `http://purl.org/dc/elements/1.1/`
-- `dqv:` — `http://www.w3.org/ns/dqv#`
-- `oa:` — `http://www.w3.org/ns/oa#`
-- `skos:` — `http://www.w3.org/2004/02/skos/core#`
-- Plus the stdlib `rdf:`, `rdfs:`, `owl:`, `xsd:` (from `rdflib.namespace`)
+- `dyn:` — `https://dynamat.utep.edu/ontology#` — primary DynaMat namespace
+- `gui:` — `https://dynamat.utep.edu/ontology/gui#` — form-annotation vocabulary
+- `qudt:` — `http://qudt.org/schema/qudt/` — QUDT unit / quantity ontology
+- `unit:` — `http://qudt.org/vocab/unit/` — specific unit individuals
+- `qkdv:` — `http://qudt.org/vocab/quantitykind/` — quantity-kind URIs
+- `sh:` — `http://www.w3.org/ns/shacl#` — SHACL shapes
+- `dc:` — `http://purl.org/dc/terms/` — Dublin Core terms
+- `dce:` — `http://purl.org/dc/elements/1.1/` — Dublin Core elements
+- `prov:` — `http://www.w3.org/ns/prov#` — W3C PROV
+- `dqv:` — `http://www.w3.org/ns/dqv#` — Data Quality Vocabulary
+- `oa:` — `http://www.w3.org/ns/oa#` — Web Annotation
+- `skos:` — `http://www.w3.org/2004/02/skos/core#` — SKOS
+- Plus stdlib `rdf:`, `rdfs:`, `owl:`, `xsd:` (from `rdflib.namespace`)
+
+Terms declared in the co-located TTL files:
+
+- `qudt:QuantityValue` — external class declaration; imported from QUDT, re-declared locally so SHACL shapes can target it
+- `gui:hasDisplayName`, `gui:hasDisplayOrder`, `gui:hasFormGroup`, `gui:hasGroupOrder`, `gui:allowsUserCreation`, `gui:hasValidValues`, `gui:isReadOnly` — GUI form-annotation properties consumed by the schema builder
+- `dyn:hasUnit` — annotation property; the default-unit hint read by the form builder for measurement widgets
+- `dyn:appliesTo`, `dyn:hasDataSeries`, `dyn:hasUser` — core object properties that link tests, series, and activities
 
 ## Public API
 
 Classes:
-- `OntologyLoader` — walks the TTL tree, builds a populated graph, tracks per-file statistics
-- `NamespaceManager` — prefix registry with prefix binding, prefixed-URI resolution (`resolve_prefixed_uri`), and local-name extraction (`extract_local_name`, the `resolve_prefixed_uri` inverse; staticmethod, shared across GUI and ontology layers for display-name derivation)
 
-TypedDicts (return shape of `OntologyLoader.get_statistics()`):
+- `OntologyLoader` — walks the TTL tree, builds the populated graph, tracks per-file statistics
+- `NamespaceManager` — prefix registry with prefix binding (`setup_graph_namespaces`), prefixed-URI resolution (`resolve_prefixed_uri`), and local-name extraction (`extract_local_name`, the `resolve_prefixed_uri` inverse; a `@staticmethod` shared across the GUI and ontology layers for display-name derivation)
+
+TypedDicts (returned by `OntologyLoader.get_statistics()`):
+
 - `LoaderStatistics` — parent payload with `configuration` / `execution` / `health` / `performance` sub-sections
 
-All three are re-exported from `dynamat.ontology.core`.  Sub-section TypedDicts (`LoaderConfiguration`, `LoaderExecution`, `LoaderHealth`, `LoaderPerformance`, `LoadedFileEntry`, `FailedFileEntry`) are available via the `ontology_loader` submodule if a caller needs them.
+All three are re-exported from `dynamat.ontology.core`.  Sub-section TypedDicts (`LoaderConfiguration`, `LoaderExecution`, `LoaderHealth`, `LoaderPerformance`, `LoadedFileEntry`, `FailedFileEntry`) are available via the `ontology_loader` submodule when callers need them for type annotations.
 
 ## Usage
 
 ```python
-from rdflib import Graph
-
 from dynamat.config import config
 from dynamat.ontology.core import NamespaceManager, OntologyLoader
 
-# Load every TTL file in the ontology tree (core → class_properties → shapes → individuals)
+# Load every TTL file in the ontology tree
+# (core → class_properties → shapes → class_individuals → user_data/individuals)
 loader = OntologyLoader(config.ONTOLOGY_DIR)
 graph = loader.load_ontology_files()
 
-# Bind prefixes onto the graph so serialisation emits `dyn:Specimen` instead of full URIs
+# Bind prefixes onto the graph so serialisation emits `dyn:Specimen`
+# instead of the full URI.
 nm = NamespaceManager(graph)
 nm.setup_graph_namespaces(graph)
 
-# Resolve a prefixed URI for writing triples
-specimen_uri = nm.resolve_prefixed_uri("dyn:Specimen")
+# Forward resolution — prefix/short form → rdflib.URIRef.
+specimen_class = nm.resolve_prefixed_uri("dyn:Specimen")
 
-# Inspect load health
+# Inverse — local name of any URI shape.
+NamespaceManager.extract_local_name("https://dynamat.utep.edu/ontology#A356")
+# → 'A356'
+NamespaceManager.extract_local_name("dyn:A356")
+# → 'A356'
+
+# Inspect load health.
 stats = loader.get_statistics()
-print(f"{stats['execution']['files_loaded']} files, "
-      f"{stats['health']['success_rate']:.0%} success, "
-      f"{stats['performance']['total_load_time_ms']:.1f} ms total")
+print(
+    f"{stats['execution']['files_loaded']} files, "
+    f"{stats['health']['success_rate']:.0%} success, "
+    f"{stats['performance']['total_load_time_ms']:.1f} ms total"
+)
 ```
 
 ## Dependencies
@@ -75,23 +92,26 @@ print(f"{stats['execution']['files_loaded']} files, "
   - `dynamat.config` — supplies `USER_INDIVIDUALS_DIR` for the optional user-individuals pass
   - Standard library (`logging`, `pathlib`, `time`, `typing`)
 - **Downstream** (what imports this module):
-  - `dynamat.ontology.manager` — primary consumer; constructs both classes
-  - `dynamat.ontology` (package `__init__`) — re-export entry point
-  - `dynamat.ontology.query.sparql_executor` — injects prefix block into SPARQL queries
-  - `dynamat.ontology.query.domain_queries` — resolves prefixed URIs
+  - `dynamat.ontology.manager` — constructs both classes at session start
+  - `dynamat.ontology` (package `__init__`) — re-exports `NamespaceManager` / `OntologyLoader` at the top of the package
+  - `dynamat.ontology.query.sparql_executor` — injects the prefix block into every SPARQL query
+  - `dynamat.ontology.query.domain_queries` — resolves prefixed URIs when building queries and extracts local names for display
+  - `dynamat.ontology.qudt.qudt_converter` — uses `NamespaceManager` for Layer-2 URI resolution
   - `dynamat.ontology.schema.gui_schema_builder` — resolves prefixed URIs during form-metadata construction
 
 ## Notes / Gotchas
 
-- **Partial loads are tolerated**: `OntologyLoader` continues on per-file parse errors and raises a consolidated `ValueError` at the end.  The partial graph remains on `self.graph` if the caller catches the error.
-- **`reload_ontology()` zeroes every statistics counter** before reloading — a snapshot always reflects the most recent load in isolation, not cumulative history.
-- **`NamespaceManager` does not bind prefixes on construction** — even when a graph is passed, you must call `setup_graph_namespaces(graph)` explicitly.  The constructor only records the graph for the `get_all_namespaces()` merge path.
-- **`resolve_prefixed_uri` falls back to `dyn:`** for bare local names without a prefix — callers that want strict resolution should pre-check the input contains `:`.
-- **`extract_local_name` is a pure staticmethod** — callable as `NamespaceManager.extract_local_name(uri)` without an instance.  Handles `#`-fragment URIs (`…#Specimen` → `Specimen`), path-style URIs (`…/MilliM` → `MilliM`), prefixed short forms (`dyn:Specimen` → `Specimen`), and bare local names (pass-through).  Any code that needs the local name of a URI — form labels, validation messages, combo-box display text — should delegate here instead of re-implementing `split('#')[-1]`.
-- **TTL files co-located here** (`DynaMat_core.ttl`, `annotation_vocabulary.ttl`) are data, not code.  The loader is the only Python consumer; every other query/write layer goes through the loaded graph.
+- **Partial loads are tolerated.**  `OntologyLoader` catches per-file parse errors, continues through the remaining files, and raises a consolidated `ValueError` at the end listing every bad file.  The partial graph stays on `self.graph` if the caller catches the error — useful when the bad file is one of a hundred instance individuals and the rest should still render.
+- **`OntologyManager.reload_ontology()` zeroes every statistics counter** before reloading — a snapshot always reflects the most recent load in isolation, not cumulative history.
+- **`NamespaceManager` does not bind prefixes on construction.**  Even when a graph is passed, callers must call `setup_graph_namespaces(graph)` explicitly.  The constructor only records the graph for `get_all_namespaces()`'s merge path.
+- **`resolve_prefixed_uri` falls back to `dyn:`** for bare local names without a prefix.  Callers that want strict resolution should pre-check the input contains `:`.
+- **`extract_local_name` is a pure `@staticmethod`.**  Callable as `NamespaceManager.extract_local_name(uri)` without an instance.  Handles `#`-fragment URIs (`…#Specimen` → `Specimen`), path-style URIs (`…/MilliM` → `MilliM`), prefixed short forms (`dyn:Specimen` → `Specimen`), and bare local names (pass-through).  Any code that needs the local name of a URI — form labels, validation messages, combo-box display text — should delegate here instead of re-implementing `split('#')[-1]`.
+- **TTL files co-located here** (`DynaMat_core.ttl`, `annotation_vocabulary.ttl`) are data, not code.  The loader is the only Python consumer; every other query / write layer reaches the terms through the loaded graph, never by re-parsing these files.
+- **No per-directory READMEs inside `class_properties/` / `shapes/` / `class_individuals/`** — the TTL-authoring guide lives in `.claude/agents/ontology-semantic-validator.md`, and the top-level `ontology/README.md` carries the "TTL File Organization" section.  This module's README covers only the loader + namespace layer, not the ontology schema itself.
 
 ## See Also
 
-- `src/dynamat/ontology/README.md`
+- `src/dynamat/ontology/README.md` — package-level overview and public API
 - `src/dynamat/ontology/cache/README.md` — sibling module, similar shape
 - `src/dynamat/ontology/manager.py` — primary consumer that glues core, cache, query, and schema together
+- `.claude/agents/ontology-semantic-validator.md` — authoring guide for the TTL files this loader picks up
