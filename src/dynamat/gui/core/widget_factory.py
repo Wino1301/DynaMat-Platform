@@ -1,98 +1,251 @@
-"""Widget factory for ontology-driven form creation.
+"""
+Build PyQt6 form widgets from ontology property metadata.
 
-This module provides centralized widget creation from ontology metadata.
-It maps ontology property types and annotations to appropriate PyQt6 widgets.
+Role
+----
+Centralised widget construction for the ontology-driven form layer.
+Reads a :class:`PropertyMetadata` record — the schema layer's
+description of one ``dyn:`` property — and returns the appropriate
+PyQt6 widget wired with tooltips, constraints, default values, and
+(for object properties) ontology-sourced combo-box entries.  The form
+builder never touches PyQt widgets directly; every widget in the
+platform originates here.
 
-Classes
--------
-WidgetFactory
-    Factory for creating form widgets from property metadata.
+Ontology Terms
+--------------
+None referenced by URI.  Consumes :class:`PropertyMetadata` fields
+sourced from ``dyn:`` property definitions, including
+``dyn:hasWidgetType`` (via the ``suggested_widget_type`` property),
+``qudt:hasQuantityKind`` (via ``quantity_kind``), and ``dyn:hasUnit``
+(via ``default_unit``).  Object-property combo boxes are populated by
+delegating to :meth:`DomainQueries.get_instances_of_class` for the
+property's ``range_class``; the returned payloads conform to
+:class:`dynamat.ontology.types.InstanceResult`.
 
-Widget Type Mapping
--------------------
-The factory determines widget types based on property metadata:
-
-1. Read-only string properties -> QLabel
-2. Measurement properties (has compatible_units) -> QuantityValueWidget
-3. Object properties (data_type=object) -> QComboBox or QListWidget
-4. Boolean properties -> QCheckBox
-5. Integer properties -> QSpinBox
-6. Double properties -> QDoubleSpinBox
-7. Date properties -> QDateEdit
-8. String properties -> QLineEdit (default)
-
-Example
--------
-::
-
-    from dynamat.ontology import OntologyManager
-    from dynamat.gui.core import WidgetFactory
-
-    ontology = OntologyManager()
-    factory = WidgetFactory(ontology)
-
-    # Create single widget
-    widget = factory.create_widget(property_metadata)
-
-    # Create widgets for all properties
-    widgets = factory.create_widgets_for_properties(properties)
+Related Modules
+---------------
+- :mod:`dynamat.gui.core.form_manager` — primary consumer; calls
+  :meth:`WidgetFactory.create_widgets_for_properties` as part of
+  every form build.
+- :mod:`dynamat.ontology.schema.metadata` — source of
+  :class:`PropertyMetadata`; the ``suggested_widget_type`` property
+  is the ultimate authority on widget-type decisions.
+- :mod:`dynamat.ontology.types` — canonical
+  :class:`InstanceResult` shape consumed by object-combo population.
+- :mod:`dynamat.ontology.core.NamespaceManager` — used for
+  local-name URI matching when selecting object-combo defaults.
+- :mod:`dynamat.gui.widgets.base.quantity_value_widget` —
+  :class:`QuantityValueWidget` instantiated for measurement
+  properties.
 """
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional, Any
-from datetime import datetime
+import sys
+from collections import Counter
+from typing import Any, Callable, Dict, List, Tuple, TypedDict
 
 from PyQt6.QtWidgets import (
     QWidget, QLabel, QLineEdit, QTextEdit, QComboBox,
     QSpinBox, QDoubleSpinBox, QDateEdit, QCheckBox,
-    QHBoxLayout, QFrame, QListWidget, QListWidgetItem, QAbstractItemView,
-    QPushButton, QCalendarWidget, QDialog, QVBoxLayout, QDialogButtonBox
+    QFrame, QListWidget, QListWidgetItem, QAbstractItemView,
 )
 from PyQt6.QtCore import Qt, QDate
-from PyQt6.QtGui import QFont
 
-from ...ontology import PropertyMetadata, OntologyManager
+from ...ontology import PropertyMetadata, OntologyManager, InstanceResult
+from ...ontology.core import NamespaceManager
 
 logger = logging.getLogger(__name__)
 
 
-class WidgetFactory:
-    """Centralized factory for creating form widgets from ontology metadata.
+# ============================================================================
+# CONSTANTS
+# ============================================================================
 
-    Handles all widget creation logic, including specialized widgets like
-    unit-value combinations and ontology-based combo boxes. The factory
-    determines the appropriate widget type based on property metadata
-    including data type, compatible units, and suggested widget hints.
+# Window size for the rolling recent-errors buffer returned from
+# get_statistics().  Keeps the snapshot small enough for logs while
+# still surfacing the most recent failures.
+_RECENT_ERRORS_WINDOW: int = 5
+
+# Cap on the _creation_errors log so long-running sessions building
+# many forms cannot leak memory via accumulated error tuples.
+_CREATION_ERRORS_LIMIT: int = 100
+
+# Large-value sentinels for spinboxes that have no user-supplied
+# maximum.  QSpinBox uses the INT32 max; QDoubleSpinBox uses a
+# documented "effectively unbounded" float large enough to exceed
+# every physical measurement the platform records.
+_UNBOUNDED_INT_MAX: int = sys.maxsize if sys.maxsize < 2_147_483_647 else 2_147_483_647
+_UNBOUNDED_DOUBLE_MAX: float = 1e10
+
+
+# ============================================================================
+# STATISTICS TYPES
+# ============================================================================
+
+class WidgetConfigurationStats(TypedDict):
+    """Static factory configuration snapshot."""
+    available_widget_types: List[str]
+    ontology_manager_connected: bool
+
+
+class ComboPopulationStats(TypedDict):
+    """Success / failure / empty counts for object-combo population."""
+    success: int
+    failed: int
+    empty: int
+
+
+class WidgetExecutionStats(TypedDict):
+    """Dynamic per-call tallies for widget creation."""
+    widgets_created: Dict[str, int]
+    total_widgets: int
+    widget_type_determinations: Dict[str, int]
+    combo_population: ComboPopulationStats
+
+
+class WidgetHealthStats(TypedDict):
+    """Derived health indicators."""
+    creation_errors: int
+    combo_success_rate: float
+
+
+class WidgetErrorStats(TypedDict):
+    """Error history and recent-error window."""
+    total_errors: int
+    recent_errors: List[Tuple[str, str]]
+
+
+class WidgetFactoryStatistics(TypedDict):
+    """Top-level :meth:`WidgetFactory.get_statistics` payload."""
+    configuration: WidgetConfigurationStats
+    execution: WidgetExecutionStats
+    health: WidgetHealthStats
+    errors: WidgetErrorStats
+
+
+# ============================================================================
+# WIDGET TYPE RESOLUTION (pure decision logic)
+# ============================================================================
+
+def resolve_widget_type(prop: PropertyMetadata) -> Tuple[str, str]:
+    """
+    Resolve a property's widget type via the factory's priority chain.
+
+    Pure function — no side effects, no stats tracking — so the
+    result can be diffed / unit-tested independently of the factory's
+    instance state.
+
+    Parameters
+    ----------
+    prop : PropertyMetadata
+        Property metadata produced by the schema layer.
+
+    Returns
+    -------
+    tuple[str, str]
+        ``(widget_type, decision_path)``.  ``widget_type`` is one of
+        the keys in :attr:`WidgetFactory.widget_creators`;
+        ``decision_path`` is a short stable label suitable for
+        statistics aggregation.
+
+    Notes
+    -----
+    Priority order:
+
+    1. Read-only string → ``label`` (overrides anything suggested).
+    2. Measurement property (non-empty ``compatible_units``) →
+       ``unit_value``.
+    3. Object property with ``range_class``:
+       functional → ``object_combo``, non-functional →
+       ``object_multi_select``.
+    4. Object property without ``range_class`` → ``combo``
+       (overrides ``suggested_widget_type``, which would emit
+       ``object_combo`` but has no instances to populate it with).
+    5. Fall through to :attr:`PropertyMetadata.suggested_widget_type`
+       — itself a priority resolver that always returns a valid
+       widget-type string (ultimately defaulting to ``line_edit``).
+    """
+    # 1. Read-only string → label
+    if prop.is_read_only and prop.data_type == 'string':
+        return 'label', 'read_only_string->label'
+
+    # 2. Measurement property with QUDT units
+    if prop.compatible_units:
+        return 'unit_value', 'has_compatible_units->unit_value'
+
+    # 3–4. Object properties
+    if prop.data_type == 'object':
+        if prop.range_class:
+            if not prop.is_functional:
+                return 'object_multi_select', 'object_property_non_functional->object_multi_select'
+            return 'object_combo', 'object_property_functional->object_combo'
+        return 'combo', 'object_no_range->combo'
+
+    # 5. Delegate to PropertyMetadata.suggested_widget_type
+    suggested = prop.suggested_widget_type
+    return suggested, f'suggested->{suggested}'
+
+
+# ============================================================================
+# FACTORY
+# ============================================================================
+
+class WidgetFactory:
+    """
+    Build PyQt6 widgets from ontology :class:`PropertyMetadata` records.
+
+    A single factory instance is used for every form in an
+    :class:`OntologyManager` session — it owns the ontology reference
+    for object-combo population and accumulates per-call statistics
+    for health / debugging dashboards.
 
     Parameters
     ----------
     ontology_manager : OntologyManager
-        The ontology manager instance for querying individuals.
+        The session's ontology manager.  Used to query instances of
+        an object property's ``range_class`` when populating
+        ``object_combo`` / ``object_multi_select`` widgets via
+        :meth:`DomainQueries.get_instances_of_class`.
 
     Attributes
     ----------
     ontology_manager : OntologyManager
         Reference to the ontology manager.
-    widget_creators : dict
-        Mapping of widget type names to creator functions.
+    widget_creators : dict[str, Callable[[PropertyMetadata], QWidget]]
+        Widget-type-name → creator-function dispatch table.  The
+        :func:`resolve_widget_type` keys all resolve against this table.
 
-    Example
-    -------
+    Notes
+    -----
+    The factory is *stateful only for diagnostics* — statistics
+    counters track every widget created and every combo population
+    attempt.  Call :meth:`get_statistics` for a structured snapshot.
+    Widget-type resolution itself is a pure function
+    (:func:`resolve_widget_type`) so it can be reused outside the
+    class (e.g. from introspection tools).
+
+    The ``_creation_errors`` log is bounded — once it exceeds
+    :data:`_CREATION_ERRORS_LIMIT` entries the oldest are dropped so
+    long-running sessions cannot leak memory through accumulated
+    failures.
+
+    Examples
+    --------
     ::
 
         factory = WidgetFactory(ontology_manager)
-        widget = factory.create_widget(property_metadata)
-
-        # Get creation statistics
+        widgets = factory.create_widgets_for_properties(
+            class_metadata.properties, parent=form_widget
+        )
         stats = factory.get_statistics()
+        print(f"Created {stats['execution']['total_widgets']} widgets")
     """
 
     def __init__(self, ontology_manager: OntologyManager):
         self.ontology_manager = ontology_manager
 
-        # Widget type mapping
-        self.widget_creators = {
+        self.widget_creators: Dict[str, Callable[[PropertyMetadata], QWidget]] = {
             'label': self._create_label_widget,
             'line_edit': self._create_line_edit_widget,
             'text_area': self._create_text_area_widget,
@@ -103,26 +256,38 @@ class WidgetFactory:
             'double_spinbox': self._create_double_spinbox_widget,
             'checkbox': self._create_checkbox_widget,
             'date': self._create_date_widget,
-            'unit_value': self._create_quantity_value_widget
+            'unit_value': self._create_quantity_value_widget,
         }
 
-        # Statistics tracking (always-on)
-        self._widget_creation_counts = {}  # widget_type -> count
-        self._widget_type_determinations = {}  # decision_path -> count
-        self._creation_errors = []  # List of (property_name, error_message)
-        self._combo_population_stats = {
-            'success': 0,
-            'failed': 0,
-            'empty': 0
-        }
-    
+        # Statistics (always-on)
+        self._widget_creation_counts: Counter[str] = Counter()
+        self._widget_type_determinations: Counter[str] = Counter()
+        self._combo_population: Counter[str] = Counter()
+        self._creation_errors: List[Tuple[str, str]] = []
+
+    # ============================================================================
+    # PUBLIC API
+    # ============================================================================
+
     def create_widget(self, property_metadata: PropertyMetadata) -> QWidget:
         """
-        Create appropriate widget for a property based on its metadata.
+        Create one widget for a property.
+
+        Parameters
+        ----------
+        property_metadata : PropertyMetadata
+            Description of the ontology property.
+
+        Returns
+        -------
+        QWidget
+            The widget instance, ready to be inserted into a layout.
+            Errors during creation are caught and replaced with a
+            styled error :class:`QLabel` so the form still renders.
         """
         try:
-            # Determine widget type using systematic approach
-            widget_type = self._determine_widget_type(property_metadata)
+            widget_type, decision_path = resolve_widget_type(property_metadata)
+            self._widget_type_determinations[decision_path] += 1
 
             logger.debug(
                 f"Creating widget for {property_metadata.name}: "
@@ -130,148 +295,77 @@ class WidgetFactory:
                 f"is_read_only={property_metadata.is_read_only}"
             )
 
-            # Get widget creator function
             creator_func = self.widget_creators.get(widget_type, self._create_line_edit_widget)
-
-            # Create widget
             widget = creator_func(property_metadata)
 
-            # Apply common styling and constraints
             self._apply_common_properties(widget, property_metadata)
-
-            # Track successful creation
-            self._widget_creation_counts[widget_type] = self._widget_creation_counts.get(widget_type, 0) + 1
+            self._widget_creation_counts[widget_type] += 1
 
             return widget
 
         except Exception as e:
             logger.error(f"Failed to create widget for {property_metadata.name}: {e}")
-            # Track error
-            self._creation_errors.append((property_metadata.name, str(e)))
+            self._record_creation_error(property_metadata.name, str(e))
             return self._create_error_widget(f"Error: {str(e)}")
 
-    def _determine_widget_type(self, prop: PropertyMetadata) -> str:
+    def create_widgets_for_properties(
+        self,
+        properties: List[PropertyMetadata],
+        parent: QWidget | None = None,
+    ) -> Dict[str, QWidget]:
         """
-        Determine the appropriate widget type for a property.
+        Create widgets for every property in *properties*.
 
-        Priority order:
-        1. Read-only string properties -> label
-        2. Measurement properties (has compatible_units) -> unit_value
-        3. Object properties (data_type=object, references to individuals) -> object_combo
-        4. Suggested widget type from metadata
-        5. Fallback based on data_type
+        Parameters
+        ----------
+        properties : list[PropertyMetadata]
+            Properties to render.
+        parent : QWidget, optional
+            When given, every created widget has its parent set
+            immediately.  This prevents Qt from garbage-collecting
+            widgets that are not yet in a layout — critical for the
+            two-phase "create widgets, then lay out" build flow.
 
-        Args:
-            prop: Property metadata
-
-        Returns:
-            Widget type string
+        Returns
+        -------
+        dict[str, QWidget]
+            Property URI → widget mapping.  Failed widgets are
+            replaced with error :class:`QLabel` stubs so the returned
+            dict always has one entry per input property.
         """
-        # Priority 1: Read-only string properties should use labels
-        if prop.is_read_only and prop.data_type == 'string':
-            logger.debug(f"{prop.name}: Read-only string property -> label widget")
-            decision_path = "read_only_string->label"
-            self._widget_type_determinations[decision_path] = self._widget_type_determinations.get(decision_path, 0) + 1
-            return 'label'
+        widgets: Dict[str, QWidget] = {}
 
-        # Priority 2: Measurement properties with units (e.g., length, mass, temperature)
-        if hasattr(prop, 'compatible_units') and prop.compatible_units:
-            logger.debug(f"{prop.name}: Measurement property -> unit_value widget")
-            decision_path = "has_compatible_units->unit_value"
-            self._widget_type_determinations[decision_path] = self._widget_type_determinations.get(decision_path, 0) + 1
-            return 'unit_value'
-
-        # Priority 3: Object properties (references to ontology individuals)
-        if prop.data_type == "object":
-            # Check if it has a range_class (specific object type like Material, SpecimenRole)
-            if hasattr(prop, 'range_class') and prop.range_class:
-                # Check if property is functional (single-select) or not (multi-select)
-                if hasattr(prop, 'is_functional') and not prop.is_functional:
-                    logger.debug(f"{prop.name}: Non-functional object property (range: {prop.range_class}) -> object_multi_select widget")
-                    decision_path = "object_property_non_functional->object_multi_select"
-                    self._widget_type_determinations[decision_path] = self._widget_type_determinations.get(decision_path, 0) + 1
-                    return 'object_multi_select'
-                else:
-                    logger.debug(f"{prop.name}: Functional object property (range: {prop.range_class}) -> object_combo widget")
-                    decision_path = "object_property_functional->object_combo"
-                    self._widget_type_determinations[decision_path] = self._widget_type_determinations.get(decision_path, 0) + 1
-                    return 'object_combo'
-            else:
-                logger.debug(f"{prop.name}: Object property (no range) -> combo widget")
-                decision_path = "object_no_range->combo"
-                self._widget_type_determinations[decision_path] = self._widget_type_determinations.get(decision_path, 0) + 1
-                return 'combo'
-
-        # Priority 4: Use suggested widget type from metadata
-        if prop.suggested_widget_type:
-            logger.debug(f"{prop.name}: Using suggested type -> {prop.suggested_widget_type}")
-            decision_path = f"suggested->{prop.suggested_widget_type}"
-            self._widget_type_determinations[decision_path] = self._widget_type_determinations.get(decision_path, 0) + 1
-            return prop.suggested_widget_type
-
-        # Priority 5: Fallback mapping based on data_type
-        type_mapping = {
-            'string': 'line_edit',
-            'integer': 'spinbox',
-            'double': 'double_spinbox',
-            'boolean': 'checkbox',
-            'date': 'date'
-        }
-
-        fallback_type = type_mapping.get(prop.data_type, 'line_edit')
-        logger.debug(f"{prop.name}: Fallback based on data_type={prop.data_type} -> {fallback_type}")
-        decision_path = f"fallback_{prop.data_type}->{fallback_type}"
-        self._widget_type_determinations[decision_path] = self._widget_type_determinations.get(decision_path, 0) + 1
-        return fallback_type
-    
-    def create_widgets_for_properties(self, properties: List[PropertyMetadata], 
-                                     parent: Optional[QWidget] = None) -> Dict[str, QWidget]:
-        """
-        Create widgets for a list of properties.
-        
-        Args:
-            properties: List of property metadata
-            
-        Returns:
-            Dictionary mapping property URIs to widgets
-        """
-        widgets = {}
-    
         for prop in properties:
             try:
                 widget = self.create_widget(prop)
-                
-                # CRITICAL FIX: Set parent immediately to prevent garbage collection
                 if parent:
                     widget.setParent(parent)
-                
                 widgets[prop.uri] = widget
                 logger.debug(f"Created widget for {prop.name} (parent: {widget.parent() is not None})")
-                
+
             except Exception as e:
                 logger.error(f"Failed to create widget for {prop.name}: {e}")
-                # Create error widget with parent
                 error_widget = self._create_error_widget(f"Error: {prop.name}")
                 if parent:
                     error_widget.setParent(parent)
                 widgets[prop.uri] = error_widget
-        
+
         logger.info(f"Created {len(widgets)} widgets (all with proper parents)")
         return widgets
-    
+
     # ============================================================================
     # WIDGET CREATION METHODS
     # ============================================================================
-    
-    def _create_label_widget(self, prop: PropertyMetadata) -> QLabel:
-        """Create a label widget for read-only display."""
-        widget = QLabel()
-        widget.setText("")  # Empty initially, will be filled by dependency manager
 
-        # Style to match QLineEdit appearance
+    def _create_label_widget(self, prop: PropertyMetadata) -> QLabel:
+        """Create a styled QLabel for read-only / derived display fields."""
+        widget = QLabel()
+        widget.setText("")  # Empty initially; populated by the dependency manager.
+
+        # Match QLineEdit appearance for visual consistency inside grouped forms.
         widget.setFrameShape(QFrame.Shape.StyledPanel)
         widget.setFrameShadow(QFrame.Shadow.Sunken)
-        widget.setMinimumHeight(24)  # Match typical line edit height
+        widget.setMinimumHeight(24)
 
         if prop.description:
             widget.setToolTip(prop.description)
@@ -279,407 +373,448 @@ class WidgetFactory:
         return widget
 
     def _create_line_edit_widget(self, prop: PropertyMetadata) -> QLineEdit:
-        """Create a line edit widget."""
+        """Create a single-line text entry with optional max-length and default."""
         widget = QLineEdit()
 
         if prop.description:
             widget.setToolTip(prop.description)
 
-        if hasattr(prop, 'max_length') and prop.max_length:
+        if prop.max_length:
             widget.setMaxLength(prop.max_length)
 
-        if hasattr(prop, 'placeholder') and prop.placeholder:
-            widget.setPlaceholderText(prop.placeholder)
-
-        if hasattr(prop, 'default_value') and prop.default_value is not None:
+        if prop.default_value is not None:
             widget.setText(str(prop.default_value))
 
         return widget
-    
+
     def _create_text_area_widget(self, prop: PropertyMetadata) -> QTextEdit:
-        """Create a text area widget."""
+        """Create a multi-line text area capped at 100px height."""
         widget = QTextEdit()
         widget.setMaximumHeight(100)
-        
+
         if prop.description:
             widget.setToolTip(prop.description)
-        
-        if hasattr(prop, 'placeholder') and prop.placeholder:
-            widget.setPlaceholderText(prop.placeholder)
-        
+
         return widget
-    
+
     def _create_combo_widget(self, prop: PropertyMetadata) -> QComboBox:
-        """Create a combo box widget with valid values."""
+        """Create a non-editable combo populated from ``prop.valid_values``."""
         widget = QComboBox()
         widget.setEditable(False)
-        
+
         if prop.description:
             widget.setToolTip(prop.description)
-        
-        # Add valid values
-        if hasattr(prop, 'valid_values') and prop.valid_values:
+
+        if prop.valid_values:
             for value in prop.valid_values:
                 widget.addItem(value, value)
-        
+
         return widget
-    
+
+    def _fetch_range_instances(self, prop: PropertyMetadata) -> List[InstanceResult]:
+        """
+        Query instances for *prop*'s ``range_class`` and update combo stats.
+
+        Shared helper between the single-select
+        (:meth:`_create_object_combo_widget`) and multi-select
+        (:meth:`_create_multi_select_object_widget`) paths.
+
+        Parameters
+        ----------
+        prop : PropertyMetadata
+            Property with a non-empty ``range_class``.
+
+        Returns
+        -------
+        list[InstanceResult]
+            Instance records with ``uri`` / ``name`` / ``label``.
+            Returns an empty list on query failure; the caller should
+            insert an ``"(Error loading data)"`` placeholder.  Updates
+            :attr:`_combo_population` success / failed / empty
+            counters as a side-effect so the caller does not need to.
+
+        Raises
+        ------
+        RuntimeError
+            Re-raised from domain-query failure.  Caller catches to
+            surface the error-placeholder UI.
+        """
+        try:
+            result = self.ontology_manager.domain_queries.get_instances_of_class(
+                prop.range_class, include_subclasses=True
+            )
+            logger.debug(f"Retrieved {len(result)} instances for {prop.range_class}")
+
+            if result:
+                self._combo_population['success'] += 1
+            else:
+                self._combo_population['empty'] += 1
+
+            return result
+
+        except Exception as e:
+            logger.error(
+                f"Could not load objects for {prop.name} ({prop.range_class}): {e}",
+                exc_info=True,
+            )
+            self._combo_population['failed'] += 1
+            raise
+
     def _create_object_combo_widget(self, prop: PropertyMetadata) -> QComboBox:
-        """Create a combo box for ontology objects."""
+        """
+        Create a combo populated with instances of ``prop.range_class``.
+
+        Includes an empty ``"(Select...)"`` entry for optional fields.
+        Populates display-name text with the URI stored as item data
+        so downstream extraction rehydrates the URI directly.  The
+        shared :meth:`_fetch_range_instances` helper owns the query +
+        combo-population stats accounting.
+
+        Default-value matching goes through
+        :meth:`NamespaceManager.extract_local_name` so a
+        ``dyn:Material_A356`` default resolves against a combo item
+        stored as the full ``https://…#Material_A356`` URI (matches
+        the contract used by
+        :meth:`FormDataHandler._set_combo_box_value`).
+        """
         widget = QComboBox()
         widget.setEditable(False)
 
         if prop.description:
             widget.setToolTip(prop.description)
 
-        # Add empty option for non-required fields
         if not prop.is_required:
             widget.addItem("(Select...)", "")
 
         try:
-            # Query for objects of this type from ontology
-            if hasattr(prop, 'range_class') and prop.range_class:
-                logger.info(f"Creating object combo for {prop.name}, range_class={prop.range_class}")
-
-                # Get all individuals - should return URIs with names
-                result = self.ontology_manager.domain_queries.get_instances_of_class(
-                    prop.range_class,
-                    include_subclasses=True
-                )
-
-                logger.info(f"Retrieved {len(result)} instances for {prop.range_class}")
-
-                for instance in result:
-                    # instance is a dict with 'uri' and 'name'
-                    uri = instance['uri']
-                    display_name = instance['name']
-
-                    # Store URI in data, display name in text
-                    widget.addItem(display_name, uri)
-                    logger.info(f"  Added: '{display_name}' -> '{uri}'")
-
-                logger.info(f"Loaded {widget.count() - 1} items for {prop.name}")
-
-                # Track combo population success
-                if len(result) > 0:
-                    self._combo_population_stats['success'] += 1
-                else:
-                    self._combo_population_stats['empty'] += 1
-
-        except Exception as e:
-            logger.error(f"Could not load objects for {prop.name} ({prop.range_class}): {e}", exc_info=True)
+            if prop.range_class:
+                logger.debug(f"Creating object combo for {prop.name}, range_class={prop.range_class}")
+                for instance in self._fetch_range_instances(prop):
+                    widget.addItem(instance['name'], instance['uri'])
+                logger.debug(f"Loaded {widget.count() - 1} items for {prop.name}")
+        except Exception:
             widget.addItem("(Error loading data)", "")
-            # Track combo population failure
-            self._combo_population_stats['failed'] += 1
 
-        # Apply default value if specified (match by URI stored in item data)
-        if hasattr(prop, 'default_value') and prop.default_value is not None:
-            default_uri = str(prop.default_value)
-            for i in range(widget.count()):
-                item_data = str(widget.itemData(i)) if widget.itemData(i) else ""
-                if item_data == default_uri:
-                    widget.setCurrentIndex(i)
-                    break
+        # Apply default value — exact URI match first, then local-name match.
+        if prop.default_value is not None:
+            self._select_combo_default(widget, str(prop.default_value))
 
         return widget
 
+    def _select_combo_default(self, widget: QComboBox, default_uri: str) -> bool:
+        """
+        Select a combo item matching *default_uri*.
+
+        Parameters
+        ----------
+        widget : QComboBox
+            The populated combo (item data must be URI strings).
+        default_uri : str
+            The default to select.  May be a full URI
+            (``https://…#X``) or a prefixed short form (``dyn:X``).
+
+        Returns
+        -------
+        bool
+            True when a match was found and selected.
+
+        Notes
+        -----
+        Matching strategy (first match wins):
+
+        1. Exact item-data match — fast path for identical URIs.
+        2. Local-name match via
+           :meth:`NamespaceManager.extract_local_name` — handles
+           ``dyn:X`` vs ``https://…#X`` round-tripping.  Mirrors the
+           contract in :meth:`FormDataHandler._set_combo_box_value`.
+        """
+        # 1. Exact URI match
+        for i in range(widget.count()):
+            item_data = widget.itemData(i)
+            if item_data and str(item_data) == default_uri:
+                widget.setCurrentIndex(i)
+                return True
+
+        # 2. Local-name match
+        default_local = NamespaceManager.extract_local_name(default_uri)
+        for i in range(widget.count()):
+            item_data = widget.itemData(i)
+            if item_data and NamespaceManager.extract_local_name(str(item_data)) == default_local:
+                widget.setCurrentIndex(i)
+                return True
+
+        return False
+
     def _create_multi_select_object_widget(self, prop: PropertyMetadata) -> QListWidget:
-        """Create a multi-select list widget for non-functional object properties."""
+        """Create a multi-select list for non-functional object properties (height capped ~5 rows)."""
         widget = QListWidget()
         widget.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
-        widget.setMaximumHeight(120)  # Limit height to show ~5 items
+        widget.setMaximumHeight(120)
 
         if prop.description:
             widget.setToolTip(prop.description)
 
         try:
-            # Query for objects of this type from ontology
-            if hasattr(prop, 'range_class') and prop.range_class:
-                logger.info(f"Creating multi-select list for {prop.name}, range_class={prop.range_class}")
-
-                # Get all individuals - should return URIs with names
-                result = self.ontology_manager.domain_queries.get_instances_of_class(
-                    prop.range_class,
-                    include_subclasses=True
-                )
-
-                logger.info(f"Retrieved {len(result)} instances for {prop.range_class}")
-
-                for instance in result:
-                    # instance is a dict with 'uri' and 'name'
-                    uri = instance['uri']
-                    display_name = instance['name']
-
-                    # Create list item with display name and store URI in data
-                    item = QListWidgetItem(display_name)
-                    item.setData(Qt.ItemDataRole.UserRole, uri)
+            if prop.range_class:
+                logger.debug(f"Creating multi-select list for {prop.name}, range_class={prop.range_class}")
+                for instance in self._fetch_range_instances(prop):
+                    item = QListWidgetItem(instance['name'])
+                    item.setData(Qt.ItemDataRole.UserRole, instance['uri'])
                     widget.addItem(item)
-                    logger.info(f"  Added: '{display_name}' -> '{uri}'")
-
-                logger.info(f"Loaded {widget.count()} items for {prop.name}")
-
-                # Track combo population success
-                if len(result) > 0:
-                    self._combo_population_stats['success'] += 1
-                else:
-                    self._combo_population_stats['empty'] += 1
-
-        except Exception as e:
-            logger.error(f"Could not load objects for {prop.name} ({prop.range_class}): {e}", exc_info=True)
+                logger.debug(f"Loaded {widget.count()} items for {prop.name}")
+        except Exception:
             error_item = QListWidgetItem("(Error loading data)")
             error_item.setData(Qt.ItemDataRole.UserRole, "")
             widget.addItem(error_item)
-            # Track combo population failure
-            self._combo_population_stats['failed'] += 1
 
         return widget
 
     def _create_spinbox_widget(self, prop: PropertyMetadata) -> QSpinBox:
-        """Create an integer spin box widget."""
+        """Create an integer spin box with min/max/default from metadata."""
         widget = QSpinBox()
-        widget.setMinimum(0)  # Default to 0 minimum (measurements are non-negative)
-        widget.setMaximum(2147483647)
-        widget.setValue(0)  # Default value
+        widget.setMinimum(0)  # Measurements are non-negative by default.
+        widget.setMaximum(_UNBOUNDED_INT_MAX)
+        widget.setValue(0)
 
         if prop.description:
             widget.setToolTip(prop.description)
 
-        if hasattr(prop, 'min_value') and prop.min_value is not None:
+        if prop.min_value is not None:
             widget.setMinimum(int(prop.min_value))
 
-        if hasattr(prop, 'max_value') and prop.max_value is not None:
+        if prop.max_value is not None:
             widget.setMaximum(int(prop.max_value))
 
-        if hasattr(prop, 'default_value') and prop.default_value is not None:
+        if prop.default_value is not None:
             widget.setValue(int(prop.default_value))
 
         return widget
-    
+
     def _create_double_spinbox_widget(self, prop: PropertyMetadata) -> QDoubleSpinBox:
-        """Create a double spin box widget."""
+        """Create a 6-decimal double spin box with min/max/default from metadata."""
         widget = QDoubleSpinBox()
-        widget.setMinimum(0.0)  # Default to 0 minimum (measurements are non-negative)
-        widget.setMaximum(1e10)
+        widget.setMinimum(0.0)
+        widget.setMaximum(_UNBOUNDED_DOUBLE_MAX)
         widget.setDecimals(6)
         widget.setSingleStep(0.1)
-        widget.setValue(0.0)  # Default value
+        widget.setValue(0.0)
 
         if prop.description:
             widget.setToolTip(prop.description)
 
-        if hasattr(prop, 'min_value') and prop.min_value is not None:
+        if prop.min_value is not None:
             widget.setMinimum(float(prop.min_value))
 
-        if hasattr(prop, 'max_value') and prop.max_value is not None:
+        if prop.max_value is not None:
             widget.setMaximum(float(prop.max_value))
 
-        if hasattr(prop, 'default_value') and prop.default_value is not None:
+        if prop.default_value is not None:
             widget.setValue(float(prop.default_value))
 
         return widget
-    
+
     def _create_checkbox_widget(self, prop: PropertyMetadata) -> QCheckBox:
-        """Create a checkbox widget."""
+        """Create a checkbox, defaulting to ``prop.default_value`` when provided."""
         widget = QCheckBox()
-        
+
         if prop.description:
             widget.setToolTip(prop.description)
-        
-        if hasattr(prop, 'default_value') and prop.default_value is not None:
+
+        if prop.default_value is not None:
             widget.setChecked(bool(prop.default_value))
-        
+
         return widget
-    
+
     def _create_date_widget(self, prop: PropertyMetadata) -> QDateEdit:
-        """Create a date edit widget."""
+        """Create a calendar-popup date edit defaulting to today."""
         widget = QDateEdit()
         widget.setCalendarPopup(True)
-        widget.setDate(QDate.currentDate())  # Default to today
+        widget.setDate(QDate.currentDate())
 
         if prop.description:
             widget.setToolTip(prop.description)
 
         return widget
-    
+
     def _create_quantity_value_widget(self, prop: PropertyMetadata) -> QWidget:
-        """Create a QuantityValue widget for measurement properties."""
+        """
+        Create a :class:`QuantityValueWidget` for measurement properties.
+
+        Notes
+        -----
+        The import is deferred to method-call time to preserve the
+        current package load order.  ``gui.core`` loads before
+        ``gui.widgets`` in :mod:`dynamat.gui` — a top-level import
+        here would force the entire widgets subpackage (including
+        ``validation_results_dialog`` which in turn imports
+        :mod:`dynamat.gui.core.form_validator`) to load partway
+        through ``gui.core`` loading.  The lazy import keeps the
+        ordering invariant intact.
+
+        Falls back to a plain double spin box when the property has
+        no compatible units — this only happens for misconfigured
+        ontology properties, but the fallback keeps the form
+        rendering instead of crashing.
+        """
         try:
-            # Import here to avoid circular imports
             from ..widgets.base.quantity_value_widget import QuantityValueWidget
 
-            # Get compatible units from the property
-            compatible_units = getattr(prop, 'compatible_units', [])
-            default_unit = getattr(prop, 'default_unit', None)
+            compatible_units = prop.compatible_units or []
+            default_unit = prop.default_unit
 
             if not compatible_units:
                 logger.warning(f"No compatible units for {prop.name}, falling back to double spinbox")
                 return self._create_double_spinbox_widget(prop)
 
-            # Create QuantityValue widget
             widget = QuantityValueWidget(
                 default_unit=default_unit,
                 available_units=compatible_units,
                 property_uri=prop.uri,
-                quantity_kind=getattr(prop, 'quantity_kind', None),
-                show_uncertainty=True
+                quantity_kind=prop.quantity_kind,
+                show_uncertainty=True,
             )
 
-            # Set tooltip if description available
             if prop.description:
                 widget.setToolTip(prop.description)
 
-            # Set validation constraints if available
-            if hasattr(prop, 'min_value') and prop.min_value is not None:
+            if prop.min_value is not None:
                 widget.setMinimum(prop.min_value)
-            if hasattr(prop, 'max_value') and prop.max_value is not None:
+            if prop.max_value is not None:
                 widget.setMaximum(prop.max_value)
 
             return widget
-            
+
         except Exception as e:
             logger.error(f"Failed to create unit value widget for {prop.name}: {e}")
             return self._create_double_spinbox_widget(prop)
-    
+
     def _create_error_widget(self, error_message: str) -> QLabel:
-        """Create an error display widget."""
+        """Create a red italicised QLabel carrying an error message."""
         widget = QLabel(error_message)
         widget.setStyleSheet("color: red; font-style: italic;")
         return widget
-    
+
     # ============================================================================
     # UTILITY METHODS
     # ============================================================================
-    
-    def _apply_common_properties(self, widget: QWidget, prop: PropertyMetadata):
-        """Apply common properties to all widgets."""
-        # Set minimum width for consistency
+
+    def _apply_common_properties(self, widget: QWidget, prop: PropertyMetadata) -> None:
+        """
+        Apply cross-widget styling: minimum width, required-field border, read-only mode.
+
+        Parameters
+        ----------
+        widget : QWidget
+            The freshly created widget.
+        prop : PropertyMetadata
+            Property metadata; ``is_required`` drives the orange left
+            border, ``is_read_only`` drives per-widget-type read-only
+            handling (``setReadOnly`` when available — which now
+            includes :class:`QuantityValueWidget` via the compound
+            setReadOnly cascade added in commit 02be5bc —, disabled
+            focus on combo boxes, natural read-only for QLabel).
+
+        Notes
+        -----
+        The required-field stylesheet is composed cleanly: when the
+        widget has no prior stylesheet we skip the leading separator
+        so the resulting CSS string starts with the border rule
+        directly.  When a prior stylesheet exists (e.g. the red /
+        italic styling of an error widget, though those bypass this
+        method) the new rule is concatenated with a single ``; ``.
+        """
         widget.setMinimumWidth(120)
 
-        # Mark required fields visually
         if prop.is_required:
-            current_style = widget.styleSheet()
-            widget.setStyleSheet(f"{current_style}; border-left: 3px solid orange;")
+            current_style = widget.styleSheet().strip().rstrip(';').strip()
+            required_rule = "border-left: 3px solid orange;"
+            widget.setStyleSheet(
+                f"{current_style}; {required_rule}" if current_style else required_rule
+            )
 
-        # Apply read-only mode if specified
         if prop.is_read_only:
-            logger.info(f"Applying read-only mode to {prop.name} (widget type: {type(widget).__name__})")
+            logger.debug(f"Applying read-only mode to {prop.name} (widget type: {type(widget).__name__})")
 
-            # Different widgets have different methods for read-only
             if isinstance(widget, QLabel):
-                # QLabel is naturally read-only, no action needed
-                logger.info(f"QLabel {prop.name} is naturally read-only")
+                # QLabel is naturally read-only.
+                logger.debug(f"QLabel {prop.name} is naturally read-only")
             elif hasattr(widget, 'setReadOnly'):
-                # Best option: proper read-only mode (allows programmatic updates)
                 widget.setReadOnly(True)
-                logger.info(f"Set {prop.name} to read-only using setReadOnly()")
+                logger.debug(f"Set {prop.name} to read-only using setReadOnly()")
             elif isinstance(widget, QComboBox):
-                # QComboBox doesn't have setReadOnly, but we can make it non-editable
-                # and prevent user interaction while still allowing programmatic updates
+                # QComboBox has no setReadOnly — make it non-interactive while still
+                # allowing programmatic updates from the dependency engine.
                 widget.setEditable(False)
                 widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                logger.info(f"Set QComboBox {prop.name} to non-interactive mode")
+                logger.debug(f"Set QComboBox {prop.name} to non-interactive mode")
             else:
                 logger.warning(f"Widget {type(widget).__name__} doesn't support read-only mode directly")
-        
-    def _get_objects_for_class(self, class_uri: str) -> List[Dict[str, Any]]:
-        """Get instances of a class from the ontology."""
-        try:
-            logger.debug(f"Getting objects for class: {class_uri}")
-            
-            # Use domain_queries for ALL classes (including Material)
-            if hasattr(self.ontology_manager, 'domain_queries'):
-                instances = self.ontology_manager.domain_queries.get_instances_of_class(
-                    class_uri, 
-                    include_subclasses=True
-                )
-                logger.debug(f"  Received {len(instances)} instances")
-                
-                for i, inst in enumerate(instances[:3]):
-                    logger.debug(f"    Instance {i}: {inst}")
-                
-                return instances
-            
-            # FALLBACK: Use legacy get_all_individuals (returns list of URI strings)
-            elif hasattr(self.ontology_manager, 'get_all_individuals'):
-                logger.debug("  Using legacy get_all_individuals")
-                uri_list = self.ontology_manager.get_all_individuals(class_uri, include_subclasses=True)
-                
-                # Convert URI strings to dict format
-                instances = []
-                for uri in uri_list:
-                    display_name = uri.split('#')[-1].replace('_', ' ')
-                    instances.append({
-                        'uri': uri,
-                        'name': display_name,
-                        'label': ''
-                    })
-                
-                logger.debug(f"  Converted {len(instances)} URIs to instances")
-                return instances
-            else:
-                logger.error("OntologyManager has no domain_queries or get_all_individuals")
-                return []
-                
-        except Exception as e:
-            logger.error(f"Failed to get objects for class {class_uri}: {e}", exc_info=True)
-            return []
-    
-    def _extract_local_name(self, uri: str) -> str:
-        """Extract local name from URI."""
-        if not uri:
-            return "Unknown"
-        return uri.split('#')[-1].split('/')[-1].replace('_', ' ')
+
+    def _record_creation_error(self, prop_name: str, message: str) -> None:
+        """
+        Append a creation error, trimming the log to :data:`_CREATION_ERRORS_LIMIT`.
+
+        Bounded-buffer behaviour keeps long-running sessions from
+        leaking memory through accumulated per-form error tuples.
+        """
+        self._creation_errors.append((prop_name, message))
+        if len(self._creation_errors) > _CREATION_ERRORS_LIMIT:
+            # Drop the oldest overflow entries in one slice.
+            self._creation_errors = self._creation_errors[-_CREATION_ERRORS_LIMIT:]
 
     # ============================================================================
     # STATISTICS METHODS
     # ============================================================================
 
-    def get_statistics(self) -> Dict[str, Any]:
+    def get_statistics(self) -> WidgetFactoryStatistics:
         """
-        Get comprehensive widget factory statistics for testing and debugging.
+        Return a structured statistics snapshot for debugging and dashboards.
 
-        Returns:
-            Dictionary with statistics categories:
-            - configuration: Component setup state
-            - execution: Widget creation statistics
-            - health: Component health indicators
-            - errors: Error tracking
+        Returns
+        -------
+        WidgetFactoryStatistics
+            Nested dict with ``configuration`` / ``execution`` /
+            ``health`` / ``errors`` sections.  The ``combo_success_rate``
+            in ``health`` is the fraction of combo-populations that
+            returned non-empty results.  The ``recent_errors`` field
+            holds at most :data:`_RECENT_ERRORS_WINDOW` entries.
+
+        Notes
+        -----
+        Mirrors the shape of
+        :class:`dynamat.ontology.core.ontology_loader.LoaderStatistics`
+        so consumers can branch on a stable schema.
         """
+        combo_total = (self._combo_population['success']
+                       + self._combo_population['failed']
+                       + self._combo_population['empty'])
+        combo_rate = (self._combo_population['success'] / combo_total) if combo_total > 0 else 0.0
+
         return {
             'configuration': {
                 'available_widget_types': list(self.widget_creators.keys()),
-                'ontology_manager_connected': self.ontology_manager is not None
+                'ontology_manager_connected': self.ontology_manager is not None,
             },
             'execution': {
                 'widgets_created': dict(self._widget_creation_counts),
                 'total_widgets': sum(self._widget_creation_counts.values()),
                 'widget_type_determinations': dict(self._widget_type_determinations),
-                'combo_population': self._combo_population_stats.copy()
+                'combo_population': {
+                    'success': self._combo_population['success'],
+                    'failed': self._combo_population['failed'],
+                    'empty': self._combo_population['empty'],
+                },
             },
             'health': {
                 'creation_errors': len(self._creation_errors),
-                'combo_success_rate': (
-                    self._combo_population_stats['success'] /
-                    (self._combo_population_stats['success'] +
-                     self._combo_population_stats['failed'] +
-                     self._combo_population_stats['empty'])
-                    if (self._combo_population_stats['success'] +
-                        self._combo_population_stats['failed'] +
-                        self._combo_population_stats['empty']) > 0
-                    else 0.0
-                )
+                'combo_success_rate': combo_rate,
             },
             'errors': {
                 'total_errors': len(self._creation_errors),
-                'recent_errors': self._creation_errors[-5:] if self._creation_errors else []
-            }
+                'recent_errors': self._creation_errors[-_RECENT_ERRORS_WINDOW:],
+            },
         }
 
     def get_widget_type_coverage(self) -> Dict[str, int]:
-        """
-        Get coverage of widget types actually created.
-
-        Returns:
-            Dictionary mapping widget types to creation counts
-        """
+        """Return widget-type-name → creation-count for widgets actually produced."""
         return dict(self._widget_creation_counts)
