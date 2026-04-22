@@ -787,6 +787,86 @@ class FormDataHandler:
         return False
 
     # ============================================================================
+    # WIDGET RESET
+    # ============================================================================
+
+    def reset_widget_value(self, widget: QWidget) -> bool:
+        """
+        Reset *widget* to its default / empty state.
+
+        Parameters
+        ----------
+        widget : QWidget
+            The widget to reset.  Handles every widget type the factory
+            produces plus the compound :class:`QuantityValueWidget`.
+
+        Returns
+        -------
+        bool
+            True when the reset was applied (including the no-op case
+            of a QListWidget with no selection).  False when the widget
+            type is unknown.
+
+        Notes
+        -----
+        Per-widget semantics:
+
+        - :class:`QLabel`, :class:`QLineEdit`, :class:`QTextEdit` —
+          empty text.
+        - :class:`QSpinBox`, :class:`QDoubleSpinBox` — numeric value
+          reset to the widget's ``minimum()`` (respects any
+          ontology-driven lower bound).
+        - :class:`QComboBox` — index 0 when the combo has any items
+          (first entry is typically the ``"(Select...)"`` placeholder
+          for non-required object combos).
+        - :class:`QListWidget` — selection cleared.
+        - :class:`QCheckBox` — unchecked.
+        - :class:`QDateEdit` — today's date.
+        - :class:`QuantityValueWidget` — delegates to its
+          :meth:`QuantityValueWidget.clear` (zeros value + uncertainty,
+          resets unit combo to index 0).
+
+        Unlike ``set_widget_value(widget, "")``, which silently fails
+        for spinboxes / checkboxes / dates, this method restores the
+        widget to a clean submit-nothing state so form clears and
+        resets leave no stale data behind.
+        """
+        try:
+            if self._is_quantity_value_widget(widget):
+                widget.clear()
+                return True
+
+            if isinstance(widget, (QLineEdit, QLabel)):
+                widget.setText("")
+                return True
+            if isinstance(widget, QTextEdit):
+                widget.setPlainText("")
+                return True
+            if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+                widget.setValue(widget.minimum())
+                return True
+            if isinstance(widget, QComboBox):
+                if widget.count() > 0:
+                    widget.setCurrentIndex(0)
+                return True
+            if isinstance(widget, QListWidget):
+                widget.clearSelection()
+                return True
+            if isinstance(widget, QCheckBox):
+                widget.setChecked(False)
+                return True
+            if isinstance(widget, QDateEdit):
+                widget.setDate(QDate.currentDate())
+                return True
+
+            logger.warning(f"No reset handler for widget type: {type(widget).__name__}")
+            return False
+
+        except Exception as e:
+            logger.error(f"Error resetting {type(widget).__name__}: {e}")
+            return False
+
+    # ============================================================================
     # HELPER METHODS
     # ============================================================================
 
