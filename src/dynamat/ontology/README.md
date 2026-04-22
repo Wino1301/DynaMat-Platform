@@ -338,6 +338,8 @@ Three cache layers — all invalidated by `manager.reload_ontology()` / `manager
 
 Inspect via `manager.get_statistics()` — `execution.cache_operations` carries hit ratios and per-cache sizes.
 
+Downstream GUI components (`FormManager` form and metadata caches, and any future per-component cache) track staleness via `manager.reload_count` — an integer sentinel that bumps on every `reload_ontology()` call.  A consumer snapshots the value when it last populated its cache; on the next read, comparing the snapshot to the current `reload_count` tells it whether the ontology moved under it and a local invalidation is needed.  No observer pattern; no registration — the sentinel is the invalidation contract.
+
 **Best practices:**
 1. Construct `OntologyManager` once per process; reuse.
 2. Use `DomainQueries` / `InstanceQueryBuilder` over hand-rolled SPARQL.

@@ -95,6 +95,15 @@ class OntologyManager:
         High-level domain-query API (individuals, classes, SHPB series).
     gui_schema_builder : GUISchemaBuilder
         Builds :class:`ClassMetadata` payloads for form construction.
+    reload_count : int
+        Monotonically increasing sentinel bumped by every call to
+        :meth:`reload_ontology`.  Downstream components that hold their
+        own caches (e.g. :class:`dynamat.gui.core.FormManager`'s form
+        and metadata caches) compare the current value to a snapshot
+        and invalidate locally when the counter has moved — complements
+        the explicit ``self.cache.clear_all_caches()`` /
+        ``self.sparql_executor.clear_cache()`` calls used for the
+        directly-owned caches.  Starts at ``0`` after the initial load.
     """
 
     def __init__(self, ontology_dir: Path | None = None):
@@ -103,6 +112,7 @@ class OntologyManager:
             ontology_dir = Path(__file__).parent
 
         self.ontology_dir = Path(ontology_dir)
+        self.reload_count: int = 0
 
         # Initialize components that don't need the loaded graph yet
         self.loader = OntologyLoader(self.ontology_dir)
@@ -419,7 +429,11 @@ class OntologyManager:
 
         Clears the metadata cache and the SPARQL executor's query cache
         before re-running :meth:`_initialize`, so the next query hits a
-        fresh graph with no stale memoisation.
+        fresh graph with no stale memoisation.  Increments
+        :attr:`reload_count` after the reload completes so sibling
+        caches (e.g. :class:`dynamat.gui.core.FormManager`'s form
+        cache) can detect staleness lazily by comparing the current
+        sentinel to their own snapshot.
         """
         logger.info("Reloading ontology...")
 
@@ -430,7 +444,8 @@ class OntologyManager:
         # Reload ontology
         self._initialize()
 
-        logger.info("Ontology reloaded successfully")
+        self.reload_count += 1
+        logger.info(f"Ontology reloaded successfully (reload_count={self.reload_count})")
 
     def clear_caches(self):
         """
