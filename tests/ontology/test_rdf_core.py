@@ -356,3 +356,67 @@ class TestCreateInstanceUri:
         uri = rdf_core.create_instance_uri("DYNML-A356-00001")
         assert "DYNML_A356_00001" in uri
         assert "-" not in uri.split("#")[-1]
+
+    def test_returns_uriref(self):
+        uri = rdf_core.create_instance_uri("SPECIMEN_1")
+        assert isinstance(uri, URIRef)
+
+
+# ── remove_bnode_tree ─────────────────────────────────────────
+
+class TestRemoveBnodeTree:
+    def test_removes_flat_bnode(self):
+        graph = Graph()
+        subj = URIRef(DYN['Specimen_1'])
+        prop = URIRef(DYN['hasOriginalLength'])
+        bn = BNode()
+        graph.add((subj, prop, bn))
+        graph.add((bn, RDF.type, QUDT.QuantityValue))
+        graph.add((bn, QUDT.numericValue, Literal(10.0, datatype=XSD.double)))
+        graph.add((bn, QUDT.unit, UNIT.MilliM))
+
+        rdf_core.remove_bnode_tree(graph, bn)
+
+        # BNode's own triples are gone
+        assert len(list(graph.triples((bn, None, None)))) == 0
+        # Parent edge is NOT removed by remove_bnode_tree (caller's job)
+        assert (subj, prop, bn) in graph
+
+    def test_removes_nested_bnodes(self):
+        graph = Graph()
+        outer = BNode()
+        inner = BNode()
+        graph.add((outer, RDF.type, QUDT.QuantityValue))
+        graph.add((outer, QUDT.unit, inner))
+        graph.add((inner, RDF.type, URIRef(DYN['CustomUnit'])))
+        graph.add((inner, URIRef(DYN['label']), Literal("mm")))
+
+        rdf_core.remove_bnode_tree(graph, outer)
+
+        assert len(list(graph.triples((outer, None, None)))) == 0
+        assert len(list(graph.triples((inner, None, None)))) == 0
+
+    def test_noop_when_bnode_absent(self):
+        graph = Graph()
+        graph.add((URIRef(DYN['A']), RDF.type, URIRef(DYN['Thing'])))
+        ghost = BNode()
+
+        rdf_core.remove_bnode_tree(graph, ghost)
+
+        assert len(graph) == 1  # unrelated triple untouched
+
+    def test_leaves_sibling_bnodes_alone(self):
+        graph = Graph()
+        subj = URIRef(DYN['Specimen_1'])
+        prop = URIRef(DYN['hasOriginalLength'])
+        target = BNode()
+        sibling = BNode()
+        graph.add((subj, prop, target))
+        graph.add((subj, prop, sibling))
+        graph.add((target, QUDT.numericValue, Literal(10.0, datatype=XSD.double)))
+        graph.add((sibling, QUDT.numericValue, Literal(99.0, datatype=XSD.double)))
+
+        rdf_core.remove_bnode_tree(graph, target)
+
+        assert len(list(graph.triples((target, None, None)))) == 0
+        assert len(list(graph.triples((sibling, None, None)))) == 1

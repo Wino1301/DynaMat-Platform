@@ -1,33 +1,95 @@
-"""Core RDF plumbing for converting Python/GUI values to RDF triples.
-
-Single source of truth for:
-- Namespace setup on graphs
-- Prefixed URI resolution (NamespaceManager-driven)
-- Python value → RDF Literal/URIRef conversion
-- Dict type classification (measurement, bounds, quality, etc.)
-- QuantityValue / Bounds / DQV BNode creation
-- Graph serialization with numeric datatype post-processing
-- SHACL validation graph construction
-- Unified value dispatch (add_value_to_graph)
 """
+Shared RDF plumbing for converting GUI/Python values into TTL triples.
+
+Role
+----
+Single source of truth for the low-level mechanics of turning form data
+into RDF.  Every writer in :mod:`dynamat.gui.parsers`
+(:class:`InstanceWriter`, :class:`IndividualWriter`) delegates URI
+resolution, scalar value coercion, :class:`qudt:QuantityValue` blank
+nodes, DQV/Bounds BNodes, graph serialisation, and SHACL validation
+graph construction to the helpers defined here.  Centralising the
+plumbing keeps the two workflow layers thin and guarantees that
+specimen, test, and catalog TTLs speak the same dialect.
+
+Ontology Terms
+--------------
+- ``qudt:QuantityValue`` — blank-node pattern for every measurement;
+  built by :func:`create_quantity_value`.
+- ``qudt:numericValue``, ``qudt:unit``, ``qudt:hasQuantityKind``,
+  ``qudt:standardUncertainty``, ``qudt:lowerBound``, ``qudt:upperBound``
+  — predicates on the QV / Bounds BNodes.
+- ``dyn:hasUnit`` — property annotation used to normalise a user-entered
+  measurement to the canonical storage unit.
+- ``dqv:QualityMeasurement``, ``dqv:Metric``, ``dqv:isMeasurementOf``,
+  ``dqv:value``, ``dqv:computedOn`` — DQV pattern built by
+  :func:`create_quality_measurement`.
+- ``dqv:QualityCertificate``, ``oa:hasTarget``, ``oa:hasBody``,
+  ``oa:motivatedBy`` — annotation pattern built by
+  :func:`create_quality_certificate`.
+- ``dce:source``, ``prov:wasGeneratedBy`` — provenance predicates
+  optionally attached to QV blank nodes.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.parsers.instance_writer` — consumes
+  :func:`add_value_to_graph`, :func:`save_graph`,
+  :func:`build_validation_graph`, and all BNode builders.
+- :mod:`dynamat.gui.parsers.individual_writer` — same consumers plus
+  :func:`remove_bnode_tree` for append-mode edits.
+- :mod:`dynamat.ontology.core.namespace_manager` — supplies the
+  :class:`NamespaceManager` passed through every helper for prefix
+  resolution.
+- :mod:`dynamat.ontology.qudt.qudt_converter` — backs the cached
+  :func:`_get_qv_converter` used to normalise QV values to each
+  property's ``dyn:hasUnit``.
+- :mod:`dynamat.ontology.types` — source of :class:`QuantityValueDict`,
+  the input shape accepted by :func:`create_quantity_value`.
+- :mod:`dynamat.ontology.query.instance_query_builder` — reader
+  counterpart that produces the same :class:`QuantityValueDict` shape
+  these writers consume.
+
+Notes
+-----
+- The ``_FALLBACK_NS`` dict exists only for callers that hand a
+  ``None`` namespace manager (standalone scripts, unit tests).
+  Production paths always pass the platform-wide ``NamespaceManager``.
+- ``_qv_converter`` is a process-wide lazy singleton — the first
+  :func:`create_quantity_value` call with a unit mismatch pays the
+  load cost of :class:`QUDTManager`, subsequent calls hit the cache.
+- :func:`save_graph` post-processes the rdflib Turtle output with a
+  regex to annotate bare decimal literals with ``^^xsd:double``.  This
+  is a workaround for rdflib emitting ``xsd:decimal`` by default — the
+  downstream SHACL shapes and numeric-column loaders expect
+  ``xsd:double``.  Inputs built via :class:`Literal` with an explicit
+  datatype bypass this path.
+"""
+
+from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, date
+from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import TYPE_CHECKING, Any
 
-from rdflib import Graph, URIRef, Literal, Namespace, BNode
-from rdflib.namespace import RDF, RDFS, OWL, XSD
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.namespace import OWL, RDF, RDFS, XSD
+
+from ...ontology.types import QuantityValueDict
+
+if TYPE_CHECKING:
+    from ...ontology.core.namespace_manager import NamespaceManager
 
 logger = logging.getLogger(__name__)
 
-# Cached QUDTConverter for QuantityValue normalization at write time.
+# Cached QUDTConverter for QuantityValue normalisation at write time.
+# Lazily built on first normalisation call; see module Notes.
 _qv_converter = None
 
 
 def _get_qv_converter():
-    """Return a cached QUDTConverter for QV unit normalization."""
+    """Return a cached :class:`QUDTConverter` for QV unit normalisation."""
     global _qv_converter
     if _qv_converter is None:
         from dynamat.ontology.qudt import QUDTConverter, QUDTManager
@@ -39,7 +101,7 @@ def _get_qv_converter():
 
 # ──────────────────── Fallback Namespaces ─────────────────────
 # Used when no NamespaceManager is available (tests, standalone scripts).
-_FALLBACK_NS = {
+_FALLBACK_NS: dict[str, Namespace] = {
     'dyn': Namespace("https://dynamat.utep.edu/ontology#"),
     'gui': Namespace("https://dynamat.utep.edu/ontology/gui#"),
     'qudt': Namespace("http://qudt.org/schema/qudt/"),
@@ -53,8 +115,8 @@ _FALLBACK_NS = {
 }
 
 
-def _ns(prefix: str, ns_manager=None) -> Namespace:
-    """Return a Namespace for *prefix*, preferring ns_manager when available."""
+def _ns(prefix: str, ns_manager: NamespaceManager | None = None) -> Namespace:
+    """Return a :class:`Namespace` for *prefix*, preferring *ns_manager*."""
     if ns_manager is not None:
         try:
             return ns_manager.get_namespace(prefix)
@@ -63,37 +125,77 @@ def _ns(prefix: str, ns_manager=None) -> Namespace:
     return _FALLBACK_NS.get(prefix, Namespace("https://dynamat.utep.edu/ontology#"))
 
 
+def _known_prefixes(ns_manager: NamespaceManager | None) -> set[str]:
+    """Return the set of registered prefix strings."""
+    if ns_manager is not None:
+        return set(ns_manager.namespaces.keys())
+    return set(_FALLBACK_NS.keys())
+
+
+def _looks_like_prefixed_uri(value: str, ns_manager: NamespaceManager | None) -> bool:
+    """Return ``True`` iff *value* is a full URL or a ``prefix:local`` form."""
+    if value.startswith(("http://", "https://")):
+        return True
+    if ":" not in value:
+        return False
+    prefix = value.split(":", 1)[0]
+    return prefix in _known_prefixes(ns_manager)
+
+
 # ──────────────────── Namespace Setup ─────────────────────────
 
-def setup_namespaces(graph: Graph, ns_manager=None) -> None:
-    """Bind all standard namespaces to *graph*.
-
-    Delegates to ``ns_manager.setup_graph_namespaces()`` when available,
-    otherwise binds using the fallback dict.
+def setup_namespaces(graph: Graph, ns_manager: NamespaceManager | None = None) -> None:
     """
-    if ns_manager is not None and hasattr(ns_manager, 'setup_graph_namespaces'):
+    Bind every registered prefix onto *graph*.
+
+    Delegates to :meth:`NamespaceManager.setup_graph_namespaces` when
+    a manager is supplied; otherwise binds the fallback prefix set.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph to bind prefixes onto.
+    ns_manager : NamespaceManager, optional
+        Platform-wide namespace registry.  Pass ``None`` only in
+        standalone scripts or tests.
+    """
+    if ns_manager is not None:
         ns_manager.setup_graph_namespaces(graph)
-    else:
-        for prefix, ns in _FALLBACK_NS.items():
-            graph.bind(prefix, ns)
-        graph.bind("rdf", RDF)
-        graph.bind("rdfs", RDFS)
-        graph.bind("owl", OWL)
-        graph.bind("xsd", XSD)
+        return
+    for prefix, ns in _FALLBACK_NS.items():
+        graph.bind(prefix, ns)
+    graph.bind("rdf", RDF)
+    graph.bind("rdfs", RDFS)
+    graph.bind("owl", OWL)
+    graph.bind("xsd", XSD)
 
 
 # ──────────────────── URI Resolution ──────────────────────────
 
-def resolve_uri(uri_string: str, ns_manager=None) -> URIRef:
-    """Resolve a prefixed or full URI string to a URIRef.
-
-    Delegates to ``ns_manager.resolve_prefixed_uri()`` when available,
-    otherwise uses the fallback namespace dict.
+def resolve_uri(uri_string: str, ns_manager: NamespaceManager | None = None) -> URIRef:
     """
-    if ns_manager is not None and hasattr(ns_manager, 'resolve_prefixed_uri'):
+    Resolve a prefixed or full URI string to a :class:`URIRef`.
+
+    Full ``http(s)://`` URIs pass through unchanged.  Prefixed forms
+    (``'dyn:Specimen'``, ``'unit:MilliM'``) expand via the supplied
+    manager or the fallback registry.  Bare local names default to the
+    ``dyn:`` namespace.
+
+    Parameters
+    ----------
+    uri_string : str
+        Full URI, ``prefix:local`` form, or bare local name.
+    ns_manager : NamespaceManager, optional
+        Platform-wide namespace registry.
+
+    Returns
+    -------
+    rdflib.URIRef
+        Resolved URI reference.
+    """
+    if ns_manager is not None:
         return ns_manager.resolve_prefixed_uri(uri_string)
 
-    # Fallback resolution
     if uri_string.startswith("http"):
         return URIRef(uri_string)
     if ":" in uri_string:
@@ -105,42 +207,74 @@ def resolve_uri(uri_string: str, ns_manager=None) -> URIRef:
     return URIRef(_FALLBACK_NS['dyn'][uri_string])
 
 
-def create_instance_uri(instance_id: str, ns_manager=None) -> str:
-    """Create full URI string for an instance from its ID.
+def create_instance_uri(
+    instance_id: str, ns_manager: NamespaceManager | None = None,
+) -> URIRef:
+    """
+    Build a :class:`URIRef` for an instance from its identifier.
 
-    Replaces spaces and hyphens with underscores so the local name
+    Spaces and hyphens are replaced with underscores so the local name
     is a valid Turtle identifier.
+
+    Parameters
+    ----------
+    instance_id : str
+        Human identifier (e.g. ``'DYNML-A356-0001'``).
+    ns_manager : NamespaceManager, optional
+        Namespace registry; used to resolve the ``dyn:`` prefix.
+
+    Returns
+    -------
+    rdflib.URIRef
+        URI rooted in the ``dyn:`` namespace.
     """
     clean_id = instance_id.replace(" ", "_").replace("-", "_")
     dyn = _ns('dyn', ns_manager)
-    return str(dyn[clean_id])
+    return URIRef(dyn[clean_id])
 
 
 # ──────────────────── Value Conversion ────────────────────────
 
-def convert_to_rdf_value(value: Any, ns_manager=None) -> Union[URIRef, Literal]:
-    """Convert a Python/form value to an RDF URIRef or Literal.
-
-    Measurement dicts (with ``'value'`` key) are NOT handled here;
-    use ``create_quantity_value`` for those.
+def convert_to_rdf_value(
+    value: Any, ns_manager: NamespaceManager | None = None,
+) -> URIRef | Literal:
     """
-    # Already-typed Literal — pass through
+    Convert a Python/form scalar to an RDF :class:`URIRef` or :class:`Literal`.
+
+    Dispatches on Python type: strings that look like URIs become
+    URIRefs, ISO date / datetime strings become typed literals, and
+    other primitives map to their XSD equivalent.  Measurement dicts
+    (``{'value': …, 'unit': …}``) are **not** handled here — use
+    :func:`create_quantity_value` or :func:`add_value_to_graph`.
+
+    Parameters
+    ----------
+    value : Any
+        Python literal or already-typed :class:`Literal`.
+    ns_manager : NamespaceManager, optional
+        Used to recognise registered prefixes when *value* is a string.
+
+    Returns
+    -------
+    rdflib.URIRef or rdflib.Literal
+        Typed RDF node; unknown types fall back to an untyped string
+        literal with a warning.
+    """
+    # Already-typed Literal — pass through.
     if isinstance(value, Literal):
         return value
 
     if isinstance(value, str):
-        # URI string
-        if value.startswith("http") or value.startswith("dyn:") or \
-           value.startswith("unit:") or value.startswith("qkdv:"):
+        if _looks_like_prefixed_uri(value, ns_manager):
             return resolve_uri(value, ns_manager)
-        # ISO datetime string
+        # ISO datetime string (YYYY-MM-DDTHH:MM:SS…)
         if 'T' in value and len(value) > 10:
             try:
                 datetime.fromisoformat(value)
                 return Literal(value, datatype=XSD.dateTime)
             except (ValueError, AttributeError):
                 pass
-        # Date string (YYYY-MM-DD)
+        # ISO date (YYYY-MM-DD)
         if len(value) == 10 and value.count('-') == 2:
             try:
                 datetime.strptime(value, "%Y-%m-%d")
@@ -149,6 +283,7 @@ def convert_to_rdf_value(value: Any, ns_manager=None) -> Union[URIRef, Literal]:
                 return Literal(value, datatype=XSD.string)
         return Literal(value, datatype=XSD.string)
 
+    # bool must precede int — bool is a subclass of int in Python.
     if isinstance(value, bool):
         return Literal(value, datatype=XSD.boolean)
     if isinstance(value, int):
@@ -157,7 +292,7 @@ def convert_to_rdf_value(value: Any, ns_manager=None) -> Union[URIRef, Literal]:
         return Literal(value, datatype=XSD.double)
     if isinstance(value, datetime):
         return Literal(value.isoformat(), datatype=XSD.dateTime)
-    if hasattr(value, 'isoformat'):
+    if isinstance(value, date):
         return Literal(value.isoformat(), datatype=XSD.date)
 
     logger.warning(f"Unknown value type {type(value)}, converting to string")
@@ -167,97 +302,167 @@ def convert_to_rdf_value(value: Any, ns_manager=None) -> Union[URIRef, Literal]:
 # ──────────────────── Dict Type Checks ────────────────────────
 
 def is_bounds_dict(value: Any) -> bool:
-    """Check if *value* is a bounds dictionary for parameter ranges."""
+    """Return ``True`` iff *value* is a bounds dict with ``'lower_bound'``."""
     return isinstance(value, dict) and 'lower_bound' in value
 
 
 def is_measurement_dict(value: Any) -> bool:
-    """Check if *value* is a measurement dict from QuantityValueWidget."""
+    """Return ``True`` iff *value* is a QuantityValueWidget measurement dict."""
     return (isinstance(value, dict) and 'value' in value
             and value.get('pattern') != 'quality_measurement')
 
 
 def is_quality_measurement_dict(value: Any) -> bool:
-    """Check if *value* is a DQV QualityMeasurement dict."""
+    """Return ``True`` iff *value* is a DQV QualityMeasurement dict."""
     return isinstance(value, dict) and value.get('pattern') == 'quality_measurement'
 
 
 def is_quality_annotation_dict(value: Any) -> bool:
-    """Check if *value* is a DQV QualityAnnotation dict."""
+    """Return ``True`` iff *value* is a DQV QualityAnnotation dict."""
     return isinstance(value, dict) and value.get('pattern') == 'quality_annotation'
 
 
 # ──────────────────── Ontology Lookups ────────────────────────
 
-def get_quantity_kind_for_property(
+def _lookup_property_annotation(
     property_uri: str,
-    ontology_graph: Graph,
-    ns_manager=None,
-) -> Optional[str]:
-    """Look up ``qudt:hasQuantityKind`` for a property from the ontology."""
+    predicate: URIRef,
+    ontology_graph: Graph | None,
+    ns_manager: NamespaceManager | None,
+) -> str | None:
+    """Return the first object of ``(property_uri, predicate, ?)`` as a string."""
     if ontology_graph is None:
         return None
     try:
         prop_ref = resolve_uri(property_uri, ns_manager)
-        qudt = _ns('qudt', ns_manager)
-        qk_predicate = qudt.hasQuantityKind
-        for _, _, qk in ontology_graph.triples((prop_ref, qk_predicate, None)):
-            return str(qk)
-    except Exception as e:
-        logger.debug(f"Could not look up quantity_kind for {property_uri}: {e}")
+        for _, _, obj in ontology_graph.triples((prop_ref, predicate, None)):
+            return str(obj)
+    except Exception as exc:
+        logger.debug(
+            f"Annotation lookup failed for {property_uri} / {predicate}: {exc}"
+        )
     return None
+
+
+def get_quantity_kind_for_property(
+    property_uri: str,
+    ontology_graph: Graph,
+    ns_manager: NamespaceManager | None = None,
+) -> str | None:
+    """
+    Look up ``qudt:hasQuantityKind`` for a property from the ontology.
+
+    Parameters
+    ----------
+    property_uri : str
+        Property URI (e.g. ``'dyn:hasOriginalLength'``).
+    ontology_graph : rdflib.Graph
+        Loaded ontology graph to search.
+    ns_manager : NamespaceManager, optional
+        Namespace registry for resolving *property_uri*.
+
+    Returns
+    -------
+    str or None
+        Full URI of the quantity kind, or ``None`` if the property has
+        no ``qudt:hasQuantityKind`` annotation.
+    """
+    qudt = _ns('qudt', ns_manager)
+    return _lookup_property_annotation(
+        property_uri, qudt.hasQuantityKind, ontology_graph, ns_manager,
+    )
 
 
 def get_default_unit_for_property(
     property_uri: str,
     ontology_graph: Graph,
-    ns_manager=None,
-) -> Optional[str]:
-    """Look up ``dyn:hasUnit`` for a property from the ontology.
-
-    Returns the property's default unit URI (e.g. ``'unit:MilliM'``),
-    which is the canonical storage unit for QuantityValue normalization.
+    ns_manager: NamespaceManager | None = None,
+) -> str | None:
     """
-    if ontology_graph is None:
-        return None
-    try:
-        prop_ref = resolve_uri(property_uri, ns_manager)
-        dyn = _ns('dyn', ns_manager)
-        for _, _, unit_val in ontology_graph.triples((prop_ref, dyn.hasUnit, None)):
-            return str(unit_val)
-    except Exception as e:
-        logger.debug(f"Could not look up default unit for {property_uri}: {e}")
-    return None
+    Look up ``dyn:hasUnit`` for a property from the ontology.
+
+    The property's ``dyn:hasUnit`` annotation is the canonical **storage
+    unit** — every QV written for this property is normalised to this
+    unit regardless of which unit the user selected in the dropdown.
+
+    Parameters
+    ----------
+    property_uri : str
+        Property URI (e.g. ``'dyn:hasOriginalLength'``).
+    ontology_graph : rdflib.Graph
+        Loaded ontology graph to search.
+    ns_manager : NamespaceManager, optional
+        Namespace registry for resolving *property_uri*.
+
+    Returns
+    -------
+    str or None
+        Full URI of the default unit (e.g. ``'http://qudt.org/vocab/unit/MilliM'``),
+        or ``None`` if no annotation.
+    """
+    dyn = _ns('dyn', ns_manager)
+    return _lookup_property_annotation(
+        property_uri, dyn.hasUnit, ontology_graph, ns_manager,
+    )
 
 
 # ──────────────────── BNode Creators ──────────────────────────
 
 def create_quantity_value(
     graph: Graph,
-    value_dict: dict,
-    property_uri: str = None,
-    ontology_graph: Graph = None,
-    ns_manager=None,
+    value_dict: QuantityValueDict | dict[str, Any],
+    property_uri: str | None = None,
+    ontology_graph: Graph | None = None,
+    ns_manager: NamespaceManager | None = None,
 ) -> BNode:
-    """Create a ``qudt:QuantityValue`` blank node from a measurement dict.
+    """
+    Create a ``qudt:QuantityValue`` blank node from a measurement dict.
 
-    When ``property_uri`` and ``ontology_graph`` are provided, the value is
-    **normalized** to the property's default unit (``dyn:hasUnit``) before
-    writing.  This ensures all stored QuantityValues use consistent units
-    regardless of which unit the user selected in the GUI dropdown.
+    When *property_uri* and *ontology_graph* are both supplied, the
+    numeric value and uncertainty are **normalised** to the property's
+    ``dyn:hasUnit`` annotation before writing.  This guarantees that
+    every QV stored for a given property uses the same canonical unit
+    regardless of the user's dropdown selection.
 
-    Raises ``ValueError`` if required fields (value, unit) are missing.
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph to add the BNode triples to.
+    value_dict : QuantityValueDict or dict
+        Must contain ``'value'`` and ``'unit'``; may contain
+        ``'quantity_kind'``, ``'uncertainty'``, ``'source'``,
+        ``'activity'``.
+    property_uri : str, optional
+        Property the QV is attached to — enables unit normalisation and
+        quantity-kind fallback.
+    ontology_graph : rdflib.Graph, optional
+        Ontology graph used for the ``dyn:hasUnit`` / quantity-kind
+        lookups.
+    ns_manager : NamespaceManager, optional
+        Namespace registry for URI resolution.
+
+    Returns
+    -------
+    rdflib.BNode
+        The created blank node, already linked into *graph*.
+
+    Raises
+    ------
+    ValueError
+        If ``'unit'`` is missing — a QV without a unit is not a
+        conforming ``qudt:QuantityValue``.
+    TypeError
+        If ``'value'`` cannot be coerced to ``float``.
     """
     stored_value = value_dict['value']
     stored_unit = value_dict.get('unit')
     quantity_kind = value_dict.get('quantity_kind')
 
-    # Fallback: look up quantity_kind from ontology
+    # Fallback: look up quantity_kind from ontology.
     if not quantity_kind and property_uri and ontology_graph is not None:
         quantity_kind = get_quantity_kind_for_property(
             property_uri, ontology_graph, ns_manager)
 
-    # Validate before creating the BNode
     numeric_value = float(stored_value)
     if not stored_unit:
         raise ValueError(
@@ -265,8 +470,7 @@ def create_quantity_value(
             "cannot write a conforming qudt:QuantityValue blank node"
         )
 
-    # Normalize to the property's default unit (dyn:hasUnit) when possible.
-    # This ensures consistent storage regardless of user's dropdown selection.
+    # Normalise to the property's default unit (dyn:hasUnit) when possible.
     if property_uri and ontology_graph is not None:
         default_unit = get_default_unit_for_property(
             property_uri, ontology_graph, ns_manager)
@@ -275,25 +479,29 @@ def create_quantity_value(
                 converter = _get_qv_converter()
                 numeric_value = converter.convert(
                     numeric_value, stored_unit, default_unit)
-                # Also convert uncertainty if present
                 uncertainty = value_dict.get('uncertainty')
                 if uncertainty is not None and float(uncertainty) > 0:
-                    # Uncertainty scales by the same ratio for ratio-scale units
+                    # Uncertainty scales by the same ratio for ratio-scale units.
                     try:
                         factor = converter.get_conversion_factor(
                             stored_unit, default_unit)
-                        value_dict = dict(value_dict)  # don't mutate original
+                        value_dict = dict(value_dict)  # don't mutate caller's dict
                         value_dict['uncertainty'] = float(uncertainty) * abs(factor)
                     except ValueError:
-                        pass  # interval-scale: uncertainty doesn't scale simply
+                        logger.debug(
+                            f"Uncertainty not rescaled for {property_uri}: "
+                            f"{stored_unit} → {default_unit} is interval-scale"
+                        )
                 stored_unit = default_unit
                 logger.debug(
-                    f"Normalized QV for {property_uri}: "
+                    f"Normalised QV for {property_uri}: "
                     f"{value_dict['value']} {value_dict.get('unit')} "
-                    f"→ {numeric_value} {default_unit}")
-            except Exception as e:
+                    f"→ {numeric_value} {default_unit}"
+                )
+            except Exception as exc:
                 logger.debug(
-                    f"QV normalization skipped for {property_uri}: {e}")
+                    f"QV normalisation skipped for {property_uri}: {exc}"
+                )
 
     qudt = _ns('qudt', ns_manager)
     dce = _ns('dce', ns_manager)
@@ -329,12 +537,38 @@ def create_quantity_value(
 
 def create_bounds_quantity_value(
     graph: Graph,
-    value_dict: dict,
-    property_uri: str = None,
-    ontology_graph: Graph = None,
-    ns_manager=None,
+    value_dict: dict[str, Any],
+    property_uri: str | None = None,
+    ontology_graph: Graph | None = None,
+    ns_manager: NamespaceManager | None = None,
 ) -> BNode:
-    """Create a bare BNode with ``qudt:lowerBound`` / ``qudt:upperBound``."""
+    """
+    Create a bounds BNode with ``qudt:lowerBound`` / ``qudt:upperBound``.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph to add the BNode triples to.
+    value_dict : dict
+        Must contain ``'lower_bound'`` and ``'upper_bound'``; may
+        contain ``'unit'`` and ``'quantity_kind'``.
+    property_uri : str, optional
+        Property URI for quantity-kind fallback.
+    ontology_graph : rdflib.Graph, optional
+        Ontology graph used for the quantity-kind lookup.
+    ns_manager : NamespaceManager, optional
+        Namespace registry for URI resolution.
+
+    Returns
+    -------
+    rdflib.BNode
+        The created blank node.
+
+    Raises
+    ------
+    ValueError
+        If ``lower_bound >= upper_bound``.
+    """
     lower = float(value_dict['lower_bound'])
     upper = float(value_dict['upper_bound'])
 
@@ -367,9 +601,29 @@ def create_bounds_quantity_value(
 
 
 def create_quality_measurement(
-    graph: Graph, value_dict: dict, ns_manager=None,
+    graph: Graph,
+    value_dict: dict[str, Any],
+    ns_manager: NamespaceManager | None = None,
 ) -> BNode:
-    """Create a ``dqv:QualityMeasurement`` BNode from a metric dict."""
+    """
+    Create a ``dqv:QualityMeasurement`` BNode from a metric dict.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph to add the BNode triples to.
+    value_dict : dict
+        Must contain ``'metric'`` (URI) and ``'value'`` (numeric); may
+        contain ``'computed_on'``, ``'unit'``, ``'uncertainty'``,
+        ``'window'``.
+    ns_manager : NamespaceManager, optional
+        Namespace registry.
+
+    Returns
+    -------
+    rdflib.BNode
+        The created blank node.
+    """
     dqv = _ns('dqv', ns_manager)
     qudt = _ns('qudt', ns_manager)
     dyn = _ns('dyn', ns_manager)
@@ -399,9 +653,29 @@ def create_quality_measurement(
 
 
 def create_quality_certificate(
-    graph: Graph, value_dict: dict, ns_manager=None,
+    graph: Graph,
+    value_dict: dict[str, Any],
+    ns_manager: NamespaceManager | None = None,
 ) -> BNode:
-    """Create a ``dqv:QualityCertificate`` BNode from a fitness annotation dict."""
+    """
+    Create a ``dqv:QualityCertificate`` BNode from a fitness annotation.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph to add the BNode triples to.
+    value_dict : dict
+        Must contain ``'target'`` (URI) and ``'body'`` (URI); may
+        contain ``'motivation'`` (defaults to
+        ``'dqv:qualityAssessment'``).
+    ns_manager : NamespaceManager, optional
+        Namespace registry.
+
+    Returns
+    -------
+    rdflib.BNode
+        The created blank node.
+    """
     dqv = _ns('dqv', ns_manager)
     oa = _ns('oa', ns_manager)
 
@@ -417,17 +691,64 @@ def create_quality_certificate(
     return bnode
 
 
+# ──────────────────── BNode Removal ───────────────────────────
+
+def remove_bnode_tree(graph: Graph, bnode: BNode) -> None:
+    """
+    Remove *bnode* and any nested BNodes recursively from *graph*.
+
+    Used by update / delete flows to avoid orphaning nested blank-node
+    payloads (e.g. a ``qudt:QuantityValue`` whose ``qudt:unit`` points
+    at another BNode, or future bounds-inside-QV patterns).
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph to mutate in place.
+    bnode : rdflib.BNode
+        Subject BNode to strip.
+    """
+    for _, _, obj in list(graph.triples((bnode, None, None))):
+        if isinstance(obj, BNode):
+            remove_bnode_tree(graph, obj)
+    graph.remove((bnode, None, None))
+
+
 # ──────────────────── Graph Serialization ─────────────────────
 
+# Scientific notation: (leading whitespace)(number in e-notation)(trailing punct).
+_SCI_PATTERN = re.compile(r'(\s)(-?\d+\.?\d*[eE][+-]?\d+)(\s*[;,.\]])')
+# Bare decimal: (ws)(decimal)(not already datatyped)(trailing punct).
+_DECIMAL_PATTERN = re.compile(r'(\s)(-?\d+\.\d+)(?!\^\^)(?!")(\s*[;,.\]])')
+
+
 def save_graph(graph: Graph, output_path: Path) -> None:
-    """Serialize *graph* to TTL with explicit numeric datatypes."""
+    """
+    Serialise *graph* to Turtle with explicit ``xsd:double`` datatypes.
+
+    rdflib's default Turtle serialiser emits bare decimal literals
+    (e.g. ``10.5``) which downstream SHACL shapes and numeric-column
+    loaders interpret as ``xsd:decimal``.  A regex post-processing pass
+    promotes every bare decimal and scientific-notation literal to a
+    typed ``^^xsd:double`` string.  Already-datatyped literals are left
+    untouched.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph to serialise.
+    output_path : pathlib.Path
+        Destination file.  Parent directory must already exist.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be written.
+    """
     try:
         ttl_content = graph.serialize(format='turtle')
 
-        # Scientific notation → xsd:double
-        sci_pat = r'(\s)(-?\d+\.?\d*[eE][+-]?\d+)(\s*[;,.\]])'
-
-        def _add_double_type(match):
+        def _add_double_type(match: re.Match) -> str:
             before, number, after = match.groups()
             try:
                 fv = float(number)
@@ -443,40 +764,56 @@ def save_graph(graph: Graph, output_path: Path) -> None:
             except ValueError:
                 return f'{before}"{number}"^^xsd:double{after}'
 
-        ttl_content = re.sub(sci_pat, _add_double_type, ttl_content)
+        ttl_content = _SCI_PATTERN.sub(_add_double_type, ttl_content)
 
-        # Bare decimals → xsd:double
-        dec_pat = r'(\s)(-?\d+\.\d+)(?!\^\^)(?!")(\s*[;,.\]])'
-
-        def _add_decimal_type(match):
+        def _add_decimal_type(match: re.Match) -> str:
             before, number, after = match.groups()
-            if '^^xsd:' in ttl_content[max(0, match.start() - 100):match.end() + 20]:
+            # Skip if the surrounding context already datatypes this number.
+            span = ttl_content[max(0, match.start() - 100):match.end() + 20]
+            if '^^xsd:' in span:
                 return match.group(0)
             return f'{before}"{number}"^^xsd:double{after}'
 
-        ttl_content = re.sub(dec_pat, _add_decimal_type, ttl_content)
+        ttl_content = _DECIMAL_PATTERN.sub(_add_decimal_type, ttl_content)
 
         output_path = Path(output_path)
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(ttl_content)
 
-        logger.info(f"Graph serialized to {output_path}")
+        logger.info(f"Graph serialised to {output_path}")
 
-    except Exception as e:
-        logger.error(f"Failed to save graph to {output_path}: {e}")
+    except Exception as exc:
+        logger.error(f"Failed to save graph to {output_path}: {exc}")
         raise
 
 
 # ──────────────────── Validation Support ──────────────────────
 
 def build_validation_graph(
-    data_graph: Graph, ontology_graph: Graph = None,
+    data_graph: Graph, ontology_graph: Graph | None = None,
 ) -> Graph:
-    """Create a copy of *data_graph* with injected ``rdf:type`` triples.
+    """
+    Copy *data_graph* and inject ``rdf:type`` triples for every referenced URI.
 
-    For every URI that appears as an object in *data_graph*, looks up its
-    ``rdf:type`` declarations in *ontology_graph* and adds them to the
-    copy.  The original *data_graph* is NOT modified.
+    SHACL validation needs the target shapes to know the type of each
+    instance referenced in *data_graph*.  This helper copies the data
+    graph and, for every URIRef appearing as an object, adds every
+    ``rdf:type`` triple the ontology declares for that URI.  The input
+    *data_graph* is **not** mutated.
+
+    Parameters
+    ----------
+    data_graph : rdflib.Graph
+        Graph containing the instance triples to validate.
+    ontology_graph : rdflib.Graph, optional
+        Ontology graph to pull ``rdf:type`` declarations from.  When
+        ``None`` the original *data_graph* is returned unchanged.
+
+    Returns
+    -------
+    rdflib.Graph
+        A fresh graph containing the union of *data_graph* and the
+        injected type triples.
     """
     if ontology_graph is None:
         return data_graph
@@ -500,14 +837,40 @@ def add_value_to_graph(
     instance_ref: URIRef,
     property_uri: str,
     value: Any,
-    ontology_graph: Graph = None,
-    ns_manager=None,
+    ontology_graph: Graph | None = None,
+    ns_manager: NamespaceManager | None = None,
 ) -> None:
-    """Dispatch a single property value to the graph.
+    """
+    Dispatch a single property value to *graph*.
 
-    Handles lists, bounds dicts, measurement dicts, quality measurement/
-    annotation dicts, and scalar values.  This is the unified dispatch
-    used by both ``create_single_instance`` and ``update_instance``.
+    Handles the full shape spectrum produced by the GUI layer: lists,
+    bounds dicts, measurement dicts, DQV quality measurement /
+    annotation dicts, and scalars.  This is the unified entry point
+    used by both :class:`InstanceWriter` and :class:`IndividualWriter`.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph to add triples to.
+    instance_ref : rdflib.URIRef
+        Subject — the instance the property is attached to.
+    property_uri : str
+        Predicate URI (prefixed or full form).
+    value : Any
+        Value payload in any shape accepted by the GUI layer.
+    ontology_graph : rdflib.Graph, optional
+        Passed through to QV normalisation and quantity-kind lookup.
+    ns_manager : NamespaceManager, optional
+        Namespace registry for URI resolution.
+
+    Notes
+    -----
+    Malformed measurement / bounds dicts (missing required keys, value
+    not coercible to float) are logged at WARNING level and dropped
+    from the graph.  A later SHACL pass will flag the missing property
+    if it is required by a shape.  The drop-plus-warning policy keeps
+    partial form submissions survivable while leaving a loud trace for
+    debugging.
     """
     if value is None or value == "":
         return
@@ -530,9 +893,10 @@ def add_value_to_graph(
                         graph, item, property_uri, ontology_graph, ns_manager)
                     graph.add((instance_ref, property_ref, bnode))
                 except (ValueError, TypeError) as exc:
-                    logger.debug(
-                        f"Skipping incomplete QuantityValue in list "
-                        f"for {property_uri}: {exc}")
+                    logger.warning(
+                        f"Dropping incomplete QuantityValue in list "
+                        f"for {property_uri}: {exc}"
+                    )
             else:
                 rdf_value = convert_to_rdf_value(item, ns_manager)
                 graph.add((instance_ref, property_ref, rdf_value))
@@ -544,8 +908,9 @@ def add_value_to_graph(
                 graph, value, property_uri, ontology_graph, ns_manager)
             graph.add((instance_ref, property_ref, bnode))
         except (ValueError, TypeError) as exc:
-            logger.debug(
-                f"Skipping invalid bounds QV for {property_uri}: {exc}")
+            logger.warning(
+                f"Dropping invalid bounds QV for {property_uri}: {exc}"
+            )
 
     elif is_measurement_dict(value):
         try:
@@ -553,8 +918,9 @@ def add_value_to_graph(
                 graph, value, property_uri, ontology_graph, ns_manager)
             graph.add((instance_ref, property_ref, bnode))
         except (ValueError, TypeError) as exc:
-            logger.debug(
-                f"Skipping incomplete QuantityValue for {property_uri}: {exc}")
+            logger.warning(
+                f"Dropping incomplete QuantityValue for {property_uri}: {exc}"
+            )
 
     else:
         rdf_value = convert_to_rdf_value(value, ns_manager)
