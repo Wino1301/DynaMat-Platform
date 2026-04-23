@@ -49,9 +49,17 @@ Notes
   :class:`~dynamat.gui.core.form_manager.FormStyle`.  Dual-enum
   consolidation is tracked separately; consumers today treat
   :class:`LayoutStyle` as a tracking tag.
-- Every entry point attaches ``form_fields`` (``dict[str, FormField]``)
-  to its returned widget, including the error-fallback label, so
-  callers never need to guard with ``hasattr``.
+- Every entry point — including :func:`make_error_label` — attaches
+  the same three attributes to its returned widget:
+  ``form_fields`` (``dict[str, FormField]``), ``groups_created``
+  (``int``), and ``widgets_added`` (``int``).  Callers never need
+  to guard with ``hasattr``.
+- :class:`~dynamat.gui.core.form_manager.FormManager` currently
+  overwrites ``groups_created`` after this module sets it — tracked
+  as a carry-forward concern on the FormManager revisit.  Until
+  that lands, downstream reads of ``groups_created`` on a form
+  built via FormManager reflect the raw property-group count, not
+  the non-empty-groups count computed here.
 - Error handling is centralised at the outermost
   :meth:`LayoutManager.create_grouped_form` catch and at the
   per-group inner try inside the same method; inner helpers
@@ -248,8 +256,11 @@ def make_error_label(message: str) -> QLabel:
     """
     Return a styled red ``QLabel`` used as a layout fallback.
 
-    The returned widget always carries ``form_fields = {}`` so
-    downstream code can iterate without ``hasattr`` guards.
+    The returned widget carries the same attribute shape every
+    happy-path LayoutManager entry point attaches — ``form_fields``
+    (empty), ``groups_created = 0``, ``widgets_added = 0`` — so
+    downstream code can probe any of the three without ``hasattr``
+    guards.
 
     Parameters
     ----------
@@ -263,6 +274,8 @@ def make_error_label(message: str) -> QLabel:
     label = QLabel(message)
     label.setStyleSheet(_ERROR_LABEL_STYLESHEET)
     label.form_fields = {}
+    label.groups_created = 0
+    label.widgets_added = 0
     return label
 
 
@@ -308,34 +321,28 @@ class LayoutManager:
     """
     Compose pre-built widgets into a scrollable grouped / tabbed / column form.
 
-    Stateless aside from two stylesheet attributes exposed for
-    customisation.  Every entry point returns a ``QWidget`` with
+    Stateless.  Every entry point returns a ``QWidget`` with
     ``form_fields``, ``groups_created``, and ``widgets_added``
-    attributes attached so consumers can introspect the result
-    without re-walking the widget tree.
-
-    Attributes
-    ----------
-    group_style : str
-        ``QGroupBox`` stylesheet applied to every group container.
-    required_field_style : str
-        Left-border stylesheet appended to the widget stylesheet
-        whenever a property's ``is_required`` is set.
+    attributes attached — including the error-fallback label — so
+    consumers can introspect the result without re-walking the
+    widget tree or guarding with ``hasattr``.
 
     Notes
     -----
-    Error handling is centralised.  The outermost
-    :meth:`create_grouped_form` wraps composition in a ``try`` /
-    ``except`` and returns an error label on catastrophic failure.
-    The per-group loop inside that method catches and skips a single
-    bad group so the remaining groups still render.  Inner helpers —
-    notably :meth:`_create_group_widget` — propagate exceptions up to
-    those two handlers rather than swallowing them locally.
+    - ``QGroupBox`` and required-field styling is applied from the
+      module-level :data:`_GROUP_BOX_STYLESHEET` and
+      :data:`_REQUIRED_FIELD_STYLESHEET` constants.  No per-instance
+      override is supported; callers wanting a different look
+      should subclass and override :meth:`_create_group_widget`.
+    - Error handling is centralised.  The outermost
+      :meth:`create_grouped_form` wraps composition in a ``try`` /
+      ``except`` and returns an error label on catastrophic failure.
+      The per-group loop inside that method catches and skips a
+      single bad group so the remaining groups still render.  Inner
+      helpers — notably :meth:`_create_group_widget` — propagate
+      exceptions up to those two handlers rather than swallowing
+      them locally.
     """
-
-    def __init__(self) -> None:
-        self.group_style = _GROUP_BOX_STYLESHEET
-        self.required_field_style = _REQUIRED_FIELD_STYLESHEET
 
     # ─── Main entry points ─────────────────────────────────
 
@@ -388,7 +395,6 @@ class LayoutManager:
 
             form_fields: dict[str, FormField] = {}
             groups_created = 0
-            widgets_added = 0
 
             for group_name in get_group_display_order(form_groups):
                 properties = form_groups[group_name]
@@ -410,10 +416,6 @@ class LayoutManager:
                 content_layout.addWidget(group_widget)
                 form_fields.update(group_fields)
                 groups_created += 1
-                widgets_added += sum(
-                    1 for f in group_fields.values()
-                    if f.widget is not None and f.widget.parent() is not None
-                )
                 logger.info(
                     f"Successfully created group '{group_name}' with "
                     f"{len(group_fields)} fields"
@@ -425,15 +427,11 @@ class LayoutManager:
 
             form_widget.form_fields = form_fields
             form_widget.groups_created = groups_created
-            form_widget.widgets_added = widgets_added
+            form_widget.widgets_added = len(form_fields)
 
-            if widgets_added == 0 and form_fields:
-                logger.error(
-                    "CRITICAL: Fields created but no widgets properly added to form!"
-                )
             logger.info(
                 f"Created form with {groups_created} groups, "
-                f"{len(form_fields)} fields, {widgets_added} widgets"
+                f"{len(form_fields)} fields"
             )
             return form_widget
 
@@ -496,16 +494,21 @@ class LayoutManager:
             right_groups = dict(groups_list[mid_point:])
 
             form_fields: dict[str, FormField] = {}
+            groups_created = 0
             if left_groups:
                 left_form = self.create_grouped_form(left_groups, widgets)
                 main_layout.addWidget(left_form, 1)
                 form_fields.update(left_form.form_fields)
+                groups_created += left_form.groups_created
             if right_groups:
                 right_form = self.create_grouped_form(right_groups, widgets)
                 main_layout.addWidget(right_form, 1)
                 form_fields.update(right_form.form_fields)
+                groups_created += right_form.groups_created
 
             form_widget.form_fields = form_fields
+            form_widget.groups_created = groups_created
+            form_widget.widgets_added = len(form_fields)
             return form_widget
 
         except Exception as exc:
@@ -537,6 +540,7 @@ class LayoutManager:
         try:
             tab_widget = QTabWidget(parent)
             form_fields: dict[str, FormField] = {}
+            groups_created = 0
 
             for group_name, properties in form_groups.items():
                 if not properties:
@@ -544,8 +548,11 @@ class LayoutManager:
                 tab_form = self.create_grouped_form({group_name: properties}, widgets)
                 tab_widget.addTab(tab_form, format_group_name(group_name))
                 form_fields.update(tab_form.form_fields)
+                groups_created += tab_form.groups_created
 
             tab_widget.form_fields = form_fields
+            tab_widget.groups_created = groups_created
+            tab_widget.widgets_added = len(form_fields)
             return tab_widget
 
         except Exception as exc:
@@ -581,7 +588,7 @@ class LayoutManager:
             property URI.
         """
         group_box = QGroupBox(format_group_name(group_name))
-        group_box.setStyleSheet(self.group_style)
+        group_box.setStyleSheet(_GROUP_BOX_STYLESHEET)
 
         form_layout = QFormLayout(group_box)
         form_layout.setLabelAlignment(
@@ -602,7 +609,7 @@ class LayoutManager:
             label = QLabel(label_text)
 
             if prop.is_required:
-                widget.setStyleSheet(widget.styleSheet() + self.required_field_style)
+                widget.setStyleSheet(widget.styleSheet() + _REQUIRED_FIELD_STYLESHEET)
 
             form_layout.addRow(label, widget)
             form_fields[prop.uri] = FormField(
