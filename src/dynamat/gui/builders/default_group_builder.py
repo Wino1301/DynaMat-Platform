@@ -1,79 +1,111 @@
 """
-Default group builder that preserves current QGroupBox + QFormLayout behavior.
+Default group builder — ``QGroupBox`` + ``QFormLayout`` pair per group.
 
-This builder maintains backward compatibility with existing form generation,
-creating the standard QGroupBox with QFormLayout pattern that was previously
-hardcoded in LayoutManager.
+Role
+----
+Concrete :class:`~dynamat.gui.builders.group_builder.GroupBuilder`
+implementation that preserves the pre-refactor form-generation
+behaviour: a ``QGroupBox`` titled with the formatted group name,
+containing a ``QFormLayout`` of label-widget pairs for each property
+in ``display_order``.  Consumed by
+:class:`~dynamat.gui.builders.customizable_form_builder.CustomizableFormBuilder`
+as the default builder when no custom :class:`GroupBuilder` is
+registered for a given group name.
+
+Ontology Terms
+--------------
+None referenced by URI.  Consumes the
+:class:`~dynamat.ontology.schema.PropertyMetadata` fields
+``display_name``, ``name``, ``label``, ``is_required``, and
+``display_order`` via the shared formatter helpers in
+:mod:`.layout_manager`.
+
+Related Modules
+---------------
+- :class:`.group_builder.GroupBuilder` — abstract base class.
+- :mod:`.layout_manager` — source of the shared
+  :func:`format_group_name` / :func:`sort_properties_by_display_order` /
+  :func:`build_field_label_text` helpers this builder reuses so its
+  output matches :class:`LayoutManager` byte-for-byte.
+- :class:`.customizable_form_builder.CustomizableFormBuilder` — sole
+  consumer today.
 """
+from __future__ import annotations
 
-from typing import List, Dict, Tuple, Optional
-from PyQt6.QtWidgets import QWidget, QGroupBox, QFormLayout, QLabel
+from PyQt6.QtWidgets import QFormLayout, QGroupBox, QLabel, QWidget
 
 from ...ontology import PropertyMetadata
 from ..core import FormField
 from .group_builder import GroupBuilder
+from .layout_manager import (
+    build_field_label_text,
+    format_group_name,
+    sort_properties_by_display_order,
+)
 
 
 class DefaultGroupBuilder(GroupBuilder):
     """
-    Default group builder that creates QGroupBox with QFormLayout.
+    ``QGroupBox`` + ``QFormLayout`` implementation of :class:`GroupBuilder`.
 
-    This builder preserves the exact behavior of the original form generation
-    system, creating a QGroupBox container with a QFormLayout that contains
-    label-widget pairs for each property.
+    Preserves the exact behaviour of the original pre-refactor form
+    generation system: a ``QGroupBox`` with the formatted group name
+    as its title, containing label-widget rows for each property in
+    the group sorted by ``display_order``.  Required fields receive a
+    trailing ``" *"`` in the label.
+
+    Notes
+    -----
+    - All output-formatting helpers — group-name casing, display
+      order, label text — are imported from :mod:`.layout_manager`
+      so :class:`DefaultGroupBuilder`-built groups and
+      :class:`LayoutManager`-built groups render identically.
+    - Exceptions raised during widget creation propagate to the
+      caller; :class:`~dynamat.gui.builders.customizable_form_builder.CustomizableFormBuilder`
+      owns the top-level error handling for the form.
     """
 
     def build_group(
         self,
         group_name: str,
-        properties: List[PropertyMetadata],
-        parent: Optional[QWidget] = None
-    ) -> Tuple[QWidget, Dict[str, FormField]]:
+        properties: list[PropertyMetadata],
+        parent: QWidget | None = None,
+    ) -> tuple[QWidget, dict[str, FormField]]:
         """
-        Build a standard form group with QGroupBox and QFormLayout.
+        Build one ``QGroupBox`` + ``QFormLayout`` group.
 
-        Creates the traditional form group structure:
-        - QGroupBox with formatted group name as title
-        - QFormLayout with label-widget pairs for each property
-        - Required fields marked with asterisk (*)
+        Parameters
+        ----------
+        group_name : str
+            Raw form-group name; formatted via :func:`format_group_name`
+            for the ``QGroupBox`` title.
+        properties : list of PropertyMetadata
+            Properties to render, sorted by ``display_order`` before
+            insertion.
+        parent : QWidget, optional
+            Qt parent for the ``QGroupBox``.
 
-        Args:
-            group_name: Name of the form group
-            properties: List of PropertyMetadata for this group
-            parent: Optional parent widget
-
-        Returns:
-            Tuple of (group_box, form_fields_dict)
+        Returns
+        -------
+        tuple
+            ``(group_box, form_fields)`` — ``group_box`` is the
+            populated ``QGroupBox``; ``form_fields`` maps property
+            URI to the bound :class:`FormField`.
         """
-        # Create QGroupBox with formatted title
-        group_box = QGroupBox(self._format_group_name(group_name), parent)
+        group_box = QGroupBox(format_group_name(group_name), parent)
         form_layout = QFormLayout(group_box)
 
-        # Create widgets for all properties in this group
         widgets = self.create_widgets_for_group(properties)
+        form_fields: dict[str, FormField] = {}
 
-        # Add label-widget pairs to form layout
-        form_fields = {}
-        sorted_properties = sorted(properties, key=lambda p: p.display_order or 0)
-
-        for prop in sorted_properties:
-            # Skip if widget creation failed
+        for prop in sort_properties_by_display_order(properties):
             if prop.uri not in widgets:
                 continue
-
             widget = widgets[prop.uri]
-
-            # Create label
-            label_text = prop.display_name or prop.name
-            if prop.is_required:
-                label_text += " *"
-
+            label_text = build_field_label_text(prop)
             label = QLabel(label_text)
 
-            # Add to form layout
             form_layout.addRow(label, widget)
-
-            # Create FormField
             form_fields[prop.uri] = FormField(
                 widget=widget,
                 property_uri=prop.uri,
@@ -81,29 +113,7 @@ class DefaultGroupBuilder(GroupBuilder):
                 group_name=group_name,
                 required=prop.is_required,
                 label=label_text,
-                label_widget=label
+                label_widget=label,
             )
 
         return group_box, form_fields
-
-    def _format_group_name(self, group_name: str) -> str:
-        """
-        Format group name for display.
-
-        Converts camelCase or snake_case to Title Case with spaces.
-
-        Args:
-            group_name: Raw group name
-
-        Returns:
-            Formatted group name
-        """
-        # Handle camelCase
-        import re
-        formatted = re.sub(r'([a-z])([A-Z])', r'\1 \2', group_name)
-
-        # Handle snake_case
-        formatted = formatted.replace('_', ' ')
-
-        # Title case
-        return formatted.title()

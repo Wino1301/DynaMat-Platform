@@ -13,6 +13,7 @@ from dynamat.ontology import OntologyManager, PropertyMetadata
 from dynamat.gui.builders import (
     GroupBuilder, DefaultGroupBuilder, CustomizableFormBuilder
 )
+from dynamat.gui.builders.layout_manager import format_group_name
 from dynamat.gui.core import WidgetFactory
 
 
@@ -117,12 +118,10 @@ class TestDefaultGroupBuilder:
         assert "*" not in optional_field.label
 
     def test_format_group_name(self, widget_factory):
-        """Test group name formatting."""
-        builder = DefaultGroupBuilder(widget_factory)
-
-        assert builder._format_group_name("TestGroup") == "Test Group"
-        assert builder._format_group_name("test_group") == "Test Group"
-        assert builder._format_group_name("testGroup") == "Test Group"
+        """Test group name formatting via the shared helper."""
+        assert format_group_name("TestGroup") == "Test Group"
+        assert format_group_name("test_group") == "Test Group"
+        assert format_group_name("testGroup") == "Test Group"
 
 
 class TestCustomizableFormBuilder:
