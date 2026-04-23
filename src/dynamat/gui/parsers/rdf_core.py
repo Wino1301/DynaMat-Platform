@@ -6,7 +6,7 @@ Role
 Single source of truth for the low-level mechanics of turning form data
 into RDF.  Every writer in :mod:`dynamat.gui.parsers`
 (:class:`InstanceWriter`, :class:`IndividualWriter`) delegates URI
-resolution, scalar value coercion, :class:`qudt:QuantityValue` blank
+resolution, scalar value coercion, ``qudt:QuantityValue`` blank
 nodes, DQV/Bounds BNodes, graph serialisation, and SHACL validation
 graph construction to the helpers defined here.  Centralising the
 plumbing keeps the two workflow layers thin and guarantees that

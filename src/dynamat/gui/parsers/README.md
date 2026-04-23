@@ -1,250 +1,123 @@
-# GUI Parsers Module
+# GUI Parsers
 
-This module handles writing RDF instances and individuals to TTL files with automatic unit conversion and SHACL validation.
+Write GUI form data to TTL — shared RDF plumbing, overwrite-mode instances, append-mode catalog individuals.
 
-## Architecture Overview
+## Role in the Platform
 
-```
-               rdf_core (shared RDF plumbing)
-              /         \
-InstanceWriter           IndividualWriter
-    |                        |
-    +-> SHACL Validation     +-> Append Mode
-    |                        |
-    +-> Write / Update       +-> Write / Update / Delete
-```
+Persistence layer for every user-authored artefact the GUI produces.
+`InstanceWriter` serialises per-test files (specimens, SHPB tests,
+analysis overlays, science-trust cards) into `user_data/specimens/`
+with SHACL-gated saves.  `IndividualWriter` appends reusable catalog
+rows (materials, equipment, users) into shared TTL files under
+`user_data/individuals/` and `src/dynamat/ontology/class_individuals/`.
+Both workflow layers delegate every RDF primitive — URI resolution,
+scalar coercion, BNode construction, typed serialisation, validation
+graph assembly — to `rdf_core`, the single source of truth for the
+dialect.  The package is the write counterpart of
+`dynamat.ontology.query.instance_query_builder`; round-trip parity is
+covered by `tests/ontology/test_instance_writer_qv.py`.
 
-- **`rdf_core`**: Single source of truth for URI resolution, value→RDF conversion, QuantityValue/Bounds/DQV BNode creation, graph serialization, and validation graph construction. All functions are namespace-manager-driven (no hardcoded prefix chains).
-- **`InstanceWriter`**: Workflow layer for test data and specimens — build graph → validate → save.
-- **`IndividualWriter`**: Workflow layer for reusable catalog entries (materials, users, equipment) — append/update/delete in shared TTL files.
+## Ontology Terms Used
 
-## Module Exports
+Classes:
+- `owl:NamedIndividual` — canonical type tag added by `IndividualWriter` alongside the caller-supplied class.
+- Any `dyn:` class is accepted via *class_uri*; representative values written in practice include `dyn:Specimen`, `dyn:SHPBCompression`, `dyn:ScienceTrustCard`, `dyn:AnalysisFile`, `dyn:PulseWindow` (instance side) and `dyn:User`, `dyn:Material`, `dyn:Equipment` (catalog side).  Neither writer hard-codes a class URI.
 
-```python
-from dynamat.gui.parsers import (
-    InstanceWriter,      # Write instances with unit conversion and validation
-    IndividualWriter,    # Write/update/delete individuals in append mode
-    rdf_core,            # Low-level RDF plumbing functions
-)
-```
+Properties:
+- `dyn:hasUnit` — property annotation consumed by `rdf_core` to normalise user-entered measurements to the canonical storage unit.
+- `qudt:hasQuantityKind` — property annotation looked up to stamp the quantity kind on each measurement BNode.
+- `qudt:numericValue`, `qudt:unit`, `qudt:standardUncertainty`, `qudt:lowerBound`, `qudt:upperBound` — predicates on `qudt:QuantityValue` / Bounds BNodes.
+- `dqv:isMeasurementOf`, `dqv:value`, `dqv:computedOn` — predicates on `dqv:QualityMeasurement` BNodes.
+- `oa:hasTarget`, `oa:hasBody`, `oa:motivatedBy` — predicates on `dqv:QualityCertificate` (DQV annotation) BNodes.
+- `dce:source`, `prov:wasGeneratedBy` — optional provenance on QV BNodes.
 
----
+Patterns:
+- `qudt:QuantityValue` — measurement BNode emitted by `rdf_core.create_quantity_value` whenever form data contains a `{'pattern': 'quantity_value', ...}` dict.
+- `dqv:QualityMeasurement` + `dqv:QualityCertificate` — DQV pair built by `rdf_core.create_quality_measurement` and `rdf_core.create_quality_certificate` for science-trust cards.
+- `sh:Violation`, `sh:Warning`, `sh:Info` — SHACL severities split by `InstanceWriter`'s save gate; only `sh:Violation` blocks the save.
 
-## Classes
+## Public API
 
-### InstanceWriter
+Classes:
+- `InstanceWriter(ontology_manager)` — overwrite-mode writer for specimens, tests, and analysis overlays; runs SHACL validation before every save.
+- `IndividualWriter(ontology_manager)` — append-mode writer for catalog `owl:NamedIndividual` rows; refuses to clobber an existing entry with the same URI.
 
-Writes GUI form data to TTL files with automatic QUDT unit conversion and SHACL validation. This is the primary class for saving specimen, test, and analysis data.
+Modules:
+- `rdf_core` — re-exported as a module; consumers call `rdf_core.resolve_uri(...)`, `rdf_core.add_value_to_graph(...)`, `rdf_core.create_quantity_value(...)`, `rdf_core.remove_bnode_tree(...)`, `rdf_core.save_graph(...)`, `rdf_core.build_validation_graph(...)`, `rdf_core.setup_namespaces(...)`, `rdf_core.create_instance_uri(...)`, etc.  See the module docstring for the full helper inventory.
 
-**Parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `ontology_manager` | OntologyManager | required | Provides namespace access |
-| `qudt_manager` | QUDTManager | None | Enables unit conversion |
-
-**Key Methods:**
-
-- `write_instance(form_data, class_uri, instance_id, output_path, ...)` - Write single instance
-- `create_single_instance(graph, form_data, class_uri, instance_id)` - Add instance to existing graph
-- `create_instances_batch(instances, output_graph)` - Create multiple instances in one graph
-- `write_multi_instance_file(instances, output_path, ...)` - Write batch to single TTL file
-- `update_instance(instance_uri, updates, ttl_file, ...)` - Update existing instance
-
-**Example:**
+## Usage
 
 ```python
-from dynamat.ontology import OntologyManager
-from dynamat.ontology.qudt import QUDTManager
-from dynamat.gui.parsers import InstanceWriter
 from pathlib import Path
+from dynamat.ontology import OntologyManager
+from dynamat.gui.parsers import InstanceWriter, IndividualWriter
 
-# Initialize
 ontology = OntologyManager()
-qudt = QUDTManager()
-writer = InstanceWriter(ontology, qudt)
 
-# Write single instance
-data = {
-    'dyn:hasOriginalLength': {'value': 10.0, 'unit': 'unit:IN', 'quantity_kind': 'qkdv:Length'},
-    'dyn:hasSpecimenID': 'DYNML-AL6061-001',
-    'dyn:hasMaterial': 'dyn:Al6061_T6'
+# Write a dyn:Specimen instance (overwrite + SHACL-gated)
+writer = InstanceWriter(ontology)
+form_data = {
+    'dyn:hasOriginalLength': {
+        'pattern': 'quantity_value',
+        'value': 10.0,
+        'unit': 'unit:MilliM',
+        'quantity_kind': 'quantitykind:Length',
+    },
+    'dyn:hasMaterial': 'dyn:Al6061_T6',
 }
-
-path, validation = writer.write_instance(
-    form_data=data,
+saved_path, result = writer.write_instance(
+    form_data=form_data,
     class_uri='dyn:Specimen',
-    instance_id='DYNML_AL6061_001',
-    output_path=Path('user_data/specimens/DYNML-AL6061-001/specimen.ttl')
+    instance_id='DYNML_Al6061_00001',
+    output_path=Path('user_data/specimens/DYNML-Al6061-00001/specimen.ttl'),
 )
+if saved_path is None:
+    for v in result.violations:
+        print('blocked:', v.get_display_message())
 
-if path:
-    print(f"Saved to {path}")
-if validation.has_any_issues():
-    print(f"Warnings: {validation.get_summary()}")
-```
-
----
-
-### IndividualWriter
-
-Writes NamedIndividuals to TTL files in append mode. Unlike InstanceWriter (which overwrites files), this appends new individuals to existing TTL files.
-
-**Parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `ontology_manager` | OntologyManager | required | Provides namespace access |
-
-**Key Methods:**
-
-- `write_individual(class_uri, individual_uri, form_data, output_path)` - Append new individual
-- `update_individual(individual_uri, form_data, output_path)` - Update existing individual
-- `delete_individual(individual_uri, output_path)` - Remove individual from file
-
-**Example:**
-
-```python
-from dynamat.ontology import OntologyManager
-from dynamat.gui.parsers import IndividualWriter
-from pathlib import Path
-
-# Initialize
-ontology = OntologyManager()
-writer = IndividualWriter(ontology)
-
-# Write new material individual
-data = {
-    'rdfs:label': 'Custom Aluminum Alloy',
-    'dyn:hasDensity': 2700.0,
-    'dyn:hasYoungsModulus': 70e9
-}
-
-path = writer.write_individual(
+# Append a dyn:Material catalog row (append + refuses duplicates)
+catalog = IndividualWriter(ontology)
+catalog.write_individual(
     class_uri='dyn:Material',
     individual_uri='dyn:CustomAl_001',
-    form_data=data,
-    output_path=Path('user_data/individuals/materials.ttl')
-)
-
-# Update existing individual
-writer.update_individual(
-    individual_uri='dyn:CustomAl_001',
-    form_data={'dyn:hasDensity': 2710.0},
-    output_path=path
-)
-
-# Delete individual
-writer.delete_individual(
-    individual_uri='dyn:CustomAl_001',
-    output_path=path
+    form_data={'rdfs:label': 'Custom Al alloy', 'dyn:hasDensity': {
+        'pattern': 'quantity_value',
+        'value': 2.70,
+        'unit': 'unit:GM-PER-CentiM3',
+        'quantity_kind': 'quantitykind:Density',
+    }},
+    output_path=Path('user_data/individuals/materials.ttl'),
 )
 ```
 
----
+## Dependencies
 
-## Unit Conversion Strategy
+- **Upstream** (what this module imports from):
+  - `dynamat.ontology.manager.OntologyManager` — supplies the ontology graph, `NamespaceManager`, and SHACL shapes consumed on every call.
+  - `dynamat.gui.core.form_validator.SHACLValidator` / `ValidationResult` — used by `InstanceWriter._validate_instance_graph` to gate saves.
+  - `dynamat.ontology.qudt.qudt_converter` — backs the cached unit-normalisation singleton inside `rdf_core.create_quantity_value`.
+  - `dynamat.ontology.types.QuantityValueDict` — input shape accepted by `rdf_core.create_quantity_value`.
+- **Downstream** (what imports this module):
+  - `dynamat.gui.widgets.forms.specimen_form` — specimen form save flow uses `InstanceWriter`.
+  - `dynamat.gui.widgets.forms.individual_manager` — sole consumer of `IndividualWriter` (class-combo + form).
+  - `dynamat.gui.widgets.base.base_wizard_page` — SHPB wizard base class; composes multi-instance graphs via `rdf_core` helpers.
+  - `dynamat.gui.widgets.shpb.pages.*` (`raw_data_page`, `pulse_detection_page`, `tukey_window_page`, `results_page`, `equipment_page`, `export_page`) — per-page graph contributions land through direct `rdf_core.X(...)` calls.
+  - `dynamat.mechanical.shpb.utils.reanalysis` — lazy local import of `InstanceWriter` inside `SHPBReanalyzer.__init__` (retained lazy to break the shpb ↔ gui ↔ ontology cycle).
 
-InstanceWriter performs automatic unit conversion during save operations:
+## Notes / Gotchas
 
-1. **QuantityValueWidget provides**: `{'value': X, 'unit': unit_uri, 'quantity_kind': qk_uri}`
-2. **Store as QuantityValue**: Write a `qudt:QuantityValue` blank node with `qudt:numericValue`, `qudt:unit`, and `qudt:hasQuantityKind`
-3. **Unit preservation**: The selected unit URI is stored directly on the blank node
+- **Overwrite vs. append**: `InstanceWriter` rewrites its target file every save; `IndividualWriter` merges into the existing graph and raises `ValueError` if the target URI already appears as an `owl:NamedIndividual` in the file.  Route edits through `update_individual`.
+- **Typed-decimal serialisation**: every write path routes through `rdf_core.save_graph`, which post-processes bare decimal / scientific-notation literals into `"X"^^xsd:double` form.  Using `Graph.serialize(..., format='turtle')` directly emits bare decimals that downstream SHACL shapes treat as `xsd:decimal` — the data-correctness fix landed in commit `529cd42`.
+- **Blank-field policy diverges between the two writers**: `IndividualWriter` silently skips blank form fields (`None` / `""`) on both write and update — catalog rows are hand-curated and partially-filled forms are the norm.  `InstanceWriter` forwards every field to `rdf_core.add_value_to_graph` and lets it decide; callers that want a property cleared must pass an explicit empty value.
+- **`delete_individual` has a two-mode contract**: `FileNotFoundError` when the target TTL file is missing vs. `False` return when the file exists but contains no triples subject-anchored on *individual_uri*.  Callers relying on exceptions to signal "nothing to delete" will miss the second case.
+- **Private-attribute contract**: `InstanceWriter.ns_manager` / `.ontology` and `IndividualWriter.ns_manager` / `.ontology_manager` are public shortcuts — external callers (the six SHPB pages and `base_wizard_page`) forward them to `rdf_core.X(..., writer.ns_manager)` directly when composing multi-instance graphs incrementally.
+- **QuantityValue measurement pattern**: consumers should pass `{'pattern': 'quantity_value', 'value': ..., 'unit': ..., 'quantity_kind': ...}` dicts rather than raw floats for any property annotated with `rdfs:range qudt:QuantityValue`.  The converter normalises the value to the property's `dyn:hasUnit` before writing.  See `improvements/hybrid_storage_architecture.md` for the design rationale.
 
-```python
-# User enters 10.0 inches
-input_data = {
-    'dyn:hasOriginalLength': {
-        'value': 10.0,
-        'unit': 'unit:IN',
-        'quantity_kind': 'qkdv:Length'
-    }
-}
+## See Also
 
-# Output in TTL (QuantityValue blank node):
-# dyn:SPECIMEN_001 dyn:hasOriginalLength [
-#     a qudt:QuantityValue ;
-#     qudt:numericValue "10.0"^^xsd:double ;
-#     qudt:unit unit:IN ;
-#     qudt:hasQuantityKind qkdv:Length
-# ] .
-```
-
----
-
-## Validation Workflow
-
-InstanceWriter validates RDF graphs using SHACL shapes before saving:
-
-1. **Create RDF graph** from form data (with unit conversion)
-2. **Run SHACL validation** against ontology shapes
-3. **Check results**:
-   - **Blocking violations**: Return None, save aborted
-   - **Warnings/infos**: Return path + validation result (caller shows dialog)
-
-```python
-path, validation = writer.write_instance(...)
-
-if path is None:
-    # Blocking violations - save was prevented
-    for v in validation.violations:
-        print(f"Error: {v.message}")
-elif validation.has_any_issues():
-    # Non-blocking issues - save succeeded but has warnings
-    for w in validation.warnings:
-        print(f"Warning: {w.message}")
-```
-
----
-
-## Error Handling
-
-Both writers handle errors gracefully with logging:
-
-```python
-try:
-    path = writer.write_individual(...)
-except ValueError as e:
-    # Individual already exists in file
-    print(f"Duplicate: {e}")
-except IOError as e:
-    # File write failed
-    print(f"Write failed: {e}")
-```
-
-IndividualWriter raises `ValueError` if attempting to write an individual that already exists in the target file. Use `update_individual()` to modify existing individuals.
-
----
-
-## Logging Configuration
-
-Both classes use Python's standard logging module:
-
-```python
-import logging
-
-# Enable debug logging for parsers
-logging.getLogger('dynamat.gui.parsers').setLevel(logging.DEBUG)
-
-# Detailed format
-logging.basicConfig(
-    level=logging.DEBUG,
-    format='%(asctime)s - %(name)s - %(funcName)s:%(lineno)d - %(levelname)s - %(message)s'
-)
-```
-
-Log messages include:
-- Unit conversion details (from/to units, values)
-- SHACL validation results
-- Property triple additions
-- Graph serialization progress
-- Error details with stack traces
-
----
-
-## References
-
-1. RDFLib Documentation: https://rdflib.readthedocs.io/
-2. QUDT Ontology: http://www.qudt.org/
-3. SHACL Specification: https://www.w3.org/TR/shacl/
-4. Turtle Syntax: https://www.w3.org/TR/turtle/
+- `src/dynamat/gui/parsers/rdf_core.py` — module docstring lists every helper and their ontology terms.
+- `src/dynamat/gui/parsers/instance_writer.py` — class docstring explains the SHACL save-gate sequencing.
+- `src/dynamat/gui/parsers/individual_writer.py` — class docstring explains the append-mode invariant and the three public methods.
+- `src/dynamat/gui/core/README.md` — sibling package providing `SHACLValidator` and the form-side widget stack.
+- `src/dynamat/ontology/query/instance_query_builder.py` — reader counterpart; produces the same `QuantityValueDict` shape these writers consume.
+- `docs/DOCUMENTATION_STANDARDS.md` — NumPy-style docstring + README conventions applied here.
