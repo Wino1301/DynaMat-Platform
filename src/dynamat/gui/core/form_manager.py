@@ -5,10 +5,10 @@ Role
 ----
 Glue layer between :class:`WidgetFactory` (widget construction),
 :class:`LayoutManager` (layout composition), and
-:class:`FormDataHandler` (value I/O).  Owns the per-session form and
-metadata caches, tracks :attr:`OntologyManager.reload_count` so cached
-forms stay consistent across ontology reloads, and attaches the
-full form-widget contract — ``class_uri`` / ``class_metadata`` /
+:class:`FormDataHandler` (value I/O).  Owns the per-session metadata
+cache, tracks :attr:`OntologyManager.reload_count` so cached metadata
+stays consistent across ontology reloads, and attaches the full
+form-widget contract — ``class_uri`` / ``class_metadata`` /
 ``form_style`` / ``form_fields`` / ``widgets_created`` /
 ``widgets_added`` / ``groups_created`` / ``creation_timestamp`` —
 on every widget it returns (happy path, fallback, or error).
@@ -32,8 +32,18 @@ Related Modules
 - :mod:`dynamat.ontology.manager.OntologyManager` — supplies
   :class:`ClassMetadata` via :meth:`get_class_metadata_for_form`;
   its :attr:`reload_count` sentinel drives cache invalidation here.
-- :mod:`dynamat.config` — :data:`USE_FORM_CACHE` /
-  :data:`USE_METADATA_CACHE` toggles.
+- :mod:`dynamat.config` — :data:`Config.USE_METADATA_CACHE` toggle
+  governing whether :class:`ClassMetadata` lookups are cached
+  between :meth:`FormManager.create_form` calls.
+
+Notes
+-----
+- Only metadata is cached between calls; full form widgets are not.
+  The former form-widget cache was dead code (cache hits triggered
+  a rebuild via :meth:`_clone_form`), so it was removed in a
+  targeted simplification.  Metadata caching via
+  :class:`OntologyManager.get_class_metadata_for_form` is where the
+  real speedup lives.
 """
 from __future__ import annotations
 
@@ -45,7 +55,7 @@ from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QLabel,
+    QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QFormLayout, QLabel,
     QLineEdit, QScrollArea, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -116,11 +126,12 @@ class FormManager:
     """
     Coordinate ontology-driven form creation from a class URI to a rendered widget.
 
-    Owns per-session caches for both the fully-built form widget and
-    the upstream :class:`ClassMetadata` payload.  Invalidates both
-    lazily — on the next :meth:`create_form` call — when
+    Owns a per-session metadata cache that invalidates lazily — on
+    the next :meth:`create_form` call — when
     :attr:`OntologyManager.reload_count` indicates the ontology has
-    been reloaded since the cache was populated.
+    been reloaded since the cache was populated.  Form widgets
+    themselves are rebuilt on every call; the previous form-widget
+    cache was dead code and has been removed.
 
     Parameters
     ----------
@@ -151,20 +162,27 @@ class FormManager:
       ``widgets_created``, ``form_fields``, ``groups_created``,
       ``widgets_added``, ``creation_timestamp`` — populated through
       :meth:`_attach_form_attributes`.  This holds on the happy path,
-      on the ``_create_fallback_form`` path, and on
-      ``_create_error_widget``.  Downstream consumers can probe any
-      of these without ``hasattr`` guards.
-    - **`widgets_created` vs `widgets_added`**.  Not the same count.
-      ``widgets_created`` is the number of widgets
+      on the :meth:`_create_fallback_form` path, and on
+      :meth:`_create_error_widget`.  Downstream consumers can probe
+      any of these without ``hasattr`` guards.
+    - **``widgets_created`` vs ``widgets_added``**.  Not the same
+      count.  ``widgets_created`` is the number of widgets
       :class:`WidgetFactory` produced for the class; ``widgets_added``
       is the number actually wired into the final layout by
       :class:`LayoutManager` (or by the fallback form).  They agree
       on the happy path post-layout but can diverge if a widget was
       built but skipped during layout — the two numbers tell you
       where the loss happened.
-    - **Cache invalidation**: the form and metadata caches track
+    - **Metadata caching is gated by** :data:`Config.USE_METADATA_CACHE`.
+      When enabled, :class:`ClassMetadata` is fetched from the
+      ontology once per distinct class URI and reused across
+      :meth:`create_form` calls.  Cache keys are normalised via
+      :meth:`NamespaceManager.resolve_prefixed_uri` so the same
+      class never occupies two slots under prefixed and full-URI
+      aliases.
+    - **Cache invalidation**: the metadata cache tracks
       :attr:`OntologyManager.reload_count`.  When the sentinel has
-      moved since the last populate, both caches clear before the
+      moved since the last populate, the cache clears before the
       next read.  No manual ``clear_cache()`` call is required after
       ``ontology_manager.reload_ontology()``.
     - **Lazy LayoutManager import**: :class:`LayoutManager` lives in
@@ -172,9 +190,9 @@ class FormManager:
       top-level import here would be a true circular.  The
       ``from ..builders.layout_manager import LayoutManager`` inside
       ``__init__`` keeps both packages loadable.
-    - **`groups_created` is LayoutManager-owned**: the count reflects
-      non-empty groups actually rendered, not the raw count of
-      declared groups in :class:`ClassMetadata`.
+    - **``groups_created`` is LayoutManager-owned**: the count
+      reflects non-empty groups actually rendered, not the raw count
+      of declared groups in :class:`ClassMetadata`.
 
     Examples
     --------
@@ -200,9 +218,8 @@ class FormManager:
         self.layout_manager = LayoutManager()
         self.data_handler = FormDataHandler()
 
-        # Form and metadata caches.  Snapshot the ontology reload
-        # counter so we can invalidate lazily when the ontology moves.
-        self._form_cache: dict[str, QWidget] = {}
+        # Metadata cache.  Snapshot the ontology reload counter so
+        # we can invalidate lazily when the ontology moves.
         self._metadata_cache: dict[str, ClassMetadata] = {}
         self._cache_reload_count: int = ontology_manager.reload_count
 
@@ -217,7 +234,6 @@ class FormManager:
         class_uri: str,
         style: FormStyle = FormStyle.GROUPED,
         parent: QWidget | None = None,
-        use_cache: bool = True,
     ) -> QWidget:
         """
         Build a complete form for *class_uri*.
@@ -230,9 +246,6 @@ class FormManager:
             Form layout style; defaults to ``GROUPED``.
         parent : QWidget, optional
             Parent widget for the form.
-        use_cache : bool, optional
-            Whether to consult / populate the form cache.  Caching is
-            also globally gated by :data:`Config.USE_FORM_CACHE`.
 
         Returns
         -------
@@ -248,13 +261,10 @@ class FormManager:
         Notes
         -----
         Starts with an :meth:`_invalidate_if_ontology_reloaded` check
-        so a stale cache entry is dropped before the lookup.  Class
-        metadata is fetched exactly once per call (via
-        :meth:`_get_class_metadata`, which populates the metadata
-        cache).  When :meth:`_count_widgets_in_form` reports zero
-        after layout, the build falls back to
-        :meth:`_create_fallback_form` so the user never sees an empty
-        form.
+        so a stale metadata-cache entry is dropped before the lookup.
+        When :meth:`_count_widgets_in_form` reports zero after layout,
+        the build falls back to :meth:`_create_fallback_form` so the
+        user never sees an empty form.
         """
         try:
             logger.info(f"Creating form for class: {class_uri} with style: {style.value}")
@@ -268,12 +278,6 @@ class FormManager:
             logger.info(
                 f"Retrieved metadata for {metadata.name}: {len(metadata.properties)} properties"
             )
-
-            cache_key = f"{class_uri}_{style.value}"
-            if use_cache and Config.USE_FORM_CACHE and cache_key in self._form_cache:
-                logger.debug(f"Returning cached form for {class_uri}")
-                cached_form = self._form_cache[cache_key]
-                return self._clone_form(cached_form, parent)
 
             # Build widgets and lay them out.
             widgets = self._create_widgets(metadata)
@@ -299,9 +303,7 @@ class FormManager:
             # Attach the FormManager-owned attributes on top of the
             # LayoutManager (or fallback) attributes.  LayoutManager's
             # form_fields / groups_created / widgets_added flow
-            # through unchanged — this is the C2 fix vs. the prior
-            # behaviour that overwrote groups_created with the raw
-            # metadata.form_groups count.
+            # through unchanged.
             self._attach_form_attributes(
                 form_widget,
                 class_uri=class_uri,
@@ -312,9 +314,6 @@ class FormManager:
                 groups_created=form_widget.groups_created,
                 widgets_added=form_widget.widgets_added,
             )
-
-            if use_cache and Config.USE_FORM_CACHE:
-                self._form_cache[cache_key] = form_widget
 
             final_widget_count = self._count_widgets_in_form(form_widget)
             logger.info(f"FINAL: Form for {class_uri} has {final_widget_count} active widgets")
@@ -506,7 +505,7 @@ class FormManager:
 
     def _invalidate_if_ontology_reloaded(self) -> None:
         """
-        Drop both caches when :attr:`OntologyManager.reload_count` has advanced.
+        Drop the metadata cache when :attr:`OntologyManager.reload_count` has advanced.
 
         Called at the top of :meth:`create_form` so a stale cache
         entry never wins.  Matches the sentinel contract documented
@@ -516,11 +515,25 @@ class FormManager:
         if current != self._cache_reload_count:
             logger.info(
                 f"Ontology reload detected "
-                f"({self._cache_reload_count} -> {current}); invalidating form caches"
+                f"({self._cache_reload_count} -> {current}); invalidating metadata cache"
             )
-            self._form_cache.clear()
             self._metadata_cache.clear()
             self._cache_reload_count = current
+
+    def _normalise_cache_key(self, class_uri: str) -> str:
+        """
+        Normalise *class_uri* to its full form for cache keying.
+
+        Prefixed and full-URI forms of the same class expand to the
+        same cache key so the metadata cache never holds both.  Uses
+        :class:`NamespaceManager.resolve_prefixed_uri` when a
+        namespace manager is available; falls back to the raw string
+        when it is not.
+        """
+        try:
+            return str(self.ontology_manager.namespace_manager.resolve_prefixed_uri(class_uri))
+        except Exception:
+            return class_uri
 
     def _get_class_metadata(self, class_uri: str) -> ClassMetadata | None:
         """
@@ -536,15 +549,19 @@ class FormManager:
         ClassMetadata or None
             Metadata, or ``None`` when the ontology lookup fails.
             Cache participation is gated on
-            :data:`Config.USE_METADATA_CACHE`.
+            :data:`Config.USE_METADATA_CACHE`; keys are normalised
+            via :meth:`_normalise_cache_key` so prefixed and full
+            forms of the same URI share one slot.
         """
-        if Config.USE_METADATA_CACHE and class_uri in self._metadata_cache:
-            return self._metadata_cache[class_uri]
+        cache_key = self._normalise_cache_key(class_uri)
+
+        if Config.USE_METADATA_CACHE and cache_key in self._metadata_cache:
+            return self._metadata_cache[cache_key]
 
         try:
             metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
             if Config.USE_METADATA_CACHE:
-                self._metadata_cache[class_uri] = metadata
+                self._metadata_cache[cache_key] = metadata
             return metadata
         except Exception as e:
             logger.error(f"Error getting metadata for {class_uri}: {e}")
@@ -619,35 +636,35 @@ class FormManager:
         )
         return error_widget
 
-    def _clone_form(self, original_form: QWidget, parent: QWidget | None) -> QWidget:
-        """
-        Return a fresh build of the same form (no real deep-clone is attempted).
-
-        Qt widget cloning is expensive and error-prone — the "cache"
-        effectively means "skip the metadata fetch", because we still
-        rebuild widgets for the new parent.  The metadata cache does
-        the heavy lifting.
-        """
-        try:
-            return self.create_form(
-                original_form.class_uri,
-                original_form.form_style,
-                parent,
-                use_cache=False,
-            )
-        except Exception as e:
-            logger.error(f"Error cloning form: {e}")
-            return original_form
-
     def _count_widgets_in_form(self, form_widget: QWidget) -> int:
         """
         Count input widgets in *form_widget* — sanity check after layout.
 
-        ``QWidget.findChildren(QWidget)`` already recurses the full
-        widget tree, so one list comprehension is enough.
+        ``QWidget.findChildren(QWidget)`` recurses the full widget
+        tree, so a single comprehension over the standard Qt input
+        types is enough.
+
+        Notes
+        -----
+        **M2 — known-incomplete widget inventory.**  The
+        ``input_types`` tuple covers the basic Qt widget classes
+        produced by :class:`WidgetFactory`: ``QLineEdit``,
+        ``QComboBox``, ``QSpinBox``, ``QDoubleSpinBox``,
+        ``QTextEdit``, ``QCheckBox``, ``QDateEdit``.  Custom
+        compound widgets — notably ``QuantityValueWidget`` — are
+        not counted, and multi-select list widgets are currently
+        absent.  If a class ever produces a form made entirely of
+        uncounted widget types, this sanity check returns ``0``
+        and :meth:`create_form` spuriously falls through to
+        :meth:`_create_fallback_form`.  Low probability on current
+        classes; revisit when the widget-factory pass lands a new
+        custom widget family.
         """
         try:
-            input_types = (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit, QCheckBox)
+            input_types = (
+                QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox,
+                QTextEdit, QCheckBox, QDateEdit,
+            )
             return sum(
                 1 for child in form_widget.findChildren(QWidget)
                 if isinstance(child, input_types)
@@ -671,7 +688,11 @@ class FormManager:
         route it through :meth:`_attach_form_attributes` without
         special-casing.  ``groups_created`` is ``0`` (the fallback is
         a flat layout with no groups); ``widgets_added`` equals the
-        number of property-widget pairs actually rendered.
+        number of property-widget pairs actually rendered.  Labels
+        are built through the shared
+        :func:`~dynamat.gui.builders.layout_manager.build_field_label_text`
+        so required-field asterisks appear on the fallback path the
+        same way they do on the LayoutManager path.
 
         Parameters
         ----------
@@ -685,8 +706,26 @@ class FormManager:
         Returns
         -------
         QWidget
+
+        Notes
+        -----
+        **M10 — fallback-only ``setParent`` rationale.**  Historically
+        this method explicitly re-parented each widget onto
+        ``content_widget`` after :meth:`QFormLayout.addRow`.  The
+        explicit call is redundant — ``addRow`` already takes
+        ownership of the widget — so it was dropped.  LayoutManager
+        paths never faced this question because their widgets flow
+        through ``addRow`` the same way.  Noted here so a future
+        reader wondering why the fallback "looks thinner" than an
+        older copy of the file can trace the removal.
         """
         logger.warning("Creating fallback form due to layout failure")
+
+        # Lazy import — shared formatter helper lives in
+        # gui.builders, which imports from gui.core.  Module-level
+        # import would be a true cycle; this one-shot call site
+        # takes the lazy hit.
+        from ..builders.layout_manager import build_field_label_text
 
         form_widget = QWidget(parent)
         layout = QVBoxLayout(form_widget)
@@ -702,11 +741,9 @@ class FormManager:
             if prop.uri not in widgets:
                 continue
             widget = widgets[prop.uri]
-            label_text = prop.display_name or prop.name
+            label_text = build_field_label_text(prop)
             label = QLabel(label_text)
             content_layout.addRow(label, widget)
-            # Ensure widget has proper parent so Qt doesn't GC it.
-            widget.setParent(content_widget)
             form_fields[prop.uri] = FormField(
                 widget=widget,
                 property_uri=prop.uri,
@@ -736,15 +773,14 @@ class FormManager:
 
     def clear_cache(self) -> None:
         """
-        Drop the form and metadata caches, and reset the reload snapshot.
+        Drop the metadata cache and reset the reload snapshot.
 
         Callers normally do *not* need to invoke this — the cache
         self-invalidates on the next :meth:`create_form` when
         :attr:`OntologyManager.reload_count` has moved.  Expose it
         for tests and for the rare callers that want to force a
-        fresh rebuild without reloading the ontology.
+        fresh metadata fetch without reloading the ontology.
         """
-        self._form_cache.clear()
         self._metadata_cache.clear()
         self._cache_reload_count = self.ontology_manager.reload_count
         logger.info("Form manager cache cleared")
@@ -756,16 +792,13 @@ class FormManager:
         Returns
         -------
         dict[str, Any]
-            Keys: ``cached_forms``, ``cached_metadata``,
-            ``form_cache_keys``, ``metadata_cache_keys``,
+            Keys: ``cached_metadata``, ``metadata_cache_keys``,
             ``cache_reload_count`` (the sentinel value we snapshotted),
             ``current_reload_count`` (live value on the
             :class:`OntologyManager`).
         """
         return {
-            'cached_forms': len(self._form_cache),
             'cached_metadata': len(self._metadata_cache),
-            'form_cache_keys': list(self._form_cache.keys()),
             'metadata_cache_keys': list(self._metadata_cache.keys()),
             'cache_reload_count': self._cache_reload_count,
             'current_reload_count': self.ontology_manager.reload_count,
@@ -810,19 +843,15 @@ class FormManager:
         -------
         QWidget
             A newly-built form, or the original when reload fails.
-            The cached entry for this class / style combination is
-            dropped before the rebuild so the new form reflects the
-            current ontology.
+            Form widgets are no longer cached, so the new build
+            always reflects the current ontology.
         """
         try:
             class_uri = form_widget.class_uri
             style = form_widget.form_style or FormStyle.GROUPED
             parent = form_widget.parent()
 
-            cache_key = f"{class_uri}_{style.value}"
-            self._form_cache.pop(cache_key, None)
-
-            new_form = self.create_form(class_uri, style, parent, use_cache=False)
+            new_form = self.create_form(class_uri, style, parent)
 
             logger.info(f"Reloaded form for {class_uri}")
             return new_form
