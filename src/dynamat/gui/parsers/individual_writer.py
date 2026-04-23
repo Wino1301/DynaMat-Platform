@@ -1,15 +1,63 @@
-"""Writes class individuals (User, Material, Equipment, etc.) to TTL files.
-
-All RDF plumbing (URI resolution, value conversion, BNode creation) is
-delegated to ``rdf_core``.  This module handles append-mode file
-management for NamedIndividuals.
 """
+Persist reusable catalog individuals to TTL in append mode.
+
+Role
+----
+Thin workflow layer for writing :class:`owl:NamedIndividual` entries
+to the shared catalog TTL files under ``user_data/individuals/`` and
+``src/dynamat/ontology/class_individuals/``.  Unlike the specimen /
+test flow — which writes one instance per file through
+:class:`~dynamat.gui.parsers.instance_writer.InstanceWriter` — catalog
+files accumulate many individuals of the same class (users, materials,
+equipment) and must be appended, updated, or deleted in place.  Every
+RDF primitive is delegated to :mod:`dynamat.gui.parsers.rdf_core`.
+
+Ontology Terms
+--------------
+- ``owl:NamedIndividual`` — canonical type tag added to every entry
+  alongside the caller-supplied class URI.
+- Catalog classes handled include ``dyn:User``, ``dyn:Material``,
+  ``dyn:Equipment`` (plus any other class the GUI exposes through
+  :class:`~dynamat.gui.widgets.forms.individual_manager.IndividualManager`);
+  the writer is class-agnostic and resolves the URI from *class_uri*.
+- ``qudt:QuantityValue`` — emitted for every measurement property via
+  :func:`~dynamat.gui.parsers.rdf_core.add_value_to_graph` when form
+  data contains a measurement dict.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.parsers.rdf_core` — URI resolution, value dispatch,
+  BNode builders, typed-decimal serialisation (:func:`rdf_core.save_graph`),
+  recursive BNode purge (:func:`rdf_core.remove_bnode_tree`).
+- :mod:`dynamat.gui.parsers.instance_writer` — overwrite-mode sibling
+  for per-instance specimen / test files.
+- :mod:`dynamat.gui.widgets.forms.individual_manager` — sole GUI
+  consumer; owns the class-combo + form flow that feeds this writer.
+
+Notes
+-----
+- Append semantics diverge from :class:`InstanceWriter`: blank form
+  fields (``None`` or empty string) are **silently skipped** instead of
+  being passed through to :func:`rdf_core.add_value_to_graph`.  Catalog
+  rows are hand-curated and partially-filled forms are the norm, so a
+  blank field should mean "not set" rather than "property with empty
+  literal".
+- :meth:`write_individual` refuses to overwrite an existing
+  ``owl:NamedIndividual`` in the target file — callers should route
+  through :meth:`update_individual` for edits.
+- Every write path serialises through :func:`rdf_core.save_graph` so
+  numeric literals receive explicit ``xsd:double`` datatypes; direct
+  ``Graph.serialize`` would emit bare decimals that downstream SHACL
+  shapes treat as ``xsd:decimal``.
+"""
+
+from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Dict, Any
+from typing import Any
 
-from rdflib import Graph, URIRef, BNode
+from rdflib import Graph, BNode
 from rdflib.namespace import RDF, OWL
 
 from . import rdf_core
@@ -19,32 +67,42 @@ logger = logging.getLogger(__name__)
 
 
 class IndividualWriter:
-    """Writes NamedIndividuals to TTL files in append mode.
+    """
+    Append, update, or delete ``owl:NamedIndividual`` rows in catalog TTL files.
 
-    Unlike InstanceWriter (which overwrites), this appends to existing files.
+    Workflow orchestrator on top of :mod:`dynamat.gui.parsers.rdf_core`.
+    Each public method parses the target file, mutates the graph via
+    :func:`rdf_core.add_value_to_graph` / :func:`rdf_core.remove_bnode_tree`,
+    and re-serialises through :func:`rdf_core.save_graph` for consistent
+    ``xsd:double`` typing on numeric literals.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology instance providing the namespace registry and
+        the ontology graph used for QV unit normalisation and
+        quantity-kind lookups.
+
+    Attributes
+    ----------
+    ontology_manager : OntologyManager
+        The manager passed at construction.
+    ns_manager : NamespaceManager
+        Shortcut to ``ontology_manager.namespace_manager``; forwarded
+        to every :mod:`rdf_core` call.
+
+    See Also
+    --------
+    InstanceWriter : Overwrite-mode sibling for specimens and tests.
+    rdf_core.add_value_to_graph : Unified value dispatch used on writes.
+    rdf_core.remove_bnode_tree : Recursive BNode purge used on
+        updates / deletes.
+    rdf_core.save_graph : Typed-decimal TTL serialiser.
     """
 
     def __init__(self, ontology_manager: OntologyManager):
         self.ontology_manager = ontology_manager
-        self.ns_manager = getattr(ontology_manager, 'namespace_manager', None)
-
-    # ── Backward-compatible thin wrappers ─────────────────────
-
-    def _bind_namespaces(self, graph: Graph):
-        rdf_core.setup_namespaces(graph, self.ns_manager)
-
-    def _uri_to_ref(self, uri: str) -> URIRef:
-        return rdf_core.resolve_uri(uri, self.ns_manager)
-
-    def _add_property_triple(self, graph, subject, prop_uri, value):
-        ont_graph = getattr(self.ontology_manager, 'graph', None)
-        rdf_core.add_value_to_graph(
-            graph, subject, prop_uri, value, ont_graph, self.ns_manager)
-
-    def _create_quantity_value(self, graph, value_dict, prop_uri=None):
-        ont_graph = getattr(self.ontology_manager, 'graph', None)
-        return rdf_core.create_quantity_value(
-            graph, value_dict, prop_uri, ont_graph, self.ns_manager)
+        self.ns_manager = ontology_manager.namespace_manager
 
     # ── Workflow methods ──────────────────────────────────────
 
@@ -52,22 +110,41 @@ class IndividualWriter:
         self,
         class_uri: str,
         individual_uri: str,
-        form_data: Dict[str, Any],
+        form_data: dict[str, Any],
         output_path: Path,
     ) -> Path:
-        """Write individual to TTL file (append mode).
+        """
+        Append a new ``owl:NamedIndividual`` to *output_path*.
 
-        Args:
-            class_uri: Class URI (e.g. ``"dyn:User"``, ``"dyn:Material"``).
-            individual_uri: URI for the individual.
-            form_data: Dictionary of property values from form.
-            output_path: Path to output file.
+        Builds an in-memory graph for the new individual, refuses to
+        proceed if an entry with the same URI already exists in the
+        target file, merges into the existing graph, and re-serialises
+        through :func:`rdf_core.save_graph`.
 
-        Returns:
-            Path to saved file.
+        Parameters
+        ----------
+        class_uri : str
+            Prefixed or full class URI (e.g. ``'dyn:User'``,
+            ``'dyn:Material'``).
+        individual_uri : str
+            URI for the new individual, prefixed or full.
+        form_data : dict
+            Property URI → value mapping.  Blank values (``None`` or
+            empty string) are skipped per the append-mode convention.
+        output_path : pathlib.Path
+            Destination TTL file; parent directories are created if
+            the file does not yet exist.
 
-        Raises:
-            ValueError: If individual already exists in file.
+        Returns
+        -------
+        pathlib.Path
+            The written path (same as *output_path*).
+
+        Raises
+        ------
+        ValueError
+            If *individual_uri* already appears as an
+            ``owl:NamedIndividual`` in *output_path*.
         """
         try:
             logger.info(f"Writing individual {individual_uri} to {output_path}")
@@ -81,18 +158,18 @@ class IndividualWriter:
             new_graph.add((individual_ref, RDF.type, OWL.NamedIndividual))
             new_graph.add((individual_ref, RDF.type, class_ref))
 
-            ont_graph = getattr(self.ontology_manager, 'graph', None)
+            ont_graph = self.ontology_manager.graph
             for prop_uri, value in form_data.items():
                 if value is None or value == "":
                     continue
                 try:
                     rdf_core.add_value_to_graph(
                         new_graph, individual_ref, prop_uri, value,
-                        ont_graph, self.ns_manager)
-                except Exception as e:
-                    logger.warning(f"Failed to add property {prop_uri}: {e}")
+                        ont_graph, self.ns_manager,
+                    )
+                except Exception as exc:
+                    logger.warning(f"Failed to add property {prop_uri}: {exc}")
 
-            # Load existing file if it exists
             existing_graph = Graph()
             if output_path.exists():
                 existing_graph.parse(output_path, format='turtle')
@@ -100,32 +177,57 @@ class IndividualWriter:
                     raise ValueError(
                         f"Individual {individual_uri} already exists in "
                         f"{output_path}. Use a different name or edit the "
-                        f"existing individual.")
+                        f"existing individual."
+                    )
 
-            # Merge graphs
             for triple in new_graph:
                 existing_graph.add(triple)
 
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            existing_graph.serialize(output_path, format='turtle')
+            rdf_core.save_graph(existing_graph, output_path)
 
             logger.info(f"Successfully wrote individual to {output_path}")
             return output_path
 
-        except Exception as e:
-            logger.error(f"Failed to write individual: {e}", exc_info=True)
+        except Exception as exc:
+            logger.error(f"Failed to write individual: {exc}", exc_info=True)
             raise
 
     def update_individual(
         self,
         individual_uri: str,
-        form_data: Dict[str, Any],
+        form_data: dict[str, Any],
         output_path: Path,
     ) -> Path:
-        """Update an existing individual by replacing its property triples.
+        """
+        Replace every non-type property on an existing individual.
 
-        Returns:
-            Path to saved file.
+        Removes all triples subject-anchored on *individual_uri* except
+        ``rdf:type`` (recursively purging BNodes via
+        :func:`rdf_core.remove_bnode_tree`), then re-adds the properties
+        from *form_data* and re-serialises through
+        :func:`rdf_core.save_graph`.
+
+        Parameters
+        ----------
+        individual_uri : str
+            Prefixed or full URI of the individual to update.
+        form_data : dict
+            Property URI → new value.  Blank values (``None`` or empty
+            string) are skipped — use a sentinel value if a property
+            should be explicitly cleared.
+        output_path : pathlib.Path
+            Existing TTL file to load, mutate, and overwrite.
+
+        Returns
+        -------
+        pathlib.Path
+            The written path (same as *output_path*).
+
+        Raises
+        ------
+        FileNotFoundError
+            If *output_path* does not exist.
         """
         try:
             logger.info(f"Updating individual {individual_uri}")
@@ -138,32 +240,31 @@ class IndividualWriter:
 
             individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
 
-            # Remove non-type triples (keep rdf:type)
             for s, p, o in list(graph.triples((individual_ref, None, None))):
                 if p != RDF.type:
                     if isinstance(o, BNode):
-                        _remove_bnode_tree(graph, o)
+                        rdf_core.remove_bnode_tree(graph, o)
                     graph.remove((s, p, o))
 
-            # Add new properties
-            ont_graph = getattr(self.ontology_manager, 'graph', None)
+            ont_graph = self.ontology_manager.graph
             for prop_uri, value in form_data.items():
                 if value is None or value == "":
                     continue
                 try:
                     rdf_core.add_value_to_graph(
                         graph, individual_ref, prop_uri, value,
-                        ont_graph, self.ns_manager)
-                except Exception as e:
-                    logger.warning(f"Failed to add property {prop_uri}: {e}")
+                        ont_graph, self.ns_manager,
+                    )
+                except Exception as exc:
+                    logger.warning(f"Failed to add property {prop_uri}: {exc}")
 
-            graph.serialize(output_path, format='turtle')
+            rdf_core.save_graph(graph, output_path)
 
             logger.info(f"Successfully updated individual {individual_uri}")
             return output_path
 
-        except Exception as e:
-            logger.error(f"Failed to update individual: {e}", exc_info=True)
+        except Exception as exc:
+            logger.error(f"Failed to update individual: {exc}", exc_info=True)
             raise
 
     def delete_individual(
@@ -171,10 +272,29 @@ class IndividualWriter:
         individual_uri: str,
         output_path: Path,
     ) -> bool:
-        """Delete an individual from the TTL file.
+        """
+        Remove an individual (and its nested BNodes) from *output_path*.
 
-        Returns:
-            True if deleted, False if individual not found.
+        Parameters
+        ----------
+        individual_uri : str
+            Prefixed or full URI of the individual to delete.
+        output_path : pathlib.Path
+            TTL file to load, mutate, and overwrite.
+
+        Returns
+        -------
+        bool
+            ``True`` if the individual was found and removed;
+            ``False`` if no triples subject-anchored on
+            *individual_uri* were present (no write performed).
+
+        Raises
+        ------
+        FileNotFoundError
+            If *output_path* does not exist — distinct from returning
+            ``False``, which signals a present-file / absent-individual
+            case.
         """
         try:
             logger.info(f"Deleting individual {individual_uri}")
@@ -194,22 +314,14 @@ class IndividualWriter:
 
             for s, p, o in triples_to_remove:
                 if isinstance(o, BNode):
-                    _remove_bnode_tree(graph, o)
+                    rdf_core.remove_bnode_tree(graph, o)
                 graph.remove((s, p, o))
 
-            graph.serialize(output_path, format='turtle')
+            rdf_core.save_graph(graph, output_path)
 
             logger.info(f"Successfully deleted individual {individual_uri}")
             return True
 
-        except Exception as e:
-            logger.error(f"Failed to delete individual: {e}", exc_info=True)
+        except Exception as exc:
+            logger.error(f"Failed to delete individual: {exc}", exc_info=True)
             raise
-
-
-def _remove_bnode_tree(graph: Graph, bnode: BNode) -> None:
-    """Recursively remove all triples where *bnode* is the subject."""
-    for _, _, obj in list(graph.triples((bnode, None, None))):
-        if isinstance(obj, BNode):
-            _remove_bnode_tree(graph, obj)
-    graph.remove((bnode, None, None))
