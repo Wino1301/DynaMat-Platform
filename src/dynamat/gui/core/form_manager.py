@@ -48,7 +48,6 @@ Notes
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from typing import Any
@@ -60,8 +59,9 @@ from PyQt6.QtWidgets import (
 )
 
 from ...config import Config
-from ...ontology import ClassMetadata, OntologyManager, PropertyMetadata
+from ...ontology import ClassMetadata, OntologyManager
 from .data_handler import FormDataHandler
+from .form_field import FormField
 from .widget_factory import WidgetFactory
 
 logger = logging.getLogger(__name__)
@@ -87,39 +87,6 @@ class FormStyle(Enum):
     SIMPLE = "simple"
     TWO_COLUMN = "two_column"
     TABBED = "tabbed"
-
-
-@dataclass
-class FormField:
-    """
-    A form field with its widget and the metadata that built it.
-
-    Attributes
-    ----------
-    widget : QWidget
-        The PyQt6 widget.
-    property_uri : str
-        Full URI of the ontology property.
-    property_metadata : PropertyMetadata
-        Metadata from the ontology for this property.
-    group_name : str
-        Name of the form group this field belongs to.
-    required : bool, optional
-        Whether this field is required for form submission.
-    label : str, optional
-        Display label for the field.
-    label_widget : QWidget, optional
-        Reference to the QLabel widget for visibility control
-        (populated by :class:`LayoutManager` during layout).
-    """
-
-    widget: QWidget
-    property_uri: str
-    property_metadata: PropertyMetadata
-    group_name: str
-    required: bool = False
-    label: str | None = None
-    label_widget: QWidget | None = None
 
 
 class FormManager:

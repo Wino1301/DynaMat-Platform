@@ -66,7 +66,8 @@ Public API
 """
 
 from .widget_factory import WidgetFactory, resolve_widget_type
-from .form_manager import FormManager, FormStyle, FormField
+from .form_field import FormField
+from .form_manager import FormManager, FormStyle
 from .data_handler import FormDataHandler
 from .form_validator import (
     SHACLValidator,

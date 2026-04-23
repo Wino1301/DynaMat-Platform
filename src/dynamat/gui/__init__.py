@@ -15,7 +15,8 @@ from .main_window import MainWindow
 from .builders.ontology_form_builder import OntologyFormBuilder
 from .builders.layout_manager import LayoutManager, LayoutStyle
 from .core.widget_factory import WidgetFactory
-from .core.form_manager import FormManager, FormField
+from .core.form_manager import FormManager
+from .core.form_field import FormField
 from .core.data_handler import FormDataHandler
 from .dependencies.dependency_manager import DependencyManager
 from .dependencies.calculation_engine import CalculationEngine, CalculationType
