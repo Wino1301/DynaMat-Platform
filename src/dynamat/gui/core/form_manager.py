@@ -8,9 +8,10 @@ Glue layer between :class:`WidgetFactory` (widget construction),
 :class:`FormDataHandler` (value I/O).  Owns the per-session form and
 metadata caches, tracks :attr:`OntologyManager.reload_count` so cached
 forms stay consistent across ontology reloads, and attaches the
-``class_uri`` / ``class_metadata`` / ``form_style`` / ``form_fields``
-/ diagnostic bookkeeping attributes that downstream consumers
-(specimen form, validator dialog, dependency manager) rely on.
+full form-widget contract — ``class_uri`` / ``class_metadata`` /
+``form_style`` / ``form_fields`` / ``widgets_created`` /
+``widgets_added`` / ``groups_created`` / ``creation_timestamp`` —
+on every widget it returns (happy path, fallback, or error).
 
 Ontology Terms
 --------------
@@ -40,7 +41,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List
+from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -48,6 +49,7 @@ from PyQt6.QtWidgets import (
     QLineEdit, QScrollArea, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
 )
 
+from ...config import Config
 from ...ontology import ClassMetadata, OntologyManager, PropertyMetadata
 from .data_handler import FormDataHandler
 from .widget_factory import WidgetFactory
@@ -143,6 +145,23 @@ class FormManager:
 
     Notes
     -----
+    - **Form-widget contract**.  Every :class:`QWidget` returned by
+      :meth:`create_form` carries the same eight attributes —
+      ``class_uri``, ``class_metadata``, ``form_style``,
+      ``widgets_created``, ``form_fields``, ``groups_created``,
+      ``widgets_added``, ``creation_timestamp`` — populated through
+      :meth:`_attach_form_attributes`.  This holds on the happy path,
+      on the ``_create_fallback_form`` path, and on
+      ``_create_error_widget``.  Downstream consumers can probe any
+      of these without ``hasattr`` guards.
+    - **`widgets_created` vs `widgets_added`**.  Not the same count.
+      ``widgets_created`` is the number of widgets
+      :class:`WidgetFactory` produced for the class; ``widgets_added``
+      is the number actually wired into the final layout by
+      :class:`LayoutManager` (or by the fallback form).  They agree
+      on the happy path post-layout but can diverge if a widget was
+      built but skipped during layout — the two numbers tell you
+      where the loss happened.
     - **Cache invalidation**: the form and metadata caches track
       :attr:`OntologyManager.reload_count`.  When the sentinel has
       moved since the last populate, both caches clear before the
@@ -153,6 +172,9 @@ class FormManager:
       top-level import here would be a true circular.  The
       ``from ..builders.layout_manager import LayoutManager`` inside
       ``__init__`` keeps both packages loadable.
+    - **`groups_created` is LayoutManager-owned**: the count reflects
+      non-empty groups actually rendered, not the raw count of
+      declared groups in :class:`ClassMetadata`.
 
     Examples
     --------
@@ -180,8 +202,8 @@ class FormManager:
 
         # Form and metadata caches.  Snapshot the ontology reload
         # counter so we can invalidate lazily when the ontology moves.
-        self._form_cache: Dict[str, QWidget] = {}
-        self._metadata_cache: Dict[str, ClassMetadata] = {}
+        self._form_cache: dict[str, QWidget] = {}
+        self._metadata_cache: dict[str, ClassMetadata] = {}
         self._cache_reload_count: int = ontology_manager.reload_count
 
         logger.info("Form manager initialized")
@@ -215,13 +237,13 @@ class FormManager:
         Returns
         -------
         QWidget
-            The form widget with these attributes attached:
-            ``class_uri``, ``class_metadata``, ``form_style``,
-            ``form_fields`` (set by :class:`LayoutManager`),
-            ``widgets_created``, ``groups_created``,
+            The form widget with the full form-widget contract
+            attached: ``class_uri``, ``class_metadata``,
+            ``form_style``, ``widgets_created``, ``form_fields``,
+            ``groups_created``, ``widgets_added``,
             ``creation_timestamp``.  On ontology-error or build-error
-            returns an error widget with the same attributes populated
-            to safe defaults.
+            an error widget with the same attribute shape (safe-default
+            values) is returned.
 
         Notes
         -----
@@ -229,7 +251,7 @@ class FormManager:
         so a stale cache entry is dropped before the lookup.  Class
         metadata is fetched exactly once per call (via
         :meth:`_get_class_metadata`, which populates the metadata
-        cache).  When :attr:`_count_widgets_in_form` reports zero
+        cache).  When :meth:`_count_widgets_in_form` reports zero
         after layout, the build falls back to
         :meth:`_create_fallback_form` so the user never sees an empty
         form.
@@ -246,8 +268,6 @@ class FormManager:
             logger.info(
                 f"Retrieved metadata for {metadata.name}: {len(metadata.properties)} properties"
             )
-
-            from ...config import Config
 
             cache_key = f"{class_uri}_{style.value}"
             if use_cache and Config.USE_FORM_CACHE and cache_key in self._form_cache:
@@ -267,22 +287,31 @@ class FormManager:
 
             # Defensive re-check: if nothing landed in the layout,
             # fall back to a simple QFormLayout so the user still
-            # sees every field.
+            # sees every field.  _create_fallback_form itself sets
+            # form_fields / groups_created / widgets_added on its
+            # returned widget, matching LayoutManager's contract.
             actual_widget_count = self._count_widgets_in_form(form_widget)
             logger.info(f"Widgets in form after layout: {actual_widget_count}")
             if actual_widget_count == 0 and len(widgets) > 0:
                 logger.error("CRITICAL: Widgets created but not added to form layout!")
                 form_widget = self._create_fallback_form(metadata, widgets, parent)
 
-            # Attach expected attributes.  form_fields is set by the
-            # LayoutManager with proper label_widget references —
-            # don't overwrite it.
-            form_widget.class_uri = class_uri
-            form_widget.class_metadata = metadata
-            form_widget.form_style = style
-            form_widget.widgets_created = len(widgets)
-            form_widget.groups_created = len(metadata.form_groups)
-            form_widget.creation_timestamp = datetime.now()
+            # Attach the FormManager-owned attributes on top of the
+            # LayoutManager (or fallback) attributes.  LayoutManager's
+            # form_fields / groups_created / widgets_added flow
+            # through unchanged — this is the C2 fix vs. the prior
+            # behaviour that overwrote groups_created with the raw
+            # metadata.form_groups count.
+            self._attach_form_attributes(
+                form_widget,
+                class_uri=class_uri,
+                class_metadata=metadata,
+                form_style=style,
+                widgets_created=len(widgets),
+                form_fields=form_widget.form_fields,
+                groups_created=form_widget.groups_created,
+                widgets_added=form_widget.widgets_added,
+            )
 
             if use_cache and Config.USE_FORM_CACHE:
                 self._form_cache[cache_key] = form_widget
@@ -302,7 +331,7 @@ class FormManager:
 
     def get_form_data(
         self, form_widget: QWidget, *, ignore_visibility: bool = False
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Extract data from a form widget.
 
@@ -329,7 +358,7 @@ class FormManager:
             logger.error(f"Error getting form data: {e}")
             return {}
 
-    def set_form_data(self, form_widget: QWidget, data: Dict[str, Any]) -> bool:
+    def set_form_data(self, form_widget: QWidget, data: dict[str, Any]) -> bool:
         """
         Populate *form_widget* with values from *data*.
 
@@ -353,7 +382,7 @@ class FormManager:
             logger.error(f"Error setting form data: {e}")
             return False
 
-    def validate_form(self, form_widget: QWidget) -> Dict[str, List[str]]:
+    def validate_form(self, form_widget: QWidget) -> dict[str, list[str]]:
         """
         Run the form-layer required-fields check.
 
@@ -394,9 +423,8 @@ class FormManager:
         Returns
         -------
         bool
-            True when the form has ``form_fields`` and the loop
-            completed (even when individual widget resets failed — those
-            log warnings but do not abort the clear).
+            True when the loop completed (individual widget resets
+            that fail log warnings but do not abort the clear).
 
         Notes
         -----
@@ -408,8 +436,6 @@ class FormManager:
         failed on numeric / boolean / date widgets.
         """
         try:
-            if not hasattr(form_widget, 'form_fields'):
-                return False
             for form_field in form_widget.form_fields.values():
                 self.data_handler.reset_widget_value(form_field.widget)
             return True
@@ -420,6 +446,63 @@ class FormManager:
     # ============================================================================
     # INTERNAL FORM CREATION
     # ============================================================================
+
+    def _attach_form_attributes(
+        self,
+        widget: QWidget,
+        *,
+        class_uri: str | None,
+        class_metadata: ClassMetadata | None,
+        form_style: FormStyle | None,
+        widgets_created: int,
+        form_fields: dict[str, FormField],
+        groups_created: int,
+        widgets_added: int,
+    ) -> None:
+        """
+        Attach the full form-widget contract on *widget* in one call.
+
+        Every path that returns a form widget to callers — built by
+        :class:`LayoutManager`, produced by
+        :meth:`_create_fallback_form`, or produced by
+        :meth:`_create_error_widget` — routes through this helper so
+        drift between paths is impossible.  All eight attributes are
+        assigned unconditionally; on the happy path callers pass
+        through LayoutManager's ``form_fields`` / ``groups_created``
+        / ``widgets_added`` values (idempotent), on error and
+        fallback paths they supply explicit values.
+
+        Parameters
+        ----------
+        widget : QWidget
+            Target widget.
+        class_uri : str or None
+            Prefixed or full ontology class URI; ``None`` on the
+            error-widget path.
+        class_metadata : ClassMetadata or None
+            Parsed metadata payload; ``None`` on the error-widget
+            path.
+        form_style : FormStyle or None
+            Layout style used; ``None`` on the error-widget path.
+        widgets_created : int
+            Total widgets the factory produced.
+        form_fields : dict[str, FormField]
+            Property-URI → :class:`FormField` mapping.  Empty on the
+            error-widget path.
+        groups_created : int
+            Non-empty groups actually rendered (LayoutManager's count,
+            not the raw ``len(metadata.form_groups)``).
+        widgets_added : int
+            Widgets actually wired into the final layout.
+        """
+        widget.class_uri = class_uri
+        widget.class_metadata = class_metadata
+        widget.form_style = form_style
+        widget.widgets_created = widgets_created
+        widget.form_fields = form_fields
+        widget.groups_created = groups_created
+        widget.widgets_added = widgets_added
+        widget.creation_timestamp = datetime.now()
 
     def _invalidate_if_ontology_reloaded(self) -> None:
         """
@@ -455,8 +538,6 @@ class FormManager:
             Cache participation is gated on
             :data:`Config.USE_METADATA_CACHE`.
         """
-        from ...config import Config
-
         if Config.USE_METADATA_CACHE and class_uri in self._metadata_cache:
             return self._metadata_cache[class_uri]
 
@@ -469,7 +550,7 @@ class FormManager:
             logger.error(f"Error getting metadata for {class_uri}: {e}")
             return None
 
-    def _create_widgets(self, metadata: ClassMetadata) -> Dict[str, QWidget]:
+    def _create_widgets(self, metadata: ClassMetadata) -> dict[str, QWidget]:
         """Build widgets for every property in *metadata* via the widget factory."""
         try:
             widgets = self.widget_factory.create_widgets_for_properties(metadata.properties)
@@ -482,7 +563,7 @@ class FormManager:
     def _create_form_by_style(
         self,
         metadata: ClassMetadata,
-        widgets: Dict[str, QWidget],
+        widgets: dict[str, QWidget],
         style: FormStyle,
         parent: QWidget | None,
     ) -> QWidget:
@@ -511,10 +592,9 @@ class FormManager:
         Returns
         -------
         QWidget
-            A centred red-bordered panel with every form-widget
-            attribute (``form_fields``, ``class_uri``, etc.)
-            populated to safe empty values so downstream consumers
-            that introspect the form still work.
+            A centred red-bordered panel with the full form-widget
+            contract populated to safe defaults so downstream
+            consumers that introspect the form still work.
         """
         error_widget = QLabel(error_message)
         error_widget.setStyleSheet(
@@ -527,18 +607,16 @@ class FormManager:
         error_widget.setWordWrap(True)
         error_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        # Attach form-widget contract attributes with safe defaults
-        # so downstream consumers (validator dialog, dependency
-        # manager, save flow) don't need to special-case the error
-        # widget.
-        error_widget.form_fields = {}
-        error_widget.class_uri = None
-        error_widget.form_style = None
-        error_widget.class_metadata = None
-        error_widget.widgets_created = 0
-        error_widget.groups_created = 0
-        error_widget.creation_timestamp = datetime.now()
-
+        self._attach_form_attributes(
+            error_widget,
+            class_uri=None,
+            class_metadata=None,
+            form_style=None,
+            widgets_created=0,
+            form_fields={},
+            groups_created=0,
+            widgets_added=0,
+        )
         return error_widget
 
     def _clone_form(self, original_form: QWidget, parent: QWidget | None) -> QWidget:
@@ -551,15 +629,12 @@ class FormManager:
         the heavy lifting.
         """
         try:
-            if hasattr(original_form, 'class_uri'):
-                return self.create_form(
-                    original_form.class_uri,
-                    original_form.form_style,
-                    parent,
-                    use_cache=False,
-                )
-            logger.warning("Cannot clone form without class_uri")
-            return original_form
+            return self.create_form(
+                original_form.class_uri,
+                original_form.form_style,
+                parent,
+                use_cache=False,
+            )
         except Exception as e:
             logger.error(f"Error cloning form: {e}")
             return original_form
@@ -584,10 +659,33 @@ class FormManager:
     def _create_fallback_form(
         self,
         metadata: ClassMetadata,
-        widgets: Dict[str, QWidget],
+        widgets: dict[str, QWidget],
         parent: QWidget | None,
     ) -> QWidget:
-        """Build a scrollable QFormLayout when the layout manager produces an empty form."""
+        """
+        Build a scrollable ``QFormLayout`` when the layout manager produces an empty form.
+
+        Attaches the three LayoutManager-owned attributes
+        (``form_fields``, ``groups_created``, ``widgets_added``) on
+        the returned widget so the caller in :meth:`create_form` can
+        route it through :meth:`_attach_form_attributes` without
+        special-casing.  ``groups_created`` is ``0`` (the fallback is
+        a flat layout with no groups); ``widgets_added`` equals the
+        number of property-widget pairs actually rendered.
+
+        Parameters
+        ----------
+        metadata : ClassMetadata
+            Class metadata driving the property walk.
+        widgets : dict[str, QWidget]
+            Property-URI → widget mapping from the factory.
+        parent : QWidget, optional
+            Qt parent for the outer form widget.
+
+        Returns
+        -------
+        QWidget
+        """
         logger.warning("Creating fallback form due to layout failure")
 
         form_widget = QWidget(parent)
@@ -599,18 +697,37 @@ class FormManager:
         content_widget = QWidget()
         content_layout = QFormLayout(content_widget)
 
+        form_fields: dict[str, FormField] = {}
         for prop in metadata.properties:
-            if prop.uri in widgets:
-                widget = widgets[prop.uri]
-                label = QLabel(prop.display_name or prop.name)
-                content_layout.addRow(label, widget)
-                # Ensure widget has proper parent so Qt doesn't GC it.
-                widget.setParent(content_widget)
+            if prop.uri not in widgets:
+                continue
+            widget = widgets[prop.uri]
+            label_text = prop.display_name or prop.name
+            label = QLabel(label_text)
+            content_layout.addRow(label, widget)
+            # Ensure widget has proper parent so Qt doesn't GC it.
+            widget.setParent(content_widget)
+            form_fields[prop.uri] = FormField(
+                widget=widget,
+                property_uri=prop.uri,
+                property_metadata=prop,
+                group_name="",
+                required=prop.is_required,
+                label=label_text,
+                label_widget=label,
+            )
 
         scroll_area.setWidget(content_widget)
         layout.addWidget(scroll_area)
 
-        logger.info(f"Fallback form created with {len(widgets)} widgets")
+        # Attach the three LayoutManager-style attributes so the
+        # caller in create_form can treat the fallback like any
+        # LayoutManager output.
+        form_widget.form_fields = form_fields
+        form_widget.groups_created = 0
+        form_widget.widgets_added = len(form_fields)
+
+        logger.info(f"Fallback form created with {len(form_fields)} widgets")
         return form_widget
 
     # ============================================================================
@@ -632,7 +749,7 @@ class FormManager:
         self._cache_reload_count = self.ontology_manager.reload_count
         logger.info("Form manager cache cleared")
 
-    def get_cache_info(self) -> Dict[str, Any]:
+    def get_cache_info(self) -> dict[str, Any]:
         """
         Return a diagnostic snapshot of the cache state.
 
@@ -658,30 +775,24 @@ class FormManager:
     # UTILITY METHODS
     # ============================================================================
 
-    def get_form_summary(self, form_widget: QWidget) -> Dict[str, Any]:
+    def get_form_summary(self, form_widget: QWidget) -> dict[str, Any]:
         """
         Return a diagnostic summary of *form_widget* (field counts, types, groups).
 
         Merges :meth:`FormDataHandler.get_form_summary` output with
         form-level attributes (``class_uri``, ``form_style``,
-        ``groups_created``).
+        ``groups_created``).  Assumes the full form-widget contract
+        is attached — which :meth:`create_form` guarantees on every
+        path it returns.
         """
-        summary: Dict[str, Any] = {
-            'class_uri': getattr(form_widget, 'class_uri', 'unknown'),
-            'form_style': getattr(form_widget, 'form_style', 'unknown'),
-            'has_form_fields': hasattr(form_widget, 'form_fields'),
-            'total_fields': 0,
-            'groups_created': 0,
+        summary: dict[str, Any] = {
+            'class_uri': form_widget.class_uri,
+            'form_style': form_widget.form_style,
+            'has_form_fields': True,
+            'total_fields': len(form_widget.form_fields),
+            'groups_created': form_widget.groups_created,
         }
-
-        if hasattr(form_widget, 'form_fields'):
-            summary['total_fields'] = len(form_widget.form_fields)
-
-        if hasattr(form_widget, 'groups_created'):
-            summary['groups_created'] = form_widget.groups_created
-
         summary.update(self.data_handler.get_form_summary(form_widget))
-
         return summary
 
     def reload_form(self, form_widget: QWidget) -> QWidget:
@@ -691,24 +802,21 @@ class FormManager:
         Parameters
         ----------
         form_widget : QWidget
-            Form produced by :meth:`create_form` (must carry
-            ``class_uri`` and ``form_style``).
+            Form produced by :meth:`create_form` (carries
+            ``class_uri`` and ``form_style`` per the form-widget
+            contract).
 
         Returns
         -------
         QWidget
-            A newly-built form, or the original when reload fails
-            (e.g. the widget lacks ``class_uri``).  The cached entry
-            for this class / style combination is dropped before the
-            rebuild so the new form reflects the current ontology.
+            A newly-built form, or the original when reload fails.
+            The cached entry for this class / style combination is
+            dropped before the rebuild so the new form reflects the
+            current ontology.
         """
         try:
-            if not hasattr(form_widget, 'class_uri'):
-                logger.error("Cannot reload form without class_uri")
-                return form_widget
-
             class_uri = form_widget.class_uri
-            style = getattr(form_widget, 'form_style', FormStyle.GROUPED)
+            style = form_widget.form_style or FormStyle.GROUPED
             parent = form_widget.parent()
 
             cache_key = f"{class_uri}_{style.value}"
