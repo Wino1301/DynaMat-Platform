@@ -105,7 +105,7 @@ class InstanceWriter:
 
     def __init__(self, ontology_manager):
         self.ontology = ontology_manager
-        self.ns_manager = getattr(ontology_manager, 'namespace_manager', None)
+        self.ns_manager = ontology_manager.namespace_manager
         self.validator = SHACLValidator(ontology_manager)
         logger.info("InstanceWriter initialized")
 
