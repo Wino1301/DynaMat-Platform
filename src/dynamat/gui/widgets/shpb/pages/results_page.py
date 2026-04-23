@@ -20,6 +20,7 @@ from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from .base_page import BaseSHPBPage
+from ....parsers import rdf_core
 from .....mechanical.shpb.core.stress_strain import StressStrainCalculator
 from .....ontology.query import extract_numeric_value, extract_uncertainty_value
 from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
@@ -396,7 +397,7 @@ class ResultsPage(BaseSHPBPage):
             DYN = Namespace(DYN_NS)
             writer = self._instance_writer
             g = Graph()
-            writer._setup_namespaces(g)
+            rdf_core.setup_namespaces(g, writer.ns_manager)
 
             test_id = (
                 self.state.test_id

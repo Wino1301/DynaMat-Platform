@@ -1318,10 +1318,13 @@ class SHPBReanalyzer:
         # Add new processed file reference
         processed_file_id = f"{test_id}_processed_csv"
         processed_file_ref = URIRef(f"{DYN}{processed_file_id}")
+        from dynamat.gui.parsers import rdf_core
+        ns = self._instance_writer.ns_manager
         graph.add((processed_file_ref, RDF.type, dyn.AnalysisFile))
         graph.add((processed_file_ref, dyn.hasFilePath,
-                   self._instance_writer._convert_to_rdf_value(
-                       csv_path.relative_to(self._test_ttl_path.parent).as_posix())))
+                   rdf_core.convert_to_rdf_value(
+                       csv_path.relative_to(self._test_ttl_path.parent).as_posix(),
+                       ns)))
         graph.add((test_ref, dyn.hasAnalysisFile, processed_file_ref))
 
         # --- Update parameter changes ---
@@ -1330,14 +1333,14 @@ class SHPBReanalyzer:
             changes_str = "; ".join(
                 f"{k}: {v[0]} -> {v[1]}" for k, v in changes.items())
             graph.add((test_ref, dyn.hasParameterChanges,
-                       self._instance_writer._convert_to_rdf_value(changes_str)))
+                       rdf_core.convert_to_rdf_value(changes_str, ns)))
 
         # --- Update analysis timestamp ---
         from datetime import datetime
         graph.remove((test_ref, dyn.hasAnalysisTimestamp, None))
         graph.add((test_ref, dyn.hasAnalysisTimestamp,
-                   self._instance_writer._convert_to_rdf_value(
-                       datetime.now().isoformat())))
+                   rdf_core.convert_to_rdf_value(
+                       datetime.now().isoformat(), ns)))
 
         # --- Remove legacy equilibrium metrics if present ---
         for old_eq in list(graph.objects(test_ref, dyn.hasEquilibriumMetrics)):
@@ -1371,7 +1374,8 @@ class SHPBReanalyzer:
         # --- SHACL validation (non-blocking) ---
         # The graph is an overlay on the original test.  Pre-existing
         # violations in user data should not block re-analysis saves.
-        validation_graph = self._instance_writer._build_validation_graph(graph)
+        validation_graph = rdf_core.build_validation_graph(
+            graph, self._instance_writer.ontology.graph)
         validation_result = self._instance_writer.validator.validate(
             validation_graph)
 
@@ -1387,7 +1391,7 @@ class SHPBReanalyzer:
                 logger.warning(f"SHACL warning: {w.get_display_message()}")
 
         # --- Save ---
-        self._instance_writer._save_graph(graph, ttl_path)
+        rdf_core.save_graph(graph, ttl_path)
 
         return validation_result
 

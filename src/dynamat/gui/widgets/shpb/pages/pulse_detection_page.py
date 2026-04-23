@@ -15,6 +15,7 @@ from rdflib.namespace import RDF
 from .base_page import BaseSHPBPage
 from .....mechanical.shpb.core.pulse_windows import PulseDetector
 from ....builders.customizable_form_builder import CustomizableFormBuilder
+from ....parsers import rdf_core
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +163,9 @@ class PulseDetectionPage(BaseSHPBPage):
         try:
             DYN = Namespace(DYN_NS)
             DETECTION_CLASS = f"{DYN_NS}PulseDetectionParams"
+            writer = self._instance_writer
             graph = Graph()
-            self._instance_writer._setup_namespaces(graph)
+            rdf_core.setup_namespaces(graph, writer.ns_manager)
 
             # Object properties needing rdf:type on their targets
             range_type_map = {
@@ -179,7 +181,7 @@ class PulseDetectionPage(BaseSHPBPage):
                     continue
 
                 inst_id = f"_val_{pulse_type}_detection"
-                instance_ref = self._instance_writer.create_single_instance(
+                instance_ref = writer.create_single_instance(
                     graph, form_data, DETECTION_CLASS, inst_id
                 )
                 detection_refs[pulse_type] = instance_ref
@@ -189,7 +191,7 @@ class PulseDetectionPage(BaseSHPBPage):
                     uri = f"{DYN_NS}{prop_name}"
                     value = form_data.get(uri)
                     if value and isinstance(value, str):
-                        obj_ref = self._instance_writer._resolve_uri(value)
+                        obj_ref = rdf_core.resolve_uri(value, writer.ns_manager)
                         graph.add((obj_ref, RDF.type, range_class))
 
             return graph

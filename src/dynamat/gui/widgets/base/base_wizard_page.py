@@ -22,12 +22,13 @@ from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from .plotting import create_plot_widget
+from ...parsers import rdf_core
 
 if TYPE_CHECKING:
     from ...ontology import OntologyManager
     from ...ontology.qudt import QUDTManager
     from ...core.form_validator import SHACLValidator
-    from ...parsers.instance_writer import InstanceWriter
+    from ...parsers import InstanceWriter
 
 # Shared namespace constant
 DYN_NS = "https://dynamat.utep.edu/ontology#"
@@ -320,8 +321,8 @@ class BaseWizardPage(QWizardPage):
     def _instance_writer(self) -> "InstanceWriter":
         """Lazy-loaded InstanceWriter for building validation graphs."""
         if not hasattr(self, '_writer_cache'):
-            from ...parsers.instance_writer import InstanceWriter
-            self._writer_cache = InstanceWriter(self.ontology_manager, self.qudt_manager)
+            from ...parsers import InstanceWriter
+            self._writer_cache = InstanceWriter(self.ontology_manager)
         return self._writer_cache
 
     def _get_range_class(self, class_uri: str, property_local_name: str) -> Optional[str]:
@@ -382,9 +383,11 @@ class BaseWizardPage(QWizardPage):
                 filtered_data[uri] = value
 
         # Build graph via InstanceWriter
+        writer = self._instance_writer
+        ns = writer.ns_manager
         graph = Graph()
-        self._instance_writer._setup_namespaces(graph)
-        instance_ref = self._instance_writer.create_single_instance(
+        rdf_core.setup_namespaces(graph, ns)
+        instance_ref = writer.create_single_instance(
             graph, filtered_data, class_uri, instance_id
         )
 
@@ -398,11 +401,11 @@ class BaseWizardPage(QWizardPage):
                 continue
 
             # Check if the value was resolved to a URIRef (object property)
-            rdf_value = self._instance_writer._convert_to_rdf_value(value)
+            rdf_value = rdf_core.convert_to_rdf_value(value, ns)
             if isinstance(rdf_value, URIRef) and rdf_value != instance_ref:
                 range_class = self._get_range_class(class_uri, prop_name)
                 if range_class:
-                    range_ref = self._instance_writer._resolve_uri(range_class)
+                    range_ref = rdf_core.resolve_uri(range_class, ns)
                     graph.add((rdf_value, RDF.type, range_ref))
 
         # Add extra triples

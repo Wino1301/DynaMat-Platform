@@ -14,6 +14,7 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
+from ....parsers import rdf_core
 from .....mechanical.shpb.core.tukey_window import TukeyWindow
 from ....builders.customizable_form_builder import CustomizableFormBuilder
 
@@ -162,11 +163,12 @@ class TukeyWindowPage(BaseSHPBPage):
 
         try:
             writer = self._instance_writer
+            ns = writer.ns_manager
             graph = Graph()
-            writer._setup_namespaces(graph)
+            rdf_core.setup_namespaces(graph, ns)
 
             # Add to test node instead of separate sub-instance
-            test_node = URIRef(writer._create_instance_uri("_val_equipment"))
+            test_node = rdf_core.create_instance_uri("_val_equipment", ns)
             # Ensure the node has the target class for SHACL validation
             graph.add((test_node, RDF.type, URIRef(f"{DYN_NS}SHPBCompression")))
 
@@ -175,7 +177,7 @@ class TukeyWindowPage(BaseSHPBPage):
                 alpha = tukey.get(f"{DYN_NS}hasTukeyAlpha")
                 if alpha is not None:
                     graph.add((test_node, URIRef(f"{DYN_NS}hasTukeyAlpha"),
-                               writer._convert_to_rdf_value(alpha)))
+                               rdf_core.convert_to_rdf_value(alpha, ns)))
 
             return graph
         except Exception as e:

@@ -1,15 +1,58 @@
-"""Converts GUI form data to TTL files with automatic unit conversion and SHACL validation.
-
-All RDF plumbing (URI resolution, value conversion, BNode creation,
-serialization) is delegated to ``rdf_core``.  This module provides the
-workflow layer: build graph → validate → save.
 """
+Persist GUI form data to TTL with SHACL validation.
+
+Role
+----
+Thin workflow orchestrator for writing specimens, SHPB tests, analysis
+overlays, and science-trust cards to the user-data TTL store.  Every
+concrete RDF operation — namespace binding, URI resolution, scalar
+coercion, ``qudt:QuantityValue`` BNode construction, typed-decimal
+serialisation, validation-graph assembly — is delegated to
+:mod:`dynamat.gui.parsers.rdf_core`.  This module contributes three
+pieces of workflow on top of that plumbing: batched instance creation,
+SHACL validation gating, and blocking-violation-aware save.
+
+Ontology Terms
+--------------
+- ``dyn:Specimen``, ``dyn:SHPBCompression``, ``dyn:ScienceTrustCard``,
+  ``dyn:AnalysisFile`` — representative classes written through this
+  writer; the class URI is supplied by the caller.
+- ``qudt:QuantityValue`` — measurement pattern emitted for every
+  numeric property via :func:`rdf_core.create_quantity_value`.
+- ``sh:Violation``, ``sh:Warning``, ``sh:Info`` — SHACL severities
+  surfaced through :class:`ValidationResult.has_blocking_issues`.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.parsers.rdf_core` — delegated for every RDF
+  primitive.
+- :mod:`dynamat.gui.parsers.individual_writer` — append-mode sibling
+  for reusable catalog :class:`owl:NamedIndividual` entries.
+- :mod:`dynamat.gui.core.form_validator` — runs a lighter widget-level
+  pass before the workflow hits SHACL.
+- :mod:`dynamat.ontology.query.instance_query_builder` — reader
+  counterpart; round-tripping is covered by
+  ``tests/ontology/test_instance_writer_qv.py``.
+
+Notes
+-----
+- The writer owns **no caches** of its own.  ``ontology_manager`` is
+  the single source of truth for the ontology graph and namespace
+  registry; the :attr:`InstanceWriter.ns_manager` / :attr:`ontology`
+  attributes are exposed as public shortcuts for callers that need to
+  call :mod:`rdf_core` helpers directly (see the SHPB page graphs).
+- ``skip_validation=True`` is reserved for reanalysis overlays where
+  SHACL would flag pre-existing violations in user data unrelated to
+  the current save.
+"""
+
+from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Dict, Any, Union, Optional, Tuple
+from typing import Any
 
-from rdflib import Graph, URIRef, Literal, BNode
+from rdflib import BNode, Graph, URIRef
 from rdflib.namespace import RDF
 
 from . import rdf_core
@@ -19,86 +62,72 @@ logger = logging.getLogger(__name__)
 
 
 class InstanceWriter:
-    """Writes GUI form data to TTL files with SHACL validation.
+    """
+    Write specimen / test / analysis instances to TTL with SHACL validation.
 
-    Thin workflow layer on top of :mod:`rdf_core`.
+    Orchestrates three phases for every save: (1) build an in-memory
+    :class:`rdflib.Graph` from form data through
+    :func:`rdf_core.add_value_to_graph`; (2) run SHACL validation via
+    the supplied :class:`OntologyManager`'s shapes; (3) serialise with
+    :func:`rdf_core.save_graph` only when there are no blocking
+    violations.  For multi-page wizards the caller may compose the
+    graph incrementally by calling :meth:`create_single_instance`
+    repeatedly into a shared graph, then hand the final graph to
+    :func:`rdf_core.save_graph` directly.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology instance providing the namespace registry,
+        SHACL shapes, and the ontology graph used for QV unit
+        normalisation and quantity-kind lookups.
+
+    Attributes
+    ----------
+    ontology : OntologyManager
+        The manager passed at construction; its ``.graph`` is the
+        ontology graph used for SHACL type-injection and unit
+        normalisation.
+    ns_manager : NamespaceManager
+        Shortcut to ``ontology_manager.namespace_manager``.  Exposed so
+        external callers can forward it to :mod:`rdf_core` helpers.
+    validator : SHACLValidator
+        Validator wired to the ontology's SHACL shapes.
+
+    See Also
+    --------
+    IndividualWriter : Append-mode sibling for catalog individuals.
+    rdf_core.add_value_to_graph : Unified value dispatch.
+    rdf_core.save_graph : Typed-decimal TTL serialiser.
+    rdf_core.remove_bnode_tree : Recursive BNode purge used by
+        :meth:`update_instance`.
     """
 
-    def __init__(self, ontology_manager, qudt_manager=None):
+    def __init__(self, ontology_manager):
         self.ontology = ontology_manager
-        self.qudt = qudt_manager
         self.ns_manager = getattr(ontology_manager, 'namespace_manager', None)
         self.validator = SHACLValidator(ontology_manager)
         logger.info("InstanceWriter initialized")
 
-    # ── Private helpers delegating to rdf_core ────────────────
-
-    def _setup_namespaces(self, graph: Graph):
-        rdf_core.setup_namespaces(graph, self.ns_manager)
-
-    def _create_instance_uri(self, instance_id: str) -> str:
-        return rdf_core.create_instance_uri(instance_id, self.ns_manager)
-
-    def _resolve_uri(self, uri_string: str) -> URIRef:
-        return rdf_core.resolve_uri(uri_string, self.ns_manager)
-
-    def _convert_to_rdf_value(self, value: Any) -> Union[URIRef, Literal]:
-        return rdf_core.convert_to_rdf_value(value, self.ns_manager)
-
-    def _is_bounds_dict(self, value):
-        return rdf_core.is_bounds_dict(value)
-
-    def _is_measurement_dict(self, value):
-        return rdf_core.is_measurement_dict(value)
-
-    def _is_quality_measurement_dict(self, value):
-        return rdf_core.is_quality_measurement_dict(value)
-
-    def _is_quality_annotation_dict(self, value):
-        return rdf_core.is_quality_annotation_dict(value)
-
-    def _create_quantity_value(self, graph, value_dict, property_uri=None):
-        return rdf_core.create_quantity_value(
-            graph, value_dict, property_uri,
-            self._ont_graph, self.ns_manager)
-
-    def _create_bounds_quantity_value(self, graph, value_dict, property_uri=None):
-        return rdf_core.create_bounds_quantity_value(
-            graph, value_dict, property_uri,
-            self._ont_graph, self.ns_manager)
-
-    def _create_quality_measurement(self, graph, value_dict):
-        return rdf_core.create_quality_measurement(graph, value_dict, self.ns_manager)
-
-    def _create_quality_certificate(self, graph, value_dict):
-        return rdf_core.create_quality_certificate(graph, value_dict, self.ns_manager)
-
-    def _get_quantity_kind_for_property(self, property_uri):
-        if self._ont_graph is None:
-            return None
-        return rdf_core.get_quantity_kind_for_property(
-            property_uri, self._ont_graph, self.ns_manager)
-
-    def _save_graph(self, graph, output_path):
-        rdf_core.save_graph(graph, output_path)
-
-    def _build_validation_graph(self, data_graph):
-        return rdf_core.build_validation_graph(data_graph, self._ont_graph)
-
-    @property
-    def _ont_graph(self) -> Optional[Graph]:
-        return getattr(self.ontology, 'graph', None)
-
     # ── Validation ────────────────────────────────────────────
 
-    def _validate_instance_graph(self, graph: Graph,
-                                  skip_validation: bool = False) -> ValidationResult:
-        """Validate RDF instance graph with SHACL shapes."""
+    def _validate_instance_graph(
+        self,
+        graph: Graph,
+        skip_validation: bool = False,
+    ) -> ValidationResult:
+        """Run SHACL validation against *graph*; return the result.
+
+        When *skip_validation* is ``True`` a conforming stub result is
+        returned without invoking SHACL — intended for reanalysis
+        overlays where pre-existing user-data violations should not
+        block a legitimate save.
+        """
         if skip_validation:
             logger.debug("SHACL validation skipped")
             return ValidationResult(conforms=True, raw_report="Validation skipped")
 
-        validation_graph = self._build_validation_graph(graph)
+        validation_graph = rdf_core.build_validation_graph(graph, self.ontology.graph)
 
         logger.info("Running SHACL validation on instance graph...")
         result = self.validator.validate(validation_graph)
@@ -112,48 +141,69 @@ class InstanceWriter:
 
     # ── Instance building ─────────────────────────────────────
 
-    def create_single_instance(self,
-                               graph: Graph,
-                               form_data: Dict[str, Any],
-                               class_uri: str,
-                               instance_id: str) -> URIRef:
-        """Add a single RDF instance to an existing graph.
-
-        Args:
-            graph: RDF graph to add instance to.
-            form_data: Property dict (property_uri → value).
-            class_uri: RDF class URI (e.g. ``"dyn:PulseWindow"``).
-            instance_id: Instance identifier.
-
-        Returns:
-            URIRef of the created instance.
+    def create_single_instance(
+        self,
+        graph: Graph,
+        form_data: dict[str, Any],
+        class_uri: str,
+        instance_id: str,
+    ) -> URIRef:
         """
-        instance_uri = rdf_core.create_instance_uri(instance_id, self.ns_manager)
-        instance_ref = URIRef(instance_uri)
+        Add one instance to *graph* and return its URIRef.
+
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            Target graph; mutated in place.
+        form_data : dict
+            Mapping of property URI (prefixed or full) to value.
+            Values may be scalars, :class:`QuantityValueDict` dicts,
+            bounds dicts, DQV dicts, or lists of any of those.
+        class_uri : str
+            Prefixed or full class URI (e.g. ``'dyn:PulseWindow'``).
+        instance_id : str
+            Human identifier; ``-`` and spaces become ``_``.
+
+        Returns
+        -------
+        rdflib.URIRef
+            URI of the created instance.
+        """
+        instance_ref = rdf_core.create_instance_uri(instance_id, self.ns_manager)
 
         class_ref = rdf_core.resolve_uri(class_uri, self.ns_manager)
         graph.add((instance_ref, RDF.type, class_ref))
 
-        ont_graph = self._ont_graph
+        ont_graph = self.ontology.graph
         for property_uri, value in form_data.items():
             rdf_core.add_value_to_graph(
                 graph, instance_ref, property_uri, value,
-                ont_graph, self.ns_manager)
+                ont_graph, self.ns_manager,
+            )
 
         logger.debug(f"Created instance {instance_id} of type {class_uri}")
         return instance_ref
 
-    def create_instances_batch(self,
-                               instances: list,
-                               output_graph: Optional[Graph] = None) -> Graph:
-        """Create multiple RDF instances in a single graph.
+    def create_instances_batch(
+        self,
+        instances: list[tuple[dict[str, Any], str, str]],
+        output_graph: Graph | None = None,
+    ) -> Graph:
+        """
+        Create several instances inside one graph.
 
-        Args:
-            instances: List of ``(form_data, class_uri, instance_id)`` tuples.
-            output_graph: Optional existing graph to add to.
+        Parameters
+        ----------
+        instances : list of tuple
+            Each entry is ``(form_data, class_uri, instance_id)``.
+        output_graph : rdflib.Graph, optional
+            Target graph.  When ``None`` a fresh graph is created and
+            seeded with the platform namespaces.
 
-        Returns:
-            Combined RDF graph with all instances.
+        Returns
+        -------
+        rdflib.Graph
+            Graph containing every instance.
         """
         if output_graph is None:
             graph = Graph()
@@ -169,17 +219,45 @@ class InstanceWriter:
 
     # ── Workflow: write / update ──────────────────────────────
 
-    def write_instance(self,
-                       form_data: Dict[str, Any],
-                       class_uri: str,
-                       instance_id: str,
-                       output_path: Path,
-                       additional_triples: list = None,
-                       skip_validation: bool = False) -> Tuple[Optional[str], ValidationResult]:
-        """Write form data to a TTL file with SHACL validation.
+    def write_instance(
+        self,
+        form_data: dict[str, Any],
+        class_uri: str,
+        instance_id: str,
+        output_path: Path,
+        additional_triples: list[tuple] | None = None,
+        skip_validation: bool = False,
+    ) -> tuple[str | None, ValidationResult]:
+        """
+        Build a fresh graph for one instance, validate, and save.
 
-        Returns:
-            Tuple of ``(saved_file_path or None, ValidationResult)``.
+        Parameters
+        ----------
+        form_data : dict
+            Property URI → value mapping.
+        class_uri : str
+            Prefixed or full class URI.
+        instance_id : str
+            Human identifier for the instance.
+        output_path : pathlib.Path
+            Destination TTL file; parent directories are created.
+        additional_triples : list of tuple, optional
+            Extra ``(subject, predicate, object)`` triples to merge
+            into the graph before validation.
+        skip_validation : bool, optional
+            Bypass SHACL; the save always succeeds.  Default ``False``.
+
+        Returns
+        -------
+        tuple
+            ``(saved_file_path, ValidationResult)``.  ``saved_file_path``
+            is ``None`` when blocking violations aborted the save.
+
+        Raises
+        ------
+        Exception
+            Any I/O or rdflib error is logged with ``exc_info=True``
+            then re-raised.
         """
         try:
             graph = Graph()
@@ -195,7 +273,8 @@ class InstanceWriter:
             if validation_result.has_blocking_issues():
                 logger.warning(
                     f"Validation failed with {len(validation_result.violations)} "
-                    f"violation(s). Save blocked.")
+                    f"violation(s). Save blocked."
+                )
                 return None, validation_result
 
             output_path = Path(output_path)
@@ -205,18 +284,35 @@ class InstanceWriter:
             logger.info(f"Instance {instance_id} written to {output_path}")
             return str(output_path), validation_result
 
-        except Exception as e:
-            logger.error(f"Failed to write instance {instance_id}: {e}", exc_info=True)
+        except Exception as exc:
+            logger.error(
+                f"Failed to write instance {instance_id}: {exc}", exc_info=True,
+            )
             raise
 
-    def write_multi_instance_file(self,
-                                  instances: list,
-                                  output_path: Path,
-                                  skip_validation: bool = False) -> Tuple[Optional[str], ValidationResult]:
-        """Write multiple instances to a single TTL file with validation.
+    def write_multi_instance_file(
+        self,
+        instances: list[tuple[dict[str, Any], str, str]],
+        output_path: Path,
+        skip_validation: bool = False,
+    ) -> tuple[str | None, ValidationResult]:
+        """
+        Write several instances to a single TTL file with validation.
 
-        Returns:
-            Tuple of ``(saved_file_path or None, ValidationResult)``.
+        Parameters
+        ----------
+        instances : list of tuple
+            Each entry is ``(form_data, class_uri, instance_id)``.
+        output_path : pathlib.Path
+            Destination TTL file.
+        skip_validation : bool, optional
+            Bypass SHACL.  Default ``False``.
+
+        Returns
+        -------
+        tuple
+            ``(saved_file_path, ValidationResult)`` with the same
+            semantics as :meth:`write_instance`.
         """
         try:
             graph = self.create_instances_batch(instances)
@@ -225,29 +321,57 @@ class InstanceWriter:
             if validation_result.has_blocking_issues():
                 logger.warning(
                     f"Batch validation failed with "
-                    f"{len(validation_result.violations)} violation(s). Save blocked.")
+                    f"{len(validation_result.violations)} violation(s). Save blocked."
+                )
                 return None, validation_result
 
             output_path = Path(output_path)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             rdf_core.save_graph(graph, output_path)
 
-            logger.info(f"Batch of {len(instances)} instances written to {output_path}")
+            logger.info(
+                f"Batch of {len(instances)} instances written to {output_path}"
+            )
             return str(output_path), validation_result
 
-        except Exception as e:
-            logger.error(f"Failed to write multi-instance file: {e}", exc_info=True)
+        except Exception as exc:
+            logger.error(
+                f"Failed to write multi-instance file: {exc}", exc_info=True,
+            )
             raise
 
-    def update_instance(self,
-                        instance_uri: str,
-                        updates: Dict[str, Any],
-                        ttl_file: Path,
-                        skip_validation: bool = False) -> Tuple[Optional[str], ValidationResult]:
-        """Update existing instance by loading TTL, modifying, and re-saving.
+    def update_instance(
+        self,
+        instance_uri: str,
+        updates: dict[str, Any],
+        ttl_file: Path,
+        skip_validation: bool = False,
+    ) -> tuple[str | None, ValidationResult]:
+        """
+        Replace property values on an existing instance in *ttl_file*.
 
-        Returns:
-            Tuple of ``(saved_file_path or None, ValidationResult)``.
+        Loads the TTL file, removes each updated property's existing
+        objects (recursively purging nested BNodes), adds the new
+        values via the unified dispatch, validates, and re-saves.
+
+        Parameters
+        ----------
+        instance_uri : str
+            Prefixed or full URI of the instance to update.
+        updates : dict
+            Property URI → new value.  An empty / ``None`` value
+            clears the property (old triples are removed, nothing is
+            added in their place).
+        ttl_file : pathlib.Path
+            Existing TTL file to load, modify, and overwrite.
+        skip_validation : bool, optional
+            Bypass SHACL.  Default ``False``.
+
+        Returns
+        -------
+        tuple
+            ``(saved_file_path, ValidationResult)`` with the same
+            semantics as :meth:`write_instance`.
         """
         try:
             graph = Graph()
@@ -255,27 +379,32 @@ class InstanceWriter:
             rdf_core.setup_namespaces(graph, self.ns_manager)
 
             instance_ref = rdf_core.resolve_uri(instance_uri, self.ns_manager)
-            ont_graph = self._ont_graph
+            ont_graph = self.ontology.graph
 
             for property_uri, new_value in updates.items():
                 property_ref = rdf_core.resolve_uri(property_uri, self.ns_manager)
 
-                # Remove old triples (including BNode sub-triples)
-                for _, _, old_obj in list(graph.triples((instance_ref, property_ref, None))):
+                # Remove old triples, recursively purging nested BNodes so
+                # no orphan sub-triples remain (e.g. qudt:QuantityValue
+                # BNodes whose own triples would otherwise survive).
+                for _, _, old_obj in list(
+                    graph.triples((instance_ref, property_ref, None))
+                ):
                     if isinstance(old_obj, BNode):
-                        graph.remove((old_obj, None, None))
+                        rdf_core.remove_bnode_tree(graph, old_obj)
                 graph.remove((instance_ref, property_ref, None))
 
-                # Add new value via unified dispatch
                 rdf_core.add_value_to_graph(
                     graph, instance_ref, property_uri, new_value,
-                    ont_graph, self.ns_manager)
+                    ont_graph, self.ns_manager,
+                )
 
             validation_result = self._validate_instance_graph(graph, skip_validation)
             if validation_result.has_blocking_issues():
                 logger.warning(
                     f"Validation failed with {len(validation_result.violations)} "
-                    f"violation(s). Update blocked.")
+                    f"violation(s). Update blocked."
+                )
                 return None, validation_result
 
             rdf_core.save_graph(graph, ttl_file)
@@ -283,6 +412,8 @@ class InstanceWriter:
             logger.info(f"Instance {instance_uri} updated in {ttl_file}")
             return str(ttl_file), validation_result
 
-        except Exception as e:
-            logger.error(f"Failed to update instance {instance_uri}: {e}", exc_info=True)
+        except Exception as exc:
+            logger.error(
+                f"Failed to update instance {instance_uri}: {exc}", exc_info=True,
+            )
             raise

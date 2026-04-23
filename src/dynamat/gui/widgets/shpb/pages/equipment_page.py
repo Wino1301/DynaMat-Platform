@@ -20,6 +20,7 @@ from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
+from ....parsers import rdf_core
 from .....ontology.query import extract_numeric_value, extract_uncertainty_value
 from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
 from .....mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
@@ -199,7 +200,9 @@ class EquipmentPage(BaseSHPBPage):
             extra_triples = []
             current_user = self.get_current_user()
             if current_user:
-                instance_uri = URIRef(self._instance_writer._create_instance_uri("_val_equipment"))
+                instance_uri = rdf_core.create_instance_uri(
+                    "_val_equipment", self._instance_writer.ns_manager,
+                )
                 extra_triples.append(
                     (instance_uri, DYN.hasUser, URIRef(current_user))
                 )

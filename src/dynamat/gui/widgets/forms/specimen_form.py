@@ -63,7 +63,7 @@ class SpecimenFormWidget(QWidget):
             self.qudt_manager = None
 
         # Initialize instance writer for TTL serialization
-        self.instance_writer = InstanceWriter(ontology_manager, self.qudt_manager)
+        self.instance_writer = InstanceWriter(ontology_manager)
 
         # Initialize form builder with dependencies
         self.form_builder = OntologyFormBuilder(ontology_manager)

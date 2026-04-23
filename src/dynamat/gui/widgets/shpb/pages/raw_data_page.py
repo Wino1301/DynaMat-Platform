@@ -20,6 +20,7 @@ from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
 from .....config import config
+from ....parsers import rdf_core
 from ...base.raw_data_loader import RawDataLoaderConfig, RawDataLoaderWidget
 from ...base.property_display import PropertyDisplayWidget, PropertyDisplayConfig
 from ...base.quantity_value_widget import QuantityValueWidget
@@ -403,7 +404,7 @@ class RawDataPage(BaseSHPBPage):
             DYN = Namespace(DYN_NS)
             writer = self._instance_writer
             g = Graph()
-            writer._setup_namespaces(g)
+            rdf_core.setup_namespaces(g, writer.ns_manager)
 
             test_id = (
                 self.state.test_id

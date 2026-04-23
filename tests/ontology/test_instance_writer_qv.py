@@ -10,7 +10,7 @@ from pathlib import Path
 from rdflib import Graph, Namespace, BNode, URIRef
 from rdflib.namespace import RDF, XSD
 
-from dynamat.gui.parsers.instance_writer import InstanceWriter
+from dynamat.gui.parsers import InstanceWriter, rdf_core
 from dynamat.ontology import InstanceQueryBuilder
 
 QUDT = Namespace("http://qudt.org/schema/qudt/")
@@ -37,7 +37,7 @@ class TestQuantityValueRoundTrip:
     def test_serialize_basic_quantity_value(self, writer):
         """A basic measurement produces a valid QuantityValue blank node."""
         graph = Graph()
-        writer._setup_namespaces(graph)
+        rdf_core.setup_namespaces(graph, writer.ns_manager)
 
         value_dict = {
             'value': 6.35,
@@ -45,7 +45,9 @@ class TestQuantityValueRoundTrip:
 
             'quantity_kind': 'qkdv:Length',
         }
-        bnode = writer._create_quantity_value(graph, value_dict)
+        bnode = rdf_core.create_quantity_value(
+            graph, value_dict, None, writer.ontology.graph, writer.ns_manager,
+        )
 
         # Check blank node type
         assert (bnode, RDF.type, QUDT.QuantityValue) in graph
@@ -68,7 +70,7 @@ class TestQuantityValueRoundTrip:
     def test_serialize_with_uncertainty(self, writer):
         """Uncertainty is serialized when provided."""
         graph = Graph()
-        writer._setup_namespaces(graph)
+        rdf_core.setup_namespaces(graph, writer.ns_manager)
 
         value_dict = {
             'value': 6.35,
@@ -77,7 +79,9 @@ class TestQuantityValueRoundTrip:
             'quantity_kind': 'qkdv:Length',
             'uncertainty': 0.01,
         }
-        bnode = writer._create_quantity_value(graph, value_dict)
+        bnode = rdf_core.create_quantity_value(
+            graph, value_dict, None, writer.ontology.graph, writer.ns_manager,
+        )
 
         unc_values = list(graph.objects(bnode, QUDT.standardUncertainty))
         assert len(unc_values) == 1
@@ -86,14 +90,16 @@ class TestQuantityValueRoundTrip:
     def test_serialize_without_uncertainty(self, writer):
         """No uncertainty triple when uncertainty is None."""
         graph = Graph()
-        writer._setup_namespaces(graph)
+        rdf_core.setup_namespaces(graph, writer.ns_manager)
 
         value_dict = {
             'value': 10.0,
             'unit': 'unit:MilliM',
 
         }
-        bnode = writer._create_quantity_value(graph, value_dict)
+        bnode = rdf_core.create_quantity_value(
+            graph, value_dict, None, writer.ontology.graph, writer.ns_manager,
+        )
 
         unc_values = list(graph.objects(bnode, QUDT.standardUncertainty))
         assert len(unc_values) == 0
@@ -101,7 +107,7 @@ class TestQuantityValueRoundTrip:
     def test_create_single_instance_routes_measurement_dict(self, writer):
         """create_single_instance correctly detects measurement dicts."""
         graph = Graph()
-        writer._setup_namespaces(graph)
+        rdf_core.setup_namespaces(graph, writer.ns_manager)
 
         form_data = {
             'dyn:hasOriginalDiameter': {

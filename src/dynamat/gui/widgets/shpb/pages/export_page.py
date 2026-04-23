@@ -25,6 +25,7 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from .base_page import BaseSHPBPage
+from ....parsers import rdf_core
 from .....mechanical.shpb.io.csv_data_handler import CSVDataHandler
 from .....config import config
 from ....builders.customizable_form_builder import CustomizableFormBuilder
@@ -278,34 +279,35 @@ class ExportPage(BaseSHPBPage):
         try:
             DYN = Namespace(DYN_NS)
             writer = self._instance_writer
+            ns = writer.ns_manager
             graph = Graph()
-            writer._setup_namespaces(graph)
+            rdf_core.setup_namespaces(graph, ns)
 
-            test_node = URIRef(writer._create_instance_uri("_val_equipment"))
+            test_node = rdf_core.create_instance_uri("_val_equipment", ns)
 
             # Add export metadata
             if self.state.export_form_data:
                 for uri, value in self.state.export_form_data.items():
                     if value is None or value == "":
                         continue
-                    prop_ref = writer._resolve_uri(uri)
+                    prop_ref = rdf_core.resolve_uri(uri, ns)
                     if isinstance(value, list):
                         for item in value:
                             if item is not None and item != "":
-                                rdf_value = writer._convert_to_rdf_value(item)
+                                rdf_value = rdf_core.convert_to_rdf_value(item, ns)
                                 graph.add((test_node, prop_ref, rdf_value))
                     else:
-                        rdf_value = writer._convert_to_rdf_value(value)
+                        rdf_value = rdf_core.convert_to_rdf_value(value, ns)
                         graph.add((test_node, prop_ref, rdf_value))
 
             # Add timestamp
             graph.add((test_node, DYN.hasAnalysisTimestamp,
-                        writer._convert_to_rdf_value(datetime.now().isoformat())))
+                        rdf_core.convert_to_rdf_value(datetime.now().isoformat(), ns)))
 
             # Link to ScienceTrustCard (already built in results page graph —
             # do NOT rebuild here or the merge will produce duplicate BNodes)
             if self.state.metrics_form_data and "results" in self.state.page_graphs:
-                card_ref = URIRef(writer._create_instance_uri("_val_trust_card"))
+                card_ref = rdf_core.create_instance_uri("_val_trust_card", ns)
                 graph.add((test_node, DYN.hasScienceTrustCard, card_ref))
 
             # Link to sub-instances
@@ -319,7 +321,7 @@ class ExportPage(BaseSHPBPage):
                     "_val_segmentation": "segmentation",
                 }.get(inst_id)
                 if page_key and page_key in self.state.page_graphs:
-                    target = URIRef(writer._create_instance_uri(inst_id))
+                    target = rdf_core.create_instance_uri(inst_id, ns)
                     graph.add((test_node, DYN[prop_name], target))
 
             # Tukey alpha stored directly on test node
@@ -328,7 +330,7 @@ class ExportPage(BaseSHPBPage):
                 alpha = tukey.get(f"{DYN_NS}hasTukeyAlpha")
                 if alpha is not None:
                     graph.add((test_node, DYN.hasTukeyAlpha,
-                               writer._convert_to_rdf_value(alpha)))
+                               rdf_core.convert_to_rdf_value(alpha, ns)))
 
             # Link detection params using typed properties
             if "pulse_detection" in self.state.page_graphs:
@@ -339,7 +341,7 @@ class ExportPage(BaseSHPBPage):
                 if not self.state.is_elastic:
                     DETECTION_PROPERTY_MAP["reflected"] = DYN.hasReflectedDetectionParams
                 for pulse_type, prop in DETECTION_PROPERTY_MAP.items():
-                    target = URIRef(writer._create_instance_uri(f"_val_{pulse_type}_detection"))
+                    target = rdf_core.create_instance_uri(f"_val_{pulse_type}_detection", ns)
                     graph.add((test_node, prop, target))
 
             # Link ALL DataSeries
@@ -427,7 +429,7 @@ class ExportPage(BaseSHPBPage):
             )
 
         final = Graph()
-        self._instance_writer._setup_namespaces(final)
+        rdf_core.setup_namespaces(final, self._instance_writer.ns_manager)
 
         for s, p, o in graph:
             # Only rename URIRef subjects that are in the replacements map.
@@ -457,9 +459,10 @@ class ExportPage(BaseSHPBPage):
             if not test_id:
                 raise ValueError("No test ID available")
 
+            ns = writer.ns_manager
             # Merge all page graphs
             merged = Graph()
-            writer._setup_namespaces(merged)
+            rdf_core.setup_namespaces(merged, ns)
             for key, page_graph in self.state.page_graphs.items():
                 for triple in page_graph:
                     merged.add(triple)
@@ -502,13 +505,13 @@ class ExportPage(BaseSHPBPage):
 
             DYN = Namespace(DYN_NS)
             raw_file_id = f"{test_id_clean}_raw_csv"
-            raw_file_node = URIRef(writer._create_instance_uri(raw_file_id))
+            raw_file_node = rdf_core.create_instance_uri(raw_file_id, ns)
             raw_rel_path = csv_path.relative_to(save_dir).as_posix()
             final.remove((raw_file_node, DYN.hasFilePath, None))
-            final.add((raw_file_node, DYN.hasFilePath, writer._convert_to_rdf_value(raw_rel_path)))
-            final.add((raw_file_node, DYN.hasFileName, writer._convert_to_rdf_value(csv_path.name)))
-            final.add((raw_file_node, DYN.hasFileSize, writer._convert_to_rdf_value(os.path.getsize(csv_path))))
-            final.add((raw_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(datetime.now().isoformat())))
+            final.add((raw_file_node, DYN.hasFilePath, rdf_core.convert_to_rdf_value(raw_rel_path, ns)))
+            final.add((raw_file_node, DYN.hasFileName, rdf_core.convert_to_rdf_value(csv_path.name, ns)))
+            final.add((raw_file_node, DYN.hasFileSize, rdf_core.convert_to_rdf_value(os.path.getsize(csv_path), ns)))
+            final.add((raw_file_node, DYN.hasCreatedDate, rdf_core.convert_to_rdf_value(datetime.now().isoformat(), ns)))
 
             # Save processed CSV if results available
             if self.state.calculation_results:
@@ -528,13 +531,13 @@ class ExportPage(BaseSHPBPage):
                 )
 
                 processed_file_id = f"{test_id_clean}_processed_csv"
-                processed_file_node = URIRef(writer._create_instance_uri(processed_file_id))
+                processed_file_node = rdf_core.create_instance_uri(processed_file_id, ns)
                 processed_rel_path = processed_path.relative_to(save_dir).as_posix()
                 final.remove((processed_file_node, DYN.hasFilePath, None))
-                final.add((processed_file_node, DYN.hasFilePath, writer._convert_to_rdf_value(processed_rel_path)))
-                final.add((processed_file_node, DYN.hasFileName, writer._convert_to_rdf_value(processed_path.name)))
-                final.add((processed_file_node, DYN.hasFileSize, writer._convert_to_rdf_value(os.path.getsize(processed_path))))
-                final.add((processed_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(datetime.now().isoformat())))
+                final.add((processed_file_node, DYN.hasFilePath, rdf_core.convert_to_rdf_value(processed_rel_path, ns)))
+                final.add((processed_file_node, DYN.hasFileName, rdf_core.convert_to_rdf_value(processed_path.name, ns)))
+                final.add((processed_file_node, DYN.hasFileSize, rdf_core.convert_to_rdf_value(os.path.getsize(processed_path), ns)))
+                final.add((processed_file_node, DYN.hasCreatedDate, rdf_core.convert_to_rdf_value(datetime.now().isoformat(), ns)))
 
                 # ── Parquet twin (dual-write) ────────────────────────────────
                 parquet_path = processed_dir / f"{test_id_clean}_processed.parquet"
@@ -557,22 +560,22 @@ class ExportPage(BaseSHPBPage):
 
                 if parquet_path and parquet_path.exists():
                     parquet_file_id = f"{test_id_clean}_processed_parquet"
-                    parquet_file_node = URIRef(writer._create_instance_uri(parquet_file_id))
+                    parquet_file_node = rdf_core.create_instance_uri(parquet_file_id, ns)
                     parquet_rel_path = parquet_path.relative_to(save_dir).as_posix()
 
                     final.add((parquet_file_node, RDF.type, DYN.AnalysisFile))
-                    final.add((parquet_file_node, DYN.hasFilePath, writer._convert_to_rdf_value(parquet_rel_path)))
-                    final.add((parquet_file_node, DYN.hasFileName, writer._convert_to_rdf_value(parquet_path.name)))
-                    final.add((parquet_file_node, DYN.hasFileFormat, writer._convert_to_rdf_value("parquet")))
-                    final.add((parquet_file_node, DYN.hasFileSize, writer._convert_to_rdf_value(os.path.getsize(parquet_path))))
-                    final.add((parquet_file_node, DYN.hasDataPointCount, writer._convert_to_rdf_value(len(df))))
-                    final.add((parquet_file_node, DYN.hasColumnCount, writer._convert_to_rdf_value(len(df.columns))))
-                    final.add((parquet_file_node, DYN.hasCompression, writer._convert_to_rdf_value("snappy")))
-                    final.add((parquet_file_node, DYN.hasRowGroupSize, writer._convert_to_rdf_value(row_group_size)))
-                    final.add((parquet_file_node, DYN.hasCreatedDate, writer._convert_to_rdf_value(datetime.now().isoformat())))
+                    final.add((parquet_file_node, DYN.hasFilePath, rdf_core.convert_to_rdf_value(parquet_rel_path, ns)))
+                    final.add((parquet_file_node, DYN.hasFileName, rdf_core.convert_to_rdf_value(parquet_path.name, ns)))
+                    final.add((parquet_file_node, DYN.hasFileFormat, rdf_core.convert_to_rdf_value("parquet", ns)))
+                    final.add((parquet_file_node, DYN.hasFileSize, rdf_core.convert_to_rdf_value(os.path.getsize(parquet_path), ns)))
+                    final.add((parquet_file_node, DYN.hasDataPointCount, rdf_core.convert_to_rdf_value(len(df), ns)))
+                    final.add((parquet_file_node, DYN.hasColumnCount, rdf_core.convert_to_rdf_value(len(df.columns), ns)))
+                    final.add((parquet_file_node, DYN.hasCompression, rdf_core.convert_to_rdf_value("snappy", ns)))
+                    final.add((parquet_file_node, DYN.hasRowGroupSize, rdf_core.convert_to_rdf_value(row_group_size, ns)))
+                    final.add((parquet_file_node, DYN.hasCreatedDate, rdf_core.convert_to_rdf_value(datetime.now().isoformat(), ns)))
 
                     # Link test → parquet AnalysisFile
-                    test_node = URIRef(writer._create_instance_uri(test_id_clean))
+                    test_node = rdf_core.create_instance_uri(test_id_clean, ns)
                     final.add((test_node, DYN.hasAnalysisFile, parquet_file_node))
 
                     # Link each DataSeries that references the CSV → also
@@ -740,7 +743,7 @@ class ExportPage(BaseSHPBPage):
 
             # Serialize to TTL
             output_path = save_dir / f"{test_id_clean}.ttl"
-            writer._save_graph(final, output_path)
+            rdf_core.save_graph(final, output_path)
 
             # Link test to specimen (skip for elastic tests)
             if not self.state.is_elastic:
