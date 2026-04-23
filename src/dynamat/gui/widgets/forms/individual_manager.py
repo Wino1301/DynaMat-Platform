@@ -16,7 +16,7 @@ from PyQt6.QtGui import QAction
 
 from ....ontology import OntologyManager
 from ...builders.ontology_form_builder import OntologyFormBuilder
-from ...parsers.individual_writer import IndividualWriter
+from ...parsers import IndividualWriter
 from ....config import config
 
 logger = logging.getLogger(__name__)

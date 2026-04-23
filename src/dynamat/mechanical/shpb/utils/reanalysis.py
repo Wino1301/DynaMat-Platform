@@ -114,7 +114,7 @@ class SHPBReanalyzer:
 
         # RDF serialization (InstanceWriter handles SHACL validation internally)
         # Lazy import to avoid circular: shpb → gui → ontology → shpb
-        from dynamat.gui.parsers.instance_writer import InstanceWriter
+        from dynamat.gui.parsers import InstanceWriter
         self._instance_writer = InstanceWriter(ontology_manager)
 
         logger.info("SHPBReanalyzer initialized")

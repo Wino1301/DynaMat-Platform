@@ -20,7 +20,7 @@ from ....ontology.qudt import QUDTManager
 from ....ontology.query import InstanceQueryBuilder
 from ...builders.ontology_form_builder import OntologyFormBuilder
 from ...builders.layout_manager import LayoutStyle
-from ...parsers.instance_writer import InstanceWriter
+from ...parsers import InstanceWriter
 from ...widgets.validation_results_dialog import ValidationResultsDialog
 from ...widgets.base.entity_selector import EntitySelectorConfig, EntitySelectorDialog
 from ...core.form_validator import ValidationResult
