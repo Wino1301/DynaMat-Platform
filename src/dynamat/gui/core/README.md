@@ -1,463 +1,136 @@
-# GUI Core Module
+# GUI Core
 
-This module provides the core components for ontology-driven form generation in the DynaMat Platform. It implements the ontology-first design philosophy where the GUI reads RDF ontology definitions and automatically generates appropriate form interfaces.
+Ontology-driven form generation — widget factory, form orchestration, value I/O, SHACL validation.
 
-## Architecture Overview
+## Role in the Platform
 
-```
-Ontology Metadata
-       |
-       v
-+-------------------+     +-------------------+
-|   WidgetFactory   | --> |   FormManager     |
-|  (Widget Creation)|     |  (Orchestration)  |
-+-------------------+     +-------------------+
-                                  |
-                                  v
-                          +-------------------+     +-------------------+
-                          |  FormDataHandler  | --> |  SHACLValidator   |
-                          |  (Data I/O)       |     |  (Validation)     |
-                          +-------------------+     +-------------------+
-```
+Top-of-flow for every form the platform renders.  Reads a class URI,
+pulls `ClassMetadata` / `PropertyMetadata` from the ontology schema
+layer, and turns them into a live PyQt6 form the user fills in.  Holds
+four components that concern only the form itself — the sibling
+`gui/builders` owns layout composition, `gui/dependencies` owns
+inter-field reactivity, and `gui/widgets` owns the custom widgets.
 
-## Module Exports
+1. **`WidgetFactory`** maps a property's metadata (`data_type`,
+   `quantity_kind`, `suggested_widget_type`, `is_read_only`) to a
+   concrete PyQt6 widget.  Measurement properties with a `qudt:QuantityValue`
+   range become a `QuantityValueWidget`; object properties fetch their
+   range instances via `DomainQueries` and populate a combo or
+   multi-select; scalar types fall through to `QLineEdit` / `QSpinBox` /
+   `QDateEdit` / `QCheckBox`.
+2. **`FormManager`** orchestrates end-to-end: asks `OntologyManager`
+   for metadata, drives `WidgetFactory`, hands the widget dict to
+   `gui.builders.LayoutManager` for grouping and ordering, and caches
+   the built form keyed by class URI.  Cache invalidation is
+   `OntologyManager.reload_count`-driven — no observer pattern.
+3. **`FormDataHandler`** is the per-widget-type value I/O primitive:
+   extracts user input into a `dict`, populates a form from a saved
+   dict, resets every widget type to its empty state (compound
+   `QuantityValueWidget` included), and runs a required-fields
+   tripwire before SHACL takes over.
+4. **`SHACLValidator`** loads every `*_shapes.ttl` from
+   `dynamat/ontology/shapes/` via pyshacl and parses the result graph
+   into `ValidationResult` / `ValidationIssue` with severity split —
+   only `sh:Violation` blocks a save; `sh:Warning` and `sh:Info` are
+   surfaced to the caller as advisory.
 
-```python
-from dynamat.gui.core import (
-    WidgetFactory,         # Widget creation from metadata
-    FormManager,           # Form creation orchestration
-    FormStyle,             # Form layout styles enum
-    FormField,             # Form field dataclass
-    FormDataHandler,       # Data extraction/population
-    SHACLValidator,        # SHACL-based validation
-    ValidationResult,      # Validation result container
-    ValidationIssue,       # Single validation issue
-)
-```
+## Ontology Terms Used
 
----
+Classes:
+- `qudt:QuantityValue` — pattern recognised by `WidgetFactory` to mint a `QuantityValueWidget` for any property annotated with that range.
+- `sh:ValidationResult` — per-issue node produced by pyshacl; `SHACLValidator` queries this graph to build `ValidationIssue` objects.
 
-## Classes
+Properties:
+- `qudt:hasQuantityKind` — property annotation read by `WidgetFactory` to pre-select the unit family on measurement widgets.
+- `dyn:hasUnit` — property annotation read by `WidgetFactory` to pre-select the default unit on measurement widgets.
+- `sh:resultSeverity`, `sh:resultMessage`, `sh:focusNode`, `sh:resultPath`, `sh:value`, `sh:sourceShape` — predicates on `sh:ValidationResult`; mapped into `ValidationIssue` fields.
 
-### FormManager
+Severity vocabulary:
+- `sh:Violation` — blocks the save; enumerated as `ValidationSeverity.VIOLATION`.
+- `sh:Warning` — advisory; `ValidationSeverity.WARNING`.
+- `sh:Info` — informational; `ValidationSeverity.INFO`.
 
-Coordinates form creation using specialized components. Main entry point for creating complete forms from ontology class definitions.
+The module itself does not declare or query any `dyn:` class URIs —
+every class URI is supplied by the caller.  Form-annotation
+properties (`gui:hasDisplayName`, `gui:hasFormGroup`, etc.) are
+consumed by the schema layer upstream, not here.
 
-**Parameters:**
+## Public API
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `ontology_manager` | OntologyManager | The ontology manager instance |
+Classes:
+- `WidgetFactory` — per-property widget construction with unit/quantity-kind awareness and bounded error logging
+- `FormManager` — class URI → built form; per-form cache invalidated against `OntologyManager.reload_count`
+- `FormStyle` — layout-style enum (`GROUPED`, `SIMPLE`, `TWO_COLUMN`, `TABBED`) passed through to the builders
+- `FormField` — dataclass binding a PyQt widget to its property metadata (URI, label, group, required flag, label widget reference)
+- `FormDataHandler` — extract / populate / reset / validate per widget type (see `reset_widget_value` for the full widget-type matrix)
+- `SHACLValidator` — pyshacl wrapper loading `dynamat/ontology/shapes/*_shapes.ttl`
+- `ValidationResult` — container with `violations` / `warnings` / `infos` and the `has_blocking_issues()` gate
+- `ValidationIssue` — one SHACL result node with severity, message, focus node, path, value, source shape
+- `ValidationSeverity` — enum mirroring `sh:Violation` / `sh:Warning` / `sh:Info`
 
-**Key Methods:**
+Functions:
+- `resolve_widget_type(data_type, suggested, is_readonly, has_units, is_object)` — pure helper exposing `WidgetFactory`'s widget-type decision; exported so the schema layer can mirror the logic when it needs to know the target widget ahead of construction
 
-- `create_form(class_uri, style, parent, use_cache)` - Create complete form for a class
-- `get_form_data(form_widget)` - Extract data from form
-- `set_form_data(form_widget, data)` - Populate form with data
-- `validate_form(form_widget)` - Validate form data
-- `clear_form(form_widget)` - Clear all form fields
-- `reload_form(form_widget)` - Reload form from ontology
-
-**Example:**
+## Usage
 
 ```python
 from dynamat.ontology import OntologyManager
-from dynamat.gui.core import FormManager, FormStyle
+from dynamat.gui.core import FormManager, FormStyle, FormDataHandler, SHACLValidator
 
-# Initialize
-ontology = OntologyManager()
-manager = FormManager(ontology)
+om = OntologyManager()
+fm = FormManager(om)
 
-# Create a grouped form
-form = manager.create_form(
-    class_uri="dyn:Specimen",
-    style=FormStyle.GROUPED,
-    use_cache=True
-)
+# Build a grouped form for a specimen.
+form = fm.create_form("dyn:Specimen", style=FormStyle.GROUPED, use_cache=True)
 
-# Extract data from filled form
-data = manager.get_form_data(form)
-
-# Populate form with existing data
-manager.set_form_data(form, existing_data)
-
-# Validate before save
-errors = manager.validate_form(form)
-if errors:
-    print(f"Validation errors: {errors}")
-```
-
-**Form Widget Attributes:**
-
-The returned form widget has these attributes attached:
-
-| Attribute | Type | Description |
-|-----------|------|-------------|
-| `class_uri` | str | The ontology class URI |
-| `class_metadata` | ClassMetadata | Metadata from ontology |
-| `form_style` | FormStyle | Layout style used |
-| `form_fields` | Dict[str, FormField] | Property URI to FormField mapping |
-| `widgets_created` | int | Number of widgets created |
-| `creation_timestamp` | datetime | When form was created |
-
----
-
-### FormStyle
-
-Enumeration of available form layout styles.
-
-| Value | Description |
-|-------|-------------|
-| `GROUPED` | Fields organized into collapsible group boxes |
-| `SIMPLE` | Single-column layout without grouping |
-| `TWO_COLUMN` | Two-column layout for wider displays |
-| `TABBED` | Groups displayed as tabs |
-
-**Example:**
-
-```python
-from dynamat.gui.core import FormStyle
-
-# Create different layout styles
-grouped_form = manager.create_form("dyn:Specimen", style=FormStyle.GROUPED)
-tabbed_form = manager.create_form("dyn:Specimen", style=FormStyle.TABBED)
-simple_form = manager.create_form("dyn:Specimen", style=FormStyle.SIMPLE)
-```
-
----
-
-### FormField
-
-Dataclass representing a form field with its widget and metadata.
-
-**Attributes:**
-
-| Attribute | Type | Description |
-|-----------|------|-------------|
-| `widget` | QWidget | The PyQt6 widget |
-| `property_uri` | str | Full URI of the property |
-| `property_metadata` | PropertyMetadata | Ontology property metadata |
-| `group_name` | str | Form group this field belongs to |
-| `required` | bool | Whether field is required |
-| `label` | str | Display label |
-| `label_widget` | QWidget | Reference to label for visibility control |
-
----
-
-### WidgetFactory
-
-Centralized factory for creating form widgets from ontology metadata.
-
-**Parameters:**
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `ontology_manager` | OntologyManager | The ontology manager instance |
-
-**Widget Type Determination:**
-
-The factory determines widget types in priority order:
-
-1. Read-only string properties -> QLabel
-2. Measurement properties (has compatible_units) -> QuantityValueWidget
-3. Object properties (data_type=object) -> QComboBox or QListWidget
-4. Suggested widget type from metadata
-5. Fallback based on data_type
-
-**Widget Type Mapping:**
-
-| Data Type | Widget | Notes |
-|-----------|--------|-------|
-| string | QLineEdit | Default for text |
-| string (read-only) | QLabel | Display only |
-| integer | QSpinBox | Integer values |
-| double | QDoubleSpinBox | Floating-point values |
-| boolean | QCheckBox | True/false values |
-| date | QDateEdit | Date picker with calendar |
-| object | QComboBox | Dropdown for individuals |
-| object (non-functional) | QListWidget | Multi-select list |
-| measurement | QuantityValueWidget | Value + unit selection |
-
-**Example:**
-
-```python
-from dynamat.gui.core import WidgetFactory
-
-factory = WidgetFactory(ontology_manager)
-
-# Create single widget
-widget = factory.create_widget(property_metadata)
-
-# Create widgets for all properties
-widgets = factory.create_widgets_for_properties(properties)
-
-# Get statistics
-stats = factory.get_statistics()
-print(f"Created {stats['execution']['total_widgets']} widgets")
-```
-
----
-
-### FormDataHandler
-
-Handles data extraction and population for form widgets.
-
-**Key Methods:**
-
-- `extract_form_data(form_widget)` - Extract all visible field values
-- `populate_form_data(form_widget, data)` - Set form field values
-- `validate_form_data(form_widget)` - Validate required fields
-- `get_widget_value(widget)` - Get value from any widget type
-- `set_widget_value(widget, value)` - Set value on any widget type
-- `get_form_summary(form_widget)` - Get form statistics
-
-**Visibility-Based Extraction:**
-
-Data extraction automatically excludes hidden widgets (e.g., fields hidden by dependency rules):
-
-```python
+# Extract what the user filled in (hidden / placeholder fields excluded).
 handler = FormDataHandler()
-
-# Only visible fields are included
 data = handler.extract_form_data(form)
 
-# Placeholder values are also excluded
-# e.g., "(Select...)", empty strings, zero values
-```
+# Required-fields tripwire before the write path picks up.
+tripwire = handler.validate_form_data(form)
+if tripwire:
+    for field, messages in tripwire.items():
+        print(field, "→", "; ".join(messages))
 
-**Supported Value Types:**
-
-| Widget Type | Extracted Type |
-|-------------|----------------|
-| QLineEdit | str |
-| QTextEdit | str |
-| QComboBox | str (data or text) |
-| QListWidget | List[str] or str |
-| QSpinBox | int |
-| QDoubleSpinBox | float |
-| QDateEdit | str (yyyy-MM-dd) |
-| QCheckBox | bool |
-| QuantityValueWidget | Dict[value, unit, unit_symbol] |
-
----
-
-### SHACLValidator
-
-SHACL validator for RDF instance data.
-
-**Parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `ontology_manager` | OntologyManager | None | Optional ontology manager for shapes directory |
-
-**Key Methods:**
-
-- `validate(data_graph)` - Validate RDF graph against SHACL shapes
-- `validate_form_data(form_data, class_uri, instance_id)` - Validate form data (placeholder)
-
-**Example:**
-
-```python
-from dynamat.gui.core import SHACLValidator
-from rdflib import Graph
-
-validator = SHACLValidator(ontology_manager)
-
-# Create or load RDF graph
-data_graph = Graph()
-data_graph.parse("specimen.ttl", format="turtle")
-
-# Validate
-result = validator.validate(data_graph)
-
+# SHACL is driven by the write path, not here — but the validator is
+# available directly for callers that already have an RDF graph.
+validator = SHACLValidator(om)
+result = validator.validate(some_rdf_graph)
 if result.has_blocking_issues():
     for issue in result.violations:
-        print(f"ERROR: {issue.get_display_message()}")
-else:
-    print(f"Validation passed: {result.get_summary()}")
+        print("blocked:", issue.get_display_message())
 ```
 
----
+## Dependencies
 
-### ValidationResult
+- **Upstream** (what this module imports from):
+  - `dynamat.ontology.manager.OntologyManager` — supplies `ClassMetadata` / `PropertyMetadata` and the `reload_count` sentinel driving `FormManager` cache invalidation
+  - `dynamat.ontology.schema` — the `ClassMetadata` / `PropertyMetadata` dataclasses consumed by every component here
+  - `dynamat.ontology.core.NamespaceManager` — `extract_local_name(uri)` for combo-default resolution and validation-issue display
+  - `dynamat.ontology.types.InstanceResult` — the `{uri, name, label}` payload `WidgetFactory` consumes from `DomainQueries.get_instances_of_class`
+  - `PyQt6.QtWidgets` — widget classes; `rdflib` + `pyshacl` — SHACL validation
+- **Downstream** (what imports this module):
+  - `dynamat.gui.builders.*` — `FormManager`, `FormField` consumed by `ontology_form_builder`, `layout_manager`, `group_builder`, `customizable_form_builder`
+  - `dynamat.gui.parsers.instance_writer` — `SHACLValidator` + `ValidationResult` used to gate saves
+  - `dynamat.gui.widgets.validation_results_dialog` — renders `ValidationResult` / `ValidationIssue` / `ValidationSeverity` into a GUI dialog
+  - `dynamat.ontology` (package `__init__`) — re-exports `SHACLValidator` / `ValidationResult` / `ValidationIssue` at the ontology root for convenience (one-way cross-layer re-export; no cycle because the imports are deferred)
 
-Container for SHACL validation results.
+## Notes / Gotchas
 
-**Attributes:**
+- **Cache invalidation is sentinel-driven, not observer-based.**  `FormManager._form_cache` snapshots `OntologyManager.reload_count` on write and re-checks on read; when the live count moves ahead, the cache is cleared lazily.  Added in commit `863cbef` to replace stale cached forms after `reload_ontology()` without listener plumbing.
+- **`validate_form_data` is a required-fields tripwire, not a validator.**  All cross-field / type / range / pattern rules belong in SHACL shapes and land at the write-path save gate.  The tripwire exists so the form can block obviously-incomplete submissions before building an RDF graph.
+- **`extract_form_data` excludes hidden and placeholder-valued widgets.**  A field hidden by the dependency manager contributes no entry to the dict; a combo showing `"(Select…)"` or an empty string produces no entry either.  Callers must treat the absence of a key as "not set", not "empty".
+- **`reset_widget_value` (not `set_widget_value(widget, "")`) is the correct reset primitive.**  The text-only approach silently failed on numeric / boolean / date widgets and is retired.  `FormManager.clear_form` delegates here.  Added in commit `d3f17b1`.
+- **`QuantityValueWidget.setReadOnly(bool)` cascades to sub-widgets.**  Spinbox + uncertainty go to `setReadOnly`; unit combo goes to `setEnabled(False)`.  `WidgetFactory._apply_common_properties` picks it up via the generic `hasattr(widget, 'setReadOnly')` branch.  Added in commit `02be5bc`.
+- **`LayoutManager` is imported lazily inside `FormManager.__init__`.**  `gui.builders` depends on `gui.core` at module load; the lazy import at construction time avoids the cycle.  Every other `gui.builders` reach into `gui.core` is resolved at import time without issue.
+- **SHACL shape loading is eager, not lazy.**  Constructing `SHACLValidator` reads every `*_shapes.ttl` under `dynamat/ontology/shapes/` once.  Reuse one validator per session.
 
-| Attribute | Type | Description |
-|-----------|------|-------------|
-| `conforms` | bool | True if no violations exist |
-| `violations` | List[ValidationIssue] | Critical errors (block save) |
-| `warnings` | List[ValidationIssue] | Contextual issues |
-| `infos` | List[ValidationIssue] | Informational suggestions |
-| `raw_report` | str | Raw SHACL validation text |
+## See Also
 
-**Methods:**
-
-- `has_blocking_issues()` - True if violations exist
-- `has_any_issues()` - True if any issues exist
-- `get_all_issues()` - Get all issues sorted by severity
-- `get_summary()` - Get summary string
-
----
-
-### ValidationIssue
-
-Represents a single SHACL validation issue.
-
-**Attributes:**
-
-| Attribute | Type | Description |
-|-----------|------|-------------|
-| `severity` | ValidationSeverity | Violation, Warning, or Info |
-| `message` | str | Human-readable error message |
-| `focus_node` | str | Subject that failed validation |
-| `result_path` | str | Property that failed |
-| `value` | str | Problematic value |
-| `source_shape` | str | SHACL shape that generated issue |
-
----
-
-## Typical Workflow
-
-```python
-from dynamat.ontology import OntologyManager
-from dynamat.gui.core import (
-    FormManager,
-    FormStyle,
-    FormDataHandler,
-    SHACLValidator
-)
-
-# 1. Initialize components
-ontology = OntologyManager()
-form_manager = FormManager(ontology)
-validator = SHACLValidator(ontology)
-
-# 2. Create form for ontology class
-form = form_manager.create_form(
-    class_uri="dyn:Specimen",
-    style=FormStyle.GROUPED
-)
-
-# Display form in your application...
-
-# 3. Extract data when user submits
-data = form_manager.get_form_data(form)
-
-# 4. Basic validation (required fields)
-errors = form_manager.validate_form(form)
-if errors:
-    # Show errors to user
-    for field, messages in errors.items():
-        print(f"{field}: {', '.join(messages)}")
-    return
-
-# 5. Create RDF graph and validate with SHACL
-# (typically done in instance_writer module)
-data_graph = create_rdf_graph(data)  # Your graph creation logic
-result = validator.validate(data_graph)
-
-if result.has_blocking_issues():
-    # Show validation errors
-    for issue in result.violations:
-        print(f"ERROR: {issue.get_display_message()}")
-    return
-
-# 6. Save data
-save_specimen(data)
-```
-
----
-
-## Form Field Dependencies
-
-The form system supports field dependencies where some fields are shown/hidden based on other field values. This is managed by the DependencyManager in the `gui/dependencies/` module.
-
-**How it works:**
-
-1. Dependencies are defined in the ontology (or code)
-2. DependencyManager watches for value changes
-3. Hidden fields are excluded from data extraction
-4. Label widgets are hidden along with their fields
-
----
-
-## Caching
-
-Form creation supports caching for performance:
-
-```python
-# Enable caching (default)
-form = manager.create_form("dyn:Specimen", use_cache=True)
-
-# Disable caching for fresh form
-form = manager.create_form("dyn:Specimen", use_cache=False)
-
-# Clear all caches
-manager.clear_cache()
-
-# Get cache information
-info = manager.get_cache_info()
-print(f"Cached forms: {info['cached_forms']}")
-```
-
-**Cache Control:**
-
-Caching is controlled by `Config.USE_FORM_CACHE` and `Config.USE_METADATA_CACHE` in the application configuration.
-
----
-
-## Logging Configuration
-
-All classes use Python's standard logging module. Configure logging to see debug output:
-
-```python
-import logging
-
-# Enable debug logging for the core module
-logging.getLogger('dynamat.gui.core').setLevel(logging.DEBUG)
-
-# Or enable globally with detailed format
-logging.basicConfig(
-    level=logging.DEBUG,
-    format='%(asctime)s - %(name)s - %(funcName)s:%(lineno)d - %(levelname)s - %(message)s'
-)
-```
-
-Log messages include:
-- Form creation progress and widget counts
-- Widget type determination decisions
-- Data extraction/population results
-- Validation results and errors
-
----
-
-## Error Handling
-
-All methods handle errors gracefully:
-
-```python
-# Form creation returns error widget on failure
-form = manager.create_form("invalid:Class")
-# Returns QLabel with error message, not exception
-
-# Data operations return empty/False on failure
-data = manager.get_form_data(invalid_form)  # Returns {}
-success = manager.set_form_data(form, bad_data)  # Returns False
-
-# Validation returns error dict on failure
-errors = manager.validate_form(form)
-# {"form": ["Validation error: ..."]}
-```
-
----
-
-## References
-
-1. PyQt6 Widgets Documentation: https://doc.qt.io/qtforpython-6/
-2. RDFLib Documentation: https://rdflib.readthedocs.io/
-3. SHACL Specification: https://www.w3.org/TR/shacl/
-4. pySHACL Library: https://github.com/RDFLib/pySHACL
+- `src/dynamat/gui/parsers/README.md` — sibling package providing the write side (`InstanceWriter` / `IndividualWriter` / `rdf_core`); consumes `SHACLValidator`
+- `src/dynamat/gui/builders/` — layout composition layer that consumes `FormManager` + `FormField` (README pending pass refresh)
+- `src/dynamat/gui/dependencies/` — inter-field reactivity; consumes `FormDataHandler` for hide / show
+- `src/dynamat/gui/widgets/` — custom widgets used by `WidgetFactory` (notably `QuantityValueWidget`)
+- `src/dynamat/ontology/schema/README.md` — upstream producer of `ClassMetadata` / `PropertyMetadata`
+- `docs/DOCUMENTATION_STANDARDS.md` — NumPy-style docstring + README conventions applied here
