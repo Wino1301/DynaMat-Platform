@@ -52,7 +52,24 @@ class DefaultGroupBuilder(GroupBuilder):
     generation system: a ``QGroupBox`` with the formatted group name
     as its title, containing label-widget rows for each property in
     the group sorted by ``display_order``.  Required fields receive a
-    trailing ``" *"`` in the label.
+    trailing ``" *"`` in the label. The ``__init__`` signature and
+    the ``widget_factory`` attribute are inherited unchanged from
+    :class:`GroupBuilder`; see that class for the parameter contract.
+
+    See Also
+    --------
+    GroupBuilder : Abstract base class defining the ``build_group`` /
+        ``create_widgets_for_group`` contract and the ``widget_factory``
+        attribute.
+    dynamat.gui.builders.customizable_form_builder.CustomizableFormBuilder :
+        Sole consumer; selects a :class:`GroupBuilder` per group and
+        merges the returned ``FormField`` dicts onto the top-level form
+        widget.
+    dynamat.gui.builders.layout_manager : Provides the
+        :func:`format_group_name`, :func:`sort_properties_by_display_order`,
+        and :func:`build_field_label_text` helpers reused here so that
+        :class:`DefaultGroupBuilder`-built groups and
+        :class:`LayoutManager`-built groups render identically.
 
     Notes
     -----
@@ -72,25 +89,25 @@ class DefaultGroupBuilder(GroupBuilder):
         parent: QWidget | None = None,
     ) -> tuple[QWidget, dict[str, FormField]]:
         """
-        Build one ``QGroupBox`` + ``QFormLayout`` group.
+        Build one ``QGroupBox`` with a ``QFormLayout`` of label-widget rows.
 
-        Parameters
-        ----------
-        group_name : str
-            Raw form-group name; formatted via :func:`format_group_name`
-            for the ``QGroupBox`` title.
-        properties : list of PropertyMetadata
-            Properties to render, sorted by ``display_order`` before
-            insertion.
-        parent : QWidget, optional
-            Qt parent for the ``QGroupBox``.
+        Notes
+        -----
+        - The ``QGroupBox`` title is ``format_group_name(group_name)``.
+        - Properties are rendered in ``display_order`` via
+          :func:`sort_properties_by_display_order`; any property for
+          which the widget factory returns ``None`` is silently skipped.
+        - Labels are produced by :func:`build_field_label_text`, which
+          appends ``" *"`` to required fields.
+        - Consistent with the base-class ownership contract, the
+          returned ``group_box`` carries no ``form_fields`` /
+          ``groups_created`` / ``widgets_added`` attribute — the
+          ``FormField`` dict is returned alongside and attached by the
+          consumer to the top-level form widget.
 
-        Returns
-        -------
-        tuple
-            ``(group_box, form_fields)`` — ``group_box`` is the
-            populated ``QGroupBox``; ``form_fields`` maps property
-            URI to the bound :class:`FormField`.
+        See Also
+        --------
+        GroupBuilder.build_group : Parameter and return-value contract.
         """
         group_box = QGroupBox(format_group_name(group_name), parent)
         form_layout = QFormLayout(group_box)

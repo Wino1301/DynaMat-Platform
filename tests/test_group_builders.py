@@ -161,7 +161,7 @@ class CustomTestGroupBuilder(GroupBuilder):
         container = QWidget(parent)
 
         # Create standard form
-        widgets = self.create_widgets_for_group(properties, container)
+        widgets = self.create_widgets_for_group(properties)
 
         # Add intermediate display widget
         display_label = QLabel("Intermediate Display", container)

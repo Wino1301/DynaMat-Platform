@@ -261,7 +261,7 @@ Abstract interface for building custom form groups from property metadata. Subcl
 **Key Methods:**
 
 - `build_group(group_name, properties, parent)` - Build complete group widget (abstract, must implement)
-- `create_widgets_for_group(properties, parent)` - Helper to create widgets for properties
+- `create_widgets_for_group(properties)` - Helper to create widgets for properties
 
 **Returns:**
 

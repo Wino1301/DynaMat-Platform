@@ -1,86 +1,160 @@
 """
-Abstract base class for building form groups from property metadata.
+Abstract base class for rendering form groups from ontology property metadata.
 
-This module provides the GroupBuilder interface that allows custom rendering
-of form groups, enabling intermediate widget injection and group-specific
-customization while maintaining ontology-driven form generation.
+Role
+----
+TODO: 2-3 sentences on what this module does and why it exists. Describe
+the contract between ``GroupBuilder`` subclasses and the
+``CustomizableFormBuilder`` that drives them, and where custom builders
+sit in the form-generation pipeline.
+
+Ontology Terms
+--------------
+- ``gui:hasFormGroup`` — annotation that assigns a property to a named
+  form group; the ``group_name`` argument passed to ``build_group`` is
+  sourced from this annotation.
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology` — source of ``PropertyMetadata`` entries.
+- :mod:`dynamat.gui.core` — defines ``FormField`` and ``WidgetFactory``.
+- :mod:`dynamat.gui.builders.default_group_builder` — concrete subclass
+  used as the default when no custom builder is registered.
+- :mod:`dynamat.gui.builders.customizable_form_builder` — the consumer
+  that iterates ``build_group`` calls, merges the returned field dicts,
+  and attaches the result to the top-level form widget.
+
+Notes
+-----
+Custom builders enable group-specific layouts and intermediate display
+widgets (calculations, section headers, derived values) while keeping
+the ontology the source of truth for which properties appear in which
+group. Builders do **not** own the ``form_fields`` attribute on the
+top-level form widget — that is set by the form-building consumer after
+merging the per-group dicts; see :meth:`build_group` for the full
+ownership contract.
 """
 
-from abc import ABC, abstractmethod
-from typing import List, Dict, Tuple, Optional
-from PyQt6.QtWidgets import QWidget
+from __future__ import annotations
 
-from ...ontology import PropertyMetadata
-from ..core import FormField
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from PyQt6.QtWidgets import QWidget
+
+    from ...ontology import PropertyMetadata
+    from ..core import FormField
+    from ..core.widget_factory import WidgetFactory
 
 
 class GroupBuilder(ABC):
     """
-    Abstract base class for building form groups from property metadata.
+    Abstract base class for rendering a form group from property metadata.
 
-    GroupBuilders control how a form group is rendered, allowing custom layouts,
-    intermediate display widgets, and group-specific behavior while still using
-    the ontology-defined properties as the source of truth.
+    Subclasses own the full group container: they create the widgets, lay
+    them out, and may inject intermediate display widgets (calculations,
+    derived values, section headers) alongside the ontology-driven fields.
+    ``create_widgets_for_group`` is a convenience helper subclasses may
+    call to obtain a dict of property-URI to widget via the shared
+    ``WidgetFactory``.
 
-    Attributes:
-        widget_factory: Factory for creating widgets from property metadata
+    Parameters
+    ----------
+    widget_factory : WidgetFactory
+        Factory used to build widgets from ``PropertyMetadata`` entries.
+
+    Attributes
+    ----------
+    widget_factory : WidgetFactory
+        The factory supplied at construction time; retained for use inside
+        ``build_group`` and ``create_widgets_for_group``.
+
+    See Also
+    --------
+    DefaultGroupBuilder : Reference implementation invoked by
+        ``CustomizableFormBuilder`` when no custom builder is registered
+        for a group.
     """
 
-    def __init__(self, widget_factory):
-        """
-        Initialize the group builder.
-
-        Args:
-            widget_factory: WidgetFactory instance for creating widgets
-        """
+    def __init__(self, widget_factory: WidgetFactory) -> None:
         self.widget_factory = widget_factory
 
     @abstractmethod
     def build_group(
         self,
         group_name: str,
-        properties: List[PropertyMetadata],
-        parent: Optional[QWidget] = None
-    ) -> Tuple[QWidget, Dict[str, FormField]]:
+        properties: list[PropertyMetadata],
+        parent: QWidget | None = None,
+    ) -> tuple[QWidget, dict[str, FormField]]:
         """
-        Build complete group widget with fields and any intermediate displays.
+        Build a complete group widget with fields and any intermediate displays.
 
-        This method must:
-        1. Create a container widget for the group
-        2. Create widgets for the provided properties using the widget factory
-        3. Arrange widgets in the desired layout
-        4. Optionally add intermediate display widgets (calculations, derived values, etc.)
-        5. Return the complete group widget and a dict of FormFields
+        Implementations own the group container only: they construct a
+        ``QWidget`` (typically a ``QGroupBox`` or framed container),
+        populate it with ontology-driven widgets plus any intermediate
+        displays, and return the container together with the per-group
+        ``FormField`` dict. The consuming form builder (see
+        ``CustomizableFormBuilder.build_form``) adds the returned widget
+        to the top-level layout, merges the returned dict into an
+        all-groups ``form_fields`` dict, and attaches that merged dict
+        onto the top-level form widget. Implementations therefore MUST
+        NOT attach ``form_fields`` (or ``groups_created`` /
+        ``widgets_added``) to their returned container — those attributes
+        live on the top-level form widget, not on any group widget.
 
-        Args:
-            group_name: Name of the form group (from gui:hasFormGroup)
-            properties: List of PropertyMetadata for this group
-            parent: Optional parent widget
+        Implementations must:
 
-        Returns:
-            Tuple of (group_widget, form_fields_dict) where:
-                - group_widget: Complete QWidget containing the group
-                - form_fields_dict: Dict mapping property URIs to FormField objects
+        1. Create a container widget for the group.
+        2. Create widgets for the provided properties using
+           ``self.widget_factory``.
+        3. Arrange widgets in the desired layout.
+        4. Optionally add intermediate display widgets (calculations,
+           derived values, section headers).
+        5. Return the container widget together with a dict of
+           ``FormField`` entries for every ontology-driven field it
+           rendered.
+
+        Parameters
+        ----------
+        group_name : str
+            Name of the form group, sourced from the ``gui:hasFormGroup``
+            annotation on the underlying properties.
+        properties : list of PropertyMetadata
+            Properties that belong to this group, already sorted and
+            filtered by the caller.
+        parent : QWidget or None, optional
+            Parent widget for the returned container. Defaults to ``None``.
+
+        Returns
+        -------
+        tuple of (QWidget, dict of str to FormField)
+            The container widget and a mapping of property URI to
+            ``FormField`` for every field rendered inside it. The dict
+            is merged by the caller; do not attach it to the container.
         """
-        pass
 
     def create_widgets_for_group(
         self,
-        properties: List[PropertyMetadata],
-        parent: Optional[QWidget] = None
-    ) -> Dict[str, QWidget]:
+        properties: list[PropertyMetadata],
+    ) -> dict[str, QWidget]:
         """
-        Helper method to create widgets for group properties.
+        Create widgets for every property in a group via the shared factory.
 
-        This is a convenience method that subclasses can use to create widgets
-        for all properties in a group using the widget factory.
+        Convenience helper for subclasses. Iterates ``properties`` and
+        delegates to ``self.widget_factory.create_widget`` for each entry;
+        properties for which the factory returns ``None`` are skipped.
 
-        Args:
-            properties: List of PropertyMetadata to create widgets for
-            parent: Optional parent widget
+        Parameters
+        ----------
+        properties : list of PropertyMetadata
+            Properties to create widgets for.
 
-        Returns:
-            Dict mapping property URIs to created widgets
+        Returns
+        -------
+        dict of str to QWidget
+            Mapping of property URI to created widget, omitting any
+            properties the factory declined to build.
         """
         widgets = {}
         for prop in properties:
