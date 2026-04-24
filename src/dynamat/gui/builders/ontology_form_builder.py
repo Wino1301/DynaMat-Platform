@@ -23,20 +23,106 @@ Related Modules
 - :mod:`dynamat.gui.dependencies.dependency_manager` — optional
   constraint-based dependency wiring, lazy-imported to avoid a circular
   dependency between ``gui.builders`` and ``gui.dependencies``.
+- :mod:`dynamat.config` — source of the default constraint-directory
+  path used by ``_has_default_constraints``.
 """
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtWidgets import QLabel, QWidget
 
+from ...config import Config
 from ...ontology import OntologyManager
 from ..core import FormManager
 
 logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# TypedDict shapes for the statistics / info methods.
+# Kept local per the "method-specific TypedDicts stay with the method" rule.
+# =============================================================================
+
+
+class _ConfigurationStats(TypedDict):
+    """Configuration section of :meth:`OntologyFormBuilder.get_statistics`."""
+
+    dependencies_enabled: bool
+
+
+class _ExecutionStats(TypedDict):
+    """Execution-counter section of :meth:`OntologyFormBuilder.get_statistics`."""
+
+    forms_created: dict[str, int]
+    total_forms_created: int
+    form_errors: dict[str, int]
+    total_errors: int
+
+
+class _ComponentsInitialized(TypedDict):
+    """Per-component initialization flags for the health section."""
+
+    ontology_manager: bool
+    form_manager: bool
+    dependency_manager: bool
+
+
+class _HealthStats(TypedDict):
+    """Health section of :meth:`OntologyFormBuilder.get_statistics`."""
+
+    components_initialized: _ComponentsInitialized
+
+
+class _ComponentStats(TypedDict):
+    """Passthrough statistics pulled from each sub-component."""
+
+    ontology_stats: dict[str, Any]
+    form_manager_cache: dict[str, Any]
+    dependency_stats: dict[str, Any]
+
+
+class OntologyFormBuilderStatistics(TypedDict):
+    """Nested statistics tree returned by :meth:`OntologyFormBuilder.get_statistics`."""
+
+    configuration: _ConfigurationStats
+    execution: _ExecutionStats
+    health: _HealthStats
+    component_stats: _ComponentStats
+
+
+class FormStatistics(TypedDict):
+    """Compact per-class success/error summary from :meth:`OntologyFormBuilder.get_form_statistics`."""
+
+    forms_by_class: dict[str, int]
+    errors_by_class: dict[str, int]
+    success_rate_by_class: dict[str, float]
+
+
+class ClassInfo(TypedDict):
+    """Summary of one ontology class's form-relevant fields."""
+
+    uri: str
+    name: str
+    label: str
+    description: str
+    property_count: int
+    group_count: int
+    is_abstract: bool
+
+
+class FormComplexity(TypedDict):
+    """Complexity profile for one class's form."""
+
+    class_uri: str
+    total_properties: int
+    form_groups: int
+    properties_per_group: dict[str, int]
+    complexity_score: str
 
 
 class OntologyFormBuilder(QObject):
@@ -58,9 +144,9 @@ class OntologyFormBuilder(QObject):
         to resolve class URIs and fetch property metadata.
     constraint_dir : Path or None, optional
         Directory containing ``gui_*_rules.ttl`` constraint files. When
-        ``None`` (the default), the builder probes a hardcoded default
-        path and attaches a :class:`DependencyManager` only if matching
-        files are found.
+        ``None`` (the default), the builder probes
+        :attr:`Config.ONTOLOGY_DIR` ``/constraints`` and attaches a
+        :class:`DependencyManager` only if matching files are found.
 
     Attributes
     ----------
@@ -90,6 +176,13 @@ class OntologyFormBuilder(QObject):
       ``groups_created``, ``widgets_created``, and ``widgets_added``.
       The error-form path (:meth:`_create_error_form`) attaches a subset
       sufficient for downstream introspection.
+    - Statistics / info methods (:meth:`get_statistics`,
+      :meth:`get_form_statistics`, :meth:`get_class_info`,
+      :meth:`analyze_form_complexity`, :meth:`get_available_classes`,
+      :meth:`refresh_ontology`) raise on unexpected failures rather
+      than returning sentinel error dicts. The user-facing
+      :meth:`build_form` contract is the only path that converts
+      exceptions into an embedded error widget.
     """
 
     form_error = pyqtSignal(str, str)
@@ -106,8 +199,8 @@ class OntologyFormBuilder(QObject):
 
         self.form_manager = FormManager(ontology_manager)
 
-        self._forms_created_count: dict[str, int] = {}
-        self._form_errors: dict[str, int] = {}
+        self._forms_created_count: Counter[str] = Counter()
+        self._form_errors: Counter[str] = Counter()
 
         self.dependency_manager = None
         if constraint_dir or self._has_default_constraints():
@@ -194,7 +287,7 @@ class OntologyFormBuilder(QObject):
             if parent:
                 form_widget.setParent(parent)
 
-            self._forms_created_count[class_uri] = self._forms_created_count.get(class_uri, 0) + 1
+            self._forms_created_count[class_uri] += 1
 
             self.form_created.emit(class_uri)
 
@@ -205,7 +298,7 @@ class OntologyFormBuilder(QObject):
             error_msg = f"Failed to build form for {class_uri}: {e}"
             logger.error(error_msg, exc_info=True)
 
-            self._form_errors[class_uri] = self._form_errors.get(class_uri, 0) + 1
+            self._form_errors[class_uri] += 1
 
             self.form_error.emit(class_uri, str(e))
 
@@ -409,17 +502,12 @@ class OntologyFormBuilder(QObject):
         -------
         list of str
             Class URIs (prefixed form where the ontology provides them).
-            Empty list on any lookup error.
         """
-        try:
-            return self.ontology_manager.get_all_classes()
-        except Exception as e:
-            logger.error(f"Failed to get available classes: {e}")
-            return []
+        return self.ontology_manager.get_all_classes()
 
-    def get_class_info(self, class_uri: str) -> dict[str, Any]:
+    def get_class_info(self, class_uri: str) -> ClassInfo:
         """
-        Return a summary dict describing one class's form-relevant fields.
+        Return a summary describing one class's form-relevant fields.
 
         Parameters
         ----------
@@ -428,25 +516,20 @@ class OntologyFormBuilder(QObject):
 
         Returns
         -------
-        dict of str to Any
-            Keys: ``uri``, ``name``, ``label``, ``description``,
-            ``property_count``, ``group_count``, ``is_abstract``. Empty
-            dict on error.
+        ClassInfo
+            TypedDict with ``uri``, ``name``, ``label``, ``description``,
+            ``property_count``, ``group_count``, ``is_abstract``.
         """
-        try:
-            class_metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
-            return {
-                'uri': class_metadata.uri,
-                'name': class_metadata.name,
-                'label': class_metadata.label,
-                'description': class_metadata.description,
-                'property_count': len(class_metadata.properties),
-                'group_count': len(class_metadata.form_groups),
-                'is_abstract': class_metadata.is_abstract,
-            }
-        except Exception as e:
-            logger.error(f"Failed to get class info for {class_uri}: {e}")
-            return {}
+        class_metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
+        return {
+            'uri': class_metadata.uri,
+            'name': class_metadata.name,
+            'label': class_metadata.label,
+            'description': class_metadata.description,
+            'property_count': len(class_metadata.properties),
+            'group_count': len(class_metadata.form_groups),
+            'is_abstract': class_metadata.is_abstract,
+        }
 
     def refresh_ontology(self) -> None:
         """
@@ -463,16 +546,13 @@ class OntologyFormBuilder(QObject):
         graph from TTL and bumps the ``reload_count`` sentinel that
         GUI-layer caches watch for lazy invalidation.
         """
-        try:
-            logger.info("Refreshing ontology and clearing caches")
-            self.form_manager.clear_cache()
-            self.ontology_manager.clear_caches()
-        except Exception as e:
-            logger.error(f"Failed to refresh ontology: {e}")
+        logger.info("Refreshing ontology and clearing caches")
+        self.form_manager.clear_cache()
+        self.ontology_manager.clear_caches()
 
-    def get_statistics(self) -> dict[str, Any]:
+    def get_statistics(self) -> OntologyFormBuilderStatistics:
         """
-        Return a nested dict of configuration, execution, and health metrics.
+        Return a nested statistics tree.
 
         Aggregates:
 
@@ -485,73 +565,60 @@ class OntologyFormBuilder(QObject):
 
         Returns
         -------
-        dict of str to Any
-            See the category breakdown above. Returns
-            ``{'error': <str>}`` if aggregation raises.
+        OntologyFormBuilderStatistics
+            Fully-populated TypedDict; see the category breakdown above.
         """
-        try:
-            ontology_stats = self.ontology_manager.get_statistics() if self.ontology_manager else {}
-            form_manager_cache = self.form_manager.get_cache_info() if hasattr(self.form_manager, 'get_cache_info') else {}
-            dependency_stats = self.dependency_manager.get_statistics() if self.dependency_manager else {}
+        ontology_stats = self.ontology_manager.get_statistics()
+        form_manager_cache = self.form_manager.get_cache_info()
+        dependency_stats = self.dependency_manager.get_statistics() if self.dependency_manager else {}
 
-            return {
-                'configuration': {
-                    'dependencies_enabled': self.dependency_manager is not None,
+        return {
+            'configuration': {
+                'dependencies_enabled': self.dependency_manager is not None,
+            },
+            'execution': {
+                'forms_created': dict(self._forms_created_count),
+                'total_forms_created': sum(self._forms_created_count.values()),
+                'form_errors': dict(self._form_errors),
+                'total_errors': sum(self._form_errors.values()),
+            },
+            'health': {
+                'components_initialized': {
+                    'ontology_manager': self.ontology_manager is not None,
+                    'form_manager': self.form_manager is not None,
+                    'dependency_manager': self.dependency_manager is not None,
                 },
+            },
+            'component_stats': {
+                'ontology_stats': ontology_stats,
+                'form_manager_cache': form_manager_cache,
+                'dependency_stats': dependency_stats,
+            },
+        }
 
-                'execution': {
-                    'forms_created': dict(self._forms_created_count),
-                    'total_forms_created': sum(self._forms_created_count.values()),
-                    'form_errors': dict(self._form_errors),
-                    'total_errors': sum(self._form_errors.values()),
-                },
-
-                'health': {
-                    'components_initialized': {
-                        'ontology_manager': self.ontology_manager is not None,
-                        'form_manager': self.form_manager is not None,
-                        'dependency_manager': self.dependency_manager is not None,
-                    },
-                },
-
-                'component_stats': {
-                    'ontology_stats': ontology_stats,
-                    'form_manager_cache': form_manager_cache,
-                    'dependency_stats': dependency_stats,
-                },
-            }
-        except Exception as e:
-            logger.error(f"Failed to get statistics: {e}")
-            return {'error': str(e)}
-
-    def get_form_statistics(self) -> dict[str, Any]:
+    def get_form_statistics(self) -> FormStatistics:
         """
         Return a compact per-class success/error summary.
 
         Returns
         -------
-        dict of str to Any
-            Keys: ``forms_by_class``, ``errors_by_class``, and
+        FormStatistics
+            TypedDict with ``forms_by_class``, ``errors_by_class``, and
             ``success_rate_by_class`` (a dict of class URI to
             ``created / (created + errors)``, only for classes with
-            at least one successful build). ``{'error': <str>}`` on
-            aggregation failure.
+            at least one successful build).
         """
-        try:
-            return {
-                'forms_by_class': dict(self._forms_created_count),
-                'errors_by_class': dict(self._form_errors),
-                'success_rate_by_class': {
-                    class_uri: (created / (created + self._form_errors.get(class_uri, 0)))
-                    for class_uri, created in self._forms_created_count.items()
-                    if created > 0
-                },
-            }
-        except Exception as e:
-            logger.error(f"Failed to get form statistics: {e}")
-            return {'error': str(e)}
+        return {
+            'forms_by_class': dict(self._forms_created_count),
+            'errors_by_class': dict(self._form_errors),
+            'success_rate_by_class': {
+                class_uri: created / (created + self._form_errors[class_uri])
+                for class_uri, created in self._forms_created_count.items()
+                if created > 0
+            },
+        }
 
-    def analyze_form_complexity(self, class_uri: str) -> dict[str, Any]:
+    def analyze_form_complexity(self, class_uri: str) -> FormComplexity:
         """
         Return a complexity profile for one class's form.
 
@@ -567,33 +634,26 @@ class OntologyFormBuilder(QObject):
 
         Returns
         -------
-        dict of str to Any
-            Keys: ``class_uri``, ``total_properties``, ``form_groups``,
-            ``properties_per_group``, ``complexity_score``. Returns
-            ``{'error': <str>, 'class_uri': <uri>}`` on failure.
+        FormComplexity
+            TypedDict with ``class_uri``, ``total_properties``,
+            ``form_groups``, ``properties_per_group``, and
+            ``complexity_score``.
         """
-        try:
-            metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
+        metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
 
-            complexity_analysis = {
-                'class_uri': class_uri,
-                'total_properties': len(metadata.properties),
-                'form_groups': len(metadata.form_groups),
-                'properties_per_group': {
-                    group: len(props) for group, props in metadata.form_groups.items()
-                },
-                'complexity_score': self._calculate_complexity_score(metadata),
-            }
-
-            return complexity_analysis
-        except Exception as e:
-            logger.error(f"Failed to analyze form complexity: {e}")
-            return {'error': str(e), 'class_uri': class_uri}
+        return {
+            'class_uri': class_uri,
+            'total_properties': len(metadata.properties),
+            'form_groups': len(metadata.form_groups),
+            'properties_per_group': {
+                group: len(props) for group, props in metadata.form_groups.items()
+            },
+            'complexity_score': self._calculate_complexity_score(metadata),
+        }
 
     def _calculate_complexity_score(self, metadata) -> str:
         """Bucket a class into ``Simple`` / ``Moderate`` / ``Complex`` by property count."""
         total_props = len(metadata.properties)
-        total_groups = len(metadata.form_groups)
 
         if total_props < 10:
             return "Simple"
@@ -627,6 +687,6 @@ class OntologyFormBuilder(QObject):
         return {}
 
     def _has_default_constraints(self) -> bool:
-        """Probe the hardcoded default constraint directory for ``gui_*_rules.ttl`` files."""
-        default_dir = Path(__file__).parent.parent.parent / "ontology" / "constraints"
+        """Probe :attr:`Config.ONTOLOGY_DIR` ``/constraints`` for ``gui_*_rules.ttl`` files."""
+        default_dir = Config.ONTOLOGY_DIR / "constraints"
         return default_dir.exists() and any(default_dir.glob("gui_*_rules.ttl"))
