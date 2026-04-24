@@ -1,148 +1,284 @@
 """
-Extended form builder supporting custom group builders.
+Form builder variant that supports per-group custom renderers.
 
-This module provides CustomizableFormBuilder, which extends the standard
-form building with the ability to register custom GroupBuilder instances
-for specific form groups, enabling group-specific rendering logic.
+Role
+----
+Specialisation of :class:`OntologyFormBuilder` that swaps the
+single-shot :meth:`FormManager.create_form` call for a per-group
+dispatch loop.  Used by the SHPB and JC-PINN wizard pages so that
+selected groups can be rendered by bespoke widgets while the rest of
+the form is still ontology-driven.  Inherits build telemetry,
+dependency wiring, error-form fallback, loading mode, ``set_form_data``
+loading-mode wrapping, and the 8-attribute form-widget contract from
+the parent — the only added affordances are per-group renderer
+registration (``register_group_builder``), form-time group filtering
+(``include_groups`` / ``exclude_groups``), and a scroll-area toggle.
+
+Ontology Terms
+--------------
+- ``gui:hasFormGroup`` — the form-group name consumers pass to
+  ``register_group_builder`` must match this annotation on the target
+  property so the custom renderer picks up the right slot at
+  ``build_form`` time.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.builders.ontology_form_builder` — base class that
+  supplies build telemetry, dependency wiring, error handling, and
+  the form-data delegation methods reused unchanged here.
+- :mod:`dynamat.gui.builders.group_builder` — abstract base of the
+  builders consumers can register per group.
+- :mod:`dynamat.gui.builders.default_group_builder` — fallback
+  renderer used when no custom builder is registered for a group.
+- :mod:`dynamat.gui.builders.layout_manager` — supplies
+  :func:`get_group_display_order` for ordering rendered groups.
 """
+from __future__ import annotations
 
-from typing import Dict, Optional, Set
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QScrollArea
+import logging
+from typing import TYPE_CHECKING
 
-from ...ontology import OntologyManager
-from ..core import FormManager
-from .group_builder import GroupBuilder
+from PyQt6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+
 from .default_group_builder import DefaultGroupBuilder
+from .layout_manager import get_group_display_order
+from .ontology_form_builder import OntologyFormBuilder
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from ...ontology import OntologyManager
+    from ...ontology.schema import PropertyMetadata
+    from ..core.widget_factory import WidgetFactory
+    from .group_builder import GroupBuilder
+
+logger = logging.getLogger(__name__)
 
 
-class CustomizableFormBuilder:
+class CustomizableFormBuilder(OntologyFormBuilder):
     """
-    Extended form builder supporting custom group builders.
+    Form-builder subclass with pluggable per-group renderers.
 
-    This builder allows registering custom GroupBuilder instances for specific
-    form groups, enabling custom rendering, intermediate widget injection, and
-    group-specific behavior while maintaining ontology-driven form generation.
+    Adds three affordances on top of :class:`OntologyFormBuilder`:
+    (1) consumers can register a :class:`GroupBuilder` instance keyed
+    by form-group name so that ``build_form`` invokes the custom
+    renderer in place of the default ``QGroupBox`` + ``QFormLayout``
+    pair; (2) ``build_form`` accepts ``include_groups`` /
+    ``exclude_groups`` filters that restrict the rendered group set;
+    (3) ``build_form`` accepts a ``use_scroll_area`` toggle for
+    nesting inside an outer scroll context.  Every other capability
+    (build counters, error widget fallback, dependency wiring,
+    loading-mode-wrapped ``set_form_data``, statistics, complexity
+    analysis) is inherited unchanged from the parent.
 
-    Example:
-        >>> builder = CustomizableFormBuilder(ontology_manager)
-        >>> builder.register_group_builder(
-        ...     "EquipmentConfiguration",
-        ...     EquipmentPropertiesGroupBuilder(builder.widget_factory)
-        ... )
-        >>> form = builder.build_form("dyn:SHPBTestingConfiguration")
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology instance, forwarded to the parent constructor.
+    constraint_dir : Path or None, optional
+        Constraint-TTL directory, forwarded to the parent constructor.
+        See :meth:`OntologyFormBuilder.__init__` for the default-probe
+        semantics.
 
-    Attributes:
-        ontology_manager: OntologyManager instance
-        form_manager: FormManager instance for widget creation
+    Attributes
+    ----------
+    Inherits :attr:`ontology_manager`, :attr:`form_manager`, and
+    :attr:`dependency_manager` from :class:`OntologyFormBuilder`.
+
+    _group_builders : dict of str to GroupBuilder
+        Registry of per-group custom renderers, keyed by the
+        ``gui:hasFormGroup`` annotation value.
+    _default_builder : GroupBuilder
+        Fallback :class:`DefaultGroupBuilder` instance used when no
+        custom renderer is registered for a group.
+
+    See Also
+    --------
+    OntologyFormBuilder : Base class; consult its docstring for the
+        inherited build / data / statistics surface.
+    GroupBuilder : Abstract base for custom group renderers.
+    DefaultGroupBuilder : Fallback renderer used when no custom builder
+        is registered for a group.
+
+    Examples
+    --------
+    >>> builder = CustomizableFormBuilder(ontology_manager)
+    >>> builder.register_group_builder(
+    ...     "EquipmentConfiguration",
+    ...     EquipmentPropertiesGroupBuilder(builder.widget_factory),
+    ... )
+    >>> form = builder.build_form("dyn:SHPBTestingConfiguration")
+
+    Notes
+    -----
+    The ``register_group_builder`` API has no in-tree consumers as of
+    2026-04-24 — every SHPB / calibration page uses the default
+    renderer for every group.  The hooks are kept as forward-looking
+    extension points (e.g., the ``EquipmentPropertiesGroupBuilder``
+    sketch documented in ``builders/README.md``) and may be removed
+    if no consumer materialises by the next ``builders/`` audit.
     """
 
-    def __init__(self, ontology_manager: OntologyManager):
-        """
-        Initialize the customizable form builder.
-
-        Args:
-            ontology_manager: OntologyManager instance
-        """
-        self.ontology_manager = ontology_manager
-        self.form_manager = FormManager(ontology_manager)
-        self._group_builders: Dict[str, GroupBuilder] = {}
-        self._default_builder: Optional[GroupBuilder] = None
+    def __init__(
+        self,
+        ontology_manager: OntologyManager,
+        constraint_dir: Path | None = None,
+    ) -> None:
+        super().__init__(ontology_manager, constraint_dir)
+        self._group_builders: dict[str, GroupBuilder] = {}
+        self._default_builder: GroupBuilder = DefaultGroupBuilder(self.widget_factory)
 
     @property
-    def widget_factory(self):
-        """Get the widget factory from the form manager."""
+    def widget_factory(self) -> WidgetFactory:
+        """Shortcut to :attr:`FormManager.widget_factory`."""
         return self.form_manager.widget_factory
 
-    def register_group_builder(self, group_name: str, builder: GroupBuilder):
+    def register_group_builder(self, group_name: str, builder: GroupBuilder) -> None:
         """
-        Register a custom builder for a specific form group.
+        Register a custom :class:`GroupBuilder` for one form group.
 
-        When building a form, if a custom builder is registered for a group,
-        it will be used instead of the default builder.
+        During :meth:`build_form`, each form group is resolved against
+        the registry before falling back to :attr:`_default_builder`.
 
-        Args:
-            group_name: Name of the form group (must match gui:hasFormGroup value)
-            builder: GroupBuilder instance to use for this group
+        Parameters
+        ----------
+        group_name : str
+            Name of the form group, matching the ``gui:hasFormGroup``
+            annotation on the properties that should be rendered by
+            ``builder``.
+        builder : GroupBuilder
+            Concrete subclass instance responsible for rendering the
+            group's container widget and ``FormField`` dict.
         """
         self._group_builders[group_name] = builder
 
-    def unregister_group_builder(self, group_name: str):
+    def unregister_group_builder(self, group_name: str) -> None:
         """
-        Remove a custom builder registration.
+        Remove a previously-registered custom builder.
 
-        Args:
-            group_name: Name of the form group to unregister
+        No-op if ``group_name`` was never registered.
+
+        Parameters
+        ----------
+        group_name : str
+            Form-group name whose custom builder should be detached.
         """
         self._group_builders.pop(group_name, None)
 
     def build_form(
         self,
         class_uri: str,
-        parent: Optional[QWidget] = None,
-        exclude_groups: Optional[Set[str]] = None,
-        include_groups: Optional[Set[str]] = None,
+        parent: QWidget | None = None,
+        exclude_groups: set[str] | None = None,
+        include_groups: set[str] | None = None,
         use_scroll_area: bool = True,
     ) -> QWidget:
         """
-        Build a form with custom group builders where registered.
+        Build a complete form widget for an ontology class.
 
-        This method:
-        1. Gets metadata from ontology manager
-        2. Creates default builder if needed
-        3. For each form group, uses custom builder if registered, else default
-        4. Returns complete form widget
+        Fetches class metadata, applies the ``exclude_groups`` /
+        ``include_groups`` filters, and dispatches each surviving group
+        to either the caller-registered :class:`GroupBuilder` or the
+        :attr:`_default_builder` fallback.  Mirrors the parent's
+        try/except shell so that build failures surface through the
+        same four channels (log, error counter, embedded error widget,
+        internal exception) and never propagate to the caller.
 
-        Args:
-            class_uri: URI of the class to build form for
-            parent: Optional parent widget
-            exclude_groups: Optional set of group names to omit from the form
-            include_groups: Optional set of group names to include (all others omitted).
-                Applied after exclude_groups.
-            use_scroll_area: If True (default) wraps content in a QScrollArea.
-                Set to False when embedding into an outer scroll context.
+        Parameters
+        ----------
+        class_uri : str
+            Ontology class URI (prefixed or full form) to build a form
+            for.  Must be a non-empty string.
+        parent : QWidget or None, optional
+            Parent widget for the returned container.
+        exclude_groups : set of str or None, optional
+            Set of form-group names to omit.  Applied before
+            ``include_groups``.
+        include_groups : set of str or None, optional
+            Set of form-group names to keep exclusively; every other
+            group is omitted.  Applied after ``exclude_groups``.
+        use_scroll_area : bool, default True
+            When ``True``, wrap the content widget in a
+            :class:`QScrollArea`.  Set to ``False`` when the caller is
+            embedding into its own scroll context.
 
-        Returns:
-            QWidget containing the complete form with all groups
+        Returns
+        -------
+        QWidget
+            The populated form widget on success, or the error-form
+            widget from :meth:`OntologyFormBuilder._create_error_form`
+            on failure.  In both cases the widget carries the
+            :class:`FormManager` 8-attribute contract
+            (``form_fields``, ``class_uri``, ``class_metadata``,
+            ``form_style``, ``layout_style``, ``groups_created``,
+            ``widgets_created``, ``widgets_added``); ``form_style``
+            and ``layout_style`` are always ``None`` for this builder
+            because dispatch is not :class:`FormStyle`-driven.
+
+        Notes
+        -----
+        Cannot delegate to ``super().build_form`` because the parent
+        calls :meth:`FormManager.create_form` which consumes every
+        group via the default renderer in one shot — the per-group
+        dispatch loop has to live here.  The try/except shell is
+        intentionally duplicated rather than extracted into a hook on
+        the parent; the duplication is small, the shell is stable,
+        and the alternative would couple the parent to a subclass it
+        otherwise doesn't know about.
         """
-        # Get class metadata from ontology
-        metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
+        try:
+            logger.info(f"Building customised form for class: {class_uri}")
 
-        # Create default builder if needed
-        if self._default_builder is None:
-            self._default_builder = DefaultGroupBuilder(self.widget_factory)
+            if not isinstance(class_uri, str):
+                raise ValueError("class_uri must be a string")
+            if not class_uri:
+                raise ValueError("class_uri cannot be empty")
 
-        # Filter groups
-        form_groups = metadata.form_groups
-        if exclude_groups:
-            form_groups = {
-                k: v for k, v in form_groups.items() if k not in exclude_groups
-            }
-        if include_groups:
-            form_groups = {
-                k: v for k, v in form_groups.items() if k in include_groups
-            }
+            metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
 
-        # Build form with custom builders
-        return self._build_grouped_form(form_groups, parent, use_scroll_area=use_scroll_area)
+            form_groups = metadata.form_groups
+            if exclude_groups:
+                form_groups = {
+                    k: v for k, v in form_groups.items() if k not in exclude_groups
+                }
+            if include_groups:
+                form_groups = {
+                    k: v for k, v in form_groups.items() if k in include_groups
+                }
+
+            form_widget = self._build_grouped_form(
+                form_groups, parent, use_scroll_area=use_scroll_area
+            )
+
+            form_widget.class_uri = class_uri
+            form_widget.class_metadata = metadata
+            form_widget.form_style = None
+            form_widget.layout_style = None
+
+            if self.dependency_manager:
+                try:
+                    self.dependency_manager.setup_dependencies(form_widget, class_uri)
+                    logger.info("TTL-based constraints configured successfully")
+                except Exception as exc:
+                    logger.error(f"Failed to setup constraints: {exc}")
+
+            self._forms_created_count[class_uri] += 1
+            logger.info(f"Customised form built successfully for {class_uri}")
+            return form_widget
+
+        except Exception as exc:
+            error_msg = f"Failed to build customised form for {class_uri!r}: {exc}"
+            logger.error(error_msg, exc_info=True)
+            self._form_errors[class_uri] += 1
+            return self._create_error_form(error_msg, class_uri)
 
     def _build_grouped_form(
         self,
-        form_groups: Dict[str, list],
-        parent: Optional[QWidget] = None,
+        form_groups: dict[str, list[PropertyMetadata]],
+        parent: QWidget | None = None,
         use_scroll_area: bool = True,
     ) -> QWidget:
-        """
-        Build grouped form using custom builders where registered.
-
-        Args:
-            form_groups: Dict mapping group names to property lists
-            parent: Optional parent widget
-            use_scroll_area: Wrap content in a QScrollArea when True.
-
-        Returns:
-            QWidget containing the complete form
-        """
-        # Create main form widget
+        """Compose the group widgets into a scrollable or flat form container."""
         form_widget = QWidget(parent)
         layout = QVBoxLayout(form_widget)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -150,29 +286,23 @@ class CustomizableFormBuilder:
         content = QWidget()
         content_layout = QVBoxLayout(content)
 
-        # Track all form fields
-        all_form_fields = {}
+        all_form_fields: dict = {}
+        groups_created = 0
 
-        # Get ordered groups (by group_order from first property in each group)
-        ordered_groups = self._get_ordered_groups(form_groups)
-
-        # Build each group with appropriate builder
-        for group_name in ordered_groups:
+        for group_name in get_group_display_order(form_groups):
             properties = form_groups[group_name]
+            if not properties:
+                continue
 
-            # Get custom builder if registered, else use default
             builder = self._group_builders.get(group_name, self._default_builder)
-
-            # Build group
             group_widget, group_form_fields = builder.build_group(
                 group_name, properties, content
             )
 
-            # Add to layout
             content_layout.addWidget(group_widget)
             all_form_fields.update(group_form_fields)
+            groups_created += 1
 
-        # Add stretch at bottom
         content_layout.addStretch()
 
         if use_scroll_area:
@@ -183,73 +313,9 @@ class CustomizableFormBuilder:
         else:
             layout.addWidget(content)
 
-        # Attach form fields to widget for data extraction
         form_widget.form_fields = all_form_fields
+        form_widget.groups_created = groups_created
+        form_widget.widgets_created = len(all_form_fields)
+        form_widget.widgets_added = len(all_form_fields)
 
         return form_widget
-
-    def _get_ordered_groups(self, form_groups: Dict[str, list]) -> list:
-        """
-        Get form groups ordered by group_order.
-
-        Args:
-            form_groups: Dict mapping group names to property lists
-
-        Returns:
-            List of group names in display order
-        """
-        # Get group order from first property in each group
-        group_orders = {}
-        for group_name, properties in form_groups.items():
-            if properties:
-                # Use group_order from first property
-                group_orders[group_name] = properties[0].group_order or 0
-
-        # Sort by group order
-        return sorted(form_groups.keys(), key=lambda g: group_orders.get(g, 0))
-
-    def get_form_data(
-        self, form_widget: QWidget, *, ignore_visibility: bool = False
-    ) -> Dict[str, any]:
-        """
-        Extract data from form widget.
-
-        This is a convenience method that delegates to FormManager.
-
-        Args:
-            form_widget: Form widget created by build_form().
-            ignore_visibility: When True, extract values from all fields
-                regardless of widget visibility (e.g. inactive QTabWidget tabs).
-
-        Returns:
-            Dict mapping property URIs to values
-        """
-        return self.form_manager.get_form_data(
-            form_widget, ignore_visibility=ignore_visibility
-        )
-
-    def set_form_data(self, form_widget: QWidget, data: Dict[str, any]):
-        """
-        Populate form with data.
-
-        This is a convenience method that delegates to FormManager.
-
-        Args:
-            form_widget: Form widget created by build_form()
-            data: Dict mapping property URIs to values
-        """
-        self.form_manager.set_form_data(form_widget, data)
-
-    def validate_form(self, form_widget: QWidget) -> Dict[str, list]:
-        """
-        Validate form data and return errors.
-
-        This is a convenience method that delegates to FormManager.
-
-        Args:
-            form_widget: Form widget created by build_form()
-
-        Returns:
-            Dictionary mapping property URIs to lists of error messages
-        """
-        return self.form_manager.validate_form(form_widget)

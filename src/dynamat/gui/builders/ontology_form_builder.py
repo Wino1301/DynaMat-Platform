@@ -359,7 +359,9 @@ class OntologyFormBuilder:
     # FORM DATA METHODS (Delegated to FormManager)
     # ============================================================================
 
-    def get_form_data(self, form_widget: QWidget) -> dict[str, Any]:
+    def get_form_data(
+        self, form_widget: QWidget, *, ignore_visibility: bool = False
+    ) -> dict[str, Any]:
         """
         Extract current form field values as a flat dict.
 
@@ -369,6 +371,10 @@ class OntologyFormBuilder:
         ----------
         form_widget : QWidget
             A form widget previously returned by :meth:`build_form`.
+        ignore_visibility : bool, default False
+            When ``True``, extract values from all fields regardless of
+            widget visibility — used when reading forms that contain
+            inactive ``QTabWidget`` tabs.
 
         Returns
         -------
@@ -377,7 +383,9 @@ class OntologyFormBuilder:
             carry the QuantityValue dict shape described in
             :mod:`dynamat.gui.parsers.rdf_core`.
         """
-        return self.form_manager.get_form_data(form_widget)
+        return self.form_manager.get_form_data(
+            form_widget, ignore_visibility=ignore_visibility
+        )
 
     def set_form_data(self, form_widget: QWidget, data: dict[str, Any]) -> bool:
         """
