@@ -1,208 +1,201 @@
-"""Ontology form builder facade for simplified form creation.
+"""
+High-level facade for building PyQt forms from ontology class metadata.
 
-This module provides a high-level facade that orchestrates form building
-using specialized components. It coordinates the FormManager, LayoutManager,
-and DependencyManager to create complete ontology-driven forms.
+Role
+----
+TODO: 2-3 sentences on what this module does and why it exists. Situate
+the facade in the wider builders pipeline (it wraps ``FormManager`` +
+an optional ``DependencyManager``, emits ``form_created`` /
+``form_error`` signals, and owns always-on statistics tracking for
+form-build outcomes).
 
-Classes
--------
-OntologyFormBuilder
-    Simplified facade for building forms from ontology definitions.
+Ontology Terms
+--------------
+None referenced by URI. Consumes any class URI the caller supplies
+(typically ``dyn:`` prefixed) and delegates URI resolution to
+:class:`FormManager` + :class:`OntologyManager`.
 
-Signals
--------
-form_created : pyqtSignal(str)
-    Emitted when a form is successfully created. Carries class_uri.
-
-form_error : pyqtSignal(str, str)
-    Emitted when form creation fails. Carries (class_uri, error_message).
-
-Example
--------
-::
-
-    from dynamat.ontology import OntologyManager
-    from dynamat.gui.builders import OntologyFormBuilder, LayoutStyle
-
-    ontology = OntologyManager()
-    builder = OntologyFormBuilder(ontology)
-
-    # Connect to signals
-    builder.form_created.connect(lambda uri: print(f"Created: {uri}"))
-    builder.form_error.connect(lambda uri, err: print(f"Error: {err}"))
-
-    # Build form
-    form = builder.build_form("dyn:Specimen")
-
-    # Get form data
-    data = builder.get_form_data(form)
+Related Modules
+---------------
+- :mod:`dynamat.ontology` — source of class metadata and URI resolution.
+- :mod:`dynamat.gui.core.form_manager` — widget-creation component
+  invoked for every ``build_form`` call.
+- :mod:`dynamat.gui.dependencies.dependency_manager` — optional
+  constraint-based dependency wiring, lazy-imported to avoid a circular
+  dependency between ``gui.builders`` and ``gui.dependencies``.
 """
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional, Any
 from pathlib import Path
+from typing import Any
 
-from PyQt6.QtCore import QObject, pyqtSignal, Qt
-from PyQt6.QtWidgets import QWidget, QLabel
+from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtWidgets import QLabel, QWidget
 
 from ...ontology import OntologyManager
 from ..core import FormManager
-from .layout_manager import LayoutManager, LayoutStyle
 
 logger = logging.getLogger(__name__)
 
 
 class OntologyFormBuilder(QObject):
-    """Simplified facade for building forms from ontology definitions.
+    """
+    Facade that coordinates form creation from ontology class metadata.
 
-    This class coordinates the specialized components (FormManager,
-    LayoutManager, DependencyManager) to provide a clean, simple interface
-    for creating ontology-based forms.
+    Wraps :class:`FormManager` (widget creation) and optionally a
+    :class:`DependencyManager` (constraint-based field dependencies) to
+    provide a single ``build_form(class_uri)`` entry point. Emits
+    ``form_created`` on success and ``form_error`` on failure; always-on
+    counters track per-class build counts and per-class error counts
+    (accessible via :meth:`get_statistics` and
+    :meth:`get_form_statistics`).
 
     Parameters
     ----------
     ontology_manager : OntologyManager
-        The ontology manager instance for querying class metadata.
-    default_layout : LayoutStyle, optional
-        Default layout style to use. Defaults to GROUPED_FORM.
-    constraint_dir : Path, optional
-        Directory containing constraint TTL files for dependencies.
+        The loaded ontology instance used by the wrapped ``FormManager``
+        to resolve class URIs and fetch property metadata.
+    constraint_dir : Path or None, optional
+        Directory containing ``gui_*_rules.ttl`` constraint files. When
+        ``None`` (the default), the builder probes a hardcoded default
+        path and attaches a :class:`DependencyManager` only if matching
+        files are found.
 
     Attributes
     ----------
     ontology_manager : OntologyManager
-        Reference to the ontology manager.
+        The ontology instance supplied at construction time.
     form_manager : FormManager
-        Component for creating form widgets.
-    layout_manager : LayoutManager
-        Component for organizing form layouts.
-    dependency_manager : DependencyManager
-        Component for field dependencies (if enabled).
+        Component that creates individual widgets per property.
+    dependency_manager : DependencyManager or None
+        Optional constraint-driven dependency wiring; ``None`` when no
+        constraint files are available or initialization failed.
 
-    Signals
-    -------
-    form_created : pyqtSignal(str)
-        Emitted when a form is successfully created.
-    form_error : pyqtSignal(str, str)
-        Emitted when form creation fails.
+    See Also
+    --------
+    FormManager : Widget creation + 8-attribute form-widget contract.
+    dynamat.gui.dependencies.dependency_manager.DependencyManager :
+        Optional TTL-driven field-dependency engine.
 
-    Example
-    -------
-    ::
-
-        builder = OntologyFormBuilder(ontology_manager)
-        form = builder.build_form("dyn:Specimen")
-        data = builder.get_form_data(form)
+    Notes
+    -----
+    - Two signals are declared on the class: ``form_created(str)`` and
+      ``form_error(str, str)``. Both fire exactly once per
+      :meth:`build_form` call — success emits ``form_created``, failure
+      emits ``form_error`` with the error message.
+    - Per the FormManager 8-attribute contract (commit ``4a6da26``),
+      every widget returned by :meth:`build_form` carries ``form_fields``,
+      ``class_uri``, ``class_metadata``, ``form_style``, ``layout_style``,
+      ``groups_created``, ``widgets_created``, and ``widgets_added``.
+      The error-form path (:meth:`_create_error_form`) attaches a subset
+      sufficient for downstream introspection.
     """
 
-    # Define signals
-    form_error = pyqtSignal(str, str)  # class_uri, error_message
-    form_created = pyqtSignal(str)     # class_uri
+    form_error = pyqtSignal(str, str)
+    form_created = pyqtSignal(str)
 
     def __init__(
         self,
         ontology_manager: OntologyManager,
-        default_layout: LayoutStyle = LayoutStyle.GROUPED_FORM,
-        constraint_dir: Optional[Path] = None
-    ):
+        constraint_dir: Path | None = None,
+    ) -> None:
         super().__init__()
 
         self.ontology_manager = ontology_manager
-        self.default_layout = default_layout
-        
-        # Initialize specialized components
+
         self.form_manager = FormManager(ontology_manager)
-        self.layout_manager = LayoutManager()
 
-        # Statistics tracking (always-on)
-        self._forms_created_count = {}  # class_uri -> count
-        self._form_errors = {}  # class_uri -> error_count
-        self._layout_usage = {}  # layout_style -> count
+        self._forms_created_count: dict[str, int] = {}
+        self._form_errors: dict[str, int] = {}
 
-        # Initialize constraint-based dependency manager
         self.dependency_manager = None
         if constraint_dir or self._has_default_constraints():
             try:
-                # Import here to avoid circular dependencies
                 from ..dependencies.dependency_manager import DependencyManager
-                
+
                 self.dependency_manager = DependencyManager(
                     ontology_manager,
-                    constraint_dir
+                    constraint_dir,
                 )
                 logger.info("Constraint-based dependency manager initialized")
             except Exception as e:
                 logger.warning(f"Failed to initialize dependency manager: {e}")
-        
+
         logger.info("Ontology form builder initialized")
-    
-    def build_form(self, class_uri: str, parent: Optional[QWidget] = None, 
-                   layout_style: Optional[LayoutStyle] = None) -> QWidget:
+
+    def build_form(self, class_uri: str, parent: QWidget | None = None) -> QWidget:
         """
-        Build a complete form for the given class.
-        
-        This is the main entry point that delegates to specialized components.
-        
-        Args:
-            class_uri: URI of the ontology class
-            parent: Parent widget (optional)
-            layout_style: Layout style override (optional)
-            
-        Returns:
-            Complete form widget ready for use
+        Build a complete form widget for an ontology class.
+
+        Delegates widget creation to :meth:`FormManager.create_form`,
+        optionally wires field dependencies via ``DependencyManager``,
+        emits ``form_created`` on success or ``form_error`` on failure,
+        and updates the internal statistics counters. On failure returns
+        a styled error widget (see :meth:`_create_error_form`) rather
+        than raising, so callers can embed the result unconditionally.
+
+        Parameters
+        ----------
+        class_uri : str
+            Ontology class URI (prefixed or full form) to build a form
+            for. Must be a non-empty string.
+        parent : QWidget or None, optional
+            Parent widget. When supplied, the returned widget is
+            re-parented via ``setParent`` after construction.
+
+        Returns
+        -------
+        QWidget
+            The populated form widget on success, or the error-form
+            widget from :meth:`_create_error_form` on failure. In both
+            cases the widget carries ``form_fields`` and ``class_uri``
+            attributes.
+
+        Raises
+        ------
+        ValueError
+            If ``class_uri`` is empty or not a ``str``. Raised from
+            inside the ``try`` block, then converted to an error form
+            by the except branch — external callers observe the error
+            form, not the exception.
+        RuntimeError
+            If ``FormManager.create_form`` returns ``None``. Same
+            handling as above.
         """
-        
+
         try:
             logger.info(f"Building form for class: {class_uri}")
-            
-            # Validate inputs
-            if not class_uri:
-                msg = "class_uri cannot be empty"
-                logger.error(msg)
-                raise ValueError(msg)
 
             if not isinstance(class_uri, str):
                 msg = "class_uri must be a string"
                 logger.error(msg)
                 raise ValueError(msg)
 
-            # Use FormManager to create the base form
+            if not class_uri:
+                msg = "class_uri cannot be empty"
+                logger.error(msg)
+                raise ValueError(msg)
+
             form_widget = self.form_manager.create_form(class_uri)
 
             if not form_widget:
                 msg = "FormManager returned None"
                 logger.error(msg)
                 raise RuntimeError(msg)
-            
-            # Ensure form widget has expected attributes for compatibility
-            if not hasattr(form_widget, 'form_fields'):
-                form_widget.form_fields = {}
-                logger.warning(f"Form widget missing form_fields attribute, added empty dict")
-            
-            if not hasattr(form_widget, 'class_uri'):
-                form_widget.class_uri = class_uri
-            
-            # Set up dependencies if available
+
             if self.dependency_manager:
                 try:
                     self.dependency_manager.setup_dependencies(form_widget, class_uri)
                     logger.info("TTL-based constraints configured successfully")
                 except Exception as e:
                     logger.error(f"Failed to setup constraints: {e}")
-                    # Don't fail entire form creation for constraint issues
-            
-            # Set parent if provided
+
             if parent:
                 form_widget.setParent(parent)
-            
-            # Track successful form creation
-            self._forms_created_count[class_uri] = self._forms_created_count.get(class_uri, 0) + 1
-            if layout_style:
-                style_name = layout_style.value if hasattr(layout_style, 'value') else str(layout_style)
-                self._layout_usage[style_name] = self._layout_usage.get(style_name, 0) + 1
 
-            # Emit success signal
+            self._forms_created_count[class_uri] = self._forms_created_count.get(class_uri, 0) + 1
+
             self.form_created.emit(class_uri)
 
             logger.info(f"Form built successfully for {class_uri}")
@@ -212,68 +205,60 @@ class OntologyFormBuilder(QObject):
             error_msg = f"Failed to build form for {class_uri}: {e}"
             logger.error(error_msg, exc_info=True)
 
-            # Track error
             self._form_errors[class_uri] = self._form_errors.get(class_uri, 0) + 1
 
-            # Emit error signal - NOW THIS WORKS!
             self.form_error.emit(class_uri, str(e))
 
-            # Return error form with expected attributes
             return self._create_error_form(error_msg, class_uri)
-    
-    def build_form_with_layout(self, class_uri: str, layout_style: LayoutStyle, 
-                               parent: Optional[QWidget] = None) -> QWidget:
+
+    def enable_dependencies(self, config_path: str | Path | None = None) -> None:
         """
-        Build form with specific layout style.
-        
-        Args:
-            class_uri: URI of the ontology class
-            layout_style: Specific layout style to use
-            parent: Parent widget (optional)
-            
-        Returns:
-            Form widget with specified layout
-        """
-        return self.build_form(class_uri, parent, layout_style)
-    
-    def enable_dependencies(self, config_path: Optional[str] = None):
-        """
-        Enable dependency management for forms.
-        
-        Args:
-            config_path: Path to dependency configuration file
+        Attach a :class:`DependencyManager` for constraint-based field wiring.
+
+        Lazy-imports :class:`DependencyManager` and replaces
+        ``self.dependency_manager`` with a fresh instance. When
+        ``config_path`` is ``None``, ``DependencyManager`` falls back
+        to its own default-constraints probe — matching the behaviour
+        of ``__init__``.
+
+        Parameters
+        ----------
+        config_path : str or Path or None, optional
+            Path to the constraint TTL file or directory. Accepts
+            ``str`` or ``Path``; ``str`` inputs are coerced to ``Path``.
+            ``None`` delegates the default-probe to ``DependencyManager``.
         """
         try:
-            from pathlib import Path
             from ..dependencies.dependency_manager import DependencyManager
 
-            # Initialize dependency manager
-            if config_path:
-                # Convert string to Path object
-                config_path_obj = Path(config_path) if isinstance(config_path, str) else config_path
-                self.dependency_manager = DependencyManager(self.ontology_manager, config_path_obj)
-            
+            config_path_obj = Path(config_path) if isinstance(config_path, str) else config_path
+            self.dependency_manager = DependencyManager(self.ontology_manager, config_path_obj)
             logger.info("Dependency management enabled")
-            
+
         except Exception as e:
             logger.error(f"Failed to enable dependencies: {e}")
             self.dependency_manager = None
-    
-    def disable_dependencies(self):
-        """Disable dependency management."""
+
+    def disable_dependencies(self) -> None:
+        """Detach the :class:`DependencyManager` (sets it to ``None``)."""
         self.dependency_manager = None
         logger.info("Dependency management disabled")
 
-    def set_loading_mode(self, enabled: bool):
+    def set_loading_mode(self, enabled: bool) -> None:
         """
-        Enable or disable loading mode for dependency manager.
+        Toggle loading mode on the attached :class:`DependencyManager`.
 
-        When enabled, generation constraints are suppressed during data loading
-        to preserve loaded values (e.g., specimen ID). Other constraints (visibility,
-        calculation, population) continue to work normally.
+        When enabled, generation constraints are suppressed during bulk
+        data loading so that programmatic values (e.g., specimen ID)
+        are not overwritten by auto-generators. Visibility, calculation,
+        and population constraints remain active.
 
-        Args:
-            enabled: True to enable loading mode, False to disable
+        No-op when ``self.dependency_manager`` is ``None``.
+
+        Parameters
+        ----------
+        enabled : bool
+            ``True`` to enter loading mode, ``False`` to leave it.
         """
         if self.dependency_manager:
             self.dependency_manager.set_loading_mode(enabled)
@@ -282,165 +267,171 @@ class OntologyFormBuilder(QObject):
     # ============================================================================
     # FORM DATA METHODS (Delegated to FormManager)
     # ============================================================================
-    
-    def get_form_data(self, form_widget: QWidget) -> Dict[str, Any]:
+
+    def get_form_data(self, form_widget: QWidget) -> dict[str, Any]:
         """
-        Extract data from a form widget.
-        
-        Args:
-            form_widget: Form widget created by this builder
-            
-        Returns:
-            Dictionary of form data
+        Extract current form field values as a flat dict.
+
+        Delegates to :meth:`FormManager.get_form_data`.
+
+        Parameters
+        ----------
+        form_widget : QWidget
+            A form widget previously returned by :meth:`build_form`.
+
+        Returns
+        -------
+        dict of str to Any
+            Mapping of property URI to field value; measurement fields
+            carry the QuantityValue dict shape described in
+            :mod:`dynamat.gui.parsers.rdf_core`.
         """
         return self.form_manager.get_form_data(form_widget)
-    
-    def set_form_data(self, form_widget: QWidget, data: Dict[str, Any]) -> bool:
+
+    def set_form_data(self, form_widget: QWidget, data: dict[str, Any]) -> bool:
         """
-        Populate form widget with data.
+        Populate form fields from a data dict, suppressing generators.
 
-        During data loading, generation constraints are suppressed to preserve
-        loaded values (e.g., specimen ID). Other constraints (visibility,
-        calculation, population) continue to work normally.
+        Toggles loading mode around the underlying
+        :meth:`FormManager.set_form_data` call so that generation
+        constraints (e.g., specimen-ID auto-generation) do not overwrite
+        values loaded from persisted data. Loading mode is restored in
+        the ``finally`` block even if the underlying call raises.
 
-        Args:
-            form_widget: Form widget created by this builder
-            data: Data to populate
+        Parameters
+        ----------
+        form_widget : QWidget
+            Form widget returned by :meth:`build_form`.
+        data : dict of str to Any
+            Property-URI to value mapping; measurement values may be
+            ``QuantityValueDict`` shape or plain numerics.
 
-        Returns:
-            True if successful
+        Returns
+        -------
+        bool
+            ``True`` on success, ``False`` if ``FormManager`` reported
+            a population error.
         """
-        # Enable loading mode to suppress generation constraints
         self.set_loading_mode(True)
         try:
             result = self.form_manager.set_form_data(form_widget, data)
             return result
         finally:
-            # Always disable loading mode, even if error occurs
             self.set_loading_mode(False)
-    
-    def validate_form(self, form_widget: QWidget) -> Dict[str, List[str]]:
+
+    def validate_form(self, form_widget: QWidget) -> dict[str, list[str]]:
         """
-        Validate form data and return errors.
-        
-        Args:
-            form_widget: Form widget created by this builder
-            
-        Returns:
-            Dictionary mapping property URIs to lists of error messages
+        Run form-level validation and return any errors by property URI.
+
+        Delegates to :meth:`FormManager.validate_form`.
+
+        Parameters
+        ----------
+        form_widget : QWidget
+            Form widget returned by :meth:`build_form`.
+
+        Returns
+        -------
+        dict of str to list of str
+            Property URI to list of human-readable error strings. Empty
+            dict when validation passes.
         """
         return self.form_manager.validate_form(form_widget)
-    
-    def clear_form(self, form_widget: QWidget):
+
+    def clear_form(self, form_widget: QWidget) -> None:
         """
-        Clear all form data.
-        
-        Args:
-            form_widget: Form widget created by this builder
+        Reset every field in the form to its default / empty value.
+
+        Delegates to :meth:`FormManager.clear_form`, which uses
+        :meth:`FormDataHandler.reset_widget_value` for per-widget-type
+        resets (not simple text wipe).
+
+        Parameters
+        ----------
+        form_widget : QWidget
+            Form widget returned by :meth:`build_form`.
         """
         self.form_manager.clear_form(form_widget)
-    
-    def is_form_modified(self, form_widget: QWidget, original_data: Dict[str, Any]) -> bool:
+
+    def is_form_modified(self, form_widget: QWidget, original_data: dict[str, Any]) -> bool:
         """
-        Check if form has been modified from original data.
-        
-        Args:
-            form_widget: Form widget created by this builder
-            original_data: Original data to compare against
-            
-        Returns:
-            True if form has been modified
+        Report whether current form values differ from a reference dict.
+
+        Delegates to :meth:`FormManager.is_form_modified`.
+
+        Parameters
+        ----------
+        form_widget : QWidget
+            Form widget returned by :meth:`build_form`.
+        original_data : dict of str to Any
+            Reference values to compare against — typically the dict
+            returned by an earlier :meth:`get_form_data` call or loaded
+            from persisted state.
+
+        Returns
+        -------
+        bool
+            ``True`` if any field differs from the reference dict.
         """
         return self.form_manager.is_form_modified(form_widget, original_data)
-    
-    # ============================================================================
-    # LAYOUT METHODS (Delegated to LayoutManager)
-    # ============================================================================
-    
-    def get_layout_suggestion(self, class_uri: str) -> LayoutStyle:
-        """
-        Get suggested layout style for a class.
-        
-        Args:
-            class_uri: URI of the ontology class
-            
-        Returns:
-            Suggested layout style
-        """
-        try:
-            # Get class metadata
-            class_metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
-            return self.layout_manager.suggest_layout_style(class_metadata.form_groups)
-            
-        except Exception as e:
-            logger.error(f"Failed to get layout suggestion for {class_uri}: {e}")
-            return LayoutStyle.GROUPED_FORM
-    
-    def analyze_form_complexity(self, class_uri: str) -> Dict[str, Any]:
-        """
-        Analyze complexity of a form.
-        
-        Args:
-            class_uri: URI of the ontology class
-            
-        Returns:
-            Dictionary with complexity analysis
-        """
-        try:
-            class_metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
-            return self.layout_manager.analyze_form_complexity(class_metadata.form_groups)
-            
-        except Exception as e:
-            logger.error(f"Failed to analyze form complexity for {class_uri}: {e}")
-            return {}
-    
+
     # ============================================================================
     # UTILITY METHODS
     # ============================================================================
-    
+
     def _create_error_form(self, error_message: str, class_uri: str = "") -> QWidget:
-        """Create a standardized error form widget with expected attributes."""
+        """Build a red-styled ``QLabel`` to stand in for a failed form build."""
         error_widget = QLabel(f"Form Creation Error:\n\n{error_message}")
         error_widget.setStyleSheet("""
-            color: red; 
-            padding: 20px; 
-            background-color: #2a1a1a; 
+            color: red;
+            padding: 20px;
+            background-color: #2a1a1a;
             border: 1px solid red;
             border-radius: 5px;
         """)
         error_widget.setWordWrap(True)
         error_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        
-        # Add expected attributes for compatibility
+
         error_widget.form_fields = {}
         error_widget.class_uri = class_uri
         error_widget.form_style = None
         error_widget.class_metadata = None
-        
+
         return error_widget
-    
-    def get_available_classes(self) -> List[str]:
+
+    def get_available_classes(self) -> list[str]:
         """
-        Get list of available classes for form building.
-        
-        Returns:
-            List of class URIs
+        List every ontology class URI known to the builder.
+
+        Delegates to :meth:`OntologyManager.get_all_classes`.
+
+        Returns
+        -------
+        list of str
+            Class URIs (prefixed form where the ontology provides them).
+            Empty list on any lookup error.
         """
         try:
             return self.ontology_manager.get_all_classes()
         except Exception as e:
             logger.error(f"Failed to get available classes: {e}")
             return []
-    
-    def get_class_info(self, class_uri: str) -> Dict[str, Any]:
+
+    def get_class_info(self, class_uri: str) -> dict[str, Any]:
         """
-        Get basic information about a class.
-        
-        Args:
-            class_uri: URI of the ontology class
-            
-        Returns:
-            Dictionary with class information
+        Return a summary dict describing one class's form-relevant fields.
+
+        Parameters
+        ----------
+        class_uri : str
+            Ontology class URI.
+
+        Returns
+        -------
+        dict of str to Any
+            Keys: ``uri``, ``name``, ``label``, ``description``,
+            ``property_count``, ``group_count``, ``is_abstract``. Empty
+            dict on error.
         """
         try:
             class_metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
@@ -451,94 +442,100 @@ class OntologyFormBuilder(QObject):
                 'description': class_metadata.description,
                 'property_count': len(class_metadata.properties),
                 'group_count': len(class_metadata.form_groups),
-                'is_abstract': class_metadata.is_abstract
+                'is_abstract': class_metadata.is_abstract,
             }
         except Exception as e:
             logger.error(f"Failed to get class info for {class_uri}: {e}")
             return {}
-    
-    def refresh_ontology(self):
-        """Refresh the underlying ontology data."""
-        try:
-            self.ontology_manager.clear_caches()
-            logger.info("Ontology data refreshed")
-        except Exception as e:
-            logger.error(f"Failed to refresh ontology: {e}")
-    
-    def refresh_ontology(self):
-        """Refresh ontology and clear caches."""
+
+    def refresh_ontology(self) -> None:
+        """
+        Clear the form-manager cache and every ontology-level cache.
+
+        Delegates to :meth:`FormManager.clear_cache` for the GUI-layer
+        metadata cache, then to :meth:`OntologyManager.clear_caches`
+        for the ``MetadataCache`` + ``SPARQLExecutor`` query cache.
+
+        Notes
+        -----
+        Consumers wanting full reload semantics should prefer
+        :meth:`OntologyManager.reload_ontology` which rebuilds the
+        graph from TTL and bumps the ``reload_count`` sentinel that
+        GUI-layer caches watch for lazy invalidation.
+        """
         try:
             logger.info("Refreshing ontology and clearing caches")
             self.form_manager.clear_cache()
-            # Also clear ontology manager caches if available
-            if hasattr(self.ontology_manager, 'classes_cache'):
-                self.ontology_manager.classes_cache.clear()
-            if hasattr(self.ontology_manager, 'properties_cache'):
-                self.ontology_manager.properties_cache.clear()
+            self.ontology_manager.clear_caches()
         except Exception as e:
             logger.error(f"Failed to refresh ontology: {e}")
 
-    def get_statistics(self) -> Dict[str, Any]:
+    def get_statistics(self) -> dict[str, Any]:
         """
-        Get comprehensive form builder statistics for testing and debugging.
+        Return a nested dict of configuration, execution, and health metrics.
 
-        Returns:
-            Dictionary with statistics categories:
-            - configuration: Component setup state
-            - execution: Form creation statistics
-            - health: Component health indicators
-            - component_stats: Statistics from sub-components
+        Aggregates:
+
+        - ``configuration``: whether dependencies are enabled.
+        - ``execution``: per-class form-build counts, total builds,
+          per-class error counts, total errors.
+        - ``health``: boolean map of which sub-components initialized.
+        - ``component_stats``: stats pulled from ``OntologyManager``,
+          ``FormManager`` cache info, and ``DependencyManager``.
+
+        Returns
+        -------
+        dict of str to Any
+            See the category breakdown above. Returns
+            ``{'error': <str>}`` if aggregation raises.
         """
         try:
-            # Get stats from sub-components
             ontology_stats = self.ontology_manager.get_statistics() if self.ontology_manager else {}
             form_manager_cache = self.form_manager.get_cache_info() if hasattr(self.form_manager, 'get_cache_info') else {}
             dependency_stats = self.dependency_manager.get_statistics() if self.dependency_manager else {}
 
             return {
-                # Configuration
                 'configuration': {
-                    'default_layout': self.default_layout.value if hasattr(self.default_layout, 'value') else str(self.default_layout),
-                    'available_layouts': [style.value for style in LayoutStyle],
-                    'dependencies_enabled': self.dependency_manager is not None
+                    'dependencies_enabled': self.dependency_manager is not None,
                 },
 
-                # Execution stats (from tracking)
                 'execution': {
                     'forms_created': dict(self._forms_created_count),
                     'total_forms_created': sum(self._forms_created_count.values()),
                     'form_errors': dict(self._form_errors),
                     'total_errors': sum(self._form_errors.values()),
-                    'layout_usage': dict(self._layout_usage)
                 },
 
-                # Health indicators
                 'health': {
                     'components_initialized': {
                         'ontology_manager': self.ontology_manager is not None,
                         'form_manager': self.form_manager is not None,
-                        'layout_manager': self.layout_manager is not None,
-                        'dependency_manager': self.dependency_manager is not None
-                    }
+                        'dependency_manager': self.dependency_manager is not None,
+                    },
                 },
 
-                # Component stats
                 'component_stats': {
                     'ontology_stats': ontology_stats,
                     'form_manager_cache': form_manager_cache,
-                    'dependency_stats': dependency_stats
-                }
+                    'dependency_stats': dependency_stats,
+                },
             }
         except Exception as e:
             logger.error(f"Failed to get statistics: {e}")
             return {'error': str(e)}
 
-    def get_form_statistics(self) -> Dict[str, Any]:
+    def get_form_statistics(self) -> dict[str, Any]:
         """
-        Get statistics about forms created.
+        Return a compact per-class success/error summary.
 
-        Returns:
-            Summary of form creation metrics
+        Returns
+        -------
+        dict of str to Any
+            Keys: ``forms_by_class``, ``errors_by_class``, and
+            ``success_rate_by_class`` (a dict of class URI to
+            ``created / (created + errors)``, only for classes with
+            at least one successful build). ``{'error': <str>}`` on
+            aggregation failure.
         """
         try:
             return {
@@ -548,18 +545,36 @@ class OntologyFormBuilder(QObject):
                     class_uri: (created / (created + self._form_errors.get(class_uri, 0)))
                     for class_uri, created in self._forms_created_count.items()
                     if created > 0
-                }
+                },
             }
         except Exception as e:
             logger.error(f"Failed to get form statistics: {e}")
             return {'error': str(e)}
-    
-    def analyze_form_complexity(self, class_uri: str) -> Dict[str, Any]:
-        """Analyze form complexity."""
+
+    def analyze_form_complexity(self, class_uri: str) -> dict[str, Any]:
+        """
+        Return a complexity profile for one class's form.
+
+        Fetches class metadata and computes a profile with total
+        property count, group count, per-group property counts, and a
+        categorical complexity score (``Simple`` / ``Moderate`` /
+        ``Complex``) via :meth:`_calculate_complexity_score`.
+
+        Parameters
+        ----------
+        class_uri : str
+            Ontology class URI.
+
+        Returns
+        -------
+        dict of str to Any
+            Keys: ``class_uri``, ``total_properties``, ``form_groups``,
+            ``properties_per_group``, ``complexity_score``. Returns
+            ``{'error': <str>, 'class_uri': <uri>}`` on failure.
+        """
         try:
-            # Get class metadata
             metadata = self.ontology_manager.get_class_metadata_for_form(class_uri)
-            
+
             complexity_analysis = {
                 'class_uri': class_uri,
                 'total_properties': len(metadata.properties),
@@ -567,42 +582,51 @@ class OntologyFormBuilder(QObject):
                 'properties_per_group': {
                     group: len(props) for group, props in metadata.form_groups.items()
                 },
-                'complexity_score': self._calculate_complexity_score(metadata)
+                'complexity_score': self._calculate_complexity_score(metadata),
             }
-            
+
             return complexity_analysis
         except Exception as e:
             logger.error(f"Failed to analyze form complexity: {e}")
             return {'error': str(e), 'class_uri': class_uri}
-    
+
     def _calculate_complexity_score(self, metadata) -> str:
-        """Calculate a simple complexity score."""
+        """Bucket a class into ``Simple`` / ``Moderate`` / ``Complex`` by property count."""
         total_props = len(metadata.properties)
         total_groups = len(metadata.form_groups)
-        
+
         if total_props < 10:
             return "Simple"
         elif total_props < 25:
             return "Moderate"
         else:
             return "Complex"
+
     # ============================================================================
     # CONSTRAINT MANAGEMENT API
     # ============================================================================
-    
-    def reload_constraints(self):
-        """Reload constraints from TTL files."""
+
+    def reload_constraints(self) -> None:
+        """Reload constraints from TTL via :meth:`DependencyManager.reload_constraints`."""
         if self.dependency_manager:
             self.dependency_manager.reload_constraints()
             logger.info("Constraints reloaded")
-    
-    def get_constraint_statistics(self):
-        """Get statistics about loaded constraints."""
+
+    def get_constraint_statistics(self) -> dict[str, Any]:
+        """
+        Return the attached :class:`DependencyManager` statistics.
+
+        Returns
+        -------
+        dict of str to Any
+            Whatever :meth:`DependencyManager.get_statistics` returns,
+            or an empty dict when no dependency manager is attached.
+        """
         if self.dependency_manager:
             return self.dependency_manager.get_statistics()
         return {}
 
     def _has_default_constraints(self) -> bool:
-        """Check if default constraint directory exists."""
+        """Probe the hardcoded default constraint directory for ``gui_*_rules.ttl`` files."""
         default_dir = Path(__file__).parent.parent.parent / "ontology" / "constraints"
         return default_dir.exists() and any(default_dir.glob("gui_*_rules.ttl"))

@@ -731,8 +731,8 @@ class SpecimenFormWidget(QWidget):
             # Get current data
             current_data = self.form_builder.get_form_data(self.form_widget)
             
-            # Rebuild form with new layout
-            new_form = self.form_builder.build_form_with_layout("Specimen", layout_style, self.content_frame)
+            # Rebuild form (layout_style argument was a no-op; see ontology_form_builder commit 2026-04-24)
+            new_form = self.form_builder.build_form("Specimen", self.content_frame)
             
             # Replace form widget
             self._clear_content_layout()
