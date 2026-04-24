@@ -5,9 +5,8 @@ Role
 ----
 TODO: 2-3 sentences on what this module does and why it exists. Situate
 the facade in the wider builders pipeline (it wraps ``FormManager`` +
-an optional ``DependencyManager``, emits ``form_created`` /
-``form_error`` signals, and owns always-on statistics tracking for
-form-build outcomes).
+an optional ``DependencyManager`` and owns always-on statistics
+tracking for form-build outcomes).
 
 Ontology Terms
 --------------
@@ -31,9 +30,9 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel, QWidget
 
 from ...config import Config
@@ -41,6 +40,11 @@ from ...ontology import OntologyManager
 from ..core import FormManager
 
 logger = logging.getLogger(__name__)
+
+
+# Complexity-score buckets for :meth:`OntologyFormBuilder._calculate_complexity_score`.
+_COMPLEXITY_SIMPLE_THRESHOLD = 10
+_COMPLEXITY_MODERATE_THRESHOLD = 25
 
 
 # =============================================================================
@@ -122,20 +126,18 @@ class FormComplexity(TypedDict):
     total_properties: int
     form_groups: int
     properties_per_group: dict[str, int]
-    complexity_score: str
+    complexity_score: Literal["Simple", "Moderate", "Complex"]
 
 
-class OntologyFormBuilder(QObject):
+class OntologyFormBuilder:
     """
     Facade that coordinates form creation from ontology class metadata.
 
     Wraps :class:`FormManager` (widget creation) and optionally a
     :class:`DependencyManager` (constraint-based field dependencies) to
-    provide a single ``build_form(class_uri)`` entry point. Emits
-    ``form_created`` on success and ``form_error`` on failure; always-on
-    counters track per-class build counts and per-class error counts
-    (accessible via :meth:`get_statistics` and
-    :meth:`get_form_statistics`).
+    provide a single ``build_form(class_uri)`` entry point. Always-on
+    counters track per-class build counts and per-class error counts,
+    accessible via :meth:`get_statistics` and :meth:`get_form_statistics`.
 
     Parameters
     ----------
@@ -166,16 +168,22 @@ class OntologyFormBuilder(QObject):
 
     Notes
     -----
-    - Two signals are declared on the class: ``form_created(str)`` and
-      ``form_error(str, str)``. Both fire exactly once per
-      :meth:`build_form` call — success emits ``form_created``, failure
-      emits ``form_error`` with the error message.
     - Per the FormManager 8-attribute contract (commit ``4a6da26``),
       every widget returned by :meth:`build_form` carries ``form_fields``,
       ``class_uri``, ``class_metadata``, ``form_style``, ``layout_style``,
       ``groups_created``, ``widgets_created``, and ``widgets_added``.
       The error-form path (:meth:`_create_error_form`) attaches a subset
       sufficient for downstream introspection.
+    - Build failures are surfaced through four channels: (1) a traceback
+      logged to the configured handlers (see ``__main__.py`` —
+      ``dynamat.log`` + stdout), (2) the ``_form_errors`` counter
+      accessible via :meth:`get_statistics`, (3) a red error widget
+      returned to the caller in place of the form, and (4) the
+      ``ValueError`` / ``RuntimeError`` raised internally for the outer
+      handler to convert. Prior versions emitted a Qt signal on failure
+      but had zero connected subscribers; the signal was dropped on
+      2026-04-24 and can be reintroduced if a future dashboard or
+      telemetry consumer needs it.
     - Statistics / info methods (:meth:`get_statistics`,
       :meth:`get_form_statistics`, :meth:`get_class_info`,
       :meth:`analyze_form_complexity`, :meth:`get_available_classes`,
@@ -185,16 +193,11 @@ class OntologyFormBuilder(QObject):
       exceptions into an embedded error widget.
     """
 
-    form_error = pyqtSignal(str, str)
-    form_created = pyqtSignal(str)
-
     def __init__(
         self,
         ontology_manager: OntologyManager,
         constraint_dir: Path | None = None,
     ) -> None:
-        super().__init__()
-
         self.ontology_manager = ontology_manager
 
         self.form_manager = FormManager(ontology_manager)
@@ -204,18 +207,34 @@ class OntologyFormBuilder(QObject):
 
         self.dependency_manager = None
         if constraint_dir or self._has_default_constraints():
-            try:
-                from ..dependencies.dependency_manager import DependencyManager
-
-                self.dependency_manager = DependencyManager(
-                    ontology_manager,
-                    constraint_dir,
-                )
-                logger.info("Constraint-based dependency manager initialized")
-            except Exception as e:
-                logger.warning(f"Failed to initialize dependency manager: {e}")
+            self._init_dependency_manager(constraint_dir)
 
         logger.info("Ontology form builder initialized")
+
+    def _init_dependency_manager(self, config_path: Path | None) -> None:
+        """
+        Construct a :class:`DependencyManager` and assign it, or log and skip on failure.
+
+        Shared between ``__init__`` and :meth:`enable_dependencies`. Lazy-imports
+        :class:`DependencyManager` to avoid a circular dependency between
+        :mod:`gui.builders` and :mod:`gui.dependencies`. Sets
+        ``self.dependency_manager`` to ``None`` if construction fails.
+
+        Parameters
+        ----------
+        config_path : Path or None
+            Directory or file the manager should load constraints from.
+            ``None`` delegates to :class:`DependencyManager`'s own
+            default-probe.
+        """
+        try:
+            from ..dependencies.dependency_manager import DependencyManager
+
+            self.dependency_manager = DependencyManager(self.ontology_manager, config_path)
+            logger.info("Constraint-based dependency manager initialized")
+        except Exception as e:
+            logger.warning(f"Failed to initialize dependency manager: {e}")
+            self.dependency_manager = None
 
     def build_form(self, class_uri: str, parent: QWidget | None = None) -> QWidget:
         """
@@ -223,7 +242,6 @@ class OntologyFormBuilder(QObject):
 
         Delegates widget creation to :meth:`FormManager.create_form`,
         optionally wires field dependencies via ``DependencyManager``,
-        emits ``form_created`` on success or ``form_error`` on failure,
         and updates the internal statistics counters. On failure returns
         a styled error widget (see :meth:`_create_error_form`) rather
         than raising, so callers can embed the result unconditionally.
@@ -234,8 +252,9 @@ class OntologyFormBuilder(QObject):
             Ontology class URI (prefixed or full form) to build a form
             for. Must be a non-empty string.
         parent : QWidget or None, optional
-            Parent widget. When supplied, the returned widget is
-            re-parented via ``setParent`` after construction.
+            Parent widget. Threaded into :meth:`FormManager.create_form`
+            so the returned widget is parented atomically at construction
+            time.
 
         Returns
         -------
@@ -261,21 +280,14 @@ class OntologyFormBuilder(QObject):
             logger.info(f"Building form for class: {class_uri}")
 
             if not isinstance(class_uri, str):
-                msg = "class_uri must be a string"
-                logger.error(msg)
-                raise ValueError(msg)
-
+                raise ValueError("class_uri must be a string")
             if not class_uri:
-                msg = "class_uri cannot be empty"
-                logger.error(msg)
-                raise ValueError(msg)
+                raise ValueError("class_uri cannot be empty")
 
-            form_widget = self.form_manager.create_form(class_uri)
+            form_widget = self.form_manager.create_form(class_uri, parent=parent)
 
             if not form_widget:
-                msg = "FormManager returned None"
-                logger.error(msg)
-                raise RuntimeError(msg)
+                raise RuntimeError("FormManager returned None")
 
             if self.dependency_manager:
                 try:
@@ -284,23 +296,16 @@ class OntologyFormBuilder(QObject):
                 except Exception as e:
                     logger.error(f"Failed to setup constraints: {e}")
 
-            if parent:
-                form_widget.setParent(parent)
-
             self._forms_created_count[class_uri] += 1
-
-            self.form_created.emit(class_uri)
 
             logger.info(f"Form built successfully for {class_uri}")
             return form_widget
 
         except Exception as e:
-            error_msg = f"Failed to build form for {class_uri}: {e}"
+            error_msg = f"Failed to build form for {class_uri!r}: {e}"
             logger.error(error_msg, exc_info=True)
 
             self._form_errors[class_uri] += 1
-
-            self.form_error.emit(class_uri, str(e))
 
             return self._create_error_form(error_msg, class_uri)
 
@@ -308,11 +313,11 @@ class OntologyFormBuilder(QObject):
         """
         Attach a :class:`DependencyManager` for constraint-based field wiring.
 
-        Lazy-imports :class:`DependencyManager` and replaces
-        ``self.dependency_manager`` with a fresh instance. When
-        ``config_path`` is ``None``, ``DependencyManager`` falls back
-        to its own default-constraints probe — matching the behaviour
-        of ``__init__``.
+        Replaces ``self.dependency_manager`` with a fresh instance via
+        :meth:`_init_dependency_manager`. When ``config_path`` is
+        ``None``, :class:`DependencyManager` falls back to its own
+        default-constraints probe — matching the behaviour of
+        ``__init__``.
 
         Parameters
         ----------
@@ -321,16 +326,8 @@ class OntologyFormBuilder(QObject):
             ``str`` or ``Path``; ``str`` inputs are coerced to ``Path``.
             ``None`` delegates the default-probe to ``DependencyManager``.
         """
-        try:
-            from ..dependencies.dependency_manager import DependencyManager
-
-            config_path_obj = Path(config_path) if isinstance(config_path, str) else config_path
-            self.dependency_manager = DependencyManager(self.ontology_manager, config_path_obj)
-            logger.info("Dependency management enabled")
-
-        except Exception as e:
-            logger.error(f"Failed to enable dependencies: {e}")
-            self.dependency_manager = None
+        config_path_obj = Path(config_path) if isinstance(config_path, str) else config_path
+        self._init_dependency_manager(config_path_obj)
 
     def disable_dependencies(self) -> None:
         """Detach the :class:`DependencyManager` (sets it to ``None``)."""
@@ -541,10 +538,12 @@ class OntologyFormBuilder(QObject):
 
         Notes
         -----
-        Consumers wanting full reload semantics should prefer
-        :meth:`OntologyManager.reload_ontology` which rebuilds the
-        graph from TTL and bumps the ``reload_count`` sentinel that
-        GUI-layer caches watch for lazy invalidation.
+        Consumers wanting full reload semantics (reparse TTL from disk)
+        should prefer :meth:`OntologyManager.reload_ontology` which
+        rebuilds the graph and bumps the ``reload_count`` sentinel. This
+        method performs only cache invalidation. The sentinel is not
+        bumped, but every cache that watches it is also directly cleared
+        here, so no downstream cache is left stale.
         """
         logger.info("Refreshing ontology and clearing caches")
         self.form_manager.clear_cache()
@@ -651,13 +650,13 @@ class OntologyFormBuilder(QObject):
             'complexity_score': self._calculate_complexity_score(metadata),
         }
 
-    def _calculate_complexity_score(self, metadata) -> str:
-        """Bucket a class into ``Simple`` / ``Moderate`` / ``Complex`` by property count."""
+    def _calculate_complexity_score(self, metadata) -> Literal["Simple", "Moderate", "Complex"]:
+        """Bucket a class by property count against the module-level thresholds."""
         total_props = len(metadata.properties)
 
-        if total_props < 10:
+        if total_props < _COMPLEXITY_SIMPLE_THRESHOLD:
             return "Simple"
-        elif total_props < 25:
+        elif total_props < _COMPLEXITY_MODERATE_THRESHOLD:
             return "Moderate"
         else:
             return "Complex"
