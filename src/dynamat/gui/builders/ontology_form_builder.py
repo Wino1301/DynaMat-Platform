@@ -3,10 +3,11 @@ High-level facade for building PyQt forms from ontology class metadata.
 
 Role
 ----
-TODO: 2-3 sentences on what this module does and why it exists. Situate
-the facade in the wider builders pipeline (it wraps ``FormManager`` +
-an optional ``DependencyManager`` and owns always-on statistics
-tracking for form-build outcomes).
+Thin coordination layer between UI code and the ontology / form stack.
+UI widgets hold one builder instance, call ``build_form(class_uri)``
+whenever they need a form rendered, and rely on the builder to apply
+constraint dependencies, track per-class build telemetry, and return
+a styled error widget instead of raising when a form-build fails.
 
 Ontology Terms
 --------------
@@ -36,7 +37,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel, QWidget
 
 from ...config import Config
-from ...ontology import OntologyManager
+from ...ontology import ClassMetadata, OntologyManager
 from ..core import FormManager
 
 logger = logging.getLogger(__name__)
@@ -650,7 +651,9 @@ class OntologyFormBuilder:
             'complexity_score': self._calculate_complexity_score(metadata),
         }
 
-    def _calculate_complexity_score(self, metadata) -> Literal["Simple", "Moderate", "Complex"]:
+    def _calculate_complexity_score(
+        self, metadata: ClassMetadata
+    ) -> Literal["Simple", "Moderate", "Complex"]:
         """Bucket a class by property count against the module-level thresholds."""
         total_props = len(metadata.properties)
 
