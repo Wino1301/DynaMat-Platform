@@ -12,8 +12,7 @@ New Architecture:
 
 from .app import DynaMatApp
 from .main_window import MainWindow
-from .builders.ontology_form_builder import OntologyFormBuilder
-from .builders.layout_manager import LayoutManager, LayoutStyle
+from .builders import OntologyFormBuilder, LayoutManager, LayoutStyle
 from .core.widget_factory import WidgetFactory
 from .core.form_manager import FormManager
 from .core.form_field import FormField

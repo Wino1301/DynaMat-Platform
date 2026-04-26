@@ -54,12 +54,11 @@ Notes
   ``form_fields`` (``dict[str, FormField]``), ``groups_created``
   (``int``), and ``widgets_added`` (``int``).  Callers never need
   to guard with ``hasattr``.
-- :class:`~dynamat.gui.core.form_manager.FormManager` currently
-  overwrites ``groups_created`` after this module sets it — tracked
-  as a carry-forward concern on the FormManager revisit.  Until
-  that lands, downstream reads of ``groups_created`` on a form
-  built via FormManager reflect the raw property-group count, not
-  the non-empty-groups count computed here.
+- ``groups_created`` reflects the count of *non-empty* groups
+  actually rendered, not the raw count declared in
+  :class:`ClassMetadata`.  :class:`~dynamat.gui.core.form_manager.FormManager`
+  flows this value through unchanged (resolved 2026-04-23 in
+  commit ``4a6da26``).
 - Error handling is centralised at the outermost
   :meth:`LayoutManager.create_grouped_form` catch and at the
   per-group inner try inside the same method; inner helpers

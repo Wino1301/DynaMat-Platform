@@ -155,8 +155,8 @@ class FormManager:
     - **Lazy LayoutManager import**: :class:`LayoutManager` lives in
       ``gui.builders``, which in turn imports from ``gui.core`` — a
       top-level import here would be a true circular.  The
-      ``from ..builders.layout_manager import LayoutManager`` inside
-      ``__init__`` keeps both packages loadable.
+      ``from ..builders import LayoutManager`` inside ``__init__``
+      keeps both packages loadable.
     - **``groups_created`` is LayoutManager-owned**: the count
       reflects non-empty groups actually rendered, not the raw count
       of declared groups in :class:`ClassMetadata`.
@@ -181,7 +181,7 @@ class FormManager:
         # Specialized components.  LayoutManager lazy-imported to
         # break the gui.core <-> gui.builders cycle.
         self.widget_factory = WidgetFactory(ontology_manager)
-        from ..builders.layout_manager import LayoutManager
+        from ..builders import LayoutManager
         self.layout_manager = LayoutManager()
         self.data_handler = FormDataHandler()
 

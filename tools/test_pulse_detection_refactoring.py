@@ -94,7 +94,7 @@ def test_form_builder_import():
     print("\n=== Testing Form Builder Import ===")
 
     try:
-        from dynamat.gui.builders.customizable_form_builder import CustomizableFormBuilder
+        from dynamat.gui.builders import CustomizableFormBuilder
         print("OK: CustomizableFormBuilder imported successfully")
     except ImportError as e:
         print(f"FAIL: Failed to import CustomizableFormBuilder: {e}")

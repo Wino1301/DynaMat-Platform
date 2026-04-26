@@ -18,8 +18,7 @@ from PyQt6.QtGui import QFont, QAction
 from ....ontology import OntologyManager
 from ....ontology.qudt import QUDTManager
 from ....ontology.query import InstanceQueryBuilder
-from ...builders.ontology_form_builder import OntologyFormBuilder
-from ...builders.layout_manager import LayoutStyle
+from ...builders import OntologyFormBuilder, LayoutStyle
 from ...parsers import InstanceWriter
 from ...widgets.validation_results_dialog import ValidationResultsDialog
 from ...widgets.base.entity_selector import EntitySelectorConfig, EntitySelectorDialog

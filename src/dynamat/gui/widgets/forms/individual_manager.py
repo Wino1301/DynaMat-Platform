@@ -15,7 +15,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 
 from ....ontology import OntologyManager
-from ...builders.ontology_form_builder import OntologyFormBuilder
+from ...builders import OntologyFormBuilder
 from ...parsers import IndividualWriter
 from ....config import config
 
