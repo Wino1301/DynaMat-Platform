@@ -240,41 +240,6 @@ class CalculationEngine:
                     return abs(result) * (v_unc / abs(v))
         return None
 
-    def validate_calculation_inputs(self, function_name: str, **kwargs) -> List[str]:
-        """
-        Validate inputs for a calculation.
-        
-        Args:
-            function_name: Name of the calculation function
-            **kwargs: Arguments to validate
-            
-        Returns:
-            List of validation error messages
-        """
-        errors = []
-        
-        try:
-            if function_name not in self.calculation_functions:
-                errors.append(f"Unknown calculation: {function_name}")
-                return errors
-            
-            # Get function and check required parameters
-            calc_func = self.calculation_functions[function_name]
-            
-            # Basic validation for common parameters
-            for param, value in kwargs.items():
-                if value is None:
-                    errors.append(f"Parameter {param} cannot be None")
-                elif isinstance(value, (int, float)) and value < 0:
-                    if param in ['diameter', 'radius', 'length', 'width', 'height', 'mass', 'volume', 'area']:
-                        errors.append(f"Parameter {param} cannot be negative")
-            
-            return errors
-            
-        except Exception as e:
-            errors.append(f"Validation error: {str(e)}")
-            return errors
-    
     # ============================================================================
     # AREA CALCULATION METHODS
     # ============================================================================
@@ -542,63 +507,3 @@ class CalculationEngine:
         )
         return result.pulse_stress_amplitude
 
-    # ============================================================================
-    # UTILITY METHODS
-    # ============================================================================
-    
-    def format_result(self, value: float, decimal_places: int = 6) -> str:
-        """
-        Format calculation result for display.
-        
-        Args:
-            value: Value to format
-            decimal_places: Number of decimal places
-            
-        Returns:
-            Formatted string
-        """
-        if value is None:
-            return "N/A"
-        
-        # Use scientific notation for very large or small numbers
-        if abs(value) >= 1e6 or (abs(value) < 1e-3 and value != 0):
-            return f"{value:.{decimal_places}e}"
-        else:
-            return f"{value:.{decimal_places}f}".rstrip('0').rstrip('.')
-    
-    def get_calculation_info(self, function_name: str) -> Dict[str, Any]:
-        """
-        Get information about a calculation function.
-        
-        Args:
-            function_name: Name of the calculation function
-            
-        Returns:
-            Dictionary with function information
-        """
-        if function_name not in self.calculation_functions:
-            return {}
-        
-        # Get function object
-        func = self.calculation_functions[function_name]
-        
-        return {
-            'name': function_name,
-            'description': func.__doc__ or "No description available",
-            'category': self._get_calculation_category(function_name)
-        }
-    
-    def _get_calculation_category(self, function_name: str) -> str:
-        """Get category for a calculation function."""
-        if 'area' in function_name:
-            return 'Area'
-        elif 'volume' in function_name:
-            return 'Volume'
-        elif 'density' in function_name or 'mass' in function_name:
-            return 'Mass/Density'
-        elif 'strain' in function_name or 'stress' in function_name or 'force' in function_name:
-            return 'Engineering'
-        elif 'convert' in function_name:
-            return 'Unit Conversion'
-        else:
-            return 'General'

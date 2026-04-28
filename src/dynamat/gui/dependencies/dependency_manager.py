@@ -933,27 +933,6 @@ class DependencyManager(QObject):
             self._set_field_visibility(field_uri, False)
         self.logger.debug(f"Hiding {len(field_uris)} fields")
 
-    def _action_require_fields(self, field_uris: List[str], required: bool):
-        """
-        Set fields as required or optional.
-
-        Args:
-            field_uris: List of property URIs to update
-            required: True to mark as required, False for optional
-        """
-        for field_uri in field_uris:
-            if field_uri in self.active_form.form_fields:
-                field = self.active_form.form_fields[field_uri]
-                field.required = required
-                # Update visual indicator (e.g., asterisk in label)
-    
-    def _action_enable_fields(self, field_uris: List[str], enabled: bool):
-        """Enable or disable fields."""
-        for field_uri in field_uris:
-            if field_uri in self.active_form.form_fields:
-                field = self.active_form.form_fields[field_uri]
-                field.widget.setEnabled(enabled)
-    
     def _action_calculate(self, constraint: Constraint):
         """Perform calculation operation with nested input resolution, unit conversion, and uncertainty propagation."""
         try:
@@ -1870,19 +1849,3 @@ class DependencyManager(QObject):
             }
         }
 
-    def get_constraint_activity(self) -> Dict[str, Any]:
-        """
-        Get detailed constraint activity report.
-
-        Returns:
-            Detailed activity metrics by constraint
-        """
-        return {
-            'evaluations_by_constraint': dict(self._constraint_evaluation_counts),
-            'triggers_by_frequency': sorted(
-                self._trigger_fire_counts.items(),
-                key=lambda x: x[1],
-                reverse=True
-            ),
-            'operations_breakdown': dict(self._operation_execution_counts)
-        }

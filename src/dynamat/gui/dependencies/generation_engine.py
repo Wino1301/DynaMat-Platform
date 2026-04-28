@@ -91,42 +91,10 @@ class GenerationEngine:
             self.logger.error(f"Generation failed: {e}")
             return ""
     
-    def register_generator(self, name: str, generator_func: Callable):
-        """
-        Register a custom generator function.
-        
-        Args:
-            name: Name of the generator
-            generator_func: Function that generates values
-        """
-        self._generators[name] = generator_func
-        self.logger.info(f"Registered generator: {name}")
-    
     def get_available_generators(self) -> list:
         """Get list of available generator names."""
         return list(self._generators.keys())
-    
-    def call_generator(self, generator_name: str, **kwargs) -> Any:
-        """
-        Call a specific generator function.
-        
-        Args:
-            generator_name: Name of the generator
-            **kwargs: Arguments for the generator
-            
-        Returns:
-            Generated value
-        """
-        if generator_name not in self._generators:
-            self.logger.error(f"Generator not found: {generator_name}")
-            return None
-        
-        try:
-            return self._generators[generator_name](**kwargs)
-        except Exception as e:
-            self.logger.error(f"Generator {generator_name} failed: {e}")
-            return None
-    
+
     # ============================================================================
     # INPUT PROCESSING
     # ============================================================================
@@ -343,45 +311,3 @@ class GenerationEngine:
             self.logger.error(f"Failed to get next sequence for material '{material_code}': {e}", exc_info=True)
             return 1
     
-    # ============================================================================
-    # UTILITY METHODS
-    # ============================================================================
-    
-    def test_template(self, template: str, sample_inputs: Dict[str, Any]) -> str:
-        """
-        Test a template with sample inputs.
-        
-        Useful for debugging and validation.
-        """
-        try:
-            result = self.generate(template, sample_inputs)
-            self.logger.info(f"Template test successful: {template} -> {result}")
-            return result
-        except Exception as e:
-            self.logger.error(f"Template test failed: {e}")
-            return f"ERROR: {e}"
-    
-    def validate_template(self, template: str) -> tuple[bool, str]:
-        """
-        Validate a template string.
-        
-        Returns:
-            (is_valid, error_message)
-        """
-        try:
-            # Extract placeholders
-            import re
-            placeholders = re.findall(r'\{(\w+)\}', template)
-            
-            if not placeholders:
-                return False, "Template has no placeholders"
-            
-            # Check for valid placeholder names
-            for placeholder in placeholders:
-                if not placeholder.replace("_", "").isalnum():
-                    return False, f"Invalid placeholder name: {placeholder}"
-            
-            return True, "Template is valid"
-            
-        except Exception as e:
-            return False, str(e)

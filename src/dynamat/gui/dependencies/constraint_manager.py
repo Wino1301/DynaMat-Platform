@@ -494,35 +494,6 @@ class ConstraintManager:
         """
         return self.constraints_by_uri.get(constraint_uri)
     
-    def get_constraints_by_trigger(self, class_uri: str, trigger_property: str) -> List[Constraint]:
-        """
-        Get all constraints triggered by a specific property.
-        
-        Args:
-            class_uri: URI of the class
-            trigger_property: URI of the trigger property
-            
-        Returns:
-            List of constraints
-        """
-        all_constraints = self.get_constraints_for_class(class_uri)
-        return [c for c in all_constraints if trigger_property in c.triggers]
-    
-    def get_generation_constraints(self, class_uri: str) -> List[Constraint]:
-        """Get all constraints with generation operations for a class."""
-        all_constraints = self.get_constraints_for_class(class_uri)
-        return [c for c in all_constraints if c.has_generation_op()]
-
-    def get_calculation_constraints(self, class_uri: str) -> List[Constraint]:
-        """Get all constraints with calculation operations for a class."""
-        all_constraints = self.get_constraints_for_class(class_uri)
-        return [c for c in all_constraints if c.has_calculation_op()]
-
-    def get_visibility_constraints(self, class_uri: str) -> List[Constraint]:
-        """Get all constraints with visibility operations for a class."""
-        all_constraints = self.get_constraints_for_class(class_uri)
-        return [c for c in all_constraints if c.has_visibility_ops()]
-    
     def reload(self):
         """Reload all constraints from files."""
         self.graph = Graph()
@@ -631,9 +602,6 @@ class ConstraintManager:
             },
             'execution': {
                 'total_lookups': 0  # Future: track constraint lookups
-            },
-            'health': {
-                # Future: add constraint validation errors, load failures, etc.
             },
             'content': {
                 'operations': operation_counts,
