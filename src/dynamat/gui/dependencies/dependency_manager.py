@@ -95,8 +95,7 @@ class DependencyManager:
 
         self.logger.info(
             f"DependencyManager initialized: "
-            f"{len(self.calculation_engine.get_available_calculations())} calculations, "
-            f"{len(self.generation_engine.get_available_generators())} generators available"
+            f"{len(self.calculation_engine.get_available_calculations())} calculations available"
         )
 
     # ============================================================================
@@ -1798,7 +1797,6 @@ class DependencyManager:
             'configuration': {
                 'constraint_manager_loaded': self.constraint_manager is not None,
                 'available_calculations': len(self.calculation_engine.get_available_calculations()),
-                'available_generators': len(self.generation_engine.get_available_generators())
             },
             'execution': {
                 'total_evaluations': sum(self._constraint_evaluation_counts.values()),
