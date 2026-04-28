@@ -22,7 +22,7 @@ from typing import Dict, List, Optional, Any
 from pathlib import Path
 
 from PyQt6.QtWidgets import QWidget, QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox, QCheckBox, QListWidget
-from PyQt6.QtCore import QObject, pyqtSignal, Qt
+from PyQt6.QtCore import Qt
 
 from ...ontology import OntologyManager
 from .constraint_manager import ConstraintManager, Constraint, TriggerLogic
@@ -32,20 +32,15 @@ from .generation_engine import GenerationEngine
 logger = logging.getLogger(__name__)
 
 
-class DependencyManager(QObject):
+class DependencyManager:
     """
     Manages form widget dependencies using TTL-based constraint definitions.
-    
+
     Coordinates constraint evaluation, calculations, and value generation
-    with Qt signal-based dynamic updates.
+    on form widgets.  Errors are surfaced through the logger and tracked in
+    the statistics report; there is no Qt-signal broadcast channel.
     """
-    
-    # Signals
-    constraint_triggered = pyqtSignal(str, list)  # constraint_uri, operations_performed
-    calculation_performed = pyqtSignal(str, float)  # property_uri, result
-    generation_performed = pyqtSignal(str, str)  # property_uri, result
-    error_occurred = pyqtSignal(str, str)  # constraint_uri, error_message
-    
+
     def __init__(self, ontology_manager: OntologyManager,
                  constraint_dir: Optional[Path] = None,
                  qudt_manager=None):
@@ -57,8 +52,6 @@ class DependencyManager(QObject):
             constraint_dir: Path to constraint TTL files directory
             qudt_manager: Optional QUDTManager for unit conversions in calculations
         """
-        super().__init__()
-
         self.ontology_manager = ontology_manager
         self.qudt_manager = qudt_manager
         self.logger = logging.getLogger(__name__)
@@ -95,12 +88,6 @@ class DependencyManager(QObject):
             'filtering': 0
         }
         self._trigger_fire_counts = {}  # trigger_property -> count
-        self._signal_emission_counts = {
-            'constraint_triggered': 0,
-            'calculation_performed': 0,
-            'generation_performed': 0,
-            'error_occurred': 0
-        }
         self._recent_errors = []  # Last 10 errors: (constraint_uri, error_message)
 
         # Loading mode flag - when True, generation constraints are suppressed
@@ -111,6 +98,16 @@ class DependencyManager(QObject):
             f"{len(self.calculation_engine.get_available_calculations())} calculations, "
             f"{len(self.generation_engine.get_available_generators())} generators available"
         )
+
+    # ============================================================================
+    # ERROR TRACKING
+    # ============================================================================
+
+    def _record_error(self, source_uri: str, message: str) -> None:
+        """Append an error to the bounded recent-errors buffer (last 10)."""
+        self._recent_errors.append((source_uri, message))
+        if len(self._recent_errors) > 10:
+            self._recent_errors.pop(0)
 
     # ============================================================================
     # LOADING MODE CONTROL
@@ -185,7 +182,7 @@ class DependencyManager(QObject):
 
         except Exception as e:
             self.logger.error(f"Failed to setup dependencies: {e}", exc_info=True)
-            self.error_occurred.emit("setup", str(e))
+            self._record_error("setup", str(e))
     
     def _connect_trigger_signal(self, trigger_property: str):
         """
@@ -459,7 +456,7 @@ class DependencyManager(QObject):
 
         except Exception as e:
             self.logger.error(f"Error handling trigger change: {e}", exc_info=True)
-            self.error_occurred.emit(trigger_property, str(e))
+            self._record_error(trigger_property, str(e))
     
     def _evaluate_all_constraints(self):
         """Evaluate all constraints for initial form state."""
@@ -539,18 +536,9 @@ class DependencyManager(QObject):
                     inverse_ops = self._apply_inverse_operations(constraint)
                     operations_performed.extend(inverse_ops)
 
-            # Emit signal and track emission
-            self.constraint_triggered.emit(constraint.uri, operations_performed)
-            self._signal_emission_counts['constraint_triggered'] += 1
-
         except Exception as e:
             self.logger.error(f"Error evaluating constraint {constraint.uri}: {e}", exc_info=True)
-            self.error_occurred.emit(constraint.uri, str(e))
-            self._signal_emission_counts['error_occurred'] += 1
-            # Track error (keep last 10)
-            self._recent_errors.append((constraint.uri, str(e)))
-            if len(self._recent_errors) > 10:
-                self._recent_errors.pop(0)
+            self._record_error(constraint.uri, str(e))
     
     def _get_trigger_values(self, trigger_properties: List[str]) -> Dict[str, Any]:
         """
@@ -978,12 +966,9 @@ class DependencyManager(QObject):
                     f"-> {display_result} (display) -> {constraint.calculation_target}"
                     f"{f', uncertainty={abs_uncertainty:.6g}' if abs_uncertainty else ''}"
                 )
-                self.calculation_performed.emit(constraint.calculation_target, float(display_result))
-                self._signal_emission_counts['calculation_performed'] += 1
-
         except Exception as e:
             self.logger.error(f"Calculation failed: {e}", exc_info=True)
-            self.error_occurred.emit(constraint.uri, str(e))
+            self._record_error(constraint.uri, str(e))
 
     def _resolve_calculation_inputs(self, inputs: List) -> Optional[Dict[str, float]]:
         """
@@ -1298,12 +1283,9 @@ class DependencyManager(QObject):
             self.logger.info(
                 f"Generation result: '{result}' -> {constraint.generation_target}"
             )
-            self.generation_performed.emit(constraint.generation_target, result)
-            self._signal_emission_counts['generation_performed'] += 1
-
         except Exception as e:
             self.logger.error(f"Generation failed: {e}")
-            self.error_occurred.emit(constraint.uri, str(e))
+            self._record_error(constraint.uri, str(e))
 
     def _action_filter(self, constraint: Constraint, trigger_values: Dict[str, Any]):
         """
@@ -1360,7 +1342,7 @@ class DependencyManager(QObject):
 
         except Exception as e:
             self.logger.error(f"Filter operation failed: {e}", exc_info=True)
-            self.error_occurred.emit(constraint.uri, str(e))
+            self._record_error(constraint.uri, str(e))
 
     def _action_populate(self, constraint: Constraint, trigger_values: Dict[str, Any]):
         """
@@ -1466,7 +1448,7 @@ class DependencyManager(QObject):
 
         except Exception as e:
             self.logger.error(f"Population operation failed: {e}", exc_info=True)
-            self.error_occurred.emit(constraint.uri, str(e))
+            self._record_error(constraint.uri, str(e))
 
     def _query_nested_properties(self, individual_uri: str, populate_fields: List[tuple]) -> Dict[str, Any]:
         """
@@ -1837,8 +1819,7 @@ class DependencyManager(QObject):
                     'active_class': self.active_class_uri,
                     'active_triggers': len(self.constraints_by_trigger),
                     'connected_signals': sum(len(constraints) for constraints in self.constraints_by_trigger.values())
-                },
-                'signal_emissions': dict(self._signal_emission_counts)
+                }
             },
             'errors': {
                 'total_errors': len(self._recent_errors),

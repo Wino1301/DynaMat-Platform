@@ -65,12 +65,10 @@ Example
     # Initialize with ontology manager
     dep_manager = DependencyManager(ontology_manager, constraint_dir)
 
-    # Set up dependencies for a form
+    # Set up dependencies for a form (constraints fire automatically when
+    # form fields change; errors are surfaced through the logger and the
+    # recent-errors buffer in get_statistics()).
     dep_manager.setup_dependencies(form_widget, "dyn:Specimen")
-
-    # Connect to signals
-    dep_manager.calculation_performed.connect(on_calculation)
-    dep_manager.generation_performed.connect(on_generation)
 
 References
 ----------
