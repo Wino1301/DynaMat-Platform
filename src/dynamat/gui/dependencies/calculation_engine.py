@@ -24,6 +24,42 @@ from dynamat.mechanical.shpb.core.pulse_characteristics import PulseCharacterist
 
 logger = logging.getLogger(__name__)
 
+# Placeholder fed to PulseCharacteristics fields a given calculation does
+# not exercise (each pulse formula reads only its required subset).
+_PULSE_DUMMY = 1.0
+
+
+def _extract_kwarg(
+    kwargs: Dict[str, Any], *patterns: str, default: Any = None
+) -> Any:
+    """Return the first kwarg value whose key contains any of *patterns* (case-insensitive).
+
+    Calculations and uncertainty propagators accept property-URI local names
+    as kwarg keys (e.g., ``hasOriginalDiameter``) and identify the relevant
+    field by a semantic pattern (e.g., ``"Diameter"``).  This helper
+    centralises the lookup and replaces the per-method ``for key, value in
+    kwargs.items(): if 'X' in key or 'x' in key`` boilerplate.
+
+    Parameters
+    ----------
+    kwargs : dict
+        Mapping of kwarg key (URI local name) to value.
+    *patterns : str
+        Substrings to match against keys; comparison is case-insensitive.
+    default : Any
+        Value returned when no key matches.
+
+    Returns
+    -------
+    Any
+        First matching value, or *default* if none found.
+    """
+    for key, value in kwargs.items():
+        key_lower = key.lower()
+        if any(p.lower() in key_lower for p in patterns):
+            return value
+    return default
+
 
 class CalculationType(Enum):
     """
@@ -182,25 +218,19 @@ class CalculationEngine:
     def _unc_circular_area(self, result: float, values: Dict[str, float],
                            uncertainties: Dict[str, float]) -> Optional[float]:
         """A = pi*(d/2)^2 => delta_A = |A| * 2 * (delta_d / |d|)"""
-        for key in values:
-            if 'Diameter' in key or 'diameter' in key:
-                d = values[key]
-                d_unc = uncertainties.get(key)
-                if d_unc and d_unc > 0 and d != 0:
-                    return abs(result) * 2.0 * (d_unc / abs(d))
+        d = _extract_kwarg(values, 'Diameter')
+        d_unc = _extract_kwarg(uncertainties, 'Diameter')
+        if d and d_unc and d_unc > 0 and d != 0:
+            return abs(result) * 2.0 * (d_unc / abs(d))
         return None
 
     def _unc_rectangular_area(self, result: float, values: Dict[str, float],
                               uncertainties: Dict[str, float]) -> Optional[float]:
         """A = w*t => delta_A = |A| * sqrt((delta_w/w)^2 + (delta_t/t)^2)"""
-        w, w_unc, t, t_unc = None, None, None, None
-        for key in values:
-            if 'Width' in key or 'width' in key:
-                w = values[key]
-                w_unc = uncertainties.get(key)
-            elif 'Thickness' in key or 'thickness' in key:
-                t = values[key]
-                t_unc = uncertainties.get(key)
+        w = _extract_kwarg(values, 'Width')
+        w_unc = _extract_kwarg(uncertainties, 'Width')
+        t = _extract_kwarg(values, 'Thickness')
+        t_unc = _extract_kwarg(uncertainties, 'Thickness')
 
         rel_sq = 0.0
         if w and w_unc and w_unc > 0 and w != 0:
@@ -215,12 +245,10 @@ class CalculationEngine:
     def _unc_square_area(self, result: float, values: Dict[str, float],
                          uncertainties: Dict[str, float]) -> Optional[float]:
         """A = s^2 => delta_A = |A| * 2 * (delta_s / |s|)"""
-        for key in values:
-            if 'Length' in key or 'length' in key:
-                s = values[key]
-                s_unc = uncertainties.get(key)
-                if s_unc and s_unc > 0 and s != 0:
-                    return abs(result) * 2.0 * (s_unc / abs(s))
+        s = _extract_kwarg(values, 'Length')
+        s_unc = _extract_kwarg(uncertainties, 'Length')
+        if s and s_unc and s_unc > 0 and s != 0:
+            return abs(result) * 2.0 * (s_unc / abs(s))
         return None
 
     def _unc_pulse_from_velocity(self, result: float, values: Dict[str, float],
@@ -232,12 +260,10 @@ class CalculationEngine:
         (wave speed C, density rho) come from equipment individuals with no
         widget-level uncertainty, so only V contributes.
         """
-        for key in values:
-            if 'StrikerVelocity' in key or 'strikerVelocity' in key or 'Velocity' in key:
-                v = values[key]
-                v_unc = uncertainties.get(key)
-                if v_unc and v_unc > 0 and v != 0:
-                    return abs(result) * (v_unc / abs(v))
+        v = _extract_kwarg(values, 'Velocity')
+        v_unc = _extract_kwarg(uncertainties, 'Velocity')
+        if v and v_unc and v_unc > 0 and v != 0:
+            return abs(result) * (v_unc / abs(v))
         return None
 
     # ============================================================================
@@ -245,79 +271,54 @@ class CalculationEngine:
     # ============================================================================
     
     def _calc_circular_area_from_diameter(self, **kwargs) -> float:
-        """
-        Calculate circular area from diameter: A = π × (d/2)²
+        """Calculate circular area from diameter: A = π × (d/2)².
 
-        Accepts diameter from any property URI that contains 'Diameter' in the key.
+        Accepts diameter from any property URI whose local name contains
+        ``Diameter`` (case-insensitive).
         """
-        # Extract diameter value from kwargs (could be any property URI)
-        diameter = None
-        for key, value in kwargs.items():
-            if 'Diameter' in key or 'diameter' in key:
-                diameter = value
-                break
-
+        diameter = _extract_kwarg(kwargs, 'Diameter')
         if diameter is None:
             raise ValueError("No diameter value provided in inputs")
-
         if diameter <= 0:
             raise ValueError("Diameter must be positive")
-
         radius = diameter / 2.0
         return math.pi * radius * radius
-    
+
     def _calc_circular_area_from_radius(self, radius: float, **kwargs) -> float:
         """Calculate circular area from radius: A = π × r²"""
         if radius <= 0:
             raise ValueError("Radius must be positive")
         return math.pi * radius * radius
-    
+
     def _calc_rectangular_area(self, **kwargs) -> float:
-        """
-        Calculate rectangular area: A = width × thickness (or length × width)
+        """Calculate rectangular area: A = width × thickness (or length × width).
 
-        Accepts dimensions from any property URIs that contain 'Width' and 'Thickness' (or 'Length').
+        Accepts dimensions from property URIs whose local names contain
+        ``Width`` and ``Thickness`` (case-insensitive).  ``Length`` is
+        accepted as a fallback for the second dimension.
         """
-        # Extract width and thickness/length values from kwargs
-        width = None
-        thickness = None
-
-        for key, value in kwargs.items():
-            if 'Width' in key or 'width' in key:
-                width = value
-            elif 'Thickness' in key or 'thickness' in key:
-                thickness = value
-            elif thickness is None and ('Length' in key or 'length' in key):
-                # Use length as second dimension if thickness not found
-                thickness = value
+        width = _extract_kwarg(kwargs, 'Width')
+        thickness = _extract_kwarg(kwargs, 'Thickness')
+        if thickness is None:
+            thickness = _extract_kwarg(kwargs, 'Length')
 
         if width is None or thickness is None:
             raise ValueError("Need both width and thickness (or length) values for rectangular area calculation")
-
         if width <= 0 or thickness <= 0:
             raise ValueError("Width and thickness must be positive")
-
         return width * thickness
-    
+
     def _calc_square_area(self, **kwargs) -> float:
-        """
-        Calculate square area: A = side²
+        """Calculate square area: A = side².
 
-        Accepts side length from any property URI that contains 'Length' or 'Side' in the key.
+        Accepts side length from any property URI whose local name contains
+        ``Length`` (case-insensitive).
         """
-        # Extract side/length value from kwargs (could be any property URI)
-        side = None
-        for key, value in kwargs.items():
-            if 'Length' in key or 'length' in key:
-                side = value
-                break
-
+        side = _extract_kwarg(kwargs, 'Length')
         if side is None:
             raise ValueError("No side/length value provided in inputs")
-
         if side <= 0:
             raise ValueError("Side length must be positive")
-
         return side * side
     
     # ============================================================================
@@ -396,114 +397,72 @@ class CalculationEngine:
     # ============================================================================
     # PULSE CHARACTERISTICS METHODS (SI in → SI out)
     # ============================================================================
-    # These methods delegate to PulseCharacteristics for consistent formulas
+    # These methods delegate to PulseCharacteristics for consistent formulas.
+
+    def _compute_pulse(self, *,
+                       striker_length: Optional[float] = None,
+                       bar_wave_speed: Optional[float] = None,
+                       bar_density: Optional[float] = None,
+                       striker_velocity: Optional[float] = None):
+        """Build a :class:`PulseCharacteristics` and run ``.calculate()``.
+
+        Each public ``_calc_pulse_*`` method extracts the subset of inputs
+        its formula needs and asks for one attribute on the returned result.
+        Fields not exercised by a given formula receive ``_PULSE_DUMMY``.
+        """
+        return PulseCharacteristics(
+            striker_length=striker_length if striker_length is not None else _PULSE_DUMMY,
+            bar_wave_speed=bar_wave_speed if bar_wave_speed is not None else _PULSE_DUMMY,
+            bar_density=bar_density if bar_density is not None else _PULSE_DUMMY,
+        ).calculate(
+            striker_velocity=striker_velocity if striker_velocity is not None else _PULSE_DUMMY,
+            sampling_interval=_PULSE_DUMMY,
+        )
 
     def _calc_pulse_duration(self, **kwargs) -> float:
-        """Pulse duration T = 2L / C (SI: metres, m/s → seconds).
-
-        Delegates to PulseCharacteristics for consistent formula.
-        """
+        """Pulse duration T = 2L / C (SI: metres, m/s → seconds)."""
         striker_length = kwargs.get('striker_length')
         bar_wave_speed = kwargs.get('bar_wave_speed')
-
         if striker_length is None or bar_wave_speed is None:
             raise ValueError("striker_length and bar_wave_speed required")
-
-        calc = PulseCharacteristics(
-            striker_length=striker_length,
-            bar_wave_speed=bar_wave_speed,
-            bar_density=1.0,  # Not used for duration
-        )
-        result = calc.calculate(
-            striker_velocity=1.0,        # Not used for duration
-            sampling_interval=1.0,       # Not used for duration
-        )
-        return result.pulse_duration
+        return self._compute_pulse(
+            striker_length=striker_length, bar_wave_speed=bar_wave_speed,
+        ).pulse_duration
 
     def _calc_pulse_length(self, **kwargs) -> float:
-        """Pulse spatial length = 2L (SI: metres → metres).
-
-        Delegates to PulseCharacteristics for consistent formula.
-        """
+        """Pulse spatial length = 2L (SI: metres → metres)."""
         striker_length = kwargs.get('striker_length')
-
         if striker_length is None:
             raise ValueError("striker_length required")
-
-        calc = PulseCharacteristics(
-            striker_length=striker_length,
-            bar_wave_speed=1.0,   # Not used for length
-            bar_density=1.0,      # Not used for length
-        )
-        result = calc.calculate(
-            striker_velocity=1.0,
-            sampling_interval=1.0,
-        )
-        return result.pulse_length
+        return self._compute_pulse(striker_length=striker_length).pulse_length
 
     def _calc_pulse_speed(self, **kwargs) -> float:
-        """Pulse speed = bar wave speed C (SI: m/s → m/s).
-
-        Delegates to PulseCharacteristics for consistent formula.
-        """
+        """Pulse speed = bar wave speed C (SI: m/s → m/s)."""
         bar_wave_speed = kwargs.get('bar_wave_speed')
-
         if bar_wave_speed is None:
             raise ValueError("bar_wave_speed required")
-
-        calc = PulseCharacteristics(
-            striker_length=1.0,   # Not used for speed
-            bar_wave_speed=bar_wave_speed,
-            bar_density=1.0,      # Not used for speed
-        )
-        result = calc.calculate(
-            striker_velocity=1.0,
-            sampling_interval=1.0,
-        )
-        return result.pulse_speed
+        return self._compute_pulse(bar_wave_speed=bar_wave_speed).pulse_speed
 
     def _calc_pulse_strain_amplitude(self, **kwargs) -> float:
-        """Strain amplitude = V / (2C) (SI: m/s, m/s → unitless).
-
-        Delegates to PulseCharacteristics for consistent formula.
-        """
+        """Strain amplitude = V / (2C) (SI: m/s, m/s → unitless)."""
         bar_wave_speed = kwargs.get('bar_wave_speed')
         striker_velocity = kwargs.get('hasStrikerVelocity')
-
         if bar_wave_speed is None or striker_velocity is None:
             raise ValueError("bar_wave_speed and hasStrikerVelocity required")
-
-        calc = PulseCharacteristics(
-            striker_length=1.0,   # Not used for strain amplitude
-            bar_wave_speed=bar_wave_speed,
-            bar_density=1.0,      # Not used for strain amplitude
-        )
-        result = calc.calculate(
-            striker_velocity=striker_velocity,
-            sampling_interval=1.0,
-        )
-        return result.pulse_strain_amplitude
+        return self._compute_pulse(
+            bar_wave_speed=bar_wave_speed, striker_velocity=striker_velocity,
+        ).pulse_strain_amplitude
 
     def _calc_pulse_stress_amplitude(self, **kwargs) -> float:
-        """Stress amplitude = ρCV/2 (SI: kg/m³, m/s, m/s → Pa).
-
-        Delegates to PulseCharacteristics for consistent formula.
-        """
+        """Stress amplitude = ρCV/2 (SI: kg/m³, m/s, m/s → Pa)."""
         bar_wave_speed = kwargs.get('bar_wave_speed')
         bar_density = kwargs.get('bar_density')
         striker_velocity = kwargs.get('hasStrikerVelocity')
-
         if None in (bar_wave_speed, bar_density, striker_velocity):
             raise ValueError("bar_wave_speed, bar_density, and hasStrikerVelocity required")
-
-        calc = PulseCharacteristics(
-            striker_length=1.0,   # Not used for stress amplitude
+        return self._compute_pulse(
             bar_wave_speed=bar_wave_speed,
             bar_density=bar_density,
-        )
-        result = calc.calculate(
             striker_velocity=striker_velocity,
-            sampling_interval=1.0,
-        )
-        return result.pulse_stress_amplitude
+        ).pulse_stress_amplitude
 
