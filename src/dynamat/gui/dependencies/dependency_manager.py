@@ -18,18 +18,24 @@ Example:
 """
 
 import logging
-from typing import Dict, List, Optional, Any
+from collections import Counter
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
-from PyQt6.QtWidgets import QWidget, QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox, QCheckBox, QListWidget
-from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QComboBox, QGroupBox, QScrollArea, QWidget
 
-from ...ontology import OntologyManager
-from .constraint_manager import ConstraintManager, Constraint, TriggerLogic
+from ...ontology import NamespaceManager, OntologyManager
+from . import condition_evaluator, widget_values
 from .calculation_engine import CalculationEngine
+from .constraint_manager import Constraint, ConstraintManager, TriggerLogic
 from .generation_engine import GenerationEngine
 
 logger = logging.getLogger(__name__)
+
+# Bounded buffer for the last-N constraint-evaluation errors (read via
+# ``get_statistics()['errors']``).  Pattern mirrors widget_factory's
+# ``_RECENT_ERRORS_WINDOW`` (commit 673e94a).
+_RECENT_ERRORS_WINDOW = 10
 
 
 class DependencyManager:
@@ -79,16 +85,10 @@ class DependencyManager:
         self.property_display_widgets: Dict[str, QWidget] = {}  # constraint_uri -> PropertyDisplayWidget
 
         # Statistics tracking (always-on)
-        self._constraint_evaluation_counts = {}  # constraint_uri -> count
-        self._operation_execution_counts = {
-            'visibility': 0,
-            'calculation': 0,
-            'generation': 0,
-            'population': 0,
-            'filtering': 0
-        }
-        self._trigger_fire_counts = {}  # trigger_property -> count
-        self._recent_errors = []  # Last 10 errors: (constraint_uri, error_message)
+        self._constraint_evaluation_counts: Counter = Counter()  # constraint_uri -> count
+        self._operation_execution_counts: Counter = Counter()    # 'visibility'/'calculation'/etc. -> count
+        self._trigger_fire_counts: Counter = Counter()           # trigger_property -> count
+        self._recent_errors: List = []  # Last _RECENT_ERRORS_WINDOW entries: (source_uri, message)
 
         # Loading mode flag - when True, generation constraints are suppressed
         self._loading_mode = False
@@ -103,9 +103,9 @@ class DependencyManager:
     # ============================================================================
 
     def _record_error(self, source_uri: str, message: str) -> None:
-        """Append an error to the bounded recent-errors buffer (last 10)."""
+        """Append an error to the bounded recent-errors buffer."""
         self._recent_errors.append((source_uri, message))
-        if len(self._recent_errors) > 10:
+        if len(self._recent_errors) > _RECENT_ERRORS_WINDOW:
             self._recent_errors.pop(0)
 
     # ============================================================================
@@ -183,61 +183,25 @@ class DependencyManager:
             self.logger.error(f"Failed to setup dependencies: {e}", exc_info=True)
             self._record_error("setup", str(e))
     
-    def _connect_trigger_signal(self, trigger_property: str):
-        """
-        Connect appropriate Qt signal for a trigger property.
+    def _connect_trigger_signal(self, trigger_property: str) -> None:
+        """Connect the appropriate change-signal on the widget bound to *trigger_property*.
 
-        Args:
-            trigger_property: URI of the property that triggers constraints
+        Delegates the widget-type dispatch to
+        :func:`widget_values.connect_trigger_signal`.  No-op when the
+        property is not in the active form.
         """
-        if not hasattr(self.active_form, 'form_fields'):
-            self.logger.warning("Form widget missing form_fields attribute")
-            return
-
         if trigger_property not in self.active_form.form_fields:
             self.logger.debug(f"Trigger property not in form: {trigger_property}")
             return
 
-        field = self.active_form.form_fields[trigger_property]
-        widget = field.widget
-
-        # Import QuantityValueWidget here to avoid circular imports
-        try:
-            from ..widgets.base.quantity_value_widget import QuantityValueWidget
-        except ImportError:
-            QuantityValueWidget = None
-
-        # Connect appropriate signal based on widget type
-        if isinstance(widget, QComboBox):
-            widget.currentTextChanged.connect(
-                lambda: self._on_trigger_changed(trigger_property)
+        widget = self.active_form.form_fields[trigger_property].widget
+        widget_type = widget_values.connect_trigger_signal(
+            widget, lambda: self._on_trigger_changed(trigger_property)
+        )
+        if widget_type is not None:
+            self.logger.debug(
+                f"Connected signal for trigger: {trigger_property} (widget type: {widget_type})"
             )
-        elif isinstance(widget, (QDoubleSpinBox, QSpinBox)):
-            widget.valueChanged.connect(
-                lambda: self._on_trigger_changed(trigger_property)
-            )
-        elif QuantityValueWidget and isinstance(widget, QuantityValueWidget):
-            widget.valueChanged.connect(
-                lambda: self._on_trigger_changed(trigger_property)
-            )
-            # Re-trigger on uncertainty changes so propagation recalculates
-            widget.uncertaintyChanged.connect(
-                lambda: self._on_trigger_changed(trigger_property)
-            )
-        elif isinstance(widget, QLineEdit):
-            widget.textChanged.connect(
-                lambda: self._on_trigger_changed(trigger_property)
-            )
-        elif isinstance(widget, QCheckBox):
-            widget.toggled.connect(
-                lambda: self._on_trigger_changed(trigger_property)
-            )
-        elif isinstance(widget, QListWidget):
-            widget.itemSelectionChanged.connect(
-                lambda: self._on_trigger_changed(trigger_property)
-            )
-
-        self.logger.debug(f"Connected signal for trigger: {trigger_property} (widget type: {type(widget).__name__})")
 
     def _setup_property_display_widgets(self, constraints: List[Constraint]):
         """
@@ -309,8 +273,7 @@ class DependencyManager:
                 # Traverse up to find the group widget (QGroupBox)
                 parent = trigger_widget.parent()
                 while parent and parent.parent() is not None:
-                    # Look for QGroupBox or similar container
-                    if parent.__class__.__name__ == 'QGroupBox':
+                    if isinstance(parent, QGroupBox):
                         # Found the group box - add display widget to its layout
                         group_layout = parent.layout()
                         if group_layout:
@@ -352,8 +315,6 @@ class DependencyManager:
         Returns:
             QWidget that contains the form content, or None if not found
         """
-        from PyQt6.QtWidgets import QScrollArea
-
         # The form structure is: form_widget -> QVBoxLayout -> QScrollArea -> content widget
         if not self.active_form:
             return None
@@ -398,8 +359,7 @@ class DependencyManager:
         # Check which properties need material link
         needs_material = []
         for prop in properties:
-            # Extract local name from URI
-            local_name = prop.split(':')[-1].split('#')[-1].split('/')[-1]
+            local_name = NamespaceManager.extract_local_name(prop)
             if any(pattern in local_name for pattern in material_property_patterns):
                 needs_material.append(prop)
 
@@ -421,7 +381,7 @@ class DependencyManager:
         """
         try:
             # Track trigger fire
-            self._trigger_fire_counts[trigger_property] = self._trigger_fire_counts.get(trigger_property, 0) + 1
+            self._trigger_fire_counts[trigger_property] += 1
 
             # Get current value for debugging
             if trigger_property in self.active_form.form_fields:
@@ -480,7 +440,7 @@ class DependencyManager:
         """
         try:
             # Track constraint evaluation
-            self._constraint_evaluation_counts[constraint.uri] = self._constraint_evaluation_counts.get(constraint.uri, 0) + 1
+            self._constraint_evaluation_counts[constraint.uri] += 1
 
             # Get trigger values
             trigger_values = self._get_trigger_values(constraint.triggers)
@@ -561,230 +521,21 @@ class DependencyManager:
     def _evaluate_condition(self, trigger_values: Dict[str, Any],
                            when_values: List[str],
                            trigger_logic: Optional[TriggerLogic]) -> bool:
+        """Evaluate whether constraint trigger condition is met.
+
+        Thin wrapper threading the active ontology graph into the pure
+        :func:`condition_evaluator.evaluate_condition` for class-membership
+        comparisons.
         """
-        Evaluate if constraint condition is met.
+        return condition_evaluator.evaluate_condition(
+            trigger_values, when_values, trigger_logic, self.ontology_manager.graph
+        )
 
-        Handles multiple patterns:
-        1. Single trigger, multiple when_values: Check if trigger matches ANY/ALL when_values
-        2. Multiple triggers, parallel when_values: Check each trigger against it's when_value
-        3. Multiple triggers, single when_value: Check if ANY/ALL triggers match the when_value
-        4. Cascade triggers: Handled by priority system
-
-        Args:
-            trigger_values: Current trigger property values
-            when_values: Expected values (can be URIs or literals)
-            trigger_logic: Logic gate (ANY, ALL, XOR)
-
-        Returns:
-            True if condition is met
-        """
-        if not trigger_values:
-            return False
-
-        # Handle special case: gui:anyValue
-        if when_values and "anyValue" in str(when_values[0]):
-            # Check if any trigger has a non-empty value
-            return any(v and str(v).strip() for v in trigger_values.values())
-
-        num_triggers = len(trigger_values)
-        num_when_values = len(when_values)
-
-        # Pattern 1: Single trigger with multiple when_values
-        # Example: hasSpecimenRole triggers, check if value is CharacterizationSpecimen OR ReferenceSpecimen OR CalibrationSpecimen
-        if num_triggers == 1 and num_when_values > 1:
-            trigger_value = list(trigger_values.values())[0]
-            matches = [self._value_matches(trigger_value, when_val) for when_val in when_values]
-
-            # Apply logic gate
-            if not trigger_logic or trigger_logic == TriggerLogic.ANY:
-                return any(matches)  # Match if value equals ANY of the when_values
-            elif trigger_logic == TriggerLogic.ALL:
-                return all(matches)  # Match if value equals ALL (rarely used)
-            elif trigger_logic == TriggerLogic.XOR:
-                return sum(matches) == 1  # Match exactly one
-
-        # Pattern 2: Multiple triggers with single when_value
-        # Example: Multiple properties should all equal the same value
-        elif num_triggers > 1 and num_when_values == 1:
-            when_value = when_values[0]
-            matches = [self._value_matches(val, when_value) for val in trigger_values.values()]
-
-            # Apply logic gate
-            if not trigger_logic or trigger_logic == TriggerLogic.ALL:
-                return all(matches)  # All triggers must match
-            elif trigger_logic == TriggerLogic.ANY:
-                return any(matches)  # At least one trigger matches
-            elif trigger_logic == TriggerLogic.XOR:
-                return sum(matches) == 1  # Exactly one trigger matches
-
-        # Pattern 3: Parallel matching - equal number of triggers and when_values
-        # Example: trigger[0] matches when_value[0], trigger[1] matches when_value[1]
-        elif num_triggers == num_when_values:
-            matches = []
-            for i, (trigger_prop, trigger_value) in enumerate(trigger_values.items()):
-                when_value = when_values[i]
-                match = self._value_matches(trigger_value, when_value)
-                matches.append(match)
-
-            # Apply logic gate
-            if not trigger_logic or trigger_logic == TriggerLogic.ALL:
-                return all(matches)
-            elif trigger_logic == TriggerLogic.ANY:
-                return any(matches)
-            elif trigger_logic == TriggerLogic.XOR:
-                return sum(matches) == 1
-
-        # Pattern 4: Mismatched counts - fall back to best effort
-        # Check if any trigger value matches any when_value
-        else:
-            self.logger.warning(
-                f"Mismatched trigger/when_value counts: {num_triggers} triggers, "
-                f"{num_when_values} when_values. Using fallback matching."
-            )
-            matches = []
-            for trigger_value in trigger_values.values():
-                for when_value in when_values:
-                    if self._value_matches(trigger_value, when_value):
-                        matches.append(True)
-                        break
-                else:
-                    matches.append(False)
-
-            # Apply logic gate
-            if not trigger_logic or trigger_logic == TriggerLogic.ALL:
-                return all(matches)
-            elif trigger_logic == TriggerLogic.ANY:
-                return any(matches)
-            elif trigger_logic == TriggerLogic.XOR:
-                return sum(matches) == 1
-
-        return False
-    
-    def _value_matches(self, value: Any, expected: str) -> bool:
-        """
-        Check if a value matches an expected value.
-
-        Handles:
-        - List values (multi-select) - checks if ANY item matches
-        - gui:anyValue - matches any non-None/non-empty value
-        - gui:noValue - matches when value is None or empty
-        - Direct URI matching (exact match)
-        - Partial URI matching (fragment/local name match)
-        - Class membership checking (e.g., is material a Composite?)
-        - String matching (case-insensitive)
-        """
-        # Handle special cases: gui:anyValue and gui:noValue
-        expected_str = str(expected).strip() if expected else ""
-
-        # gui:anyValue - matches any non-None/non-empty value
-        if "anyValue" in expected_str:
-            if isinstance(value, list):
-                has_value = len(value) > 0
-            else:
-                has_value = value is not None and str(value).strip() != ""
-            self.logger.debug(f"    Match (anyValue): value={'present' if has_value else 'absent'}")
-            return has_value
-
-        # gui:noValue - matches when value is None or empty
-        if "noValue" in expected_str:
-            if isinstance(value, list):
-                is_empty = len(value) == 0
-            else:
-                is_empty = value is None or str(value).strip() == ""
-            self.logger.debug(f"    Match (noValue): value={'absent' if is_empty else 'present'}")
-            return is_empty
-
-        # Handle list values (multi-select widgets)
-        # For lists, check if ANY item in the list matches the expected value
-        if isinstance(value, list):
-            if not value:  # Empty list
-                return False
-            for item in value:
-                if self._value_matches_single(item, expected_str):
-                    self.logger.debug(f"    Match (list item): {item} matches {expected_str}")
-                    return True
-            return False
-
-        # Regular matching requires both value and expected to be non-empty
-        if not value or not expected:
-            return False
-
-        return self._value_matches_single(value, expected_str)
-
-    def _value_matches_single(self, value: Any, expected_str: str) -> bool:
-        """
-        Check if a single value matches an expected value.
-
-        Helper method for _value_matches to handle individual value comparisons.
-        """
-        if not value:
-            return False
-
-        value_str = str(value).strip()
-
-        # Direct match (exact)
-        if value_str == expected_str:
-            self.logger.debug(f"    Match (exact): '{value_str}' == '{expected_str}'")
-            return True
-
-        # Extract local name from URIs for comparison
-        # Example: "https://dynamat.utep.edu/ontology#CharacterizationSpecimen" -> "CharacterizationSpecimen"
-        value_local = value_str.split('#')[-1].split('/')[-1]
-        expected_local = expected_str.split('#')[-1].split('/')[-1]
-
-        # Match on local names
-        if value_local == expected_local:
-            self.logger.debug(f"    Match (local): '{value_local}' == '{expected_local}'")
-            return True
-
-        # Case-insensitive string match
-        if value_str.lower() == expected_str.lower():
-            self.logger.debug(f"    Match (case-insensitive): '{value_str}' == '{expected_str}'")
-            return True
-
-        # Check if expected is a class URI (attempt class membership check)
-        # Only do this if both value and expected look like URIs (contain # or /)
-        if ('#' in expected_str or '/' in expected_str) and ('#' in value_str or '/' in value_str):
-            try:
-                # Check if value is an instance of expected class
-                if self._is_instance_of_class(value_str, expected_str):
-                    self.logger.debug(f"    Match (class membership): '{value_str}' is instance of '{expected_str}'")
-                    return True
-            except Exception as e:
-                self.logger.debug(f"    Class membership check skipped: {e}")
-
-        self.logger.debug(f"    No match: '{value_str}' != '{expected_str}' (locals: '{value_local}' vs '{expected_local}')")
-        return False
-    
     def _is_instance_of_class(self, instance_uri: str, class_uri: str) -> bool:
-        """
-        Check if an instance is a member of a class.
-        
-        Args:
-            instance_uri: URI of the instance
-            class_uri: URI of the class
-            
-        Returns:
-            True if instance is of the class
-        """
-        try:
-            from rdflib import URIRef
-            query = """
-            ASK {
-                ?instance rdf:type/rdfs:subClassOf* ?class .
-            }
-            """
-            result = self.ontology_manager.graph.query(
-                query,
-                initBindings={
-                    "instance": URIRef(instance_uri),
-                    "class": URIRef(class_uri)
-                }
-            )
-            return bool(result)
-        except Exception as e:
-            self.logger.error(f"Class membership check failed: {e}")
-            return False
+        """Check if *instance_uri* is a member of *class_uri* in the active ontology graph."""
+        return condition_evaluator.is_instance_of_class(
+            self.ontology_manager.graph, instance_uri, class_uri
+        )
     
     # ============================================================================
     # OPERATION APPLICATION
@@ -1032,7 +783,7 @@ class DependencyManager:
         si_value = self._convert_to_si(numeric_value, property_uri)
 
         # Use URI local name as param name
-        param_name = property_uri.split('#')[-1].split('/')[-1]
+        param_name = NamespaceManager.extract_local_name(property_uri)
         self.logger.debug(f"Flat input resolved: {param_name} = {si_value} (SI)")
         return (param_name, si_value)
 
@@ -1083,7 +834,7 @@ class DependencyManager:
 
             if value is None:
                 # Try with local name variant
-                local_name = prop_uri.split('#')[-1].split('/')[-1]
+                local_name = NamespaceManager.extract_local_name(prop_uri)
                 for key, val in prop_values.items():
                     if local_name in key:
                         value = val
@@ -1124,32 +875,15 @@ class DependencyManager:
     def _get_property_unit(self, property_uri: str) -> Optional[str]:
         """Get the dyn:hasUnit annotation for a property.
 
-        Delegates to PropertyUnitResolver when available, otherwise reads
-        the ontology graph directly.
+        Delegates to :class:`PropertyUnitResolver` when available, otherwise
+        returns ``None`` — without QUDT plumbing the unit cannot be resolved.
 
         Returns:
-            Unit URI string (e.g., "unit:MicroSEC") or None
+            Unit URI string (e.g., "unit:MicroSEC") or None.
         """
-        if self._prop_resolver:
-            return self._prop_resolver.get_property_unit(property_uri)
-
-        # Fallback: direct graph query when no resolver
-        from rdflib import URIRef
-        DYN = "https://dynamat.utep.edu/ontology#"
-        if not property_uri.startswith('http'):
-            if ':' in property_uri:
-                _, local = property_uri.split(':', 1)
-                property_uri = f"{DYN}{local}"
-            else:
-                property_uri = f"{DYN}{property_uri}"
-        try:
-            unit_value = self.ontology_manager.graph.value(
-                URIRef(property_uri), URIRef(f"{DYN}hasUnit")
-            )
-            return str(unit_value) if unit_value else None
-        except Exception as e:
-            self.logger.debug(f"Could not get unit for {property_uri}: {e}")
+        if self._prop_resolver is None:
             return None
+        return self._prop_resolver.get_property_unit(property_uri)
 
     def _convert_to_si(self, value: float, property_uri: str) -> float:
         """Convert a value from its property's storage unit to SI base unit.
@@ -1184,10 +918,9 @@ class DependencyManager:
         Returns:
             Dict mapping param names (URI local name) to SI absolute uncertainties.
         """
-        try:
-            from ..widgets.base.quantity_value_widget import QuantityValueWidget
-        except ImportError:
+        if widget_values.QuantityValueWidget is None:
             return {}
+        QuantityValueWidget = widget_values.QuantityValueWidget
 
         uncertainties = {}
         for inp in inputs:
@@ -1204,33 +937,19 @@ class DependencyManager:
                 unc = widget.uncertainty_spinbox.value()
                 if unc > 0:
                     si_unc = self._convert_to_si(unc, inp)
-                    param_name = inp.split('#')[-1].split('/')[-1]
+                    param_name = NamespaceManager.extract_local_name(inp)
                     uncertainties[param_name] = si_unc
 
         return uncertainties
 
-    def _set_widget_uncertainty(self, property_uri: str, uncertainty: float):
-        """Set the uncertainty value on a QuantityValueWidget target.
+    def _set_widget_uncertainty(self, property_uri: str, uncertainty: float) -> None:
+        """Set absolute uncertainty on the QuantityValueWidget bound to *property_uri*.
 
-        Has no effect if the target widget is not a QuantityValueWidget.
-
-        Args:
-            property_uri: URI of the target property.
-            uncertainty: Absolute uncertainty in the widget's display units.
+        No-op when the target is not a QuantityValueWidget.
         """
-        if property_uri not in self.active_form.form_fields:
-            return
-
-        field = self.active_form.form_fields[property_uri]
-        widget = field.widget
-
-        try:
-            from ..widgets.base.quantity_value_widget import QuantityValueWidget
-        except ImportError:
-            return
-
-        if isinstance(widget, QuantityValueWidget):
-            widget.uncertainty_spinbox.setValue(uncertainty)
+        field = self.active_form.form_fields.get(property_uri)
+        if field is not None:
+            widget_values.set_widget_uncertainty(field.widget, uncertainty)
 
     def _action_generate(self, constraint: Constraint, trigger_values: Dict[str, Any]):
         """Generate value from template operation."""
@@ -1513,184 +1232,35 @@ class DependencyManager:
     # WIDGET VALUE HELPERS
     # ============================================================================
     
+    # Thin orchestrator wrappers — widget-type dispatch lives in widget_values.py.
+
     def _extract_widget_value(self, widget: QWidget) -> Any:
-        """Extract current value from a widget.
+        """Read current value from *widget* (delegates to widget_values)."""
+        return widget_values.extract_widget_value(widget)
 
-        For QComboBox: Returns URI from currentData() if available, otherwise currentText()
-        For QListWidget: Returns list of URIs from selected items
-        For other widgets: Returns their native value
-        """
-        # Import QuantityValueWidget here to avoid circular imports
-        try:
-            from ..widgets.base.quantity_value_widget import QuantityValueWidget
-        except ImportError:
-            QuantityValueWidget = None
+    def _set_widget_value(self, property_uri: str, value: Any) -> None:
+        """Set *value* on the widget bound to *property_uri*."""
+        field = self.active_form.form_fields.get(property_uri)
+        if field is not None:
+            widget_values.set_widget_value(field.widget, value, logger=self.logger)
 
-        if isinstance(widget, QComboBox):
-            # QComboBox should store URI in currentData()
-            data = widget.currentData()
-            # Check if data is empty string (e.g., "(Select...)" option)
-            if data == "":
-                # Return the text so constraints can match against placeholder text
-                return widget.currentText()
-            if data:
-                # Check if it's a URI
-                data_str = str(data)
-                if '#' in data_str or '/' in data_str:
-                    return data_str
-                # If not a URI, might be stored differently
-                return data
-            # Fallback to text if no data stored (for combos without proper data setup)
-            return widget.currentText()
-        elif isinstance(widget, QListWidget):
-            # QListWidget (multi-select) returns list of URIs
-            selected_uris = []
-            for item in widget.selectedItems():
-                uri = item.data(Qt.ItemDataRole.UserRole)
-                if uri:
-                    selected_uris.append(str(uri))
-            return selected_uris if selected_uris else None
-        elif isinstance(widget, QLineEdit):
-            return widget.text()
-        elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
-            return widget.value()
-        elif QuantityValueWidget and isinstance(widget, QuantityValueWidget):
-            return widget.getValue()
-        elif isinstance(widget, QCheckBox):
-            return widget.isChecked()
-        return None
-    
-    def _set_widget_value(self, property_uri: str, value: Any):
-        """Set value in a widget."""
-        if property_uri not in self.active_form.form_fields:
-            return
+    def _set_field_visibility(self, field_uri: str, visible: bool) -> None:
+        """Toggle widget + label visibility for *field_uri*."""
+        field = self.active_form.form_fields.get(field_uri)
+        if field is not None:
+            widget_values.set_field_visibility(field, visible)
 
-        field = self.active_form.form_fields[property_uri]
-        widget = field.widget
+    def _set_widget_enabled(self, property_uri: str, enabled: bool) -> None:
+        """Enable or disable the widget bound to *property_uri*."""
+        field = self.active_form.form_fields.get(property_uri)
+        if field is not None:
+            widget_values.set_widget_enabled(field.widget, enabled)
 
-        from PyQt6.QtWidgets import QLabel
-
-        # Import QuantityValueWidget here to avoid circular imports
-        try:
-            from ..widgets.base.quantity_value_widget import QuantityValueWidget
-        except ImportError:
-            QuantityValueWidget = None
-
-        if isinstance(widget, QLabel):
-            widget.setText(str(value))
-        elif isinstance(widget, QLineEdit):
-            widget.setText(str(value))
-        elif isinstance(widget, (QSpinBox, QDoubleSpinBox)):
-            widget.setValue(float(value))
-        elif QuantityValueWidget and isinstance(widget, QuantityValueWidget):
-            if isinstance(value, dict):
-                widget.setData(value)
-            else:
-                widget.setValue(float(value))
-        elif isinstance(widget, QCheckBox):
-            widget.setChecked(bool(value))
-        elif isinstance(widget, QComboBox):
-            # For ObjectProperty combos, value is a URI - search by data
-            value_str = str(value)
-
-            # First try finding by data (URI)
-            index = widget.findData(value_str)
-
-            # If not found by data, try by text as fallback
-            if index < 0:
-                index = widget.findText(value_str)
-
-            if index >= 0:
-                widget.setCurrentIndex(index)
-            else:
-                self.logger.warning(f"Could not find combo item for value: {value_str}")
-        elif isinstance(widget, QListWidget):
-            # For multi-select QListWidget, value can be a single URI or list of URIs
-            # Clear current selection
-            widget.clearSelection()
-
-            # Ensure value is a list
-            if value is None:
-                return
-            value_list = value if isinstance(value, list) else [value]
-
-            # Convert all values to strings
-            value_strs = [str(v) for v in value_list]
-
-            # Iterate through list items and select matching ones
-            for i in range(widget.count()):
-                item = widget.item(i)
-                item_uri = item.data(Qt.ItemDataRole.UserRole)
-                if item_uri and str(item_uri) in value_strs:
-                    item.setSelected(True)
-    
-    def _set_field_visibility(self, field_uri: str, visible: bool):
-        """Set visibility of a field and its label."""
-        if field_uri not in self.active_form.form_fields:
-            return
-
-        field = self.active_form.form_fields[field_uri]
-
-        # Hide/show the widget
-        field.widget.setVisible(visible)
-
-        # Hide/show the label if it exists
-        if field.label_widget is not None:
-            field.label_widget.setVisible(visible)
-
-    def _set_widget_enabled(self, property_uri: str, enabled: bool):
-        """
-        Set enabled/disabled state of a widget.
-
-        Args:
-            property_uri: URI of the property
-            enabled: True to enable, False to disable (make read-only)
-        """
-        if property_uri not in self.active_form.form_fields:
-            return
-
-        field = self.active_form.form_fields[property_uri]
-        widget = field.widget
-
-        # Set enabled state on the widget
-        widget.setEnabled(enabled)
-
-    def _reset_widget_to_default(self, property_uri: str):
-        """
-        Reset a widget to its default value.
-
-        Args:
-            property_uri: URI of the property
-        """
-        if property_uri not in self.active_form.form_fields:
-            return
-
-        field = self.active_form.form_fields[property_uri]
-        widget = field.widget
-
-        # Import QuantityValueWidget here to avoid circular imports
-        try:
-            from ..widgets.base.quantity_value_widget import QuantityValueWidget
-        except ImportError:
-            QuantityValueWidget = None
-
-        # Reset to default based on widget type
-        if isinstance(widget, QComboBox):
-            # Reset to first item (usually "(Select...)")
-            widget.setCurrentIndex(0)
-        elif isinstance(widget, QListWidget):
-            # Clear all selections
-            widget.clearSelection()
-        elif isinstance(widget, QLineEdit):
-            widget.clear()
-        elif isinstance(widget, QSpinBox):
-            widget.setValue(0)
-        elif isinstance(widget, QDoubleSpinBox):
-            widget.setValue(0.0)
-        elif QuantityValueWidget and isinstance(widget, QuantityValueWidget):
-            widget.setValue(0.0)
-        elif isinstance(widget, QCheckBox):
-            widget.setChecked(False)
+    def _reset_widget_to_default(self, property_uri: str) -> None:
+        """Reset the widget bound to *property_uri* to a sensible default."""
+        field = self.active_form.form_fields.get(property_uri)
+        if field is not None:
+            widget_values.reset_widget_to_default(field.widget)
 
     def _repopulate_combo_with_filter(self, widget: QComboBox, range_class: str,
                                           exclude_classes: Optional[List[str]] = None,
