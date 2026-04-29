@@ -1,37 +1,60 @@
 """
-DynaMat Platform - Constraint Manager
+Load and parse UI constraint definitions from constraint TTL files.
 
-Loads and manages UI constraints from ontology TTL files. Parses constraint
-definitions from TTL format into structured Constraint dataclass objects for
-use by the DependencyManager.
+Role
+----
+Reads ``gui_constraint_vocabulary.ttl`` plus every ``gui_*_rules.ttl``
+under :attr:`Config.ONTOLOGY_DIR`/constraints, parses each
+``gui:Constraint`` instance into a :class:`Constraint` dataclass, and
+exposes structured per-class lookup for :class:`DependencyManager`.
+The graph is local to this manager so the constraint vocabulary's
+``gui:`` prefix does not collide with the platform-wide one.
 
-Supports constraint types:
-- Visibility: Show/hide fields based on trigger values
-- Calculation: Compute derived values from inputs
-- Generation: Generate IDs/codes from templates
-- Population: Populate fields from selected individuals
-- Filtering: Filter dropdown choices by class membership
+Ontology Terms
+--------------
+- ``gui:Constraint`` — root class for every parsed constraint.
+- ``gui:forClass`` — domain class the constraint applies to.
+- ``gui:triggers`` / ``gui:triggerLogic`` / ``gui:whenValue`` — trigger
+  pattern.
+- ``gui:showFields`` / ``gui:hideFields`` — visibility ops.
+- ``gui:calculationFunction`` / ``gui:calculationTarget`` /
+  ``gui:calculationInputs`` — calculation op.
+- ``gui:generationTemplate`` / ``gui:generationTarget`` /
+  ``gui:generationInputs`` — generation op.
+- ``gui:populateFields`` / ``gui:makeReadOnly`` / ``gui:targetWidget``
+  — population op.
+- ``gui:applyToFields`` / ``gui:excludeClass`` / ``gui:filterByClass``
+  — filtering op.
+- ``gui:priority`` — execution order (descending).
 
-Example:
-    >>> from dynamat.gui.dependencies import ConstraintManager
-    >>> manager = ConstraintManager(Path("ontology/constraints"))
-    >>> constraints = manager.get_constraints_for_class("dyn:Specimen")
+Related Modules
+---------------
+- :mod:`dynamat.gui.dependencies.dependency_manager` — sole consumer
+  of :meth:`ConstraintManager.get_constraints_for_class`.
+- :mod:`dynamat.ontology.core` — :class:`NamespaceManager` for
+  trigger-logic local-name extraction.
+- :mod:`dynamat.config` — supplies ``Config.ONTOLOGY_DIR`` for the
+  default constraint directory.
 
 Notes
 -----
 The constraint vocabulary uses its own ``gui:`` prefix
-(``https://dynamat.utep.edu/gui/constraints#``) which is *distinct* from
-the platform-wide ``gui:`` prefix (``https://dynamat.utep.edu/ontology/gui#``)
-registered in :class:`NamespaceManager` for form display annotations.
-The two are bound only on the local ConstraintManager graph and do not
-collide because constraint TTL files are parsed in isolation here.
+(``https://dynamat.utep.edu/gui/constraints#``) which is *distinct*
+from the platform-wide ``gui:`` prefix
+(``https://dynamat.utep.edu/ontology/gui#``) registered in
+:class:`NamespaceManager` for form display annotations.  The two are
+bound only on this manager's local graph and do not collide because
+constraint TTL files are parsed in isolation here.
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Any, Dict, Iterator, List, Optional
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from rdflib import Graph, Namespace, URIRef
 from rdflib.collection import Collection
@@ -44,17 +67,13 @@ logger = logging.getLogger(__name__)
 
 
 class TriggerLogic(Enum):
-    """
-    Logic gates for evaluating multiple trigger conditions.
+    """Logic gate for combining multiple trigger conditions.
 
-    Used when a constraint has multiple trigger properties to determine
-    how their values should be combined.
-
-    Attributes:
-        ANY: Condition met if ANY trigger matches its expected value
-        ALL: Condition met if ALL triggers match their expected values
-        XOR: Condition met if exactly ONE trigger matches
+    ``ANY`` matches when any trigger matches its expected value;
+    ``ALL`` requires every trigger to match; ``XOR`` requires exactly
+    one match.
     """
+
     ANY = "ANY"
     ALL = "ALL"
     XOR = "XOR"
@@ -63,102 +82,186 @@ class TriggerLogic(Enum):
 @dataclass
 class Constraint:
     """
-    Represents a unified UI constraint with multiple possible operations.
+    Unified UI constraint carrying any combination of operations.
 
-    A single constraint can carry any combination of: visibility (show/hide
-    fields), calculation (compute a derived value), generation (build an ID
-    from a template), population (copy fields from a selected individual),
-    and filtering (constrain a dropdown's choices by class membership).
-    All operations defined on a single constraint execute atomically when
-    the trigger condition is met.
+    A single constraint can declare visibility (show/hide fields),
+    calculation (compute a derived value), generation (build an ID
+    from a template), population (copy fields from a selected
+    individual), and filtering (constrain a dropdown's choices by
+    class membership).  Every operation defined on the same constraint
+    runs atomically when the trigger condition is met.
+
+    Parameters
+    ----------
+    uri : str
+        Constraint URI (e.g. ``'gui:specimen_c001'``).
+    label : str
+        ``rdfs:label`` text used in logs and statistics.
+    comment : str
+        ``rdfs:comment`` text describing the constraint's purpose.
+    for_class : str
+        Domain class URI from ``gui:forClass``.
+    triggers : list[str]
+        Property URIs whose value changes re-evaluate this constraint.
+    trigger_logic : TriggerLogic or None
+        Gate for multi-trigger / multi-when_value combinations; the
+        condition evaluator picks a sensible default per pattern when
+        ``None``.
+    when_values : list[str]
+        Expected trigger values; matched against current trigger
+        widget values.
+    priority : int
+        Execution order (descending — high priority runs first; lower
+        priorities run last and can override).
+
+    Attributes
+    ----------
+    show_fields, hide_fields : list[str] or None
+        Visibility-op targets.
+    calculation_function, calculation_target : str or None
+        Calculation function name (resolved by
+        :class:`CalculationEngine`) and target property URI.
+    calculation_inputs : list[str | tuple[str, ...]] or None
+        Mixed list of flat property URIs and nested tuples.  Each
+        nested tuple is ``(form_field_uri, *intermediate_prop_uris,
+        param_name_str)`` with length ≥ 3.
+    generation_template, generation_target : str or None
+        Template string and target property URI.
+    generation_inputs : list[str] or None
+        Trigger property URIs forwarded as template inputs.
+    populate_fields : list[tuple[str, str]] or None
+        ``(source_property_uri, display_label)`` pairs.
+    make_read_only : bool
+        When ``True``, populated fields are also disabled.
+    target_widget : str or None
+        Custom widget identifier (e.g. ``"BarMaterialProperties"``);
+        when set, population renders into a
+        :class:`PropertyDisplayWidget` instead of regular fields.
+    apply_to_fields : list[str] or None
+        Filter target — fields whose dropdown contents should be
+        filtered.
+    exclude_classes : list[str] or None
+        Filter criterion — class URIs whose instances are removed
+        from candidate dropdowns.
+    filter_by_classes : list[str] or None
+        Filter criterion — when set, only individuals matching at
+        least one of these class URIs are kept.
     """
+
     uri: str
     label: str
     comment: str
     for_class: str
-    triggers: List[str]
-    trigger_logic: Optional[TriggerLogic]
-    when_values: List[str]
+    triggers: list[str]
+    trigger_logic: TriggerLogic | None
+    when_values: list[str]
     priority: int
 
     # Visibility operations
-    show_fields: Optional[List[str]] = None
-    hide_fields: Optional[List[str]] = None
+    show_fields: list[str] | None = None
+    hide_fields: list[str] | None = None
 
     # Calculation operation
-    calculation_function: Optional[str] = None
-    calculation_target: Optional[str] = None
-    calculation_inputs: Optional[List] = None  # str (flat URI) or tuple (nested path)
+    calculation_function: str | None = None
+    calculation_target: str | None = None
+    calculation_inputs: list[str | tuple[str, ...]] | None = None
 
     # Generation operation
-    generation_template: Optional[str] = None
-    generation_target: Optional[str] = None
-    generation_inputs: Optional[List[str]] = None
+    generation_template: str | None = None
+    generation_target: str | None = None
+    generation_inputs: list[str] | None = None
 
     # Population operation
-    populate_fields: Optional[List[tuple]] = None  # List of (source_property, target_property) tuples
+    populate_fields: list[tuple[str, str]] | None = None
     make_read_only: bool = False
-    target_widget: Optional[str] = None  # Custom widget identifier (e.g., "BarMaterialProperties")
+    target_widget: str | None = None
 
     # Filtering operations
-    apply_to_fields: Optional[List[str]] = None
-    exclude_classes: Optional[List[str]] = None
-    filter_by_classes: Optional[List[str]] = None
-
+    # `apply_to_fields` is the *target* (which dropdowns to filter).
+    apply_to_fields: list[str] | None = None
+    # `exclude_classes` and `filter_by_classes` are the *criteria* —
+    # `has_filter_op` returns True only when at least one criterion is
+    # set, because an apply_to_fields-only constraint would be a no-op.
+    exclude_classes: list[str] | None = None
+    filter_by_classes: list[str] | None = None
 
     def has_visibility_ops(self) -> bool:
-        """Check if constraint has visibility operations."""
+        """Return True when at least one of ``show_fields`` / ``hide_fields`` is set."""
         return bool(self.show_fields or self.hide_fields)
 
     def has_calculation_op(self) -> bool:
-        """Check if constraint has calculation operation."""
+        """Return True when both calculation function and target are set."""
         return bool(self.calculation_function and self.calculation_target)
 
     def has_generation_op(self) -> bool:
-        """Check if constraint has generation operation."""
+        """Return True when both generation template and target are set."""
         return bool(self.generation_template and self.generation_target)
 
     def has_population_op(self) -> bool:
-        """Check if constraint has population operation."""
+        """Return True when ``populate_fields`` is non-empty."""
         return bool(self.populate_fields)
 
     def has_filter_op(self) -> bool:
-        """Check if constraint has filtering operations."""
+        """Return True when at least one filter *criterion* is set.
+
+        ``apply_to_fields`` is the filter target and is intentionally
+        excluded — a constraint with only targets but no criteria is
+        a no-op and never fires.
+        """
         return bool(self.filter_by_classes or self.exclude_classes)
 
 
 class ConstraintManager:
     """
-    Manages UI constraints loaded from TTL files.
+    Load and cache constraint definitions from TTL files.
 
-    Reads constraint definitions from the ontology and provides
-    a structured interface for the dependency system.
+    Reads the constraint vocabulary plus every rule file under
+    *constraint_dir*, parses each ``gui:Constraint`` instance into a
+    :class:`Constraint`, and indexes them by URI and by domain class.
+    The internal :class:`rdflib.Graph` is private to this manager so
+    the constraint vocabulary's ``gui:`` prefix never collides with
+    the platform-wide one.
+
+    Parameters
+    ----------
+    constraint_dir : pathlib.Path or None, optional
+        Directory containing constraint TTL files.  Defaults to
+        ``Config.ONTOLOGY_DIR / "constraints"`` when ``None``.
+
+    Attributes
+    ----------
+    constraint_dir : pathlib.Path
+        Resolved constraint directory.
+    graph : rdflib.Graph
+        Local in-memory graph holding the constraint vocabulary +
+        rules.
+    GUI : rdflib.Namespace
+        Constraint-vocabulary namespace
+        (``https://dynamat.utep.edu/gui/constraints#``).
+    DYN : rdflib.Namespace
+        Domain namespace (``https://dynamat.utep.edu/ontology#``).
+    constraints_by_class : dict[str, list[Constraint]]
+        Class URI → list of constraints declared on that class.
+    constraints_by_uri : dict[str, Constraint]
+        Constraint URI → :class:`Constraint`.
     """
 
-    def __init__(self, constraint_dir: Optional[Path] = None):
-        """
-        Initialize the constraint manager.
+    # Constraint-vocabulary namespace — distinct from the platform-wide
+    # gui: prefix; intentionally bound only on this manager's local graph.
+    GUI = Namespace("https://dynamat.utep.edu/gui/constraints#")
+    DYN = Namespace("https://dynamat.utep.edu/ontology#")
 
-        Args:
-            constraint_dir: Directory containing constraint TTL files.
-                Defaults to ``Config.ONTOLOGY_DIR / "constraints"``.
-        """
+    def __init__(self, constraint_dir: Path | None = None):
         self.logger = logging.getLogger(__name__)
         self.constraint_dir = constraint_dir or (Config.ONTOLOGY_DIR / "constraints")
 
-        # Initialize RDF graph
+        # Initialize RDF graph + namespace bindings
         self.graph = Graph()
-
-        # Define namespaces — local to this graph; the constraint vocabulary
-        # uses its own gui: namespace, distinct from the platform-wide one.
-        self.GUI = Namespace("https://dynamat.utep.edu/gui/constraints#")
-        self.DYN = Namespace("https://dynamat.utep.edu/ontology#")
-        self.graph.bind("gui", self.GUI)
-        self.graph.bind("dyn", self.DYN)
+        self._bind_namespaces()
 
         # Constraint cache
-        self.constraints_by_class: Dict[str, List[Constraint]] = {}
-        self.constraints_by_uri: Dict[str, Constraint] = {}
+        self.constraints_by_class: dict[str, list[Constraint]] = {}
+        self.constraints_by_uri: dict[str, Constraint] = {}
 
         # Load constraints
         self._load_constraints()
@@ -168,8 +271,13 @@ class ConstraintManager:
             f"loaded for {len(self.constraints_by_class)} classes"
         )
 
-    def _load_constraints(self):
-        """Load all constraint files from the constraint directory."""
+    def _bind_namespaces(self) -> None:
+        """Bind ``gui:`` and ``dyn:`` prefixes on the local graph."""
+        self.graph.bind("gui", self.GUI)
+        self.graph.bind("dyn", self.DYN)
+
+    def _load_constraints(self) -> None:
+        """Load vocabulary + all ``gui_*_rules.ttl`` files, then parse."""
         if not self.constraint_dir.exists():
             self.logger.warning(f"Constraint directory not found: {self.constraint_dir}")
             return
@@ -194,8 +302,8 @@ class ConstraintManager:
         # Parse constraints from graph
         self._parse_constraints()
 
-    def _parse_constraints(self):
-        """Parse constraints from the RDF graph."""
+    def _parse_constraints(self) -> None:
+        """Walk every ``gui:Constraint`` instance and parse it into the caches."""
         constraint_query = """
         SELECT DISTINCT ?constraint
         WHERE {
@@ -218,15 +326,20 @@ class ConstraintManager:
             self.constraints_by_uri[constraint.uri] = constraint
             self.constraints_by_class.setdefault(constraint.for_class, []).append(constraint)
 
-    def _parse_single_constraint(self, constraint_uri: str) -> Optional[Constraint]:
+    def _parse_single_constraint(self, constraint_uri: str) -> Constraint | None:
         """
-        Parse a single constraint by URI, collecting all operation properties.
+        Parse one constraint URI into a :class:`Constraint`.
 
-        Args:
-            constraint_uri: URI of the constraint to parse
+        Parameters
+        ----------
+        constraint_uri : str
+            URI of the constraint to parse.
 
-        Returns:
-            Constraint object, or None on parse failure.
+        Returns
+        -------
+        Constraint or None
+            Parsed constraint, or ``None`` on parse failure (the error
+            is logged with traceback).
         """
         constraint_ref = URIRef(constraint_uri)
 
@@ -270,7 +383,8 @@ class ConstraintManager:
             # Population operation
             populate_fields_raw = self._get_populate_fields(constraint_ref)
             make_read_only_val = self.graph.value(constraint_ref, self.GUI.makeReadOnly)
-            make_read_only = bool(make_read_only_val) if make_read_only_val else False
+            # bool(None) is already False, so a single bool() handles both branches.
+            make_read_only = bool(make_read_only_val)
             target_widget_val = self.graph.value(constraint_ref, self.GUI.targetWidget)
             target_widget = str(target_widget_val) if target_widget_val else None
 
@@ -305,11 +419,16 @@ class ConstraintManager:
             )
 
             ops = []
-            if constraint.has_visibility_ops(): ops.append("visibility")
-            if constraint.has_calculation_op(): ops.append("calculation")
-            if constraint.has_generation_op():  ops.append("generation")
-            if constraint.has_population_op():  ops.append("population")
-            if constraint.has_filter_op():      ops.append("filtering")
+            if constraint.has_visibility_ops():
+                ops.append("visibility")
+            if constraint.has_calculation_op():
+                ops.append("calculation")
+            if constraint.has_generation_op():
+                ops.append("generation")
+            if constraint.has_population_op():
+                ops.append("population")
+            if constraint.has_filter_op():
+                ops.append("filtering")
             self.logger.debug(
                 f"Parsed constraint {constraint.label}: "
                 f"triggers={len(triggers)}, operations=[{', '.join(ops)}]"
@@ -331,26 +450,34 @@ class ConstraintManager:
     def _walk_list(self, list_obj) -> Iterator:
         """Yield items from an :class:`rdflib.collection.Collection`.
 
-        Errors are logged and the iterator stops; the caller decides how
-        to handle a partial list.
+        Errors are logged and the iterator stops; the caller decides
+        how to handle a partial list.
         """
         try:
             yield from Collection(self.graph, list_obj)
         except Exception as e:
             self.logger.error(f"Failed to parse RDF list: {e}")
 
-    def _get_all_values(self, subject: URIRef, predicate: URIRef) -> List[str]:
+    def _get_all_values(self, subject: URIRef, predicate: URIRef) -> list[str]:
         """
-        Get all values for a property (handles multiple property values and RDF lists).
+        Return every value of *predicate* on *subject* as strings.
 
-        Args:
-            subject: Subject URI
-            predicate: Predicate URI
+        Handles both repeated triples and RDF lists transparently —
+        list items are flattened into the result.
 
-        Returns:
-            List of all values as strings
+        Parameters
+        ----------
+        subject : rdflib.URIRef
+            Subject URI.
+        predicate : rdflib.URIRef
+            Predicate URI.
+
+        Returns
+        -------
+        list[str]
+            All values, in graph order.
         """
-        values: List[str] = []
+        values: list[str] = []
         for obj in self.graph.objects(subject, predicate):
             if self._is_rdf_list(obj):
                 values.extend(str(item) for item in self._walk_list(obj))
@@ -358,24 +485,35 @@ class ConstraintManager:
                 values.append(str(obj))
         return values
 
-    def _get_populate_fields(self, subject: URIRef) -> List[tuple]:
+    def _get_populate_fields(self, subject: URIRef) -> list[tuple[str, str]]:
         """
-        Parse gui:populateFields structure from TTL constraint.
+        Parse ``gui:populateFields`` into ``(uri, label)`` tuples.
 
-        Expected structure in TTL:
-        gui:populateFields (
-            (dyn:hasMatrixMaterial "Matrix Material")
-            (dyn:hasReinforcementMaterial "Reinforcement Material")
-        ) ;
+        Expected TTL shape::
 
-        Returns:
-            List of (source_property_uri, display_label) tuples.
+            gui:populateFields (
+                (dyn:hasMatrixMaterial "Matrix Material")
+                (dyn:hasReinforcementMaterial "Reinforcement Material")
+            ) ;
+
+        Single-element inner lists are accepted — the URI doubles as
+        its own label.
+
+        Parameters
+        ----------
+        subject : rdflib.URIRef
+            Constraint URI being parsed.
+
+        Returns
+        -------
+        list[tuple[str, str]]
+            ``(source_property_uri, display_label)`` pairs.
         """
         populate_list_obj = self.graph.value(subject, self.GUI.populateFields)
         if not populate_list_obj:
             return []
 
-        populate_fields: List[tuple] = []
+        populate_fields: list[tuple[str, str]] = []
         for item in self._walk_list(populate_list_obj):
             if not self._is_rdf_list(item):
                 continue
@@ -388,32 +526,51 @@ class ConstraintManager:
                 populate_fields.append((uri, uri))
         return populate_fields
 
-    def _get_calculation_inputs(self, subject: URIRef) -> List:
+    def _get_calculation_inputs(self, subject: URIRef) -> list[str | tuple[str, ...]]:
         """
-        Parse gui:calculationInputs supporting mixed flat URIs and nested tuples.
+        Parse ``gui:calculationInputs`` into mixed flat + nested entries.
 
-        Flat item (URI):
-            dyn:hasStrikerVelocity  →  "https://dynamat.utep.edu/ontology#hasStrikerVelocity"
+        Two shapes per element are supported:
 
-        Nested tuple (RDF list):
-            (dyn:hasStrikerBar dyn:hasLength "striker_length")
-            → ("https://...#hasStrikerBar", "https://...#hasLength", "striker_length")
+        - **Flat URI** — a single property reference, e.g.
+          ``dyn:hasStrikerVelocity``, parsed as the URI string.
+        - **Nested tuple** — an inner RDF list of length ≥ 3 holding
+          ``(form_field_uri, *intermediate_prop_uris, param_name_str)``.
+          ``DependencyManager._resolve_nested_input`` requires this
+          minimum length; nested lists shorter than 3 are dropped at
+          parse time with a warning so malformed TTL surfaces loudly
+          instead of silently failing at consumption.
 
-        Returns:
-            List of str (flat URI) or tuple (nested path ending with param name string).
+        Parameters
+        ----------
+        subject : rdflib.URIRef
+            Constraint URI being parsed.
+
+        Returns
+        -------
+        list[str | tuple[str, ...]]
+            Mixed list of URI strings and tuples of strings.
         """
         calc_inputs_obj = self.graph.value(subject, self.GUI.calculationInputs)
         if not calc_inputs_obj:
             return []
 
-        inputs: List = []
+        inputs: list[str | tuple[str, ...]] = []
         for item in self._walk_list(calc_inputs_obj):
             if self._is_rdf_list(item):
-                # Last element is a Literal param name; preceding are URIs (path)
+                # Last element is a Literal param name; preceding are URIs (path).
+                # Consumer requires len ≥ 3 (form_field, ≥1 intermediate prop,
+                # param name); reject shorter shapes at load time.
                 path_elements = tuple(str(el) for el in self._walk_list(item))
-                if len(path_elements) >= 2:
+                if len(path_elements) >= 3:
                     inputs.append(path_elements)
                     self.logger.debug(f"Parsed nested calculation input: {path_elements}")
+                else:
+                    self.logger.warning(
+                        f"Dropping nested calculation input on {subject} — "
+                        f"need ≥ 3 elements (form_field, intermediate_prop(s), "
+                        f"param_name), got {len(path_elements)}: {path_elements}"
+                    )
             else:
                 inputs.append(str(item))
                 self.logger.debug(f"Parsed flat calculation input: {item}")
@@ -423,50 +580,72 @@ class ConstraintManager:
     # PUBLIC API
     # ============================================================================
 
-    def get_constraints_for_class(self, class_uri: str) -> List[Constraint]:
+    def get_constraints_for_class(self, class_uri: str) -> list[Constraint]:
         """
-        Get all constraints for a specific class.
+        Return every constraint declared on *class_uri*, sorted by priority.
 
-        Args:
-            class_uri: URI of the class
+        Higher priority values run first; lower priority values run
+        last and may override earlier results (e.g. shape-specific
+        visibility rules at low priority override defaults).
 
-        Returns:
-            List of constraints, sorted by priority (higher values run first, lower values run last and can override)
+        Parameters
+        ----------
+        class_uri : str
+            Class URI (e.g. ``'dyn:Specimen'``).
+
+        Returns
+        -------
+        list[Constraint]
+            Constraints sorted by priority descending.
         """
         constraints = self.constraints_by_class.get(class_uri, [])
         return sorted(constraints, key=lambda c: c.priority, reverse=True)
 
-    def get_constraint(self, constraint_uri: str) -> Optional[Constraint]:
+    def get_constraint(self, constraint_uri: str) -> Constraint | None:
         """
-        Get a specific constraint by URI.
+        Look up a single constraint by URI.
 
-        Args:
-            constraint_uri: URI of the constraint
+        Parameters
+        ----------
+        constraint_uri : str
+            Constraint URI.
 
-        Returns:
-            Constraint object or None
+        Returns
+        -------
+        Constraint or None
+            The constraint, or ``None`` when no constraint with that
+            URI is loaded.
         """
         return self.constraints_by_uri.get(constraint_uri)
 
-    def reload(self):
-        """Reload all constraints from files."""
+    def reload(self) -> None:
+        """Discard the cache and re-parse every TTL file."""
         self.graph = Graph()
-        self.graph.bind("gui", self.GUI)
-        self.graph.bind("dyn", self.DYN)
+        self._bind_namespaces()
         self.constraints_by_class.clear()
         self.constraints_by_uri.clear()
         self._load_constraints()
         self.logger.info("Constraints reloaded")
 
-    def get_statistics(self) -> Dict[str, Any]:
+    def get_statistics(self) -> dict[str, Any]:
         """
-        Get comprehensive constraint manager statistics for testing and debugging.
+        Return the unified statistics dict for telemetry and tests.
 
-        Returns:
-            Dictionary following unified statistics structure:
-            - configuration: Static setup (directory, counts)
-            - execution: Runtime operations (future: lookups)
-            - content: Domain-specific constraint characteristics
+        Structure follows ``tools/STATISTICS_SPEC.md``:
+
+        - ``configuration`` — static setup (directory + counts).
+        - ``execution`` — runtime counters (placeholder until lookups
+          are tracked).
+        - ``health`` — load state (graph populated, directory
+          present).
+        - ``content`` — domain-specific characteristics (operation
+          mix, priority distribution, trigger complexity, logic-gate
+          usage).
+
+        Returns
+        -------
+        dict[str, Any]
+            JSON-serialisable statistics snapshot.
         """
         operation_counts = {
             'visibility': 0,
@@ -544,6 +723,11 @@ class ConstraintManager:
             },
             'execution': {
                 'total_lookups': 0  # Future: track constraint lookups
+            },
+            'health': {
+                'constraint_dir_exists': self.constraint_dir.exists(),
+                'graph_populated': len(self.graph) > 0,
+                'graph_triple_count': len(self.graph),
             },
             'content': {
                 'operations': operation_counts,

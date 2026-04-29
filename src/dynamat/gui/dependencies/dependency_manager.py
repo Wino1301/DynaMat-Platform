@@ -12,6 +12,7 @@ sub-engines.  Acts as the single entry point that
 :class:`OntologyFormBuilder` instantiates after building a form.
 
 Errors are surfaced through three channels — there is no Qt-signal
+
 broadcast:
 
 1. ``self.logger.error(..., exc_info=True)`` with full traceback.
@@ -27,7 +28,8 @@ Ontology Terms
   constraints land here.
 - ``dyn:hasMaterial`` — followed by :meth:`_query_nested_properties` to
   reach material-side properties on bar individuals.
-- ``dyn:hasUnit`` — read indirectly via :class:`PropertyUnitResolver`
+- ``dyn:hasUnit`` — read via :meth:`DomainQueries.get_property_unit`
+  / :meth:`convert_property_to_si` / :meth:`convert_property_from_si`
   for SI conversion in calculation operations.
 - ``qudt:QuantityValue`` — the measurement pattern ``QuantityValueWidget``
   edits; uncertainty propagation reads/writes it.
@@ -46,8 +48,10 @@ Related Modules
   :mod:`dynamat.gui.dependencies.generation_engine` — operation
   executors invoked from :meth:`_action_calculate` /
   :meth:`_action_generate`.
-- :mod:`dynamat.ontology.qudt` — :class:`PropertyUnitResolver` reads
-  ``dyn:hasUnit`` for unit-aware calculation I/O.
+- :mod:`dynamat.ontology.query.domain_queries` — backs the unit-
+  resolution façade (``ontology_manager.domain_queries.*``) used by
+  :meth:`_convert_to_si` and :meth:`_convert_result_to_target_unit`
+  for unit-aware calculation I/O.
 """
 
 from __future__ import annotations
