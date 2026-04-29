@@ -1,30 +1,43 @@
 """
-DynaMat Platform - Widget Value Helpers
+Widget-type dispatch primitives for form-field I/O.
 
-Free functions for reading from, writing to, resetting, and connecting
-signals on the form widgets that :class:`DependencyManager` orchestrates.
-Extracted from :mod:`dependency_manager` (commit pair preceding this one)
-because every widget-type dispatch lived in that single file in four
-shapes (extract / set / reset / signal-connect) — repetition that
-crossed clean abstraction boundaries.
+Role
+----
+Hosts the read / write / reset / signal-connect / visibility helpers
+that :class:`DependencyManager` invokes on every form widget it
+orchestrates.  Extracted from :mod:`dependency_manager` in commit
+``c98419f`` because every widget-type ``isinstance`` dispatch lived
+in that single file in four shapes (extract / set / reset /
+signal-connect) — repetition that crossed clean abstraction
+boundaries.  The free-function form keeps these helpers reusable
+beyond :class:`DependencyManager`.
 
-Each function takes a ``QWidget`` directly; the caller is responsible
-for resolving form-field URIs to widgets via the form's ``form_fields``
-mapping.  Operating on widgets (not :class:`FormField` objects) keeps
-these helpers reusable beyond DependencyManager.
+Related Modules
+---------------
+- :mod:`dynamat.gui.dependencies.dependency_manager` — sole runtime
+  consumer; calls every helper through thin wrapper methods that
+  resolve form-field URIs to widgets first.
+- :mod:`dynamat.gui.widgets.base.quantity_value_widget` — supplies
+  :class:`QuantityValueWidget`, the compound widget recognised
+  alongside the primitive Qt widget types.
+- :mod:`dynamat.gui.core.form_field` — supplies :class:`FormField`,
+  the widget+label pair :func:`set_field_visibility` toggles together.
 
 Notes
 -----
-- ``set_field_visibility(field, visible)`` is the one helper that needs
-  the full :class:`FormField` (it toggles both the input widget *and*
-  its label widget); every other helper takes the widget alone.
-- The compound :class:`QuantityValueWidget` is imported at module load
-  time inside a try/except.  If the import fails (test stubs missing
-  the widgets package), the helpers still work for primitive widgets
-  and silently skip the QV branch.
+- :func:`set_field_visibility` is the one helper that needs the full
+  :class:`FormField` (it toggles both the input widget *and* its
+  label widget); every other helper takes the widget alone.  This is
+  why the function takes ``field`` rather than ``widget``.
+- The compound :class:`QuantityValueWidget` is imported at module
+  load time inside a ``try/except``.  If the import fails (test
+  stubs missing the widgets package), the helpers still work for
+  primitive widgets and silently skip the QV branch.
 """
 
-from typing import Any, Callable, Optional
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Callable
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -37,6 +50,9 @@ from PyQt6.QtWidgets import (
     QSpinBox,
     QWidget,
 )
+
+if TYPE_CHECKING:
+    from ..core.form_field import FormField
 
 # Compound widget — module-level optional import keeps the isinstance
 # checks below uniform without re-importing inside every function.
@@ -53,12 +69,24 @@ except ImportError:
 def extract_widget_value(widget: QWidget) -> Any:
     """Return the current value of *widget*.
 
-    For ``QComboBox`` returns the URI from ``currentData()`` if non-empty,
-    otherwise the visible text (so constraints can match against
-    placeholders like "(Select...)").  For ``QListWidget`` returns the
-    list of URIs from selected items' ``UserRole`` data, or ``None`` if
-    empty.  Other widget types return their native value.  Unknown
-    widget types return ``None``.
+    For ``QComboBox`` returns the URI from ``currentData()`` if
+    non-empty, otherwise the visible text (so constraints can match
+    against placeholders like ``"(Select...)"``).  For
+    ``QListWidget`` returns the list of URIs from selected items'
+    ``UserRole`` data, or ``None`` if empty.  Other widget types
+    return their native value.
+
+    Parameters
+    ----------
+    widget : QWidget
+        Widget to read.
+
+    Returns
+    -------
+    Any
+        The native value (str / int / float / bool / list / dict
+        depending on widget type), or ``None`` for unknown widget
+        types.
     """
     if isinstance(widget, QComboBox):
         data = widget.currentData()
@@ -94,10 +122,22 @@ def extract_widget_value(widget: QWidget) -> Any:
 def set_widget_value(widget: QWidget, value: Any, *, logger=None) -> None:
     """Set *value* on *widget* using the appropriate type-specific setter.
 
-    For combo boxes the lookup tries ``findData`` (URI match) first and
-    falls back to ``findText`` for non-URI values.  For multi-select
-    list widgets, *value* may be a single URI or a list.  Unknown
-    widget types are silently ignored.
+    For combo boxes the lookup tries ``findData`` (URI match) first
+    and falls back to ``findText`` for non-URI values.  For
+    multi-select list widgets, *value* may be a single URI or a list.
+    Unknown widget types are silently ignored.
+
+    Parameters
+    ----------
+    widget : QWidget
+        Widget to write to.
+    value : Any
+        New value; coerced to the widget's native type at the
+        type-specific branch (e.g. ``int(value)`` for ``QSpinBox``).
+    logger : logging.Logger, optional
+        Logger used to warn when a combo box value cannot be matched
+        by ``findData`` or ``findText``.  When ``None``, the warning
+        is silently dropped.
     """
     if isinstance(widget, QLabel):
         widget.setText(str(value))
@@ -146,8 +186,17 @@ def set_widget_value(widget: QWidget, value: Any, *, logger=None) -> None:
 def set_widget_uncertainty(widget: QWidget, uncertainty: float) -> None:
     """Set the uncertainty value on a :class:`QuantityValueWidget`.
 
-    No-op for any other widget type — uncertainty is a measurement-pattern
-    concern that does not generalise to primitive widgets.
+    No-op for any other widget type — uncertainty is a
+    measurement-pattern concern that does not generalise to primitive
+    widgets.
+
+    Parameters
+    ----------
+    widget : QWidget
+        Target widget; only :class:`QuantityValueWidget` is touched.
+    uncertainty : float
+        Absolute uncertainty written to the widget's uncertainty
+        spinbox.
     """
     if QuantityValueWidget is not None and isinstance(widget, QuantityValueWidget):
         widget.uncertainty_spinbox.setValue(uncertainty)
@@ -156,7 +205,13 @@ def set_widget_uncertainty(widget: QWidget, uncertainty: float) -> None:
 def reset_widget_to_default(widget: QWidget) -> None:
     """Reset *widget* to a sensible empty/zero state for its type.
 
-    Used by population constraints when the trigger selection is cleared.
+    Used by population constraints when the trigger selection is
+    cleared.
+
+    Parameters
+    ----------
+    widget : QWidget
+        Widget to reset.  Unknown widget types are silently ignored.
     """
     if isinstance(widget, QComboBox):
         widget.setCurrentIndex(0)  # First entry is usually "(Select...)"
@@ -178,15 +233,32 @@ def reset_widget_to_default(widget: QWidget) -> None:
 # VISIBILITY / ENABLED
 # ============================================================================
 
-def set_field_visibility(field, visible: bool) -> None:
-    """Toggle visibility of a :class:`FormField`'s widget *and* label."""
+def set_field_visibility(field: "FormField", visible: bool) -> None:
+    """Toggle visibility of a :class:`FormField`'s widget *and* label.
+
+    Parameters
+    ----------
+    field : FormField
+        The form-field record holding both the input widget and its
+        associated label widget.
+    visible : bool
+        ``True`` to show, ``False`` to hide.
+    """
     field.widget.setVisible(visible)
     if field.label_widget is not None:
         field.label_widget.setVisible(visible)
 
 
 def set_widget_enabled(widget: QWidget, enabled: bool) -> None:
-    """Enable or disable a widget."""
+    """Enable or disable *widget*.
+
+    Parameters
+    ----------
+    widget : QWidget
+        Widget to toggle.
+    enabled : bool
+        ``True`` to enable, ``False`` to disable.
+    """
     widget.setEnabled(enabled)
 
 
@@ -194,7 +266,7 @@ def set_widget_enabled(widget: QWidget, enabled: bool) -> None:
 # SIGNAL CONNECTION
 # ============================================================================
 
-def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> Optional[str]:
+def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> str | None:
     """Connect *callback* to whichever change-signal *widget* exposes.
 
     Each widget type has its own "value changed" notification:
@@ -203,12 +275,19 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> Opt
     ``uncertaintyChanged`` are connected so uncertainty propagation
     re-fires when the user adjusts the uncertainty alone.
 
+    Parameters
+    ----------
+    widget : QWidget
+        Widget whose change-signal should fire *callback*.
+    callback : Callable[[], None]
+        Zero-argument callable invoked when the widget value changes.
+
     Returns
     -------
     str or None
-        The widget's class name when a connection was made, else None
-        (allows the caller to log "connected on FooWidget" without
-        re-deriving the type).
+        The widget's class name when a connection was made, else
+        ``None`` (allows the caller to log "connected on FooWidget"
+        without re-deriving the type).
     """
     if isinstance(widget, QComboBox):
         widget.currentTextChanged.connect(lambda *_: callback())
