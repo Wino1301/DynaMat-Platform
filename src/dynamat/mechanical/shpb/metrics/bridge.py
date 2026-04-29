@@ -76,9 +76,11 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
           state.calculation_results, state.pulse_windows,
           state.aligned_pulses, state.tapered_pulses, etc.
 
-    All scalar values are converted to SI at this boundary using
-    QUDTConverter + PropertyUnitResolver. Calculator results are
-    already in SI (Pa, m, 1/s, N) from StressStrainCalculator.
+    All scalar values are converted to SI at this boundary via the
+    `DomainQueries` unit-resolution façade (which logs a one-shot
+    warning per property whose ``dyn:hasUnit`` annotation is missing).
+    Calculator results are already in SI (Pa, m, 1/s, N) from
+    StressStrainCalculator.
 
     Returns:
         kwargs dict for evaluate_all() — all values in SI units.
@@ -90,13 +92,10 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     _arr_to_si = _identity
     if ontology_manager:
         try:
-            from dynamat.ontology.qudt import QUDTConverter, PropertyUnitResolver
-            _converter = QUDTConverter(ontology_manager.qudt_manager)
-            _resolver = PropertyUnitResolver(ontology_manager.graph, _converter)
-            _to_si = _resolver.property_value_to_si
-            _arr_to_si = _resolver.property_array_to_si
+            _to_si = ontology_manager.domain_queries.convert_property_to_si
+            _arr_to_si = ontology_manager.domain_queries.convert_property_array_to_si
         except Exception:
-            pass  # graceful fallback if QUDT not loaded
+            pass  # graceful fallback if domain_queries unavailable
 
     equipment = state.equipment_properties or {}
     specimen = state.specimen_data or {}

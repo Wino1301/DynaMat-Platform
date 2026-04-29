@@ -22,7 +22,7 @@ from rdflib.namespace import RDF
 from .base_page import BaseSHPBPage
 from ....parsers import rdf_core
 from .....ontology.query import extract_numeric_value, extract_uncertainty_value
-from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
+from .....ontology.qudt import QUDTConverter  # direct unit conversions (e.g. unit:MicroSEC)
 from .....mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
 from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
 from .....config import config
@@ -596,13 +596,15 @@ class EquipmentPage(BaseSHPBPage):
             return
 
         try:
-            # ---- SI conversion (same pattern as results_page) ----
+            # ---- SI conversion via DomainQueries façade (logs one-shot
+            # warnings for properties missing dyn:hasUnit) ----
+            dq = self.ontology_manager.domain_queries
+            to_si = dq.convert_property_to_si
+            from_si = dq.convert_property_from_si
+
+            # Direct unit conversion (e.g. unit:MicroSEC) still goes
+            # through QUDTConverter — these calls already know the unit.
             converter = QUDTConverter(self.ontology_manager.qudt_manager)
-            prop_resolver = PropertyUnitResolver(
-                self.ontology_manager.graph, converter
-            )
-            to_si = prop_resolver.property_value_to_si
-            from_si = prop_resolver.property_value_from_si
 
             def _unc_si(val, prop):
                 """Convert absolute uncertainty to SI."""

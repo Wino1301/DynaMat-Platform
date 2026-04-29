@@ -43,7 +43,7 @@ from dynamat.mechanical.shpb.io import (
     SpecimenLoader,
 )
 from dynamat.ontology.query import extract_numeric_value
-from dynamat.ontology.qudt import QUDTConverter, PropertyUnitResolver
+from dynamat.ontology.qudt import QUDTConverter  # direct unit conversions (e.g. unit:MicroSEC)
 from dynamat.mechanical.shpb.io.series_config import get_series_metadata
 from dynamat.mechanical.shpb.metrics import evaluate_all, MetricsResult
 from dynamat.mechanical.shpb.metrics.bridge import metrics_result_to_form_data
@@ -859,12 +859,9 @@ class SHPBReanalyzer:
         inc_gauge_params, inc_gauge_unc = self._build_gauge_params_and_uncertainties(inc_gauge)
         trs_gauge_params, trs_gauge_unc = self._build_gauge_params_and_uncertainties(trs_gauge)
 
-        # Convert inputs to SI using ontology-defined property units
-        converter = QUDTConverter(self.ontology_manager.qudt_manager)
-        prop_resolver = PropertyUnitResolver(
-            self.ontology_manager.graph, converter
-        )
-        to_si = prop_resolver.property_value_to_si
+        # Convert property-bound inputs to SI via the DomainQueries façade
+        # (logs a one-shot warning per property missing dyn:hasUnit).
+        to_si = self.ontology_manager.domain_queries.convert_property_to_si
 
         # Create calculator with SI inputs (m², m/s, Pa, m)
         calculator = StressStrainCalculator(
@@ -883,7 +880,9 @@ class SHPBReanalyzer:
             transmitted_gauge_uncertainties=trs_gauge_unc,
         )
 
-        # Convert time to SI (seconds) for consistent integration
+        # Convert time to SI (seconds) for consistent integration —
+        # direct unit conversion (unit:MicroSEC -> SI), no property lookup.
+        converter = QUDTConverter(self.ontology_manager.qudt_manager)
         time_si = converter.array_to_si(
             self._aligned_pulses['time'], 'unit:MicroSEC'
         )
@@ -1064,12 +1063,8 @@ class SHPBReanalyzer:
         # Compute relative uncertainties from dimension uncertainties
         area_rel_unc, height_rel_unc = self._compute_relative_uncertainties(specimen)
 
-        # Convert inputs to SI using ontology-defined property units
-        converter = QUDTConverter(self.ontology_manager.qudt_manager)
-        prop_resolver = PropertyUnitResolver(
-            self.ontology_manager.graph, converter
-        )
-        to_si = prop_resolver.property_value_to_si
+        # Convert property-bound inputs to SI via the DomainQueries façade
+        to_si = self.ontology_manager.domain_queries.convert_property_to_si
 
         calculator = StressStrainCalculator(
             bar_area=to_si(bar['cross_section'], 'dyn:hasOriginalCrossSection'),
@@ -1087,7 +1082,8 @@ class SHPBReanalyzer:
             transmitted_gauge_uncertainties=trs_gauge_unc,
         )
 
-        # Convert time to SI (seconds) for consistent integration
+        # Convert time to SI (seconds) — direct unit conversion.
+        converter = QUDTConverter(self.ontology_manager.qudt_manager)
         time_si = converter.array_to_si(time_aligned, 'unit:MicroSEC')
 
         # Run calculation (all outputs in SI: Pa, m, 1/s, N)

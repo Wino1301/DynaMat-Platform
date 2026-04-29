@@ -23,7 +23,7 @@ from .base_page import BaseSHPBPage
 from ....parsers import rdf_core
 from .....mechanical.shpb.core.stress_strain import StressStrainCalculator
 from .....ontology.query import extract_numeric_value, extract_uncertainty_value
-from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
+from .....ontology.qudt import QUDTConverter  # direct unit conversions (e.g. unit:MicroSEC)
 from .....mechanical.shpb.io.series_config import (
     get_series_metadata, get_windowed_series_metadata,
     SHPB_DERIVATION_MAP, UNCERTAINTY_KEY_MAP,
@@ -674,12 +674,8 @@ class ResultsPage(BaseSHPBPage):
         bar_modulus_unc = inc_bar.get('elastic_modulus_unc', 0.0)
         bar_wave_speed_unc = inc_bar.get('wave_speed_unc', 0.0)
 
-        # ---- SI conversion ----
-        converter = QUDTConverter(self.ontology_manager.qudt_manager)
-        prop_resolver = PropertyUnitResolver(
-            self.ontology_manager.graph, converter
-        )
-        to_si = prop_resolver.property_value_to_si
+        # ---- SI conversion via DomainQueries façade ----
+        to_si = self.ontology_manager.domain_queries.convert_property_to_si
 
         def _to_si_optional(val, unc, prop):
             """Convert value + uncertainty to SI; returns (val_si, unc_si)."""
@@ -785,13 +781,8 @@ class ResultsPage(BaseSHPBPage):
 
                 from .....mechanical.shpb.metrics import evaluate_elastic
                 from .....mechanical.shpb.metrics.bridge import metrics_result_to_form_data
-                from .....ontology.qudt import QUDTConverter, PropertyUnitResolver
 
-                bridge_converter = QUDTConverter(self.ontology_manager.qudt_manager)
-                bridge_resolver = PropertyUnitResolver(
-                    self.ontology_manager.graph, bridge_converter
-                )
-                _to_si = bridge_resolver.property_value_to_si
+                _to_si = self.ontology_manager.domain_queries.convert_property_to_si
 
                 equipment = self.state.equipment_properties or {}
                 inc_bar = equipment.get('incident_bar', {})

@@ -302,6 +302,58 @@ class DomainQueries:
             return si_value
         return self._get_unit_resolver().property_value_from_si(si_value, property_uri)
 
+    def convert_property_array_to_si(self, array, property_uri: str):
+        """
+        Convert a numpy array from the property's storage unit to SI.
+
+        Array variant of :meth:`convert_property_to_si` — same lookup,
+        same one-shot warning, returns *array* unchanged when no unit
+        is annotated.
+
+        Parameters
+        ----------
+        array : numpy.ndarray
+            Input array in the property's storage unit.
+        property_uri : str
+            Prefixed or full property URI.
+
+        Returns
+        -------
+        numpy.ndarray
+            Array in SI base units, or *array* unchanged on missing
+            unit.
+        """
+        unit = self._get_unit_resolver().get_property_unit(property_uri)
+        if unit is None:
+            self._warn_missing_unit_once(property_uri)
+            return array
+        return self._get_unit_resolver().property_array_to_si(array, property_uri)
+
+    def convert_property_array_from_si(self, si_array, property_uri: str):
+        """
+        Convert a numpy array from SI to the property's display unit.
+
+        Mirror of :meth:`convert_property_array_to_si`.
+
+        Parameters
+        ----------
+        si_array : numpy.ndarray
+            Input array in SI base unit.
+        property_uri : str
+            Prefixed or full property URI.
+
+        Returns
+        -------
+        numpy.ndarray
+            Array in the property's display unit, or *si_array*
+            unchanged on missing unit.
+        """
+        unit = self._get_unit_resolver().get_property_unit(property_uri)
+        if unit is None:
+            self._warn_missing_unit_once(property_uri)
+            return si_array
+        return self._get_unit_resolver().property_array_from_si(si_array, property_uri)
+
     # ============================================================================
     # ONTOLOGY EXPLORATION - General ontology navigation
     # ============================================================================
