@@ -276,12 +276,13 @@ class DependencyManager:
             return
 
         widget = self.active_form.form_fields[trigger_property].widget
-        widget_type = widget_values.connect_trigger_signal(
+        connected = widget_values.connect_trigger_signal(
             widget, lambda: self._on_trigger_changed(trigger_property)
         )
-        if widget_type is not None:
+        if connected:
             self.logger.debug(
-                f"Connected signal for trigger: {trigger_property} (widget type: {widget_type})"
+                f"Connected signal for trigger: {trigger_property} "
+                f"(widget type: {type(widget).__name__})"
             )
 
     def _setup_property_display_widgets(self, constraints: list[Constraint]) -> None:

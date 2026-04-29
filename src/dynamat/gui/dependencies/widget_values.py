@@ -266,7 +266,7 @@ def set_widget_enabled(widget: QWidget, enabled: bool) -> None:
 # SIGNAL CONNECTION
 # ============================================================================
 
-def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> str | None:
+def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> bool:
     """Connect *callback* to whichever change-signal *widget* exposes.
 
     Each widget type has its own "value changed" notification:
@@ -284,10 +284,10 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> str
 
     Returns
     -------
-    str or None
-        The widget's class name when a connection was made, else
-        ``None`` (allows the caller to log "connected on FooWidget"
-        without re-deriving the type).
+    bool
+        ``True`` when a connection was made, ``False`` for unknown
+        widget types.  Callers that want to log the widget class can
+        derive it from ``type(widget).__name__`` themselves.
     """
     if isinstance(widget, QComboBox):
         widget.currentTextChanged.connect(lambda *_: callback())
@@ -303,5 +303,5 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> str
     elif isinstance(widget, QListWidget):
         widget.itemSelectionChanged.connect(lambda *_: callback())
     else:
-        return None
-    return type(widget).__name__
+        return False
+    return True
