@@ -18,7 +18,7 @@ from .core.form_manager import FormManager
 from .core.form_field import FormField
 from .core.data_handler import FormDataHandler
 from .dependencies.dependency_manager import DependencyManager
-from .dependencies.calculation_engine import CalculationEngine, CalculationType
+from .dependencies.calculation_engine import CalculationEngine
 from .widgets.forms.specimen_form import SpecimenFormWidget
 from .widgets.base.quantity_value_widget import QuantityValueWidget
 from .widgets.terminal_widget import TerminalWidget
@@ -48,7 +48,6 @@ __all__ = [
     # Dependencies
     'DependencyManager',
     'CalculationEngine',
-    'CalculationType',
     
     # Widgets
     'SpecimenFormWidget',

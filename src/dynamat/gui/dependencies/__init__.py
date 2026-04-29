@@ -77,7 +77,7 @@ PyQt6 Signals: https://doc.qt.io/qtforpython-6/
 """
 
 from .dependency_manager import DependencyManager
-from .calculation_engine import CalculationEngine, CalculationType
+from .calculation_engine import CalculationEngine
 from .generation_engine import GenerationEngine
 from .constraint_manager import (
     ConstraintManager,
@@ -91,7 +91,6 @@ __all__ = [
 
     # Engines
     'CalculationEngine',
-    'CalculationType',
     'GenerationEngine',
 
     # Constraint system

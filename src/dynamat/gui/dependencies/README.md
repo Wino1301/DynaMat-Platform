@@ -28,7 +28,6 @@ from dynamat.gui.dependencies import (
 
     # Calculation engine
     CalculationEngine,
-    CalculationType,
 
     # Generation engine
     GenerationEngine,
