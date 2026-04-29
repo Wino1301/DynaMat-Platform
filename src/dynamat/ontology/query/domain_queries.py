@@ -33,7 +33,8 @@ Properties:
   ``dyn:hasIncidentBar``, ``dyn:hasTransmissionBar``
 - ``dyn:hasDefaultColumnName``, ``dyn:hasLegendTemplate``,
   ``dyn:hasDefaultSeriesClass``, ``dyn:requiresStrainGauge``
-- ``dyn:hasRawSeries``, ``dyn:hasProcessedSeries``, ``dyn:hasUnit``,
+- ``dyn:hasRawSeries``, ``dyn:hasProcessedSeries``, ``dyn:hasUnit``
+  (read by :meth:`DomainQueries.get_property_unit` for SI conversion),
   ``dyn:hasPlottingLabel``, ``dyn:hasName``
 - ``qudt:hasQuantityKind``, ``qudt:numericValue``, ``qudt:unit``,
   ``qudt:symbol``
@@ -47,7 +48,10 @@ Related Modules
 - :mod:`dynamat.ontology.core` — supplies
   :class:`NamespaceManager` for URI resolution.
 - :mod:`dynamat.ontology.qudt` — supplies :class:`QUDTManager` for
-  unit-symbol lookup.
+  unit-symbol lookup; :class:`PropertyUnitResolver` and
+  :class:`QUDTConverter` back the unit-resolution façade
+  (:meth:`DomainQueries.convert_property_to_si` /
+  :meth:`convert_property_from_si`).
 - :mod:`dynamat.ontology.manager` — constructs the
   :class:`DomainQueries` instance.
 """
@@ -61,7 +65,7 @@ from rdflib import Graph, Literal, Namespace
 from rdflib.namespace import RDF
 
 from ..core import NamespaceManager
-from ..qudt import QUDTManager
+from ..qudt import PropertyUnitResolver, QUDTConverter, QUDTManager
 from ..types import InstanceResult
 from .sparql_executor import SPARQLExecutor
 
@@ -167,6 +171,16 @@ class DomainQueries:
         The injected namespace registry.
     qudt : QUDTManager
         The injected QUDT registry.
+
+    Notes
+    -----
+    Unit-resolution methods (:meth:`get_property_unit`,
+    :meth:`convert_property_to_si`, :meth:`convert_property_from_si`)
+    are lazy-backed by a :class:`PropertyUnitResolver` constructed on
+    first use.  The resolver is cached for the lifetime of this
+    instance and emits a one-shot ``logger.warning`` per property URI
+    whose ``dyn:hasUnit`` annotation is missing — SHACL does not
+    enforce that annotation, so missing units must surface explicitly.
     """
 
     def __init__(
@@ -179,7 +193,114 @@ class DomainQueries:
         self.ns = namespace_manager
         self.qudt = qudt_manager
 
+        # Lazy unit resolver — built on first call to
+        # get_property_unit / convert_property_to_si / convert_property_from_si
+        self._unit_resolver: PropertyUnitResolver | None = None
+        # Properties whose missing-unit warning has already fired.
+        # Bounded only by the number of distinct ontology properties.
+        self._warned_missing_units: set[str] = set()
+
         logger.info("Domain queries initialized")
+
+    # ============================================================================
+    # UNIT RESOLUTION (PropertyUnitResolver façade)
+    # ============================================================================
+
+    def _get_unit_resolver(self) -> PropertyUnitResolver:
+        """Return the lazy :class:`PropertyUnitResolver` (constructs on first use)."""
+        if self._unit_resolver is None:
+            converter = QUDTConverter(self.qudt)
+            self._unit_resolver = PropertyUnitResolver(
+                self.sparql.graph, converter, namespace_manager=self.ns
+            )
+        return self._unit_resolver
+
+    def _warn_missing_unit_once(self, property_uri: str) -> None:
+        """Emit a one-shot ``logger.warning`` for a property without ``dyn:hasUnit``."""
+        if property_uri in self._warned_missing_units:
+            return
+        self._warned_missing_units.add(property_uri)
+        logger.warning(
+            f"Property {property_uri} has no dyn:hasUnit annotation; "
+            f"SI conversion will pass values through unchanged. "
+            f"Add a dyn:hasUnit triple to the property definition to silence this warning."
+        )
+
+    def get_property_unit(self, property_uri: str) -> str | None:
+        """
+        Read ``dyn:hasUnit`` for *property_uri* from the ontology.
+
+        Parameters
+        ----------
+        property_uri : str
+            Prefixed (``'dyn:hasOriginalLength'``) or full URI.
+
+        Returns
+        -------
+        str or None
+            Unit URI (e.g. ``'unit:MilliM'``) or ``None`` when the
+            property has no ``dyn:hasUnit`` triple.  A ``None`` result
+            also triggers a one-shot warning.
+        """
+        unit = self._get_unit_resolver().get_property_unit(property_uri)
+        if unit is None:
+            self._warn_missing_unit_once(property_uri)
+        return unit
+
+    def convert_property_to_si(self, value: float, property_uri: str) -> float:
+        """
+        Convert *value* from the property's storage unit to SI.
+
+        Reads ``dyn:hasUnit`` from the ontology (cached) and delegates
+        to :meth:`PropertyUnitResolver.property_value_to_si`.  Returns
+        *value* unchanged when no unit is annotated, after emitting a
+        one-shot warning for that property.
+
+        Parameters
+        ----------
+        value : float
+            Numeric value in the property's storage unit.
+        property_uri : str
+            Prefixed or full property URI.
+
+        Returns
+        -------
+        float
+            Value in SI base unit, or *value* unchanged when no unit is
+            annotated.
+        """
+        unit = self._get_unit_resolver().get_property_unit(property_uri)
+        if unit is None:
+            self._warn_missing_unit_once(property_uri)
+            return value
+        return self._get_unit_resolver().property_value_to_si(value, property_uri)
+
+    def convert_property_from_si(self, si_value: float, property_uri: str) -> float:
+        """
+        Convert *si_value* from SI to the property's display unit.
+
+        Mirror of :meth:`convert_property_to_si`.  Returns *si_value*
+        unchanged when no unit is annotated, after emitting a one-shot
+        warning.
+
+        Parameters
+        ----------
+        si_value : float
+            Numeric value in SI base unit.
+        property_uri : str
+            Prefixed or full property URI.
+
+        Returns
+        -------
+        float
+            Value in the property's display unit, or *si_value*
+            unchanged when no unit is annotated.
+        """
+        unit = self._get_unit_resolver().get_property_unit(property_uri)
+        if unit is None:
+            self._warn_missing_unit_once(property_uri)
+            return si_value
+        return self._get_unit_resolver().property_value_from_si(si_value, property_uri)
 
     # ============================================================================
     # ONTOLOGY EXPLORATION - General ontology navigation

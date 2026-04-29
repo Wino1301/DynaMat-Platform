@@ -66,7 +66,6 @@ from .constraint_manager import Constraint, ConstraintManager, TriggerLogic
 from .generation_engine import GenerationEngine
 
 if TYPE_CHECKING:
-    from ...ontology.qudt import QUDTManager
     from ..widgets.base.property_display import PropertyDisplayWidget
 
 logger = logging.getLogger(__name__)
@@ -92,22 +91,17 @@ class DependencyManager:
     ----------
     ontology_manager : OntologyManager
         Loaded ontology used for class-membership checks, property
-        lookups, and individual queries.
+        lookups, individual queries, and unit resolution (via
+        ``ontology_manager.domain_queries``).
     constraint_dir : pathlib.Path or None, optional
         Directory containing constraint TTL files.  When ``None``,
         :class:`ConstraintManager` falls back to ``Config.ONTOLOGY_DIR /
         "constraints"``.
-    qudt_manager : QUDTManager or None, optional
-        QUDT manager used to spin up a :class:`PropertyUnitResolver` for
-        SI conversions in calculation operations.  When ``None``, unit
-        conversion is skipped (calculations run on raw widget values).
 
     Attributes
     ----------
     ontology_manager : OntologyManager
         The injected ontology manager.
-    qudt_manager : QUDTManager or None
-        The injected QUDT manager, if any.
     constraint_manager : ConstraintManager
         Loads and caches constraint TTL.
     calculation_engine : CalculationEngine
@@ -129,20 +123,13 @@ class DependencyManager:
     """
 
     def __init__(self, ontology_manager: OntologyManager,
-                 constraint_dir: Path | None = None,
-                 qudt_manager: "QUDTManager | None" = None):
+                 constraint_dir: Path | None = None):
         self.ontology_manager = ontology_manager
-        self.qudt_manager = qudt_manager
         self.logger = logging.getLogger(__name__)
 
-        # Unit converter (replaces hardcoded si_unit_map dicts)
-        self._prop_resolver = None
-        if qudt_manager:
-            from ...ontology.qudt import QUDTConverter, PropertyUnitResolver
-            converter = QUDTConverter(qudt_manager)
-            self._prop_resolver = PropertyUnitResolver(
-                ontology_manager.graph, converter
-            )
+        # Unit conversion is delegated to ontology_manager.domain_queries
+        # (lazy PropertyUnitResolver lives there now — single instantiation
+        # site reused by every consumer that needs SI conversion).
 
         # Initialize components
         self.constraint_manager = ConstraintManager(constraint_dir)
@@ -1041,36 +1028,34 @@ class DependencyManager:
         return None
 
     def _get_property_unit(self, property_uri: str) -> str | None:
-        """Read ``dyn:hasUnit`` for a property via :class:`PropertyUnitResolver`.
+        """Read ``dyn:hasUnit`` for a property via the domain-queries façade.
 
-        Returns ``None`` when no resolver is wired (no QUDT manager
-        injected) — without QUDT plumbing the unit cannot be resolved.
+        Delegates to
+        :meth:`DomainQueries.get_property_unit`, which emits a
+        one-shot warning on missing annotations.
         """
-        if self._prop_resolver is None:
-            return None
-        return self._prop_resolver.get_property_unit(property_uri)
+        return self.ontology_manager.domain_queries.get_property_unit(property_uri)
 
     def _convert_to_si(self, value: float, property_uri: str) -> float:
         """Convert *value* from the property's storage unit to SI.
 
-        Uses :class:`PropertyUnitResolver` to read the unit from the
-        ontology and auto-resolve the SI base unit from QUDT data — no
-        hardcoded maps.  Falls back to returning *value* unchanged when
-        no resolver is available.
+        Delegates to :meth:`DomainQueries.convert_property_to_si`.
+        Returns *value* unchanged when the property has no
+        ``dyn:hasUnit`` annotation (the domain query logs a one-shot
+        warning in that case).
         """
-        if self._prop_resolver:
-            return self._prop_resolver.property_value_to_si(value, property_uri)
-        return value
+        return self.ontology_manager.domain_queries.convert_property_to_si(
+            value, property_uri
+        )
 
     def _convert_result_to_target_unit(self, si_value: float, target_property_uri: str) -> float:
         """Convert *si_value* back to the target property's display unit.
 
-        Falls back to returning *si_value* unchanged when no resolver
-        is available.
+        Delegates to :meth:`DomainQueries.convert_property_from_si`.
         """
-        if self._prop_resolver:
-            return self._prop_resolver.property_value_from_si(si_value, target_property_uri)
-        return si_value
+        return self.ontology_manager.domain_queries.convert_property_from_si(
+            si_value, target_property_uri
+        )
 
     def _resolve_input_uncertainties(self, inputs: list) -> dict[str, float]:
         """

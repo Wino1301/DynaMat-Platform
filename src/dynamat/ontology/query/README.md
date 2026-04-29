@@ -7,7 +7,7 @@ SPARQL execution, domain helpers, instance indexing, and calibration data assemb
 The query layer sits above `core/` (graph + namespace manager) and `cache/` (metadata cache) and gives the GUI, SHPB pipeline, and JC-PINN trainer a domain-specific query API that avoids writing SPARQL at the call site.  Five concerns live here:
 
 1. **Low-level execution** (`SPARQLExecutor`) — runs SPARQL against the main ontology graph with automatic `PREFIX` injection from `NamespaceManager` and opt-in result caching.  `OntologyManager.reload_ontology()` / `clear_caches()` invalidate the cache automatically.
-2. **Domain queries** (`DomainQueries`) — wraps the executor with material / specimen / test / series-type lookups that callers use as ordinary Python method calls.  Delegates URI resolution to `NamespaceManager` and unit-symbol lookups to `QUDTManager`.
+2. **Domain queries** (`DomainQueries`) — wraps the executor with material / specimen / test / series-type lookups that callers use as ordinary Python method calls.  Delegates URI resolution to `NamespaceManager` and unit-symbol lookups to `QUDTManager`.  Also hosts a small unit-resolution façade (`get_property_unit`, `convert_property_to_si`, `convert_property_from_si`) backed by a lazy `PropertyUnitResolver` — single instantiation site shared by every consumer that needs SI conversion against `dyn:hasUnit`.
 3. **Instance indexing** (`InstanceQueryBuilder`) — scans per-specimen TTL folders, builds a lightweight in-memory index graph separate from the main ontology graph, and provides lazy TTL re-parsing via `load_full_instance_data()`.
 4. **Value coercion** (`extract_numeric_value`, `extract_uncertainty_value`) — tolerant adapters for the dual "QV dict vs bare scalar vs rdflib value" shape the read path can produce.  Used by every downstream consumer that might receive either.
 5. **Calibration datasets** (`CalibrationExperimentLoader`) — bridges the ontology (specimen catalog + test instances + DQV trust cards + JC bounds) and the JC-PINN trainer by assembling a self-contained `CalibrationDataset` per material.
@@ -78,6 +78,12 @@ dq = om.domain_queries                       # DomainQueries instance
 materials = dq.get_available_materials()
 series = dq.get_series_metadata_for_shpb()   # widget-ready metadata
 
+# Unit resolution façade — backed by a lazy PropertyUnitResolver
+unit = dq.get_property_unit("dyn:hasOriginalLength")     # "unit:MilliM"
+si   = dq.convert_property_to_si(10.0, "dyn:hasOriginalLength")  # 0.01 (m)
+back = dq.convert_property_from_si(si, "dyn:hasOriginalLength")  # 10.0 (mm)
+# Properties without dyn:hasUnit log a one-shot warning and pass values through.
+
 # Instance indexing — scan once, query many times
 qb = InstanceQueryBuilder(om)
 qb.scan_and_index(
@@ -133,6 +139,7 @@ elastic = discover_elastic_tests(config.ELASTIC_DIR)
 - **DQV gating short-circuits when no criteria are supplied.** `CalibrationExperimentLoader._apply_quality_gate` returns `(True, None, {}, set())` when both criteria dicts are empty — the DQV SPARQL is only fired when the caller actually asks for gating.
 - **`_to_float` was consolidated** into `extract_numeric_value` in `quantity_helpers`; the latter now handles `decimal.Decimal` and rdflib `toPython()` in addition to QV dicts and scalars.  One canonical coercion function platform-wide.
 - **`QuantityValueDict` canonical home is `dynamat.ontology.types`** (not this package).  The read path in `InstanceQueryBuilder._extract_quantity_value` populates every required + optional key of that TypedDict.
+- **Unit-resolution façade emits a one-shot `logger.warning` per missing `dyn:hasUnit` annotation.**  SHACL does not enforce that annotation today (see `qudt_shapes.ttl` — only the `qudt:QuantityValue` BNode shape is enforced), so missing-unit cases must surface explicitly without spamming logs.  The warning is gated by `_warned_missing_units: set[str]`; the value is still passed through unchanged so callers do not crash mid-calculation.  Migrate `_warned_missing_units` to a stricter raise-mode once all SHPB consumers (`metrics/bridge.py`, `utils/reanalysis.py`, `gui/widgets/shpb/pages/{equipment,results}_page.py`) have moved off direct `PropertyUnitResolver` use.
 
 ## See Also
 

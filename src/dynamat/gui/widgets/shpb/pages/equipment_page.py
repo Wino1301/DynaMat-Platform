@@ -77,11 +77,10 @@ class EquipmentPage(BaseSHPBPage):
                 layout.addWidget(self.form_widget)
                 self.logger.info("Equipment form created from ontology")
 
-                # Setup dependency manager for constraints (with QUDT for unit conversion)
-                self.dependency_manager = DependencyManager(
-                    self.ontology_manager,
-                    qudt_manager=self.qudt_manager,
-                )
+                # Setup dependency manager for constraints
+                # (unit conversion is now handled inside
+                # ontology_manager.domain_queries — no qudt_manager kwarg needed)
+                self.dependency_manager = DependencyManager(self.ontology_manager)
                 self.dependency_manager.setup_dependencies(
                     self.form_widget,
                     "https://dynamat.utep.edu/ontology#SHPBCompression"
