@@ -70,8 +70,6 @@ from typing import Any
 
 from dynamat.mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
 
-logger = logging.getLogger(__name__)
-
 # Placeholder fed to PulseCharacteristics fields a given calculation does
 # not exercise (each pulse formula reads only its required subset).
 _PULSE_DUMMY = 1.0
@@ -367,6 +365,18 @@ class CalculationEngine:
         inputs its formula needs and asks for one attribute on the
         returned result.  Fields not exercised by a given formula
         receive ``_PULSE_DUMMY``.
+
+        Notes
+        -----
+        The placeholder pattern depends on
+        :class:`PulseCharacteristics` accepting ``1.0`` across every
+        parameter without raising.  If upstream validation tightens
+        (e.g., enforces physical bounds on density), unrelated pulse
+        calls would start failing on dummy values they do not even
+        consume.  Keep this contract in mind when editing
+        :class:`PulseCharacteristics`; a regression test that runs
+        each ``_calc_pulse_*`` with realistic inputs for its required
+        fields would catch breakage early.
         """
         return PulseCharacteristics(
             striker_length=striker_length if striker_length is not None else _PULSE_DUMMY,
@@ -382,7 +392,7 @@ class CalculationEngine:
         striker_length = _extract_kwarg(kwargs, 'StrikerLength')
         bar_wave_speed = _extract_kwarg(kwargs, 'WaveSpeed')
         if striker_length is None or bar_wave_speed is None:
-            raise ValueError("striker_length and bar_wave_speed required")
+            raise ValueError("striker length and bar wave speed required")
         return self._compute_pulse(
             striker_length=striker_length, bar_wave_speed=bar_wave_speed,
         ).pulse_duration
@@ -391,14 +401,14 @@ class CalculationEngine:
         """Pulse spatial length ``= 2L`` (SI: m → m)."""
         striker_length = _extract_kwarg(kwargs, 'StrikerLength')
         if striker_length is None:
-            raise ValueError("striker_length required")
+            raise ValueError("striker length required")
         return self._compute_pulse(striker_length=striker_length).pulse_length
 
     def _calc_pulse_speed(self, **kwargs) -> float:
         """Pulse speed = bar wave speed C (SI: m/s → m/s)."""
         bar_wave_speed = _extract_kwarg(kwargs, 'WaveSpeed')
         if bar_wave_speed is None:
-            raise ValueError("bar_wave_speed required")
+            raise ValueError("bar wave speed required")
         return self._compute_pulse(bar_wave_speed=bar_wave_speed).pulse_speed
 
     def _calc_pulse_strain_amplitude(self, **kwargs) -> float:
@@ -406,7 +416,7 @@ class CalculationEngine:
         bar_wave_speed = _extract_kwarg(kwargs, 'WaveSpeed')
         striker_velocity = _extract_kwarg(kwargs, 'StrikerVelocity', 'Velocity')
         if bar_wave_speed is None or striker_velocity is None:
-            raise ValueError("bar_wave_speed and striker_velocity required")
+            raise ValueError("bar wave speed and striker velocity required")
         return self._compute_pulse(
             bar_wave_speed=bar_wave_speed, striker_velocity=striker_velocity,
         ).pulse_strain_amplitude
@@ -418,7 +428,7 @@ class CalculationEngine:
         striker_velocity = _extract_kwarg(kwargs, 'StrikerVelocity', 'Velocity')
         if None in (bar_wave_speed, bar_density, striker_velocity):
             raise ValueError(
-                "bar_wave_speed, bar_density, and striker_velocity required"
+                "bar wave speed, bar density, and striker velocity required"
             )
         return self._compute_pulse(
             bar_wave_speed=bar_wave_speed,
