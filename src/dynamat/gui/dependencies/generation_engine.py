@@ -20,15 +20,14 @@ Ontology Terms
 - ``dyn:hasMaterialCode`` — looked up against the ontology graph in
   :meth:`_extract_material_code`.
 - ``dyn:hasSpecimenID`` — typical generation target (specimen-ID
-  templates carry a ``{sequence}`` placeholder).
+  templates carry a ``{sequence}`` placeholder; use
+  :meth:`generate_with_material_code` for those).
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.dependencies.dependency_manager` — sole consumer
-  (calls :meth:`generate` plus the two private helpers
-  :meth:`_extract_material_code` and
-  :meth:`_get_next_specimen_sequence` directly during the
-  generation-action orchestration).
+- :mod:`dynamat.gui.dependencies.dependency_manager` — sole consumer.
+  Calls :meth:`generate_with_material_code` for specimen-ID
+  templates and :meth:`generate` for plain templates.
 - :mod:`dynamat.config` — supplies ``Config.SPECIMENS_DIR`` for
   filesystem-driven sequence numbering.
 - :mod:`dynamat.ontology.core` — :class:`NamespaceManager` for
@@ -36,6 +35,11 @@ Related Modules
 
 Notes
 -----
+- **Failure sentinel is ``None``.**  Both :meth:`generate` and
+  :meth:`_extract_material_code` return ``None`` on failure (was
+  ``""``/``"UNKNOWN"`` literals through commit 7586474).  Consumers
+  branch on ``is None`` to distinguish "generation produced an empty
+  string" from "generation failed".
 - **Template-placeholder contract.**  The constants ``_MATERIAL_KEY``,
   ``_SEQUENCE_KEY``, and ``_DATE_KEY`` name the keys recognised by
   :meth:`_process_inputs` for type-specific transforms.  They map
@@ -79,12 +83,12 @@ _DATE_FORMAT = "%Y%m%d"
 
 class GenerationEngine:
     """
-    Render templates and supply specimen-ID building blocks.
+    Render templates and orchestrate specimen-ID generation.
 
-    Renders ``{placeholder}`` templates via Python's ``str.format`` plus
-    two private helpers that :class:`DependencyManager` calls during
-    generation-action orchestration: material-code extraction (URI →
-    code) and next-sequence discovery (filesystem scan).
+    Renders ``{placeholder}`` templates via Python's ``str.format``
+    plus a public orchestration method for the specimen-ID flow
+    (material-URI → ``dyn:hasMaterialCode`` lookup → next-sequence
+    discovery → template render).
 
     Parameters
     ----------
@@ -109,7 +113,7 @@ class GenerationEngine:
     # PUBLIC API
     # ============================================================================
 
-    def generate(self, template: str, inputs: dict[str, Any]) -> str:
+    def generate(self, template: str, inputs: dict[str, Any]) -> str | None:
         """
         Render *template* with *inputs* after type-specific transforms.
 
@@ -127,9 +131,9 @@ class GenerationEngine:
 
         Returns
         -------
-        str
-            Rendered template, or the empty string when a placeholder
-            is missing from *inputs* or formatting raises (the error
+        str or None
+            Rendered template, or ``None`` when a placeholder is
+            missing from *inputs* or formatting raises (the error
             is logged).
 
         Examples
@@ -150,10 +154,59 @@ class GenerationEngine:
 
         except KeyError as e:
             self.logger.error(f"Missing required input for template: {e}")
-            return ""
+            return None
         except Exception as e:
             self.logger.error(f"Generation failed: {e}")
-            return ""
+            return None
+
+    def generate_with_material_code(
+        self, template: str, material_uri: str | None,
+    ) -> str | None:
+        """
+        Orchestrate specimen-ID generation: code → sequence → render.
+
+        Extracts the material code from *material_uri*, auto-injects a
+        zero-padded sequence number when the template contains
+        ``{sequence}``, and renders the template.  Replaces the inline
+        orchestration that used to live in
+        :meth:`DependencyManager._action_generate`.
+
+        Parameters
+        ----------
+        template : str
+            Template string with at minimum a ``{materialCode}``
+            placeholder; may also contain ``{sequence}``.
+        material_uri : str or None
+            Material URI, prefixed short form, or bare code.  ``None``
+            short-circuits to ``None`` return.
+
+        Returns
+        -------
+        str or None
+            Rendered template, or ``None`` when *material_uri* is
+            ``None``, code extraction fails, or template rendering
+            fails.
+        """
+        if material_uri is None:
+            self.logger.warning("generate_with_material_code: material_uri is None")
+            return None
+
+        material_code = self._extract_material_code(material_uri)
+        if material_code is None:
+            self.logger.warning(
+                f"Could not resolve material code for '{material_uri}' — generation aborted"
+            )
+            return None
+
+        template_inputs: dict[str, Any] = {_MATERIAL_KEY: material_code}
+
+        if "{" + _SEQUENCE_KEY + "}" in template:
+            template_inputs[_SEQUENCE_KEY] = self._get_next_specimen_sequence(material_code)
+            self.logger.debug(
+                f"Sequence {template_inputs[_SEQUENCE_KEY]} assigned for '{material_code}'"
+            )
+
+        return self.generate(template, template_inputs)
 
     # ============================================================================
     # INPUT PROCESSING
@@ -171,15 +224,22 @@ class GenerationEngine:
         - ``_SEQUENCE_KEY`` (int) — zero-padded via ``_SEQUENCE_FORMAT``.
         - ``_DATE_KEY`` (datetime) — formatted via ``_DATE_FORMAT``.
 
-        Other keys pass through verbatim.
+        Other keys pass through verbatim.  When
+        :meth:`_extract_material_code` returns ``None``, the
+        ``{materialCode}`` placeholder is dropped — the subsequent
+        ``str.format`` will raise ``KeyError`` and
+        :meth:`generate` will return ``None``.
         """
         processed = {}
 
         for key, value in inputs.items():
             if key == _MATERIAL_KEY and isinstance(value, str):
-                # _extract_material_code is round-trip-safe for both URIs
-                # and bare codes — NamespaceManager handles either shape.
-                processed[key] = self._extract_material_code(value)
+                # Round-trip-safe for both URIs and bare codes via
+                # NamespaceManager.extract_local_name fallback.
+                code = self._extract_material_code(value)
+                if code is not None:
+                    processed[key] = code
+                # On None, the placeholder is dropped; format() raises KeyError.
             elif key == _SEQUENCE_KEY and isinstance(value, int):
                 processed[key] = _SEQUENCE_FORMAT.format(value)
             elif key == _DATE_KEY and isinstance(value, datetime):
@@ -189,46 +249,28 @@ class GenerationEngine:
 
         return processed
 
-    def _extract_material_code(self, material_uri: str | None = None, **kwargs) -> str:
+    def _extract_material_code(self, material_uri: str) -> str | None:
         """
         Extract the material code for *material_uri*.
 
-        Two call patterns are supported:
-
-        - Direct: ``_extract_material_code(material_uri)`` — pass the
-          URI positionally; used by :meth:`_process_inputs`.
-        - Kwargs scan: ``_extract_material_code(**inputs)`` — search
-          the input mapping for any key whose name contains
-          ``Material`` (case-insensitive) and treat its value as the
-          URI.  Used by :class:`DependencyManager` when assembling
-          generation inputs straight from form-field URIs.
+        Single-arg form — kwargs-scanning paths moved to the caller.
+        :class:`DependencyManager` uses
+        :func:`_kwarg_helpers._extract_kwarg` to find the material URI
+        in a generic generation-inputs dict before calling here.
 
         Parameters
         ----------
-        material_uri : str or None, optional
+        material_uri : str
             Material URI, prefixed short form, or bare local name.
-            ``None`` triggers the kwargs-scan path.
-        **kwargs
-            Inputs mapping when *material_uri* is ``None``.
 
         Returns
         -------
-        str
+        str or None
             The ``dyn:hasMaterialCode`` literal if present, the URI's
             local name as fallback (via
-            :meth:`NamespaceManager.extract_local_name`), or
-            ``"UNKNOWN"`` on lookup failure.
+            :meth:`NamespaceManager.extract_local_name`), or ``None``
+            when the SPARQL query raises.
         """
-        if material_uri is None:
-            for key, value in kwargs.items():
-                if 'material' in key.lower():
-                    material_uri = value
-                    break
-
-        if material_uri is None:
-            self.logger.error("No material URI provided in inputs")
-            return "UNKNOWN"
-
         try:
             query = """
             PREFIX dyn: <https://dynamat.utep.edu/ontology#>
@@ -259,7 +301,7 @@ class GenerationEngine:
                 f"Failed to extract material code from '{material_uri}': {e}",
                 exc_info=True,
             )
-            return "UNKNOWN"
+            return None
 
     def _get_next_specimen_sequence(self, material_code: str) -> int:
         """
@@ -268,7 +310,9 @@ class GenerationEngine:
         Scans ``Config.SPECIMENS_DIR`` for ``DYNML-{code}-{N}`` folders
         and returns ``max(N) + 1``.  A missing directory or no
         matching folders both return ``1`` (legitimate first-specimen
-        case).
+        case).  Unexpected I/O errors are *not* swallowed — they
+        propagate to the caller so silent corruption of sequence
+        numbering surfaces loudly.
 
         Parameters
         ----------
@@ -280,45 +324,46 @@ class GenerationEngine:
         int
             ``max(found) + 1``, or ``1`` when no folders match or the
             directory does not yet exist.
+
+        Raises
+        ------
+        OSError
+            Re-raised when iterating ``Config.SPECIMENS_DIR`` fails
+            for reasons other than the directory simply not existing
+            (permission denied, network share unreachable, etc.).
         """
-        try:
-            specimens_dir = Config.SPECIMENS_DIR
-            self.logger.debug(f"Looking for specimens in: {specimens_dir}")
+        specimens_dir = Config.SPECIMENS_DIR
+        self.logger.debug(f"Looking for specimens in: {specimens_dir}")
 
-            if not specimens_dir.exists():
-                self.logger.info(
-                    f"Specimens directory not found at {specimens_dir}, starting sequence at 1"
-                )
-                return 1
-
-            pattern = re.compile(
-                rf"DYNML-{re.escape(material_code)}-(\d+)",
-                re.IGNORECASE,
-            )
-
-            max_sequence = 0
-            found_count = 0
-            for folder in specimens_dir.iterdir():
-                if not folder.is_dir():
-                    continue
-                match = pattern.match(folder.name)
-                if not match:
-                    continue
-                # `\d+` guarantees match.group(1) parses as int — no try/except needed.
-                sequence_num = int(match.group(1))
-                max_sequence = max(max_sequence, sequence_num)
-                found_count += 1
-
-            next_sequence = max_sequence + 1
+        if not specimens_dir.exists():
             self.logger.info(
-                f"Found {found_count} existing specimens for material '{material_code}'. "
-                f"Next sequence: {next_sequence}"
-            )
-            return next_sequence
-
-        except Exception as e:
-            self.logger.error(
-                f"Failed to get next sequence for material '{material_code}': {e}",
-                exc_info=True,
+                f"Specimens directory not found at {specimens_dir}, starting sequence at 1"
             )
             return 1
+
+        pattern = re.compile(
+            rf"DYNML-{re.escape(material_code)}-(\d+)",
+            re.IGNORECASE,
+        )
+
+        max_sequence = 0
+        found_count = 0
+        # Let OSError propagate — silent fallback to 1 on permission/network
+        # errors would corrupt sequence numbering invisibly.
+        for folder in specimens_dir.iterdir():
+            if not folder.is_dir():
+                continue
+            match = pattern.match(folder.name)
+            if not match:
+                continue
+            # `\d+` guarantees match.group(1) parses as int — no try/except needed.
+            sequence_num = int(match.group(1))
+            max_sequence = max(max_sequence, sequence_num)
+            found_count += 1
+
+        next_sequence = max_sequence + 1
+        self.logger.info(
+            f"Found {found_count} existing specimens for material '{material_code}'. "
+            f"Next sequence: {next_sequence}"
+        )
+        return next_sequence

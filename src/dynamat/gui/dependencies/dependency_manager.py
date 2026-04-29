@@ -65,6 +65,7 @@ from PyQt6.QtWidgets import QComboBox, QGroupBox, QScrollArea, QWidget
 
 from ...ontology import NamespaceManager, OntologyManager
 from . import condition_evaluator, widget_values
+from ._kwarg_helpers import _extract_kwarg
 from .calculation_engine import CalculationEngine
 from .constraint_manager import Constraint, ConstraintManager, TriggerLogic
 from .generation_engine import GenerationEngine
@@ -1116,10 +1117,13 @@ class DependencyManager:
     def _action_generate(self, constraint: Constraint, trigger_values: dict[str, Any]) -> None:
         """Render the constraint's generation template into its target widget.
 
-        Suppressed when :attr:`_loading_mode` is active so loaded values
-        survive form rehydration.  Pulls a sequence number for
-        ``{sequence}`` placeholders via
-        :meth:`GenerationEngine._get_next_specimen_sequence`.
+        Suppressed when :attr:`_loading_mode` is active so loaded
+        values survive form rehydration.  Delegates the
+        material-code → sequence → render flow to
+        :meth:`GenerationEngine.generate_with_material_code`; the
+        material URI is pulled from *trigger_values* via
+        :func:`_extract_kwarg`, matching any key whose name contains
+        ``Material``.
         """
         try:
             # Skip generation during loading mode to preserve loaded values
@@ -1136,33 +1140,19 @@ class DependencyManager:
                     inputs[input_prop] = trigger_values[input_prop]
                     self.logger.debug(f"Generation input: {input_prop} = {trigger_values[input_prop]}")
 
-            # Extract material code using the generation engine
-            # The engine will search for any key containing 'Material'
-            material_code = self.generation_engine._extract_material_code(**inputs)
-            self.logger.debug(f"Extracted material code: '{material_code}'")
+            # Find the material URI in the inputs dict (any key whose name contains 'Material').
+            material_uri = _extract_kwarg(inputs, 'Material')
 
-            # Prepare template inputs with simple names
-            template_inputs = {"materialCode": material_code}
-
-            # Check if template requires sequence number and add it automatically
-            if "{sequence}" in constraint.generation_template:
-                if material_code and material_code != "UNKNOWN":
-                    # Get next sequence number for this material
-                    sequence = self.generation_engine._get_next_specimen_sequence(material_code)
-                    self.logger.debug(f"Generated sequence number {sequence} for material code '{material_code}'")
-                else:
-                    # Default to sequence 1 if material code unavailable
-                    sequence = 1
-                    self.logger.warning(f"Material code extraction failed (got '{material_code}'), using sequence 1")
-
-                # Add sequence to template inputs
-                template_inputs["sequence"] = sequence
-
-            # Generate value
-            result = self.generation_engine.generate(
-                constraint.generation_template,
-                template_inputs
+            result = self.generation_engine.generate_with_material_code(
+                constraint.generation_template, material_uri,
             )
+
+            if result is None:
+                self.logger.warning(
+                    f"Generation produced no value for {constraint.generation_target} "
+                    f"(material_uri={material_uri!r})"
+                )
+                return
 
             # Set result in target field
             self._set_widget_value(constraint.generation_target, result)

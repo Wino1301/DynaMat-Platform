@@ -66,48 +66,14 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any
 
 from dynamat.mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
+
+from ._kwarg_helpers import _extract_kwarg
 
 # Placeholder fed to PulseCharacteristics fields a given calculation does
 # not exercise (each pulse formula reads only its required subset).
 _PULSE_DUMMY = 1.0
-
-
-def _extract_kwarg(
-    kwargs: dict[str, Any], *patterns: str, default: Any = None
-) -> Any:
-    """Return the first kwarg value whose key contains any of *patterns*.
-
-    Comparison is case-insensitive and underscore-insensitive — both
-    the kwarg key and each pattern are lower-cased and stripped of
-    underscores before substring matching.  This lets a single
-    semantic pattern (e.g. ``'StrikerLength'``) match both URI
-    local-name keys (``hasStrikerLength``) and snake_case param-name
-    keys (``striker_length``) without the caller having to enumerate
-    both shapes.
-
-    Parameters
-    ----------
-    kwargs : dict[str, Any]
-        Mapping of kwarg key (URI local name or param name) to value.
-    *patterns : str
-        Substrings to match against keys.
-    default : Any, optional
-        Value returned when no key matches.
-
-    Returns
-    -------
-    Any
-        First matching value, or *default* when none found.
-    """
-    normalized_patterns = [p.lower().replace("_", "") for p in patterns]
-    for key, value in kwargs.items():
-        key_norm = key.lower().replace("_", "")
-        if any(p in key_norm for p in normalized_patterns):
-            return value
-    return default
 
 
 class CalculationEngine:
