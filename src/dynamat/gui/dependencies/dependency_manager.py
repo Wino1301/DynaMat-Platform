@@ -1,26 +1,61 @@
 """
-DynaMat Platform - Dependency Manager
+Orchestrate form-widget dependencies declared as TTL constraints.
 
-Manages form widget dependencies using TTL-based constraints. Acts as the main
-orchestrator that connects form widgets to constraints defined in TTL files,
-handling signal connections, constraint evaluation, and operation execution.
+Role
+----
+Connects form widgets to constraints loaded from TTL by
+:class:`ConstraintManager`, wires Qt change-signals on trigger widgets
+through :mod:`widget_values`, evaluates conditions through
+:mod:`condition_evaluator`, and dispatches the matched operations
+(visibility, calculation, generation, population, filtering) to
+sub-engines.  Acts as the single entry point that
+:class:`OntologyFormBuilder` instantiates after building a form.
 
-Key responsibilities:
-- Connect Qt widget signals to constraint triggers
-- Evaluate constraint conditions when trigger values change
-- Execute operations (visibility, calculation, generation, population, filtering)
-- Track statistics for debugging and testing
+Errors are surfaced through three channels — there is no Qt-signal
+broadcast:
 
-Example:
-    >>> from dynamat.gui.dependencies import DependencyManager
-    >>> dep_manager = DependencyManager(ontology_manager, constraint_dir)
-    >>> dep_manager.setup_dependencies(form_widget, "dyn:Specimen")
+1. ``self.logger.error(..., exc_info=True)`` with full traceback.
+2. The bounded ``_recent_errors`` buffer (last
+   ``_RECENT_ERRORS_WINDOW`` entries, exposed via
+   ``get_statistics()['errors']``).
+3. ``_constraint_evaluation_counts`` /
+   ``_operation_execution_counts`` Counters for telemetry.
+
+Ontology Terms
+--------------
+- ``dyn:Specimen``, ``dyn:MechanicalTest`` — typical form classes whose
+  constraints land here.
+- ``dyn:hasMaterial`` — followed by :meth:`_query_nested_properties` to
+  reach material-side properties on bar individuals.
+- ``dyn:hasUnit`` — read indirectly via :class:`PropertyUnitResolver`
+  for SI conversion in calculation operations.
+- ``qudt:QuantityValue`` — the measurement pattern ``QuantityValueWidget``
+  edits; uncertainty propagation reads/writes it.
+- ``gui:targetWidget`` — when present, the population action renders into
+  a :class:`PropertyDisplayWidget` instead of regular form fields.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.dependencies.widget_values` — widget-type dispatch
+  (extract / set / reset / connect-signal) for primitive + QV widgets.
+- :mod:`dynamat.gui.dependencies.condition_evaluator` — pure-function
+  trigger-pattern matcher.
+- :mod:`dynamat.gui.dependencies.constraint_manager` — TTL constraint
+  loader returning :class:`Constraint` instances.
+- :mod:`dynamat.gui.dependencies.calculation_engine`,
+  :mod:`dynamat.gui.dependencies.generation_engine` — operation
+  executors invoked from :meth:`_action_calculate` /
+  :meth:`_action_generate`.
+- :mod:`dynamat.ontology.qudt` — :class:`PropertyUnitResolver` reads
+  ``dyn:hasUnit`` for unit-aware calculation I/O.
 """
+
+from __future__ import annotations
 
 import logging
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtWidgets import QComboBox, QGroupBox, QScrollArea, QWidget
 
@@ -29,6 +64,10 @@ from . import condition_evaluator, widget_values
 from .calculation_engine import CalculationEngine
 from .constraint_manager import Constraint, ConstraintManager, TriggerLogic
 from .generation_engine import GenerationEngine
+
+if TYPE_CHECKING:
+    from ...ontology.qudt import QUDTManager
+    from ..widgets.base.property_display import PropertyDisplayWidget
 
 logger = logging.getLogger(__name__)
 
@@ -40,24 +79,58 @@ _RECENT_ERRORS_WINDOW = 10
 
 class DependencyManager:
     """
-    Manages form widget dependencies using TTL-based constraint definitions.
+    Manage form-widget dependencies declared as TTL constraints.
 
-    Coordinates constraint evaluation, calculations, and value generation
-    on form widgets.  Errors are surfaced through the logger and tracked in
-    the statistics report; there is no Qt-signal broadcast channel.
+    Coordinates constraint evaluation, calculations, generations,
+    population, and filtering on a form whose fields are described in
+    the ontology.  Errors are surfaced through the logger, the bounded
+    ``_recent_errors`` buffer, and the per-constraint / per-operation
+    Counters returned by :meth:`get_statistics` — there is no Qt-signal
+    broadcast channel.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology used for class-membership checks, property
+        lookups, and individual queries.
+    constraint_dir : pathlib.Path or None, optional
+        Directory containing constraint TTL files.  When ``None``,
+        :class:`ConstraintManager` falls back to ``Config.ONTOLOGY_DIR /
+        "constraints"``.
+    qudt_manager : QUDTManager or None, optional
+        QUDT manager used to spin up a :class:`PropertyUnitResolver` for
+        SI conversions in calculation operations.  When ``None``, unit
+        conversion is skipped (calculations run on raw widget values).
+
+    Attributes
+    ----------
+    ontology_manager : OntologyManager
+        The injected ontology manager.
+    qudt_manager : QUDTManager or None
+        The injected QUDT manager, if any.
+    constraint_manager : ConstraintManager
+        Loads and caches constraint TTL.
+    calculation_engine : CalculationEngine
+        Resolves and runs calculation functions with uncertainty
+        propagation.
+    generation_engine : GenerationEngine
+        Renders ``{placeholder}`` templates against trigger values.
+    active_form : QWidget or None
+        The form currently wired up; ``None`` until
+        :meth:`setup_dependencies` runs.
+    active_class_uri : str or None
+        URI of the class whose constraints are active.
+    constraints_by_trigger : dict[str, list[Constraint]]
+        Reverse index from trigger property URI to constraints
+        depending on it.
+    property_display_widgets : dict[str, PropertyDisplayWidget]
+        Constraint URI → :class:`PropertyDisplayWidget` for population
+        constraints that render to a target widget.
     """
 
     def __init__(self, ontology_manager: OntologyManager,
-                 constraint_dir: Optional[Path] = None,
-                 qudt_manager=None):
-        """
-        Initialize dependency manager.
-
-        Args:
-            ontology_manager: OntologyManager instance
-            constraint_dir: Path to constraint TTL files directory
-            qudt_manager: Optional QUDTManager for unit conversions in calculations
-        """
+                 constraint_dir: Path | None = None,
+                 qudt_manager: "QUDTManager | None" = None):
         self.ontology_manager = ontology_manager
         self.qudt_manager = qudt_manager
         self.logger = logging.getLogger(__name__)
@@ -75,20 +148,20 @@ class DependencyManager:
         self.constraint_manager = ConstraintManager(constraint_dir)
         self.calculation_engine = CalculationEngine()
         self.generation_engine = GenerationEngine(ontology_manager)
-        
+
         # Active form tracking
-        self.active_form = None
-        self.active_class_uri = None
-        self.constraints_by_trigger: Dict[str, List[Constraint]] = {}
+        self.active_form: QWidget | None = None
+        self.active_class_uri: str | None = None
+        self.constraints_by_trigger: dict[str, list[Constraint]] = {}
 
         # Property display widgets (for population constraints with gui:targetWidget)
-        self.property_display_widgets: Dict[str, QWidget] = {}  # constraint_uri -> PropertyDisplayWidget
+        self.property_display_widgets: dict[str, "PropertyDisplayWidget"] = {}
 
         # Statistics tracking (always-on)
         self._constraint_evaluation_counts: Counter = Counter()  # constraint_uri -> count
         self._operation_execution_counts: Counter = Counter()    # 'visibility'/'calculation'/etc. -> count
         self._trigger_fire_counts: Counter = Counter()           # trigger_property -> count
-        self._recent_errors: List = []  # Last _RECENT_ERRORS_WINDOW entries: (source_uri, message)
+        self._recent_errors: list[tuple[str, str]] = []          # last _RECENT_ERRORS_WINDOW (source_uri, message)
 
         # Loading mode flag - when True, generation constraints are suppressed
         self._loading_mode = False
@@ -112,49 +185,65 @@ class DependencyManager:
     # LOADING MODE CONTROL
     # ============================================================================
 
-    def set_loading_mode(self, enabled: bool):
+    def set_loading_mode(self, enabled: bool) -> None:
         """
         Enable or disable loading mode.
 
-        When loading mode is enabled, generation constraints are suppressed to preserve
-        loaded values (e.g., specimen ID). Other constraints (visibility, calculation,
-        population) continue to work normally.
+        While loading mode is active, generation constraints are
+        suppressed so loaded values (e.g. specimen ID) are preserved.
+        Visibility, calculation, and population operations still run.
 
-        Args:
-            enabled: True to enable loading mode, False to disable
+        Parameters
+        ----------
+        enabled : bool
+            ``True`` to suppress generation, ``False`` to resume normal
+            dispatch.
         """
         self._loading_mode = enabled
         self.logger.debug(f"Loading mode: {'enabled' if enabled else 'disabled'}")
 
     def is_loading_mode(self) -> bool:
         """
-        Check if currently in loading mode.
+        Return whether loading mode is currently active.
 
-        Returns:
-            True if loading mode is active
+        Returns
+        -------
+        bool
+            ``True`` when loading mode is active.
         """
         return self._loading_mode
 
     # ============================================================================
     # SETUP AND CONFIGURATION
     # ============================================================================
-    
-    def setup_dependencies(self, form_widget: QWidget, class_uri: str):
+
+    def setup_dependencies(self, form_widget: QWidget, class_uri: str) -> None:
         """
-        Set up all dependencies for a form widget.
-        
-        Args:
-            form_widget: Form widget with form_fields attribute
-            class_uri: URI of the class being displayed
+        Wire constraints, signals, and display widgets to a form.
+
+        Loads constraints for *class_uri*, builds the
+        :attr:`constraints_by_trigger` index, inserts
+        :class:`PropertyDisplayWidget` instances for ``gui:targetWidget``
+        constraints, connects change-signals on every trigger widget,
+        and runs an initial pass over all constraints to settle
+        visibility / population state.
+
+        Parameters
+        ----------
+        form_widget : QWidget
+            Form whose ``form_fields`` mapping (URI → :class:`FormField`)
+            is the dispatch target.
+        class_uri : str
+            URI of the class whose constraints should be loaded.
         """
         try:
             self.active_form = form_widget
             self.active_class_uri = class_uri
-            
+
             # Load constraints for this class
             constraints = self.constraint_manager.get_constraints_for_class(class_uri)
             self.logger.info(f"Setting up {len(constraints)} constraints for {class_uri}")
-            
+
             # Organize constraints by trigger
             self.constraints_by_trigger.clear()
             for constraint in constraints:
@@ -162,7 +251,7 @@ class DependencyManager:
                     if trigger_property not in self.constraints_by_trigger:
                         self.constraints_by_trigger[trigger_property] = []
                     self.constraints_by_trigger[trigger_property].append(constraint)
-            
+
             # Create and insert PropertyDisplayWidget instances for constraints with targetWidget
             self._setup_property_display_widgets(constraints)
 
@@ -182,11 +271,11 @@ class DependencyManager:
         except Exception as e:
             self.logger.error(f"Failed to setup dependencies: {e}", exc_info=True)
             self._record_error("setup", str(e))
-    
-    def _connect_trigger_signal(self, trigger_property: str) -> None:
-        """Connect the appropriate change-signal on the widget bound to *trigger_property*.
 
-        Delegates the widget-type dispatch to
+    def _connect_trigger_signal(self, trigger_property: str) -> None:
+        """Connect the change-signal on the widget bound to *trigger_property*.
+
+        Delegates widget-type dispatch to
         :func:`widget_values.connect_trigger_signal`.  No-op when the
         property is not in the active form.
         """
@@ -203,15 +292,19 @@ class DependencyManager:
                 f"Connected signal for trigger: {trigger_property} (widget type: {widget_type})"
             )
 
-    def _setup_property_display_widgets(self, constraints: List[Constraint]):
+    def _setup_property_display_widgets(self, constraints: list[Constraint]) -> None:
         """
-        Create and insert PropertyDisplayWidget instances for population constraints.
+        Create and insert :class:`PropertyDisplayWidget` instances.
 
-        Constraints with gui:targetWidget are rendered as read-only PropertyDisplayWidget
-        instances inserted below the trigger field's group in the form layout.
+        Constraints with ``gui:targetWidget`` are rendered as read-only
+        :class:`PropertyDisplayWidget` instances inserted below the
+        trigger field's :class:`QGroupBox` in the form layout.
 
-        Args:
-            constraints: List of all constraints for the current form class
+        Parameters
+        ----------
+        constraints : list of Constraint
+            All constraints for the active form class — only those with
+            a non-empty ``target_widget`` are processed.
         """
         try:
             from ..widgets.base.property_display import PropertyDisplayWidget, PropertyDisplayConfig
@@ -308,14 +401,18 @@ class DependencyManager:
 
         self.logger.info(f"Created {len(self.property_display_widgets)} property display widgets")
 
-    def _find_scroll_content_widget(self) -> Optional[QWidget]:
+    def _find_scroll_content_widget(self) -> QWidget | None:
         """
-        Find the scroll area content widget in the form.
+        Locate the scroll-area content widget inside the active form.
 
-        Returns:
-            QWidget that contains the form content, or None if not found
+        The form structure is ``form_widget → QVBoxLayout → QScrollArea →
+        content widget``; this helper walks that path.
+
+        Returns
+        -------
+        QWidget or None
+            The content widget when found, otherwise ``None``.
         """
-        # The form structure is: form_widget -> QVBoxLayout -> QScrollArea -> content widget
         if not self.active_form:
             return None
 
@@ -333,19 +430,26 @@ class DependencyManager:
 
         return None
 
-    def _infer_follow_links(self, properties: List[str]) -> Optional[Dict[str, List[str]]]:
+    def _infer_follow_links(self, properties: list[str]) -> dict[str, list[str]] | None:
         """
-        Infer which object properties need to be followed for nested property values.
+        Infer which object-property links must be followed for nested values.
 
-        Material properties (hasWaveSpeed, hasElasticModulus, hasDensity, hasPoissonRatio)
-        typically live on the Material individual, so when querying a Bar or equipment,
-        we need to follow the hasMaterial link to get these values.
+        Material properties (``dyn:hasWaveSpeed``,
+        ``dyn:hasElasticModulus``, ``dyn:hasDensity``,
+        ``dyn:hasPoissonRatio``, ``dyn:hasYieldStrength``) live on the
+        :class:`dyn:Material` individual, so when populating from a bar
+        the ``dyn:hasMaterial`` link must be followed.
 
-        Args:
-            properties: List of property URIs to check
+        Parameters
+        ----------
+        properties : list of str
+            Property URIs declared on the population constraint.
 
-        Returns:
-            Dictionary mapping link property to nested properties, or None if no links needed
+        Returns
+        -------
+        dict[str, list[str]] or None
+            ``{'dyn:hasMaterial': [matched properties]}`` when at least
+            one matches the material patterns, otherwise ``None``.
         """
         # Material properties that typically need hasMaterial followed
         material_property_patterns = [
@@ -372,12 +476,19 @@ class DependencyManager:
     # CONSTRAINT EVALUATION
     # ============================================================================
 
-    def _on_trigger_changed(self, trigger_property: str):
+    def _on_trigger_changed(self, trigger_property: str) -> None:
         """
-        Handle change in a trigger property.
+        Re-evaluate every constraint that depends on *trigger_property*.
 
-        Args:
-            trigger_property: URI of the property that changed
+        Invoked from the change-signal callback wired in
+        :meth:`_connect_trigger_signal`.  Sorts the affected constraints
+        by descending priority before dispatch so high-priority rules
+        run first.
+
+        Parameters
+        ----------
+        trigger_property : str
+            URI of the property whose widget value just changed.
         """
         try:
             # Track trigger fire
@@ -416,27 +527,35 @@ class DependencyManager:
         except Exception as e:
             self.logger.error(f"Error handling trigger change: {e}", exc_info=True)
             self._record_error(trigger_property, str(e))
-    
-    def _evaluate_all_constraints(self):
-        """Evaluate all constraints for initial form state."""
+
+    def _evaluate_all_constraints(self) -> None:
+        """Evaluate every constraint once to settle initial form state."""
         try:
             # Get all constraints sorted by priority
             all_constraints = self.constraint_manager.get_constraints_for_class(
                 self.active_class_uri
             )
-            
+
             for constraint in all_constraints:
                 self._evaluate_constraint(constraint)
-                
+
         except Exception as e:
             self.logger.error(f"Error evaluating all constraints: {e}")
-    
-    def _evaluate_constraint(self, constraint: Constraint):
+
+    def _evaluate_constraint(self, constraint: Constraint) -> None:
         """
         Evaluate a single constraint and apply its operations.
 
-        Args:
-            constraint: Constraint to evaluate
+        Population operations always execute (so clearing the trigger
+        also clears populated fields).  Other operations run only when
+        the trigger condition is met; visibility constraints that
+        manage one direction only also receive the inverse on
+        condition-not-met.
+
+        Parameters
+        ----------
+        constraint : Constraint
+            The constraint to evaluate.
         """
         try:
             # Track constraint evaluation
@@ -498,29 +617,37 @@ class DependencyManager:
         except Exception as e:
             self.logger.error(f"Error evaluating constraint {constraint.uri}: {e}", exc_info=True)
             self._record_error(constraint.uri, str(e))
-    
-    def _get_trigger_values(self, trigger_properties: List[str]) -> Dict[str, Any]:
+
+    def _get_trigger_values(self, trigger_properties: list[str]) -> dict[str, Any]:
         """
-        Get current values of trigger properties.
-        
-        Args:
-            trigger_properties: List of property URIs
-            
-        Returns:
-            Dictionary mapping property URI to current value
+        Snapshot current widget values for *trigger_properties*.
+
+        Properties not present in the active form are silently dropped
+        (a constraint may declare triggers that no longer have widgets
+        after a form refactor).
+
+        Parameters
+        ----------
+        trigger_properties : list of str
+            Property URIs whose current values are needed.
+
+        Returns
+        -------
+        dict[str, Any]
+            Property URI → current widget value.
         """
         values = {}
-        
+
         for prop_uri in trigger_properties:
             if prop_uri in self.active_form.form_fields:
                 field = self.active_form.form_fields[prop_uri]
                 values[prop_uri] = self._extract_widget_value(field.widget)
-        
+
         return values
-    
-    def _evaluate_condition(self, trigger_values: Dict[str, Any],
-                           when_values: List[str],
-                           trigger_logic: Optional[TriggerLogic]) -> bool:
+
+    def _evaluate_condition(self, trigger_values: dict[str, Any],
+                            when_values: list[str],
+                            trigger_logic: TriggerLogic | None) -> bool:
         """Evaluate whether constraint trigger condition is met.
 
         Thin wrapper threading the active ontology graph into the pure
@@ -532,33 +659,42 @@ class DependencyManager:
         )
 
     def _is_instance_of_class(self, instance_uri: str, class_uri: str) -> bool:
-        """Check if *instance_uri* is a member of *class_uri* in the active ontology graph."""
+        """Return True if *instance_uri* is a member of *class_uri*."""
         return condition_evaluator.is_instance_of_class(
             self.ontology_manager.graph, instance_uri, class_uri
         )
-    
+
     # ============================================================================
     # OPERATION APPLICATION
     # ============================================================================
 
-    def _apply_operations(self, constraint: Constraint, trigger_values: Dict[str, Any],
-                          skip_population: bool = False) -> List[str]:
+    def _apply_operations(self, constraint: Constraint, trigger_values: dict[str, Any],
+                          skip_population: bool = False) -> list[str]:
         """
-        Apply all operations defined in the constraint.
+        Dispatch every operation declared on a matched constraint.
 
-        Operations are executed in order:
-        1. Visibility (show/hide fields)
-        2. Calculations (compute derived values)
-        3. Generation (generate IDs/codes)
-        4. Population (populate fields from selected individual)
+        Operations run in this order: visibility, calculation,
+        generation, population, filtering.  Each non-trivial dispatch
+        increments the matching counter in
+        :attr:`_operation_execution_counts`.
 
-        Args:
-            constraint: Constraint to apply
-            trigger_values: Current trigger values
-            skip_population: If True, skip population operations (default False)
+        Parameters
+        ----------
+        constraint : Constraint
+            Constraint whose operations should be applied.
+        trigger_values : dict[str, Any]
+            Current trigger-property values, forwarded to operations
+            that need them (generation, population, filtering).
+        skip_population : bool, optional
+            When ``True``, the population step is skipped — used by
+            :meth:`_evaluate_constraint` because population is already
+            executed unconditionally upstream.
 
-        Returns:
-            List of operation names that were performed
+        Returns
+        -------
+        list of str
+            Names of operations that ran (e.g. ``['visibility',
+            'calculation']``).
         """
         operations_performed = []
 
@@ -599,20 +735,25 @@ class DependencyManager:
 
     def _should_apply_inverse(self, constraint: Constraint) -> bool:
         """
-        Determine if inverse operations should be applied for this constraint.
+        Return whether inverse ops should fire when the condition fails.
 
-        Inverse operations are only applied for constraints that manage visibility
-        in ONE direction (either showFields OR hideFields, but not both).
+        Inverse operations only apply for constraints that manage
+        visibility in one direction (XOR of ``show_fields`` and
+        ``hide_fields``).  Constraints with both directions are
+        "complete" — they explicitly define the visibility state on
+        both branches — so inversion is suppressed to avoid conflicts
+        on mutually exclusive constraints (e.g. shape selection).
 
-        Constraints with both showFields AND hideFields are "complete" constraints
-        that explicitly define the entire visibility state, so they don't need inversion.
-        This prevents conflicts in mutually exclusive constraints (e.g., shape selection).
+        Parameters
+        ----------
+        constraint : Constraint
+            Constraint whose inverse-applicability is being checked.
 
-        Args:
-            constraint: Constraint to check
-
-        Returns:
-            True if inverse operations should be applied
+        Returns
+        -------
+        bool
+            ``True`` when the constraint manages exactly one of show /
+            hide fields.
         """
         if not constraint.has_visibility_ops():
             return False
@@ -624,18 +765,22 @@ class DependencyManager:
         # Only apply inverse if constraint has EITHER show OR hide, but not both
         return has_show != has_hide  # XOR: True if only one is True
 
-    def _apply_inverse_operations(self, constraint: Constraint) -> List[str]:
+    def _apply_inverse_operations(self, constraint: Constraint) -> list[str]:
         """
-        Apply inverse operations when condition is not met.
+        Apply inverse visibility operations when condition is not met.
 
-        Only visibility operations have meaningful inverses.
-        Calculations and generations are not inversed (they're skipped).
+        Calculations and generations have no meaningful inverse and are
+        skipped — only show ↔ hide is swapped.
 
-        Args:
-            constraint: Constraint to apply inverse
+        Parameters
+        ----------
+        constraint : Constraint
+            Constraint whose inverse should fire.
 
-        Returns:
-            List of operation names that were inversed
+        Returns
+        -------
+        list of str
+            ``['visibility_inverse']`` when an inverse ran, else ``[]``.
         """
         operations_performed = []
 
@@ -648,31 +793,36 @@ class DependencyManager:
             operations_performed.append("visibility_inverse")
 
         return operations_performed
-    
-    def _action_show_fields(self, field_uris: List[str]):
-        """
-        Show specified fields in the form.
 
-        Args:
-            field_uris: List of property URIs to show
-        """
+    def _action_show_fields(self, field_uris: list[str]) -> None:
+        """Show every field whose URI is in *field_uris*."""
         for field_uri in field_uris:
             self._set_field_visibility(field_uri, True)
         self.logger.debug(f"Showing {len(field_uris)} fields")
 
-    def _action_hide_fields(self, field_uris: List[str]):
-        """
-        Hide specified fields in the form.
-
-        Args:
-            field_uris: List of property URIs to hide
-        """
+    def _action_hide_fields(self, field_uris: list[str]) -> None:
+        """Hide every field whose URI is in *field_uris*."""
         for field_uri in field_uris:
             self._set_field_visibility(field_uri, False)
         self.logger.debug(f"Hiding {len(field_uris)} fields")
 
-    def _action_calculate(self, constraint: Constraint):
-        """Perform calculation operation with nested input resolution, unit conversion, and uncertainty propagation."""
+    def _action_calculate(self, constraint: Constraint) -> None:
+        """
+        Run a calculation, propagate uncertainty, write to target widget.
+
+        Resolves all inputs (flat URIs and nested tuples) into SI
+        values, extracts uncertainties from
+        :class:`QuantityValueWidget` inputs (also in SI), invokes
+        :meth:`CalculationEngine.calculate_with_uncertainty`, then
+        converts the SI result and uncertainty back to the target
+        property's display unit before writing.
+
+        Parameters
+        ----------
+        constraint : Constraint
+            Constraint with ``calculation_function``,
+            ``calculation_inputs``, and ``calculation_target`` set.
+        """
         try:
             # Resolve all inputs (flat and nested) into SI values
             input_values = self._resolve_calculation_inputs(constraint.calculation_inputs)
@@ -720,16 +870,28 @@ class DependencyManager:
             self.logger.error(f"Calculation failed: {e}", exc_info=True)
             self._record_error(constraint.uri, str(e))
 
-    def _resolve_calculation_inputs(self, inputs: List) -> Optional[Dict[str, float]]:
+    def _resolve_calculation_inputs(self, inputs: list) -> dict[str, float] | None:
         """
-        Resolve all calculation inputs to SI values.
+        Resolve every calculation input to an SI float.
 
-        Handles two input types:
-        - Flat str (URI): Extract value from form widget, convert to SI
-        - Nested tuple: Follow property path from form field through individuals
+        Two input shapes are supported:
 
-        Returns:
-            Dict mapping param names to SI float values, or None if any input missing
+        - **Flat str (URI)** — read the form widget bound to that URI
+          and convert its value to SI via the property's
+          ``dyn:hasUnit``.
+        - **Nested tuple** — ``(form_field, ...path..., param_name)``;
+          follow object-property links from the selected individual.
+
+        Parameters
+        ----------
+        inputs : list
+            List mixing flat property URIs (``str``) and nested tuples.
+
+        Returns
+        -------
+        dict[str, float] or None
+            Param name → SI value, or ``None`` if any input cannot be
+            resolved (calculation is then skipped upstream).
         """
         resolved = {}
 
@@ -751,12 +913,14 @@ class DependencyManager:
 
         return resolved
 
-    def _resolve_flat_input(self, property_uri: str) -> Optional[tuple]:
+    def _resolve_flat_input(self, property_uri: str) -> tuple[str, float] | None:
         """
-        Resolve a flat form field input to (param_name, si_value).
+        Resolve a flat form-field input to ``(param_name, si_value)``.
 
-        Extracts widget value, looks up the property's dyn:hasUnit,
-        and converts the value to SI.
+        Reads the widget value, looks up the property's
+        ``dyn:hasUnit``, and converts to SI.  Returns ``None`` when the
+        widget is missing, empty, or non-numeric — the caller treats
+        ``None`` as "skip the calculation".
         """
         if property_uri not in self.active_form.form_fields:
             self.logger.debug(f"Flat input {property_uri} not in form fields")
@@ -787,19 +951,23 @@ class DependencyManager:
         self.logger.debug(f"Flat input resolved: {param_name} = {si_value} (SI)")
         return (param_name, si_value)
 
-    def _resolve_nested_input(self, path_tuple: tuple) -> Optional[tuple]:
+    def _resolve_nested_input(self, path_tuple: tuple) -> tuple[str, float] | None:
         """
-        Resolve a nested property path input to (param_name, si_value).
+        Resolve a nested-property-path input to ``(param_name, si_value)``.
 
-        Path tuple: (form_field_uri, ...intermediate_props..., param_name_str)
-        - First element: form field URI to get the selected individual
-        - Middle elements: property URIs forming the resolution path
-        - Last element: string literal param name for the calc function
+        Path tuple shape is ``(form_field_uri, *intermediate_props,
+        param_name_str)``:
 
-        Example: ("dyn:hasStrikerBar", "dyn:hasLength", "striker_length")
-          1. Get selected individual from hasStrikerBar combo
-          2. Query individual for hasLength value
-          3. Return ("striker_length", si_value)
+        - First element — form-field URI used to fetch the selected
+          individual.
+        - Middle elements — property URIs forming the resolution path
+          (each step follows the URI value to the next individual).
+        - Last element — string literal param name handed to the calc.
+
+        Example:
+        ``("dyn:hasStrikerBar", "dyn:hasLength", "striker_length")``
+        reads the selected striker-bar individual, queries its
+        ``dyn:hasLength``, and returns ``("striker_length", si_value)``.
         """
         if len(path_tuple) < 3:
             self.logger.warning(f"Nested input too short: {path_tuple}")
@@ -872,51 +1040,56 @@ class DependencyManager:
 
         return None
 
-    def _get_property_unit(self, property_uri: str) -> Optional[str]:
-        """Get the dyn:hasUnit annotation for a property.
+    def _get_property_unit(self, property_uri: str) -> str | None:
+        """Read ``dyn:hasUnit`` for a property via :class:`PropertyUnitResolver`.
 
-        Delegates to :class:`PropertyUnitResolver` when available, otherwise
-        returns ``None`` — without QUDT plumbing the unit cannot be resolved.
-
-        Returns:
-            Unit URI string (e.g., "unit:MicroSEC") or None.
+        Returns ``None`` when no resolver is wired (no QUDT manager
+        injected) — without QUDT plumbing the unit cannot be resolved.
         """
         if self._prop_resolver is None:
             return None
         return self._prop_resolver.get_property_unit(property_uri)
 
     def _convert_to_si(self, value: float, property_uri: str) -> float:
-        """Convert a value from its property's storage unit to SI base unit.
+        """Convert *value* from the property's storage unit to SI.
 
-        Uses PropertyUnitResolver to read the unit from the ontology and
-        auto-resolve the SI base unit from QUDT data. No hardcoded maps.
-        Falls back to returning the value unchanged if no resolver available.
+        Uses :class:`PropertyUnitResolver` to read the unit from the
+        ontology and auto-resolve the SI base unit from QUDT data — no
+        hardcoded maps.  Falls back to returning *value* unchanged when
+        no resolver is available.
         """
         if self._prop_resolver:
             return self._prop_resolver.property_value_to_si(value, property_uri)
         return value
 
     def _convert_result_to_target_unit(self, si_value: float, target_property_uri: str) -> float:
-        """Convert an SI result to the target property's display unit.
+        """Convert *si_value* back to the target property's display unit.
 
-        Uses PropertyUnitResolver to read the unit from the ontology.
-        Falls back to returning the SI value unchanged if no resolver available.
+        Falls back to returning *si_value* unchanged when no resolver
+        is available.
         """
         if self._prop_resolver:
             return self._prop_resolver.property_value_from_si(si_value, target_property_uri)
         return si_value
-    
-    def _resolve_input_uncertainties(self, inputs: List) -> Dict[str, float]:
-        """Extract absolute uncertainties from QuantityValue input widgets, converted to SI.
 
-        Only flat URI inputs are checked (nested tuple inputs reference individual
-        properties which don't carry widget-level uncertainty).
+    def _resolve_input_uncertainties(self, inputs: list) -> dict[str, float]:
+        """
+        Extract absolute uncertainties from QV inputs, converted to SI.
 
-        Args:
-            inputs: List of flat property URI strings or nested tuples.
+        Only flat URI inputs are checked — nested tuple inputs reference
+        individual properties which carry no widget-level uncertainty.
 
-        Returns:
-            Dict mapping param names (URI local name) to SI absolute uncertainties.
+        Parameters
+        ----------
+        inputs : list
+            Mixed list of flat property URI strings and nested tuples.
+
+        Returns
+        -------
+        dict[str, float]
+            Param name (URI local name) → SI absolute uncertainty.  Only
+            inputs whose widget is a :class:`QuantityValueWidget` with a
+            non-zero uncertainty are included.
         """
         if widget_values.QuantityValueWidget is None:
             return {}
@@ -943,16 +1116,22 @@ class DependencyManager:
         return uncertainties
 
     def _set_widget_uncertainty(self, property_uri: str, uncertainty: float) -> None:
-        """Set absolute uncertainty on the QuantityValueWidget bound to *property_uri*.
+        """Set absolute uncertainty on the QV widget bound to *property_uri*.
 
-        No-op when the target is not a QuantityValueWidget.
+        No-op when the target is not a :class:`QuantityValueWidget`.
         """
         field = self.active_form.form_fields.get(property_uri)
         if field is not None:
             widget_values.set_widget_uncertainty(field.widget, uncertainty)
 
-    def _action_generate(self, constraint: Constraint, trigger_values: Dict[str, Any]):
-        """Generate value from template operation."""
+    def _action_generate(self, constraint: Constraint, trigger_values: dict[str, Any]) -> None:
+        """Render the constraint's generation template into its target widget.
+
+        Suppressed when :attr:`_loading_mode` is active so loaded values
+        survive form rehydration.  Pulls a sequence number for
+        ``{sequence}`` placeholders via
+        :meth:`GenerationEngine._get_next_specimen_sequence`.
+        """
         try:
             # Skip generation during loading mode to preserve loaded values
             if self._loading_mode:
@@ -1005,18 +1184,25 @@ class DependencyManager:
             self.logger.error(f"Generation failed: {e}")
             self._record_error(constraint.uri, str(e))
 
-    def _action_filter(self, constraint: Constraint, trigger_values: Dict[str, Any]):
+    def _action_filter(self, constraint: Constraint, trigger_values: dict[str, Any]) -> None:
         """
-          Apply filtering operations to ObjectProperty dropdown widgets.
+        Filter ObjectProperty dropdown choices by class membership.
 
-          This filters the available choices in dropdown widgets based on class membership.
-          Only affects fields specified in apply_to_fields.
+        Only :class:`QComboBox` widgets in ``constraint.apply_to_fields``
+        are touched.  Each combo is repopulated from the property's
+        range class minus any individuals matching
+        ``constraint.exclude_classes`` (and, when set, restricted to
+        individuals matching ``constraint.filter_by_classes``).
 
-          Args:
-              constraint: Constraint with filter operations
-              trigger_values: Current trigger values (not currently used but kept for consistency)
-          """
-
+        Parameters
+        ----------
+        constraint : Constraint
+            Filter constraint with ``apply_to_fields``,
+            ``exclude_classes``, and ``filter_by_classes`` populated.
+        trigger_values : dict[str, Any]
+            Current trigger values; unused today, kept for signature
+            consistency with sibling action methods.
+        """
         try:
             # Determine which fields the filtering applies to
             target_fields = constraint.apply_to_fields if constraint.apply_to_fields is not None else []
@@ -1042,7 +1228,7 @@ class DependencyManager:
                     continue
 
                 # Get the property metadata to find the range class
-                prop_metadata =  widget_info.property_metadata
+                prop_metadata = widget_info.property_metadata
                 if not prop_metadata or not hasattr(prop_metadata, 'range_class'):
                     self.logger.warning(f"Cannot filter {field_uri} - no range class info")
                     continue
@@ -1062,16 +1248,25 @@ class DependencyManager:
             self.logger.error(f"Filter operation failed: {e}", exc_info=True)
             self._record_error(constraint.uri, str(e))
 
-    def _action_populate(self, constraint: Constraint, trigger_values: Dict[str, Any]):
+    def _action_populate(self, constraint: Constraint, trigger_values: dict[str, Any]) -> None:
         """
-        Apply population operations - populate fields from a selected individual's properties.
+        Populate fields from the trigger individual's properties.
 
-        This operation queries the ontology for the selected individual's properties
-        and populates corresponding form fields or PropertyDisplayWidget instances.
+        Queries the ontology for the selected individual's properties
+        (following ``dyn:hasMaterial`` via :meth:`_query_nested_properties`
+        when needed) and writes the values into either regular form
+        fields or a :class:`PropertyDisplayWidget`.  When the trigger is
+        cleared, populated fields are reset to their defaults and
+        re-enabled (any prior ``make_read_only`` is lifted).
 
-        Args:
-            constraint: Constraint with population operations
-            trigger_values: Current trigger values (should contain the selected individual URI)
+        Parameters
+        ----------
+        constraint : Constraint
+            Population constraint with ``populate_fields``,
+            ``make_read_only``, and optional ``target_widget``.
+        trigger_values : dict[str, Any]
+            Current trigger values — must contain the selected
+            individual URI under the constraint's first trigger.
         """
         try:
             if not constraint.populate_fields:
@@ -1168,19 +1363,29 @@ class DependencyManager:
             self.logger.error(f"Population operation failed: {e}", exc_info=True)
             self._record_error(constraint.uri, str(e))
 
-    def _query_nested_properties(self, individual_uri: str, populate_fields: List[tuple]) -> Dict[str, Any]:
+    def _query_nested_properties(self, individual_uri: str,
+                                 populate_fields: list[tuple]) -> dict[str, Any]:
         """
-        Query properties, following object property links when needed.
+        Query an individual's properties, following ``dyn:hasMaterial``.
 
-        For bar individuals, this queries the bar's direct properties and follows
-        the hasMaterial link to get material properties.
+        First reads the requested properties off *individual_uri*; any
+        properties not found are then re-queried on the linked
+        :class:`dyn:Material` (when a ``dyn:hasMaterial`` triple
+        exists).  Used to surface material-side properties (wave speed,
+        elastic modulus, etc.) when populating from a bar individual.
 
-        Args:
-            individual_uri: URI of the individual to query
-            populate_fields: List of (property_uri, display_label) tuples
+        Parameters
+        ----------
+        individual_uri : str
+            URI of the individual being queried.
+        populate_fields : list of tuple
+            ``(property_uri, display_label)`` pairs from the
+            constraint.
 
-        Returns:
-            Dictionary mapping property URIs to values
+        Returns
+        -------
+        dict[str, Any]
+            Property URI → value (literal, URI, or QV dict).
         """
         property_uris = [prop_uri for prop_uri, _ in populate_fields]
 
@@ -1217,21 +1422,13 @@ class DependencyManager:
         return property_values
 
     def _is_trigger_property(self, property_uri: str) -> bool:
-        """
-        Check if a property is a trigger for any constraint.
-
-        Args:
-            property_uri: URI of the property to check
-
-        Returns:
-            True if property is a trigger for any constraint
-        """
+        """Return True if *property_uri* is a trigger for any constraint."""
         return property_uri in self.constraints_by_trigger
 
     # ============================================================================
     # WIDGET VALUE HELPERS
     # ============================================================================
-    
+
     # Thin orchestrator wrappers — widget-type dispatch lives in widget_values.py.
 
     def _extract_widget_value(self, widget: QWidget) -> Any:
@@ -1263,18 +1460,26 @@ class DependencyManager:
             widget_values.reset_widget_to_default(field.widget)
 
     def _repopulate_combo_with_filter(self, widget: QComboBox, range_class: str,
-                                          exclude_classes: Optional[List[str]] = None,
-                                          filter_by_classes: Optional[List[str]] = None,
-                                          is_required: bool = False):
+                                      exclude_classes: list[str] | None = None,
+                                      filter_by_classes: list[str] | None = None,
+                                      is_required: bool = False) -> None:
         """
-        Repopulate a combo box with filtered choices.
+        Repopulate a combo box with class-filtered choices.
 
-        Args:
-            widget: QComboBox to repopulate
-            range_class: The range class for the property
-            exclude_classes: List of class URIs to exclude individuals from
-            filter_by_classes: List of class URIs to only include individuals from
-            is_required: Whether the field is required (affects empty option)
+        Parameters
+        ----------
+        widget : QComboBox
+            Combo box to repopulate.
+        range_class : str
+            Range class URI used to enumerate candidate individuals.
+        exclude_classes : list of str or None, optional
+            Class URIs whose instances should be excluded.
+        filter_by_classes : list of str or None, optional
+            When provided, only individuals matching at least one of
+            these classes are kept.
+        is_required : bool, optional
+            When ``False``, prepends a ``"(Select...)"`` placeholder
+            entry.
         """
         # Store current selection
         current_value = widget.currentData()
@@ -1340,28 +1545,36 @@ class DependencyManager:
         except Exception as e:
             self.logger.error(f"Failed to repopulate combo with filter: {e}", exc_info=True)
             widget.addItem("(Error loading data)", "")
-    
+
     # ============================================================================
     # PUBLIC API
     # ============================================================================
-    
-    def reload_constraints(self):
-        """Reload constraints from TTL files."""
+
+    def reload_constraints(self) -> None:
+        """Reload constraints from TTL files and re-wire the active form."""
         self.constraint_manager.reload()
         if self.active_form and self.active_class_uri:
             self.setup_dependencies(self.active_form, self.active_class_uri)
-    
-    def get_statistics(self) -> Dict[str, Any]:
-        """
-        Get comprehensive dependency manager statistics for testing and debugging.
 
-        Returns:
-            Dictionary following unified statistics structure:
-            - configuration: Static setup (capabilities, manager status)
-            - execution: Runtime operations (evaluations, executions, triggers)
-            - health: Component health (active state, signal emissions)
-            - errors: Error tracking
-            - components: Nested ConstraintManager statistics
+    def get_statistics(self) -> dict[str, Any]:
+        """
+        Return the unified statistics dict for telemetry and tests.
+
+        Follows the structure documented in ``tools/STATISTICS_SPEC.md``:
+
+        - ``configuration`` — static setup (calculations available,
+          constraint manager status)
+        - ``execution`` — runtime counters (evaluations, operation
+          executions, trigger fires)
+        - ``health`` — current active state (form bound, active
+          triggers, trigger-binding count)
+        - ``errors`` — bounded recent-errors buffer
+        - ``components`` — nested :class:`ConstraintManager` statistics
+
+        Returns
+        -------
+        dict[str, Any]
+            JSON-serialisable statistics snapshot.
         """
         return {
             'configuration': {
@@ -1397,4 +1610,3 @@ class DependencyManager:
                 'constraint_manager': self.constraint_manager.get_statistics()
             }
         }
-
