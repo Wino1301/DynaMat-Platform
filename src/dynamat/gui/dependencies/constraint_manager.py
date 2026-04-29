@@ -56,9 +56,10 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from rdflib import Graph, Namespace, URIRef
+from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.collection import Collection
-from rdflib.namespace import RDF, RDFS
+from rdflib.namespace import RDF, RDFS, XSD
+from rdflib.term import Node
 
 from dynamat.config import Config
 from dynamat.ontology import NamespaceManager
@@ -355,7 +356,8 @@ class ConstraintManager:
                 TriggerLogic(NamespaceManager.extract_local_name(str(trigger_logic_uri)))
                 if trigger_logic_uri else None
             )
-            priority = int(priority_val) if priority_val else 999
+            # `is not None` (not truthy) so a deliberate gui:priority 0 is preserved.
+            priority = int(priority_val) if priority_val is not None else 999
 
             triggers = self._get_all_values(constraint_ref, self.GUI.triggers)
             when_values = self._get_all_values(constraint_ref, self.GUI.whenValue)
@@ -383,8 +385,21 @@ class ConstraintManager:
             # Population operation
             populate_fields_raw = self._get_populate_fields(constraint_ref)
             make_read_only_val = self.graph.value(constraint_ref, self.GUI.makeReadOnly)
-            # bool(None) is already False, so a single bool() handles both branches.
-            make_read_only = bool(make_read_only_val)
+            # Defensive: only trust xsd:boolean Literals.  A plain
+            # ``Literal("false")`` (no datatype) is truthy under bool(),
+            # which would silently misread.  The vocabulary declares
+            # rdfs:range xsd:boolean, so any other shape is malformed
+            # TTL — log and default to False.
+            make_read_only = False
+            if make_read_only_val is not None:
+                if isinstance(make_read_only_val, Literal) and make_read_only_val.datatype == XSD.boolean:
+                    make_read_only = bool(make_read_only_val.toPython())
+                else:
+                    self.logger.warning(
+                        f"gui:makeReadOnly on {constraint_uri} expected xsd:boolean, "
+                        f"got {type(make_read_only_val).__name__}: {make_read_only_val!r}. "
+                        f"Defaulting to False."
+                    )
             target_widget_val = self.graph.value(constraint_ref, self.GUI.targetWidget)
             target_widget = str(target_widget_val) if target_widget_val else None
 
@@ -447,7 +462,7 @@ class ConstraintManager:
         """Return True if *obj* is the head of an RDF list in the graph."""
         return (obj, RDF.first, None) in self.graph
 
-    def _walk_list(self, list_obj) -> Iterator:
+    def _walk_list(self, list_obj) -> Iterator[Node]:
         """Yield items from an :class:`rdflib.collection.Collection`.
 
         Errors are logged and the iterator stops; the caller decides
@@ -496,8 +511,11 @@ class ConstraintManager:
                 (dyn:hasReinforcementMaterial "Reinforcement Material")
             ) ;
 
-        Single-element inner lists are accepted — the URI doubles as
-        its own label.
+        Inner lists must have at least 2 elements (URI + label).
+        Shorter inner lists are dropped at parse time with a warning
+        — the explicit label is required, which surfaces authoring
+        mistakes loudly instead of rendering raw URIs as field
+        labels at runtime.
 
         Parameters
         ----------
@@ -520,10 +538,12 @@ class ConstraintManager:
             inner_items = list(self._walk_list(item))
             if len(inner_items) >= 2:
                 populate_fields.append((str(inner_items[0]), str(inner_items[1])))
-            elif len(inner_items) == 1:
-                # Property URI doubles as label when no label provided
-                uri = str(inner_items[0])
-                populate_fields.append((uri, uri))
+            else:
+                self.logger.warning(
+                    f"Dropping populate_fields entry on {subject} — "
+                    f"need (uri label) pair, got {len(inner_items)} element(s): "
+                    f"{inner_items}"
+                )
         return populate_fields
 
     def _get_calculation_inputs(self, subject: URIRef) -> list[str | tuple[str, ...]]:
