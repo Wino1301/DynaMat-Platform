@@ -457,8 +457,7 @@ Each metric belongs to **exactly one** category. No duplication.
 {
     'configuration': {
         'constraint_manager_loaded': True,
-        'available_calculations': 15,
-        'available_generators': 5
+        'available_calculations': 15
     },
     'execution': {
         'total_evaluations': 142,
@@ -490,13 +489,7 @@ Each metric belongs to **exactly one** category. No duplication.
             'has_active_form': True,
             'active_class': 'dyn:Specimen',
             'active_triggers': 8,
-            'connected_signals': 24
-        },
-        'signal_emissions': {
-            'constraint_triggered': 142,
-            'calculation_performed': 35,
-            'generation_performed': 12,
-            'error_occurred': 3
+            'trigger_bindings': 24
         }
     },
     'errors': {

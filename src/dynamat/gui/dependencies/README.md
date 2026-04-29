@@ -499,20 +499,17 @@ ontology = OntologyManager()
 constraint_dir = Path("dynamat/ontology/constraints")
 dep_manager = DependencyManager(ontology, constraint_dir)
 
-# 2. Connect to signals for monitoring
-dep_manager.constraint_triggered.connect(
-    lambda uri, ops: print(f"Constraint {uri} fired: {ops}")
-)
-
-# 3. Set up dependencies for form
+# 2. Set up dependencies for form
+#    (no Qt signals — telemetry is read on demand via get_statistics()
+#    and errors are surfaced through the logger + recent-errors buffer)
 dep_manager.setup_dependencies(form_widget, "dyn:Specimen")
 
-# 4. User interacts with form...
+# 3. User interacts with form...
 #    - Selecting material triggers ID generation
 #    - Changing shape triggers visibility updates
 #    - Entering diameter triggers area calculation
 
-# 5. Get activity statistics
+# 4. Get activity statistics
 stats = dep_manager.get_statistics()
 print(f"Total evaluations: {stats['execution']['total_evaluations']}")
 print(f"Operations: {stats['execution']['operation_executions']}")
@@ -530,7 +527,6 @@ stats = dep_manager.get_statistics()
 
 print(f"Configuration:")
 print(f"  Available calculations: {stats['configuration']['available_calculations']}")
-print(f"  Available generators: {stats['configuration']['available_generators']}")
 
 print(f"Execution:")
 print(f"  Total evaluations: {stats['execution']['total_evaluations']}")
@@ -539,7 +535,7 @@ print(f"  Most active trigger: {stats['execution']['most_active_trigger']}")
 
 print(f"Health:")
 print(f"  Active form: {stats['health']['active_state']['has_active_form']}")
-print(f"  Connected signals: {stats['health']['active_state']['connected_signals']}")
+print(f"  Trigger bindings: {stats['health']['active_state']['trigger_bindings']}")
 
 print(f"Errors:")
 print(f"  Recent errors: {stats['errors']['recent_errors']}")

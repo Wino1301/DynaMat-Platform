@@ -1567,7 +1567,7 @@ class DependencyManager:
         - ``execution`` — runtime counters (evaluations, operation
           executions, trigger fires)
         - ``health`` — current active state (form bound, active
-          triggers, trigger-binding count)
+          triggers, ``trigger_bindings`` count)
         - ``errors`` — bounded recent-errors buffer
         - ``components`` — nested :class:`ConstraintManager` statistics
 
@@ -1599,7 +1599,10 @@ class DependencyManager:
                     'has_active_form': self.active_form is not None,
                     'active_class': self.active_class_uri,
                     'active_triggers': len(self.constraints_by_trigger),
-                    'connected_signals': sum(len(constraints) for constraints in self.constraints_by_trigger.values())
+                    # `trigger_bindings`: total constraint↔trigger edges across the
+                    # active form (was `connected_signals` until the Qt-signal
+                    # teardown — see commit `da52d68`).
+                    'trigger_bindings': sum(len(constraints) for constraints in self.constraints_by_trigger.values())
                 }
             },
             'errors': {
