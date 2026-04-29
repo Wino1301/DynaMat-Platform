@@ -1082,8 +1082,6 @@ class DependencyManager:
             inputs whose widget is a :class:`QuantityValueWidget` with a
             non-zero uncertainty are included.
         """
-        if widget_values.QuantityValueWidget is None:
-            return {}
         QuantityValueWidget = widget_values.QuantityValueWidget
 
         uncertainties = {}

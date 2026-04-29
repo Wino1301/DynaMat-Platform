@@ -29,14 +29,11 @@ Notes
   :class:`FormField` (it toggles both the input widget *and* its
   label widget); every other helper takes the widget alone.  This is
   why the function takes ``field`` rather than ``widget``.
-- The compound :class:`QuantityValueWidget` is imported at module
-  load time inside a ``try/except``.  If the import fails (test
-  stubs missing the widgets package), the helpers still work for
-  primitive widgets and silently skip the QV branch.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from PyQt6.QtCore import Qt
@@ -51,15 +48,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..widgets.base.quantity_value_widget import QuantityValueWidget
+
 if TYPE_CHECKING:
     from ..core.form_field import FormField
-
-# Compound widget — module-level optional import keeps the isinstance
-# checks below uniform without re-importing inside every function.
-try:
-    from ..widgets.base.quantity_value_widget import QuantityValueWidget
-except ImportError:
-    QuantityValueWidget = None  # type: ignore[assignment]
 
 
 # ============================================================================
@@ -108,7 +100,7 @@ def extract_widget_value(widget: QWidget) -> Any:
         return widget.text()
     if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
         return widget.value()
-    if QuantityValueWidget is not None and isinstance(widget, QuantityValueWidget):
+    if isinstance(widget, QuantityValueWidget):
         return widget.getValue()
     if isinstance(widget, QCheckBox):
         return widget.isChecked()
@@ -119,7 +111,7 @@ def extract_widget_value(widget: QWidget) -> Any:
 # WRITE
 # ============================================================================
 
-def set_widget_value(widget: QWidget, value: Any, *, logger=None) -> None:
+def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> None:
     """Set *value* on *widget* using the appropriate type-specific setter.
 
     For combo boxes the lookup tries ``findData`` (URI match) first
@@ -134,10 +126,11 @@ def set_widget_value(widget: QWidget, value: Any, *, logger=None) -> None:
     value : Any
         New value; coerced to the widget's native type at the
         type-specific branch (e.g. ``int(value)`` for ``QSpinBox``).
-    logger : logging.Logger, optional
+    logger : logging.Logger
         Logger used to warn when a combo box value cannot be matched
-        by ``findData`` or ``findText``.  When ``None``, the warning
-        is silently dropped.
+        by ``findData`` or ``findText``.  Required keyword argument —
+        callers pass their own logger so failures land in the right
+        module's log stream.
     """
     if isinstance(widget, QLabel):
         widget.setText(str(value))
@@ -151,7 +144,7 @@ def set_widget_value(widget: QWidget, value: Any, *, logger=None) -> None:
     if isinstance(widget, QDoubleSpinBox):
         widget.setValue(float(value))
         return
-    if QuantityValueWidget is not None and isinstance(widget, QuantityValueWidget):
+    if isinstance(widget, QuantityValueWidget):
         if isinstance(value, dict):
             widget.setData(value)
         else:
@@ -167,7 +160,7 @@ def set_widget_value(widget: QWidget, value: Any, *, logger=None) -> None:
             index = widget.findText(value_str)
         if index >= 0:
             widget.setCurrentIndex(index)
-        elif logger is not None:
+        else:
             logger.warning(f"Could not find combo item for value: {value_str}")
         return
     if isinstance(widget, QListWidget):
@@ -198,7 +191,7 @@ def set_widget_uncertainty(widget: QWidget, uncertainty: float) -> None:
         Absolute uncertainty written to the widget's uncertainty
         spinbox.
     """
-    if QuantityValueWidget is not None and isinstance(widget, QuantityValueWidget):
+    if isinstance(widget, QuantityValueWidget):
         widget.uncertainty_spinbox.setValue(uncertainty)
 
 
@@ -223,7 +216,7 @@ def reset_widget_to_default(widget: QWidget) -> None:
         widget.setValue(0)
     elif isinstance(widget, QDoubleSpinBox):
         widget.setValue(0.0)
-    elif QuantityValueWidget is not None and isinstance(widget, QuantityValueWidget):
+    elif isinstance(widget, QuantityValueWidget):
         widget.setValue(0.0)
     elif isinstance(widget, QCheckBox):
         widget.setChecked(False)
@@ -293,7 +286,7 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> boo
         widget.currentTextChanged.connect(lambda *_: callback())
     elif isinstance(widget, (QDoubleSpinBox, QSpinBox)):
         widget.valueChanged.connect(lambda *_: callback())
-    elif QuantityValueWidget is not None and isinstance(widget, QuantityValueWidget):
+    elif isinstance(widget, QuantityValueWidget):
         widget.valueChanged.connect(lambda *_: callback())
         widget.uncertaintyChanged.connect(lambda *_: callback())
     elif isinstance(widget, QLineEdit):
