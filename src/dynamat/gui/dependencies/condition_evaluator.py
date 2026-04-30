@@ -117,7 +117,15 @@ def is_instance_of_class(graph: Graph, instance_uri: str, class_uri: str) -> boo
     """Return ``True`` if *instance_uri* is a member of *class_uri*.
 
     Walks ``rdf:type/rdfs:subClassOf*`` so subclass instances are
-    recognised.  Returns ``False`` on any query exception (logged).
+    recognised.  Failure handling is split by error category:
+
+    - ``SyntaxError``, ``TypeError``, ``ValueError`` — programming
+      bugs (malformed SPARQL, bad URIRef inputs).  Logged and
+      re-raised so callers see the problem instead of silently
+      receiving ``False``.
+    - All other exceptions — operational errors (graph state /
+      rdflib internals).  Logged at warning level and ``False``
+      returned (fail-closed for class membership).
 
     Parameters
     ----------
@@ -132,7 +140,14 @@ def is_instance_of_class(graph: Graph, instance_uri: str, class_uri: str) -> boo
     -------
     bool
         ``True`` on positive ASK answer, ``False`` on negative answer
-        or any query error.
+        or operational graph error.
+
+    Raises
+    ------
+    SyntaxError
+        SPARQL query failed to parse (programming bug).
+    TypeError, ValueError
+        URIRef construction rejected an input (programming bug).
     """
     query = """
     ASK {
@@ -150,8 +165,17 @@ def is_instance_of_class(graph: Graph, instance_uri: str, class_uri: str) -> boo
         # Explicit ASK semantics — `bool(result)` happens to work but
         # depends on rdflib internals; .askAnswer is the documented attr.
         return bool(result.askAnswer)
+    except (SyntaxError, TypeError, ValueError) as e:
+        logger.error(
+            f"Class membership check failed (programming bug): "
+            f"instance={instance_uri!r}, class={class_uri!r}, error={e}"
+        )
+        raise
     except Exception as e:
-        logger.error(f"Class membership check failed: {e}")
+        logger.warning(
+            f"Class membership check failed (operational error, fail-closed): "
+            f"instance={instance_uri!r}, class={class_uri!r}, error={e}"
+        )
         return False
 
 
@@ -203,8 +227,8 @@ def value_matches_single(
             matched_via = "case-insensitive"
         elif (
             ontology_graph is not None
-            and ('#' in expected_str or '/' in expected_str)
-            and ('#' in value_str or '/' in value_str)
+            and NamespaceManager.looks_like_uri(expected_str)
+            and NamespaceManager.looks_like_uri(value_str)
         ):
             try:
                 if is_instance_of_class(ontology_graph, value_str, expected_str):
@@ -252,9 +276,13 @@ def value_matches(
         ``True`` on match, ``False`` otherwise.
     """
     expected_str = str(expected).strip() if expected else ""
+    # Normalise to local name so the sentinel check matches both
+    # full URI (`https://…#anyValue`) and prefixed short (`gui:anyValue`)
+    # without false-positive substring matches in unrelated literals.
+    expected_local = NamespaceManager.extract_local_name(expected_str) if expected_str else ""
 
     # gui:anyValue — matches any non-None / non-empty value
-    if "anyValue" in expected_str:
+    if expected_local == "anyValue":
         if isinstance(value, list):
             has_value = len(value) > 0
         else:
@@ -263,7 +291,7 @@ def value_matches(
         return has_value
 
     # gui:noValue — matches when value is None or empty
-    if "noValue" in expected_str:
+    if expected_local == "noValue":
         if isinstance(value, list):
             is_empty = len(value) == 0
         else:
@@ -317,13 +345,24 @@ def evaluate_condition(
     -------
     bool
         ``True`` when the constraint's trigger condition is met.
+
+    Raises
+    ------
+    ValueError
+        Pattern 4 (mismatched ``gui:triggers`` / ``gui:whenValue``
+        counts that don't fit Patterns 1-3) is treated as a constraint
+        TTL authoring error and surfaced loudly so the constraint can
+        be fixed at source.
     """
     if not trigger_values:
         return False
 
-    # gui:anyValue special case — fires when any trigger has a non-empty value
-    if when_values and "anyValue" in str(when_values[0]):
-        return any(v and str(v).strip() for v in trigger_values.values())
+    # gui:anyValue special case — fires when any trigger has a non-empty value.
+    # Local-name comparison so both `gui:anyValue` and the full URI match.
+    if when_values:
+        first_local = NamespaceManager.extract_local_name(str(when_values[0]))
+        if first_local == "anyValue":
+            return any(v and str(v).strip() for v in trigger_values.values())
 
     num_triggers = len(trigger_values)
     num_when_values = len(when_values)
@@ -350,13 +389,15 @@ def evaluate_condition(
         ]
         return _apply_logic_gate(matches, trigger_logic, default_gate=TriggerLogic.ALL)
 
-    # Pattern 4: Mismatched counts — best-effort fallback
-    logger.warning(
-        f"Mismatched trigger/when_value counts: {num_triggers} triggers, "
-        f"{num_when_values} when_values. Using fallback matching."
+    # Pattern 4: Mismatched counts — bad TTL authoring.  Surface as a hard
+    # error rather than silently best-effort matching; the upstream
+    # _evaluate_constraint try/except will catch and log it per constraint
+    # without crashing the form.  Forces TTL authors to declare matching
+    # counts (Patterns 1-3) — single trigger with N when_values, N
+    # triggers with single when_value, or equal counts.
+    raise ValueError(
+        f"Mismatched gui:triggers / gui:whenValue counts: "
+        f"{num_triggers} triggers, {num_when_values} when_values. "
+        f"Use one of the supported patterns: 1 trigger with N when_values, "
+        f"N triggers with 1 when_value, or equal counts (parallel)."
     )
-    matches = [
-        any(value_matches(v, wv, ontology_graph) for wv in when_values)
-        for v in trigger_values.values()
-    ]
-    return _apply_logic_gate(matches, trigger_logic, default_gate=TriggerLogic.ALL)
