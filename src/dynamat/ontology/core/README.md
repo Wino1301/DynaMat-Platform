@@ -43,7 +43,7 @@ Terms declared in the co-located TTL files:
 Classes:
 
 - `OntologyLoader` — walks the TTL tree, builds the populated graph, tracks per-file statistics
-- `NamespaceManager` — prefix registry with prefix binding (`setup_graph_namespaces`), prefixed-URI resolution (`resolve_prefixed_uri`), and local-name extraction (`extract_local_name`, the `resolve_prefixed_uri` inverse; a `@staticmethod` shared across the GUI and ontology layers for display-name derivation)
+- `NamespaceManager` — prefix registry with prefix binding (`setup_graph_namespaces`), prefixed-URI resolution (`resolve_prefixed_uri`), local-name extraction (`extract_local_name`, the `resolve_prefixed_uri` inverse; a `@staticmethod` shared across the GUI and ontology layers for display-name derivation), and full-URI shape detection (`looks_like_uri`, a `@staticmethod` that centralises the platform-wide `'#' in s or '/' in s` idiom for URI-vs-literal branches)
 
 TypedDicts (returned by `OntologyLoader.get_statistics()`):
 
@@ -75,6 +75,15 @@ NamespaceManager.extract_local_name("https://dynamat.utep.edu/ontology#A356")
 # → 'A356'
 NamespaceManager.extract_local_name("dyn:A356")
 # → 'A356'
+
+# Full-URI shape detection — for branches that need to know whether
+# a string is a URIRef-able full URI vs a bare literal / prefixed short.
+NamespaceManager.looks_like_uri("https://dynamat.utep.edu/ontology#A356")
+# → True (full URI fragment form)
+NamespaceManager.looks_like_uri("dyn:A356")
+# → False (prefixed short — needs resolve_prefixed_uri first)
+NamespaceManager.looks_like_uri("A356")
+# → False (bare literal)
 
 # Inspect load health.
 stats = loader.get_statistics()

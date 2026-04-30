@@ -300,3 +300,41 @@ class NamespaceManager:
         if ":" in uri_string:
             return uri_string.rsplit(":", 1)[-1]
         return uri_string
+
+    @staticmethod
+    def looks_like_uri(value: str) -> bool:
+        """Return ``True`` when *value* has the shape of a full URI.
+
+        Recognises full URI fragment form (``...#Local``) and full
+        path-style URLs (``http://.../Local``) — the two shapes that
+        can be wrapped directly in :class:`rdflib.URIRef`.  Does NOT
+        match prefixed short forms (``prefix:Local``); those need
+        :meth:`resolve_prefixed_uri` before they become URIRef-able.
+
+        Centralises the ``'#' in s or '/' in s`` idiom that used to be
+        hand-rolled in URI-vs-literal branches across the platform.
+
+        Parameters
+        ----------
+        value : str
+            String to test.  Empty / ``None`` returns ``False``.
+
+        Returns
+        -------
+        bool
+            ``True`` when *value* contains ``#`` or ``/``, else ``False``.
+
+        Examples
+        --------
+        >>> NamespaceManager.looks_like_uri(
+        ...     "https://dynamat.utep.edu/ontology#Specimen"
+        ... )
+        True
+        >>> NamespaceManager.looks_like_uri("dyn:Specimen")
+        False
+        >>> NamespaceManager.looks_like_uri("A356")
+        False
+        """
+        if not value:
+            return False
+        return "#" in value or "/" in value
