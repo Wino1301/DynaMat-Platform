@@ -676,6 +676,9 @@ class ResultsPage(BaseSHPBPage):
 
         # ---- SI conversion via DomainQueries façade ----
         to_si = self.ontology_manager.domain_queries.convert_property_to_si
+        # Direct-unit converter for callers that already know the unit URI
+        # (time vector in unit:MilliSEC; series metadata units for results).
+        converter = QUDTConverter(self.ontology_manager.qudt_manager)
 
         def _to_si_optional(val, unc, prop):
             """Convert value + uncertainty to SI; returns (val_si, unc_si)."""
