@@ -1,12 +1,50 @@
-"""GUI Dependencies module for form field dependencies and calculations.
+"""
+Form-field dependency engine — TTL constraints to Qt widget I/O.
 
-This module provides a constraint-based dependency system for ontology-driven
-forms. It manages field visibility, calculations, value generation, and
-population based on TTL-defined constraints.
+Role
+----
+Owns the runtime constraint pipeline that turns ``gui:Constraint``
+TTL declarations into form-widget behaviour: visibility toggling,
+derived-value calculation, ID / code generation, individual-driven
+field population, and dropdown filtering.  Consumed by
+:class:`OntologyFormBuilder` to wire dependencies into every
+ontology-driven form the platform builds.
 
-Architecture Overview
----------------------
-::
+Ontology Terms
+--------------
+- ``gui:Constraint`` — root class loaded by
+  :class:`ConstraintManager` and parsed into :class:`Constraint`
+  dataclasses.
+- ``gui:triggers`` / ``gui:triggerLogic`` / ``gui:whenValue`` —
+  trigger-pattern shape consumed by :func:`evaluate_condition`.
+- ``gui:showFields`` / ``gui:hideFields`` — visibility ops.
+- ``gui:calculationFunction`` / ``gui:calculationInputs`` /
+  ``gui:calculationTarget`` — calculation ops dispatched through
+  :class:`CalculationEngine`.
+- ``gui:generationTemplate`` / ``gui:generationInputs`` /
+  ``gui:generationTarget`` — generation ops dispatched through
+  :class:`GenerationEngine`.
+- ``gui:populateFields`` / ``gui:targetWidget`` — population ops.
+- ``gui:applyToFields`` / ``gui:filterByClass`` /
+  ``gui:excludeClass`` — filtering ops on combo-box dropdowns.
+- ``dyn:hasUnit`` — read indirectly via
+  :meth:`DomainQueries.convert_property_to_si` for SI-aware
+  calculations.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.builders.ontology_form_builder` — primary
+  consumer; constructs a :class:`DependencyManager` after building
+  each form and delegates field wiring.
+- :mod:`dynamat.ontology.query.domain_queries` — backs the
+  ``ontology_manager.domain_queries.*`` unit-resolution façade used
+  by :meth:`DependencyManager._convert_to_si`.
+- :mod:`dynamat.ontology.core` — :class:`NamespaceManager` for URI
+  resolution and local-name extraction throughout the engine.
+
+Notes
+-----
+Pipeline shape::
 
     TTL Constraint Files
            |
@@ -21,80 +59,39 @@ Architecture Overview
     |  (orchestration)  |     |  (math functions) |     |  (ID generation)  |
     +-------------------+     +-------------------+     +-------------------+
 
-Components
-----------
-DependencyManager
-    Main orchestrator that connects form widgets to constraints.
-    Handles signal connections, constraint evaluation, and operation execution.
+The orchestrator (:class:`DependencyManager`) holds no Qt-signal
+broadcast channel — failures surface through three live channels:
+``self.logger.error`` with full traceback, the bounded
+``_recent_errors`` buffer (last 10, accessible via
+``get_statistics()['errors']``), and the per-constraint /
+per-operation ``Counter`` tallies.  Two pure-function helper modules
+back the orchestrator: :mod:`widget_values` (widget-type dispatch
+for read / write / reset / signal-connect) and
+:mod:`condition_evaluator` (the four trigger-pattern matchers plus
+the underlying value-comparison primitives).
 
-ConstraintManager
-    Loads and parses constraint definitions from TTL files.
-    Provides structured access to constraint properties and operations.
-
-CalculationEngine
-    Performs mathematical calculations for derived field values.
-    Supports area, volume, density, stress calculations and unit conversions.
-
-GenerationEngine
-    Generates formatted values from templates (specimen IDs, batch IDs, etc.).
-    Supports sequence numbering and material code extraction.
-
-Constraint Types
-----------------
-Visibility
-    Show/hide fields based on trigger field values.
-
-Calculation
-    Compute derived values (e.g., area from diameter).
-
-Generation
-    Generate IDs and codes from templates and inputs.
-
-Population
-    Auto-populate fields from selected ontology individuals.
-
-Filtering
-    Filter dropdown choices based on class membership.
-
-Example
--------
-::
-
-    from dynamat.gui.dependencies import DependencyManager
-
-    # Initialize with ontology manager
-    dep_manager = DependencyManager(ontology_manager, constraint_dir)
-
-    # Set up dependencies for a form (constraints fire automatically when
-    # form fields change; errors are surfaced through the logger and the
-    # recent-errors buffer in get_statistics()).
-    dep_manager.setup_dependencies(form_widget, "dyn:Specimen")
-
-References
-----------
-RDFLib Collections: https://rdflib.readthedocs.io/
-PyQt6 Signals: https://doc.qt.io/qtforpython-6/
+Examples
+--------
+>>> from dynamat.gui.dependencies import DependencyManager
+>>> dep_manager = DependencyManager(ontology_manager, constraint_dir)
+>>> # Constraints fire automatically when form fields change; errors
+>>> # land in dep_manager.get_statistics()['errors'].
+>>> dep_manager.setup_dependencies(form_widget, "dyn:Specimen")
 """
 
-from .dependency_manager import DependencyManager
 from .calculation_engine import CalculationEngine
+from .constraint_manager import Constraint, ConstraintManager, TriggerLogic
+from .dependency_manager import DependencyManager
 from .generation_engine import GenerationEngine
-from .constraint_manager import (
-    ConstraintManager,
-    Constraint,
-    TriggerLogic,
-)
 
 __all__ = [
-    # Main dependency manager
-    'DependencyManager',
-
+    # Main orchestrator
+    "DependencyManager",
     # Engines
-    'CalculationEngine',
-    'GenerationEngine',
-
+    "CalculationEngine",
+    "GenerationEngine",
     # Constraint system
-    'ConstraintManager',
-    'Constraint',
-    'TriggerLogic',
+    "ConstraintManager",
+    "Constraint",
+    "TriggerLogic",
 ]

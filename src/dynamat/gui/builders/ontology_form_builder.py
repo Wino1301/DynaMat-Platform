@@ -229,7 +229,7 @@ class OntologyFormBuilder:
             default-probe.
         """
         try:
-            from ..dependencies.dependency_manager import DependencyManager
+            from ..dependencies import DependencyManager
 
             self.dependency_manager = DependencyManager(self.ontology_manager, config_path)
             logger.info("Constraint-based dependency manager initialized")
