@@ -230,11 +230,16 @@ def value_matches_single(
             and NamespaceManager.looks_like_uri(expected_str)
             and NamespaceManager.looks_like_uri(value_str)
         ):
-            try:
-                if is_instance_of_class(ontology_graph, value_str, expected_str):
-                    matched_via = "class membership"
-            except Exception as e:
-                logger.debug(f"    Class membership check skipped: {e}")
+            # No try/except here: is_instance_of_class handles
+            # operational graph errors internally (logs warning,
+            # returns False) and deliberately re-raises programming
+            # bugs (SyntaxError / TypeError / ValueError) so they
+            # surface in _evaluate_constraint's outer handler with
+            # full traceback.  Catching them here would silently
+            # demote those bugs to "no class match" — the
+            # anti-pattern Commit P fixed at the source.
+            if is_instance_of_class(ontology_graph, value_str, expected_str):
+                matched_via = "class membership"
 
     if matched_via is not None:
         logger.debug(f"    Match ({matched_via}): '{value_str}' == '{expected_str}'")
