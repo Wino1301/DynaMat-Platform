@@ -1,31 +1,66 @@
 """
-DynaMat Platform - Condition Evaluator
+Match trigger values against constraint ``gui:whenValue`` patterns.
 
-Pure functions for matching trigger values against constraint
-``when_values`` patterns.  Extracted from :mod:`dependency_manager`
-so the matching logic can be tested in isolation and the orchestrator
-itself stays focused on lifecycle (signal wiring, action dispatch,
-statistics).
+Role
+----
+Pure-function backend for :meth:`DependencyManager._evaluate_condition`.
+Implements the four trigger-pattern shapes a ``gui:Constraint`` can
+declare, plus the underlying value-matching primitives (exact /
+local-name / case-insensitive / class-membership) and the
+``gui:anyValue`` / ``gui:noValue`` special cases.  Lives outside
+:class:`DependencyManager` so the matching logic can be unit-tested
+in isolation and the orchestrator stays focused on lifecycle (signal
+wiring, action dispatch, statistics).
 
+Ontology Terms
+--------------
+- ``gui:Constraint`` — root class whose ``gui:triggerLogic`` /
+  ``gui:whenValue`` shape determines which pattern fires.
+- ``gui:triggerLogic`` — gate (ANY / ALL / XOR) consumed by
+  :func:`_apply_logic_gate`.
+- ``gui:whenValue`` — expected value list compared against current
+  trigger widget values.
+- ``gui:anyValue`` — special sentinel matching any non-empty trigger
+  value.
+- ``gui:noValue`` — special sentinel matching empty / cleared trigger
+  values.
+- ``rdf:type``, ``rdfs:subClassOf`` — walked by
+  :func:`is_instance_of_class` for class-membership comparisons.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.dependencies.dependency_manager` — sole runtime
+  consumer; threads its loaded ontology graph into
+  :func:`evaluate_condition`.
+- :mod:`dynamat.gui.dependencies.constraint_manager` — supplies the
+  :class:`TriggerLogic` enum.
+- :mod:`dynamat.ontology.core` — :class:`NamespaceManager` for
+  local-name extraction.
+
+Notes
+-----
 The four matching patterns supported by :func:`evaluate_condition`
 match the original behaviour of
 ``DependencyManager._evaluate_condition``:
 
-1. **Single trigger, multiple ``when_values``** — match if the trigger
-   equals ANY (or ALL / XOR) of the expected values.
+1. **Single trigger, multiple ``when_values``** — match if the
+   trigger equals ANY (or ALL / XOR) of the expected values.
 2. **Multiple triggers, single ``when_value``** — match if ALL (or
    ANY / XOR) triggers equal the value.
-3. **Parallel matching** — equal counts of triggers and ``when_values``;
-   pair-wise compare with the requested gate.
+3. **Equal counts (parallel or 1-to-1)** — pair-wise compare with
+   the requested gate.  The 1-trigger / 1-value case is the
+   simplest instance of this shape.
 4. **Mismatched counts** — fall back to "any trigger matches any
    when_value" with the requested gate.
 
-All four patterns route through the shared :func:`_apply_logic_gate`
-helper, replacing four copy-pasted gate dispatches in the original.
+All four route through the shared :func:`_apply_logic_gate` helper,
+replacing four copy-pasted gate dispatches in the original.
 """
 
+from __future__ import annotations
+
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from rdflib import Graph, URIRef
 
@@ -41,17 +76,28 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 
 def _apply_logic_gate(
-    matches: List[bool],
-    trigger_logic: Optional[TriggerLogic],
+    matches: list[bool],
+    trigger_logic: TriggerLogic | None,
     *,
     default_gate: TriggerLogic,
 ) -> bool:
     """Apply ANY / ALL / XOR gate to a list of per-pattern match results.
 
-    *default_gate* is used when ``trigger_logic`` is None.  Each pattern
-    in :func:`evaluate_condition` carries its own sensible default
-    (single-trigger-multi-value defaults to ANY; everything else
-    defaults to ALL).
+    Parameters
+    ----------
+    matches : list[bool]
+        Per-pattern match outcomes assembled by the caller.
+    trigger_logic : TriggerLogic or None
+        Explicit gate from the constraint; ``None`` defers to
+        *default_gate*.
+    default_gate : TriggerLogic
+        Pattern-specific fallback (single-trigger-multi-value
+        defaults to ``ANY``; everything else defaults to ``ALL``).
+
+    Returns
+    -------
+    bool
+        ``True`` when the chosen gate is satisfied by *matches*.
     """
     logic = trigger_logic or default_gate
     if logic == TriggerLogic.ANY:
@@ -68,10 +114,25 @@ def _apply_logic_gate(
 # ============================================================================
 
 def is_instance_of_class(graph: Graph, instance_uri: str, class_uri: str) -> bool:
-    """Return True if *instance_uri* is a member of *class_uri* in *graph*.
+    """Return ``True`` if *instance_uri* is a member of *class_uri*.
 
     Walks ``rdf:type/rdfs:subClassOf*`` so subclass instances are
-    recognised.  Returns False on any query exception (logged).
+    recognised.  Returns ``False`` on any query exception (logged).
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Ontology graph holding the type / subclass triples.
+    instance_uri : str
+        Full URI of the candidate instance.
+    class_uri : str
+        Full URI of the class to test membership against.
+
+    Returns
+    -------
+    bool
+        ``True`` on positive ASK answer, ``False`` on negative answer
+        or any query error.
     """
     query = """
     ASK {
@@ -86,7 +147,9 @@ def is_instance_of_class(graph: Graph, instance_uri: str, class_uri: str) -> boo
                 "class": URIRef(class_uri),
             },
         )
-        return bool(result)
+        # Explicit ASK semantics — `bool(result)` happens to work but
+        # depends on rdflib internals; .askAnswer is the documented attr.
+        return bool(result.askAnswer)
     except Exception as e:
         logger.error(f"Class membership check failed: {e}")
         return False
@@ -95,68 +158,98 @@ def is_instance_of_class(graph: Graph, instance_uri: str, class_uri: str) -> boo
 def value_matches_single(
     value: Any,
     expected_str: str,
-    ontology_graph: Optional[Graph] = None,
+    ontology_graph: Graph | None = None,
 ) -> bool:
     """Match a single (non-list) *value* against *expected_str*.
 
-    Compared in this order: exact string match, local-name equality
-    (URIs only), case-insensitive string match, then class-membership
-    check (only when both look like URIs and *ontology_graph* is
-    provided).
+    Strategies tried in order: exact string match, local-name
+    equality (URIs only), case-insensitive string match, then
+    class-membership check (only when both look like URIs and
+    *ontology_graph* is provided).
+
+    A single debug log per call records the outcome — either the
+    successful strategy or "no match" — instead of one log per
+    strategy attempt.
+
+    Parameters
+    ----------
+    value : Any
+        Current widget value (typically str, may be other primitive).
+    expected_str : str
+        Expected value from ``gui:whenValue`` (URI or literal).
+    ontology_graph : rdflib.Graph or None, optional
+        Graph used for the class-membership fallback.  When ``None``,
+        that strategy is skipped.
+
+    Returns
+    -------
+    bool
+        ``True`` when any strategy matches, ``False`` otherwise.
     """
     if not value:
         return False
     value_str = str(value).strip()
 
+    matched_via: str | None = None
+
     if value_str == expected_str:
-        logger.debug(f"    Match (exact): '{value_str}' == '{expected_str}'")
+        matched_via = "exact"
+    else:
+        value_local = NamespaceManager.extract_local_name(value_str)
+        expected_local = NamespaceManager.extract_local_name(expected_str)
+        if value_local and value_local == expected_local:
+            matched_via = "local"
+        elif value_str.lower() == expected_str.lower():
+            matched_via = "case-insensitive"
+        elif (
+            ontology_graph is not None
+            and ('#' in expected_str or '/' in expected_str)
+            and ('#' in value_str or '/' in value_str)
+        ):
+            try:
+                if is_instance_of_class(ontology_graph, value_str, expected_str):
+                    matched_via = "class membership"
+            except Exception as e:
+                logger.debug(f"    Class membership check skipped: {e}")
+
+    if matched_via is not None:
+        logger.debug(f"    Match ({matched_via}): '{value_str}' == '{expected_str}'")
         return True
 
-    value_local = NamespaceManager.extract_local_name(value_str)
-    expected_local = NamespaceManager.extract_local_name(expected_str)
-    if value_local and value_local == expected_local:
-        logger.debug(f"    Match (local): '{value_local}' == '{expected_local}'")
-        return True
-
-    if value_str.lower() == expected_str.lower():
-        logger.debug(f"    Match (case-insensitive): '{value_str}' == '{expected_str}'")
-        return True
-
-    # Class membership check — only when both look like URIs and we have a graph
-    if (
-        ontology_graph is not None
-        and ('#' in expected_str or '/' in expected_str)
-        and ('#' in value_str or '/' in value_str)
-    ):
-        try:
-            if is_instance_of_class(ontology_graph, value_str, expected_str):
-                logger.debug(
-                    f"    Match (class membership): '{value_str}' is instance of '{expected_str}'"
-                )
-                return True
-        except Exception as e:
-            logger.debug(f"    Class membership check skipped: {e}")
-
-    logger.debug(
-        f"    No match: '{value_str}' != '{expected_str}' "
-        f"(locals: '{value_local}' vs '{expected_local}')"
-    )
+    logger.debug(f"    No match: '{value_str}' != '{expected_str}'")
     return False
 
 
 def value_matches(
     value: Any,
     expected: str,
-    ontology_graph: Optional[Graph] = None,
+    ontology_graph: Graph | None = None,
 ) -> bool:
     """Match *value* against *expected*, handling list values and special cases.
 
-    Supports:
-      - List values (multi-select widgets) — matches if ANY item matches.
-      - ``gui:anyValue`` — matches any non-None / non-empty value.
-      - ``gui:noValue`` — matches when value is None / empty / [].
-      - All comparisons documented on :func:`value_matches_single` for
-        non-list inputs.
+    Special cases handled before strategy dispatch:
+
+    - List values (multi-select widgets) — matches if ANY item
+      matches.
+    - ``gui:anyValue`` — matches any non-None / non-empty value.
+    - ``gui:noValue`` — matches when value is ``None`` / empty / ``[]``.
+
+    All other comparisons delegate to :func:`value_matches_single`.
+
+    Parameters
+    ----------
+    value : Any
+        Current widget value (str, list, or other primitive).
+    expected : str
+        Expected value or sentinel from ``gui:whenValue``.
+    ontology_graph : rdflib.Graph or None, optional
+        Graph used for the class-membership fallback inside
+        :func:`value_matches_single`.
+
+    Returns
+    -------
+    bool
+        ``True`` on match, ``False`` otherwise.
     """
     expected_str = str(expected).strip() if expected else ""
 
@@ -198,26 +291,32 @@ def value_matches(
 # ============================================================================
 
 def evaluate_condition(
-    trigger_values: Dict[str, Any],
-    when_values: List[str],
-    trigger_logic: Optional[TriggerLogic],
-    ontology_graph: Optional[Graph] = None,
+    trigger_values: dict[str, Any],
+    when_values: list[str],
+    trigger_logic: TriggerLogic | None,
+    ontology_graph: Graph | None = None,
 ) -> bool:
     """Evaluate whether a constraint's trigger condition is met.
 
-    Handles four trigger-pattern shapes — see module docstring.
+    Handles four trigger-pattern shapes — see module ``Notes``.
 
     Parameters
     ----------
-    trigger_values : dict
+    trigger_values : dict[str, Any]
         Mapping of trigger property URI to current widget value.
-    when_values : list of str
+    when_values : list[str]
         Expected values declared on the constraint (URIs or literals).
     trigger_logic : TriggerLogic or None
-        Logic gate (ANY / ALL / XOR); None defers to each pattern's
-        sensible default.
-    ontology_graph : rdflib.Graph or None
-        Used for class-membership comparisons; pass None to skip.
+        Logic gate (ANY / ALL / XOR); ``None`` defers to each
+        pattern's sensible default.
+    ontology_graph : rdflib.Graph or None, optional
+        Used for class-membership comparisons inside
+        :func:`value_matches_single`; pass ``None`` to skip.
+
+    Returns
+    -------
+    bool
+        ``True`` when the constraint's trigger condition is met.
     """
     if not trigger_values:
         return False
@@ -241,7 +340,9 @@ def evaluate_condition(
         matches = [value_matches(v, when_value, ontology_graph) for v in trigger_values.values()]
         return _apply_logic_gate(matches, trigger_logic, default_gate=TriggerLogic.ALL)
 
-    # Pattern 3: Parallel matching
+    # Pattern 3: Equal counts — parallel pair-wise matching.
+    # The 1-trigger / 1-value case is the simplest instance of this shape
+    # (Patterns 1 and 2 require strict inequality on the other side).
     if num_triggers == num_when_values:
         matches = [
             value_matches(v, when_values[i], ontology_graph)
