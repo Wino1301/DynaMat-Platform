@@ -1,42 +1,139 @@
 """
-DynaMat Platform - Specimen Form Widget (Refactored)
-Simplified form widget using new builders architecture
+Ontology-driven specimen form — primary "New / Edit Specimen" surface.
+
+Role
+----
+The application's main specimen editing widget. Composes
+:class:`OntologyFormBuilder` to render every property of
+``dyn:Specimen`` as a labelled, grouped, validated form; routes saves
+through :class:`InstanceWriter` (with QUDT unit conversion and
+write-time SHACL validation); routes "Load Existing" through
+:class:`EntitySelectorDialog` against an
+:class:`InstanceQueryBuilder` index of every TTL under
+``Config.SPECIMENS_DIR``. Stamps creation / modification metadata
+(``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` /
+``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate`` /
+``dyn:hasAppVersion``) on every save, preserving original creation
+provenance when editing.
+
+Output goes to
+``user_data/specimens/<SpecimenID>/<SpecimenID>_specimen.ttl`` with
+sibling ``raw/`` and ``processed/`` subdirectories created only after
+validation passes.
+
+Ontology Terms
+--------------
+- ``dyn:Specimen`` — target class
+- ``dyn:hasSpecimenID`` — primary identifier; drives output path
+- ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasModifiedBy``
+  / ``dyn:hasModifiedDate`` / ``dyn:hasAppVersion`` — provenance
+  metadata stamped on save
+- ``rdfs:label`` — display label for selector cells
+- ``gui:hasSelectorRole`` — drives the "Load Existing" dialog's
+  column / filter / detail split
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.builders.ontology_form_builder` — supplies
+  :class:`OntologyFormBuilder`
+- :mod:`dynamat.gui.parsers.instance_writer` — supplies
+  :class:`InstanceWriter`
+- :mod:`dynamat.gui.widgets.base.entity_selector` — supplies the
+  modal picker for "Load Existing"
+- :mod:`dynamat.gui.widgets.validation_results_dialog` — surfaces
+  SHACL outcomes
 """
 
 import logging
-from typing import Dict, Any, Optional
 from pathlib import Path
+from typing import Any, Dict, Optional
 
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
-    QLabel, QMessageBox, QFrame, QProgressBar, QScrollArea,
-    QToolBar, QSizePolicy, QDialog
-)
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QFont, QAction
+from PyQt6.QtGui import QAction
+from PyQt6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
 
+from ....config import config
 from ....ontology import OntologyManager
 from ....ontology.qudt import QUDTManager
 from ....ontology.query import InstanceQueryBuilder
-from ...builders import OntologyFormBuilder, LayoutStyle
-from ...parsers import InstanceWriter
-from ...widgets.validation_results_dialog import ValidationResultsDialog
-from ...widgets.base.entity_selector import EntitySelectorConfig, EntitySelectorDialog
+from ...builders import LayoutStyle, OntologyFormBuilder
 from ...core.form_validator import ValidationResult
-from ....config import config
+from ...parsers import InstanceWriter
+from ...widgets.base.entity_selector import (
+    EntitySelectorConfig,
+    EntitySelectorDialog,
+)
+from ...widgets.validation_results_dialog import ValidationResultsDialog
 
 logger = logging.getLogger(__name__)
 
 
 class SpecimenFormWidget(QWidget):
     """
-    Simplified specimen form widget using the new builders architecture.
-    
-    Features:
-    - Auto-generated form from ontology definitions
-    - Data validation
-    - Save/load specimen instances
-    - Much cleaner implementation using specialized components
+    Top-level "New / Edit Specimen" widget.
+
+    Generates the entire form from ontology metadata via
+    :class:`OntologyFormBuilder`, with toolbar actions for New / Load
+    Existing / Validate / Save. Saves to the per-specimen TTL file
+    under ``Config.SPECIMENS_DIR`` after running QUDT unit conversion
+    and SHACL validation; the validation outcome is surfaced via
+    :class:`ValidationResultsDialog`.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Active ontology manager; consumed for class metadata, the form
+        builder, and the instance index.
+    main_window : QMainWindow or None, optional
+        Parent main window. Used to read the active user via
+        ``main_window.get_current_user()`` for the
+        ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` stamps.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    ontology_manager : OntologyManager
+        The active manager.
+    qudt_manager : QUDTManager or None
+        Instantiated lazily; ``None`` when QUDT load fails.
+    form_builder : OntologyFormBuilder
+        Builder instance with dependencies pre-enabled.
+    instance_writer : InstanceWriter
+        Writer that performs unit conversion + SHACL validation on save.
+    instance_query_builder : InstanceQueryBuilder
+        SPARQL index over existing specimens; rebuilt on save.
+    current_specimen_uri : str or None
+        URI of the currently loaded specimen (or ``None`` for new forms).
+    is_modified : bool
+        Tracks unsaved changes for the "discard?" confirmation prompts.
+    original_data : dict
+        Snapshot of form data captured after each successful save /
+        load; used to detect modifications.
+    specimen_saved : pyqtSignal[dict]
+        Emitted with the saved form-data dict after a successful save.
+    specimen_loaded : pyqtSignal[dict]
+        Emitted with the loaded data after "Load Existing".
+    validation_error : pyqtSignal[str]
+        Emitted with a human-readable summary when client-side
+        validation fails.
+    form_changed : pyqtSignal
+        Reserved hook for downstream change tracking (currently
+        emitted by widget factories on field updates).
+
+    See Also
+    --------
+    IndividualManagerWidget : Sibling form for non-specimen catalog
+        individuals.
     """
     
     # Signals

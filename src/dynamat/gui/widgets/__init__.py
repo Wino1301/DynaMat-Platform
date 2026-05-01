@@ -39,7 +39,7 @@ Related Modules
 """
 
 # Form widgets
-from .forms.specimen_form import SpecimenFormWidget
+from .forms import IndividualManagerWidget, SpecimenFormWidget
 
 # Base widgets
 from .base.quantity_value_widget import QuantityValueWidget
@@ -65,6 +65,7 @@ from . import base, forms, plotting, shpb
 __all__ = [
     # Form widgets
     "SpecimenFormWidget",
+    "IndividualManagerWidget",
 
     # Base widgets
     "QuantityValueWidget",

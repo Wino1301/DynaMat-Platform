@@ -1,0 +1,93 @@
+# Forms
+
+Ontology-driven instance forms — specimens and catalog individuals.
+
+## Role in the Platform
+
+The platform's two top-level form widgets:
+
+- `SpecimenFormWidget` — full-screen "New / Edit Specimen" surface; the workhorse data-entry view for `dyn:Specimen` instances
+- `IndividualManagerWidget` — generic catalog-individual editor for any class returned by `OntologyManager.get_classes_with_individuals()` (Materials, Users, Equipment, etc.)
+
+Both compose the same `OntologyFormBuilder` from `gui/builders/`: every form is generated from the target class's ontology metadata (`gui:hasFormGroup` for grouping, `gui:hasDisplayOrder` for ordering, `rdfs:range` for widget type), not from hand-rolled UI code. Save flows route through the RDF writer pipeline (`gui/parsers/`); load flows route through `InstanceQueryBuilder`.
+
+The Phase 5 SHPB migration will further refactor `SpecimenFormWidget` to wrap a shared `SpecimenSelectionPage` (under `analysis/shared/`) for the "Load Existing" flow rather than instantiating `EntitySelectorDialog` directly. Until then both forms expose their own toolbars and dialogs.
+
+## Ontology Terms Used
+
+Classes:
+- `dyn:Specimen` — target class for `SpecimenFormWidget`
+- `dyn:User` / `dyn:Material` / `dyn:IncidentBar` (and any other catalog class) — typical targets for `IndividualManagerWidget`
+
+Properties:
+- `dyn:hasSpecimenID` — primary identifier; drives the per-specimen output path
+- `dyn:hasName` / `dyn:hasMaterialCode` / `dyn:hasFirstName` / `dyn:hasLastName` — drive URI generation in `IndividualManagerWidget`
+- `dyn:hasCreatedBy` / `dyn:hasCreatedDate` / `dyn:hasModifiedBy` / `dyn:hasModifiedDate` / `dyn:hasAppVersion` — provenance metadata stamped on every specimen save
+- `rdfs:label` — fallback URI-generation input + display label in selectors
+- `gui:hasFormGroup` / `gui:hasDisplayOrder` / `gui:hasSelectorRole` — drive form layout and the "Load Existing" picker
+
+## Public API
+
+- `SpecimenFormWidget` — full-screen specimen editor with toolbar actions for New / Load Existing / Validate / Save
+- `IndividualManagerWidget` — generic catalog-individual editor with class selector + New / Load Existing / Save / Delete toolbar
+
+Re-exported through `dynamat.gui.widgets` (top-level convenience).
+
+## Usage
+
+```python
+from dynamat.ontology import OntologyManager
+from dynamat.gui.widgets.forms import (
+    SpecimenFormWidget, IndividualManagerWidget,
+)
+
+om = OntologyManager()
+
+# Specimen creation / editing
+specimen_form = SpecimenFormWidget(om, main_window=main_window)
+specimen_form.specimen_saved.connect(on_specimen_saved)
+specimen_form.specimen_loaded.connect(on_specimen_loaded)
+layout.addWidget(specimen_form)
+
+# Catalog-individual editor (Materials, Users, Equipment, …)
+individual_manager = IndividualManagerWidget(om, main_window=main_window)
+individual_manager.individual_saved.connect(on_individual_saved)
+individual_manager.ontology_reloaded.connect(refresh_dropdowns)
+layout.addWidget(individual_manager)
+```
+
+Saved files land at:
+
+- Specimens: `{Config.SPECIMENS_DIR}/{SpecimenID}/{SpecimenID}_specimen.ttl` with sibling `raw/` and `processed/` subdirectories created only after validation passes
+- Catalog individuals: `{Config.USER_INDIVIDUALS_DIR}/{class_name}_individuals.ttl` (one file per class; new individuals append)
+
+## Dependencies
+
+- **Upstream**:
+  - `PyQt6` — Qt 6 widgets
+  - `dynamat.ontology` — `OntologyManager`, `domain_queries`, `qudt`
+  - `dynamat.ontology.query.instance_query` — `InstanceQueryBuilder` for the specimen index
+  - `dynamat.gui.builders` — `OntologyFormBuilder` consumed by both forms
+  - `dynamat.gui.parsers` — `InstanceWriter` (specimens) + `IndividualWriter` (catalog individuals)
+  - `dynamat.gui.widgets.base.entity_selector` — modal picker for "Load Existing"
+  - `dynamat.gui.widgets.validation_results_dialog` — surfaces SHACL outcomes
+  - `dynamat.config` — `Config.SPECIMENS_DIR`, `Config.USER_INDIVIDUALS_DIR`, `Config.VERSION`
+- **Downstream**:
+  - `main.py` — wires both widgets into the main window
+  - Notebook code paths that embed `SpecimenFormWidget`
+
+## Notes / Gotchas
+
+- **Specimen subdirectories are created after validation passes.** `_compute_specimen_output_path` returns the path without creating folders; `InstanceWriter.write_instance` creates the main folder; the `raw/` and `processed/` siblings are created only on a successful save. Stops orphaned empty directories accumulating when validation fails.
+- **Provenance metadata is stamped automatically.** New specimen saves get `dyn:hasCreatedBy` / `dyn:hasCreatedDate` / `dyn:hasAppVersion`. Edit saves preserve original creation metadata (loaded from the existing TTL) and add `dyn:hasModifiedBy` / `dyn:hasModifiedDate`. Failure to read existing metadata falls back to treating the save as new.
+- **Loading toggles a special form-builder mode.** `set_form_data` enables "loading mode" automatically so generation constraints don't overwrite the loaded specimen ID; visibility and calculation constraints still run normally so the form reflows correctly. After load, the original-data snapshot is replaced for modification tracking.
+- **`IndividualManagerWidget` triggers a full ontology reload after every save.** Necessary so the new individual appears in dropdowns elsewhere; expensive on large ontologies. Future opportunity to do an incremental graph patch instead.
+- **URI generation is best-effort.** `IndividualManagerWidget._generate_individual_uri` falls through five strategies before resorting to a timestamp. Callers wanting deterministic URIs should fill `dyn:hasName` or the class-specific code property.
+- **Logging:** enable debug visibility with `logging.getLogger("dynamat.gui.widgets.forms").setLevel(logging.DEBUG)`.
+
+## See Also
+
+- `src/dynamat/gui/widgets/base/entity_selector/README.md` — the modal picker used by `SpecimenFormWidget` for "Load Existing"
+- `src/dynamat/gui/builders/README.md` — the form builder that drives both widgets
+- `src/dynamat/gui/parsers/README.md` — the RDF writer pipeline
+- `memory/project_widgets_refactor_plan.md` — refactor plan; Phase 4 covers this module's docs

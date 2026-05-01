@@ -33,6 +33,7 @@ Chrome (root level):
 
 Forms:
 - `SpecimenFormWidget` — ontology-driven specimen instance form (re-exported from `forms.specimen_form`)
+- `IndividualManagerWidget` — generic catalog-individual editor (re-exported from `forms.individual_manager`)
 
 Base primitives (re-exported):
 - `QuantityValueWidget` — numeric input with unit dropdown, builds `qudt:QuantityValue` BNodes
