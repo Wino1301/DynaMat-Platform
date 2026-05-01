@@ -66,6 +66,20 @@ _SHPB_CLASS_URI = f"{DYN_NS}SHPBCompression"
 
 
 class RawDataPage(BaseSHPBPage):
+    # KG-bridge slot declarations. Reads the specimen URI; writes the raw
+    # DataSeries set, DAQ configs, gauge mapping, and sampling interval.
+    REQUIRES: tuple[str, ...] = (
+        "dyn:performedOn",
+    )
+    PROVIDES: tuple[str, ...] = (
+        "dyn:hasDataSeries",
+        "dyn:hasIncidentDAQConfig",
+        "dyn:hasTransmissionDAQConfig",
+        "dyn:hasIncidentStrainGauge",
+        "dyn:hasTransmissionStrainGauge",
+        "dyn:hasSamplingInterval",
+    )
+
     """Raw data loading page for SHPB analysis.
 
     Delegates all file loading, column mapping, and preview to

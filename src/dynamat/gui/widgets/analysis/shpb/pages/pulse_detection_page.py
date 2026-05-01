@@ -55,6 +55,20 @@ from ..constants import DYN_NS
 
 
 class PulseDetectionPage(BaseSHPBPage):
+    # KG-bridge slot declarations. Reads raw data + equipment; writes the
+    # three named DetectionParams link properties (reflected only for
+    # non-elastic tests — see the conditional shape constraint
+    # ReflectedDetectionRequiredConstraint in shpb_compression_shapes.ttl).
+    REQUIRES: tuple[str, ...] = (
+        "dyn:hasDataSeries",
+        "dyn:hasIncidentBar",
+    )
+    PROVIDES: tuple[str, ...] = (
+        "dyn:hasIncidentDetectionParams",
+        "dyn:hasTransmittedDetectionParams",
+        "dyn:hasReflectedDetectionParams",
+    )
+
     """Pulse detection page for SHPB analysis.
 
     Features:

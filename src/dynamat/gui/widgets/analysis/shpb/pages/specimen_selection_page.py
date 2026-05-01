@@ -53,6 +53,15 @@ _ELASTIC_URI_PREFIX = f"{DYN_NS}ELASTIC_"
 
 
 class SpecimenSelectionPage(BaseSHPBPage):
+    # KG-bridge slot declarations for the Phase 0 wizard composer.
+    # Pathway pivot: requires nothing, provides the specimen ref + test type
+    # (the test-type choice between SHPBCompression and ElasticTest).
+    REQUIRES: tuple[str, ...] = ()
+    PROVIDES: tuple[str, ...] = (
+        "dyn:performedOn",
+        "dyn:hasTestType",
+    )
+
     """Specimen selection page for SHPB analysis.
 
     Uses EntitySelectorWidget for:

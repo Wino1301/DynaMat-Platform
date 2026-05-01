@@ -72,6 +72,26 @@ SHPB_COMPRESSION_URI = f"{DYN_NS}SHPBCompression"
 
 
 class ExportPage(BaseSHPBPage):
+    # KG-bridge slot declarations. Reads everything from prior pages —
+    # listed below as the contract the page assembles into the final TTL.
+    # Provides the override flag plus (for elastic) the calibration cert link.
+    REQUIRES: tuple[str, ...] = (
+        "dyn:performedOn",
+        "dyn:hasIncidentBar",
+        "dyn:hasTransmissionBar",
+        "dyn:hasStrikerBar",
+        "dyn:hasDataSeries",
+        "dyn:hasIncidentDetectionParams",
+        "dyn:hasTransmittedDetectionParams",
+        "dyn:hasSegmentationParams",
+        "dyn:hasAlignmentParams",
+        "dyn:hasScienceTrustCard",
+    )
+    PROVIDES: tuple[str, ...] = (
+        "dyn:isAssessmentOverridden",
+        "dyn:hasCalibrationCertificate",
+    )
+
     """Export page for SHPB analysis.
 
     Layout (top → bottom inside scroll):

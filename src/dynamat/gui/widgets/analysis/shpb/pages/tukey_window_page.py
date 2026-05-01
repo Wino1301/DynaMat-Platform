@@ -49,6 +49,17 @@ from ..constants import DYN_NS
 
 
 class TukeyWindowPage(BaseSHPBPage):
+    # KG-bridge slot declarations. Reads the segmentation output (windows
+    # to taper); writes the Tukey alpha + window length directly on the
+    # test instance (these are not sub-instance properties).
+    REQUIRES: tuple[str, ...] = (
+        "dyn:hasSegmentationParams",
+    )
+    PROVIDES: tuple[str, ...] = (
+        "dyn:hasTukeyAlpha",
+        "dyn:hasTukeyWindowLength",
+    )
+
     """Tukey window application page for SHPB analysis.
 
     Features:

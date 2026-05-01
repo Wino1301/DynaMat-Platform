@@ -71,6 +71,28 @@ logger = logging.getLogger(__name__)
 
 
 class EquipmentPage(BaseSHPBPage):
+    # KG-bridge slot declarations. Reads the specimen + raw data; writes
+    # every equipment ref plus the auto-computed pulse characteristics.
+    REQUIRES: tuple[str, ...] = (
+        "dyn:performedOn",
+        "dyn:hasDataSeries",
+    )
+    PROVIDES: tuple[str, ...] = (
+        "dyn:hasIncidentBar",
+        "dyn:hasTransmissionBar",
+        "dyn:hasStrikerBar",
+        "dyn:hasIncidentStrainGauge",
+        "dyn:hasTransmissionStrainGauge",
+        "dyn:hasMomentumTrap",
+        "dyn:hasPulseShaper",
+        "dyn:hasStrikerVelocity",
+        "dyn:hasStrikerLaunchPressure",
+        "dyn:hasPulseDuration",
+        "dyn:hasPulseLength",
+        "dyn:hasPulseStrainAmplitude",
+        "dyn:hasPulseStressAmplitude",
+    )
+
     """Equipment configuration page for SHPB analysis (ontology-driven).
 
     Features:

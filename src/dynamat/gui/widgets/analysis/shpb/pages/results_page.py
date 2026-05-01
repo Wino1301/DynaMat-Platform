@@ -89,6 +89,20 @@ def _tier_color(tier: str) -> str:
 
 
 class ResultsPage(BaseSHPBPage):
+    # KG-bridge slot declarations. Reads alignment + every property
+    # needed by StressStrainCalculator; writes the processed DataSeries
+    # set + the ScienceTrustCard link.
+    REQUIRES: tuple[str, ...] = (
+        "dyn:hasAlignmentParams",
+        "dyn:hasIncidentBar",
+        "dyn:hasTransmissionBar",
+        "dyn:performedOn",
+    )
+    PROVIDES: tuple[str, ...] = (
+        "dyn:hasDataSeries",
+        "dyn:hasScienceTrustCard",
+    )
+
     """Results calculation page for SHPB analysis.
 
     Features:

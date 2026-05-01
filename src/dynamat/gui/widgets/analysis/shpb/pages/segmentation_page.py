@@ -52,6 +52,16 @@ class SegmentationPage(BaseSHPBPage):
     - Visualize centered segments
     """
 
+    # KG-bridge slot declarations. Reads detection results; writes the
+    # SegmentationParams sub-instance link.
+    REQUIRES: tuple[str, ...] = (
+        "dyn:hasIncidentDetectionParams",
+        "dyn:hasTransmittedDetectionParams",
+    )
+    PROVIDES: tuple[str, ...] = (
+        "dyn:hasSegmentationParams",
+    )
+
     _state_form_field = 'segmentation_form_data'
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):

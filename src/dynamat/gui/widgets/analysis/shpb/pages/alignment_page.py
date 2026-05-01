@@ -73,6 +73,18 @@ class _TextWidgetLogHandler(logging.Handler):
 
 
 class AlignmentPage(BaseSHPBPage):
+    # KG-bridge slot declarations. Reads segmentation output + bar
+    # properties (wave speed, length); writes the AlignmentParams sub-
+    # instance link plus the resulting shift values on the test instance.
+    REQUIRES: tuple[str, ...] = (
+        "dyn:hasSegmentationParams",
+        "dyn:hasIncidentBar",
+        "dyn:hasTransmissionBar",
+    )
+    PROVIDES: tuple[str, ...] = (
+        "dyn:hasAlignmentParams",
+    )
+
     """Pulse alignment page for SHPB analysis.
 
     Features:
