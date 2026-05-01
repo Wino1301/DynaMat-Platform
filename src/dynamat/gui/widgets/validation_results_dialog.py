@@ -1,36 +1,97 @@
 """
-DynaMat Platform - Validation Results Dialog
-Displays SHACL validation results with severity-based UI
+Modal dialog presenting SHACL validation results to the user at save time.
+
+Role
+----
+The legacy save-gate dialog used by the form-based writers in
+:mod:`dynamat.gui.parsers.instance_writer`. Renders a structured
+:class:`ValidationResult` with one section per ``sh:severity`` level
+(``sh:Violation`` blocks save, ``sh:Warning`` warns, ``sh:Info`` informs)
+and exposes a "Save Anyway" button only when no violations are present.
+
+The newer wizard pipeline routes through
+:class:`dynamat.gui.widgets.analysis.shared.input_contract.InputContract`
+and its structured :class:`ValidationReport` instead; this dialog
+remains in service for the form-based code paths that have not yet
+migrated to the wizard model.
+
+Ontology Terms
+--------------
+- ``sh:Violation`` / ``sh:Warning`` / ``sh:Info`` — SHACL severity
+  terms that drive section grouping and button visibility
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.core` — supplies :class:`ValidationResult`,
+  :class:`ValidationIssue`, :class:`ValidationSeverity`
+- :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — wizard-
+  era replacement that produces the structurally-equivalent
+  :class:`ValidationReport`
 """
 
 import logging
 from typing import List
 
-from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QPushButton,
-    QLabel, QScrollArea, QWidget, QFrame, QTextEdit,
-    QGroupBox, QSizePolicy
-)
 from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QFont, QColor, QPalette
+from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ..core import ValidationResult, ValidationIssue, ValidationSeverity
+from ..core import ValidationIssue, ValidationResult
 
 logger = logging.getLogger(__name__)
 
 
+_COLOR_VIOLATION = "#ff4444"
+_COLOR_WARNING = "#ffbb33"
+_COLOR_INFO = "#33b5e5"
+
+
 class ValidationResultsDialog(QDialog):
     """
-    Dialog to display SHACL validation results.
+    Modal dialog rendering a SHACL :class:`ValidationResult`.
 
-    Features:
-    - Color-coded severity levels (red=Violation, yellow=Warning, blue=Info)
-    - Expandable sections for each severity
-    - Copy to clipboard functionality
-    - "Save Anyway" button (only if no violations)
+    Builds three optional sections — Violations, Warnings, Info — each
+    coloured by severity and listing every :class:`ValidationIssue` with
+    message, property path (when present), and offending value (when
+    present). When no violations exist the dialog also offers a
+    "Save Anyway" affordance; otherwise only "Close" and "Copy All".
+
+    Parameters
+    ----------
+    validation_result : ValidationResult
+        Structured outcome from a SHACL pass — typically returned by
+        :meth:`InstanceWriter.validate` or its wizard counterpart.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    validation_result : ValidationResult
+        Held for re-use by the section builders and the clipboard
+        export.
+
+    See Also
+    --------
+    dynamat.gui.widgets.analysis.shared.InputContract :
+        Wizard-era SHACL gate producing a structurally-equivalent
+        :class:`ValidationReport`.
     """
 
-    def __init__(self, validation_result: ValidationResult, parent=None):
+    def __init__(
+        self,
+        validation_result: ValidationResult,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
 
         self.validation_result = validation_result
@@ -39,17 +100,19 @@ class ValidationResultsDialog(QDialog):
         self._setup_ui()
         self._populate_results()
 
-    def _setup_ui(self):
-        """Setup the dialog UI"""
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
+
+    def _setup_ui(self) -> None:
+        """Build the title, summary, scroll area, and button row."""
         self.setWindowTitle("Validation Results")
         self.setMinimumSize(600, 400)
         self.resize(700, 500)
 
-        # Main layout
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
 
-        # Title
         title_label = QLabel("SHACL Validation Results")
         title_font = QFont()
         title_font.setPointSize(14)
@@ -58,13 +121,11 @@ class ValidationResultsDialog(QDialog):
         title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(title_label)
 
-        # Summary
         summary_label = QLabel(self._get_summary_text())
         summary_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         summary_label.setWordWrap(True)
         layout.addWidget(summary_label)
 
-        # Scroll area for issues
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.StyledPanel)
@@ -76,96 +137,108 @@ class ValidationResultsDialog(QDialog):
         scroll.setWidget(scroll_content)
         layout.addWidget(scroll)
 
-        # Buttons
         button_layout = QHBoxLayout()
         button_layout.addStretch()
 
-        # Copy button
         copy_btn = QPushButton("Copy All")
         copy_btn.clicked.connect(self._copy_to_clipboard)
         button_layout.addWidget(copy_btn)
 
-        # Close button
         close_btn = QPushButton("Close")
         close_btn.clicked.connect(self.reject)
         button_layout.addWidget(close_btn)
 
-        # Save Anyway button (only if no violations)
         if not self.validation_result.has_blocking_issues():
             save_anyway_btn = QPushButton("Save Anyway")
             save_anyway_btn.setDefault(True)
             save_anyway_btn.clicked.connect(self.accept)
             button_layout.addWidget(save_anyway_btn)
         else:
-            # Set Close as default if violations exist
             close_btn.setDefault(True)
 
         layout.addLayout(button_layout)
 
     def _get_summary_text(self) -> str:
-        """Get summary text for the dialog"""
-        if self.validation_result.conforms and not self.validation_result.has_any_issues():
+        """
+        Build the one-line human summary shown below the title.
+
+        Returns
+        -------
+        str
+            Multi-line string with one entry per non-empty severity
+            bucket. Returns the success message when the result both
+            conforms and has no advisory issues.
+        """
+        if (
+            self.validation_result.conforms
+            and not self.validation_result.has_any_issues()
+        ):
             return "✓ Validation passed - no issues found"
 
-        parts = []
-
+        parts: list[str] = []
         if self.validation_result.violations:
-            parts.append(f"⛔ {len(self.validation_result.violations)} Violation(s) - Save Blocked")
-
+            parts.append(
+                f"⛔ {len(self.validation_result.violations)} Violation(s) - Save Blocked"
+            )
         if self.validation_result.warnings:
-            parts.append(f"⚠️ {len(self.validation_result.warnings)} Warning(s) - Can Proceed")
-
+            parts.append(
+                f"⚠️ {len(self.validation_result.warnings)} Warning(s) - Can Proceed"
+            )
         if self.validation_result.infos:
             parts.append(f"ℹ️ {len(self.validation_result.infos)} Info")
-
         return "\n".join(parts)
 
-    def _populate_results(self):
-        """Populate the results sections"""
-        # Violations section
+    def _populate_results(self) -> None:
+        """Add one section per severity bucket that has at least one issue."""
         if self.validation_result.violations:
             self._add_severity_section(
                 "Violations (Save Blocked)",
                 self.validation_result.violations,
-                "#ff4444",  # Red
-                "⛔"
+                _COLOR_VIOLATION,
+                "⛔",
             )
-
-        # Warnings section
         if self.validation_result.warnings:
             self._add_severity_section(
                 "Warnings (Can Proceed)",
                 self.validation_result.warnings,
-                "#ffbb33",  # Yellow/Orange
-                "⚠️"
+                _COLOR_WARNING,
+                "⚠️",
             )
-
-        # Info section
         if self.validation_result.infos:
             self._add_severity_section(
                 "Information",
                 self.validation_result.infos,
-                "#33b5e5",  # Blue
-                "ℹ️"
+                _COLOR_INFO,
+                "ℹ️",
             )
 
-        # Add stretch at the end
         self.scroll_layout.addStretch()
 
-    def _add_severity_section(self, title: str, issues: List[ValidationIssue],
-                              color: str, icon: str):
+    def _add_severity_section(
+        self,
+        title: str,
+        issues: List[ValidationIssue],
+        color: str,
+        icon: str,
+    ) -> None:
         """
-        Add a section for a specific severity level.
+        Append a coloured group box for one severity bucket.
 
-        Args:
-            title: Section title
-            issues: List of validation issues
-            color: Background color for the section
-            icon: Emoji icon for the severity
+        Parameters
+        ----------
+        title : str
+            Group box title (e.g. ``"Violations (Save Blocked)"``).
+        issues : list of ValidationIssue
+            Every issue to render in this group.
+        color : str
+            Hex colour used for the border, header underline, and the
+            per-issue accent stripe.
+        icon : str
+            Emoji prefixed to the group title for at-a-glance severity.
         """
-        # Create group box
         group = QGroupBox(f"{icon} {title} ({len(issues)})")
-        group.setStyleSheet(f"""
+        group.setStyleSheet(
+            f"""
             QGroupBox {{
                 font-weight: bold;
                 border: 2px solid {color};
@@ -178,11 +251,10 @@ class ValidationResultsDialog(QDialog):
                 left: 10px;
                 padding: 0 5px 0 5px;
             }}
-        """)
+            """
+        )
 
         group_layout = QVBoxLayout()
-
-        # Add each issue
         for i, issue in enumerate(issues, 1):
             issue_widget = self._create_issue_widget(issue, i, color)
             group_layout.addWidget(issue_widget)
@@ -190,116 +262,151 @@ class ValidationResultsDialog(QDialog):
         group.setLayout(group_layout)
         self.scroll_layout.addWidget(group)
 
-    def _create_issue_widget(self, issue: ValidationIssue, number: int, color: str) -> QWidget:
+    def _create_issue_widget(
+        self,
+        issue: ValidationIssue,
+        number: int,
+        color: str,
+    ) -> QWidget:
         """
-        Create widget for a single validation issue.
+        Build a single ``QFrame`` displaying one validation issue.
 
-        Args:
-            issue: Validation issue
-            number: Issue number in the list
-            color: Color for the issue
+        Parameters
+        ----------
+        issue : ValidationIssue
+            Source issue.
+        number : int
+            1-based index within the parent severity section.
+        color : str
+            Hex accent colour matching the parent section.
 
-        Returns:
-            QWidget containing the issue details
+        Returns
+        -------
+        QWidget
+            Self-contained issue widget ready to be added to the
+            section layout.
         """
         widget = QFrame()
         widget.setFrameShape(QFrame.Shape.StyledPanel)
-        widget.setStyleSheet(f"""
+        widget.setStyleSheet(
+            f"""
             QFrame {{
                 background-color: {color}20;
                 border-left: 3px solid {color};
                 border-radius: 3px;
                 padding: 5px;
             }}
-        """)
+            """
+        )
 
         layout = QVBoxLayout()
         layout.setContentsMargins(5, 5, 5, 5)
 
-        # Issue number and message
         message_label = QLabel(f"{number}. {issue.message}")
         message_label.setWordWrap(True)
-        message_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        message_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
         layout.addWidget(message_label)
 
-        # Property path (if available)
         if issue.result_path:
             prop_name = self._extract_uri_fragment(issue.result_path)
             prop_label = QLabel(f"   Property: <b>{prop_name}</b>")
             prop_label.setStyleSheet("color: #555; font-size: 9pt;")
-            prop_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            prop_label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
             layout.addWidget(prop_label)
 
-        # Value (if available)
         if issue.value:
             value_label = QLabel(f"   Value: <code>{issue.value}</code>")
             value_label.setStyleSheet("color: #555; font-size: 9pt;")
-            value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            value_label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse
+            )
             layout.addWidget(value_label)
 
         widget.setLayout(layout)
         return widget
 
-    def _extract_uri_fragment(self, uri: str) -> str:
-        """Extract the fragment/name from a URI"""
+    @staticmethod
+    def _extract_uri_fragment(uri: str) -> str:
+        """
+        Return the local-name fragment of a URI for compact display.
+
+        Parameters
+        ----------
+        uri : str
+            Full URI, e.g. ``"https://dynamat.utep.edu/ontology#hasOriginalLength"``.
+
+        Returns
+        -------
+        str
+            Substring after the last ``#`` or ``/``; the input itself
+            when neither is present.
+        """
         if "#" in uri:
             return uri.split("#")[-1]
-        elif "/" in uri:
+        if "/" in uri:
             return uri.split("/")[-1]
         return uri
 
-    def _copy_to_clipboard(self):
-        """Copy all validation results to clipboard"""
+    def _copy_to_clipboard(self) -> None:
+        """
+        Copy a plain-text version of every issue to the system clipboard.
+
+        Sections are separated by horizontal rules; each issue is one
+        block (message, property path, value).
+        """
         try:
             from PyQt6.QtGui import QGuiApplication
 
-            # Build text report
             report_lines = ["SHACL Validation Results", "=" * 50, ""]
 
-            if self.validation_result.violations:
-                report_lines.append(f"VIOLATIONS ({len(self.validation_result.violations)}) - Save Blocked:")
-                report_lines.append("-" * 50)
-                for i, issue in enumerate(self.validation_result.violations, 1):
-                    report_lines.append(f"{i}. {issue.message}")
-                    if issue.result_path:
-                        report_lines.append(f"   Property: {issue.result_path}")
-                    if issue.value:
-                        report_lines.append(f"   Value: {issue.value}")
-                    report_lines.append("")
-
-            if self.validation_result.warnings:
-                report_lines.append(f"WARNINGS ({len(self.validation_result.warnings)}) - Can Proceed:")
-                report_lines.append("-" * 50)
-                for i, issue in enumerate(self.validation_result.warnings, 1):
-                    report_lines.append(f"{i}. {issue.message}")
-                    if issue.result_path:
-                        report_lines.append(f"   Property: {issue.result_path}")
-                    if issue.value:
-                        report_lines.append(f"   Value: {issue.value}")
-                    report_lines.append("")
-
-            if self.validation_result.infos:
-                report_lines.append(f"INFORMATION ({len(self.validation_result.infos)}):")
-                report_lines.append("-" * 50)
-                for i, issue in enumerate(self.validation_result.infos, 1):
-                    report_lines.append(f"{i}. {issue.message}")
-                    if issue.result_path:
-                        report_lines.append(f"   Property: {issue.result_path}")
-                    if issue.value:
-                        report_lines.append(f"   Value: {issue.value}")
-                    report_lines.append("")
+            self._format_section(
+                report_lines,
+                f"VIOLATIONS ({len(self.validation_result.violations)}) - Save Blocked",
+                self.validation_result.violations,
+            )
+            self._format_section(
+                report_lines,
+                f"WARNINGS ({len(self.validation_result.warnings)}) - Can Proceed",
+                self.validation_result.warnings,
+            )
+            self._format_section(
+                report_lines,
+                f"INFORMATION ({len(self.validation_result.infos)})",
+                self.validation_result.infos,
+            )
 
             report_text = "\n".join(report_lines)
 
-            # Copy to clipboard
             clipboard = QGuiApplication.clipboard()
             clipboard.setText(report_text)
 
             self.logger.info("Validation results copied to clipboard")
+        except Exception as exc:
+            self.logger.error(f"Failed to copy to clipboard: {exc}")
 
-        except Exception as e:
-            self.logger.error(f"Failed to copy to clipboard: {e}")
+    @staticmethod
+    def _format_section(
+        lines: list[str],
+        title: str,
+        issues: List[ValidationIssue],
+    ) -> None:
+        """Append a plain-text severity section to the clipboard buffer."""
+        if not issues:
+            return
+        lines.append(f"{title}:")
+        lines.append("-" * 50)
+        for i, issue in enumerate(issues, 1):
+            lines.append(f"{i}. {issue.message}")
+            if issue.result_path:
+                lines.append(f"   Property: {issue.result_path}")
+            if issue.value:
+                lines.append(f"   Value: {issue.value}")
+            lines.append("")
 
     def sizeHint(self) -> QSize:
-        """Suggested size for the dialog"""
+        """Return the preferred initial size for the dialog."""
         return QSize(700, 500)

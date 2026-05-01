@@ -1,57 +1,102 @@
-"""Reusable DQV Quality-Assessment Label Gate Widget.
+"""
+Ontology-driven gate editor for DQV ``skos:Concept`` assessment labels.
 
-Ontology-driven widget that queries ``skos:Concept`` individuals used as
-``oa:hasBody`` targets on ``dqv:QualityCertificate`` BNodes.  Presents
-fitness labels (positive validations) and diagnostic flags (warnings) in
-two collapsible groups.  Each label can be set to Required, Excluded, or
-ignored.
+Role
+----
+Renders every ``skos:Concept`` individual in the ``dyn:`` namespace as
+a row in a tree, grouped into "Fitness Labels" (positive validations:
+``Valid…``, ``HighConfidence…``, ``Consistent…``, ``Internally…``) and
+"Diagnostic Flags" (everything else). Each row carries a Required /
+Excluded / Ignore combo. The resulting criteria dict is consumed
+directly by ``CalibrationExperimentLoader.load(quality_assessment_criteria=…)``.
 
-The resulting criteria dict is directly consumable by
-``CalibrationExperimentLoader.load(quality_assessment_criteria=…)``.
+Currently used by the strength-model calibration wizard; per the
+widgets refactor plan it will move under
+``analysis/shared/gates/`` in Phase 5 because future visualization
+efforts also need to gate by quality-assessment labels.
 
-Usage::
+Ontology Terms
+--------------
+- ``skos:Concept`` — class queried for assessment-label individuals
+- ``oa:hasBody`` — property linking ``dqv:QualityCertificate`` BNodes
+  to the concept individuals selected here
+- ``dqv:QualityCertificate`` — annotation BNode the concept appears on
+- ``skos:prefLabel`` — display label sourced from each concept
 
-    gate = AssessmentGateWidget(ontology_manager)
-    gate.criteria_changed.connect(on_criteria_changed)
-
-    # Read current gates
-    criteria = gate.get_criteria()
-    # → {"https://…#ValidForPlasticFlow": True,
-    #    "https://…#BarrelingDetected": False}
-
-    # Restore previously saved gates
-    gate.set_criteria(criteria)
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.calibration_experiment_loader` —
+  consumer of :meth:`AssessmentGateWidget.get_criteria`
+- :mod:`dynamat.gui.widgets.metric_gate_widget` — sibling gate editor
+  for ``dqv:Metric`` thresholds
 """
 
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QTreeWidget, QTreeWidgetItem,
-    QComboBox, QHeaderView, QSizePolicy,
-)
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QHeaderView,
+    QSizePolicy,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 logger = logging.getLogger(__name__)
 
-# Gate options shown in the combo box
+
 _GATE_IGNORE = "—"
 _GATE_REQUIRED = "Required"
 _GATE_EXCLUDED = "Excluded"
 _GATE_OPTIONS = [_GATE_IGNORE, _GATE_REQUIRED, _GATE_EXCLUDED]
 
-# URI local-name prefixes that identify fitness (positive) labels.
-# Everything else from the query is classified as a diagnostic flag.
+# URI local-name prefixes that classify a concept as a fitness label.
+# Anything not matching these prefixes falls into the diagnostic group.
 _FITNESS_PREFIXES = ("Valid", "HighConfidence", "Consistent", "Internally")
 
 
 class AssessmentGateWidget(QWidget):
-    """Ontology-driven quality-assessment label gate editor.
+    """
+    Tree-based gate editor for ``skos:Concept`` assessment labels.
 
-    Signals:
-        criteria_changed(dict): Emitted whenever a gate changes.
-            Payload maps label URI to ``True`` (required) or ``False``
-            (excluded).  Labels set to "—" are omitted.
+    Builds two collapsible groups (fitness vs. diagnostic) populated
+    from the loaded ontology. Each row shows the concept's
+    ``skos:prefLabel`` plus a tri-state combo (Required / Excluded /
+    Ignored). Combos default to Ignored. The widget emits
+    :attr:`criteria_changed` whenever any combo flips, with a payload
+    suitable for direct hand-off to
+    ``CalibrationExperimentLoader.load(quality_assessment_criteria=…)``.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology used to query ``skos:Concept`` individuals via
+        ``sparql_executor.execute_query``.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    criteria_changed : pyqtSignal[dict]
+        Emitted with the result of :meth:`get_criteria` whenever a gate
+        is flipped. Labels at "—" are absent from the payload.
+
+    See Also
+    --------
+    MetricGateWidget : Sibling editor that gates ``dqv:Metric`` values
+        with operator + threshold (rather than required/excluded).
+
+    Examples
+    --------
+    >>> gate = AssessmentGateWidget(ontology_manager)  # doctest: +SKIP
+    >>> gate.criteria_changed.connect(handler)         # doctest: +SKIP
+    >>> gate.set_criteria({                            # doctest: +SKIP
+    ...     "https://dynamat.utep.edu/ontology#ValidForPlasticFlow": True,
+    ...     "https://dynamat.utep.edu/ontology#BarrelingDetected": False,
+    ... })
     """
 
     criteria_changed = pyqtSignal(dict)
@@ -60,10 +105,10 @@ class AssessmentGateWidget(QWidget):
         self,
         ontology_manager,
         parent: Optional[QWidget] = None,
-    ):
+    ) -> None:
         super().__init__(parent)
         self._om = ontology_manager
-        # uri -> {item, gate_combo}
+        # uri -> {"item": QTreeWidgetItem, "gate_combo": QComboBox}
         self._label_rows: Dict[str, Dict[str, Any]] = {}
         self._setup_ui()
         self._populate_from_ontology()
@@ -73,6 +118,7 @@ class AssessmentGateWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
+        """Build the two-column tree (Label | Gate)."""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
@@ -82,9 +128,11 @@ class AssessmentGateWidget(QWidget):
         self._tree.setRootIsDecorated(True)
         self._tree.setAnimated(True)
 
-        # Let the outer scroll area handle scrolling — tree expands to content
+        # Tree expands to its content; outer scroll area handles overflow.
         self._tree.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._tree.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        self._tree.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+        )
         self._tree.itemExpanded.connect(lambda _: self._update_tree_height())
         self._tree.itemCollapsed.connect(lambda _: self._update_tree_height())
 
@@ -101,7 +149,16 @@ class AssessmentGateWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _query_labels(self) -> List[Dict[str, str]]:
-        """Query all skos:Concept individuals in the dyn: namespace."""
+        """
+        Return every ``skos:Concept`` individual in the ``dyn:`` namespace.
+
+        Returns
+        -------
+        list of dict
+            One entry per concept with keys ``uri``, ``local`` (URI
+            local-name), ``label`` (``skos:prefLabel``), ``comment``
+            (``rdfs:comment`` or empty string).
+        """
         query = """
         SELECT ?concept ?label ?comment WHERE {
             ?concept a skos:Concept .
@@ -112,28 +169,29 @@ class AssessmentGateWidget(QWidget):
         """
         try:
             rows = self._om.sparql_executor.execute_query(query)
-        except Exception as e:
-            logger.error(f"Failed to query skos:Concept individuals: {e}")
+        except Exception as exc:
+            logger.error(f"Failed to query skos:Concept individuals: {exc}")
             return []
 
         dyn_ns = str(self._om.namespace_manager.DYN)
         labels: List[Dict[str, str]] = []
         for row in rows:
             uri = str(row["concept"])
-            # Only include concepts from the dyn: namespace
             if not uri.startswith(dyn_ns):
                 continue
-            labels.append({
-                "uri": uri,
-                "local": uri[len(dyn_ns):],
-                "label": str(row["label"]),
-                "comment": str(row.get("comment") or ""),
-            })
+            labels.append(
+                {
+                    "uri": uri,
+                    "local": uri[len(dyn_ns):],
+                    "label": str(row["label"]),
+                    "comment": str(row.get("comment") or ""),
+                }
+            )
         return labels
 
     @staticmethod
     def _is_fitness(local_name: str) -> bool:
-        """Check whether a URI local name belongs to the fitness group."""
+        """Return ``True`` when a URI local-name belongs in the fitness group."""
         return local_name.startswith(_FITNESS_PREFIXES)
 
     # ------------------------------------------------------------------
@@ -141,6 +199,7 @@ class AssessmentGateWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _populate_from_ontology(self) -> None:
+        """Re-build the tree from the current ontology query."""
         self._tree.clear()
         self._label_rows.clear()
 
@@ -160,7 +219,14 @@ class AssessmentGateWidget(QWidget):
         self._update_tree_height()
 
     def _update_tree_height(self) -> None:
-        """Resize tree to fit visible content so outer scroll area scrolls."""
+        """
+        Resize the tree to fit currently visible content.
+
+        The widget intentionally suppresses its own scrollbar
+        (:meth:`_setup_ui` sets ``ScrollBarAlwaysOff``) so the
+        embedding scroll area can scroll past every gate editor at
+        once. Recomputed whenever a group expands or collapses.
+        """
         row_h = self._tree.sizeHintForRow(0) or 22
         header_h = self._tree.header().height()
         count = 0
@@ -172,6 +238,7 @@ class AssessmentGateWidget(QWidget):
         self._tree.setFixedHeight(header_h + row_h * count + 4)
 
     def _add_group(self, title: str, labels: List[Dict[str, str]]) -> None:
+        """Add one bold collapsible group with one label row per entry."""
         group_item = QTreeWidgetItem(self._tree, [title])
         group_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
         font = group_item.font(0)
@@ -183,8 +250,11 @@ class AssessmentGateWidget(QWidget):
             self._add_label_row(group_item, label_info)
 
     def _add_label_row(
-        self, parent: QTreeWidgetItem, label_info: Dict[str, str]
+        self,
+        parent: QTreeWidgetItem,
+        label_info: Dict[str, str],
     ) -> None:
+        """Add one ``skos:Concept`` row under ``parent`` with a gate combo."""
         item = QTreeWidgetItem(parent)
         item.setText(0, label_info["label"])
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
@@ -209,6 +279,7 @@ class AssessmentGateWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _emit_criteria(self) -> None:
+        """Emit :attr:`criteria_changed` with the current criteria dict."""
         self.criteria_changed.emit(self.get_criteria())
 
     # ------------------------------------------------------------------
@@ -216,11 +287,15 @@ class AssessmentGateWidget(QWidget):
     # ------------------------------------------------------------------
 
     def get_criteria(self) -> Dict[str, bool]:
-        """Return assessment criteria for all non-ignored labels.
+        """
+        Return the active criteria dict, omitting Ignored gates.
 
-        Returns:
-            Dict mapping label URI to ``True`` (required) or ``False``
-            (excluded).  Labels set to "—" are omitted.
+        Returns
+        -------
+        dict
+            Mapping of ``skos:Concept`` URI to ``True`` (Required) or
+            ``False`` (Excluded). Labels currently set to "—" are not
+            included in the dict.
         """
         criteria: Dict[str, bool] = {}
         for uri, row in self._label_rows.items():
@@ -232,13 +307,21 @@ class AssessmentGateWidget(QWidget):
         return criteria
 
     def set_criteria(self, criteria: Dict[str, bool]) -> None:
-        """Restore assessment criteria programmatically.
-
-        Args:
-            criteria: Dict mapping label URI to ``True``/``False``.
         """
-        # Reset all to ignore first
-        for uri, row in self._label_rows.items():
+        Restore criteria programmatically (e.g. from saved settings).
+
+        URIs not present in the tree (stale or out-of-namespace) are
+        logged at warning level and ignored. Parents of any non-Ignored
+        gate are auto-expanded so the user immediately sees what was
+        applied.
+
+        Parameters
+        ----------
+        criteria : dict
+            Mapping of ``skos:Concept`` URI to ``True`` (Required) or
+            ``False`` (Excluded).
+        """
+        for _, row in self._label_rows.items():
             row["gate_combo"].setCurrentText(_GATE_IGNORE)
 
         for uri, required in criteria.items():
@@ -249,7 +332,6 @@ class AssessmentGateWidget(QWidget):
             row["gate_combo"].setCurrentText(
                 _GATE_REQUIRED if required else _GATE_EXCLUDED
             )
-            # Expand parent so active gates are visible
             parent = row["item"].parent()
             if parent:
                 parent.setExpanded(True)
@@ -257,5 +339,5 @@ class AssessmentGateWidget(QWidget):
         self._emit_criteria()
 
     def clear_criteria(self) -> None:
-        """Reset all labels to ignored."""
+        """Reset every gate to Ignored."""
         self.set_criteria({})

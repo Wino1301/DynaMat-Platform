@@ -1,47 +1,99 @@
-"""Reusable DQV Metric Quality-Gate Widget.
+"""
+Ontology-driven gate editor for ``dqv:Metric`` thresholds.
 
-Ontology-driven QTreeWidget that queries ``dqv:Metric`` individuals,
-groups them by ``gui:hasFormGroup`` / ``gui:hasGroupOrder``, and lets
-the user check individual metrics and set an operator + threshold for
-each.  The resulting criteria dict is directly consumable by
+Role
+----
+Renders every ``dqv:Metric`` individual as a checkable row in a tree,
+grouped by ``gui:hasFormGroup`` (with ``gui:hasGroupOrder`` controlling
+section ordering). When a metric is checked the user picks an operator
+(``>=``, ``<=``, ``>``, ``<``, ``==``) and a numeric threshold; the
+resulting criteria dict feeds straight into
 ``CalibrationExperimentLoader.load(quality_measurement_criteria=…)``.
 
-Usage::
+Currently used by the strength-model calibration wizard; per the
+widgets refactor plan it will move under
+``analysis/shared/gates/`` in Phase 5 because future visualization
+efforts also need to gate by metric values.
 
-    gate = MetricGateWidget(ontology_manager)
-    gate.criteria_changed.connect(on_criteria_changed)
+Ontology Terms
+--------------
+- ``dqv:Metric`` — class queried for metric individuals
+- ``skos:prefLabel`` — display label for each metric
+- ``gui:hasFormGroup`` / ``gui:hasGroupOrder`` — drive the tree
+  grouping and section ordering
+- ``dqv:expectedDataType`` — used to choose ``QSpinBox`` vs
+  ``QDoubleSpinBox`` for the threshold widget
 
-    # Read current gates
-    criteria = gate.get_criteria()
-    # → {"https://…#Metric_FBC_Plateau": (">=", 0.80), …}
-
-    # Restore previously saved gates
-    gate.set_criteria(criteria)
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.calibration_experiment_loader` —
+  consumer of :meth:`MetricGateWidget.get_criteria`
+- :mod:`dynamat.gui.widgets.assessment_gate_widget` — sibling gate
+  editor for ``skos:Concept`` assessment labels
 """
 
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QTreeWidget, QTreeWidgetItem,
-    QComboBox, QDoubleSpinBox, QSpinBox, QAbstractSpinBox,
-    QHeaderView, QSizePolicy,
-)
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QAbstractSpinBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QHeaderView,
+    QSizePolicy,
+    QSpinBox,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 logger = logging.getLogger(__name__)
 
-# Supported comparison operators (matches CalibrationExperimentLoader)
+
 OPERATORS = [">=", "<=", ">", "<", "=="]
+"""Comparison operators offered in the per-row combo. Must mirror the
+operators recognised by ``CalibrationExperimentLoader``."""
 
 
 class MetricGateWidget(QWidget):
-    """Ontology-driven quality-gate editor for DQV metrics.
+    """
+    Tree-based gate editor for ``dqv:Metric`` quality thresholds.
 
-    Signals:
-        criteria_changed(dict): Emitted whenever a gate is checked,
-            unchecked, or its operator/threshold changes.  Payload is
-            the full criteria dict (same format as ``get_criteria()``).
+    Builds one collapsible group per distinct ``gui:hasFormGroup`` with
+    one row per metric. Rows are checkable; checking a row exposes its
+    operator combo and threshold spin box. Type of the spin box
+    (``QSpinBox`` vs ``QDoubleSpinBox``) is chosen from each metric's
+    ``dqv:expectedDataType``.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology used to query ``dqv:Metric`` individuals via
+        ``sparql_executor.execute_query``.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    criteria_changed : pyqtSignal[dict]
+        Emitted with the result of :meth:`get_criteria` whenever a
+        metric is checked, unchecked, its operator changed, or its
+        threshold changed.
+
+    See Also
+    --------
+    AssessmentGateWidget : Sibling editor that gates ``skos:Concept``
+        labels with required / excluded semantics.
+
+    Examples
+    --------
+    >>> gate = MetricGateWidget(ontology_manager)              # doctest: +SKIP
+    >>> gate.criteria_changed.connect(handler)                 # doctest: +SKIP
+    >>> gate.set_criteria({                                    # doctest: +SKIP
+    ...     "https://dynamat.utep.edu/ontology#Metric_FBC_Plateau": (">=", 0.80),
+    ... })
     """
 
     criteria_changed = pyqtSignal(dict)
@@ -50,10 +102,12 @@ class MetricGateWidget(QWidget):
         self,
         ontology_manager,
         parent: Optional[QWidget] = None,
-    ):
+    ) -> None:
         super().__init__(parent)
         self._om = ontology_manager
-        # metric_uri -> {item, operator_combo, threshold_spin}
+        # metric_uri -> {"item": QTreeWidgetItem,
+        #                "operator_combo": QComboBox,
+        #                "threshold_spin": QSpinBox | QDoubleSpinBox}
         self._metric_rows: Dict[str, Dict[str, Any]] = {}
         self._setup_ui()
         self._populate_from_ontology()
@@ -63,6 +117,7 @@ class MetricGateWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
+        """Build the three-column tree (Metric | Operator | Threshold)."""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
@@ -72,9 +127,11 @@ class MetricGateWidget(QWidget):
         self._tree.setRootIsDecorated(True)
         self._tree.setAnimated(True)
 
-        # Let the outer scroll area handle scrolling — tree expands to content
+        # Tree expands to its content; outer scroll area handles overflow.
         self._tree.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._tree.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        self._tree.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+        )
 
         header = self._tree.header()
         header.setStretchLastSection(False)
@@ -95,7 +152,17 @@ class MetricGateWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _query_metrics(self) -> List[Dict[str, Any]]:
-        """Query all dqv:Metric individuals with display metadata."""
+        """
+        Return every ``dqv:Metric`` individual with display metadata.
+
+        Returns
+        -------
+        list of dict
+            One entry per metric with keys ``uri``, ``label``,
+            ``group``, ``group_order`` (default ``99`` when
+            ``gui:hasGroupOrder`` is absent), ``is_integer`` (derived
+            from ``dqv:expectedDataType``), ``comment``.
+        """
         query = """
         SELECT ?metric ?label ?group ?groupOrder ?dataType ?comment WHERE {
             ?metric a dqv:Metric .
@@ -109,22 +176,28 @@ class MetricGateWidget(QWidget):
         """
         try:
             rows = self._om.sparql_executor.execute_query(query)
-        except Exception as e:
-            logger.error(f"Failed to query dqv:Metric individuals: {e}")
+        except Exception as exc:
+            logger.error(f"Failed to query dqv:Metric individuals: {exc}")
             return []
 
         metrics: List[Dict[str, Any]] = []
         for row in rows:
             dt = str(row.get("dataType", ""))
             is_integer = "integer" in dt.lower()
-            metrics.append({
-                "uri": str(row["metric"]),
-                "label": str(row["label"]),
-                "group": str(row.get("group") or "Other"),
-                "group_order": int(row["groupOrder"]) if row.get("groupOrder") is not None else 99,
-                "is_integer": is_integer,
-                "comment": str(row.get("comment") or ""),
-            })
+            metrics.append(
+                {
+                    "uri": str(row["metric"]),
+                    "label": str(row["label"]),
+                    "group": str(row.get("group") or "Other"),
+                    "group_order": (
+                        int(row["groupOrder"])
+                        if row.get("groupOrder") is not None
+                        else 99
+                    ),
+                    "is_integer": is_integer,
+                    "comment": str(row.get("comment") or ""),
+                }
+            )
         return metrics
 
     # ------------------------------------------------------------------
@@ -144,7 +217,8 @@ class MetricGateWidget(QWidget):
             self._tree.blockSignals(False)
             return
 
-        # Group metrics by (group_order, group_name)
+        # Bucket metrics by group, preserving the first-seen group_order
+        # so the section order is stable.
         groups: Dict[str, List[Dict[str, Any]]] = {}
         group_orders: Dict[str, int] = {}
         for m in metrics:
@@ -169,12 +243,17 @@ class MetricGateWidget(QWidget):
         self._update_tree_height()
 
     def _update_tree_height(self) -> None:
-        """Resize tree to fit visible content so outer scroll area scrolls."""
+        """
+        Resize the tree to fit currently visible content.
+
+        The widget suppresses its own scrollbar so the embedding scroll
+        area can show every gate editor at once. Recomputed whenever a
+        group expands or collapses.
+        """
         row_h = self._tree.sizeHintForRow(0) or 22
         header_h = self._tree.header().height()
         count = 0
-        it = self._tree.topLevelItemCount()
-        for i in range(it):
+        for i in range(self._tree.topLevelItemCount()):
             top = self._tree.topLevelItem(i)
             count += 1  # group header
             if top.isExpanded():
@@ -182,9 +261,22 @@ class MetricGateWidget(QWidget):
         self._tree.setFixedHeight(header_h + row_h * count + 4)
 
     def _add_metric_row(
-        self, parent: QTreeWidgetItem, metric: Dict[str, Any]
+        self,
+        parent: QTreeWidgetItem,
+        metric: Dict[str, Any],
     ) -> None:
-        """Add a single checkable metric row under a group parent."""
+        """
+        Add a single checkable metric row under ``parent``.
+
+        Parameters
+        ----------
+        parent : QTreeWidgetItem
+            Group header to attach the new row to.
+        metric : dict
+            Row metadata as returned by :meth:`_query_metrics`. The
+            ``is_integer`` flag selects between ``QSpinBox`` and
+            ``QDoubleSpinBox`` for the threshold widget.
+        """
         item = QTreeWidgetItem(parent)
         item.setText(0, metric["label"])
         item.setFlags(
@@ -198,7 +290,6 @@ class MetricGateWidget(QWidget):
         if metric["comment"]:
             item.setToolTip(0, metric["comment"])
 
-        # Operator combo
         op_combo = QComboBox()
         op_combo.addItems(OPERATORS)
         op_combo.setCurrentText(">=")
@@ -206,9 +297,8 @@ class MetricGateWidget(QWidget):
         op_combo.currentTextChanged.connect(lambda _: self._emit_criteria())
         self._tree.setItemWidget(item, 1, op_combo)
 
-        # Threshold spin box
         if metric["is_integer"]:
-            spin = QSpinBox()
+            spin: QAbstractSpinBox = QSpinBox()
             spin.setRange(-9999, 9999)
             spin.setValue(0)
         else:
@@ -233,7 +323,17 @@ class MetricGateWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
-        """Toggle operator/threshold visibility when check state changes."""
+        """
+        Toggle operator/threshold visibility on check-state changes.
+
+        Parameters
+        ----------
+        item : QTreeWidgetItem
+            The row whose check state flipped.
+        column : int
+            The column that changed (unused; check state always lives
+            on column 0).
+        """
         uri = item.data(0, Qt.ItemDataRole.UserRole)
         if uri is None or uri not in self._metric_rows:
             return
@@ -245,6 +345,7 @@ class MetricGateWidget(QWidget):
         self._emit_criteria()
 
     def _emit_criteria(self) -> None:
+        """Emit :attr:`criteria_changed` with the current criteria dict."""
         self.criteria_changed.emit(self.get_criteria())
 
     # ------------------------------------------------------------------
@@ -252,11 +353,14 @@ class MetricGateWidget(QWidget):
     # ------------------------------------------------------------------
 
     def get_criteria(self) -> Dict[str, Tuple[str, float]]:
-        """Return quality-gate criteria for all checked metrics.
+        """
+        Return the active threshold criteria.
 
-        Returns:
-            Dict mapping metric URI to ``(operator, threshold)`` tuples.
-            Only checked metrics are included.
+        Returns
+        -------
+        dict
+            Mapping of ``dqv:Metric`` URI to
+            ``(operator, threshold)``. Only checked rows are included.
         """
         criteria: Dict[str, Tuple[str, float]] = {}
         for uri, row in self._metric_rows.items():
@@ -267,14 +371,20 @@ class MetricGateWidget(QWidget):
         return criteria
 
     def set_criteria(self, criteria: Dict[str, Tuple[str, float]]) -> None:
-        """Restore gate criteria programmatically.
+        """
+        Restore gate criteria programmatically.
 
-        Args:
-            criteria: Dict mapping metric URI to ``(operator, threshold)``.
+        URIs not present in the tree (stale or out-of-namespace) are
+        logged at warning level and ignored. Parent groups of any
+        checked row are auto-expanded so applied gates are visible.
+
+        Parameters
+        ----------
+        criteria : dict
+            Mapping of ``dqv:Metric`` URI to ``(operator, threshold)``.
         """
         self._tree.blockSignals(True)
-        # Uncheck everything first
-        for uri, row in self._metric_rows.items():
+        for _, row in self._metric_rows.items():
             row["item"].setCheckState(0, Qt.CheckState.Unchecked)
             row["operator_combo"].setVisible(False)
             row["threshold_spin"].setVisible(False)
@@ -290,7 +400,6 @@ class MetricGateWidget(QWidget):
             row["threshold_spin"].setValue(val)
             row["threshold_spin"].setVisible(True)
 
-            # Expand parent group so checked items are visible
             parent = row["item"].parent()
             if parent:
                 parent.setExpanded(True)
@@ -299,5 +408,5 @@ class MetricGateWidget(QWidget):
         self._emit_criteria()
 
     def clear_criteria(self) -> None:
-        """Uncheck all metrics and hide their controls."""
+        """Uncheck every metric and hide its controls."""
         self.set_criteria({})
