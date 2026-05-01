@@ -11,7 +11,9 @@ five subareas:
   legacy quality-gate editors :class:`AssessmentGateWidget` and
   :class:`MetricGateWidget`
 * :mod:`~dynamat.gui.widgets.base` — universal GUI primitives
-  (``QuantityValueWidget``, entity selectors, plotting backends, …)
+  (``QuantityValueWidget``, entity selectors, …)
+* :mod:`~dynamat.gui.widgets.plotting` — backend-agnostic plotting
+  widgets (Matplotlib + Plotly behind a shared :class:`BasePlotWidget`)
 * :mod:`~dynamat.gui.widgets.forms` — ontology-driven instance forms
   for specimens and catalog individuals
 * :mod:`~dynamat.gui.widgets.shpb` — SHPB analysis wizard (will move
@@ -58,7 +60,7 @@ from .validation_results_dialog import ValidationResultsDialog
 from .shpb import SHPBAnalysisWizard
 
 # Submodules for organised access
-from . import base, forms, shpb
+from . import base, forms, plotting, shpb
 
 __all__ = [
     # Form widgets
@@ -83,5 +85,6 @@ __all__ = [
     # Submodules
     "base",
     "forms",
+    "plotting",
     "shpb",
 ]

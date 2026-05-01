@@ -60,7 +60,7 @@ from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from ...parsers import rdf_core
-from .plotting import create_plot_widget
+from ..plotting import create_plot_widget
 
 if TYPE_CHECKING:
     from ...core.form_validator import SHACLValidator

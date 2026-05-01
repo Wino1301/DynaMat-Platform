@@ -1,12 +1,31 @@
 """
-DynaMat Platform - Plot Widget Factory
-Factory function to create plot widgets based on configuration.
+Backend factory for the plotting package.
+
+Role
+----
+Resolves the desired plotting backend (matplotlib or plotly) and
+returns the matching :class:`BasePlotWidget` subclass. Selection
+priority: explicit ``backend`` argument → ``Config.PLOT_BACKEND`` →
+matplotlib fallback when the requested backend is unavailable
+(missing dependency or DLL). Plotly transparently falls back to
+matplotlib when ``plotly`` or ``PyQtWebEngine`` is missing — the
+user-facing call always succeeds.
+
+Related Modules
+---------------
+- :mod:`dynamat.config` — source of the default backend
+  (``Config.PLOT_BACKEND``)
+- :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — abstract
+  return type
+- :mod:`dynamat.gui.widgets.plotting.matplotlib_plot_widget` —
+  default fallback target
 """
 
 import logging
-from typing import Tuple, Optional
+from typing import Optional, Tuple
 
 from dynamat.config import Config
+
 from .base_plot_widget import BasePlotWidget
 from .plotting_config import PlottingConfig
 

@@ -1,15 +1,40 @@
 """
-DynaMat Platform - Base Plot Widget
-Base class defining the common interface for plotting backends.
+Abstract orchestrator for backend-agnostic plotting.
+
+Role
+----
+Defines the shared API every plotting backend implements. Holds the
+:class:`PlottingConfig` instance, the :class:`SeriesMetadataResolver`
+shared by all subclasses, and the trace / subplot bookkeeping that
+doesn't depend on the rendering backend. Subclasses (matplotlib,
+plotly) override only the rendering-side abstract methods —
+``add_trace``, ``set_axis_series``, ``refresh``, etc. — keeping each
+backend a thin adapter on top of this orchestration.
+
+Ontology Terms
+--------------
+- ``dyn:`SeriesType`` (e.g. ``dyn:Stress``, ``dyn:Strain``,
+  ``dyn:Time``) — drive axis labels and legend strings via the
+  :class:`SeriesMetadataResolver`
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.plotting.plotting_config` — supplies
+  :class:`PlottingConfig`
+- :mod:`dynamat.gui.widgets.plotting.series_metadata_resolver` —
+  supplies :class:`SeriesMetadataResolver`
+- :mod:`dynamat.gui.widgets.plotting.matplotlib_plot_widget` /
+  :mod:`~dynamat.gui.widgets.plotting.plotly_plot_widget` —
+  concrete backend adapters
 """
 
 import logging
-from typing import Dict, List, Optional, Any, Union, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
-from PyQt6.QtWidgets import QWidget
 from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import QWidget
 
 from rdflib import URIRef
 
@@ -21,31 +46,65 @@ logger = logging.getLogger(__name__)
 
 class BasePlotWidget(QWidget):
     """
-    Base class for plotting widgets.
+    Abstract base class for backend-agnostic plot widgets.
 
-    Defines the common interface that all plotting backends (Matplotlib, Plotly)
-    must implement. This enables seamless switching between backends via configuration.
+    Holds the shared :class:`PlottingConfig`, the ontology-aware
+    :class:`SeriesMetadataResolver`, the trace / subplot bookkeeping
+    state, and the concrete helper methods (:meth:`add_ontology_trace`,
+    :meth:`get_trace_ids`, :meth:`apply_config`) that don't need to
+    know about the rendering backend. Subclasses override the abstract
+    rendering-side methods (:meth:`_setup_ui`, :meth:`set_axis_series`,
+    :meth:`add_trace`, :meth:`refresh`, …) so each backend can stay a
+    thin adapter.
 
-    Signals:
-        traceClicked(str, float, float): Emitted when a trace is clicked (uri, x, y)
-        rangeSelected(float, float): Emitted when a range is selected (x0, x1)
-        plotUpdated(): Emitted after plot is refreshed
-        cursorMoved(float, float): Emitted when cursor moves over plot (x, y)
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Source for ``dyn:`SeriesType`` metadata used by axis labels.
+    qudt_manager : QUDTManager
+        Source for unit symbols used by axis labels.
+    figsize : tuple of float or None, optional
+        Override for ``config.figsize``. Wins when both are supplied.
+    show_toolbar : bool, optional
+        Whether to show the backend's navigation toolbar; default
+        ``True``.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+    config : PlottingConfig or None, optional
+        Style configuration. Defaults to a fresh
+        :class:`PlottingConfig` with platform defaults.
 
-    All subclasses must implement:
-        - _setup_ui(): Set up the widget UI
-        - set_axis_series(): Configure axis labels from ontology
-        - add_trace(): Add data to the plot
-        - add_trace_from_container(): Add data from DataSeriesWidget
-        - add_reference_line(): Add horizontal/vertical reference lines
-        - configure_subplot(): Set up multi-panel layouts
-        - set_active_subplot(): Switch active subplot
-        - refresh(): Update the display
-        - save_figure(): Export to file
-        - clear(): Clear all content
-        - fill_between(): Add filled region between curves
-        - apply_style_preset(): Apply a named style preset
-        - set_tick_params(): Configure tick label sizes
+    Attributes
+    ----------
+    config : PlottingConfig
+        Active style configuration.
+    figsize : tuple of float
+        Effective figure size (constructor override or
+        ``config.figsize``).
+    resolver : SeriesMetadataResolver
+        Shared resolver. Subclasses reuse this rather than building
+        their own.
+    traceClicked : pyqtSignal[str, float, float]
+        Emitted with ``(trace_id, x, y)`` on click.
+    rangeSelected : pyqtSignal[float, float]
+        Emitted with ``(x0, x1)`` after a range selection.
+    plotUpdated : pyqtSignal
+        Emitted after a successful :meth:`refresh`.
+    cursorMoved : pyqtSignal[float, float]
+        ``(x, y)`` cursor position over the plot area.
+
+    See Also
+    --------
+    MatplotlibPlotWidget : Matplotlib adapter.
+    PlotlyPlotWidget : Plotly adapter (optional, requires plotly +
+        PyQtWebEngine).
+
+    Notes
+    -----
+    Abstract methods raise :class:`NotImplementedError` when called
+    on the base class. Subclasses MUST implement every abstract
+    method listed in the "Methods to be implemented" section below;
+    optional override hooks provide no-op defaults.
     """
 
     # Signals

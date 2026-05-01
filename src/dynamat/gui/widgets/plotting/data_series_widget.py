@@ -1,15 +1,40 @@
 """
-DynaMat Platform - Data Series Widget
-Backend storage container for processing results with URI mapping.
-Not rendered to user - serves as a data container for plotting widgets.
+URI-keyed numpy storage container for processing results.
+
+Role
+----
+Pure storage container that maps ``dyn:`` series URIs to
+``numpy.ndarray`` payloads with unit and legend metadata. Not
+rendered visually — exists to bridge the analysis layer (which
+produces arrays) and the plotting layer (which consumes them).
+:class:`BasePlotWidget.add_trace_from_container` reads from this
+container; the SHPB and calibration pipelines write to it after each
+processing step.
+
+Subclasses :class:`QWidget` only to inherit Qt's signal mechanism
+(``pyqtSignal``); has no visible UI.
+
+Ontology Terms
+--------------
+- ``dyn:`SeriesType`` URIs (e.g. ``dyn:Stress``, ``dyn:Strain``,
+  ``dyn:Time``) — typical keys
+- ``qudt:unit`` — series-level unit URI (e.g. ``unit:MegaPA``)
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — consumes
+  via :meth:`add_trace_from_container`
+- :mod:`dynamat.mechanical.shpb.core` — typical writer (analysis
+  pipeline emits results into a shared container)
 """
 
 import logging
-from typing import Dict, List, Optional, Any, Union
+from typing import Any, Dict, List, Optional, Union
+
 import numpy as np
 
-from PyQt6.QtWidgets import QWidget
 from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import QWidget
 
 from rdflib import URIRef
 
@@ -18,25 +43,27 @@ logger = logging.getLogger(__name__)
 
 class DataSeriesWidget(QWidget):
     """
-    Backend storage container for processing results.
+    Backend storage mapping ``dyn:`` series URIs to numpy arrays.
 
-    Maps numpy arrays to URIRefs with unit/legend metadata. This widget is not
-    rendered to the user - it serves as a data container that can be connected
-    to plotting widgets via signals.
+    Each series is stored as a dict with keys ``array``, ``unit``,
+    ``ref_unit``, ``legend``, ``metadata``. Signals fire on add /
+    remove / change so plot widgets can repaint reactively.
 
-    Signals:
-        dataChanged(str): Emitted when data is updated, passes URI as string
-        dataCleared(): Emitted when all data is cleared
-        seriesAdded(str): Emitted when a new series is added, passes URI as string
-        seriesRemoved(str): Emitted when a series is removed, passes URI as string
+    Attributes
+    ----------
+    dataChanged : pyqtSignal[str]
+        Emitted with the URI string after a series update.
+    dataCleared : pyqtSignal
+        Emitted when all series are cleared.
+    seriesAdded : pyqtSignal[str]
+        Emitted with the URI string when a new series is registered.
+    seriesRemoved : pyqtSignal[str]
+        Emitted with the URI string after removal.
 
-    Container Structure:
-        Each series is stored as a dict with keys:
-            - array: np.ndarray of data values
-            - unit: QUDT unit URI (e.g., 'http://qudt.org/vocab/unit/MegaPA')
-            - ref_unit: Reference unit from ontology (for storage)
-            - legend: Display legend text
-            - metadata: Additional metadata dict
+    See Also
+    --------
+    BasePlotWidget.add_trace_from_container :
+        Primary consumer; reads ``array`` + ``unit`` for plotting.
 
     Example:
         >>> container = DataSeriesWidget()

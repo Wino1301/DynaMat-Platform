@@ -1,0 +1,145 @@
+# Plotting
+
+Backend-agnostic plotting widgets — Matplotlib + Plotly behind a shared abstract base.
+
+## Role in the Platform
+
+The platform's reusable plotting surface for every wizard, dialog, and notebook that needs to render `dyn:DataSeries` arrays. An abstract `BasePlotWidget` orchestrates series management, axis-label resolution, subplot composition, and config application; concrete adapters `MatplotlibPlotWidget` and `PlotlyPlotWidget` translate the shared API into the two backends. Backend selection is driven by `Config.PLOT_BACKEND` with explicit override at the call site via `create_plot_widget`. Promoted out of `widgets/base/plotting/` to a top-level subpackage in Phase 3 of the widgets refactor — the docstring + README pass and the package move landed in the same commit.
+
+## Ontology Terms Used
+
+Classes:
+- `dyn:`SeriesType`` (e.g. `dyn:Stress`, `dyn:Strain`, `dyn:Time`) — drives axis labels and legend strings via `SeriesMetadataResolver`
+
+Properties:
+- `dyn:hasQuantityKind` / `dyn:hasSeriesUnit` — resolve series-type → axis-unit
+- `qudt:hasQuantityKind` / `qudt:unit` — QUDT cross-reference for unit symbols
+- `rdfs:label` — display name for the series type
+
+## Public API
+
+Orchestration:
+- `BasePlotWidget` — abstract base; subclass and override the rendering-side methods
+- `create_plot_widget(...)` — factory honouring `Config.PLOT_BACKEND` with fallback
+- `get_available_backends()` / `is_backend_available(backend)` — capability probes
+
+Backends:
+- `MatplotlibPlotWidget` — always available; embeds `FigureCanvasQTAgg`
+- `PlotlyPlotWidget` — optional (requires `plotly` + `PyQtWebEngine`); embeds `QWebEngineView`
+- `DataSeriesPlotWidget` — backwards-compat alias for `MatplotlibPlotWidget`
+
+Side primitives:
+- `PlottingConfig` — style dataclass (figure / line / font / legend / grid)
+- `PlotSettingsDialog` — runtime editor for `PlottingConfig`
+- `SeriesMetadataResolver` — `dyn:`SeriesType`` URI → axis label / legend / unit symbol
+- `DataSeriesWidget` — URI-keyed numpy storage container (no UI)
+
+Re-exported through `dynamat.gui.widgets.plotting` directly (the parent `widgets/__init__.py` exposes the `plotting` submodule). The legacy `widgets.base` no longer re-exports plotting symbols — that surface is the post-Phase-3 clean-slate location.
+
+## Usage
+
+```python
+from dynamat.ontology import OntologyManager
+from dynamat.ontology.qudt import QUDTManager
+from dynamat.gui.widgets.plotting import (
+    create_plot_widget, PlottingConfig, DataSeriesWidget,
+)
+
+om = OntologyManager()
+qudt = om.qudt_manager  # or QUDTManager(); qudt.load()
+
+# Backend chosen by Config.PLOT_BACKEND (or override with backend=...)
+plot = create_plot_widget(om, qudt, figsize=(10, 6))
+
+# Ontology-driven axis labels — "Strain" + "Stress (MPa)"
+plot.set_axis_series("dyn:Strain", "dyn:Stress")
+
+# Add a single trace
+plot.add_trace(strain, stress, label="1-wave", color="blue")
+
+# Or feed from a DataSeriesWidget container
+container = DataSeriesWidget()
+container.capture_from_results(results, series_metadata)
+plot.add_trace_from_container(container, "dyn:Strain", "dyn:Stress")
+
+# Reference lines
+plot.add_reference_line("h", 300, color="red", linestyle="--", label="Yield")
+
+plot.enable_grid()
+plot.enable_legend()
+plot.refresh()
+
+# Export
+plot.save_figure("stress_strain.png", dpi=300)
+
+# Multi-panel layout
+plot.configure_subplot(1, 3)
+plot.set_active_subplot(0)
+plot.set_axis_series("dyn:Time", "dyn:Voltage")
+plot.add_trace(time, incident, label="Incident", color="blue")
+plot.add_trace(time, transmitted, label="Transmitted", color="red")
+plot.set_active_subplot(1)
+plot.set_axis_series("dyn:Strain", "dyn:Stress")
+plot.add_trace(strain, stress, label="1-wave")
+plot.refresh()
+```
+
+Custom styling via `PlottingConfig`:
+
+```python
+cfg = PlottingConfig(
+    figsize=(8, 6), dpi=300,
+    title_font_size=18.0, axis_label_font_size=16.0,
+    line_width=2.0, grid_alpha=0.2,
+)
+plot = create_plot_widget(om, qudt, config=cfg)
+
+# Update at runtime
+plot.apply_config(cfg.replace(line_width=2.5))
+
+# Or open the runtime editor dialog
+plot.open_settings_dialog()
+```
+
+Backend probing:
+
+```python
+from dynamat.gui.widgets.plotting import (
+    get_available_backends, is_backend_available,
+)
+print(get_available_backends())          # ['matplotlib'] or ['matplotlib', 'plotly']
+print(is_backend_available("plotly"))    # False if PyQtWebEngine missing
+```
+
+## Dependencies
+
+- **Upstream**:
+  - `PyQt6` — Qt 6 widgets + `QtWebEngineWidgets` (for plotly only)
+  - `matplotlib` — required for the matplotlib backend (always)
+  - `plotly` + `PyQtWebEngine` + `kaleido` — required for the plotly backend (optional)
+  - `numpy` — array support
+  - `dynamat.config` — `Config.PLOT_BACKEND`
+  - `dynamat.ontology` — `OntologyManager`
+  - `dynamat.ontology.qudt` — `QUDTManager`
+  - `dynamat.ontology.query.domain_queries` — `get_series_type_metadata`
+- **Downstream**:
+  - `dynamat.gui.widgets.base.base_wizard_page` — `BaseWizardPage._create_plot` is the primary in-tree caller
+  - `dynamat.gui.widgets.shpb.pages.*` — every page that shows a chart goes through `_create_plot`
+  - `dynamat.gui.widgets.calibration.pages.*` — same pattern
+  - Notebook code paths that import `create_plot_widget` directly
+
+## Notes / Gotchas
+
+- **`BasePlotWidget` is an orchestrator, not a backend.** Don't instantiate it directly — pyshacl will succeed but every rendering call will raise `NotImplementedError`. Use `create_plot_widget` or instantiate one of the concrete subclasses.
+- **Plotly is optional.** Importing `from .plotly_plot_widget import PlotlyPlotWidget` either succeeds or returns `None` from the package's `__init__`; consumers should branch on `if PlotlyPlotWidget is None`. The factory transparently falls back to matplotlib when plotly is unavailable.
+- **`Config.PLOT_BACKEND` is read at widget construction time.** Changing it after the widget is built has no effect on existing instances. Pass `backend=...` to override per call site.
+- **Ontology-driven labels rely on `dyn:`SeriesType`` having quantity-kind + unit.** Series types missing these annotations fall back to title-cased local names (e.g. `dyn:Strain` → `"Strain"` with no unit). Add `dyn:hasQuantityKind` / `dyn:hasSeriesUnit` to fix.
+- **`DataSeriesPlotWidget` is a deprecated alias.** Kept in the public API for backwards compatibility; new code should use `MatplotlibPlotWidget` directly. Removal pending a future cleanup pass.
+- **Logging:** enable debug visibility with `logging.getLogger("dynamat.gui.widgets.plotting").setLevel(logging.DEBUG)`.
+
+## See Also
+
+- `src/dynamat/gui/widgets/base/README.md` — sibling base widgets (no longer re-exports plotting symbols)
+- `src/dynamat/ontology/qudt/README.md` — QUDT manager that resolves unit symbols
+- `src/dynamat/config.py` — `Config.PLOT_BACKEND` global default
+- `memory/project_widgets_refactor_plan.md` — refactor plan; plotting promotion is Phase 3

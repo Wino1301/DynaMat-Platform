@@ -1,6 +1,20 @@
 """
-DynaMat Platform - Plot Settings Dialog
-Runtime UI for adjusting PlottingConfig values interactively.
+Runtime editor dialog for :class:`PlottingConfig`.
+
+Role
+----
+Modal dialog that exposes every field of :class:`PlottingConfig` in a
+tabbed UI (Figure / Style / Fonts / Legend). Emits ``configChanged``
+when the user clicks Apply or OK so the embedding plot widget can
+re-style without reconstructing. Built around a deep copy of the
+input config so Cancel discards changes cleanly.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.plotting.plotting_config` — the config
+  dataclass this dialog edits
+- :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — opens the
+  dialog via :meth:`BasePlotWidget.open_settings_dialog`
 """
 
 import copy

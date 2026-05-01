@@ -1,6 +1,24 @@
 """
-DynaMat Platform - Matplotlib Plot Widget
-Matplotlib-based plotting widget with ontology-driven axis labels and enhanced styling.
+Matplotlib backend adapter for :class:`BasePlotWidget`.
+
+Role
+----
+Translates the shared :class:`BasePlotWidget` API into matplotlib
+calls. Embeds a ``FigureCanvasQTAgg`` plus optional
+``NavigationToolbar2QT`` in a Qt layout. Supports single and
+multi-panel subplot layouts, ``fill_between`` for uncertainty
+bands, font / line / grid styling driven by :class:`PlottingConfig`,
+and named matplotlib style presets via
+:meth:`apply_style_preset`. Always available — no optional
+dependencies beyond matplotlib itself.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — abstract
+  interface implemented here
+- :mod:`dynamat.gui.widgets.plotting.plot_widget_factory` — factory
+  that picks this widget when ``Config.PLOT_BACKEND == "matplotlib"``
+  or when plotly is unavailable
 """
 
 import logging

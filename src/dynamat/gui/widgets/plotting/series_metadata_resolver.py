@@ -1,10 +1,36 @@
 """
-DynaMat Platform - Series Metadata Resolver
-Resolves SeriesType URIs to axis labels and legend text using ontology queries and QUDTManager.
+Resolver from ``dyn:`SeriesType`` URIs to axis labels and legend text.
+
+Role
+----
+Translates a ``dyn:`SeriesType`` URI like ``dyn:Stress`` into the
+strings every plot widget needs: the axis label
+(``"Stress (MPa)"``), the legend template (``"Engineering Stress
+(1-wave)"``), the unit symbol, and the underlying quantity kind.
+Composes :class:`OntologyManager.domain_queries` (for
+``dyn:hasQuantityKind`` / ``dyn:hasSeriesUnit`` / legend template
+lookups) with :class:`QUDTManager` (for unit-symbol resolution).
+Cached internally so repeated lookups are cheap.
+
+Ontology Terms
+--------------
+- ``dyn:`SeriesType`` — class queried for series-type metadata
+- ``dyn:hasQuantityKind`` / ``dyn:hasSeriesUnit`` — drive axis labels
+- ``rdfs:label`` — display name for the series type
+- ``qudt:hasQuantityKind`` / ``qudt:unit`` — QUDT cross-reference
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.domain_queries` — supplies
+  ``get_series_type_metadata``
+- :mod:`dynamat.ontology.qudt` — supplies the
+  :class:`QUDTManager` used for symbol resolution
+- :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — primary
+  consumer; constructs one resolver per plot widget instance
 """
 
 import logging
-from typing import Dict, Optional, Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
@@ -15,29 +41,40 @@ logger = logging.getLogger(__name__)
 
 class SeriesMetadataResolver:
     """
-    Resolves SeriesType URIs to display-friendly axis labels and legend text.
+    Resolve ``dyn:`SeriesType`` URIs to display strings.
 
-    Uses ontology queries to get quantity kind and unit information, then
-    QUDTManager to resolve unit symbols for axis labels.
+    The data flow per resolution::
 
-    Data Flow:
-        series_type_uri (e.g., 'dyn:Stress')
-            |
-            +---> DomainQueries.get_series_type_metadata()
-            |        Returns: {quantity_kind, unit, legend_template}
-            |
-            +---> QUDTManager.get_unit_by_uri(unit_uri)
-                     Returns: QUDTUnit with .symbol (e.g., 'MPa')
-            |
-            v
-        Axis label: "Stress (MPa)"
+        series_type_uri (e.g. dyn:Stress)
+            -> DomainQueries.get_series_type_metadata()
+                  returns {quantity_kind, unit, legend_template}
+            -> QUDTManager.get_unit_by_uri(unit_uri)
+                  returns QUDTUnit with .symbol (e.g. "MPa")
+            -> axis label "Stress (MPa)"
 
-    Example:
-        >>> resolver = SeriesMetadataResolver(ontology_manager, qudt_manager)
-        >>> resolver.get_axis_label('https://dynamat.utep.edu/ontology#Stress')
-        'Stress (MPa)'
-        >>> resolver.get_legend_text('https://dynamat.utep.edu/ontology#Stress', '1-wave')
-        'Engineering Stress (1-wave)'
+    Internal caches make repeated lookups O(1) within a session;
+    :meth:`clear_cache` invalidates them after an ontology reload.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Source for ``dyn:`SeriesType`` metadata via
+        :meth:`OntologyManager.domain_queries.get_series_type_metadata`.
+    qudt_manager : QUDTManager
+        Source for unit symbols via :meth:`QUDTManager.get_unit_by_uri`.
+
+    See Also
+    --------
+    BasePlotWidget : Primary consumer; constructs one resolver per
+        plot widget instance.
+
+    Examples
+    --------
+    >>> resolver = SeriesMetadataResolver(ontology_manager, qudt_manager)  # doctest: +SKIP
+    >>> resolver.get_axis_label("dyn:Stress")                              # doctest: +SKIP
+    'Stress (MPa)'
+    >>> resolver.get_legend_text("dyn:Stress", "1-wave")                   # doctest: +SKIP
+    'Engineering Stress (1-wave)'
     """
 
     # Namespace prefixes for URI normalization

@@ -1,6 +1,25 @@
 """
-DynaMat Platform - Plotly Plot Widget
-Plotly-based interactive plotting widget with ontology-driven axis labels.
+Plotly backend adapter for :class:`BasePlotWidget` (optional).
+
+Role
+----
+Translates the shared :class:`BasePlotWidget` API into plotly figure
+construction; embeds the figure in a ``QWebEngineView`` for
+interactive rendering. Supports single and multi-panel subplots,
+``fill_between`` for uncertainty bands, plotly templates via
+:meth:`apply_style_preset`, and HTML / static image export.
+
+Optional package — requires ``plotly`` and ``PyQtWebEngine``. The
+module-level flags ``PLOTLY_AVAILABLE`` and ``WEBENGINE_AVAILABLE``
+are consulted by :func:`create_plot_widget` to decide whether to
+fall back to matplotlib.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — abstract
+  interface implemented here
+- :mod:`dynamat.gui.widgets.plotting.plot_widget_factory` — factory
+  that consults the availability flags before returning this widget
 """
 
 import logging

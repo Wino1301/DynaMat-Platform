@@ -42,7 +42,8 @@ Wizards:
 - `SHPBAnalysisWizard` — multi-page SHPB experimental + elastic test analysis (legacy location; moves under `analysis/shpb` in Phase 5)
 
 Submodules:
-- `base` — universal widget primitives (entity_selector, plotting, property_display, raw_data_loader, base_wizard_page, quantity_value_widget)
+- `base` — universal widget primitives (entity_selector, property_display, raw_data_loader, base_wizard_page, quantity_value_widget)
+- `plotting` — backend-agnostic plotting widgets (Matplotlib + Plotly behind `BasePlotWidget`); see `plotting/README.md`
 - `forms` — `SpecimenFormWidget`, `IndividualManagerWidget`
 - `shpb` — SHPB wizard (legacy location)
 - `calibration` — strength-model (JC-PINN) calibration wizard (legacy location; moves under `analysis/strength_model_calibration` in Phase 6)
@@ -103,6 +104,7 @@ action_panel.new_instance.connect(on_new_instance)
 ## See Also
 
 - `src/dynamat/gui/widgets/base/README.md` — base primitives
+- `src/dynamat/gui/widgets/plotting/README.md` — plotting subpackage (Phase 3 promotion)
 - `src/dynamat/gui/widgets/analysis/shared/README.md` — Phase 0 shared analysis infrastructure
 - `src/dynamat/gui/builders/README.md` — ontology-driven form construction
 - `src/dynamat/gui/parsers/README.md` — RDF write pipeline

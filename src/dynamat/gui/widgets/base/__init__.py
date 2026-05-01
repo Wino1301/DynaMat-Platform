@@ -16,8 +16,10 @@ Houses the platform's reusable widget primitives:
   ``dyn:DataSeries`` mapping (driven by ``dyn:hasRawSeries``)
 * :class:`BaseWizardPage` — domain-agnostic wizard-page base used by
   both SHPB and strength-model calibration pages
-* Plotting widgets — :mod:`~dynamat.gui.widgets.base.plotting`
-  subpackage (Phase 3 of the widgets refactor will rewrite its docs)
+
+Plotting widgets are a sibling subpackage at
+:mod:`dynamat.gui.widgets.plotting` (promoted out of ``base/`` in
+Phase 3 of the widgets refactor); import them from there directly.
 
 These primitives are pure presentation. Ontology I/O is delegated to
 :class:`~dynamat.ontology.OntologyManager`; RDF serialisation lives in
@@ -27,6 +29,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology` — domain queries that drive every selector
   and display widget here
+- :mod:`dynamat.gui.widgets.plotting` — sibling plotting subpackage
 - :mod:`dynamat.gui.builders` — the form builder consumes these
   primitives to assemble class-driven forms
 - :mod:`dynamat.gui.widgets.analysis.shared` — Phase 0 wizard
@@ -38,20 +41,6 @@ from .base_wizard_page import BaseWizardPage
 from .quantity_value_widget import QuantityValueWidget
 from .property_display import PropertyDisplayConfig, PropertyDisplayWidget
 from .raw_data_loader import RawDataLoaderConfig, RawDataLoaderWidget
-
-# Plot widgets (full doc pass deferred to Phase 3)
-from .plotting import (
-    BasePlotWidget,
-    DataSeriesPlotWidget,
-    DataSeriesWidget,
-    MatplotlibPlotWidget,
-    PlotlyPlotWidget,
-    PlottingConfig,
-    SeriesMetadataResolver,
-    create_plot_widget,
-    get_available_backends,
-    is_backend_available,
-)
 
 # Entity selector components
 from .entity_selector import (
@@ -66,21 +55,10 @@ from .entity_selector import (
 __all__ = [
     "BaseWizardPage",
     "QuantityValueWidget",
-    "SeriesMetadataResolver",
-    "DataSeriesWidget",
     "PropertyDisplayConfig",
     "PropertyDisplayWidget",
     "RawDataLoaderConfig",
     "RawDataLoaderWidget",
-    # Plot widgets
-    "PlottingConfig",
-    "BasePlotWidget",
-    "MatplotlibPlotWidget",
-    "DataSeriesPlotWidget",  # backwards-compat alias
-    "PlotlyPlotWidget",
-    "create_plot_widget",
-    "get_available_backends",
-    "is_backend_available",
     # Entity selector
     "EntitySelectorConfig",
     "SelectionMode",
