@@ -1,11 +1,47 @@
-"""Export Page - Save SHPB test results to RDF.
+"""
+Wizard page 9 — SHACL-validated TTL export.
 
-Merges all cumulative page_graphs, renames validation-time instance IDs
-to production IDs, runs final SHACL validation, and serializes to TTL.
+Role
+----
+Final page (1023 LOC). Merges every accumulated ``state.page_graphs``
+contribution into one final graph, renames validation-time instance
+IDs to production IDs (e.g. ``dyn:_val_test_NNNN`` →
+``dyn:DYNML_A356_NNNN``), runs SHACL validation against the assembled
+graph, and writes the resulting TTL plus all derived CSV / parquet
+files under ``Config.SPECIMENS_DIR`` / ``Config.ELASTIC_DIR``. Triggers
+:class:`ConsensusRunner` to refresh the material's consensus parameter
+card if the test passes the trust gate.
 
-Identification section is ontology-driven (read-only mirror of equipment page).
-Fitness assessment section shows DQV fitness annotations from the Science
-Trust Card; the override checkbox allows manual annotation changes.
+Identification section is a read-only mirror of the equipment page.
+Fitness-assessment section shows DQV fitness annotations from the
+science trust card; the override checkbox lets the user force save
+through a failing trust gate (records ``dyn:isAssessmentOverridden``).
+
+Phase 5f swaps the legacy per-page validation chain for a single
+write-time :class:`InputContract` SHACL gate.
+
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` — root instance written
+- ``dyn:hasIncidentDetectionParams`` /
+  ``dyn:hasTransmittedDetectionParams`` /
+  ``dyn:hasReflectedDetectionParams`` — three named link properties
+  (reflected only for material tests)
+- ``dyn:GaugeCalibrationCertificate`` — generated for elastic tests
+  and linked via ``dyn:hasCalibrationCertificate``
+- ``dyn:isAssessmentOverridden`` — flag set when the user forces a
+  save through a failing trust card
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.io.csv_data_handler` — supplies
+  :class:`CSVDataHandler` for raw / processed CSV output
+- :mod:`dynamat.gui.parsers.rdf_core` — supplies the BNode + URI
+  helpers
+- :mod:`dynamat.ontology.consensus.consensus_runner` — refreshes
+  the material's consensus parameter card after a successful save
+- :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — Phase
+  5f write-time SHACL gate (not yet wired)
 """
 
 import logging

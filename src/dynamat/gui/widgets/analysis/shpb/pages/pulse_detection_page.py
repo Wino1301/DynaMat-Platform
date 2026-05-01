@@ -1,4 +1,36 @@
-"""Pulse Detection Page - Detect incident, transmitted, and reflected pulse windows."""
+"""
+Wizard page 4 — auto-detect pulse windows in the raw signals.
+
+Role
+----
+Runs :class:`PulseDetector` over the loaded raw signals (incident
+bar gauge for incident + reflected pulses, transmitted bar gauge
+for transmitted) and records the detected window indices on each
+pulse type's ``dyn:PulseDetectionParams`` form-data dict. The user
+can override polarity, window length, search bounds, and re-detect.
+Elastic tests skip the reflected pulse.
+
+Ontology Terms
+--------------
+- ``dyn:PulseDetectionParams`` — class targeted by the per-pulse
+  forms (incident / transmitted / reflected)
+- ``dyn:hasPulsePoints`` / ``dyn:hasStartIndex`` /
+  ``dyn:hasEndIndex`` / ``dyn:hasWindowLength`` — outputs of the
+  detector, written to the form
+- ``dyn:hasDetectionPolarity`` / ``dyn:hasKTrials`` /
+  ``dyn:hasMinSeparation`` — user-tuned detection parameters
+- ``dyn:hasSelectionMetric`` — drives metric selection (median /
+  peak)
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.pulse_windows` — supplies
+  :class:`PulseDetector`
+- :mod:`dynamat.gui.builders.customizable_form_builder` — supplies
+  the per-class form builder
+- :mod:`dynamat.gui.parsers.rdf_core` — graph helpers for the
+  page-level cumulative SHACL validation
+"""
 
 import logging
 from typing import Optional, Dict, Tuple, Any

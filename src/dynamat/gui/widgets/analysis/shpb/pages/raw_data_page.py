@@ -1,7 +1,40 @@
-"""Raw Data Page - Load and map CSV columns for SHPB analysis.
+"""
+Wizard page 2 — load the raw CSV and map columns to ``dyn:DataSeries``.
 
-Thin wrapper around the reusable RawDataLoaderWidget, bridging
-widget signals to the SHPB analysis state.
+Role
+----
+Wraps :class:`RawDataLoaderWidget` to ingest the oscilloscope CSV
+output and map each column to the ``dyn:`` series the SHPB pipeline
+expects (``time``, ``incident``, ``transmitted``). Per-row unit
+selectors come from the QUDT manager. Builds the per-channel DAQ
+configuration (``dyn:DAQChannelConfig``) and gauge mapping in the
+same step. Outputs land directly on :attr:`state.raw_df` plus the
+``state.column_mapping`` / ``state.unit_mapping`` /
+``state.daq_config`` / ``state.gauge_mapping`` slots; downstream
+pages consume them via the state accessors.
+
+Ontology Terms
+--------------
+- ``dyn:DataSeries`` (subclasses ``dyn:RawSignal``) — written for
+  every mapped column
+- ``dyn:hasRawSeries`` / ``dyn:hasDefaultColumnName`` — drive the
+  required-series list and auto-mapping
+- ``dyn:hasSamplingInterval`` — derived from the time column +
+  selected unit
+- ``dyn:DAQChannelConfig`` / ``dyn:hasADCFullScale`` /
+  ``dyn:hasADCBits`` / ``dyn:hasTriggerThreshold`` — DAQ config
+  per channel
+- ``qudt:QuantityValue`` — every measurement (sampling interval,
+  DAQ values) serialises as a QV BNode
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.raw_data_loader` — supplies the
+  :class:`RawDataLoaderWidget` consumed here
+- :mod:`dynamat.gui.parsers.rdf_core` — supplies graph helpers used
+  by the validation pipeline
+- :mod:`dynamat.gui.widgets.base.property_display` — surfaces the
+  computed sampling interval / total samples
 """
 
 import logging

@@ -1,4 +1,30 @@
-"""Segmentation Page - Extract and center pulse segments."""
+"""
+Wizard page 5 — extract and centre segmented pulses.
+
+Role
+----
+For each detected pulse window, runs :meth:`PulseDetector.segment_and_center`
+to slice and centre a fixed-length pulse segment on the centre of
+mass. Produces ``dyn:SegmentationParams`` form data
+(``hasSegmentPoints`` + ``hasSegmentThreshold``) and stores the
+resulting numpy arrays on :attr:`state.segmented_pulses` keyed by
+pulse type. Centering shift offsets are tracked separately for
+diagnostics.
+
+Ontology Terms
+--------------
+- ``dyn:SegmentationParams`` — class targeted by the form
+- ``dyn:hasSegmentPoints`` / ``dyn:hasSegmentThreshold`` —
+  user-tuned segmentation parameters
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.pulse_windows` — supplies
+  :class:`PulseDetector` (used here for the segment + centre
+  operation)
+- :mod:`dynamat.gui.builders.customizable_form_builder` — supplies
+  the per-class form builder
+"""
 
 import logging
 from typing import Optional

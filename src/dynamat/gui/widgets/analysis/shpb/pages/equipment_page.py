@@ -1,15 +1,52 @@
-"""Equipment Configuration Page - Ontology-driven form for SHPB analysis.
+"""
+Wizard page 3 — configure bars, gauges, DAQ, and pulse shaper.
 
-This page uses CustomizableFormBuilder to automatically generate the equipment
-configuration form from the SHPBCompression class definition in the ontology.
+Role
+----
+Generates a :class:`dyn:SHPBCompression`-targeted form via the
+ontology form builder (:class:`CustomizableFormBuilder`) covering
+every equipment property the analysis pipeline needs: incident /
+transmitted / striker bars, strain gauges, momentum trap, pulse
+shaper, striker velocity / launch pressure. Populates downstream
+fields automatically — bar selections trigger material-property
+follow-links (wave speed, elastic modulus, density), and the
+``PulseCharacteristics`` calculator predicts pulse duration / length
+/ amplitude from striker geometry + bar properties.
 
-Form structure comes from gui:hasFormGroup annotations:
-- Identification: Test ID, test specimen, test date
-- BarConfiguration: Striker, incident, and transmission bars
-- StrainGaugeConfiguration: Incident and transmission strain gauges
-- TestConditions: Striker velocity, pressure, barrel offset, pulse shaper, momentum trap, lubrication
+Wires :class:`DependencyManager` against the form so SHPB-specific
+constraints (e.g. "if pulse shaping enabled, require pulse shaper
+selection") fire as the user fills fields. Form structure comes
+from ``gui:hasFormGroup`` annotations on ``dyn:SHPBCompression``;
+widget types from each property's ``rdfs:range``.
 
-Widget types and constraints are automatically inferred from ontology metadata.
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` — target class for the form
+- ``dyn:hasIncidentBar`` / ``dyn:hasTransmissionBar`` /
+  ``dyn:hasStrikerBar`` — primary equipment refs
+- ``dyn:hasIncidentStrainGauge`` / ``dyn:hasTransmissionStrainGauge``
+  — gauge refs
+- ``dyn:hasMomentumTrap`` / ``dyn:hasPulseShaper`` —
+  optional sub-equipment
+- ``dyn:hasStrikerVelocity`` / ``dyn:hasStrikerLaunchPressure`` —
+  measurement properties
+- ``dyn:hasPulseDuration`` / ``dyn:hasPulseLength`` /
+  ``dyn:hasPulseStrainAmplitude`` / ``dyn:hasPulseStressAmplitude``
+  — computed by :class:`PulseCharacteristics` from equipment
+- ``gui:hasFormGroup`` — drives form section grouping
+  (Identification / BarConfiguration / StrainGaugeConfiguration /
+  TestConditions)
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.pulse_characteristics` —
+  predicts pulse duration / length / amplitude from equipment
+- :mod:`dynamat.mechanical.shpb.io.specimen_loader` — reads
+  specimen / material properties for the constraint dependencies
+- :mod:`dynamat.gui.dependencies.dependency_manager` — drives
+  field-level constraints
+- :mod:`dynamat.gui.builders.customizable_form_builder` — supplies
+  the per-class form builder
 """
 
 import logging

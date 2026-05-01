@@ -1,4 +1,35 @@
-"""Alignment Page - Optimize pulse alignment for equilibrium."""
+"""
+Wizard page 6 — multi-criterion pulse alignment for equilibrium.
+
+Role
+----
+Runs :class:`PulseAligner` to find the reflected / transmitted
+shift values that maximise the equilibrium quality of the resulting
+stress-strain calculation. Aligns by a weighted combination of FBC
+(force balance), CCC (concordance correlation), SRCV (strain rate
+coefficient of variation), and NRMSE (normalised RMSE) — the
+weights live on the ``dyn:AlignmentParams`` form. Outputs the
+aligned pulse arrays to :attr:`state.aligned_pulses` and the time
+vector to :attr:`state.time_vector`.
+
+Ontology Terms
+--------------
+- ``dyn:AlignmentParams`` — class targeted by the form
+- ``dyn:hasFBCWeight`` / ``dyn:hasCCCWeight`` / ``dyn:hasSRCVWeight``
+  / ``dyn:hasNRMSEWeight`` — user-tuned alignment weights
+- ``dyn:hasReflectedShiftValue`` / ``dyn:hasTransmittedShiftValue``
+  — alignment outputs (sample-index shifts)
+- ``dyn:hasFrontIndex`` / ``dyn:hasFrontThreshold`` —
+  front-detection configuration
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — supplies
+  :class:`PulseAligner`
+- :mod:`dynamat.ontology.query` — supplies
+  :func:`extract_numeric_value` for QV-aware specimen / equipment
+  property reads
+"""
 
 import io
 import logging

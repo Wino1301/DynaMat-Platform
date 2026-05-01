@@ -1,72 +1,129 @@
 # SHPB Wizard Pages
 
-## Overview
+Per-page implementations of the SHPB analysis workflow.
 
-The SHPB analysis wizard guides users through a multi-step signal processing pipeline. Each page is a `QWizardPage` subclass (via `BaseSHPBPage`) that shares state through `SHPBAnalysisState`.
+## Role in the Platform
 
-All parameter forms are **ontology-driven**: the GUI reads property definitions from the RDF ontology and generates appropriate widgets automatically via `CustomizableFormBuilder`.
+Houses the 9 wizard pages (plus the shared `BaseSHPBPage` extension of `BaseWizardPage`) that drive the SHPB analysis from specimen pick to TTL export. Pages share a single `SHPBAnalysisState` instance owned by the wizard and follow a uniform lifecycle: `initializePage` restores form data from state and refreshes plots; an in-page action button runs the actual processing step; `validatePage` saves form data back to state and runs cumulative SHACL validation before allowing navigation. Forms are generated from ontology metadata via `CustomizableFormBuilder` — page code never hand-rolls field widgets.
 
-## Ontology-Driven Pages
+## Ontology Terms Used
 
-| Page | Ontology Class | Form Groups | TTL File |
-|------|---------------|-------------|----------|
-| `pulse_detection_page.py` | `dyn:PulseDetectionParams` | DetectionConfig, SearchBounds | `shpb_processing_class.ttl` |
-| `segmentation_page.py` | `dyn:SegmentationParams` | SegmentationConfig | `shpb_processing_class.ttl` |
-| `alignment_page.py` | `dyn:AlignmentParams` | AlignmentConfig, FitnessWeights, ShiftSearchBounds, AlignmentResults | `shpb_processing_class.ttl` |
-| `tukey_window_page.py` | `dyn:TukeyWindowParams` | WindowConfig | `shpb_processing_class.ttl` |
-| `results_page.py` | `dyn:ScienceTrustCard` | DQV contextual validity (29 metrics, 8 stages) | `shpb_metrics_class.ttl` |
+Page → ontology class:
 
-## Form URI to State Mapping Pattern
+| Page | Target class | Form groups |
+|---|---|---|
+| `specimen_selection_page.py` | `dyn:Specimen` (selector) | n/a (uses `EntitySelectorWidget`) |
+| `raw_data_page.py` | `dyn:DataSeries` + `dyn:DAQChannelConfig` | n/a (uses `RawDataLoaderWidget`) |
+| `equipment_page.py` | `dyn:SHPBCompression` | Identification / BarConfiguration / StrainGaugeConfiguration / TestConditions |
+| `pulse_detection_page.py` | `dyn:PulseDetectionParams` | DetectionConfig / SearchBounds |
+| `segmentation_page.py` | `dyn:SegmentationParams` | SegmentationConfig |
+| `alignment_page.py` | `dyn:AlignmentParams` | AlignmentConfig / FitnessWeights / ShiftSearchBounds / AlignmentResults |
+| `tukey_window_page.py` | (`dyn:hasTukeyAlpha` on `dyn:SHPBCompression`) | WindowConfig |
+| `results_page.py` | `dyn:ScienceTrustCard` + 29 `dqv:Metric` individuals | DQV contextual validity (8 stages) |
+| `export_page.py` | `dyn:SHPBCompression` (final assembly) | Identification / Fitness Assessment |
 
-Each page implements `_restore_params()` and `_save_params()` to bridge the ontology form and `SHPBAnalysisState`:
+Common terms across pages:
+- `qudt:QuantityValue` — every measurement is a QV BNode
+- `dyn:DataSeries` (subclasses `dyn:RawSignal`, `dyn:ProcessedData`) — produced by data-emitting pages
+- `gui:hasFormGroup` / `gui:hasDisplayOrder` — drive form layout
+
+## Public API
+
+- `BaseSHPBPage` — `BaseWizardPage` extension with `_voltage_ylabel` + `_create_pulse_labels`
+- `SpecimenSelectionPage` — pathway pivot
+- `RawDataPage` — CSV load + column mapping
+- `EquipmentPage` — bars / gauges / DAQ / pulse shaper
+- `PulseDetectionPage` — auto-detect incident / transmitted / reflected windows
+- `SegmentationPage` — extract + centre segments
+- `AlignmentPage` — multi-criterion alignment
+- `ResultsPage` — stress-strain calculation + science trust card (1434 LOC; Phase 5e splits)
+- `TukeyWindowPage` — optional ML-friendly tapering
+- `ExportPage` — SHACL-validated TTL export (1023 LOC; Phase 5f splits + InputContract gate)
+
+## Usage
+
+The wizard composer instantiates every page in fixed order today:
+
+```python
+from dynamat.gui.widgets.analysis.shpb import SHPBAnalysisWizard
+
+wizard = SHPBAnalysisWizard(ontology_manager, qudt_manager, main_window)
+wizard.exec()
+```
+
+Phase 5c migrates this to a pathway-aware composer — elastic tests skip the reflected-pulse work, future pathways (quasi-static tensile, plate impact) compose different page sequences from the same primitives.
+
+Lifecycle each page follows:
+
+```
+initializePage()
+    └─ _setup_ui()             # first call only
+    └─ _restore_params()       # populate widgets from state
+    └─ _update_display()       # refresh plots / labels
+
+[user clicks an action button or Next]
+    └─ _action_method()         # e.g. _detect_pulses, _calculate_results
+        └─ writes outputs to state.<field>
+
+validatePage()
+    └─ _save_params()           # state ← widget values
+    └─ _validate_page_data()    # cumulative SHACL on merged page graphs
+    └─ return True/False        # gate Next
+```
+
+The form bridge convention:
 
 ```python
 def _restore_params(self):
-    """State -> Form: populate form widgets from state."""
-    form_data = {
-        f"{DYN_NS}hasPropertyName": self.state.field_name,
-    }
+    """state → form."""
+    form_data = {f"{DYN_NS}hasX": self.state.x}
     self.form_builder.set_form_data(self._form_widget, form_data)
 
 def _save_params(self):
-    """Form -> State: extract widget values back to state."""
+    """form → state."""
     form_data = self.form_builder.get_form_data(self._form_widget)
-    self.state.field_name = form_data.get(f"{DYN_NS}hasPropertyName", default)
+    self.state.x = form_data.get(f"{DYN_NS}hasX", default)
 ```
 
-## Page Lifecycle
+## Dependencies
 
-```
-initializePage()          # Called when page becomes current
-  -> _restore_params()    # Populate form from state
-  -> _update_plot()       # Show existing results if any
+- **Upstream**:
+  - `dynamat.gui.widgets.base.base_wizard_page` — `BaseWizardPage` provides layout + plot factory + form save/restore + cumulative SHACL validation
+  - `dynamat.gui.widgets.base.entity_selector` — `EntitySelectorWidget` for specimen page
+  - `dynamat.gui.widgets.base.raw_data_loader` — `RawDataLoaderWidget` for raw-data page
+  - `dynamat.gui.widgets.base.property_display` — read-only displays (raw-data, equipment, results)
+  - `dynamat.gui.widgets.base.quantity_value_widget` — measurement input
+  - `dynamat.gui.widgets.plotting` — `create_plot_widget` for every page that shows charts
+  - `dynamat.gui.builders.customizable_form_builder` — generates each page's main form
+  - `dynamat.gui.dependencies.dependency_manager` — equipment page constraint wiring
+  - `dynamat.mechanical.shpb.core` — `PulseDetector`, `PulseAligner`, `StressStrainCalculator`, `TukeyWindow`, `PulseCharacteristics`
+  - `dynamat.mechanical.shpb.io` — `CSVDataHandler`, `SpecimenLoader`
+  - `dynamat.ontology.query` — `extract_numeric_value`, `extract_uncertainty_value`, `InstanceQueryBuilder`, `discover_elastic_tests`
+  - `dynamat.ontology.qudt` — `QUDTConverter` for direct unit conversions
+  - `dynamat.ontology.consensus.consensus_runner` — refreshed after a successful export
+- **Downstream**:
+  - `dynamat.gui.widgets.analysis.shpb.shpb_analysis_wizard` — owns the page set
 
-[User interacts with form, clicks action button]
-  -> _action_method()     # Run computation (e.g., _segment_pulses)
-  -> state.xxx = result   # Store results in state
-  -> _update_display()    # Update results labels / plots
+## Notes / Gotchas
 
-validatePage()            # Called when user clicks Next
-  -> _save_params()       # Save form values to state
-  -> return True/False    # Gate progression
-```
-
-## Non-Form UI Elements
-
-Each page may include elements outside the ontology form:
-- **Action buttons**: "Segment All Pulses", "Run Alignment", "Calculate Results", "Apply Window"
-- **Results displays**: Status labels, segmentation stats, centering shifts
-- **Plots**: Matplotlib/Plotly widgets showing signals, stress-strain curves, equilibrium checks
-- **Info text**: Static help text explaining parameters
-
-These are created manually in `_setup_ui()` alongside the ontology form.
+- **Cumulative SHACL today is per-page.** Each page builds a partial RDF graph for its slice of the ontology, merges all stored graphs from prior pages (`state.page_graphs`), validates the merge, and stops navigation on violations. Phase 5f migrates this to a single write-time `InputContract` check at export.
+- **`results_page.py` and `export_page.py` are slated for splitting.** Phase 5e / 5f extract reusable components (stress-strain plot panel, trust-card view, export format selector) into `analysis/shared/components/` so the calibration wizard can reuse them. Until then both files are large; the docstring documents the roles but the splits are intentional follow-up work.
+- **Re-analysis path is wired through specimen selection.** Picking an existing elastic test (or material specimen with a prior export) loads via `TestTTLLoader` and sets `state._loaded_from_previous`; downstream pages skip auto-population and use the loaded values.
+- **Logging:** every page logs to its own module logger and forwards user-facing messages to the main window's terminal via `wizard.log_message`.
 
 ## Adding a New Page
 
-1. Define the ontology class and properties in `shpb_processing_class.ttl` with GUI annotations
-2. Create page class extending `BaseSHPBPage`
-3. In `__init__`, create `CustomizableFormBuilder` and store as `self.form_builder`
-4. In `_setup_ui`, call `self.form_builder.build_form(CLASS_URI)` to generate the form
-5. Implement `_restore_params()` / `_save_params()` for state bridging
-6. Add any non-form UI (buttons, plots, results labels)
-7. Register the page in the wizard's page sequence
+1. Define the ontology class + properties in the relevant `*_class.ttl` file with `gui:hasFormGroup` / `gui:hasDisplayOrder` annotations
+2. Subclass `BaseSHPBPage` (or `BaseWizardPage` if no SHPB-specific helpers needed)
+3. In `__init__`, create a `CustomizableFormBuilder(ontology_manager)` and store as `self.form_builder`
+4. In `_setup_ui()`, call `self.form_builder.build_form(CLASS_URI)` to generate the form
+5. Implement `_restore_params()` / `_save_params()` per the bridge convention above
+6. Add any non-form UI (action buttons, plots, results labels)
+7. Register the page in `SHPBAnalysisWizard._create_pages` with a stable `PAGE_X` id constant
+
+## See Also
+
+- `src/dynamat/gui/widgets/analysis/shpb/README.md` — wizard-level overview
+- `src/dynamat/gui/widgets/base/base_wizard_page.py` — shared base class
+- `src/dynamat/mechanical/shpb/core/README.md` — signal-processing pipeline consumed by these pages
+- `memory/project_widgets_refactor_plan.md` — Phase 5 sub-phase plan

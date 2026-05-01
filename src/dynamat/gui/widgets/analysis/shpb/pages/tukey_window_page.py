@@ -1,4 +1,29 @@
-"""Tukey Window Page - Apply window function for ML applications."""
+"""
+Wizard page 8 — optional Tukey window for ML-friendly tapered pulses.
+
+Role
+----
+Applies a :class:`TukeyWindow` taper to each segmented pulse so the
+ML downstream (JC-PINN calibration, etc.) sees zero-padded edges
+instead of step-function transitions. Skippable when the user just
+wants the raw segmented pulses on disk. The Tukey alpha lives on
+the test's :class:`dyn:SHPBCompression` instance directly (not a
+sub-instance) via ``dyn:hasTukeyAlpha``.
+
+Ontology Terms
+--------------
+- ``dyn:hasTukeyAlpha`` — user-tuned alpha parameter
+  (``0`` = rectangular, ``1`` = Hann)
+- ``dyn:hasTukeyWindowLength`` — window length on the resulting
+  ``dyn:DataSeries``
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.tukey_window` — supplies
+  :class:`TukeyWindow`
+- :mod:`dynamat.gui.builders.customizable_form_builder` — supplies
+  the per-class form builder
+"""
 
 import logging
 from typing import Optional

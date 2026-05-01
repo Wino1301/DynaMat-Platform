@@ -1,7 +1,47 @@
-"""Results Page - Calculate and display stress-strain results.
+"""
+Wizard page 7 — stress-strain calculation + science-trust-card metrics.
 
-Evaluates 29 contextual validity metrics across 8 stages after
-stress-strain calculation, displaying a DQV-compliant Science Trust Card.
+Role
+----
+Heaviest page in the wizard (1434 LOC). Runs
+:class:`StressStrainCalculator` to produce the 1-wave (and 3-wave for
+material tests) stress-strain curves plus all derived series (force,
+displacement, particle velocity), enriches them with ontology
+metadata (series type URIs, units, derivation provenance), and
+populates the ``dyn:ScienceTrustCard`` DQV trust card with 29
+contextual-validity metrics across 8 evaluation stages. Stage where
+re-analysis from a loaded TTL is wired in.
+
+Phase 5e will split this page: small reusable methods stay here;
+genuinely cross-pathway pieces (stress-strain plot panel, trust-card
+view) extract to ``analysis/shared/components/`` for reuse by the
+calibration wizard.
+
+Ontology Terms
+--------------
+- ``dyn:DataSeries`` (subclass ``dyn:ProcessedData``) — written for
+  every derived series (stress, strain, force, displacement, …)
+- ``dyn:hasAnalysisMethod`` — ``"1-wave"`` or ``"3-wave"``
+- ``dyn:derivedFrom`` — provenance link from each processed series
+  back to the windowed pulse it came from
+- ``dyn:ScienceTrustCard`` — root DQV node with
+  ``dqv:hasQualityMeasurement`` for every metric the page computes
+- ``dqv:Metric`` individuals (``dyn:Metric_FBC_Plateau``, etc.) —
+  measured against the test instance
+- ``qudt:QuantityValue`` — every numeric field is a QV BNode
+- ``qudt:relativeStandardUncertainty`` — propagated from specimen
+  cross-section uncertainty into the derived series
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.stress_strain` — supplies
+  :class:`StressStrainCalculator`
+- :mod:`dynamat.mechanical.shpb.io.series_config` — supplies the
+  enrichment metadata for every derived series
+- :mod:`dynamat.ontology.query` — supplies
+  :func:`extract_numeric_value` / :func:`extract_uncertainty_value`
+- :mod:`dynamat.ontology.qudt` — supplies :class:`QUDTConverter`
+  for direct unit conversions (e.g. ``unit:MicroSEC`` ↔ ``unit:SEC``)
 """
 
 import logging

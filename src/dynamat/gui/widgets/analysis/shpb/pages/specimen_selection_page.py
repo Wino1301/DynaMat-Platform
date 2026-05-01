@@ -1,7 +1,33 @@
-"""Specimen Selection Page - First page of SHPB Analysis Wizard.
+"""
+Wizard page 1 — pick a specimen or elastic calibration test.
 
-Allows user to select a specimen from the database using the EntitySelectorWidget.
-Also discovers and displays previous elastic bar-to-bar calibration tests.
+Role
+----
+The pathway pivot. Combines an :class:`EntitySelectorWidget`-backed
+specimen table with a list of previously-exported elastic
+calibration tests (discovered via
+:func:`discover_elastic_tests`). The user's pick determines
+``state.is_elastic`` and seeds either a fresh material-test analysis
+or a re-analysis of an existing elastic test (loaded via
+:class:`TestTTLLoader`).
+
+Ontology Terms
+--------------
+- ``dyn:Specimen`` — class targeted by the selector
+- ``dyn:ElasticTest`` — sentinel test type for bar-on-bar elastic
+  calibration runs (no specimen)
+- ``gui:hasSelectorRole`` — drives the selector's column / filter /
+  detail split
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.entity_selector` — supplies the
+  embedded selector widget
+- :mod:`dynamat.ontology.query` — supplies
+  :class:`InstanceQueryBuilder` and
+  :func:`discover_elastic_tests`
+- :mod:`dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader` —
+  rebuilds :class:`SHPBAnalysisState` from a prior elastic test TTL
 """
 
 import logging
