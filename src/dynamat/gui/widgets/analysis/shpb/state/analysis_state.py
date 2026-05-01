@@ -42,19 +42,35 @@ Related Modules
 """
 
 from dataclasses import dataclass, field
-from typing import Dict, Any, Optional, Tuple, List
 from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
+from ...shared.analysis_state import AnalysisStateBase
 from ..constants import DYN_NS
+
+# Pathway-shape URI for an SHPB material test. The elastic pathway
+# uses the same target shape (dyn:SHPBCompression) — the difference
+# is in the SPARQL conditional ReflectedDetectionRequiredConstraint
+# and the absence of dyn:performedOn, both expressed at the data
+# level rather than via a separate shape.
+_SHPB_PATHWAY_SHAPE = "dyn:SHPBCompressionShape"
 
 
 @dataclass
-class SHPBAnalysisState:
+class SHPBAnalysisState(AnalysisStateBase):
     """
     Wizard-shared state, federated by analysis stage.
+
+    Inherits from :class:`AnalysisStateBase`, which adds the URI-keyed
+    ``_slots`` dict + accessors (``get`` / ``set`` / ``has`` / ``clear``
+    / ``missing``) and the ``pathway_shape`` field. Existing federated
+    per-stage fields (``equipment_form_data``, ``detection_form_data``,
+    …) are preserved unchanged so existing pages continue to work via
+    their accessor helpers; new code (Phase 5e onwards) can use the
+    inherited ``_slots`` API directly.
 
     Populated progressively as the user advances through the wizard;
     every field defaults to ``None`` or an empty container so partial
@@ -62,15 +78,26 @@ class SHPBAnalysisState:
     helpers (``get_equipment_value``, ``get_detection_param``, …) so
     the URI prefix stays hidden from callers.
 
-    Notes
-    -----
-    Phase 5d will make this class inherit from :class:`AnalysisStateBase`
-    so URI-keyed ``_slots`` accessors become available alongside the
-    federated per-stage form-data fields. Until then, callers continue
-    to use the existing accessor helpers.
+    Phase 5d landed the inheritance; field consolidation onto
+    ``_slots`` (so the federated dicts disappear) is left for the
+    larger Phase 5e/5f refactors that touch the heavy results/export
+    pages.
 
-    See ``project_widgets_refactor_plan.md`` for the full migration
-    plan and the eventual unified state design.
+    Attributes
+    ----------
+    pathway_shape : str or None
+        Inherited from :class:`AnalysisStateBase`. Auto-set to
+        ``"dyn:SHPBCompressionShape"`` on creation; both elastic and
+        material SHPB runs target the same shape.
+    _slots : dict
+        Inherited from :class:`AnalysisStateBase`. Empty by default;
+        populated as Phase 5e/5f wire individual values into it.
+    is_elastic : bool
+        Pathway flag (``True`` = bar-on-bar elastic calibration). Will
+        eventually be derivable from ``pathway_shape`` once the
+        ``shared/`` foundation supports per-pathway shape variants;
+        kept as a top-level field for now to avoid churning every
+        consumer in this sub-phase.
     """
 
     # ==================== TEST MODE ====================
@@ -154,6 +181,20 @@ class SHPBAnalysisState:
     test_id: Optional[str] = None
     export_form_data: Optional[Dict[str, Any]] = None  # validity, test_type
     exported_file_path: Optional[Path] = None
+
+    # ==================== INITIALISATION ====================
+
+    def __post_init__(self) -> None:
+        """Default ``pathway_shape`` to the SHPB pathway shape URI.
+
+        Both elastic and material SHPB runs target the same SHACL
+        pathway shape (``dyn:SHPBCompressionShape``); the ``is_elastic``
+        flag distinguishes them at the data-graph level via the absence
+        of ``dyn:performedOn`` and the conditional
+        ``dyn:ReflectedDetectionRequiredConstraint`` SPARQL rule.
+        """
+        if self.pathway_shape is None:
+            self.pathway_shape = _SHPB_PATHWAY_SHAPE
 
     # ==================== ACCESSOR HELPERS ====================
 
