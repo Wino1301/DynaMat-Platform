@@ -1,60 +1,111 @@
 """
-DynaMat Platform - Entity Selector Widget
-Core embeddable widget for selecting entities using SPARQL queries
+Embeddable entity-selector widget — table + filters + optional details.
+
+Role
+----
+The platform's reusable picker for ontology individuals. Composes
+:class:`FilterPanel`, a sortable :class:`QTableWidget`, and an optional
+:class:`DetailsPanel` into one widget driven by an
+:class:`EntitySelectorConfig`. Filtering happens via SPARQL on the
+configured :class:`InstanceQueryBuilder`; the search box does
+client-side row hiding within the already-loaded set.
+
+Ontology Terms
+--------------
+- ``rdfs:label`` — preferred display label for URI cells; the widget
+  queries the ontology before falling back to local-name formatting
+- Whatever class URI the consumer passes (e.g. ``dyn:Specimen``,
+  ``dyn:IncidentBar``)
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.entity_selector.entity_selector_dialog`
+  — modal wrapper
+- :mod:`dynamat.ontology.query.instance_query` — supplies the
+  :class:`InstanceQueryBuilder` consumed for filter / load operations
 """
 
 import logging
 import re
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, List, Optional
 
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
-    QHeaderView, QLabel, QGroupBox, QSplitter, QAbstractItemView
-)
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QLabel,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
+from .details_panel import DetailsPanel
 from .entity_selector_config import EntitySelectorConfig, SelectionMode
 from .filter_panel import FilterPanel
-from .details_panel import DetailsPanel
 
 logger = logging.getLogger(__name__)
 
 
 class EntitySelectorWidget(QWidget):
     """
-    Embeddable widget for selecting ontology entity instances.
+    Embeddable selector for ontology entity instances.
 
-    Combines FilterPanel, sortable table view, and DetailsPanel into
-    a reusable component that can be embedded in dialogs, wizard pages,
-    or other layouts.
+    Combines a filter row, a sortable table, and an optional details
+    panel into a reusable widget. Filtering is SPARQL-side (efficient,
+    no full load); search is client-side row hiding (cheap on the
+    already-loaded set). Selection mode (single vs. multiple) is set
+    via the config; the table emits :attr:`selection_changed` for
+    preview and :attr:`entity_selected` on double-click for confirmation.
 
-    Features:
-        - SPARQL-based filtering (efficient server-side filtering)
-        - Text search within displayed results
-        - Sortable, selectable table
-        - Optional details panel
-        - Single or multiple selection modes
-        - Configurable columns and filters
+    Parameters
+    ----------
+    config : EntitySelectorConfig
+        Drives target class, columns, filters, details, and behaviour
+        toggles.
+    query_builder : InstanceQueryBuilder or None, optional
+        SPARQL backend for ``find_all_instances`` /
+        ``filter_instances`` / ``load_full_instance_data``. When
+        ``None``, the table is empty until one is provided via
+        :meth:`set_query_builder`.
+    ontology_manager : OntologyManager or None, optional
+        Source for filter-dropdown options (via
+        :meth:`FilterPanel.load_filter_options_from_ontology`) and for
+        ``rdfs:label`` resolution on URI cell values.
+    parent : QWidget or None, optional
+        Standard Qt parent.
 
-    Signals:
-        selection_changed(dict): Emitted when selection changes (preview data)
-        entity_selected(dict): Emitted on double-click (full data)
-        filter_changed(dict): Emitted when filter values change
-        loading_started(): Emitted when data loading begins
-        loading_finished(int): Emitted when loading completes (count of items)
-        error_occurred(str): Emitted on errors
+    Attributes
+    ----------
+    selection_changed : pyqtSignal[dict]
+        Emitted with full instance data after row selection
+        (auto-loads details).
+    entity_selected : pyqtSignal[dict]
+        Emitted with full instance data on double-click.
+    filter_changed : pyqtSignal[dict]
+        Emitted with the new filter dict after any dropdown change.
+    loading_started : pyqtSignal
+        Emitted at the start of every :meth:`refresh` call.
+    loading_finished : pyqtSignal[int]
+        Emitted with the final row count after a successful load.
+    error_occurred : pyqtSignal[str]
+        Emitted with a human-readable message when a load fails.
 
-    Example:
-        # Build config from gui:hasSelectorRole ontology annotations (preferred)
-        config = EntitySelectorConfig.from_ontology(
-            class_uri="https://dynamat.utep.edu/ontology#Specimen",
-            ontology_manager=om,
-            show_details_panel=True,
-        )
+    See Also
+    --------
+    EntitySelectorDialog : Modal wrapper around this widget.
 
-        selector = EntitySelectorWidget(config, query_builder=qb, ontology_manager=om)
-        selector.entity_selected.connect(self._on_entity_selected)
-        layout.addWidget(selector)
+    Examples
+    --------
+    >>> config = EntitySelectorConfig.from_ontology(            # doctest: +SKIP
+    ...     class_uri="https://dynamat.utep.edu/ontology#Specimen",
+    ...     ontology_manager=om,
+    ... )
+    >>> selector = EntitySelectorWidget(                        # doctest: +SKIP
+    ...     config, query_builder=qb, ontology_manager=om,
+    ... )
+    >>> selector.entity_selected.connect(self._on_entity_selected)  # doctest: +SKIP
     """
 
     # Signals

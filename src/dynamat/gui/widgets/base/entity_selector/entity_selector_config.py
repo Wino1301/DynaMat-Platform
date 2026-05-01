@@ -1,15 +1,37 @@
 """
-DynaMat Platform - Entity Selector Configuration
-Configuration dataclass for the EntitySelectorWidget
+Configuration dataclass for :class:`EntitySelectorWidget`.
+
+Role
+----
+Holds every parameter that customises the selector: target class URI,
+which properties show as columns / filters / details, label overrides,
+selection mode, and visibility toggles. Includes URI normalisation
+helpers and a :meth:`from_ontology` factory that builds the config
+from ``gui:hasSelectorRole`` annotations on the target class.
+
+Ontology Terms
+--------------
+- ``gui:hasSelectorRole`` — annotation on properties that picks
+  whether each property appears as ``"column"``, ``"filter"``, or
+  ``"detail"`` in the selector
+- ``gui:hasDisplayName`` — supplies user-visible labels
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.entity_selector.entity_selector_widget`
+  — primary consumer
+- :mod:`dynamat.ontology.manager` — supplies
+  :meth:`get_selector_roles` used by :meth:`from_ontology`
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Optional, TYPE_CHECKING
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .....ontology import OntologyManager
@@ -18,7 +40,8 @@ logger = logging.getLogger(__name__)
 
 
 class SelectionMode(Enum):
-    """Selection mode for entity selector."""
+    """How many rows the selector lets the user pick at once."""
+
     SINGLE = "single"
     MULTIPLE = "multiple"
 
@@ -26,84 +49,93 @@ class SelectionMode(Enum):
 @dataclass
 class EntitySelectorConfig:
     """
-    Configuration for EntitySelectorWidget.
+    Configuration for :class:`EntitySelectorWidget`.
 
-    Defines how the entity selector behaves, what properties to display,
-    and what filtering options are available.
+    Parameters
+    ----------
+    class_uri : str
+        Full URI of the ontology class to select from (required).
+    display_properties : list of str, optional
+        Property URIs shown as table columns. Each may be a full URI,
+        ``dyn:`` prefixed, or a bare local name; normalised to full
+        URI by :meth:`normalize_property_uri`.
+    property_labels : dict of str → str, optional
+        Override labels for column headers. Otherwise auto-generated
+        from the URI local name (CamelCase split, ``has`` prefix
+        stripped).
+    filter_properties : list of str or None, optional
+        Property URIs that get filter dropdowns above the table.
+    filter_labels : dict of str → str, optional
+        Override labels for filter dropdowns.
+    details_properties : list of str or None, optional
+        Property URIs displayed in the bottom details panel.
+    details_labels : dict of str → str, optional
+        Override labels for details rows.
+    selection_mode : SelectionMode, optional
+        Single (default) or multiple selection.
+    show_details_panel : bool, optional
+        Toggle for the details panel below the table. Default ``True``.
+    show_search_box : bool, optional
+        Toggle for the text search box in the filter row. Default ``True``.
+    show_refresh_button : bool, optional
+        Toggle for the refresh button. Default ``True``.
+    data_directory : Path or None, optional
+        Optional override for the directory the query builder scans.
+    file_pattern : str, optional
+        Glob pattern used by the query builder's file scan. Default
+        ``"*.ttl"``.
+    id_property : str or None, optional
+        Property URI to treat as the primary identifier for the row
+        (used in error messages and selection bookkeeping).
 
-    Attributes:
-        class_uri: Full URI of the ontology class to select from (required)
-        display_properties: List of property URIs to show as table columns
-        property_labels: Optional mapping of property URIs to column header labels
-        filter_properties: List of property URIs to create filter dropdowns for
-        filter_labels: Optional mapping of filter property URIs to dropdown labels
-        details_properties: List of property URIs to show in details panel
-        details_labels: Optional mapping of details property URIs to labels
-        selection_mode: Single or multiple selection mode
-        show_details_panel: Whether to show the details panel
-        show_search_box: Whether to show the search box
-        show_refresh_button: Whether to show the refresh button
-        data_directory: Optional directory to scan for instances
-        file_pattern: Glob pattern for TTL files (default: "*.ttl")
-        id_property: Property URI used as the primary identifier
+    Examples
+    --------
+    Ontology-driven (preferred):
 
-    Example (ontology-driven — preferred):
-        config = EntitySelectorConfig.from_ontology(
-            class_uri="https://dynamat.utep.edu/ontology#Specimen",
-            ontology_manager=om,
-            show_details_panel=True,
-        )
+    >>> config = EntitySelectorConfig.from_ontology(   # doctest: +SKIP
+    ...     class_uri="https://dynamat.utep.edu/ontology#Specimen",
+    ...     ontology_manager=om,
+    ...     show_details_panel=True,
+    ... )
 
-    Example (manual — for non-ontology use cases):
-        config = EntitySelectorConfig(
-            class_uri="https://dynamat.utep.edu/ontology#Specimen",
-            display_properties=[
-                "https://dynamat.utep.edu/ontology#hasSpecimenID",
-                "https://dynamat.utep.edu/ontology#hasMaterial",
-            ],
-            filter_properties=["https://dynamat.utep.edu/ontology#hasMaterial"],
-            show_details_panel=True,
-        )
+    Manual (for non-ontology contexts):
+
+    >>> config = EntitySelectorConfig(                  # doctest: +SKIP
+    ...     class_uri="https://dynamat.utep.edu/ontology#Specimen",
+    ...     display_properties=["dyn:hasSpecimenID", "dyn:hasMaterial"],
+    ...     filter_properties=["dyn:hasMaterial"],
+    ... )
     """
 
-    # Required
     class_uri: str
 
-    # Table display
-    display_properties: List[str] = field(default_factory=list)
-    property_labels: Optional[Dict[str, str]] = None
+    display_properties: list[str] = field(default_factory=list)
+    property_labels: dict[str, str] | None = None
 
-    # Filtering
-    filter_properties: Optional[List[str]] = None
-    filter_labels: Optional[Dict[str, str]] = None
+    filter_properties: list[str] | None = None
+    filter_labels: dict[str, str] | None = None
 
-    # Details panel
-    details_properties: Optional[List[str]] = None
-    details_labels: Optional[Dict[str, str]] = None
+    details_properties: list[str] | None = None
+    details_labels: dict[str, str] | None = None
 
-    # Behavior
     selection_mode: SelectionMode = SelectionMode.SINGLE
     show_details_panel: bool = True
     show_search_box: bool = True
     show_refresh_button: bool = True
 
-    # Data source
-    data_directory: Optional[Path] = None
+    data_directory: Path | None = None
     file_pattern: str = "*.ttl"
 
-    # Identity
-    id_property: Optional[str] = None
+    id_property: str | None = None
 
-    def __post_init__(self):
-        """Validate configuration after initialization."""
+    def __post_init__(self) -> None:
+        """Validate ``class_uri`` and normalise mutable defaults."""
         if not self.class_uri:
             raise ValueError("class_uri is required")
 
-        # Convert data_directory to Path if string
         if isinstance(self.data_directory, str):
             self.data_directory = Path(self.data_directory)
 
-        # Initialize empty dicts if None
         if self.property_labels is None:
             self.property_labels = {}
         if self.filter_labels is None:
@@ -111,103 +143,99 @@ class EntitySelectorConfig:
         if self.details_labels is None:
             self.details_labels = {}
 
+    # ------------------------------------------------------------------
+    # Label resolution
+    # ------------------------------------------------------------------
+
     def get_property_label(self, prop_uri: str) -> str:
         """
-        Get display label for a property URI.
+        Resolve a column header label for ``prop_uri``.
 
-        Args:
-            prop_uri: Property URI
+        Checks ``property_labels`` first; falls back to a
+        Title-Case-formatted local name (CamelCase split, leading
+        ``has`` stripped).
 
-        Returns:
-            Human-readable label
+        Parameters
+        ----------
+        prop_uri : str
+            Full or prefixed property URI.
+
+        Returns
+        -------
+        str
+            User-visible label.
         """
-        # Check explicit mapping first
         if self.property_labels and prop_uri in self.property_labels:
             return self.property_labels[prop_uri]
 
-        # Extract name from URI and format
-        if '#' in prop_uri:
-            name = prop_uri.split('#')[-1]
-        elif '/' in prop_uri:
-            name = prop_uri.split('/')[-1]
+        if "#" in prop_uri:
+            name = prop_uri.split("#")[-1]
+        elif "/" in prop_uri:
+            name = prop_uri.split("/")[-1]
         else:
             name = prop_uri
 
-        # Remove common prefixes
-        if name.startswith('has'):
+        if name.startswith("has"):
             name = name[3:]
 
-        # Add spaces before capitals (camelCase to Title Case)
-        import re
-        label = re.sub(r'([a-z])([A-Z])', r'\1 \2', name)
-
-        return label
+        return re.sub(r"([a-z])([A-Z])", r"\1 \2", name)
 
     def get_filter_label(self, prop_uri: str) -> str:
-        """
-        Get display label for a filter property.
-
-        Args:
-            prop_uri: Filter property URI
-
-        Returns:
-            Human-readable label for filter dropdown
-        """
+        """Filter-dropdown label for ``prop_uri`` (falls back to property label)."""
         if self.filter_labels and prop_uri in self.filter_labels:
             return self.filter_labels[prop_uri]
         return self.get_property_label(prop_uri)
 
     def get_details_label(self, prop_uri: str) -> str:
-        """
-        Get display label for a details property.
-
-        Args:
-            prop_uri: Details property URI
-
-        Returns:
-            Human-readable label for details panel
-        """
+        """Details-row label for ``prop_uri`` (falls back to property label)."""
         if self.details_labels and prop_uri in self.details_labels:
             return self.details_labels[prop_uri]
         return self.get_property_label(prop_uri)
 
-    def normalize_property_uri(self, prop: str, default_namespace: str = "https://dynamat.utep.edu/ontology#") -> str:
-        """
-        Normalize a property name to full URI.
+    # ------------------------------------------------------------------
+    # URI normalisation
+    # ------------------------------------------------------------------
 
-        Args:
-            prop: Property name (short or full URI)
-            default_namespace: Namespace to prepend if not a full URI
-
-        Returns:
-            Full property URI
+    def normalize_property_uri(
+        self,
+        prop: str,
+        default_namespace: str = "https://dynamat.utep.edu/ontology#",
+    ) -> str:
         """
-        if prop.startswith('http://') or prop.startswith('https://'):
+        Resolve a property reference to full URI form.
+
+        Accepts a full URI (passed through), a ``dyn:`` prefixed name,
+        or a bare local name (prepends ``default_namespace``).
+        """
+        if prop.startswith("http://") or prop.startswith("https://"):
             return prop
 
-        # Handle prefixed names like "dyn:hasSpecimenID"
-        if ':' in prop:
-            prefix, local = prop.split(':', 1)
-            if prefix == 'dyn':
+        if ":" in prop:
+            prefix, local = prop.split(":", 1)
+            if prefix == "dyn":
                 return f"{default_namespace}{local}"
 
         return f"{default_namespace}{prop}"
 
-    def get_normalized_display_properties(self) -> List[str]:
-        """Get display properties as full URIs."""
+    def get_normalized_display_properties(self) -> list[str]:
+        """Return ``display_properties`` as full URIs."""
         return [self.normalize_property_uri(p) for p in self.display_properties]
 
-    def get_normalized_filter_properties(self) -> List[str]:
-        """Get filter properties as full URIs."""
+    def get_normalized_filter_properties(self) -> list[str]:
+        """Return ``filter_properties`` as full URIs (empty list when unset)."""
         if not self.filter_properties:
             return []
         return [self.normalize_property_uri(p) for p in self.filter_properties]
 
-    def get_normalized_details_properties(self) -> List[str]:
-        """Get details properties as full URIs."""
+    def get_normalized_details_properties(self) -> list[str]:
+        """Return ``details_properties`` as full URIs (empty list when unset)."""
         if not self.details_properties:
             return []
         return [self.normalize_property_uri(p) for p in self.details_properties]
+
+    # ------------------------------------------------------------------
+    # Construction from ontology annotations
+    # ------------------------------------------------------------------
 
     @classmethod
     def from_ontology(
@@ -216,39 +244,46 @@ class EntitySelectorConfig:
         ontology_manager: "OntologyManager",
         **kwargs,
     ) -> "EntitySelectorConfig":
-        """Build config from gui:hasSelectorRole ontology annotations.
+        """
+        Build a config from ``gui:hasSelectorRole`` annotations.
 
-        Queries the ontology for properties annotated with
-        ``gui:hasSelectorRole`` on the given class and maps them to
-        ``display_properties`` (role='column'), ``details_properties``
-        (role='detail'), and ``filter_properties`` (role='filter').
-        Labels are taken from ``gui:hasDisplayName``.
+        Queries the ontology for every property annotated with
+        ``gui:hasSelectorRole`` on ``class_uri``. Properties with role
+        ``"column"`` populate ``display_properties``, ``"filter"``
+        populates ``filter_properties``, and ``"detail"`` populates
+        ``details_properties``. Labels come from ``gui:hasDisplayName``.
 
-        Args:
-            class_uri: Full OWL class URI.
-            ontology_manager: OntologyManager instance.
-            **kwargs: Additional EntitySelectorConfig fields
-                (e.g. ``show_details_panel``, ``show_search_box``).
+        Parameters
+        ----------
+        class_uri : str
+            Full OWL class URI.
+        ontology_manager : OntologyManager
+            Loaded manager exposing :meth:`get_selector_roles`.
+        **kwargs
+            Forwarded to the dataclass constructor (e.g.
+            ``show_details_panel``, ``selection_mode``).
 
-        Returns:
-            Populated EntitySelectorConfig.
+        Returns
+        -------
+        EntitySelectorConfig
+            Populated config; logs a warning when no ``"column"``
+            properties are found (selector table would be empty).
         """
         roles = ontology_manager.get_selector_roles(class_uri)
 
-        def _extract(role: str):
-            """Return (uris, labels) for a given role."""
+        def _extract(role: str) -> tuple[list[str], dict[str, str]]:
             entries = roles.get(role, [])
-            uris = [e['uri'] for e in entries]
+            uris = [e["uri"] for e in entries]
             labels = {
-                e['uri']: e['display_name']
+                e["uri"]: e["display_name"]
                 for e in entries
-                if e['display_name']
+                if e["display_name"]
             }
             return uris, labels
 
-        display_props, prop_labels = _extract('column')
-        details_props, details_labels = _extract('detail')
-        filter_props, filter_labels = _extract('filter')
+        display_props, prop_labels = _extract("column")
+        details_props, details_labels = _extract("detail")
+        filter_props, filter_labels = _extract("filter")
 
         if not display_props:
             logger.warning(

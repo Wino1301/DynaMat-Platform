@@ -1,64 +1,92 @@
 """
-DynaMat Platform - Raw Data Loader Configuration
-Configuration dataclass for RawDataLoaderWidget.
+Configuration dataclass for :class:`RawDataLoaderWidget`.
+
+Role
+----
+Holds the parameters that drive the raw-data loader's behaviour:
+which ontology class supplies the required series list (via
+``dyn:hasRawSeries``), file-dialog filters, default directory, and
+preview row count. Supports both ontology-driven and manual modes.
+
+Ontology Terms
+--------------
+- ``dyn:hasRawSeries`` — followed when ``test_class_uri`` is set
+- ``dyn:SHPBCompression`` — typical ``test_class_uri`` value
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.raw_data_loader.raw_data_loader_widget`
+  — consumes this config
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Any
 
 
 @dataclass
 class RawDataLoaderConfig:
     """
-    Configuration for RawDataLoaderWidget.
+    Configuration for :class:`RawDataLoaderWidget`.
 
-    Supports two modes:
-    1. Ontology-driven: Provide test_class_uri, widget queries dyn:hasRawSeries
-    2. Manual: Provide required_series list directly
+    Supports two construction modes that are mutually optional but
+    require at least one to be set (enforced by :meth:`__post_init__`):
 
-    Attributes:
-        test_class_uri: URI of the test class (e.g., "dyn:SHPBCompression").
-            When set, the widget queries the ontology for required series.
-        required_series: Manual list of required series definitions.
-            Each dict has keys: key, label, default_column, quantity_kind, unit.
-        file_filters: File dialog filter string.
-        default_directory: Initial directory for file browser.
-        separator_options: List of (display_name, separator_value) tuples.
-        preview_rows: Number of rows to show in preview table.
+    1. **Ontology-driven** (preferred): set ``test_class_uri`` — the
+       widget queries the ontology via
+       :meth:`OntologyManager.domain_queries.get_raw_series_for_class`
+       for the required series list.
+    2. **Manual**: pass ``required_series`` with explicit dicts.
+       Useful for tests or non-ontology contexts.
 
-    Example:
-        >>> # Ontology-driven mode
-        >>> config = RawDataLoaderConfig(
-        ...     test_class_uri="dyn:SHPBCompression"
-        ... )
-        >>> widget = RawDataLoaderWidget(config, ontology_manager, qudt_manager)
+    Parameters
+    ----------
+    test_class_uri : str or None, optional
+        Prefixed or full ontology class URI (e.g. ``"dyn:SHPBCompression"``).
+        Drives ontology-mode series discovery.
+    required_series : list of dict or None, optional
+        Manual series definitions. Each dict needs keys ``key``,
+        ``label``, ``default_column``, ``quantity_kind``, ``unit``.
+    file_filters : str, optional
+        Qt file-dialog filter string. Default supports CSV, TXT, XLSX,
+        and "All files".
+    default_directory : Path or None, optional
+        Initial directory used by the embedded file browser.
+    separator_options : list of tuple or None, optional
+        Iterable of ``(display_name, separator_value)`` pairs. When
+        ``None``, falls back to comma / tab / semicolon / space.
+    preview_rows : int, optional
+        Number of dataframe rows to render in the preview table.
+        Default ``10``.
 
-        >>> # Manual mode
-        >>> config = RawDataLoaderConfig(
-        ...     required_series=[
-        ...         {'key': 'time', 'label': 'Time', 'default_column': 'time',
-        ...          'quantity_kind': 'http://qudt.org/vocab/quantitykind/Time',
-        ...          'unit': 'http://qudt.org/vocab/unit/MilliSEC'},
-        ...     ]
-        ... )
+    Examples
+    --------
+    >>> # Ontology-driven mode
+    >>> config = RawDataLoaderConfig(test_class_uri="dyn:SHPBCompression")  # doctest: +SKIP
+
+    >>> # Manual mode
+    >>> config = RawDataLoaderConfig(                                       # doctest: +SKIP
+    ...     required_series=[
+    ...         {"key": "time", "label": "Time", "default_column": "time",
+    ...          "quantity_kind": "qkdv:Time", "unit": "unit:MilliSEC"},
+    ...     ]
+    ... )
     """
 
-    # Ontology-driven mode
-    test_class_uri: Optional[str] = None
+    test_class_uri: str | None = None
+    required_series: list[dict[str, Any]] | None = None
 
-    # Manual mode fallback
-    required_series: Optional[List[Dict[str, Any]]] = None
+    file_filters: str = (
+        "CSV Files (*.csv);;Text Files (*.txt);;"
+        "Excel Files (*.xlsx);;All Files (*)"
+    )
+    default_directory: Path | None = None
+    separator_options: list[tuple[str, str]] | None = None
 
-    # File handling
-    file_filters: str = "CSV Files (*.csv);;Text Files (*.txt);;Excel Files (*.xlsx);;All Files (*)"
-    default_directory: Optional[Path] = None
-    separator_options: Optional[List[Tuple[str, str]]] = None
-
-    # Display
     preview_rows: int = 10
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
+        """Validate that at least one source mode is configured."""
         if self.test_class_uri is None and self.required_series is None:
             raise ValueError(
                 "RawDataLoaderConfig requires either test_class_uri or required_series"

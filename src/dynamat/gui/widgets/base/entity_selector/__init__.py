@@ -1,66 +1,49 @@
 """
-DynaMat Platform - Entity Selector Module
-Reusable components for selecting ontology entity instances
+Reusable entity-selector primitives — embedded widget + modal dialog.
 
-This module provides a composable entity selection system that can be
-used both as an embedded widget and as a modal dialog.
+Role
+----
+Composable picker for ontology individuals: a sortable table fed by
+SPARQL filtering, optional details panel, and filter dropdowns
+populated from the ontology. Driven by ``gui:hasSelectorRole``
+annotations on properties — change the TTL annotations and the
+selector reflows without code changes.
 
-Components:
-    EntitySelectorConfig: Configuration dataclass for the widget
-    SelectionMode: Enum for single/multiple selection
-    FilterPanel: Composable filter dropdown panel
-    DetailsPanel: Composable details display panel
-    EntitySelectorWidget: Core embeddable widget
-    EntitySelectorDialog: Modal dialog wrapper
+Two consumption patterns:
 
-Example - Embedded Widget (ontology-driven):
-    from dynamat.gui.widgets.base.entity_selector import (
-        EntitySelectorConfig, EntitySelectorWidget
-    )
+* **Embedded** (:class:`EntitySelectorWidget`) — drop into a wizard
+  page, form, or panel
+* **Modal** (:class:`EntitySelectorDialog`) — quick "load existing"
+  prompt; static :meth:`EntitySelectorDialog.select_entity` handles
+  the open / accept / cancel cycle in one call
 
-    # Properties, labels, and roles are read from gui:hasSelectorRole
-    # annotations in the ontology — no hardcoded property lists needed.
-    config = EntitySelectorConfig.from_ontology(
-        class_uri="https://dynamat.utep.edu/ontology#Specimen",
-        ontology_manager=om,
-        show_details_panel=True,
-    )
+Ontology Terms
+--------------
+- ``gui:hasSelectorRole`` — drives the column / detail / filter split
+- ``gui:hasDisplayName`` — supplies human-readable column and field
+  labels
+- Whatever class URI the caller passes (e.g. ``dyn:Specimen``,
+  ``dyn:IncidentBar``) — the table's target class
 
-    selector = EntitySelectorWidget(config, query_builder=qb, ontology_manager=om)
-    selector.entity_selected.connect(self._on_entity_selected)
-    layout.addWidget(selector)
-
-Example - Modal Dialog (ontology-driven):
-    from dynamat.gui.widgets.base.entity_selector import (
-        EntitySelectorConfig, EntitySelectorDialog
-    )
-
-    config = EntitySelectorConfig.from_ontology(
-        class_uri="https://dynamat.utep.edu/ontology#Specimen",
-        ontology_manager=om,
-    )
-
-    data = EntitySelectorDialog.select_entity(
-        config=config,
-        query_builder=qb,
-        title="Load Specimen",
-        parent=self
-    )
-    if data:
-        self.load_specimen(data)
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.instance_query` — supplies the
+  :class:`InstanceQueryBuilder` consumed for filtering
+- :mod:`dynamat.gui.widgets.base.property_display` — sibling
+  read-only display widget often paired with the selector
 """
 
-from .entity_selector_config import EntitySelectorConfig, SelectionMode
-from .filter_panel import FilterPanel
 from .details_panel import DetailsPanel
-from .entity_selector_widget import EntitySelectorWidget
+from .entity_selector_config import EntitySelectorConfig, SelectionMode
 from .entity_selector_dialog import EntitySelectorDialog
+from .entity_selector_widget import EntitySelectorWidget
+from .filter_panel import FilterPanel
 
 __all__ = [
-    'EntitySelectorConfig',
-    'SelectionMode',
-    'FilterPanel',
-    'DetailsPanel',
-    'EntitySelectorWidget',
-    'EntitySelectorDialog',
+    "EntitySelectorConfig",
+    "SelectionMode",
+    "FilterPanel",
+    "DetailsPanel",
+    "EntitySelectorWidget",
+    "EntitySelectorDialog",
 ]

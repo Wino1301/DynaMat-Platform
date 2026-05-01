@@ -1,26 +1,53 @@
 """
-DynaMat Platform - Data File Widget
-Ontology-driven sub-widget for file selection and parsing settings.
+File-selection + parser-settings sub-widget for the raw data loader.
+
+Role
+----
+Standalone embeddable widget that handles the "open a tabular file"
+half of the raw-data ingestion flow: file browse button, separator
+combo (driven by ``dyn:ColumnSeparator`` individuals), and a
+header-skip spinbox. Loads the chosen file via pandas and emits the
+resulting DataFrame via :attr:`file_loaded`. Used as a sub-widget by
+:class:`RawDataLoaderWidget`, but reusable in any context that needs
+"pick a CSV-like file".
+
+Ontology Terms
+--------------
+- ``dyn:ColumnSeparator`` — class queried for separator individuals
+- ``dyn:hasDelimiterCharacter`` — separator character on each
+  individual
+- ``gui:hasDisplayOrder`` — orders the separator dropdown entries
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.raw_data_loader.raw_data_loader_widget`
+  — primary embedder; layers column-mapping over this widget
 """
 
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 import pandas as pd
 
-from PyQt6.QtWidgets import (
-    QWidget, QGridLayout, QLabel, QPushButton,
-    QComboBox, QLineEdit, QFileDialog, QSpinBox,
-)
 from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QGridLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSpinBox,
+    QWidget,
+)
 
 logger = logging.getLogger(__name__)
 
 
-# Fallback separators when ontology query fails or returns empty
-_FALLBACK_SEPARATORS: List[Tuple[str, str, str]] = [
-    # (label, delimiter_char, uri)
+# Fallback (label, delimiter_char, ``dyn:ColumnSeparator`` URI) — used when
+# the ontology query for ``dyn:ColumnSeparator`` individuals returns empty.
+_FALLBACK_SEPARATORS: list[tuple[str, str, str]] = [
     ("Comma (,)", ",", "https://dynamat.utep.edu/ontology#CommaSeparator"),
     ("Tab (\\t)", "\t", "https://dynamat.utep.edu/ontology#TabSeparator"),
     ("Semicolon (;)", ";", "https://dynamat.utep.edu/ontology#SemicolonSeparator"),
@@ -30,18 +57,38 @@ _FALLBACK_SEPARATORS: List[Tuple[str, str, str]] = [
 
 class DataFileWidget(QWidget):
     """
-    Ontology-driven sub-widget for file selection and parsing settings.
+    File selection + separator combo + header-skip spinbox.
 
-    Components:
-    - File browse (hardcoded Python, not ontology-driven)
-    - Separator dropdown (ontology-driven from dyn:ColumnSeparator individuals)
-    - Skip rows spinbox (driven by dyn:hasHeaderRow annotation)
+    Three rows in a grid: file path display + Browse button, separator
+    dropdown, and skip-rows spinbox. Reloads the file on every settings
+    change so the consumer always sees a fresh DataFrame. Supports CSV,
+    TSV, and Excel (when ``openpyxl`` is installed).
 
-    Signals:
-        file_loaded(object): Emitted when file is successfully parsed, payload is pd.DataFrame
-        file_cleared(): Emitted when data is cleared
-        settings_changed(): Emitted when separator or skip rows change (triggers reload)
-        error_occurred(str): Emitted on errors
+    Parameters
+    ----------
+    ontology_manager : OntologyManager or None, optional
+        When supplied, the separator dropdown is populated from
+        ``dyn:ColumnSeparator`` individuals. Falls back to
+        :data:`_FALLBACK_SEPARATORS` otherwise.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+    file_filters : str, optional
+        Qt file-dialog filter string. Default supports CSV, TXT, XLSX,
+        and "All files".
+
+    Attributes
+    ----------
+    file_loaded : pyqtSignal[object]
+        Emitted with the parsed :class:`pandas.DataFrame` after a
+        successful load.
+    file_cleared : pyqtSignal
+        Emitted when the user clears the selection (or :meth:`clear`
+        is called).
+    settings_changed : pyqtSignal
+        Emitted when separator or skip-rows changes (reload happens
+        automatically before the signal fires).
+    error_occurred : pyqtSignal[str]
+        Emitted with a human-readable error when a load fails.
     """
 
     file_loaded = pyqtSignal(object)

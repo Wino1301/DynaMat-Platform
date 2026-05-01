@@ -1,18 +1,41 @@
 """
-DynaMat Platform - Property Display Widget
-Reusable widget for displaying read-only ontology properties.
+Read-only ontology property display widget.
 
-Supports both ontology-driven mode (using setIndividual) and legacy mode
-(using setData for backward compatibility with constraint system).
+Role
+----
+Renders a fixed list of properties for an ontology individual in a
+two-column form layout (label / value). Supports both ontology-driven
+mode (:meth:`setIndividual` queries the ontology) and a legacy mode
+(:meth:`setData` accepts a dict, used by the constraint / dependency
+system that pre-computes values).
+
+Ontology Terms
+--------------
+- ``gui:hasDisplayName`` — drives label resolution via the config
+- ``dyn:hasMaterial`` — typical follow-link key for transitive lookups
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.domain_queries` — supplies
+  :meth:`get_individual_properties_with_labels` consumed by
+  :meth:`setIndividual`
+- :mod:`dynamat.ontology.qudt` — supplies the
+  :class:`QUDTManager` used for unit symbol resolution
+- :mod:`dynamat.gui.dependencies.dependency_manager` — primary
+  consumer of the legacy :meth:`setData` API
 """
 
 import logging
-from typing import TYPE_CHECKING, Dict, Any, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QFormLayout, QGroupBox, QLabel
-)
 from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QFormLayout,
+    QGroupBox,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .property_display_config import PropertyDisplayConfig
 
@@ -24,29 +47,67 @@ logger = logging.getLogger(__name__)
 
 class PropertyDisplayWidget(QWidget):
     """
-    Reusable widget for displaying read-only derived properties.
+    Two-column read-only display of ontology properties.
 
-    Features:
-    - Ontology-driven property display with setIndividual()
-    - Automatic label and unit resolution from ontology
-    - Nested property support (e.g., bar → material → wave speed)
-    - Backward compatible setData() API for constraint system
-    - Application stylesheet styling (no hardcoded colors)
+    Two consumption modes are supported, picked at construction time:
 
-    Usage (Ontology-Driven Mode):
-        >>> config = PropertyDisplayConfig(
-        ...     title="Bar Material Properties",
-        ...     properties=["dyn:hasWaveSpeed", "dyn:hasElasticModulus"],
-        ...     follow_links={"dyn:hasMaterial": ["dyn:hasWaveSpeed", "dyn:hasElasticModulus"]}
-        ... )
-        >>> widget = PropertyDisplayWidget(config=config, ontology_manager=manager)
-        >>> widget.setIndividual("dyn:IncidentBar_C350")
+    * **Ontology-driven** — supply ``config`` + ``ontology_manager``,
+      then call :meth:`setIndividual`. The widget queries the ontology
+      for each configured property (with optional follow-links) and
+      renders rows automatically.
+    * **Legacy** — call :meth:`setData` with a pre-computed dict. Used
+      by the constraint / dependency system that already has labels
+      and values in hand.
 
-    Usage (Legacy Mode - Constraint System):
-        >>> widget = PropertyDisplayWidget(title="Bar Properties")
-        >>> widget.setData({
-        ...     'dyn:hasWaveSpeed': {'value': 4953.3, 'label': 'Wave Speed', 'unit': 'unit:M-PER-SEC'}
-        ... })
+    Parameters
+    ----------
+    config : PropertyDisplayConfig or None, optional
+        Drives the property list, labels, and follow-links. Required
+        for :meth:`setIndividual`.
+    ontology_manager : OntologyManager or None, optional
+        Required for :meth:`setIndividual`; consulted by
+        :meth:`setData` for QUDT unit-symbol resolution.
+    title : str, optional
+        Group-box title used when ``config`` is absent.
+        Default ``"Properties"``.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    title : str
+        Group-box title in effect (from config or fallback).
+    property_widgets : dict of str → QLabel
+        Live mapping of property URI to value label (rebuilt on every
+        :meth:`setIndividual` / :meth:`setData` call).
+
+    See Also
+    --------
+    EntitySelectorWidget : Sibling read-write picker often paired with
+        :class:`PropertyDisplayWidget`.
+
+    Examples
+    --------
+    Ontology-driven:
+
+    >>> config = PropertyDisplayConfig(                          # doctest: +SKIP
+    ...     title="Bar Material Properties",
+    ...     properties=["dyn:hasWaveSpeed", "dyn:hasElasticModulus"],
+    ...     follow_links={"dyn:hasMaterial": [
+    ...         "dyn:hasWaveSpeed", "dyn:hasElasticModulus",
+    ...     ]},
+    ... )
+    >>> widget = PropertyDisplayWidget(config=config, ontology_manager=om)  # doctest: +SKIP
+    >>> widget.setIndividual("dyn:IncidentBar_C350")             # doctest: +SKIP
+
+    Legacy:
+
+    >>> widget = PropertyDisplayWidget(title="Bar Properties")   # doctest: +SKIP
+    >>> widget.setData({                                          # doctest: +SKIP
+    ...     "dyn:hasWaveSpeed": {
+    ...         "value": 4953.3, "unit": "unit:M-PER-SEC", "label": "Wave Speed",
+    ...     },
+    ... })
     """
 
     def __init__(

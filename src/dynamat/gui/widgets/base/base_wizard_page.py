@@ -1,71 +1,139 @@
-"""Base class for multi-page wizard pages (domain-agnostic).
+"""
+Domain-agnostic base for wizard pages — used by SHPB and calibration alike.
 
-Extracted from BaseSHPBPage to allow reuse across different wizard types
-(SHPB Analysis, JC-PINN Calibration, future wizards).
+Role
+----
+Common scaffolding for any page in a DynaMat wizard. Provides state
+access (state type is duck-typed; SHPB and calibration wizards each
+pass their own state class), layout helpers, an ontology-aware plot
+factory, form-data save/restore via a class-attribute hook, RDF
+graph construction from form data, cumulative SHACL validation
+(graphs from prior pages merge into the current page's validation
+context), and Qt dialog conveniences.
 
-Provides common functionality: state access, layout helpers, plot creation,
-form save/restore, SHACL validation, progress indication, and logging.
+Already domain-agnostic: consumed directly by 3 calibration pages
+and by :class:`~dynamat.gui.widgets.shpb.pages.base_page.BaseSHPBPage`
+which is the SHPB wizard's intermediate base. The Phase 0 plan called
+for splitting this into pure + state-aware halves; inspection
+showed the existing class is already the state-aware piece SHPB and
+calibration need (no separate split is meaningful). The
+:class:`~dynamat.gui.widgets.analysis.shared.WizardPage` foundation
+authored in Phase 0 is the future replacement; pages migrate
+pathway-by-pathway in Phases 5 and 6.
+
+Ontology Terms
+--------------
+- ``dyn:`` — ``DYN_NS`` constant exposed for graph construction
+- ``rdf:type`` — added by :meth:`_build_graph_from_form_data` to
+  object-property targets so SHACL ``sh:class`` constraints resolve
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.parsers.rdf_core` — supplies graph helpers
+- :mod:`dynamat.gui.widgets.base.plotting` — supplies
+  :func:`create_plot_widget`
+- :mod:`dynamat.gui.widgets.validation_results_dialog` — opens at
+  validation time when violations or warnings are present
+- :mod:`dynamat.gui.widgets.analysis.shared.wizard_page` — Phase 0
+  successor primitive (REQUIRES/PROVIDES + SHACL gate)
 """
 
 import logging
-from typing import Optional, TYPE_CHECKING, Dict, Any, Set, List, Tuple
+from typing import TYPE_CHECKING, Any
 
-from PyQt6.QtWidgets import (
-    QWizardPage, QVBoxLayout, QHBoxLayout, QLabel,
-    QGroupBox, QFrame, QProgressBar, QMessageBox, QDialog,
-    QSplitter, QGridLayout
-)
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QSplitter,
+    QVBoxLayout,
+    QWizardPage,
+)
 
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
-from .plotting import create_plot_widget
 from ...parsers import rdf_core
+from .plotting import create_plot_widget
 
 if TYPE_CHECKING:
+    from ...core.form_validator import SHACLValidator
     from ...ontology import OntologyManager
     from ...ontology.qudt import QUDTManager
-    from ...core.form_validator import SHACLValidator
     from ...parsers import InstanceWriter
 
-# Shared namespace constant
 DYN_NS = "https://dynamat.utep.edu/ontology#"
 
 
 class BaseWizardPage(QWizardPage):
-    """Domain-agnostic base class for wizard pages.
+    """
+    Domain-agnostic base class for wizard pages.
 
-    Provides:
-    - Access to shared analysis state (type varies per wizard)
-    - Standard page layout helpers
-    - Plot widget creation with fallback
-    - Form data save/restore via ``_state_form_field``
-    - RDF graph building from form data
-    - Cumulative SHACL validation via ``state.page_graphs``
-    - Progress indication and status messages
-    - Message dialogs (error, warning, confirm)
-    - Logging integration
+    Subclasses provide page-specific UI in :meth:`_setup_ui`, optionally
+    override :meth:`initializePage` / :meth:`validatePage` /
+    :meth:`cleanupPage` for lifecycle hooks, and may override the
+    smaller :meth:`_clear_display` / :meth:`_on_page_ready` hooks called
+    by the default :meth:`initializePage` template.
 
-    Subclasses should override:
-    - _setup_ui(): Create page-specific UI
-    - initializePage(): Update displays when page becomes current
-    - validatePage(): Validate before allowing Next
-    - cleanupPage(): Clean up when leaving page (optional)
+    Parameters
+    ----------
+    state : object
+        Wizard-shared state. Type varies per pathway (SHPB analysis,
+        calibration); duck-typed access via attribute names.
+    ontology_manager : OntologyManager
+        Active ontology manager; consumed for class metadata, SPARQL,
+        and unit conversion.
+    qudt_manager : QUDTManager or None, optional
+        Forwarded to plotting and unit-aware widgets. When ``None``,
+        plotting falls back to ontology-only resolution.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    state : object
+        The state object passed at construction.
+    ontology_manager : OntologyManager
+        Active ontology manager.
+    qudt_manager : QUDTManager or None
+        Active QUDT manager (or ``None``).
+    logger : logging.Logger
+        Per-class logger named after the subclass.
+    processing_started : pyqtSignal
+        Emitted by subclasses around long-running work.
+    processing_finished : pyqtSignal[bool]
+        Emitted with success flag after long-running work.
+    status_message : pyqtSignal[str]
+        Mirrors :meth:`set_status` calls for downstream listeners.
+
+    See Also
+    --------
+    dynamat.gui.widgets.analysis.shared.WizardPage : Phase 0 successor
+        with REQUIRES/PROVIDES slot dependencies.
+
+    Notes
+    -----
+    The ``_state_form_field`` class attribute hooks form data save /
+    restore: subclasses set it to the state attribute name where their
+    form data lives, e.g. ``_state_form_field = "segmentation_form_data"``.
     """
 
-    # Signals
     processing_started = pyqtSignal()
-    processing_finished = pyqtSignal(bool)  # success
+    processing_finished = pyqtSignal(bool)
     status_message = pyqtSignal(str)
 
     def __init__(
         self,
         state,
         ontology_manager: "OntologyManager",
-        qudt_manager: Optional["QUDTManager"] = None,
-        parent=None
+        qudt_manager: "QUDTManager | None" = None,
+        parent=None,
     ):
         super().__init__(parent)
 
@@ -74,12 +142,10 @@ class BaseWizardPage(QWizardPage):
         self.qudt_manager = qudt_manager
         self.logger = logging.getLogger(self.__class__.__name__)
 
-        # UI components
-        self._main_layout: Optional[QVBoxLayout] = None
-        self._progress_bar: Optional[QProgressBar] = None
-        self._status_label: Optional[QLabel] = None
+        self._main_layout: QVBoxLayout | None = None
+        self._progress_bar: QProgressBar | None = None
+        self._status_label: QLabel | None = None
 
-        # Track if page has been initialized
         self._initialized = False
 
     def _create_base_layout(self) -> QVBoxLayout:
@@ -209,7 +275,7 @@ class BaseWizardPage(QWizardPage):
 
     # ==================== FORM SAVE / RESTORE ====================
 
-    _state_form_field: Optional[str] = None  # Override in subclass
+    _state_form_field: str | None = None  # Override in subclass
 
     def _restore_params(self) -> None:
         """Restore form data from state using ``_state_form_field``."""
@@ -325,7 +391,7 @@ class BaseWizardPage(QWizardPage):
             self._writer_cache = InstanceWriter(self.ontology_manager)
         return self._writer_cache
 
-    def _get_range_class(self, class_uri: str, property_local_name: str) -> Optional[str]:
+    def _get_range_class(self, class_uri: str, property_local_name: str) -> str | None:
         """Get rdfs:range class URI for an object property from cached metadata.
 
         Args:
@@ -336,7 +402,7 @@ class BaseWizardPage(QWizardPage):
             Full range class URI, or None if not found.
         """
         if not hasattr(self, '_metadata_cache'):
-            self._metadata_cache: Dict[str, Any] = {}
+            self._metadata_cache: dict[str, Any] = {}
         if class_uri not in self._metadata_cache:
             self._metadata_cache[class_uri] = self.ontology_manager.get_class_metadata_for_form(class_uri)
         metadata = self._metadata_cache[class_uri]
@@ -347,12 +413,12 @@ class BaseWizardPage(QWizardPage):
 
     def _build_graph_from_form_data(
         self,
-        form_data: Dict[str, Any],
+        form_data: dict[str, Any],
         class_uri: str,
         instance_id: str,
-        exclude_properties: Optional[Set[str]] = None,
-        extra_triples: Optional[List[Tuple]] = None,
-        skip_range_types: Optional[Set[str]] = None,
+        exclude_properties: set[str] | None = None,
+        extra_triples: list[tuple] | None = None,
+        skip_range_types: set[str] | None = None,
     ) -> Graph:
         """Build an RDF graph from form data using InstanceWriter.
 
@@ -376,7 +442,7 @@ class BaseWizardPage(QWizardPage):
         skip_range_types = skip_range_types or set()
 
         # Filter form data by excluded property local names
-        filtered_data: Dict[str, Any] = {}
+        filtered_data: dict[str, Any] = {}
         for uri, value in form_data.items():
             prop_name = uri.split("#")[-1] if "#" in uri else uri.split("/")[-1]
             if prop_name not in exclude_properties:
@@ -422,7 +488,7 @@ class BaseWizardPage(QWizardPage):
     # ==================== SHACL VALIDATION HELPERS ====================
 
     def _validate_page_data(
-        self, data_graph: Graph, page_key: Optional[str] = None
+        self, data_graph: Graph, page_key: str | None = None
     ) -> bool:
         """Validate page data against SHACL shapes using cumulative context.
 
@@ -576,7 +642,7 @@ class BaseWizardPage(QWizardPage):
             return wizard.main_window
         return None
 
-    def get_current_user(self) -> Optional[str]:
+    def get_current_user(self) -> str | None:
         """Get currently selected user URI.
 
         Returns:

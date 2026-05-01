@@ -1,16 +1,34 @@
 """
-DynaMat Platform - Details Panel Component
-Composable details display panel for EntitySelectorWidget
+Composable details display panel for :class:`EntitySelectorWidget`.
+
+Role
+----
+Renders a two-column grid (label, value) of properties for the
+currently selected entity. Used as a child widget of the entity
+selector but standalone-usable in any layout that needs to show a
+fixed property list. Driven by ``EntitySelectorConfig.details_properties``;
+falls back to ``display_properties`` when the details list is empty.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.entity_selector.entity_selector_widget`
+  — primary embedder
+- :mod:`dynamat.gui.widgets.base.entity_selector.entity_selector_config`
+  — supplies the config dataclass driving the panel
 """
 
 import logging
 import re
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, List, Optional
 
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QGridLayout, QLabel, QFrame, QScrollArea
-)
 from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QFrame,
+    QGridLayout,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .entity_selector_config import EntitySelectorConfig
 
@@ -19,15 +37,32 @@ logger = logging.getLogger(__name__)
 
 class DetailsPanel(QWidget):
     """
-    Composable details panel for displaying selected entity properties.
+    Two-column details grid driven by :class:`EntitySelectorConfig`.
 
-    Shows a grid of property labels and values for the currently
-    selected entity. Configurable via details_properties in config.
+    Each row pairs a bold right-aligned property label with a
+    selectable, word-wrapped value. Values are formatted by
+    :meth:`_format_value` to handle URI references, ``qudt:QuantityValue``
+    dicts, and lists.
 
-    Example:
-        panel = DetailsPanel(config)
-        panel.update_details(entity_data)
-        panel.clear()
+    Parameters
+    ----------
+    config : EntitySelectorConfig
+        Drives which properties are rendered (via
+        ``details_properties`` with fallback to ``display_properties``)
+        and what labels they use.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    See Also
+    --------
+    EntitySelectorWidget : Primary consumer.
+    FilterPanel : Sibling editor for the filter row above the table.
+
+    Examples
+    --------
+    >>> panel = DetailsPanel(config)         # doctest: +SKIP
+    >>> panel.update_details(entity_data)    # doctest: +SKIP
+    >>> panel.clear()                        # doctest: +SKIP
     """
 
     def __init__(

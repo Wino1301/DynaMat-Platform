@@ -1,59 +1,142 @@
 """
-DynaMat Platform - Raw Data Loader Widget
-Ontology-driven widget for loading raw data files and mapping columns to series.
+Ontology-driven raw-data loader widget — file + column mapping + unit selectors.
+
+Role
+----
+Composes :class:`DataFileWidget` (file load + parser settings) with a
+column-mapping section (one row per ``dyn:DataSeries`` required by the
+target test class) and a preview table. Auto-maps columns by
+``dyn:hasDefaultColumnName`` and falls back to position when no name
+matches. Each row gets a QUDT unit dropdown driven by the series'
+``qudt:hasQuantityKind``.
+
+Ontology Terms
+--------------
+- ``dyn:hasRawSeries`` — drives the required-series list (via
+  :meth:`OntologyManager.domain_queries.get_raw_series_for_class`)
+- ``dyn:hasDefaultColumnName`` — drives the auto-mapping pass
+- ``qudt:hasQuantityKind`` — supplies the per-row unit dropdown
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.raw_data_loader.data_file_widget` —
+  file-selection sub-widget composed inside
+- :mod:`dynamat.ontology.qudt` — supplies the
+  :class:`QUDTManager` consumed for unit lists
+- :mod:`dynamat.ontology.query.domain_queries` — supplies
+  :meth:`get_raw_series_for_class`
 """
 
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Any
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QGridLayout, QComboBox, QLineEdit,
-    QTableWidget, QTableWidgetItem, QHeaderView,
-    QFrame,
-)
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHeaderView,
+    QLabel,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
-from .raw_data_loader_config import RawDataLoaderConfig
 from .data_file_widget import DataFileWidget
+from .raw_data_loader_config import RawDataLoaderConfig
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class _SeriesMapping:
-    """Internal data structure for a required series mapping row."""
-    key: str                    # dyn:hasDefaultColumnName value (e.g., "time")
-    label: str                  # rdfs:label (e.g., "Time")
-    series_type_uri: str        # Full URI of SeriesType individual
-    quantity_kind: Optional[str]  # QUDT quantity kind URI
-    default_unit: Optional[str]   # QUDT unit URI from ontology
-    column_combo: Optional[QComboBox] = field(default=None, repr=False)
-    unit_combo: Optional[QComboBox] = field(default=None, repr=False)
+    """
+    Internal record for one required-series row.
+
+    Attributes
+    ----------
+    key : str
+        ``dyn:hasDefaultColumnName`` value (e.g. ``"time"``); used for
+        auto-mapping by column name.
+    label : str
+        ``rdfs:label`` shown in the leftmost column of the mapping
+        section.
+    series_type_uri : str
+        Full URI of the ``dyn:SeriesType`` individual the row maps to.
+    quantity_kind : str or None
+        QUDT quantity kind that scopes the per-row unit dropdown.
+    default_unit : str or None
+        QUDT unit URI selected by default.
+    column_combo : QComboBox, optional
+        Live combo for column choice; populated on file load.
+    unit_combo : QComboBox, optional
+        Live combo for unit choice; populated from QUDT.
+    """
+
+    key: str
+    label: str
+    series_type_uri: str
+    quantity_kind: str | None
+    default_unit: str | None
+    column_combo: QComboBox | None = field(default=None, repr=False)
+    unit_combo: QComboBox | None = field(default=None, repr=False)
 
 
 class RawDataLoaderWidget(QWidget):
     """
-    Reusable, ontology-driven widget for loading raw data files.
+    Ontology-driven file-load widget with column-to-series mapping.
 
-    Reads required column types from the ontology via dyn:hasRawSeries,
-    provides column mapping with name matching and order fallback,
-    and includes per-series QUDT unit dropdowns.
+    Three vertically-stacked sections:
 
-    Signals:
-        data_loaded(dict): Emitted when data is successfully loaded and mapped.
-            Payload keys: dataframe, column_mapping, unit_mapping, file_path,
-                         sampling_interval, total_samples, separator
-        data_cleared(): Emitted when data is cleared.
-        mapping_changed(dict): Emitted when column or unit mapping changes.
-            Payload keys: column_mapping, unit_mapping, is_complete
-        error_occurred(str): Emitted on errors.
+    * **Data File** — embedded :class:`DataFileWidget` for path,
+      separator, header-skip
+    * **Column Mapping** — one row per required ``dyn:DataSeries`` with
+      column dropdown + unit dropdown
+    * **Data Preview** — top-N rows of the loaded DataFrame
+
+    Auto-maps columns in two passes: first by case-insensitive match
+    against ``dyn:hasDefaultColumnName``, then by position for
+    unmatched series.
+
+    Parameters
+    ----------
+    config : RawDataLoaderConfig
+        Source-mode (ontology-driven via ``test_class_uri`` or manual
+        via ``required_series``) plus file-handling parameters.
+    ontology_manager : OntologyManager
+        Required for series discovery and separator-dropdown
+        population.
+    qudt_manager : QUDTManager or None, optional
+        Source for the per-row unit dropdown options. When ``None``,
+        each row shows a single fallback unit.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    data_loaded : pyqtSignal[dict]
+        Emitted with the canonical payload (``dataframe``,
+        ``column_mapping``, ``unit_mapping``, ``file_path``,
+        ``sampling_interval``, ``total_samples``, ``separator``,
+        ``separator_uri``) when both data and a complete mapping are
+        present.
+    data_cleared : pyqtSignal
+        Emitted when the user clears the file selection (or
+        :meth:`clear` is called).
+    mapping_changed : pyqtSignal[dict]
+        Emitted with ``{column_mapping, unit_mapping, is_complete}``
+        whenever any mapping combo changes.
+    error_occurred : pyqtSignal[str]
+        Emitted with a human-readable message when a load or map step
+        fails.
     """
 
     data_loaded = pyqtSignal(dict)

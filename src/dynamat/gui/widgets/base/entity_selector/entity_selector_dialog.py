@@ -1,16 +1,33 @@
 """
-DynaMat Platform - Entity Selector Dialog
-Modal dialog wrapper around EntitySelectorWidget
+Modal dialog wrapper around :class:`EntitySelectorWidget`.
+
+Role
+----
+Wraps the embedded selector in a standard Load / Cancel dialog for
+"open existing" prompts. Exposes a one-shot
+:meth:`EntitySelectorDialog.select_entity` static method that opens,
+runs the selector, and returns the selected dict in a single call.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.entity_selector.entity_selector_widget`
+  — embedded body of the dialog
+- :mod:`dynamat.gui.widgets.forms.specimen_form` — typical caller via
+  the "Load Existing" affordance
 """
 
 import logging
-from typing import Dict, Optional, Any
+from typing import Any, Dict, Optional
 
-from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QMessageBox
-)
-from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+)
 
 from .entity_selector_config import EntitySelectorConfig
 from .entity_selector_widget import EntitySelectorWidget
@@ -20,30 +37,48 @@ logger = logging.getLogger(__name__)
 
 class EntitySelectorDialog(QDialog):
     """
-    Modal dialog for entity selection.
+    Modal "select an entity" dialog with Load / Cancel buttons.
 
-    Wraps EntitySelectorWidget in a dialog with OK/Cancel buttons
-    and provides a convenient static method for quick selection.
+    Wraps :class:`EntitySelectorWidget` plus a standard button row.
+    Double-clicking a row in the embedded selector accepts the dialog;
+    the explicit Load button does the same and is enabled only after
+    a row is selected.
 
-    Example:
-        # Static method with ontology-driven config (preferred)
-        config = EntitySelectorConfig.from_ontology(
-            class_uri="https://dynamat.utep.edu/ontology#Specimen",
-            ontology_manager=om,
-        )
-        data = EntitySelectorDialog.select_entity(
-            config=config,
-            query_builder=qb,
-            title="Select Specimen",
-            parent=self
-        )
-        if data:
-            print(f"Selected: {data}")
+    Parameters
+    ----------
+    config : EntitySelectorConfig
+        Forwarded to the embedded selector.
+    query_builder : InstanceQueryBuilder or None, optional
+        Forwarded to the embedded selector for SPARQL-driven loads.
+    ontology_manager : OntologyManager or None, optional
+        Forwarded to the embedded selector for filter-option queries.
+    title : str, optional
+        Window title. Default ``"Select Entity"``.
+    parent : QWidget or None, optional
+        Standard Qt parent.
 
-        # Or create dialog instance for more control
-        dialog = EntitySelectorDialog(config, query_builder=qb, title="Select")
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            data = dialog.get_selected_data()
+    See Also
+    --------
+    EntitySelectorWidget : Embedded body.
+    EntitySelectorDialog.select_entity : Static one-shot helper.
+
+    Examples
+    --------
+    Static one-shot (preferred):
+
+    >>> config = EntitySelectorConfig.from_ontology(           # doctest: +SKIP
+    ...     class_uri="https://dynamat.utep.edu/ontology#Specimen",
+    ...     ontology_manager=om,
+    ... )
+    >>> data = EntitySelectorDialog.select_entity(             # doctest: +SKIP
+    ...     config=config, query_builder=qb, title="Load Specimen", parent=self,
+    ... )
+
+    Manual instantiation (for advanced cases):
+
+    >>> dialog = EntitySelectorDialog(config, query_builder=qb)  # doctest: +SKIP
+    >>> if dialog.exec() == QDialog.DialogCode.Accepted:         # doctest: +SKIP
+    ...     data = dialog.get_selected_data()
     """
 
     def __init__(

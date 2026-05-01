@@ -1,16 +1,33 @@
 """
-DynaMat Platform - Filter Panel Component
-Composable filter dropdown panel for EntitySelectorWidget
+Composable filter dropdown panel for :class:`EntitySelectorWidget`.
+
+Role
+----
+Builds one filter dropdown per ``filter_property`` plus an optional
+search box and refresh button. Dropdown options are populated from
+the ontology by walking ``rdfs:range`` of each filter property and
+listing instances of that range class (with subclasses).
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.entity_selector.entity_selector_widget`
+  — primary embedder; handles the panel's signals
+- :mod:`dynamat.ontology.query.domain_queries` — supplies
+  :meth:`get_instances_of_class` used to populate dropdowns
 """
 
 import logging
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtWidgets import (
-    QWidget, QHBoxLayout, QVBoxLayout, QLabel, QComboBox,
-    QLineEdit, QPushButton, QFrame
-)
 from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QWidget,
+)
 
 from .entity_selector_config import EntitySelectorConfig
 
@@ -19,26 +36,42 @@ logger = logging.getLogger(__name__)
 
 class FilterPanel(QWidget):
     """
-    Composable filter panel with dropdowns and search box.
+    Filter dropdowns + search box + refresh button.
 
-    Dynamically creates filter dropdowns based on configuration.
-    Populates dropdown options from ontology individuals.
+    Dropdowns are dynamically built from ``config.filter_properties``;
+    options are populated from the ontology when an
+    :class:`OntologyManager` is supplied. The widget emits high-level
+    signals — :attr:`filters_changed`, :attr:`search_changed`,
+    :attr:`refresh_requested` — which the embedding selector wires to
+    its data-load pipeline.
 
-    Signals:
-        filters_changed(dict): Emitted when any filter value changes.
-            Dict contains property_uri -> selected_value mappings.
-        search_changed(str): Emitted when search text changes.
-        refresh_requested(): Emitted when refresh button is clicked.
+    Parameters
+    ----------
+    config : EntitySelectorConfig
+        Drives which filter properties get dropdowns and whether the
+        search box / refresh button are shown.
+    ontology_manager : OntologyManager or None, optional
+        Source for dropdown options. When ``None``, dropdowns must be
+        populated manually via :meth:`populate_filter_options`.
+    parent : QWidget or None, optional
+        Standard Qt parent.
 
-    Example:
-        panel = FilterPanel(config, ontology_manager)
-        panel.filters_changed.connect(self._on_filters_changed)
+    Attributes
+    ----------
+    filters_changed : pyqtSignal[dict]
+        Emitted with ``{property_uri: selected_value}`` whenever any
+        filter dropdown changes.
+    search_changed : pyqtSignal[str]
+        Emitted with the new query string whenever the search box
+        text changes.
+    refresh_requested : pyqtSignal
+        Emitted when the user clicks the refresh button.
 
-        # Get current filter values
-        filters = panel.get_filter_values()
-
-        # Set filter values programmatically
-        panel.set_filter_values({"dyn:hasMaterial": "dyn:SS316"})
+    Examples
+    --------
+    >>> panel = FilterPanel(config, ontology_manager)              # doctest: +SKIP
+    >>> panel.filters_changed.connect(self._on_filters_changed)    # doctest: +SKIP
+    >>> panel.set_filter_values({"dyn:hasMaterial": "dyn:SS316"})  # doctest: +SKIP
     """
 
     filters_changed = pyqtSignal(dict)

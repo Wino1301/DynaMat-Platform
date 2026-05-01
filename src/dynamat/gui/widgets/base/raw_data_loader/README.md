@@ -1,185 +1,115 @@
-# RawDataLoaderWidget
+# Raw Data Loader
 
-Ontology-driven widget for loading raw data files and mapping CSV columns to data series defined in the DynaMat ontology.
+Ontology-driven CSV / TSV / Excel ingestion with column-to-series mapping.
 
-## Overview
+## Role in the Platform
 
-Instead of hardcoding column mapping UI for each test type, `RawDataLoaderWidget` queries the ontology via `dyn:hasRawSeries` to dynamically build column mapping rows. Each row includes a QUDT unit dropdown populated from the series' `qudt:hasQuantityKind`.
+The platform's reusable file-load widget for any wizard that ingests raw tabular data. Reads required `dyn:DataSeries` types from the ontology via `dyn:hasRawSeries`, builds one column-mapping row per series with a QUDT unit dropdown, auto-maps columns by name (`dyn:hasDefaultColumnName`) and falls back to position. The lower-level `DataFileWidget` handles file selection, separator, and header-skip on its own and is reusable in non-mapping contexts.
 
-## Architecture
+## Ontology Terms Used
 
-The widget is composed of two main parts:
+Properties:
+- `dyn:hasRawSeries` — drives the required-series list (consumed via `domain_queries.get_raw_series_for_class`)
+- `dyn:hasDefaultColumnName` — drives auto-mapping by column name
+- `dyn:hasDelimiterCharacter` — supplies the actual separator character
+- `qudt:hasQuantityKind` — drives the per-row unit dropdown contents
+- `gui:hasDisplayOrder` — orders the separator dropdown entries
 
-1. **DataFileWidget** (sub-widget): Handles file selection, separator dropdown, and skip rows
-2. **RawDataLoaderWidget** (main widget): Adds column mapping and data preview on top of DataFileWidget
+Classes:
+- `dyn:ColumnSeparator` — class queried for separator individuals (CommaSeparator, TabSeparator, etc.)
+- `dyn:DataSeries` — one row per `dyn:SeriesType` required by the test class
+- `dyn:SHPBCompression` — typical `test_class_uri` value
 
-```
-RawDataLoaderWidget
-├── DataFileWidget (Data File section)
-│   ├── File browse (hardcoded Python)
-│   ├── Separator dropdown (ontology-driven from dyn:ColumnSeparator)
-│   └── Skip rows spinbox
-├── Column Mapping section
-│   └── Per-series: Column dropdown + Unit dropdown
-└── Data Preview section
-    └── Table with first N rows
-```
+## Public API
+
+- `RawDataLoaderConfig` — config dataclass; ontology-driven (`test_class_uri`) or manual (`required_series`)
+- `RawDataLoaderWidget` — full file-load + mapping + preview widget
+- `DataFileWidget` — standalone file-selection sub-widget (separator + skip rows + browse)
+
+Re-exported from parent: `from dynamat.gui.widgets.base import RawDataLoaderConfig, RawDataLoaderWidget`
 
 ## Usage
 
-### Ontology-Driven Mode (Preferred)
+Ontology-driven (preferred):
 
 ```python
-from dynamat.gui.widgets.base.raw_data_loader import RawDataLoaderConfig, RawDataLoaderWidget
-
-config = RawDataLoaderConfig(
-    test_class_uri="dyn:SHPBCompression"
+from dynamat.gui.widgets.base.raw_data_loader import (
+    RawDataLoaderConfig, RawDataLoaderWidget,
 )
-widget = RawDataLoaderWidget(config, ontology_manager, qudt_manager)
-widget.data_loaded.connect(on_data_loaded)
+
+loader = RawDataLoaderWidget(
+    config=RawDataLoaderConfig(test_class_uri="dyn:SHPBCompression"),
+    ontology_manager=om,
+    qudt_manager=om.qudt_manager,
+)
+loader.data_loaded.connect(self._on_data_loaded)
+loader.error_occurred.connect(self._on_error)
+layout.addWidget(loader)
 ```
 
-### Manual Mode
+Manual (no ontology):
 
 ```python
 config = RawDataLoaderConfig(
     required_series=[
-        {'key': 'time', 'label': 'Time', 'default_column': 'time',
-         'quantity_kind': 'http://qudt.org/vocab/quantitykind/Time',
-         'unit': 'http://qudt.org/vocab/unit/MilliSEC'},
-        {'key': 'force', 'label': 'Force', 'default_column': 'force',
-         'quantity_kind': 'http://qudt.org/vocab/quantitykind/Force',
-         'unit': 'http://qudt.org/vocab/unit/N'},
-    ]
+        {"key": "time",  "label": "Time",  "default_column": "time",
+         "quantity_kind": "qkdv:Time",  "unit": "unit:MilliSEC"},
+        {"key": "force", "label": "Force", "default_column": "force",
+         "quantity_kind": "qkdv:Force", "unit": "unit:N"},
+    ],
 )
-widget = RawDataLoaderWidget(config, ontology_manager)
+loader = RawDataLoaderWidget(config, ontology_manager=om, qudt_manager=qudt)
 ```
 
-### Standalone DataFileWidget
+`data_loaded` payload:
+
+```python
+{
+    "dataframe": pd.DataFrame,
+    "column_mapping": {"time": "Time(ms)", "incident": "Channel0"},
+    "unit_mapping": {"time": {"unit": "unit:MilliSEC", "symbol": "ms"}, ...},
+    "file_path": Path("/path/to/file.csv"),
+    "sampling_interval": 0.0001,        # median diff of time column, in selected time unit
+    "total_samples": 160004,
+    "separator": ",",                    # actual delimiter character
+    "separator_uri": "dyn:CommaSeparator",
+}
+```
+
+Standalone file widget:
 
 ```python
 from dynamat.gui.widgets.base.raw_data_loader import DataFileWidget
 
-widget = DataFileWidget(ontology_manager)
-widget.file_loaded.connect(lambda df: print(f"Loaded {len(df)} rows"))
-widget.set_default_directory(Path("/data"))
+file_widget = DataFileWidget(ontology_manager=om)
+file_widget.file_loaded.connect(lambda df: print(df.shape))
+layout.addWidget(file_widget)
 ```
 
-## Column Mapping Strategy
+## Dependencies
 
-When a file is loaded, columns are auto-mapped using:
+- **Upstream**:
+  - `PyQt6` — Qt 6 widgets
+  - `pandas` — file parsing
+  - `numpy` — sampling-interval calculation
+  - `dynamat.ontology` — `OntologyManager` and `domain_queries.get_raw_series_for_class`
+  - `dynamat.ontology.qudt` — `QUDTManager` for unit lists per quantity kind
+- **Downstream**:
+  - `dynamat.gui.widgets.shpb.pages.raw_data_page` — primary consumer
+  - Future analysis pathways via `analysis.shared.raw_input.*` (Phase 5 reorganisation)
 
-1. **Name match**: If a file column name matches `dyn:hasDefaultColumnName` (case-insensitive), it is auto-selected.
-2. **Order fallback**: Unmatched series are assigned the next unmapped column by position.
-3. **User override**: Users can always manually change any selection.
+## Notes / Gotchas
 
-## DataFileWidget
+- **Auto-mapping runs in two passes.** First case-insensitive name-match against `dyn:hasDefaultColumnName`, then position-fill for unmatched series. Disable by clearing `dyn:hasDefaultColumnName` on the series individuals.
+- **Separator combo populates from ontology when available.** When `ontology_manager` is supplied, `DataFileWidget` queries `dyn:ColumnSeparator` individuals and orders by `gui:hasDisplayOrder`. Falls back to comma / tab / semicolon / space when the query is empty.
+- **Skip rows preserves the header.** The spinbox value is the count of rows *after* the header to discard (e.g. a units row, blank row). Pandas' `skiprows` with a plain integer would drop the header itself, so the widget builds an explicit `range(1, 1+skip)` list.
+- **Sampling interval uses the time column's selected unit.** `_update_sampling_info` reads the median of `np.diff(time_column)` and labels it with whatever unit is currently selected in the time row's unit combo. Switching from `MilliSEC` to `MicroSEC` re-labels but does not re-scale the value.
+- **Excel support is opt-in.** Loading `.xlsx` requires `openpyxl`; the widget surfaces a friendly error when the import fails.
+- **Logging:** enable debug visibility with `logging.getLogger("dynamat.gui.widgets.base.raw_data_loader").setLevel(logging.DEBUG)`.
 
-Sub-widget for file selection and parsing settings, extracted from RawDataLoaderWidget.
+## See Also
 
-### Ontology-Driven Separator Dropdown
-
-The separator dropdown is populated from `dyn:ColumnSeparator` individuals in the ontology:
-
-```turtle
-dyn:CommaSeparator rdf:type owl:NamedIndividual, dyn:ColumnSeparator ;
-    rdfs:label "Comma (,)"@en ;
-    dyn:hasDelimiterCharacter "," ;
-    gui:hasDisplayOrder 1 .
-```
-
-If the ontology query fails or returns empty, hardcoded defaults are used as fallback.
-
-### Signals
-
-| Signal | Payload | Description |
-|--------|---------|-------------|
-| `file_loaded(object)` | pd.DataFrame | File successfully parsed |
-| `file_cleared()` | None | Data cleared |
-| `settings_changed()` | None | Separator or skip rows changed |
-| `error_occurred(str)` | Error message | Error occurred |
-
-### Public API
-
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `load_file(path)` | `bool` | Programmatic file load |
-| `get_file_path()` | `Optional[Path]` | Current file path |
-| `get_separator()` | `str` | Current delimiter character |
-| `get_separator_uri()` | `Optional[str]` | ColumnSeparator individual URI |
-| `get_skip_rows()` | `int` | Current skip rows value |
-| `get_dataframe()` | `Optional[DataFrame]` | Loaded DataFrame |
-| `set_default_directory(path)` | None | Set browser default directory |
-| `clear()` | None | Reset widget |
-
-## RawDataLoaderWidget Signals
-
-| Signal | Payload | Description |
-|--------|---------|-------------|
-| `data_loaded(dict)` | `{dataframe, column_mapping, unit_mapping, file_path, sampling_interval, total_samples, separator, separator_uri}` | Data loaded and mapped |
-| `data_cleared()` | None | Data cleared |
-| `mapping_changed(dict)` | `{column_mapping, unit_mapping, is_complete}` | Mapping changed |
-| `error_occurred(str)` | Error message | Error occurred |
-
-## RawDataLoaderWidget Public API
-
-| Method | Returns | Description |
-|--------|---------|-------------|
-| `load_file(path)` | `bool` | Programmatic file load |
-| `get_data()` | `Optional[dict]` | Current data payload |
-| `get_dataframe()` | `Optional[DataFrame]` | Loaded DataFrame |
-| `get_column_mapping()` | `Dict[str, str]` | `{series_key: column_name}` |
-| `get_unit_mapping()` | `Dict[str, dict]` | `{series_key: {unit, symbol}}` |
-| `get_sampling_interval()` | `Optional[float]` | Calculated sampling interval |
-| `is_mapping_complete()` | `bool` | All series mapped |
-| `set_default_directory(path)` | None | Set browser default directory |
-| `clear()` | None | Reset widget |
-
-## Ontology Requirements
-
-### Test Class Raw Series
-
-The test class must declare raw series via `dyn:hasRawSeries`:
-
-```turtle
-dyn:SHPBCompression dyn:hasRawSeries dyn:Time ,
-                                     dyn:IncidentPulse ,
-                                     dyn:TransmittedPulse .
-```
-
-### SeriesType Individuals
-
-Each `dyn:SeriesType` individual must have:
-- `rdfs:label` - Display name
-- `dyn:hasDefaultColumnName` - Default CSV column name for matching
-- `qudt:hasQuantityKind` - QUDT quantity kind (for unit dropdown)
-- `dyn:hasUnit` - Default QUDT unit
-
-### ColumnSeparator Individuals
-
-Separator options are defined as `dyn:ColumnSeparator` individuals:
-
-```turtle
-dyn:ColumnSeparator rdf:type owl:Class ;
-    rdfs:comment "Column delimiter type for tabular data files."@en .
-
-dyn:hasDelimiterCharacter rdf:type owl:DatatypeProperty ;
-    rdfs:domain dyn:ColumnSeparator ;
-    rdfs:range xsd:string .
-
-dyn:CommaSeparator rdf:type owl:NamedIndividual, dyn:ColumnSeparator ;
-    rdfs:label "Comma (,)"@en ;
-    dyn:hasDelimiterCharacter "," ;
-    gui:hasDisplayOrder 1 .
-```
-
-### AnalysisFile Subclasses
-
-Data files can be typed as:
-- `dyn:RawDataFile` - Raw input data (oscilloscope CSV/TXT)
-- `dyn:ProcessedDataFile` - Processed output from analysis pipeline
-
-Both inherit GUI-annotated properties:
-- `dyn:hasFilePath` (gui:hasDisplayOrder 1)
-- `dyn:hasColumnSeparator` (gui:hasDisplayOrder 2) - ObjectProperty to ColumnSeparator
-- `dyn:hasHeaderRow` (gui:hasDisplayOrder 3)
+- `src/dynamat/gui/widgets/base/README.md` — base widgets overview
+- `src/dynamat/ontology/query/domain_queries.py` — `get_raw_series_for_class`
+- `src/dynamat/ontology/qudt/manager.py` — `QUDTManager`
+- `src/dynamat/ontology/class_individuals/data_series_individuals.ttl` — `dyn:ColumnSeparator` individuals
