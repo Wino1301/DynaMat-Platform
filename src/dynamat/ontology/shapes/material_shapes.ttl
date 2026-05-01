@@ -314,69 +314,75 @@ dyn:MaterialIdentificationConstraint a sh:NodeShape ;
     ) ;
     sh:message "At least one identification property (Material Name, Material Code, or Alloy Designation) must be specified" .
 
-# Ensure receipt date is not in the future
+# Ensure receipt date is not in the future.
+# NOTE: implemented as sh:sparql rather than sh:if/sh:then. The latter is
+# part of SHACL-AF but pyshacl 0.30 silently ignores it (constraint never
+# fires). The "if has receipt date" guard is implicit in the SPARQL match.
+# Comparison uses STR()+SUBSTR() because rdflib's SPARQL engine does not
+# support direct xsd:date / xsd:dateTime ordering or xsd:date() casting.
+# ISO 8601 lexicographic order matches chronological order, so string
+# comparison against today's date prefix is safe.
 dyn:ReceiptDateConstraint a sh:NodeShape ;
     sh:targetClass dyn:Material ;
-    sh:if [
-        sh:property [ sh:path dyn:hasReceiptDate ; sh:minCount 1 ]
-    ] ;
-    sh:then [
-        sh:sparql [
-            a sh:SPARQLConstraint ;
-            sh:message "Receipt date cannot be in the future" ;
-            sh:prefixes [
-                sh:declare [
-                    sh:prefix "dyn" ;
-                    sh:namespace "https://dynamat.utep.edu/ontology#" ;
-                ]
-            ] ;
-            sh:select """
-                SELECT ?this WHERE {
-                    ?this dyn:hasReceiptDate ?date .
-                    FILTER(?date > NOW())
-                }
-            """ ;
-        ]
+    sh:severity sh:Violation ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "Receipt date cannot be in the future" ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this dyn:hasReceiptDate ?date .
+                FILTER(STR(?date) > SUBSTR(STR(NOW()), 1, 10))
+            }
+        """ ;
     ] .
 
-# Ensure certificate number is provided when certification level is specified
+# Ensure certificate number is provided when certification level requires it.
+# Same pyshacl sh:if/sh:then limitation as above — converted to sh:sparql.
 dyn:CertificationConstraint a sh:NodeShape ;
     sh:targetClass dyn:Material ;
-    sh:if [
-        sh:property [
-            sh:path dyn:hasCertificationLevel ;
-            sh:hasValue "Mill Test Certificate" ;
-        ]
-    ] ;
-    sh:then [
-        sh:property [
-            sh:path dyn:hasCertificateNumber ;
-            sh:minCount 1 ;
-        ]
-    ] ;
-    sh:message "Certificate number must be provided when certification level is 'Mill Test Certificate'" .
+    sh:severity sh:Violation ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "Certificate number must be provided when certification level is 'Mill Test Certificate'" ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this dyn:hasCertificationLevel "Mill Test Certificate" .
+                FILTER NOT EXISTS { ?this dyn:hasCertificateNumber ?n }
+            }
+        """ ;
+    ] .
 
-# Ensure primary phase is also listed in general phases
+# Ensure primary phase is also listed in general phases.
+# Same pyshacl sh:if/sh:then limitation as above — converted to sh:sparql.
+# The "if has primary phase" guard is implicit in the SPARQL match.
 dyn:PrimaryPhaseConstraint a sh:NodeShape ;
     sh:targetClass dyn:Material ;
-    sh:if [
-        sh:property [ sh:path dyn:hasPrimaryPhase ; sh:minCount 1 ]
-    ] ;
-    sh:then [
-        sh:sparql [
-            a sh:SPARQLConstraint ;
-            sh:message "Primary phase must also be listed in the general phases" ;
-            sh:prefixes [
-                sh:declare [
-                    sh:prefix "dyn" ;
-                    sh:namespace "https://dynamat.utep.edu/ontology#" ;
-                ]
-            ] ;
-            sh:select """
-                SELECT ?this WHERE {
-                    ?this dyn:hasPrimaryPhase ?primary .
-                    FILTER NOT EXISTS { ?this dyn:hasPhase ?primary }
-                }
-            """ ;
-        ]
+    sh:severity sh:Violation ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "Primary phase must also be listed in the general phases" ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this dyn:hasPrimaryPhase ?primary .
+                FILTER NOT EXISTS { ?this dyn:hasPhase ?primary }
+            }
+        """ ;
     ] .

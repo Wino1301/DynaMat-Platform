@@ -35,8 +35,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from rdflib import Graph
-from rdflib.namespace import Namespace
+from rdflib import Graph, URIRef
+from rdflib.namespace import RDF, RDFS, Namespace
 
 if TYPE_CHECKING:
     from dynamat.ontology.manager import OntologyManager
@@ -205,7 +205,6 @@ class InputContract:
         data_graph: Graph,
         *,
         allow_warnings: bool = True,
-        inference: str = "rdfs",
         scope_to_data: bool = True,
     ) -> ValidationReport:
         """
@@ -216,6 +215,17 @@ class InputContract:
         constraints resolve against typed catalog individuals (e.g.
         ``dyn:Metric_TC`` typed as ``dqv:Metric``). The original
         ``data_graph`` is not mutated.
+
+        Selective inference is performed before validation: explicit
+        ``rdf:type`` triples are added for every ancestor in the
+        ``rdfs:subClassOf`` chain of each typed instance. Pyshacl is
+        then invoked with ``inference='none'``. This sidesteps pyshacl's
+        full RDFS inference, which would also process ``rdfs:domain``
+        declarations and falsely type instances as members of every
+        domain class declared on each property they use (16 properties
+        in ``class_properties/`` carry multi-domain declarations).
+        Subclass walking still works for ``sh:class`` because the
+        ancestor types are explicitly present in the merged graph.
 
         By default the report is scoped to focus nodes present in
         ``data_graph`` — pre-existing catalog data quality issues
@@ -232,10 +242,6 @@ class InputContract:
             When ``True`` (default), shapes with ``sh:Warning`` severity
             don't fail the conformance verdict. Mirrors the SHPB
             writer's existing behaviour.
-        inference : str, optional
-            pyshacl inference mode. Defaults to ``"rdfs"`` so that
-            ``sh:class`` constraints resolve through subclass hierarchy.
-            Pass ``"none"`` to disable.
         scope_to_data : bool, optional
             When ``True`` (default), restrict the returned report to
             violations whose focus node is a subject of ``data_graph``.
@@ -267,12 +273,13 @@ class InputContract:
             effective_data = Graph()
             effective_data += data_graph
             effective_data += self.ontology_graph
+            self._add_subclass_closure(effective_data)
 
         _, results_graph, results_text = validate(
             effective_data,
             shacl_graph=self.ontology_graph,
             ont_graph=None,
-            inference=inference,
+            inference="none",
             abort_on_first=False,
             allow_warnings=allow_warnings,
             advanced=True,
@@ -300,6 +307,48 @@ class InputContract:
             violations=violations,
             raw_text=results_text or "",
         )
+
+    @staticmethod
+    def _add_subclass_closure(graph: Graph) -> None:
+        """
+        Mutate ``graph`` to include ancestor ``rdf:type`` triples.
+
+        For every typed instance in ``graph``, walk the
+        ``rdfs:subClassOf`` chain and assert ``rdf:type`` for each
+        ancestor class. This makes ``sh:class`` constraints work
+        against subclass instances under ``inference='none'`` without
+        invoking the full RDFS rule set (which would also fire
+        ``rdfs:domain`` inference and falsely multi-type instances
+        whose properties carry multi-domain declarations).
+
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            Graph to mutate. Typically the merged
+            ``data_graph + ontology_graph`` working copy built inside
+            :meth:`validate_graph`.
+        """
+        parents_of: dict[URIRef, set[URIRef]] = {}
+        for child, _, parent in graph.triples((None, RDFS.subClassOf, None)):
+            if isinstance(child, URIRef) and isinstance(parent, URIRef):
+                parents_of.setdefault(child, set()).add(parent)
+
+        def ancestors(cls: URIRef, seen: set[URIRef]) -> None:
+            for parent in parents_of.get(cls, set()):
+                if parent not in seen:
+                    seen.add(parent)
+                    ancestors(parent, seen)
+
+        new_triples: list[tuple[URIRef, URIRef, URIRef]] = []
+        for subject, _, cls in list(graph.triples((None, RDF.type, None))):
+            if isinstance(cls, URIRef):
+                acc: set[URIRef] = set()
+                ancestors(cls, acc)
+                for ancestor in acc:
+                    new_triples.append((subject, RDF.type, ancestor))
+
+        for triple in new_triples:
+            graph.add(triple)
 
     @staticmethod
     def _extract_violations(results_graph: Graph) -> list[ValidationViolation]:

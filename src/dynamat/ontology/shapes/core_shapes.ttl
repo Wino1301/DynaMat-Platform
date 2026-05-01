@@ -47,10 +47,13 @@ dyn:EntityShape a sh:NodeShape ;
     ] ;
     sh:property [
         sh:path dyn:hasCreatedDate ;
-        sh:datatype xsd:dateTime ;
+        sh:or (
+            [ sh:datatype xsd:date ]
+            [ sh:datatype xsd:dateTime ]
+        ) ;
         sh:maxCount 1 ;
         sh:name "Created Date" ;
-        sh:description "Date and time when this entity was created" ;
+        sh:description "Date or dateTime when this entity was created. Specimens use xsd:date (day-level), AnalysisFile and other timestamped resources use xsd:dateTime (millisecond precision)." ;
     ] ;
     sh:property [
         sh:path dyn:hasCreatedBy ;
