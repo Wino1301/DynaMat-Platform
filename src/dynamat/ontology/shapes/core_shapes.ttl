@@ -125,40 +125,9 @@ dyn:ActivityShape a sh:NodeShape ;
         sh:description "Date of the activity" ;
     ] .
 
-#################################################################
-#    Mechanical Test Shape
-#################################################################
-
-dyn:MechanicalTestShape a sh:NodeShape ;
-    sh:targetClass dyn:MechanicalTest ;
-    sh:property [
-        sh:path dyn:hasTestID ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:minCount 1 ;
-        sh:name "Test ID" ;
-        sh:description "Unique test identifier" ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasTestDate ;
-        sh:datatype xsd:date ;
-        sh:maxCount 1 ;
-        sh:name "Test Date" ;
-        sh:description "Date when the test was performed" ;
-    ] ;
-    sh:property [
-        sh:path dyn:performedOn ;
-        sh:class dyn:Specimen ;
-        sh:maxCount 1 ;
-        sh:name "Performed On" ;
-        sh:description "Specimen that the test was performed on" ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasTestCondition ;
-        sh:datatype xsd:double ;
-        sh:name "Test Condition" ;
-        sh:description "Test condition parameters" ;
-    ] .
+# MechanicalTest Shape — see mechanical_testing_shapes.ttl for full definition
+# Removed: dyn:MechanicalTestShape was moved to mechanical_testing_shapes.ttl
+# which is the authoritative source for MechanicalTest validation.
 
 # Specimen Shape — see specimen_shapes.ttl for full definition
 # Removed: dyn:SpecimenShape was moved to specimen_shapes.ttl
@@ -196,49 +165,9 @@ dyn:PropertyValueShape a sh:NodeShape ;
         sh:description "Numerical value of the property" ;
     ] .
 
-#################################################################
-#    AnalysisFile Shape
-#################################################################
-
-dyn:AnalysisFileShape a sh:NodeShape ;
-    sh:targetClass dyn:AnalysisFile ;
-    sh:property [
-        sh:path dyn:hasFilePath ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:minCount 1 ;
-        sh:name "File Path" ;
-        sh:description "Relative path to the data file" ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasFileFormat ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "File Format" ;
-        sh:description "Format of the data file (CSV, HDF5, JSON, Parquet)" ;
-        sh:in ("csv"^^xsd:string "CSV"^^xsd:string "hdf5"^^xsd:string "HDF5"^^xsd:string "json"^^xsd:string "JSON"^^xsd:string "parquet"^^xsd:string "Parquet"^^xsd:string) ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasFileSize ;
-        sh:datatype xsd:integer ;
-        sh:maxCount 1 ;
-        sh:name "File Size" ;
-        sh:description "Size of file in bytes" ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasColumnCount ;
-        sh:datatype xsd:integer ;
-        sh:maxCount 1 ;
-        sh:name "Column Count" ;
-        sh:description "Number of columns in the data file" ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasDataPointCount ;
-        sh:datatype xsd:integer ;
-        sh:maxCount 1 ;
-        sh:name "Data Point Count" ;
-        sh:description "Number of data points/rows in the file" ;
-    ] .
+# AnalysisFile Shape — see data_series_shapes.ttl for full definition
+# Removed: dyn:AnalysisFileShape was moved to data_series_shapes.ttl
+# which is the authoritative source for AnalysisFile validation.
 
 #################################################################
 #    DataSeries Shape — see data_series_shapes.ttl for full definition
@@ -246,23 +175,6 @@ dyn:AnalysisFileShape a sh:NodeShape ;
 # Removed: dyn:DataSeriesShape was split into data_series_shapes.ttl
 # which is the authoritative source for DataSeries validation.
 
-#################################################################
-#    Material Shape
-#################################################################
-
-dyn:MaterialShape a sh:NodeShape ;
-    sh:targetClass dyn:Material ;
-    sh:property [
-        sh:path rdfs:label ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:minCount 1 ;
-        sh:name "Material Name" ;
-        sh:description "Name of the material" ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasProperty ;
-        sh:datatype xsd:double ;
-        sh:name "Material Property" ;
-        sh:description "Measured or specified material properties" ;
-    ] .
+# Material Shape — see material_shapes.ttl for full definition
+# Removed: dyn:MaterialShape was moved to material_shapes.ttl
+# which is the authoritative source for Material validation.

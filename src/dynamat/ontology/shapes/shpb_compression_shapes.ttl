@@ -210,7 +210,35 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasAlignmentParams ; sh:maxCount 1 ; sh:class dyn:AlignmentParams ] ;
     sh:property [ sh:path dyn:hasScienceTrustCard ; sh:maxCount 1 ; sh:class dyn:ScienceTrustCard ] ;
     sh:property [ sh:path dyn:hasSegmentationParams ; sh:maxCount 1 ; sh:class dyn:SegmentationParams ] ;
-    sh:property [ sh:path dyn:hasPulseDetectionParams ; sh:class dyn:PulseDetectionParams ] ;
+
+    # Output links (writer-emitted; class-targeted shapes validate the linked instances)
+    sh:property [ sh:path dyn:hasCalibrationCertificate ; sh:maxCount 1 ; sh:class dyn:GaugeCalibrationCertificate ] ;
+    sh:property [ sh:path dyn:hasDataSeries ; sh:class dyn:DataSeries ] ;
+    sh:property [ sh:path dyn:hasPulseShaper ; sh:maxCount 1 ] ;
+    sh:property [ sh:path dyn:isAssessmentOverridden ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
+    # Pulse detection params — three named link properties (writer emits one per pulse type).
+    # Each links to a dyn:PulseDetectionParams instance whose internal fields are validated
+    # by PulseDetectionParamsShape (class-targeted, runs automatically).
+    # Reflected is conditional on test type — see ReflectedDetectionRequiredConstraint below.
+    sh:property [
+        sh:path dyn:hasIncidentDetectionParams ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:class dyn:PulseDetectionParams ;
+        sh:message "Incident pulse detection parameters required" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasTransmittedDetectionParams ;
+        sh:minCount 1 ; sh:maxCount 1 ;
+        sh:class dyn:PulseDetectionParams ;
+        sh:message "Transmitted pulse detection parameters required" ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasReflectedDetectionParams ;
+        sh:maxCount 1 ;
+        sh:class dyn:PulseDetectionParams ;
+    ] ;
 
     # DAQ channel configuration (per-test, per-channel sub-instances)
     sh:property [ sh:path dyn:hasIncidentDAQConfig ; sh:maxCount 1 ; sh:class dyn:DAQChannelConfig ] ;
@@ -514,6 +542,33 @@ dyn:MomentumTrapDistanceConstraint a sh:NodeShape ;
                 FILTER(!BOUND(?distVal) || ?distVal <= 0.0)
             }
         """ ;
+    ] .
+
+
+# -----------------------------------------------------------------------------
+# Reflected Detection Required Constraint (Required for non-elastic SHPB tests)
+# -----------------------------------------------------------------------------
+# Single conditional: reflected pulse detection params are required unless the
+# test is an ElasticTest (bar-on-bar calibration with no specimen, hence no
+# reflected pulse off the specimen face).
+dyn:ReflectedDetectionRequiredConstraint a sh:NodeShape ;
+    sh:targetClass dyn:SHPBCompression ;
+    sh:if [
+        sh:not [
+            sh:property [
+                sh:path dyn:hasTestType ;
+                sh:hasValue dyn:ElasticTest ;
+            ]
+        ]
+    ] ;
+    sh:then [
+        sh:property [
+            sh:path dyn:hasReflectedDetectionParams ;
+            sh:minCount 1 ;
+            sh:class dyn:PulseDetectionParams ;
+            sh:message "Reflected pulse detection parameters required for non-elastic SHPB tests" ;
+            sh:severity sh:Violation ;
+        ]
     ] .
 
 
