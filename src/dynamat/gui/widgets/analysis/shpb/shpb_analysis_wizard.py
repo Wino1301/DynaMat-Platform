@@ -1,7 +1,25 @@
-"""SHPB Analysis Wizard - Main container for SHPB test analysis workflow.
+"""
+:class:`QWizard` container that drives the SHPB analysis workflow.
 
-This wizard provides a multi-page interface for Split Hopkinson Pressure Bar
-analysis, implementing the 12-stage workflow from the analysis notebook.
+Role
+----
+Owns one :class:`SHPBAnalysisState` instance and a fixed sequence of
+nine pages; each page reads / writes state and transitions are gated
+by the page's own ``validatePage``. Connects the wizard lifecycle
+signals (``finished``, ``currentIdChanged``) to file-export emission
+and main-window logging.
+
+Page sequence currently fixed regardless of pathway. Phase 5c adds
+pathway-aware composition (elastic skips reflected-pulse work) via
+:class:`WizardPage.REQUIRES`/``PROVIDES`` slot dependencies.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.analysis.shpb.state.analysis_state` —
+  shared state class
+- :mod:`dynamat.gui.widgets.analysis.shpb.pages` — page classes
+- :mod:`dynamat.gui.widgets.analysis.shared.input_contract` — Phase
+  0 SHACL gate that the export page will consume in Phase 5f
 """
 
 import logging
@@ -11,8 +29,8 @@ from pathlib import Path
 from PyQt6.QtWidgets import QWizard, QMessageBox
 from PyQt6.QtCore import pyqtSignal, QTimer
 
-from ....ontology import OntologyManager
-from ....ontology.qudt import QUDTManager
+from .....ontology import OntologyManager
+from .....ontology.qudt import QUDTManager
 from .state.analysis_state import SHPBAnalysisState
 from .pages import (
     SpecimenSelectionPage,
@@ -30,22 +48,54 @@ logger = logging.getLogger(__name__)
 
 
 class SHPBAnalysisWizard(QWizard):
-    """Multi-page wizard for SHPB test analysis.
+    """
+    Multi-page wizard for SHPB test analysis.
 
-    Implements a sequential workflow for:
-    1. Specimen selection from database
-    2. Raw data loading and column mapping
+    Constructs the nine analysis pages in fixed order, holds the
+    shared :class:`SHPBAnalysisState`, and emits a single
+    :attr:`analysis_completed` signal at the end carrying the path of
+    the freshly written TTL.
+
+    Workflow:
+
+    1. Specimen selection (database pick or "no specimen" → elastic)
+    2. Raw data loading + column mapping
     3. Equipment configuration
-    4-5. Pulse detection
-    6. Pulse segmentation
-    7. Pulse alignment
-    8-9. Stress-strain calculation and metrics
-    10. Tukey window application
-    11-12. Test export to RDF
+    4. Pulse detection
+    5. Pulse segmentation
+    6. Pulse alignment
+    7. Stress-strain + metrics
+    8. Tukey window
+    9. Export to RDF
 
-    Signals:
-        analysis_completed: Emitted with Path when analysis is saved
-        analysis_cancelled: Emitted when user cancels wizard
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Active manager. Forwarded to every page; consumed for class
+        metadata, SPARQL, unit conversion.
+    qudt_manager : QUDTManager or None, optional
+        QUDT helper. When ``None`` the wizard tries to load one;
+        falls back to ``None`` on failure (plotting and a few unit
+        conversions degrade but the wizard still works).
+    main_window : QMainWindow or None, optional
+        Used to source the active user (``get_current_user``) for
+        provenance metadata and to forward terminal log messages.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    state : SHPBAnalysisState
+        Shared state instance; replaced wholesale on
+        :meth:`reset_analysis`.
+    PAGE_SPECIMEN, PAGE_RAW_DATA, PAGE_EQUIPMENT, PAGE_DETECTION,
+    PAGE_SEGMENTATION, PAGE_ALIGNMENT, PAGE_RESULTS, PAGE_TUKEY,
+    PAGE_EXPORT : int
+        Page-id constants used by :meth:`setPage` / :meth:`page`.
+    analysis_completed : pyqtSignal[Path]
+        Emitted with the saved TTL path after a successful export.
+    analysis_cancelled : pyqtSignal
+        Emitted when the user cancels the wizard.
     """
 
     # Page IDs

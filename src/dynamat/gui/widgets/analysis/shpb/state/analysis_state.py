@@ -1,13 +1,44 @@
-"""SHPB Analysis State - Form-data-only shared state across wizard pages.
+"""
+Shared state dataclass for the SHPB analysis wizard.
 
-This dataclass holds all intermediate data during the SHPB analysis workflow.
-Instead of 50+ individual scalar fields, metadata is stored as ontology
-form-data dicts (property_uri -> value) per analysis stage. Only runtime
-array data (DataFrames, numpy arrays) remain as typed fields.
+Role
+----
+Holds every intermediate value the wizard pages produce, organised
+per analysis stage. Metadata travels as ontology form-data dicts
+(``{property_uri: value}``) for each ``dyn:`` class the pipeline
+touches; runtime arrays (``pandas.DataFrame``, ``numpy.ndarray``)
+stay as typed fields. Pages read / write via accessor helpers
+(``get_equipment_value``, ``get_detection_param``, …) so callers
+never need to know the URI prefix.
 
-Pages store form data via ``form_builder.get_form_data()`` and restore via
-``form_builder.set_form_data()``. Accessor helpers read values from the
-stored form dicts.
+The per-stage form-data dicts are conceptually the URI-keyed ``_slots``
+design from Phase 0, federated across stages instead of consolidated.
+Phase 5d will refactor this class to inherit from
+:class:`AnalysisStateBase` so the consolidated ``_slots`` accessors
+are available alongside; existing fields are preserved during the
+transition so pages keep working.
+
+Ontology Terms
+--------------
+- ``dyn:Specimen`` — selected on stage 1; URI stored in
+  :attr:`specimen_uri`
+- ``dyn:SHPBCompression`` — equipment form data target class
+- ``dyn:PulseDetectionParams`` — three instances per non-elastic test
+  (incident / transmitted / reflected)
+- ``dyn:SegmentationParams`` / ``dyn:AlignmentParams`` — single
+  instance each
+- ``dyn:ScienceTrustCard`` + ``dqv:QualityMeasurement`` — populated
+  by the results page
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.analysis.shared.analysis_state` — Phase
+  0 :class:`AnalysisStateBase` (future inheritance target)
+- :mod:`dynamat.gui.widgets.analysis.shpb.shpb_analysis_wizard` —
+  owns the singleton instance
+- :mod:`dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader` —
+  rebuilds an :class:`SHPBAnalysisState` from an existing TTL for
+  re-analysis
 """
 
 from dataclasses import dataclass, field
@@ -22,15 +53,24 @@ from ..constants import DYN_NS
 
 @dataclass
 class SHPBAnalysisState:
-    """Shared state for SHPB analysis wizard (form-data-only design).
+    """
+    Wizard-shared state, federated by analysis stage.
 
-    Organized by analysis stage to match the wizard workflow.
-    Metadata is stored as form-data dicts (property_uri -> value) per
-    ontology class. Only runtime arrays and DataFrames are stored as
-    typed fields.
+    Populated progressively as the user advances through the wizard;
+    every field defaults to ``None`` or an empty container so partial
+    states are valid mid-workflow. Pages read / write via accessor
+    helpers (``get_equipment_value``, ``get_detection_param``, …) so
+    the URI prefix stays hidden from callers.
 
-    All fields default to None/empty to support progressive population
-    as the user advances through wizard pages.
+    Notes
+    -----
+    Phase 5d will make this class inherit from :class:`AnalysisStateBase`
+    so URI-keyed ``_slots`` accessors become available alongside the
+    federated per-stage form-data fields. Until then, callers continue
+    to use the existing accessor helpers.
+
+    See ``project_widgets_refactor_plan.md`` for the full migration
+    plan and the eventual unified state design.
     """
 
     # ==================== TEST MODE ====================

@@ -1,17 +1,29 @@
-"""Base class for SHPB Analysis Wizard pages.
+"""
+SHPB-specific page base — thin subclass of :class:`BaseWizardPage`.
 
-Thin subclass of BaseWizardPage adding SHPB-specific helpers
-(pulse labels and voltage axis formatting).
+Role
+----
+Adds two SHPB-specific helpers on top of the domain-agnostic
+:class:`BaseWizardPage`: a voltage y-axis label setter (resolves the
+``unit:V`` symbol via the plot widget's resolver) and a pulse-label
+grid factory used by every page that displays per-pulse-type results.
+All generic wizard infrastructure (layout helpers, plot factory, form
+save/restore, SHACL validation chain, dialog conveniences) is
+inherited.
 
-All generic wizard functionality (layout, forms, SHACL validation,
-progress, dialogs) lives in BaseWizardPage.
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.base_wizard_page` — supplies
+  :class:`BaseWizardPage`
+- :mod:`dynamat.gui.widgets.analysis.shpb.state.analysis_state` —
+  the state type pages read / write
 """
 
 from typing import Optional, TYPE_CHECKING
 
 from PyQt6.QtWidgets import QGroupBox, QGridLayout, QLabel
 
-from ...base.base_wizard_page import BaseWizardPage
+from ....base.base_wizard_page import BaseWizardPage
 
 if TYPE_CHECKING:
     from ..state.analysis_state import SHPBAnalysisState
@@ -20,12 +32,23 @@ if TYPE_CHECKING:
 
 
 class BaseSHPBPage(BaseWizardPage):
-    """SHPB-specific base page with pulse-related helpers.
+    """
+    SHPB-specific page base with pulse-related conveniences.
 
-    Inherits all generic wizard page functionality from BaseWizardPage.
-    Adds:
-    - _voltage_ylabel(): Set y-axis label using QUDT unit resolution
-    - _create_pulse_labels(): Create incident/transmitted/reflected label grid
+    Adds two helpers on top of :class:`BaseWizardPage`:
+    :meth:`_voltage_ylabel` (set y-axis label to "Voltage (V)" using
+    the plot widget's QUDT-aware resolver) and
+    :meth:`_create_pulse_labels` (build a 3×2 grid of
+    ``{pulse_type → QLabel}`` widgets used by every page that shows
+    per-pulse-type results).
+
+    All generic wizard infrastructure (layout helpers, plot factory,
+    form save/restore, SHACL validation chain, dialog conveniences)
+    is inherited unchanged from :class:`BaseWizardPage`.
+
+    See Also
+    --------
+    BaseWizardPage : Parent class providing the generic helpers.
     """
 
     def __init__(

@@ -16,8 +16,9 @@ five subareas:
   widgets (Matplotlib + Plotly behind a shared :class:`BasePlotWidget`)
 * :mod:`~dynamat.gui.widgets.forms` — ontology-driven instance forms
   for specimens and catalog individuals
-* :mod:`~dynamat.gui.widgets.shpb` — SHPB analysis wizard (will move
-  under ``analysis/shpb`` in Phase 5 of the widgets refactor)
+* :mod:`~dynamat.gui.widgets.analysis.shpb` — SHPB analysis wizard
+  (relocated under ``analysis/`` in Phase 5a; wizard composer +
+  state-aware integration land in subsequent Phase 5 sub-phases)
 * :mod:`~dynamat.gui.widgets.calibration` — strength-model calibration
   wizard (will move under ``analysis/strength_model_calibration`` in
   Phase 6)
@@ -56,11 +57,11 @@ from .metric_gate_widget import MetricGateWidget
 from .terminal_widget import TerminalWidget
 from .validation_results_dialog import ValidationResultsDialog
 
-# Analysis wizard (legacy location; moves to analysis/shpb in Phase 5)
-from .shpb import SHPBAnalysisWizard
+# SHPB analysis wizard (relocated under analysis/ in Phase 5a)
+from .analysis.shpb import SHPBAnalysisWizard
 
 # Submodules for organised access
-from . import base, forms, plotting, shpb
+from . import analysis, base, forms, plotting
 
 __all__ = [
     # Form widgets
@@ -84,8 +85,8 @@ __all__ = [
     "SHPBAnalysisWizard",
 
     # Submodules
+    "analysis",
     "base",
     "forms",
     "plotting",
-    "shpb",
 ]

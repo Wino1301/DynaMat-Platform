@@ -1,8 +1,32 @@
-"""TestTTLLoader - Parse a previously exported SHPB test TTL and populate analysis state.
+"""
+Re-load helper — populate :class:`SHPBAnalysisState` from an existing TTL.
 
-Reads an SHPB test TTL file and extracts all metadata into the
-SHPBAnalysisState form-data dicts so that wizard pages can restore
-previous parameter values via their existing ``_restore_*()`` patterns.
+Role
+----
+Parses a previously-exported SHPB test TTL (one written by
+:class:`ExportPage`) and rebuilds the per-stage form-data dicts that
+the wizard pages expect, so the user can re-open and re-run an
+analysis with the same parameters. Sets ``state._loaded_from_previous``
+so each page's ``_restore_*`` hook knows to use the loaded values
+rather than re-discovering them.
+
+Ontology Terms
+--------------
+- ``dyn:SHPBCompression`` — root instance; pulled apart into per-stage
+  form data
+- ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
+  ``dyn:AlignmentParams`` — sub-instance classes; one BNode each in
+  the loaded TTL
+- ``dyn:ScienceTrustCard`` + ``dqv:QualityMeasurement`` — DQV trust
+  card extracted into ``state.metrics_form_data``
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.analysis.shpb.state.analysis_state` —
+  the state class this loader populates
+- :mod:`dynamat.gui.widgets.analysis.shpb.pages.specimen_selection_page`
+  — invokes the loader when the user picks "re-analyse" on an
+  existing specimen / elastic test
 """
 
 import logging

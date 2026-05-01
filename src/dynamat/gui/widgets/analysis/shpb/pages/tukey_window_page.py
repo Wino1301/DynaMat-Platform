@@ -14,9 +14,9 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
-from ....parsers import rdf_core
-from .....mechanical.shpb.core.tukey_window import TukeyWindow
-from ....builders.customizable_form_builder import CustomizableFormBuilder
+from .....parsers import rdf_core
+from ......mechanical.shpb.core.tukey_window import TukeyWindow
+from .....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 

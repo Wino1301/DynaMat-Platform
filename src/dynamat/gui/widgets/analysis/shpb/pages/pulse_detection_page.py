@@ -13,9 +13,9 @@ from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
-from .....mechanical.shpb.core.pulse_windows import PulseDetector
-from ....builders.customizable_form_builder import CustomizableFormBuilder
-from ....parsers import rdf_core
+from ......mechanical.shpb.core.pulse_windows import PulseDetector
+from .....builders.customizable_form_builder import CustomizableFormBuilder
+from .....parsers import rdf_core
 
 logger = logging.getLogger(__name__)
 

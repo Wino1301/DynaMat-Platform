@@ -21,7 +21,7 @@ from .widgets.forms.specimen_form import SpecimenFormWidget
 from .widgets.forms.individual_manager import IndividualManagerWidget
 from .widgets.terminal_widget import TerminalWidget
 from .widgets.action_panel import ActionPanelWidget
-from .widgets.shpb import SHPBAnalysisWizard
+from .widgets.analysis.shpb import SHPBAnalysisWizard
 
 logger = logging.getLogger(__name__)
 

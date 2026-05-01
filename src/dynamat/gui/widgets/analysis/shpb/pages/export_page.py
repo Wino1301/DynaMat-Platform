@@ -25,10 +25,10 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from .base_page import BaseSHPBPage
-from ....parsers import rdf_core
-from .....mechanical.shpb.io.csv_data_handler import CSVDataHandler
-from .....config import config
-from ....builders.customizable_form_builder import CustomizableFormBuilder
+from .....parsers import rdf_core
+from ......mechanical.shpb.io.csv_data_handler import CSVDataHandler
+from ......config import config
+from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)

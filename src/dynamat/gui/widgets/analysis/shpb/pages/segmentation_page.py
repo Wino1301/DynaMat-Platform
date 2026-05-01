@@ -9,8 +9,8 @@ from PyQt6.QtWidgets import QVBoxLayout, QLabel, QPushButton, QWidget
 from rdflib import Graph
 
 from .base_page import BaseSHPBPage
-from .....mechanical.shpb.core.pulse_windows import PulseDetector
-from ....builders.customizable_form_builder import CustomizableFormBuilder
+from ......mechanical.shpb.core.pulse_windows import PulseDetector
+from .....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 

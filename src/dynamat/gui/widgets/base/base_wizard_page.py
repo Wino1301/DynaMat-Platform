@@ -12,7 +12,7 @@ graph construction from form data, cumulative SHACL validation
 context), and Qt dialog conveniences.
 
 Already domain-agnostic: consumed directly by 3 calibration pages
-and by :class:`~dynamat.gui.widgets.shpb.pages.base_page.BaseSHPBPage`
+and by :class:`~dynamat.gui.widgets.analysis.shpb.pages.base_page.BaseSHPBPage`
 which is the SHPB wizard's intermediate base. The Phase 0 plan called
 for splitting this into pure + state-aware halves; inspection
 showed the existing class is already the state-aware piece SHPB and

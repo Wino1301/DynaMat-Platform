@@ -17,9 +17,9 @@ from PyQt6.QtGui import QFont
 from rdflib import Graph
 
 from .base_page import BaseSHPBPage
-from .....mechanical.shpb.core.pulse_alignment import PulseAligner
-from .....ontology.query import extract_numeric_value
-from ....builders.customizable_form_builder import CustomizableFormBuilder
+from ......mechanical.shpb.core.pulse_alignment import PulseAligner
+from ......ontology.query import extract_numeric_value
+from .....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
 

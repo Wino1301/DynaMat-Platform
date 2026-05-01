@@ -1,0 +1,112 @@
+# SHPB Analysis Wizard
+
+Multi-page :class:`QWizard` for Split Hopkinson Pressure Bar test analysis — material tests + bar-on-bar elastic calibration.
+
+## Role in the Platform
+
+The platform's primary surface for processing SHPB experimental data: walks the user from specimen selection through raw-CSV ingestion, equipment configuration, pulse detection / segmentation / alignment, stress-strain calculation, science-trust-card metrics, optional Tukey windowing, and SHACL-validated TTL export. Both pathways (material specimen tests and elastic calibration with no specimen) flow through the same nine pages; the elastic case skips reflected-pulse processing.
+
+Located at `widgets/analysis/shpb/` since Phase 5a (was previously `widgets/shpb/`). Subsequent Phase 5 sub-phases continue the refactor:
+
+- **5b** — page-by-page docstring pass (each page module gets NumPy-style class docs)
+- **5c** — `REQUIRES`/`PROVIDES` slot dependencies on each page; pathway-aware wizard composer
+- **5d** — `SHPBAnalysisState` inherits from `AnalysisStateBase` (Phase 0 unified state)
+- **5e** — split `results_page.py` (1434 LOC) into helpers + `analysis/shared/components/`
+- **5f** — split `export_page.py` (1023 LOC), wire `InputContract` write-time SHACL gate
+- **5g** — extract canonical `SpecimenSelectionPage` to `analysis/shared/`
+- **5h** — relocate gates (`metric_gate_widget` / `assessment_gate_widget`) to `analysis/shared/gates/`
+
+## Ontology Terms Used
+
+Classes:
+- `dyn:SHPBCompression` — target test class for the export TTL (both pathways)
+- `dyn:Specimen` — selected on stage 1 for material tests
+- `dyn:PulseDetectionParams` — three instances per material test (incident / transmitted / reflected); two for elastic
+- `dyn:SegmentationParams` / `dyn:AlignmentParams` — single instance each
+- `dyn:DAQChannelConfig` — per-channel DAQ configuration sub-instance
+- `dyn:ScienceTrustCard` — DQV trust card written by the results page
+- `dyn:GaugeCalibrationCertificate` — generated automatically for elastic tests
+- `dyn:ElasticTest` — `dyn:hasTestType` value distinguishing elastic from material tests
+
+Properties:
+- `dyn:hasIncidentBar` / `dyn:hasTransmissionBar` / `dyn:hasStrikerBar` — equipment refs
+- `dyn:hasIncidentDetectionParams` / `dyn:hasTransmittedDetectionParams` / `dyn:hasReflectedDetectionParams` — three named link properties, conditional on pathway
+- `dyn:hasTukeyAlpha` / `dyn:hasSamplingInterval` / `dyn:hasPulsePoints` — measurement properties
+- `qudt:QuantityValue` — every measurement is a BNode with `numericValue` / `unit` / `quantityKind` / optional `standardUncertainty`
+
+## Public API
+
+- `SHPBAnalysisWizard` — top-level :class:`QWizard` container
+- `SHPBAnalysisState` — federated per-stage state dataclass
+
+Re-exported through `dynamat.gui.widgets` (top level) for convenience.
+
+Page classes (`shpb.pages`):
+
+- `BaseSHPBPage` — pulse-aware extension of `BaseWizardPage`
+- `SpecimenSelectionPage` — pathway pivot; pick specimen or "no specimen" for elastic
+- `RawDataPage` — load oscilloscope CSV + map columns
+- `EquipmentPage` — bars / gauges / DAQ / pulse shaper config
+- `PulseDetectionPage` — auto-detect incident / transmitted / reflected pulse windows
+- `SegmentationPage` — extract and centre segmented pulses
+- `AlignmentPage` — multi-criterion pulse alignment
+- `ResultsPage` — stress-strain calculation + science-trust-card metrics
+- `TukeyWindowPage` — optional ML-friendly window pre-pass
+- `ExportPage` — SHACL-validate and write TTL
+
+State class (`shpb.state`):
+
+- `SHPBAnalysisState` — wizard-shared state, federated per stage
+- `TestTTLLoader` — re-load existing TTL into a fresh state (for re-analysis)
+
+## Usage
+
+```python
+from dynamat.ontology import OntologyManager
+from dynamat.ontology.qudt import QUDTManager
+from dynamat.gui.widgets.analysis.shpb import SHPBAnalysisWizard
+
+om = OntologyManager()
+qudt = QUDTManager(); qudt.load()
+
+wizard = SHPBAnalysisWizard(om, qudt, main_window=main_window)
+wizard.analysis_completed.connect(lambda path: print(f"Saved {path}"))
+wizard.exec()
+```
+
+Output:
+
+- Material tests: `{Config.SPECIMENS_DIR}/{SpecimenID}/{TestID}.ttl` plus `raw/` and `processed/` subdirectories
+- Elastic calibration: `{Config.ELASTIC_DIR}/{TestID}/{TestID}.ttl` with the same processed-data layout
+
+## Dependencies
+
+- **Upstream**:
+  - `PyQt6` — Qt 6 widgets
+  - `dynamat.mechanical.shpb.core` — pulse detection / alignment / stress-strain pipeline
+  - `dynamat.mechanical.shpb.io` — CSV import + specimen loader
+  - `dynamat.ontology` — `OntologyManager` + `QUDTManager` + `domain_queries`
+  - `dynamat.gui.builders` — `OntologyFormBuilder` for per-page form generation
+  - `dynamat.gui.parsers` — `rdf_core` + `InstanceWriter` for TTL writing
+  - `dynamat.gui.widgets.base` — `BaseWizardPage`, `RawDataLoaderWidget`, `EntitySelectorWidget`, `PropertyDisplayWidget`, `QuantityValueWidget`
+  - `dynamat.gui.widgets.plotting` — `create_plot_widget`
+  - `dynamat.gui.widgets.validation_results_dialog` — surfaces SHACL outcomes
+- **Downstream**:
+  - `main.py` — wires the wizard into the main window
+  - Notebook code paths that embed the wizard for testing
+
+## Notes / Gotchas
+
+- **Pathway is inferred from the specimen selection.** Real specimen → material test (3 pulses, 1-wave + 3-wave analysis); "no specimen" → elastic calibration (2 pulses, 1-wave only, generates `dyn:GaugeCalibrationCertificate`).
+- **Cumulative SHACL validation today is per-page.** Each page builds a partial RDF graph, merges all stored graphs from prior pages (`state.page_graphs`), validates the merge, and stops navigation on violations. Phase 5f migrates this to a single write-time `InputContract` check at export.
+- **Re-analysis path is separate from new-analysis.** `TestTTLLoader` parses an existing TTL into the state and sets `_loaded_from_previous`; pages branch on this flag to skip auto-population steps.
+- **Logging:** enable debug visibility with `logging.getLogger("dynamat.gui.widgets.analysis.shpb").setLevel(logging.DEBUG)`. Each page also logs into the main window's terminal via `wizard.log_message`.
+- **Phase 5a is move-only.** This commit relocated the package and updated cross-boundary relative imports (one extra parent dot per import that crosses the `shpb/` boundary). Behaviour, page logic, and state shape are unchanged — those changes land in Phases 5b–5h.
+
+## See Also
+
+- `src/dynamat/gui/widgets/analysis/shared/README.md` — Phase 0 foundation primitives the SHPB wizard will eventually compose against
+- `src/dynamat/gui/widgets/analysis/shpb/pages/README.md` — per-page deep-dive (refreshed in Phase 5b)
+- `src/dynamat/mechanical/shpb/core/README.md` — signal-processing pipeline
+- `src/dynamat/ontology/shapes/shpb_compression_shapes.ttl` — SHACL shapes the export validates against
+- `memory/project_widgets_refactor_plan.md` — refactor plan; Phase 5 sub-phases listed in detail
