@@ -29,8 +29,51 @@ Related Modules
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any, Iterator, TypedDict
+
+if sys.version_info >= (3, 11):
+    from typing import NotRequired, TypeAlias
+else:  # pragma: no cover - runtime is 3.11+, kept for static checkers
+    from typing_extensions import NotRequired, TypeAlias
+
+
+class QuantityValueDict(TypedDict):
+    """
+    Dict shape for a ``qudt:QuantityValue`` measurement value.
+
+    Mirrors the QV BNode contract validated by ``dyn:QuantityValueShape``:
+    a numeric value, a unit URI in prefixed form, a quantity-kind URI in
+    prefixed form, and an optional standard uncertainty. Produced by
+    :class:`QuantityValueWidget`; consumed by the state-to-graph
+    serializer (Phase 5) which lifts this into a blank node via
+    ``rdf_core.create_quantity_value``.
+
+    Keys
+    ----
+    numericValue : float
+        The measurement value.
+    unit : str
+        Prefixed unit URI (``"unit:MilliM"``, ``"unit:MicroSEC"``, …).
+    quantityKind : str
+        Prefixed quantity-kind URI (``"qkdv:Length"``, ``"qkdv:Time"``, …).
+    standardUncertainty : float, optional
+        ``qudt:standardUncertainty`` value when known.
+    """
+
+    numericValue: float
+    unit: str
+    quantityKind: str
+    standardUncertainty: NotRequired[float]
+
+
+# Discriminating union of every shape a slot value can take. Documented
+# rather than enforced — the serializer dispatches on actual type at
+# write time. Extend if/when a widget produces a new shape (e.g. lists).
+SlotValue: TypeAlias = (
+    str | float | int | bool | QuantityValueDict | list[Any] | None
+)
 
 
 @dataclass
@@ -58,12 +101,15 @@ class AnalysisStateBase:
     pathway_shape : str or None
         Active pathway shape URI, set by the wizard once the user
         commits to an analysis type.
-    _slots : dict[str, Any]
-        URI-keyed value store. Values may be primitives (``str``, ``int``,
-        ``float``, ``bool``), URIs (``str``), or QuantityValue dicts with
-        keys ``numericValue``, ``unit``, ``quantityKind``, optionally
-        ``standardUncertainty``. ``None`` is treated as "unset" by
-        :meth:`has`.
+    _slots : dict[str, SlotValue]
+        URI-keyed value store. The value type depends on the widget that
+        wrote it (see :data:`SlotValue` for the full union):
+        URI strings (entity selectors, dropdowns), primitives
+        (``str``, ``int``, ``float``, ``bool`` from numeric / boolean /
+        text widgets), :class:`QuantityValueDict` from
+        :class:`QuantityValueWidget`, or ``None`` for explicit unset.
+        The Phase 5 state-to-graph serializer dispatches on actual
+        value type to build the right RDF representation.
 
     See Also
     --------
@@ -82,13 +128,13 @@ class AnalysisStateBase:
     """
 
     pathway_shape: str | None = None
-    _slots: dict[str, Any] = field(default_factory=dict)
+    _slots: dict[str, SlotValue] = field(default_factory=dict)
 
     # ------------------------------------------------------------------
     # Slot access
     # ------------------------------------------------------------------
 
-    def get(self, prop_uri: str, default: Any = None) -> Any:
+    def get(self, prop_uri: str, default: SlotValue = None) -> SlotValue:
         """
         Read a slot value by property URI.
 
@@ -96,17 +142,18 @@ class AnalysisStateBase:
         ----------
         prop_uri : str
             Prefixed URI of the slot (e.g. ``"dyn:hasIncidentBar"``).
-        default : Any, optional
+        default : SlotValue, optional
             Value returned when the slot is absent. Defaults to ``None``.
 
         Returns
         -------
-        Any
-            The stored value, or ``default`` if the slot is unset.
+        SlotValue
+            The stored value, or ``default`` if the slot is unset. See
+            :data:`SlotValue` for the full union of possible types.
         """
         return self._slots.get(prop_uri, default)
 
-    def set(self, prop_uri: str, value: Any) -> None:
+    def set(self, prop_uri: str, value: SlotValue) -> None:
         """
         Write a slot value by property URI.
 
@@ -118,10 +165,11 @@ class AnalysisStateBase:
         ----------
         prop_uri : str
             Prefixed URI of the slot.
-        value : Any
-            Value to store. Pages are expected to write the canonical
-            serialisation form (URI strings for individuals, dicts for
-            ``qudt:QuantityValue`` measurements).
+        value : SlotValue
+            Value to store. The widget that produces the value picks
+            the actual type from the :data:`SlotValue` union: URI string
+            for entity-selector outputs, primitive for numeric / boolean /
+            text widgets, :class:`QuantityValueDict` for measurements.
         """
         self._slots[prop_uri] = value
 
@@ -189,7 +237,7 @@ class AnalysisStateBase:
         """
         return [uri for uri in required_uris if not self.has(uri)]
 
-    def __iter__(self) -> Iterator[tuple[str, Any]]:
+    def __iter__(self) -> Iterator[tuple[str, SlotValue]]:
         """Iterate ``(uri, value)`` pairs for all stored slots."""
         return iter(self._slots.items())
 

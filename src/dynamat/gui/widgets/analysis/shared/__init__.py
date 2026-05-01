@@ -18,11 +18,15 @@ Ontology Terms
 
 Related Modules
 ---------------
-- :mod:`dynamat.ontology.manager` — shapes graph source
+- :mod:`dynamat.ontology.manager` — supplies the loaded ontology graph
 - :mod:`dynamat.ontology.shapes` — SHACL shapes (TTL)
 """
 
-from .analysis_state import AnalysisStateBase
+from .analysis_state import (
+    AnalysisStateBase,
+    QuantityValueDict,
+    SlotValue,
+)
 from .input_contract import (
     InputContract,
     ValidationReport,
@@ -32,6 +36,8 @@ from .wizard_page import WizardPage
 
 __all__ = [
     "AnalysisStateBase",
+    "QuantityValueDict",
+    "SlotValue",
     "WizardPage",
     "InputContract",
     "ValidationReport",
