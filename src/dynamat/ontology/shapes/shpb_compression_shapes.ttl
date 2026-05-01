@@ -551,24 +551,30 @@ dyn:MomentumTrapDistanceConstraint a sh:NodeShape ;
 # Single conditional: reflected pulse detection params are required unless the
 # test is an ElasticTest (bar-on-bar calibration with no specimen, hence no
 # reflected pulse off the specimen face).
+#
+# NOTE: implemented as sh:sparql rather than sh:if/sh:then. The latter is
+# part of SHACL-AF but pyshacl 0.30 silently ignores it (constraint never
+# fires). The other business rules in this file follow the same SPARQL
+# pattern.
 dyn:ReflectedDetectionRequiredConstraint a sh:NodeShape ;
     sh:targetClass dyn:SHPBCompression ;
-    sh:if [
-        sh:not [
-            sh:property [
-                sh:path dyn:hasTestType ;
-                sh:hasValue dyn:ElasticTest ;
+    sh:severity sh:Violation ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "Reflected pulse detection parameters required for non-elastic SHPB tests" ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
             ]
-        ]
-    ] ;
-    sh:then [
-        sh:property [
-            sh:path dyn:hasReflectedDetectionParams ;
-            sh:minCount 1 ;
-            sh:class dyn:PulseDetectionParams ;
-            sh:message "Reflected pulse detection parameters required for non-elastic SHPB tests" ;
-            sh:severity sh:Violation ;
-        ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this a dyn:SHPBCompression .
+                FILTER NOT EXISTS { ?this dyn:hasTestType dyn:ElasticTest }
+                FILTER NOT EXISTS { ?this dyn:hasReflectedDetectionParams ?p }
+            }
+        """ ;
     ] .
 
 
