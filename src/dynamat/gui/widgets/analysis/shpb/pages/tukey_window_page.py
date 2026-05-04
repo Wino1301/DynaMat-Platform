@@ -170,18 +170,18 @@ class TukeyWindowPage(BaseSHPBPage):
     def validatePage(self) -> bool:
         """Validate before allowing Next.
 
-        Tukey window is optional, so always allow continuing.
-        SHACL validates that the enable flag is present and alpha is in range.
+        Tukey window is optional, so always allow continuing. The
+        SHACL gate (write-time, on the merged final graph) verifies
+        the enable flag and the alpha range.
         """
         # Save parameters to state
         self._save_params()
 
-        # Run SHACL validation on partial graph
-        validation_graph = self._build_validation_graph()
-        if validation_graph and not self._validate_page_data(
-            validation_graph, page_key="tukey_window"
-        ):
-            return False
+        # Record the page's RDF contribution; SHACL validation runs at
+        # write-time on the merged final graph (export page).
+        page_graph = self._build_page_graph()
+        if page_graph is not None:
+            self._record_page_graph(page_graph, page_key="tukey_window")
 
         # If enabled but not applied, apply now
         if self._is_enabled() and not self.state.tapered_pulses:
@@ -189,7 +189,7 @@ class TukeyWindowPage(BaseSHPBPage):
 
         return True
 
-    def _build_validation_graph(self) -> Optional[Graph]:
+    def _build_page_graph(self) -> Optional[Graph]:
         """Build partial RDF graph for SHACL validation of Tukey window data.
 
         Returns:

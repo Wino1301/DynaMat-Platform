@@ -65,6 +65,7 @@ from .....parsers import rdf_core
 from ......mechanical.shpb.io.csv_data_handler import CSVDataHandler
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
+from ...shared.input_contract import InputContract
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
@@ -321,16 +322,17 @@ class ExportPage(BaseSHPBPage):
 
         self.state.export_form_data = export_data
 
-        # Build export validation graph and store it
-        validation_graph = self._build_validation_graph()
-        if validation_graph:
-            self.state.page_graphs["export"] = validation_graph
+        # Record the export page's RDF contribution; SHACL gating runs
+        # on the merged final graph inside _export_test (write-time gate).
+        page_graph = self._build_page_graph()
+        if page_graph is not None:
+            self._record_page_graph(page_graph, page_key="export")
 
         return self._export_test()
 
-    # ── Validation graph ──────────────────────────────────────────────────────
+    # ── Page graph ────────────────────────────────────────────────────────────
 
-    def _build_validation_graph(self) -> Optional[Graph]:
+    def _build_page_graph(self) -> Optional[Graph]:
         """Build graph with export metadata, ScienceTrustCard, and sub-instance links."""
         try:
             DYN = Namespace(DYN_NS)
@@ -780,12 +782,19 @@ class ExportPage(BaseSHPBPage):
             # Final SHACL validation
             # Note: rdf:type triples for ontology-defined individuals are added
             # by InstanceWriter for sh:class validation; stripped after validation.
-            validator = self._get_cached_validator()
-            result = validator.validate(final)
+            #
+            # Single write-time SHACL gate: InputContract (analysis/shared/)
+            # validates the merged final graph against the ontology's
+            # shape catalogue. Per-page SHACL was ripped out in Phase 5e.5
+            # — the only place validation fires now is right here.
+            contract = InputContract.from_ontology_manager(self.ontology_manager)
+            report = contract.validate_graph(final)
 
-            if result.has_blocking_issues():
+            if not report.conforms:
                 from ...validation_results_dialog import ValidationResultsDialog
-                dialog = ValidationResultsDialog(result, parent=self)
+                dialog = ValidationResultsDialog(
+                    self._report_to_validation_result(report), parent=self
+                )
                 dialog.exec()
                 return False
 
@@ -867,6 +876,38 @@ class ExportPage(BaseSHPBPage):
 
         finally:
             self.hide_progress()
+
+    @staticmethod
+    def _report_to_validation_result(report):
+        """Adapt an :class:`InputContract.ValidationReport` for the dialog.
+
+        The legacy :class:`ValidationResultsDialog` consumes the
+        ``gui.core`` :class:`ValidationResult`/`ValidationIssue` shape
+        whose ``violations`` list means "blocking violations only"; the
+        wizard-era :class:`ValidationReport` carries every severity in
+        its ``violations`` list and slices via ``errors`` / ``warnings``
+        / ``infos``. Build a structurally-equivalent legacy result so
+        the dialog renders the report correctly until it migrates to
+        the wizard-era shape directly.
+        """
+        from ....core import ValidationIssue, ValidationResult
+        from ....core.form_validator import ValidationSeverity
+
+        def _as_issue(v, severity):
+            return ValidationIssue(
+                severity=severity,
+                message=v.message,
+                focus_node=v.focus_node or None,
+                result_path=v.path,
+                source_shape=v.source_shape,
+            )
+
+        return ValidationResult(
+            conforms=report.conforms,
+            violations=[_as_issue(v, ValidationSeverity.VIOLATION) for v in report.errors],
+            warnings=[_as_issue(v, ValidationSeverity.WARNING) for v in report.warnings],
+            infos=[_as_issue(v, ValidationSeverity.INFO) for v in report.infos],
+        )
 
     def _link_test_to_specimen(self, specimen_dir: Path, test_id_clean: str) -> None:
         """Link test to specimen by updating specimen TTL."""

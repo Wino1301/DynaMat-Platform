@@ -230,12 +230,11 @@ class RawDataPage(BaseSHPBPage):
         # Ensure state is up to date
         self._save_to_state()
 
-        # Run SHACL validation on partial graph
-        validation_graph = self._build_validation_graph()
-        if validation_graph and not self._validate_page_data(
-            validation_graph, page_key="raw_data"
-        ):
-            return False
+        # Record the page's RDF contribution; SHACL validation runs at
+        # write-time on the merged final graph (export page).
+        page_graph = self._build_page_graph()
+        if page_graph is not None:
+            self._record_page_graph(page_graph, page_key="raw_data")
 
         return True
 
@@ -434,7 +433,7 @@ class RawDataPage(BaseSHPBPage):
     # Validation graph
     # ------------------------------------------------------------------
 
-    def _build_validation_graph(self) -> Optional[Graph]:
+    def _build_page_graph(self) -> Optional[Graph]:
         """Build partial RDF graph for SHACL validation of raw data.
 
         Creates:

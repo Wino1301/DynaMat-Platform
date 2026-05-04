@@ -44,7 +44,6 @@ from typing import TYPE_CHECKING, Any
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
-    QDialog,
     QFrame,
     QGroupBox,
     QHBoxLayout,
@@ -63,7 +62,6 @@ from ...parsers import rdf_core
 from ..plotting import create_plot_widget
 
 if TYPE_CHECKING:
-    from ...core.form_validator import SHACLValidator
     from ...ontology import OntologyManager
     from ...ontology.qudt import QUDTManager
     from ...parsers import InstanceWriter
@@ -485,80 +483,28 @@ class BaseWizardPage(QWizardPage):
         )
         return graph
 
-    # ==================== SHACL VALIDATION HELPERS ====================
+    # ==================== PAGE-GRAPH ACCUMULATION ====================
 
-    def _validate_page_data(
-        self, data_graph: Graph, page_key: str | None = None
-    ) -> bool:
-        """Validate page data against SHACL shapes using cumulative context.
+    def _record_page_graph(
+        self, data_graph: Graph, page_key: str
+    ) -> None:
+        """Store this page's RDF contribution on the wizard state.
 
-        Merges all previously stored page graphs (from ``state.page_graphs``)
-        with the current page's *data_graph* to give SHACL a full view of
-        cross-page references (e.g. DataSeries nodes created by the raw-data
-        page can satisfy ``appliedToSeries`` constraints on the pulse-detection
-        page).
-
-        On successful validation the current page's graph is stored on state
-        under *page_key* so that subsequent pages benefit from it.
+        Page graphs accumulate as the user advances through the wizard
+        and are merged at write-time by the export page; SHACL
+        validation runs only there (single write-time gate via
+        :class:`InputContract`). Pages call this from
+        :meth:`validatePage` once their widget-level readiness check
+        passes.
 
         Args:
-            data_graph: RDF graph containing this page's instance data.
-            page_key: Optional key under which to store *data_graph* in
-                ``state.page_graphs`` after a successful validation.
-
-        Returns:
-            True if navigation should proceed, False to block.
+            data_graph: RDF graph containing the page's instance data.
+            page_key: Key under which to store *data_graph* in
+                ``state.page_graphs``. Subsequent calls with the same
+                key replace the previous contribution (re-runnable
+                pages).
         """
-        from ..validation_results_dialog import ValidationResultsDialog
-
-        # Build cumulative graph: all stored page graphs + current page
-        merged = Graph()
-        for key, stored_graph in self.state.page_graphs.items():
-            # Skip the current page's stale graph (will be replaced)
-            if key == page_key:
-                continue
-            for triple in stored_graph:
-                merged.add(triple)
-        for triple in data_graph:
-            merged.add(triple)
-
-        validator = self._get_cached_validator()
-        result = validator.validate(merged)
-
-        if result.has_blocking_issues():
-            dialog = ValidationResultsDialog(result, parent=self)
-            dialog.exec()
-            return False
-        elif result.has_any_issues():
-            dialog = ValidationResultsDialog(result, parent=self)
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return False
-
-        # Validation passed (or warnings accepted) — store this page's graph
-        if page_key is not None:
-            self.state.page_graphs[page_key] = data_graph
-
-        return True
-
-    def _get_cached_validator(self) -> "SHACLValidator":
-        """Get or create cached SHACL validator from wizard.
-
-        Caches a single SHACLValidator instance on the wizard to avoid
-        reloading shapes on every page transition.
-
-        Returns:
-            SHACLValidator instance
-        """
-        from ...core.form_validator import SHACLValidator
-
-        wizard = self.get_wizard()
-        if wizard is not None:
-            if not hasattr(wizard, '_shacl_validator') or wizard._shacl_validator is None:
-                wizard._shacl_validator = SHACLValidator(self.ontology_manager)
-            return wizard._shacl_validator
-
-        # Fallback if no wizard (e.g., testing)
-        return SHACLValidator(self.ontology_manager)
+        self.state.page_graphs[page_key] = data_graph
 
     # ==================== WIZARD PAGE OVERRIDES ====================
 

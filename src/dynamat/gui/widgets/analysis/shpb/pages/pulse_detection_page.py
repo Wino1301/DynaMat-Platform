@@ -187,16 +187,15 @@ class PulseDetectionPage(BaseSHPBPage):
         # Save parameters to state
         self._save_params()
 
-        # Run SHACL validation on partial graph (cumulative with raw_data)
-        validation_graph = self._build_validation_graph()
-        if validation_graph and not self._validate_page_data(
-            validation_graph, page_key="pulse_detection"
-        ):
-            return False
+        # Record the page's RDF contribution; SHACL validation runs at
+        # write-time on the merged final graph (export page).
+        page_graph = self._build_page_graph()
+        if page_graph is not None:
+            self._record_page_graph(page_graph, page_key="pulse_detection")
 
         return True
 
-    def _build_validation_graph(self) -> Optional[Graph]:
+    def _build_page_graph(self) -> Optional[Graph]:
         """Build partial RDF graph for SHACL validation of pulse detection data.
 
         Creates one PulseDetectionParams instance per pulse type using

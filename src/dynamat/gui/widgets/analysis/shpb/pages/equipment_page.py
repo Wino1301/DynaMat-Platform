@@ -205,20 +205,19 @@ class EquipmentPage(BaseSHPBPage):
             )
             return False
 
-        # Compute pulse characteristics and inject uncertainties into form data
-        # BEFORE building the validation graph so the graph includes them.
+        # Compute pulse characteristics and inject uncertainties into form
+        # data BEFORE building the page graph so the contribution includes them.
         self._store_pulse_characteristics()
 
-        # Run SHACL validation on partial graph (now includes pulse uncertainties)
-        validation_graph = self._build_validation_graph()
-        if validation_graph and not self._validate_page_data(
-            validation_graph, page_key="equipment"
-        ):
-            return False
+        # Record the page's RDF contribution; SHACL validation runs at
+        # write-time on the merged final graph (export page).
+        page_graph = self._build_page_graph()
+        if page_graph is not None:
+            self._record_page_graph(page_graph, page_key="equipment")
 
         return True
 
-    def _build_validation_graph(self) -> Optional[Graph]:
+    def _build_page_graph(self) -> Optional[Graph]:
         """Build partial RDF graph scoped to equipment-page fields only.
 
         Only includes properties from the equipment page form groups:

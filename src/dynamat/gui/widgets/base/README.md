@@ -116,7 +116,7 @@ loader.data_loaded.connect(handle_load)
   - `pandas`, `numpy` — used by `RawDataLoaderWidget` for tabular data
   - `dynamat.ontology` — `OntologyManager`, `domain_queries`, `qudt`
   - `dynamat.gui.parsers` — `rdf_core` consumed by `BaseWizardPage._build_graph_from_form_data`
-  - `dynamat.gui.core.form_validator` — `SHACLValidator` consumed by `BaseWizardPage._validate_page_data`
+  - `dynamat.gui.widgets.analysis.shared.input_contract` — `InputContract` consumed at write-time only (single SHACL gate; per-page validation removed in Phase 5e.5). Pages now record their RDF contributions via `BaseWizardPage._record_page_graph`.
 - **Downstream**:
   - `dynamat.gui.widgets.shpb` — SHPB wizard, via `BaseSHPBPage(BaseWizardPage)`
   - `dynamat.gui.widgets.calibration` — calibration wizard, three pages inherit `BaseWizardPage` directly
