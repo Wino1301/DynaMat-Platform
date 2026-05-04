@@ -1,0 +1,76 @@
+# Analysis Components
+
+Cross-pathway reusable panel builders consumed by every analysis wizard (SHPB, strength-model calibration, future pathways).
+
+## Role in the Platform
+
+Each component is a pure builder — takes raw data + ontology URIs + styling and returns a `list[TraceSpec]` that the calling page passes to `BasePlotWidget.plot_traces`. No Qt, no logging, no state. Pages own the readiness checks, the plot-widget instances, and any pathway-specific recipe that composes these components into per-quantity panels.
+
+Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 will add `TrustCardPanel` for DQV trust-card display.
+
+## Public API
+
+- `SignalSpec` — per-trace dataclass (label, y, optional per-trace x, style fields, optional uncertainty band, optional per-signal `y_series_uri`)
+- `multi_signal_specs(signals, *, default_x=None, x_series_uri=None, y_series_uri=None)` — universal panel builder. Covers shared-x layouts (raw signals on one time vector, training-loss curves on one epoch axis) and per-signal-x layouts (stress-strain variant comparison, observed vs predicted comparison) in one signature.
+
+## Usage
+
+Velocity panel — three signals share the time vector:
+
+```python
+from dynamat.gui.widgets.analysis.shared.components import (
+    SignalSpec, multi_signal_specs,
+)
+
+specs = multi_signal_specs(
+    [
+        SignalSpec('Input face', y=v_in, color='blue',
+                   y_series_uri='dyn:InputFaceVelocity'),
+        SignalSpec('Output face', y=v_out, color='red'),
+        SignalSpec('Deformation', y=v_def, color='green', linestyle='--'),
+    ],
+    default_x=time,
+    x_series_uri='dyn:Time',
+)
+plot.plot_traces(specs)
+```
+
+Stress-strain panel — variants carry their own x:
+
+```python
+specs = multi_signal_specs(
+    [
+        SignalSpec('1-wave', x=strain_1w, y=stress_1w,
+                   color='blue', linewidth=2.0,
+                   uncertainty=(stress_1w * (1 - u), stress_1w * (1 + u)),
+                   uncertainty_style={'color': 'blue', 'alpha': 0.12,
+                                      'label': f'±{u:.2%} systematic'}),
+        SignalSpec('3-wave', x=strain_3w, y=stress_3w,
+                   color='blue', linestyle='--', alpha=0.7),
+        SignalSpec('True 1-wave', x=true_strain_1w, y=true_stress_1w,
+                   color='red'),
+        SignalSpec('True 3-wave', x=true_strain_3w, y=true_stress_3w,
+                   color='red', linestyle='--', alpha=0.7),
+    ],
+    x_series_uri='dyn:Strain',
+    y_series_uri='dyn:Stress',
+)
+plot.plot_traces(specs)
+```
+
+## Design Notes
+
+- **First trace anchors axes.** The panel-level `x_series_uri` / `y_series_uri` are applied only to the first trace's `TraceSpec`. Subsequent traces leave the URIs `None`, so `BasePlotWidget.add_ontology_trace` does not re-set the axis labels for every trace.
+- **Per-signal `y_series_uri` override.** A `SignalSpec` may declare its own `y_series_uri`. When set, that wins for the signal's TraceSpec — useful when traces in the same panel describe different quantities (e.g. one stress curve + one velocity curve sharing time).
+- **Empty signals list is valid.** Produces `[]`; passing that to `plot_traces` (default `clear=True` / `refresh=True`) clears the panel and refreshes.
+- **`default_x` is sliced to `y` length.** When a signal's y array is shorter than the shared x (typical for time-windowed segments), the panel slices `default_x[:len(y)]` automatically. Per-signal `x` is used as-is.
+
+## Dependencies
+
+- **Upstream**: `dynamat.gui.widgets.plotting.trace_spec.TraceSpec`, numpy
+- **Downstream**: `dynamat.gui.widgets.analysis.shpb.pages.*`, `dynamat.gui.widgets.calibration.pages.*` (note: calibration module is at `widgets/calibration/` pending its Phase 6 rename to `widgets/analysis/strength_model_calibration/`)
+
+## See Also
+
+- `dynamat/gui/widgets/plotting/README.md` — `BasePlotWidget.plot_traces` and the underlying `TraceSpec` dataclass
+- `memory/project_widgets_refactor_plan.md` — refactor plan; this surface is Phase 5e.2

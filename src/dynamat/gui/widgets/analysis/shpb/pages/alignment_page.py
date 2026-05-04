@@ -48,7 +48,7 @@ from PyQt6.QtGui import QFont
 from rdflib import Graph
 
 from .base_page import BaseSHPBPage
-from ....plotting import TraceSpec
+from ...shared.components import SignalSpec, multi_signal_specs
 from ......mechanical.shpb.core.pulse_alignment import PulseAligner
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
@@ -505,20 +505,18 @@ class AlignmentPage(BaseSHPBPage):
                 'transmitted': 'red',
                 'reflected': 'green',
             }
+            signals = [
+                SignalSpec(
+                    label=pulse_type.capitalize(), y=signal,
+                    color=colors.get(pulse_type, 'gray'),
+                )
+                for pulse_type, signal in self.state.aligned_pulses.items()
+                if signal is not None
+            ]
 
-            specs: list[TraceSpec] = []
-            for idx, (pulse_type, signal) in enumerate(self.state.aligned_pulses.items()):
-                if signal is None:
-                    continue
-                x_uri = 'dyn:Time' if idx == 0 else None
-                specs.append(TraceSpec(
-                    x=time[:len(signal)], y=signal,
-                    x_series_uri=x_uri,
-                    label=pulse_type.capitalize(),
-                    style={'color': colors.get(pulse_type, 'gray')},
-                ))
-
-            self.aligned_plot.plot_traces(specs)
+            self.aligned_plot.plot_traces(multi_signal_specs(
+                signals, default_x=time, x_series_uri='dyn:Time',
+            ))
             self._voltage_ylabel(self.aligned_plot)
             # Reference line at t = 0 (added after plot_traces; the
             # latter doesn't manage reference lines).
@@ -548,21 +546,14 @@ class AlignmentPage(BaseSHPBPage):
 
             t_minus_r = transmitted - reflected
 
-            specs = [
-                TraceSpec(
-                    x=time[:len(incident)], y=incident,
-                    x_series_uri='dyn:Time',
-                    label='Incident',
-                    style={'color': 'blue'},
-                ),
-                TraceSpec(
-                    x=time[:len(t_minus_r)], y=t_minus_r,
-                    label='Transmitted \u2212 Reflected',
-                    style={'color': 'red'},
-                ),
+            signals = [
+                SignalSpec(label='Incident', y=incident, color='blue'),
+                SignalSpec(label='Transmitted \u2212 Reflected', y=t_minus_r, color='red'),
             ]
 
-            self.equilibrium_plot.plot_traces(specs)
+            self.equilibrium_plot.plot_traces(multi_signal_specs(
+                signals, default_x=time, x_series_uri='dyn:Time',
+            ))
             self._voltage_ylabel(self.equilibrium_plot)
             self.equilibrium_plot.add_reference_line(
                 orientation='v', value=0.0,

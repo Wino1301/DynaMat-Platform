@@ -39,7 +39,7 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
-from ....plotting import TraceSpec
+from ...shared.components import SignalSpec, multi_signal_specs
 from .....parsers import rdf_core
 from ......mechanical.shpb.core.tukey_window import TukeyWindow
 from .....builders.customizable_form_builder import CustomizableFormBuilder
@@ -305,22 +305,19 @@ class TukeyWindowPage(BaseSHPBPage):
             original = self.state.aligned_pulses.get('incident')
             tapered = self.state.tapered_pulses.get('incident')
 
-            specs: list[TraceSpec] = []
+            signals: list[SignalSpec] = []
             if original is not None:
-                specs.append(TraceSpec(
-                    x=time[:len(original)], y=original,
-                    x_series_uri='dyn:Time',
-                    label='Original',
-                    style={'color': 'blue'},
+                signals.append(SignalSpec(
+                    label='Original', y=original, color='blue',
                 ))
             if tapered is not None:
-                specs.append(TraceSpec(
-                    x=time[:len(tapered)], y=tapered,
-                    label='Windowed',
-                    style={'color': 'red'},
+                signals.append(SignalSpec(
+                    label='Windowed', y=tapered, color='red',
                 ))
 
-            self.plot_widget.plot_traces(specs)
+            self.plot_widget.plot_traces(multi_signal_specs(
+                signals, default_x=time, x_series_uri='dyn:Time',
+            ))
             self._voltage_ylabel(self.plot_widget)
             self.plot_widget.refresh()
 

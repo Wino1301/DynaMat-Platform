@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 
 from ...base.base_wizard_page import BaseWizardPage
+from ...analysis.shared.components import SignalSpec, multi_signal_specs
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
@@ -269,6 +270,7 @@ class ResultsPage(BaseWizardPage):
             return
 
         try:
+            import numpy as np
             epochs, l_data, l_phys, l_total = [], [], [], []
             with open(csv_path, "r", newline="") as f:
                 for row in csv.DictReader(f):
@@ -277,13 +279,17 @@ class ResultsPage(BaseWizardPage):
                     l_phys.append(float(row["L_phys_raw"]))
                     l_total.append(float(row["L_total"]))
 
-            plot.add_trace(epochs, l_data, label="L_data", color="#1f77b4")
-            plot.add_trace(epochs, l_phys, label="L_phys", color="#ff7f0e")
-            plot.add_trace(epochs, l_total, label="L_total", color="#2ca02c")
+            epochs_arr = np.asarray(epochs)
+            signals = [
+                SignalSpec(label="L_data", y=np.asarray(l_data), color="#1f77b4"),
+                SignalSpec(label="L_phys", y=np.asarray(l_phys), color="#ff7f0e"),
+                SignalSpec(label="L_total", y=np.asarray(l_total), color="#2ca02c"),
+            ]
+            plot.plot_traces(multi_signal_specs(signals, default_x=epochs_arr))
+            # Epoch / Loss are not ontology series — set the labels
+            # explicitly after plot_traces.
             plot.set_xlabel("Epoch")
             plot.set_ylabel("Loss")
-            plot.enable_legend()
-            plot.enable_grid()
             plot.refresh()
         except Exception as e:
             logger.warning(f"Failed to plot convergence: {e}")
@@ -305,19 +311,24 @@ class ResultsPage(BaseWizardPage):
                 median_sr = result.seed_results[result.median_seed_index]
                 traj_path = median_sr.output_dir / "surfaces" / "trajectory_predictions.csv"
 
+        import numpy as np
+
         if not traj_path.exists():
             # Fallback: plot raw data from dataset
+            signals: list[SignalSpec] = []
             if self.state.dataset:
                 colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd']
                 for i, test in enumerate(self.state.dataset.tests):
-                    plot.add_trace(
-                        test.strain, test.stress,
-                        label=test.test_id, color=colors[i % len(colors)],
-                    )
+                    signals.append(SignalSpec(
+                        label=test.test_id,
+                        x=np.asarray(test.strain), y=np.asarray(test.stress),
+                        color=colors[i % len(colors)],
+                    ))
+            plot.plot_traces(multi_signal_specs(signals))
+            # True Strain / True Stress (MPa) are not yet ontology
+            # series in the calibration pathway — labels set manually.
             plot.set_xlabel("True Strain")
             plot.set_ylabel("True Stress (MPa)")
-            plot.enable_legend()
-            plot.enable_grid()
             plot.refresh()
             return
 
@@ -337,19 +348,26 @@ class ResultsPage(BaseWizardPage):
                     tests_data[tid]["sigma_jc"].append(float(row["sigma_jc"]))
 
             colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd']
+            signals = []
             for i, (tid, data) in enumerate(tests_data.items()):
                 color = colors[i % len(colors)]
-                plot.add_trace(data["strain"], data["sigma_obs"],
-                             label=f"{tid} (obs)", color=color, linestyle="-")
-                plot.add_trace(data["strain"], data["sigma_nn"],
-                             label=f"{tid} (NN)", color=color, linestyle="--")
-                plot.add_trace(data["strain"], data["sigma_jc"],
-                             label=f"{tid} (JC)", color=color, linestyle=":")
+                strain = np.asarray(data["strain"])
+                signals.append(SignalSpec(
+                    label=f"{tid} (obs)", x=strain,
+                    y=np.asarray(data["sigma_obs"]), color=color, linestyle="-",
+                ))
+                signals.append(SignalSpec(
+                    label=f"{tid} (NN)", x=strain,
+                    y=np.asarray(data["sigma_nn"]), color=color, linestyle="--",
+                ))
+                signals.append(SignalSpec(
+                    label=f"{tid} (JC)", x=strain,
+                    y=np.asarray(data["sigma_jc"]), color=color, linestyle=":",
+                ))
 
+            plot.plot_traces(multi_signal_specs(signals))
             plot.set_xlabel("True Strain")
             plot.set_ylabel("True Stress (MPa)")
-            plot.enable_legend()
-            plot.enable_grid()
             plot.refresh()
         except Exception as e:
             logger.warning(f"Failed to plot stress-strain: {e}")

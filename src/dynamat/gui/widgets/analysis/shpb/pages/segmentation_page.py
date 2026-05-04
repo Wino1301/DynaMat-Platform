@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import QVBoxLayout, QLabel, QPushButton, QWidget
 from rdflib import Graph
 
 from .base_page import BaseSHPBPage
-from ....plotting import TraceSpec
+from ...shared.components import SignalSpec, multi_signal_specs
 from ......mechanical.shpb.core.pulse_windows import PulseDetector
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 
@@ -347,23 +347,18 @@ class SegmentationPage(BaseSHPBPage):
                 'reflected': 'green',
             }
 
-            specs: list[TraceSpec] = []
-            for idx, (pulse_type, segment) in enumerate(
-                self.state.segmented_pulses.items()
-            ):
-                if segment is None:
-                    continue
-                # First trace anchors the x-axis label via 'dyn:Time';
-                # y-axis voltage label is set after plot_traces runs.
-                x_uri = 'dyn:Time' if idx == 0 else None
-                specs.append(TraceSpec(
-                    x=time[:len(segment)], y=segment,
-                    x_series_uri=x_uri,
-                    label=pulse_type.capitalize(),
-                    style={'color': colors.get(pulse_type, 'gray')},
-                ))
+            signals = [
+                SignalSpec(
+                    label=pulse_type.capitalize(), y=segment,
+                    color=colors.get(pulse_type, 'gray'),
+                )
+                for pulse_type, segment in self.state.segmented_pulses.items()
+                if segment is not None
+            ]
 
-            self.plot_widget.plot_traces(specs)
+            self.plot_widget.plot_traces(multi_signal_specs(
+                signals, default_x=time, x_series_uri='dyn:Time',
+            ))
             self._voltage_ylabel(self.plot_widget)
             self.plot_widget.refresh()
 

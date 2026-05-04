@@ -45,7 +45,7 @@ from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
-from ....plotting import TraceSpec
+from ...shared.components import SignalSpec, multi_signal_specs
 from ......mechanical.shpb.core.pulse_windows import PulseDetector
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from .....parsers import rdf_core
@@ -608,24 +608,19 @@ class PulseDetectionPage(BaseSHPBPage):
                 self.plot_widget.plot_traces([])
                 return
 
-            specs: list[TraceSpec] = []
+            signals: list[SignalSpec] = []
 
             # Raw signals (both share the voltage y-axis).
             if incident is not None:
-                specs.append(TraceSpec(
-                    x=time, y=incident,
-                    x_series_uri='dyn:Time',
-                    label='Incident Bar',
-                    style={'color': 'blue'},
+                signals.append(SignalSpec(
+                    label='Incident Bar', y=incident, color='blue',
                 ))
             if transmitted is not None:
-                specs.append(TraceSpec(
-                    x=time, y=transmitted,
-                    label='Transmitted Bar',
-                    style={'color': 'red'},
+                signals.append(SignalSpec(
+                    label='Transmitted Bar', y=transmitted, color='red',
                 ))
 
-            # Detected window overlays
+            # Detected window overlays — per-signal x slices.
             window_colors = {
                 'incident': 'cyan',
                 'transmitted': 'orange',
@@ -638,13 +633,15 @@ class PulseDetectionPage(BaseSHPBPage):
                 signal = incident if pulse_type in ('incident', 'reflected') else transmitted
                 if signal is None or start >= len(time) or end > len(time):
                     continue
-                specs.append(TraceSpec(
-                    x=time[start:end], y=signal[start:end],
+                signals.append(SignalSpec(
                     label=f"{pulse_type.capitalize()} Window",
-                    style={'color': window_colors.get(pulse_type, 'gray')},
+                    x=time[start:end], y=signal[start:end],
+                    color=window_colors.get(pulse_type, 'gray'),
                 ))
 
-            self.plot_widget.plot_traces(specs)
+            self.plot_widget.plot_traces(multi_signal_specs(
+                signals, default_x=time, x_series_uri='dyn:Time',
+            ))
             self._voltage_ylabel(self.plot_widget)
             self.plot_widget.refresh()
 
