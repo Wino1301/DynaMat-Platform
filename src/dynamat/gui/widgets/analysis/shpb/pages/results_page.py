@@ -61,6 +61,7 @@ from rdflib.namespace import RDF, XSD
 
 from .base_page import BaseSHPBPage
 from .....parsers import rdf_core
+from ....plotting import TraceSpec
 from ......mechanical.shpb.core.stress_strain import StressStrainCalculator
 from ......ontology.query import extract_numeric_value, extract_uncertainty_value
 from ......ontology.qudt import QUDTConverter  # direct unit conversions (e.g. unit:MicroSEC)
@@ -1186,61 +1187,59 @@ class ResultsPage(BaseSHPBPage):
         if not plot:
             return
         try:
-            plot.clear()
             time = results.get('time_windowed', results.get('time', []))
             if len(time) == 0:
+                plot.plot_traces([])
                 return
 
-            # Engineering 1-wave (solid blue)
+            specs: list[TraceSpec] = []
+
+            # Engineering 1-wave (solid blue), optional uncertainty band
             y_1w = results.get(f'{y_key}_1w', [])
             if len(y_1w) > 0:
-                plot.add_ontology_trace(
-                    time[:len(y_1w)], y_1w,
-                    x_series_type_uri='dyn:Time',
-                    y_series_type_uri=y_series_uri,
-                    label="1-wave", color="blue", linewidth=1.5,
-                )
-                # Optional uncertainty band
-                if unc_key:
-                    rel_unc = results.get(unc_key, 0.0)
-                    if rel_unc > 0:
-                        plot.fill_between(
-                            time[:len(y_1w)],
-                            y_1w * (1 - rel_unc),
-                            y_1w * (1 + rel_unc),
-                            color=unc_color, alpha=0.12,
-                            label=f'\u00b1{rel_unc:.2%} {unc_label}',
-                        )
+                rel_unc = results.get(unc_key, 0.0) if unc_key else 0.0
+                uncertainty = None
+                uncertainty_style = {}
+                if rel_unc > 0:
+                    uncertainty = (y_1w * (1 - rel_unc), y_1w * (1 + rel_unc))
+                    uncertainty_style = {
+                        'color': unc_color, 'alpha': 0.12,
+                        'label': f'\u00b1{rel_unc:.2%} {unc_label}',
+                    }
+                specs.append(TraceSpec(
+                    x=time[:len(y_1w)], y=y_1w,
+                    x_series_uri='dyn:Time', y_series_uri=y_series_uri,
+                    label='1-wave',
+                    style={'color': 'blue', 'linewidth': 1.5},
+                    uncertainty=uncertainty,
+                    uncertainty_style=uncertainty_style,
+                ))
 
             # Engineering 3-wave (dashed blue)
             y_3w = results.get(f'{y_key}_3w', [])
             if len(y_3w) > 0:
-                plot.add_trace(
-                    time[:len(y_3w)], y_3w,
-                    label="3-wave", color="blue",
-                    linestyle='--', linewidth=1.5, alpha=0.7,
-                )
+                specs.append(TraceSpec(
+                    x=time[:len(y_3w)], y=y_3w, label='3-wave',
+                    style={'color': 'blue', 'linestyle': '--',
+                           'linewidth': 1.5, 'alpha': 0.7},
+                ))
 
             if has_true:
-                # True 1-wave (solid red)
                 t_1w = results.get(f'{true_prefix}{y_key}_1w', [])
                 if len(t_1w) > 0:
-                    plot.add_trace(
-                        time[:len(t_1w)], t_1w,
-                        label="True 1-wave", color="red", linewidth=1.5,
-                    )
-                # True 3-wave (dashed red)
+                    specs.append(TraceSpec(
+                        x=time[:len(t_1w)], y=t_1w, label='True 1-wave',
+                        style={'color': 'red', 'linewidth': 1.5},
+                    ))
                 t_3w = results.get(f'{true_prefix}{y_key}_3w', [])
                 if len(t_3w) > 0:
-                    plot.add_trace(
-                        time[:len(t_3w)], t_3w,
-                        label="True 3-wave", color="red",
-                        linestyle='--', linewidth=1.5, alpha=0.7,
-                    )
+                    specs.append(TraceSpec(
+                        x=time[:len(t_3w)], y=t_3w, label='True 3-wave',
+                        style={'color': 'red', 'linestyle': '--',
+                               'linewidth': 1.5, 'alpha': 0.7},
+                    ))
 
-            plot.enable_grid()
-            plot.enable_legend()
-            plot.refresh()
+            plot.plot_traces(specs)
         except Exception as e:
             self.logger.error(f"Failed to update {label} plot: {e}")
 
@@ -1249,37 +1248,39 @@ class ResultsPage(BaseSHPBPage):
         if not self.stress_strain_plot:
             return
         try:
-            self.stress_strain_plot.clear()
+            specs: list[TraceSpec] = []
 
-            # Engineering 1-wave
+            # Engineering 1-wave (with optional uncertainty band)
             strain_1w = results.get('strain_1w', [])
             stress_1w = results.get('stress_1w', [])
             if len(strain_1w) > 0 and len(stress_1w) > 0:
-                self.stress_strain_plot.add_ontology_trace(
-                    strain_1w, stress_1w,
-                    x_series_type_uri='dyn:Strain',
-                    y_series_type_uri='dyn:Stress',
-                    label="1-wave", color="blue", linewidth=2,
-                )
                 rel_unc = results.get('relative_uncertainty_stress', 0.0)
+                uncertainty = None
+                uncertainty_style = {}
                 if rel_unc > 0:
-                    self.stress_strain_plot.fill_between(
-                        strain_1w,
-                        stress_1w * (1 - rel_unc),
-                        stress_1w * (1 + rel_unc),
-                        color='blue', alpha=0.12,
-                        label=f'\u00b1{rel_unc:.2%} systematic',
-                    )
+                    uncertainty = (stress_1w * (1 - rel_unc), stress_1w * (1 + rel_unc))
+                    uncertainty_style = {
+                        'color': 'blue', 'alpha': 0.12,
+                        'label': f'\u00b1{rel_unc:.2%} systematic',
+                    }
+                specs.append(TraceSpec(
+                    x=strain_1w, y=stress_1w,
+                    x_series_uri='dyn:Strain', y_series_uri='dyn:Stress',
+                    label='1-wave',
+                    style={'color': 'blue', 'linewidth': 2},
+                    uncertainty=uncertainty,
+                    uncertainty_style=uncertainty_style,
+                ))
 
             # Engineering 3-wave
             strain_3w = results.get('strain_3w', [])
             stress_3w = results.get('stress_3w', [])
             if len(strain_3w) > 0 and len(stress_3w) > 0:
-                self.stress_strain_plot.add_trace(
-                    strain_3w, stress_3w,
-                    label="3-wave", color="blue",
-                    linestyle='--', linewidth=2, alpha=0.7,
-                )
+                specs.append(TraceSpec(
+                    x=strain_3w, y=stress_3w, label='3-wave',
+                    style={'color': 'blue', 'linestyle': '--',
+                           'linewidth': 2, 'alpha': 0.7},
+                ))
 
             # True curves
             for prefix, sfx in [('true_strain_1w', 'true_stress_1w'),
@@ -1288,17 +1289,15 @@ class ResultsPage(BaseSHPBPage):
                 ys = results.get(sfx, [])
                 is_3w = '3w' in prefix
                 if len(xs) > 0 and len(ys) > 0:
-                    self.stress_strain_plot.add_trace(
-                        xs, ys,
+                    specs.append(TraceSpec(
+                        x=xs, y=ys,
                         label=f"True ({'3-wave' if is_3w else '1-wave'})",
-                        color="red", linewidth=2,
-                        linestyle='--' if is_3w else '-',
-                        alpha=0.7 if is_3w else 1.0,
-                    )
+                        style={'color': 'red', 'linewidth': 2,
+                               'linestyle': '--' if is_3w else '-',
+                               'alpha': 0.7 if is_3w else 1.0},
+                    ))
 
-            self.stress_strain_plot.enable_grid()
-            self.stress_strain_plot.enable_legend()
-            self.stress_strain_plot.refresh()
+            self.stress_strain_plot.plot_traces(specs)
         except Exception as e:
             self.logger.error(f"Failed to update stress-strain plot: {e}")
 
@@ -1352,36 +1351,31 @@ class ResultsPage(BaseSHPBPage):
         if not self.velocity_plot:
             return
         try:
-            self.velocity_plot.clear()
             time = results.get('time_windowed', results.get('time', []))
             if len(time) == 0:
+                self.velocity_plot.plot_traces([])
                 return
 
-            for key, label, color, ls in [
+            specs: list[TraceSpec] = []
+            for idx, (key, label, color, ls) in enumerate([
                 ('input_face_velocity', 'Input face', 'blue', '-'),
                 ('output_face_velocity', 'Output face', 'red', '-'),
                 ('deformation_velocity', 'Deformation', 'green', '--'),
-            ]:
+            ]):
                 y = results.get(key, [])
-                if len(y) > 0:
-                    plot_kwargs = dict(label=label, color=color, linewidth=1.5)
-                    if ls == '--':
-                        plot_kwargs['linestyle'] = '--'
-                    if key == 'input_face_velocity':
-                        self.velocity_plot.add_ontology_trace(
-                            time[:len(y)], y,
-                            x_series_type_uri='dyn:Time',
-                            y_series_type_uri='dyn:InputFaceVelocity',
-                            **plot_kwargs,
-                        )
-                    else:
-                        self.velocity_plot.add_trace(
-                            time[:len(y)], y, **plot_kwargs,
-                        )
+                if len(y) == 0:
+                    continue
+                # First trace anchors the axes via the ontology series URIs.
+                x_uri = 'dyn:Time' if idx == 0 else None
+                y_uri = 'dyn:InputFaceVelocity' if key == 'input_face_velocity' else None
+                specs.append(TraceSpec(
+                    x=time[:len(y)], y=y,
+                    x_series_uri=x_uri, y_series_uri=y_uri,
+                    label=label,
+                    style={'color': color, 'linestyle': ls, 'linewidth': 1.5},
+                ))
 
-            self.velocity_plot.enable_grid()
-            self.velocity_plot.enable_legend()
-            self.velocity_plot.refresh()
+            self.velocity_plot.plot_traces(specs)
         except Exception as e:
             self.logger.error(f"Failed to update velocity plot: {e}")
 
@@ -1420,40 +1414,34 @@ class ResultsPage(BaseSHPBPage):
         if not self.geometry_plot:
             return
         try:
-            self.geometry_plot.clear()
             time = results.get('time_windowed', results.get('time', []))
             if len(time) == 0:
+                self.geometry_plot.plot_traces([])
                 return
 
-            for key, label, color, ls in [
+            specs: list[TraceSpec] = []
+            for idx, (key, label, color, ls) in enumerate([
                 ('instantaneous_length_1w', 'Length 1-wave', 'blue', '-'),
                 ('instantaneous_length_3w', 'Length 3-wave', 'blue', '--'),
                 ('instantaneous_area_1w', 'Area 1-wave', 'red', '-'),
                 ('instantaneous_area_3w', 'Area 3-wave', 'red', '--'),
-            ]:
+            ]):
                 y = results.get(key, [])
-                if len(y) > 0:
-                    plot_kwargs = dict(
-                        label=label, color=color,
-                        linewidth=1.5, linestyle=ls,
-                    )
-                    if ls == '--':
-                        plot_kwargs['alpha'] = 0.7
-                    if key == 'instantaneous_length_1w':
-                        self.geometry_plot.add_ontology_trace(
-                            time[:len(y)], y,
-                            x_series_type_uri='dyn:Time',
-                            y_series_type_uri='dyn:InstantaneousLength',
-                            **plot_kwargs,
-                        )
-                    else:
-                        self.geometry_plot.add_trace(
-                            time[:len(y)], y, **plot_kwargs,
-                        )
+                if len(y) == 0:
+                    continue
+                # First trace anchors the axes via the ontology series URIs.
+                x_uri = 'dyn:Time' if idx == 0 else None
+                y_uri = 'dyn:InstantaneousLength' if key == 'instantaneous_length_1w' else None
+                style = {'color': color, 'linewidth': 1.5, 'linestyle': ls}
+                if ls == '--':
+                    style['alpha'] = 0.7
+                specs.append(TraceSpec(
+                    x=time[:len(y)], y=y,
+                    x_series_uri=x_uri, y_series_uri=y_uri,
+                    label=label, style=style,
+                ))
 
-            self.geometry_plot.enable_grid()
-            self.geometry_plot.enable_legend()
-            self.geometry_plot.refresh()
+            self.geometry_plot.plot_traces(specs)
         except Exception as e:
             self.logger.error(f"Failed to update geometry plot: {e}")
 

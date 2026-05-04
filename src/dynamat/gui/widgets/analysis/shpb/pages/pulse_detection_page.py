@@ -45,6 +45,7 @@ from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
+from ....plotting import TraceSpec
 from ......mechanical.shpb.core.pulse_windows import PulseDetector
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from .....parsers import rdf_core
@@ -599,51 +600,52 @@ class PulseDetectionPage(BaseSHPBPage):
             return
 
         try:
-            self.plot_widget.clear()
-
-            # Get time and signals
             time = self.state.get_raw_signal('time')
             incident = self.state.get_raw_signal('incident')
             transmitted = self.state.get_raw_signal('transmitted')
 
             if time is None:
+                self.plot_widget.plot_traces([])
                 return
 
-            # Plot raw signals (both are Voltage signals on the same y-axis)
+            specs: list[TraceSpec] = []
+
+            # Raw signals (both share the voltage y-axis).
             if incident is not None:
-                self.plot_widget.add_ontology_trace(
-                    time, incident,
-                    x_series_type_uri='dyn:Time',
-                    label="Incident Bar", color="blue"
-                )
-
+                specs.append(TraceSpec(
+                    x=time, y=incident,
+                    x_series_uri='dyn:Time',
+                    label='Incident Bar',
+                    style={'color': 'blue'},
+                ))
             if transmitted is not None:
-                self.plot_widget.add_ontology_trace(
-                    time, transmitted,
-                    label="Transmitted Bar", color="red"
-                )
+                specs.append(TraceSpec(
+                    x=time, y=transmitted,
+                    label='Transmitted Bar',
+                    style={'color': 'red'},
+                ))
 
-            # Set y-axis label from the shared quantity kind (Voltage)
-            self._voltage_ylabel(self.plot_widget)
-
-            # Overlay detected windows
-            colors = {'incident': 'cyan', 'transmitted': 'orange', 'reflected': 'magenta'}
-
+            # Detected window overlays
+            window_colors = {
+                'incident': 'cyan',
+                'transmitted': 'orange',
+                'reflected': 'magenta',
+            }
             for pulse_type, window in self.state.pulse_windows.items():
-                if window:
-                    start, end = window
-                    signal = incident if pulse_type in ['incident', 'reflected'] else transmitted
+                if not window:
+                    continue
+                start, end = window
+                signal = incident if pulse_type in ('incident', 'reflected') else transmitted
+                if signal is None or start >= len(time) or end > len(time):
+                    continue
+                specs.append(TraceSpec(
+                    x=time[start:end], y=signal[start:end],
+                    label=f"{pulse_type.capitalize()} Window",
+                    style={'color': window_colors.get(pulse_type, 'gray')},
+                ))
 
-                    if signal is not None and start < len(time) and end <= len(time):
-                        self.plot_widget.add_trace(
-                            time[start:end],
-                            signal[start:end],
-                            label=f"{pulse_type.capitalize()} Window",
-                            color=colors.get(pulse_type, 'gray')
-                        )
-
-            self.plot_widget.enable_grid()
-            self.plot_widget.enable_legend()
+            self.plot_widget.plot_traces(specs)
+            self._voltage_ylabel(self.plot_widget)
             self.plot_widget.refresh()
 
         except Exception as e:

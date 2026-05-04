@@ -39,6 +39,7 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
 
 from .base_page import BaseSHPBPage
+from ....plotting import TraceSpec
 from .....parsers import rdf_core
 from ......mechanical.shpb.core.tukey_window import TukeyWindow
 from .....builders.customizable_form_builder import CustomizableFormBuilder
@@ -296,38 +297,31 @@ class TukeyWindowPage(BaseSHPBPage):
             return
 
         try:
-            self.plot_widget.clear()
-
             time = self.state.time_vector
             if time is None:
+                self.plot_widget.plot_traces([])
                 return
 
-            # Plot incident pulse (as example)
             original = self.state.aligned_pulses.get('incident')
             tapered = self.state.tapered_pulses.get('incident')
 
+            specs: list[TraceSpec] = []
             if original is not None:
-                self.plot_widget.add_trace(
-                    time[:len(original)],
-                    original,
-                    label="Original",
-                    color="blue"
-                )
-
+                specs.append(TraceSpec(
+                    x=time[:len(original)], y=original,
+                    x_series_uri='dyn:Time',
+                    label='Original',
+                    style={'color': 'blue'},
+                ))
             if tapered is not None:
-                self.plot_widget.add_trace(
-                    time[:len(tapered)],
-                    tapered,
-                    label="Windowed",
-                    color="red"
-                )
+                specs.append(TraceSpec(
+                    x=time[:len(tapered)], y=tapered,
+                    label='Windowed',
+                    style={'color': 'red'},
+                ))
 
-            self.plot_widget.set_xlabel(
-                self.plot_widget.resolver.get_axis_label('dyn:Time')
-            )
+            self.plot_widget.plot_traces(specs)
             self._voltage_ylabel(self.plot_widget)
-            self.plot_widget.enable_grid()
-            self.plot_widget.enable_legend()
             self.plot_widget.refresh()
 
         except Exception as e:

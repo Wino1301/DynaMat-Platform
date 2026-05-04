@@ -35,6 +35,7 @@ from PyQt6.QtWidgets import QVBoxLayout, QLabel, QPushButton, QWidget
 from rdflib import Graph
 
 from .base_page import BaseSHPBPage
+from ....plotting import TraceSpec
 from ......mechanical.shpb.core.pulse_windows import PulseDetector
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 
@@ -334,36 +335,36 @@ class SegmentationPage(BaseSHPBPage):
             return
 
         try:
-            self.plot_widget.clear()
-
             n_points = self._get_n_points()
 
             # Create time vector for segment preview (μs)
             dt_us = self.state.sampling_interval or 1.0
             time = np.arange(n_points) * dt_us
 
-            # Plot each segment
             colors = {
                 'incident': 'blue',
                 'transmitted': 'red',
-                'reflected': 'green'
+                'reflected': 'green',
             }
 
-            for pulse_type, segment in self.state.segmented_pulses.items():
-                if segment is not None:
-                    self.plot_widget.add_trace(
-                        time[:len(segment)],
-                        segment,
-                        label=pulse_type.capitalize(),
-                        color=colors.get(pulse_type, 'gray')
-                    )
+            specs: list[TraceSpec] = []
+            for idx, (pulse_type, segment) in enumerate(
+                self.state.segmented_pulses.items()
+            ):
+                if segment is None:
+                    continue
+                # First trace anchors the x-axis label via 'dyn:Time';
+                # y-axis voltage label is set after plot_traces runs.
+                x_uri = 'dyn:Time' if idx == 0 else None
+                specs.append(TraceSpec(
+                    x=time[:len(segment)], y=segment,
+                    x_series_uri=x_uri,
+                    label=pulse_type.capitalize(),
+                    style={'color': colors.get(pulse_type, 'gray')},
+                ))
 
-            self.plot_widget.set_xlabel(
-                self.plot_widget.resolver.get_axis_label('dyn:Time')
-            )
+            self.plot_widget.plot_traces(specs)
             self._voltage_ylabel(self.plot_widget)
-            self.plot_widget.enable_grid()
-            self.plot_widget.enable_legend()
             self.plot_widget.refresh()
 
         except Exception as e:

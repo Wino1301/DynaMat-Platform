@@ -48,6 +48,7 @@ from PyQt6.QtGui import QFont
 from rdflib import Graph
 
 from .base_page import BaseSHPBPage
+from ....plotting import TraceSpec
 from ......mechanical.shpb.core.pulse_alignment import PulseAligner
 from ......ontology.query import extract_numeric_value
 from .....builders.customizable_form_builder import CustomizableFormBuilder
@@ -494,40 +495,37 @@ class AlignmentPage(BaseSHPBPage):
             return
 
         try:
-            self.aligned_plot.clear()
-
             time = self.state.time_vector
             if time is None:
+                self.aligned_plot.plot_traces([])
                 return
 
-            pulses = self.state.aligned_pulses
             colors = {
                 'incident': 'blue',
                 'transmitted': 'red',
-                'reflected': 'green'
+                'reflected': 'green',
             }
 
-            for pulse_type, signal in pulses.items():
-                if signal is not None:
-                    self.aligned_plot.add_trace(
-                        time[:len(signal)],
-                        signal,
-                        label=pulse_type.capitalize(),
-                        color=colors.get(pulse_type, 'gray')
-                    )
+            specs: list[TraceSpec] = []
+            for idx, (pulse_type, signal) in enumerate(self.state.aligned_pulses.items()):
+                if signal is None:
+                    continue
+                x_uri = 'dyn:Time' if idx == 0 else None
+                specs.append(TraceSpec(
+                    x=time[:len(signal)], y=signal,
+                    x_series_uri=x_uri,
+                    label=pulse_type.capitalize(),
+                    style={'color': colors.get(pulse_type, 'gray')},
+                ))
 
-            self.aligned_plot.set_xlabel(
-                self.aligned_plot.resolver.get_axis_label('dyn:Time')
-            )
+            self.aligned_plot.plot_traces(specs)
             self._voltage_ylabel(self.aligned_plot)
-            # Reference line at t = 0
+            # Reference line at t = 0 (added after plot_traces; the
+            # latter doesn't manage reference lines).
             self.aligned_plot.add_reference_line(
                 orientation='v', value=0.0,
-                color='k', linestyle='--', linewidth=1, alpha=0.5
+                color='k', linestyle='--', linewidth=1, alpha=0.5,
             )
-
-            self.aligned_plot.enable_grid()
-            self.aligned_plot.enable_legend()
             self.aligned_plot.refresh()
 
         except Exception as e:
@@ -539,46 +537,37 @@ class AlignmentPage(BaseSHPBPage):
             return
 
         try:
-            self.equilibrium_plot.clear()
-
-            # Get aligned pulses
             incident = self.state.aligned_pulses.get('incident')
             transmitted = self.state.aligned_pulses.get('transmitted')
             reflected = self.state.aligned_pulses.get('reflected')
             time = self.state.time_vector
 
             if incident is None or transmitted is None or reflected is None:
+                self.equilibrium_plot.plot_traces([])
                 return
 
-            # Equilibrium check: incident vs transmitted - reflected
             t_minus_r = transmitted - reflected
 
-            self.equilibrium_plot.add_trace(
-                time[:len(incident)],
-                incident,
-                label="Incident",
-                color="blue"
-            )
+            specs = [
+                TraceSpec(
+                    x=time[:len(incident)], y=incident,
+                    x_series_uri='dyn:Time',
+                    label='Incident',
+                    style={'color': 'blue'},
+                ),
+                TraceSpec(
+                    x=time[:len(t_minus_r)], y=t_minus_r,
+                    label='Transmitted \u2212 Reflected',
+                    style={'color': 'red'},
+                ),
+            ]
 
-            self.equilibrium_plot.add_trace(
-                time[:len(t_minus_r)],
-                t_minus_r,
-                label="Transmitted \u2212 Reflected",
-                color="red"
-            )
-
-            # Reference line at t = 0
+            self.equilibrium_plot.plot_traces(specs)
+            self._voltage_ylabel(self.equilibrium_plot)
             self.equilibrium_plot.add_reference_line(
                 orientation='v', value=0.0,
-                color='k', linestyle='--', linewidth=1, alpha=0.5
+                color='k', linestyle='--', linewidth=1, alpha=0.5,
             )
-
-            self.equilibrium_plot.set_xlabel(
-                self.equilibrium_plot.resolver.get_axis_label('dyn:Time')
-            )
-            self._voltage_ylabel(self.equilibrium_plot)
-            self.equilibrium_plot.enable_grid()
-            self.equilibrium_plot.enable_legend()
             self.equilibrium_plot.refresh()
 
         except Exception as e:
