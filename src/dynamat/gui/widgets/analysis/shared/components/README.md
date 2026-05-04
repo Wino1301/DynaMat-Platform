@@ -10,8 +10,15 @@ Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 will add 
 
 ## Public API
 
+### Plot panels
+
 - `SignalSpec` — per-trace dataclass (label, y, optional per-trace x, style fields, optional uncertainty band, optional per-signal `y_series_uri`)
 - `multi_signal_specs(signals, *, default_x=None, x_series_uri=None, y_series_uri=None)` — universal panel builder. Covers shared-x layouts (raw signals on one time vector, training-loss curves on one epoch axis) and per-signal-x layouts (stress-strain variant comparison, observed vs predicted comparison) in one signature.
+
+### Trust card
+
+- `TrustCardConfig` — style overrides (tier colours, chip backgrounds, critical banner, total stages)
+- `render_trust_card(layout, *, result, stage_names, metric_tooltips, config=None)` — clears a `QVBoxLayout` and populates it from any `MetricsResult`-shaped dataclass: optional critical-failure banner, stages-completed line, fitness/diagnostic chips, per-stage metric groups with tier badges and SKOS tooltips. Pure rendering; the page owns when to call it.
 
 ## Usage
 
@@ -57,6 +64,22 @@ specs = multi_signal_specs(
 )
 plot.plot_traces(specs)
 ```
+
+Trust card from the SHPB results page:
+
+```python
+from dynamat.gui.widgets.analysis.shared.components import render_trust_card
+
+# self.state.metrics_result is a MetricsResult dataclass
+render_trust_card(
+    self._trust_card_layout,
+    result=self.state.metrics_result,
+    stage_names=self._stage_names,         # {0: 'Critical Diagnostics', 1: 'Signal Quality', ...}
+    metric_tooltips=self._metric_tooltips,  # {'GDI': 'Geometric Distortion Index\n\n...', ...}
+)
+```
+
+The page keeps the SPARQL queries that build `stage_names` and `metric_tooltips` from the ontology; the panel just renders.
 
 ## Design Notes
 

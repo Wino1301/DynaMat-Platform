@@ -20,15 +20,28 @@ Public components:
   shared-x or per-signal-x layouts; covers SHPB time-series, SHPB
   stress-strain, calibration convergence, and calibration prediction
   comparisons in one signature
+* :class:`TrustCardConfig` / :func:`render_trust_card` — Science Trust
+  Card display: clears a ``QVBoxLayout`` and populates it from any
+  ``MetricsResult``-shaped dataclass (DQV-style metrics + fitness
+  annotations + per-stage groups + tier badges)
 
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.plotting.trace_spec` — supplies the
-  :class:`TraceSpec` dataclass that every component returns
+  :class:`TraceSpec` dataclass that every plot component returns
 - :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — supplies
   :meth:`BasePlotWidget.plot_traces` consumed by every page
+- :mod:`dynamat.mechanical.shpb.metrics.dataclasses` — supplies the
+  canonical ``MetricsResult`` shape consumed by
+  :func:`render_trust_card`
 """
 
 from .multi_signal_panel import SignalSpec, multi_signal_specs
+from .trust_card_panel import TrustCardConfig, render_trust_card
 
-__all__ = ["SignalSpec", "multi_signal_specs"]
+__all__ = [
+    "SignalSpec",
+    "multi_signal_specs",
+    "TrustCardConfig",
+    "render_trust_card",
+]

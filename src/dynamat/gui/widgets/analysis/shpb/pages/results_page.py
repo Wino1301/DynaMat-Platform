@@ -45,7 +45,6 @@ Related Modules
 """
 
 import logging
-import math
 from typing import Optional, Dict
 
 import numpy as np
@@ -61,7 +60,7 @@ from rdflib.namespace import RDF, XSD
 
 from .base_page import BaseSHPBPage
 from .....parsers import rdf_core
-from ...shared.components import SignalSpec, multi_signal_specs
+from ...shared.components import SignalSpec, multi_signal_specs, render_trust_card
 from ......mechanical.shpb.core.stress_strain import StressStrainCalculator
 from ......ontology.query import extract_numeric_value, extract_uncertainty_value
 from ......ontology.qudt import QUDTConverter  # direct unit conversions (e.g. unit:MicroSEC)
@@ -72,21 +71,6 @@ from ......mechanical.shpb.io.series_config import (
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
-
-# Display tier → color (presentation concern — stays hardcoded)
-_TIER_COLORS = {
-    'Pass': '#2e7d32',
-    'Acceptable': '#f9a825',
-    'Failed': '#c62828',
-    'Critical': '#6a1b9a',
-    'Skipped': '#757575',
-    'Informational': '#1565c0',
-}
-
-
-def _tier_color(tier: str) -> str:
-    """Map display tier to hex color."""
-    return _TIER_COLORS.get(tier, '#c62828')
 
 
 class ResultsPage(BaseSHPBPage):
@@ -944,132 +928,20 @@ class ResultsPage(BaseSHPBPage):
             self.hide_progress()
 
     def _build_trust_card(self) -> None:
-        """Build the Science Trust Card display from MetricsResult.
+        """Render the Science Trust Card and refresh derived characteristics.
 
-        Dynamically populates the trust card scroll area with:
-        - Critical failure banner (if applicable)
-        - Fitness annotation chips (green)
-        - Diagnostic annotation chips (orange/red)
-        - Metrics grouped by evaluation stage with color-coded assessments
+        Delegates DQV display to the shared :func:`render_trust_card`
+        component; characteristics labels (page-specific) update after.
         """
         if not self.state.metrics_result or not self._trust_card_layout:
             return
 
-        result = self.state.metrics_result
-
-        # Clear existing content
-        while self._trust_card_layout.count():
-            child = self._trust_card_layout.takeAt(0)
-            if child.widget():
-                child.widget().deleteLater()
-
-        # Critical failure banner
-        if result.critical_failure:
-            banner = QLabel("CRITICAL FAILURE — Signal integrity compromised")
-            banner.setStyleSheet(
-                "background-color: #c62828; color: white; padding: 8px; "
-                "font-weight: bold; border-radius: 4px;"
-            )
-            banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._trust_card_layout.addWidget(banner)
-
-        # Stages completed
-        stages_label = QLabel(
-            f"Evaluation: {result.evaluation_stages_completed}/8 stages completed"
+        render_trust_card(
+            self._trust_card_layout,
+            result=self.state.metrics_result,
+            stage_names=self._stage_names,
+            metric_tooltips=self._metric_tooltips,
         )
-        stages_label.setStyleSheet("color: gray; padding: 2px;")
-        self._trust_card_layout.addWidget(stages_label)
-
-        # Fitness annotations (green chips)
-        if result.fitness_annotations:
-            fitness_group = self._create_group_box("Fitness for Purpose")
-            fitness_layout = QVBoxLayout(fitness_group)
-            fitness_text = "  ".join(
-                f'<span style="background-color: #2e7d32; color: white; '
-                f'padding: 2px 6px; border-radius: 3px;">{a}</span>'
-                for a in result.fitness_annotations
-            )
-            fitness_label = QLabel(fitness_text)
-            fitness_label.setTextFormat(Qt.TextFormat.RichText)
-            fitness_label.setWordWrap(True)
-            fitness_layout.addWidget(fitness_label)
-            self._trust_card_layout.addWidget(fitness_group)
-
-        # Diagnostic annotations (orange chips)
-        if result.diagnostic_annotations:
-            diag_group = self._create_group_box("Diagnostics")
-            diag_layout = QVBoxLayout(diag_group)
-            diag_text = "  ".join(
-                f'<span style="background-color: #e65100; color: white; '
-                f'padding: 2px 6px; border-radius: 3px;">{a}</span>'
-                for a in result.diagnostic_annotations
-            )
-            diag_label = QLabel(diag_text)
-            diag_label.setTextFormat(Qt.TextFormat.RichText)
-            diag_label.setWordWrap(True)
-            diag_layout.addWidget(diag_label)
-            self._trust_card_layout.addWidget(diag_group)
-
-        # Metrics grouped by stage
-        metrics_by_stage: Dict[int, list] = {}
-        for name, metric in result.metrics.items():
-            metrics_by_stage.setdefault(metric.stage, []).append(metric)
-
-        for stage_num in sorted(metrics_by_stage.keys()):
-            stage_metrics = metrics_by_stage[stage_num]
-            stage_name = self._stage_names.get(stage_num, f"Stage {stage_num}")
-
-            group = self._create_group_box(f"Stage {stage_num}: {stage_name}")
-            grid = QGridLayout(group)
-            grid.setColumnStretch(1, 1)
-
-            for row, metric in enumerate(stage_metrics):
-                # Metric name with ontology tooltip
-                name_label = QLabel(metric.name)
-                name_label.setStyleSheet("font-weight: bold;")
-                tooltip = self._metric_tooltips.get(metric.name)
-                if tooltip:
-                    name_label.setToolTip(tooltip)
-                grid.addWidget(name_label, row, 0)
-
-                # Value
-                if metric.skipped:
-                    val_text = f"Skipped"
-                    if metric.skip_reason:
-                        val_text += f" ({metric.skip_reason})"
-                elif isinstance(metric.value, float) and math.isnan(metric.value):
-                    val_text = "N/A"
-                elif isinstance(metric.value, float):
-                    if metric.unit == "unit:SEC":
-                        # Display time in ms for readability
-                        val_text = f"{metric.value * 1000:.4f} ms"
-                        if metric.uncertainty is not None:
-                            val_text += f" \u00b1 {metric.uncertainty * 1000:.4f}"
-                    else:
-                        val_text = f"{metric.value:.4f}"
-                        if metric.uncertainty is not None:
-                            val_text += f" \u00b1 {metric.uncertainty:.4f}"
-                else:
-                    val_text = str(metric.value)
-
-                val_label = QLabel(val_text)
-                grid.addWidget(val_label, row, 1)
-
-                # Assessment tier badge
-                tier = metric.tier if metric.tier else ("Skipped" if metric.skipped else "Failed")
-                color = _tier_color(tier)
-                badge = QLabel(tier)
-                badge.setStyleSheet(
-                    f"color: {color}; font-weight: bold; padding: 1px 4px;"
-                )
-                badge.setToolTip(metric.assessment)
-                grid.addWidget(badge, row, 2)
-
-            self._trust_card_layout.addWidget(group)
-
-        self._trust_card_layout.addStretch()
-
-        # Update calculated characteristics
         self._update_characteristics()
 
     def _update_characteristics(self) -> None:
