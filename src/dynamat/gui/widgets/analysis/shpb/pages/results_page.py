@@ -55,18 +55,15 @@ from PyQt6.QtWidgets import (
     QTabWidget, QWidget, QScrollArea
 )
 from PyQt6.QtCore import Qt
-from rdflib import Graph, Literal, Namespace, URIRef
-from rdflib.namespace import RDF, XSD
+from rdflib import Graph
 
 from .base_page import BaseSHPBPage
 from .....parsers import rdf_core
 from ...shared.components import SignalSpec, multi_signal_specs, render_trust_card
 from ......mechanical.shpb.core.stress_strain import StressStrainCalculator
-from ......ontology.query import extract_numeric_value, extract_uncertainty_value
-from ......ontology.qudt import QUDTConverter  # direct unit conversions (e.g. unit:MicroSEC)
+from ......mechanical.shpb.io import build_calculator, build_series_graph
 from ......mechanical.shpb.io.series_config import (
     get_series_metadata, get_windowed_series_metadata,
-    SHPB_DERIVATION_MAP, UNCERTAINTY_KEY_MAP,
 )
 from ..constants import DYN_NS
 
@@ -399,377 +396,70 @@ class ResultsPage(BaseSHPBPage):
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
 
-    @staticmethod
-    def _add_data_series(g, writer, form_data, meta, instance_id):
-        """Create a DataSeries instance and declare its SeriesType.
-
-        Wraps ``writer.create_single_instance`` and adds the second
-        ``rdf:type dyn:DataSeries`` plus the SeriesType declaration
-        needed for SHACL validation.
-        """
-        DYN = Namespace(DYN_NS)
-        ref = writer.create_single_instance(
-            g, form_data, f"{DYN_NS}ProcessedData", instance_id
-        )
-        g.add((ref, RDF.type, DYN.DataSeries))
-        g.add((URIRef(meta['series_type']), RDF.type, DYN.SeriesType))
-        return ref
-
     def _build_series_graph(self) -> Optional[Graph]:
-        """Build RDF graph for windowed + processed DataSeries and AnalysisFile.
+        """Build the windowed + processed DataSeries graph.
 
-        Creates:
-        - 1 processed AnalysisFile instance
-        - 4 windowed DataSeries (time, incident, transmitted, reflected)
-        - N processed DataSeries (all calculator outputs matched in series_metadata)
-
-        All metadata is ontology-driven via get_series_metadata() and
-        get_windowed_series_metadata().
-
-        Returns:
-            RDF graph with all series instances, or None on error.
+        Thin wrapper over :func:`build_series_graph` (in
+        ``mechanical.shpb.io``). Resolves the test ID, dispatches the
+        helper, then assigns the returned URIs into state. Returns
+        ``None`` on missing results or builder failure (caller logs).
         """
         if not self.state.calculation_results:
             return None
 
+        test_id = (
+            self.state.test_id
+            or (f"{self.state.specimen_id}_SHPBTest" if self.state.specimen_id else "_val")
+        )
+
         try:
-            DYN = Namespace(DYN_NS)
-            writer = self._instance_writer
-            g = Graph()
-            rdf_core.setup_namespaces(g, writer.ns_manager)
-
-            test_id = (
-                self.state.test_id
-                or (f"{self.state.specimen_id}_SHPBTest" if self.state.specimen_id else "_val")
+            graph, processed_file_uri, windowed_uris, processed_uris = (
+                build_series_graph(
+                    results=self.state.calculation_results,
+                    test_id=test_id,
+                    is_elastic=self.state.is_elastic,
+                    gauge_mapping=self.state.gauge_mapping,
+                    raw_series_uris=self.state.raw_series_uris,
+                    instance_writer=self._instance_writer,
+                )
             )
-
-            results = self.state.calculation_results
-
-            # Build CSV column position lookup from results dict
-            # (dict insertion order = CSV column order in export)
-            csv_col_lookup = {
-                k: idx for idx, (k, v) in enumerate(results.items())
-                if hasattr(v, '__len__')
-            }
-
-            # Determine data point count from results
-            first_key = next(iter(results))
-            n_points = len(results[first_key])
-
-            # ---- Processed AnalysisFile ----
-            processed_file_form = {
-                f"{DYN_NS}hasFilePath": "processed_results.csv",
-                f"{DYN_NS}hasFileFormat": "csv",
-                f"{DYN_NS}hasDataPointCount": n_points,
-                f"{DYN_NS}hasColumnCount": len(results),
-            }
-            processed_file_ref = writer.create_single_instance(
-                g, processed_file_form, f"{DYN_NS}AnalysisFile",
-                f"{test_id}_processed_csv"
-            )
-            self.state.processed_file_uri = str(processed_file_ref)
-
-            # ---- Windowed DataSeries ----
-            windowed_meta = get_windowed_series_metadata()
-
-            # Skip reflected_windowed for elastic bar-to-bar tests
-            if self.state.is_elastic:
-                windowed_meta = {
-                    k: v for k, v in windowed_meta.items()
-                    if k != 'reflected_windowed'
-                }
-
-            # Gauge URI mapping for windowed series
-            inc_gauge = self.state.gauge_mapping.get('incident')
-            tra_gauge = self.state.gauge_mapping.get('transmitted')
-            gauge_for_windowed = {
-                'incident_windowed': inc_gauge,
-                'transmitted_windowed': tra_gauge,
-                'reflected_windowed': inc_gauge,  # Reflected is on incident bar
-            }
-
-            for series_name, meta in windowed_meta.items():
-                raw_source = meta.get('raw_source')
-                raw_uri = self.state.raw_series_uris.get(raw_source) if raw_source else None
-
-                form_data: Dict = {
-                    f"{DYN_NS}hasSeriesType": meta['series_type'],
-                    f"{DYN_NS}hasColumnName": series_name,
-                    f"{DYN_NS}hasLegendName": meta['legend_name'],
-                    f"{DYN_NS}hasDataFile": str(processed_file_ref),
-                    f"{DYN_NS}hasDataPointCount": n_points,
-                    f"{DYN_NS}hasProcessingMethod": "Pulse windowing and segmentation",
-                    f"{DYN_NS}hasFilterApplied": False,
-                }
-                if meta.get('unit'):
-                    form_data[f"{DYN_NS}hasSeriesUnit"] = meta['unit']
-                if meta.get('quantity_kind'):
-                    form_data[f"{DYN_NS}hasQuantityKind"] = meta['quantity_kind']
-                if raw_uri:
-                    form_data[f"{DYN_NS}derivedFrom"] = raw_uri
-
-                # Strain gauge link
-                gauge_uri = gauge_for_windowed.get(series_name)
-                if gauge_uri and meta.get('requires_gauge'):
-                    form_data[f"{DYN_NS}measuredBy"] = gauge_uri
-
-                # Use actual CSV column position from results dict order
-                form_data[f"{DYN_NS}hasColumnIndex"] = csv_col_lookup.get(
-                    series_name, 0
-                )
-
-                ref = self._add_data_series(
-                    g, writer, form_data, meta, f"{test_id}_{series_name}"
-                )
-                self.state.windowed_series_uris[series_name] = str(ref)
-
-            # ---- Processed DataSeries (16 instances) ----
-            QUDT = Namespace("http://qudt.org/schema/qudt/")
-            series_meta = get_series_metadata()
-
-            for col_name, data_array in results.items():
-                # Skip windowed columns - already handled above
-                if col_name.endswith('_windowed'):
-                    continue
-
-                meta = series_meta.get(col_name)
-                if not meta:
-                    continue
-
-                # Determine analysis method and base series name
-                if col_name.endswith('_1w'):
-                    method = '1-wave'
-                    base_name = col_name[:-3]
-                elif col_name.endswith('_3w'):
-                    method = '3-wave'
-                    base_name = col_name[:-3]
-                else:
-                    method = meta.get('analysis_method')
-                    base_name = col_name
-
-                # Build derivedFrom from SHPB_DERIVATION_MAP
-                derived_uris = []
-                sources = []
-                if method:
-                    sources = SHPB_DERIVATION_MAP.get(method, {}).get(base_name, [])
-                if not sources:
-                    # Face velocities are analysis-independent
-                    sources = SHPB_DERIVATION_MAP.get('face_velocities', {}).get(base_name, [])
-                for source in sources:
-                    w_key = f"{source}_windowed"
-                    if w_key in self.state.windowed_series_uris:
-                        derived_uris.append(self.state.windowed_series_uris[w_key])
-
-                form_data: Dict = {
-                    f"{DYN_NS}hasSeriesType": meta['series_type'],
-                    f"{DYN_NS}hasLegendName": meta['legend_name'],
-                    f"{DYN_NS}hasColumnName": col_name,
-                    f"{DYN_NS}hasDataFile": str(processed_file_ref),
-                    f"{DYN_NS}hasDataPointCount": len(data_array),
-                    f"{DYN_NS}hasProcessingMethod": "SHPB stress-strain calculation",
-                    f"{DYN_NS}hasFilterApplied": False,
-                }
-                if meta.get('unit'):
-                    form_data[f"{DYN_NS}hasSeriesUnit"] = meta['unit']
-                if meta.get('quantity_kind'):
-                    form_data[f"{DYN_NS}hasQuantityKind"] = meta['quantity_kind']
-                if method:
-                    form_data[f"{DYN_NS}hasAnalysisMethod"] = method
-
-                # derivedFrom: single or multiple
-                if len(derived_uris) == 1:
-                    form_data[f"{DYN_NS}derivedFrom"] = derived_uris[0]
-                elif len(derived_uris) > 1:
-                    form_data[f"{DYN_NS}derivedFrom"] = derived_uris
-
-                # Use actual CSV column position from results dict order
-                form_data[f"{DYN_NS}hasColumnIndex"] = csv_col_lookup.get(
-                    col_name, 0
-                )
-
-                ref = self._add_data_series(
-                    g, writer, form_data, meta, f"{test_id}_{col_name}"
-                )
-
-                # Attach relative uncertainty from calculator
-                unc_result_key = UNCERTAINTY_KEY_MAP.get(base_name)
-                if unc_result_key:
-                    rel_unc = results.get(unc_result_key, 0.0)
-                    if isinstance(rel_unc, (int, float)) and rel_unc > 0:
-                        g.add((ref, QUDT.relativeStandardUncertainty,
-                               Literal(float(rel_unc), datatype=XSD.double)))
-
-                self.state.processed_series_uris[col_name] = str(ref)
-
-            self.logger.info(
-                f"Built series graph: {len(self.state.windowed_series_uris)} windowed, "
-                f"{len(self.state.processed_series_uris)} processed"
-            )
-            return g
-
         except Exception as e:
             self.logger.error(f"Failed to build series graph: {e}", exc_info=True)
             return None
 
+        self.state.processed_file_uri = processed_file_uri
+        self.state.windowed_series_uris.update(windowed_uris)
+        self.state.processed_series_uris.update(processed_uris)
+        return graph
+
     def _build_calculator(self):
-        """Extract inputs from state and build a StressStrainCalculator.
+        """Construct the calculator from state.
 
-        Reads equipment, specimen, material, and gauge properties from
-        ``self.state``, converts everything to SI, and returns the
-        calculator plus the aligned pulses and SI time vector.
+        Thin wrapper over :func:`build_calculator` (in
+        ``mechanical.shpb.io``); the helper does the SI conversion
+        and material-property lookup, the page just unpacks the
+        wizard state.
 
-        Returns:
-            Tuple of (calculator, incident, transmitted, reflected, time_si, converter).
+        Returns
+        -------
+        tuple
+            ``(calculator, incident, transmitted, reflected, time_si,
+            converter)``. ``reflected`` is ``None`` for elastic tests.
 
-        Raises:
-            ValueError: If required properties are missing.
+        Raises
+        ------
+        ValueError
+            Surfaced by :func:`build_calculator` when required
+            equipment, specimen, or aligned-pulse data is missing.
         """
-        # ---- Equipment ----
-        equipment = self.state.equipment_properties
-        if not equipment:
-            raise ValueError("Equipment properties not available")
-
-        bar_area = extract_numeric_value(
-            equipment.get('incident_bar', {}).get('cross_section'))
-        bar_wave_speed = extract_numeric_value(
-            equipment.get('incident_bar', {}).get('wave_speed'))
-        bar_modulus = extract_numeric_value(
-            equipment.get('incident_bar', {}).get('elastic_modulus'))
-        if not all([bar_area, bar_wave_speed, bar_modulus]):
-            raise ValueError("Missing bar properties")
-
-        # ---- Specimen geometry (skip for elastic tests) ----
-        specimen_data = self.state.specimen_data or {}
-        specimen_area = None
-        specimen_height = None
-        specimen_area_unc = 0.0
-        specimen_height_unc = 0.0
-        specimen_density = None
-        specimen_density_unc = 0.0
-        specimen_cp = None
-        specimen_cp_unc = 0.0
-
-        if not self.state.is_elastic:
-            specimen_area = extract_numeric_value(
-                specimen_data.get(f'{DYN_NS}hasOriginalCrossSection'))
-            specimen_height = extract_numeric_value(
-                specimen_data.get(f'{DYN_NS}hasOriginalHeight'))
-            if not specimen_area or not specimen_height:
-                raise ValueError("Missing specimen dimensions")
-
-            specimen_area_unc = extract_uncertainty_value(
-                specimen_data.get(f'{DYN_NS}hasOriginalCrossSection')) or 0.0
-            specimen_height_unc = extract_uncertainty_value(
-                specimen_data.get(f'{DYN_NS}hasOriginalHeight')) or 0.0
-
-            # ---- Material properties (density, Cp) ----
-            material_uri = specimen_data.get(f'{DYN_NS}hasMaterial')
-            if material_uri:
-                from .....mechanical.shpb.io.specimen_loader import SpecimenLoader
-                _loader = SpecimenLoader(self.ontology_manager)
-                mat_props = _loader.get_multiple_properties(
-                    material_uri, ['hasDensity', 'hasSpecificHeat']
-                )
-                specimen_density = mat_props.get('hasDensity')
-                specimen_cp = mat_props.get('hasSpecificHeat')
-                if specimen_density is not None:
-                    unc = _loader.get_property_uncertainty(material_uri, 'hasDensity')
-                    if unc is not None:
-                        specimen_density_unc = unc
-                if specimen_cp is not None:
-                    unc = _loader.get_property_uncertainty(material_uri, 'hasSpecificHeat')
-                    if unc is not None:
-                        specimen_cp_unc = unc
-
-        # ---- Aligned pulses ----
-        incident = self.state.aligned_pulses.get('incident')
-        transmitted = self.state.aligned_pulses.get('transmitted')
-        reflected = self.state.aligned_pulses.get('reflected')  # None for elastic
-        if incident is None or transmitted is None:
-            raise ValueError("Aligned pulses not available")
-        if not self.state.is_elastic and reflected is None:
-            raise ValueError("Reflected aligned pulse not available")
-
-        # ---- Gauge params & uncertainties ----
-        inc_gauge_unc = equipment.get('incident_gauge', {}).get('uncertainties')
-        trs_gauge_unc = equipment.get('transmission_gauge', {}).get('uncertainties')
-
-        def _gauge_params(gauge_dict):
-            if not gauge_dict.get('gauge_factor'):
-                return None
-            return {
-                'gauge_factor': gauge_dict.get('gauge_factor'),
-                'gauge_res': gauge_dict.get('gauge_resistance'),
-                'cal_voltage': gauge_dict.get('calibration_voltage'),
-                'cal_resistance': gauge_dict.get('calibration_resistance'),
-            }
-
-        inc_gauge_params = _gauge_params(equipment.get('incident_gauge', {}))
-        trs_gauge_params = _gauge_params(equipment.get('transmission_gauge', {}))
-
-        # ---- Bar uncertainties ----
-        inc_bar = equipment.get('incident_bar', {})
-        bar_area_unc = inc_bar.get('cross_section_unc', 0.0)
-        bar_modulus_unc = inc_bar.get('elastic_modulus_unc', 0.0)
-        bar_wave_speed_unc = inc_bar.get('wave_speed_unc', 0.0)
-
-        # ---- SI conversion via DomainQueries façade ----
-        to_si = self.ontology_manager.domain_queries.convert_property_to_si
-        # Direct-unit converter for callers that already know the unit URI
-        # (time vector in unit:MilliSEC; series metadata units for results).
-        converter = QUDTConverter(self.ontology_manager.qudt_manager)
-
-        def _to_si_optional(val, unc, prop):
-            """Convert value + uncertainty to SI; returns (val_si, unc_si)."""
-            if val is None:
-                return None, 0.0
-            v = to_si(float(val), prop)
-            u = to_si(float(unc), prop) if unc > 0 else 0.0
-            return v, u
-
-        density_si, density_unc_si = _to_si_optional(
-            specimen_density, specimen_density_unc, 'dyn:hasDensity')
-        cp_si, cp_unc_si = _to_si_optional(
-            specimen_cp, specimen_cp_unc, 'dyn:hasSpecificHeat')
-
-        def _unc_si(val, prop):
-            return to_si(float(val), prop) if val else 0.0
-
-        # Specimen dimensions → SI (None for elastic tests)
-        specimen_area_si = (
-            to_si(float(specimen_area), 'dyn:hasOriginalCrossSection')
-            if specimen_area else None
+        return build_calculator(
+            equipment=self.state.equipment_properties,
+            specimen_data=self.state.specimen_data,
+            aligned_pulses=self.state.aligned_pulses,
+            time_vector=self.state.time_vector,
+            ontology_manager=self.ontology_manager,
+            is_elastic=self.state.is_elastic,
         )
-        specimen_height_si = (
-            to_si(float(specimen_height), 'dyn:hasOriginalHeight')
-            if specimen_height else None
-        )
-
-        calculator = StressStrainCalculator(
-            bar_area=to_si(float(bar_area), 'dyn:hasOriginalCrossSection'),
-            bar_wave_speed=to_si(float(bar_wave_speed), 'dyn:hasWaveSpeed'),
-            bar_elastic_modulus=to_si(float(bar_modulus), 'dyn:hasElasticModulus'),
-            specimen_area=specimen_area_si,
-            specimen_height=specimen_height_si,
-            strain_scale_factor=1.0,
-            use_voltage_input=True,
-            incident_reflected_gauge_params=inc_gauge_params,
-            transmitted_gauge_params=trs_gauge_params,
-            incident_reflected_gauge_uncertainties=inc_gauge_unc,
-            transmitted_gauge_uncertainties=trs_gauge_unc,
-            bar_area_uncertainty=_unc_si(bar_area_unc, 'dyn:hasOriginalCrossSection'),
-            bar_elastic_modulus_uncertainty=_unc_si(bar_modulus_unc, 'dyn:hasElasticModulus'),
-            bar_wave_speed_uncertainty=_unc_si(bar_wave_speed_unc, 'dyn:hasWaveSpeed'),
-            specimen_area_uncertainty=_unc_si(specimen_area_unc, 'dyn:hasOriginalCrossSection') if specimen_area else 0.0,
-            specimen_height_uncertainty=_unc_si(specimen_height_unc, 'dyn:hasOriginalHeight') if specimen_height else 0.0,
-            specimen_density=density_si,
-            specimen_specific_heat=cp_si,
-            specimen_density_uncertainty=density_unc_si,
-            specimen_specific_heat_uncertainty=cp_unc_si,
-        )
-
-        time_si = converter.array_to_si(self.state.time_vector, 'unit:MilliSEC')
-        return calculator, incident, transmitted, reflected, time_si, converter
 
     def _calculate_results(self) -> None:
         """Calculate stress-strain results."""
