@@ -327,6 +327,8 @@ class MatplotlibPlotWidget(BasePlotWidget):
         linewidth: float = None,
         alpha: float = 1.0,
         marker: str = None,
+        x_unit_uri: str = None,
+        y_unit_uri: str = None,
         subplot_idx: int = None
     ) -> Optional[str]:
         """
@@ -334,6 +336,9 @@ class MatplotlibPlotWidget(BasePlotWidget):
 
         Retrieves x and y data from the container by URI and plots them.
         If no label is provided, uses the legend from the y-series metadata.
+        When the URIs identify ``dyn:`SeriesType`` individuals the axis
+        labels are set via the resolver — pass ``x_unit_uri`` / ``y_unit_uri``
+        to override the series-default unit on the label.
 
         Args:
             data_container: DataSeriesWidget containing the data
@@ -345,6 +350,10 @@ class MatplotlibPlotWidget(BasePlotWidget):
             linewidth: Line width
             alpha: Opacity
             marker: Marker style
+            x_unit_uri: QUDT unit URI overriding the x-series default unit
+                for the axis label.
+            y_unit_uri: QUDT unit URI overriding the y-series default unit
+                for the axis label.
             subplot_idx: Subplot index
 
         Returns:
@@ -373,10 +382,26 @@ class MatplotlibPlotWidget(BasePlotWidget):
         if label is None:
             label = y_series.get('legend', '')
 
+        # Set axis labels from the SeriesType URIs (with optional unit override)
+        x_uri_str = str(x_uri)
+        y_uri_str = str(y_uri)
+        x_label = (
+            self.resolver.get_axis_label_with_custom_unit(x_uri_str, x_unit_uri)
+            if x_unit_uri
+            else self.resolver.get_axis_label(x_uri_str)
+        )
+        y_label = (
+            self.resolver.get_axis_label_with_custom_unit(y_uri_str, y_unit_uri)
+            if y_unit_uri
+            else self.resolver.get_axis_label(y_uri_str)
+        )
+        self.set_xlabel(x_label, subplot_idx=subplot_idx)
+        self.set_ylabel(y_label, subplot_idx=subplot_idx)
+
         return self.add_trace(
             x_data=x_series['array'],
             y_data=y_series['array'],
-            uri=str(y_uri),
+            uri=y_uri_str,
             label=label,
             color=color,
             linestyle=linestyle,

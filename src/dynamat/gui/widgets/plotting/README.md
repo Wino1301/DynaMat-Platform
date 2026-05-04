@@ -30,6 +30,7 @@ Backends:
 
 Side primitives:
 - `PlottingConfig` — style dataclass (figure / line / font / legend / grid)
+- `TraceSpec` — declarative per-trace dataclass consumed by `BasePlotWidget.plot_traces` for batch panel rendering
 - `PlotSettingsDialog` — runtime editor for `PlottingConfig`
 - `SeriesMetadataResolver` — `dyn:`SeriesType`` URI → axis label / legend / unit symbol
 - `DataSeriesWidget` — URI-keyed numpy storage container (no UI)
@@ -82,6 +83,51 @@ plot.set_active_subplot(1)
 plot.set_axis_series("dyn:Strain", "dyn:Stress")
 plot.add_trace(strain, stress, label="1-wave")
 plot.refresh()
+```
+
+Declarative panel rendering via `TraceSpec` + `plot_traces`:
+
+```python
+from dynamat.gui.widgets.plotting import TraceSpec
+
+specs = [
+    TraceSpec(
+        x=strain_1w, y=stress_1w,
+        x_series_uri='dyn:Strain', y_series_uri='dyn:Stress',
+        analysis_method='1-wave',
+        style={'color': 'blue', 'linewidth': 2.0},
+        uncertainty=(stress_1w * (1 - rel_unc),
+                     stress_1w * (1 + rel_unc)),
+        uncertainty_style={'color': 'blue', 'alpha': 0.12,
+                           'label': f'±{rel_unc:.2%}'},
+    ),
+    TraceSpec(
+        x=strain_3w, y=stress_3w, label='3-wave',
+        style={'color': 'blue', 'linestyle': '--',
+               'linewidth': 2.0, 'alpha': 0.7},
+    ),
+]
+plot.plot_traces(specs)        # clear=True, grid=True, legend=True by default
+plot.plot_traces(more_specs, clear=False)   # overlay onto existing panel
+```
+
+`plot_traces` dispatches each `TraceSpec` to `add_ontology_trace` (when its
+series URIs are populated) or `add_trace` (otherwise), then draws optional
+uncertainty bands via `fill_between`. The imperative primitives stay
+public for interactive cases — adding a reference line, mutating a trace
+after render, etc.
+
+Per-trace unit override (data converted at runtime to a non-default unit)
+is honoured by `TraceSpec.x_unit_uri` / `y_unit_uri`, `add_ontology_trace`,
+and `add_trace_from_container`:
+
+```python
+TraceSpec(
+    x=time, y=stress_GPa,
+    x_series_uri='dyn:Time', y_series_uri='dyn:Stress',
+    y_unit_uri='unit:GigaPA',     # stress data converted from MPa
+    label='1-wave (GPa)',
+)
 ```
 
 Custom styling via `PlottingConfig`:

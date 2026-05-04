@@ -40,6 +40,7 @@ from rdflib import URIRef
 
 from .plotting_config import PlottingConfig
 from .series_metadata_resolver import SeriesMetadataResolver
+from .trace_spec import TraceSpec
 
 logger = logging.getLogger(__name__)
 
@@ -236,10 +237,17 @@ class BasePlotWidget(QWidget):
         linewidth: float = None,
         alpha: float = 1.0,
         marker: str = None,
+        x_unit_uri: str = None,
+        y_unit_uri: str = None,
         subplot_idx: int = None
     ) -> Optional[str]:
         """
         Add a trace from a DataSeriesWidget container.
+
+        When ``x_uri`` / ``y_uri`` are SeriesType URIs the corresponding
+        axis labels are set via the resolver (mirroring
+        :meth:`add_ontology_trace`). ``x_unit_uri`` / ``y_unit_uri``
+        override the series-default unit for the axis label.
 
         Args:
             data_container: DataSeriesWidget containing the data
@@ -251,6 +259,10 @@ class BasePlotWidget(QWidget):
             linewidth: Line width
             alpha: Opacity
             marker: Marker style
+            x_unit_uri: QUDT unit URI overriding the x-series default unit
+                for the axis label.
+            y_unit_uri: QUDT unit URI overriding the y-series default unit
+                for the axis label.
             subplot_idx: Subplot index
 
         Returns:
@@ -419,13 +431,18 @@ class BasePlotWidget(QWidget):
         alpha: float = 1.0,
         marker: str = None,
         analysis_method: str = None,
+        x_unit_uri: str = None,
+        y_unit_uri: str = None,
         subplot_idx: int = None
     ) -> str:
         """
         Add a trace with ontology-driven axis labels and legend text.
 
         Automatically resolves axis labels from SeriesType URIs and generates
-        legend text using the ontology's legend templates.
+        legend text using the ontology's legend templates. ``x_unit_uri`` /
+        ``y_unit_uri`` override the SeriesType's default unit for the axis
+        label (use case: data has been converted at runtime to a non-default
+        unit).
 
         Args:
             x_data: X-axis data array
@@ -439,6 +456,10 @@ class BasePlotWidget(QWidget):
             alpha: Opacity (0.0 to 1.0)
             marker: Marker style (None, 'o', 's', etc.)
             analysis_method: Analysis method for legend (e.g., '1-wave', '3-wave')
+            x_unit_uri: QUDT unit URI overriding the x-series default unit
+                for the axis label. Ignored when ``x_series_type_uri`` is None.
+            y_unit_uri: QUDT unit URI overriding the y-series default unit
+                for the axis label. Ignored when ``y_series_type_uri`` is None.
             subplot_idx: Subplot index, or None for active subplot
 
         Returns:
@@ -453,17 +474,30 @@ class BasePlotWidget(QWidget):
             ...     color='blue'
             ... )
             # Auto-sets xlabel="Strain", ylabel="Stress (MPa)", legend="Engineering Stress (1-wave)"
+
+            >>> # Runtime unit override (data converted MPa -> GPa)
+            >>> plot.add_ontology_trace(
+            ...     strain, stress_GPa,
+            ...     x_series_type_uri='dyn:Strain',
+            ...     y_series_type_uri='dyn:Stress',
+            ...     y_unit_uri='unit:GigaPA',
+            ... )
+            # ylabel becomes "Stress (GPa)"
         """
         if x_series_type_uri:
-            self.set_xlabel(
-                self.resolver.get_axis_label(x_series_type_uri),
-                subplot_idx=subplot_idx
+            x_label = (
+                self.resolver.get_axis_label_with_custom_unit(x_series_type_uri, x_unit_uri)
+                if x_unit_uri
+                else self.resolver.get_axis_label(x_series_type_uri)
             )
+            self.set_xlabel(x_label, subplot_idx=subplot_idx)
         if y_series_type_uri:
-            self.set_ylabel(
-                self.resolver.get_axis_label(y_series_type_uri),
-                subplot_idx=subplot_idx
+            y_label = (
+                self.resolver.get_axis_label_with_custom_unit(y_series_type_uri, y_unit_uri)
+                if y_unit_uri
+                else self.resolver.get_axis_label(y_series_type_uri)
             )
+            self.set_ylabel(y_label, subplot_idx=subplot_idx)
         if label is None and y_series_type_uri:
             label = self.resolver.get_legend_text(y_series_type_uri, analysis_method)
 
@@ -474,6 +508,141 @@ class BasePlotWidget(QWidget):
             alpha=alpha, marker=marker,
             subplot_idx=subplot_idx
         )
+
+    def plot_traces(
+        self,
+        specs: List[TraceSpec],
+        *,
+        clear: bool = True,
+        grid: bool = True,
+        legend: bool = True,
+        subplot_idx: int = None
+    ) -> List[str]:
+        """
+        Render a panel from a list of :class:`TraceSpec` declarations.
+
+        Higher-level entry point that replaces the imperative ``clear``
+        / ``add_trace`` × N / ``fill_between`` × N / ``enable_grid`` /
+        ``enable_legend`` / ``refresh`` chain with a single declarative
+        call. Each spec is dispatched to :meth:`add_ontology_trace`
+        (when its series URIs are populated) or :meth:`add_trace`
+        otherwise; ``uncertainty`` triggers an additional
+        :meth:`fill_between`.
+
+        Defaults match the empirical pattern in existing pages: clear
+        before drawing, enable grid + legend after drawing, then
+        refresh. Set any flag to ``False`` to opt out — e.g. pass
+        ``clear=False`` to overlay specs onto an existing panel.
+
+        Parameters
+        ----------
+        specs : list of TraceSpec
+            Declarative trace descriptions. Empty list → no traces are
+            drawn but ``clear`` / ``grid`` / ``legend`` / ``refresh``
+            still fire per their flags.
+        clear : bool, optional
+            If True (default), :meth:`clear_traces` runs on
+            ``subplot_idx`` before any specs are drawn.
+        grid : bool, optional
+            If True (default), :meth:`enable_grid` runs after specs are
+            drawn.
+        legend : bool, optional
+            If True (default), :meth:`enable_legend` runs after specs
+            are drawn.
+        subplot_idx : int or None, optional
+            Subplot to render into; defaults to the active subplot.
+            Forwarded to every per-trace call.
+
+        Returns
+        -------
+        list of str
+            Trace IDs returned by :meth:`add_trace`, in spec order.
+            Uncertainty fills do not produce IDs and are not included.
+
+        See Also
+        --------
+        TraceSpec : Per-trace declaration consumed here.
+        add_ontology_trace : Per-trace primitive used when a spec has
+            series URIs.
+        add_trace : Per-trace primitive used when a spec has no URIs.
+        fill_between : Used for the uncertainty band.
+
+        Examples
+        --------
+        >>> from dynamat.gui.widgets.plotting import TraceSpec
+        >>> specs = [
+        ...     TraceSpec(
+        ...         x=strain_1w, y=stress_1w,
+        ...         x_series_uri='dyn:Strain', y_series_uri='dyn:Stress',
+        ...         analysis_method='1-wave',
+        ...         style={'color': 'blue', 'linewidth': 2.0},
+        ...         uncertainty=(stress_1w * 0.95, stress_1w * 1.05),
+        ...         uncertainty_style={'color': 'blue', 'alpha': 0.12,
+        ...                            'label': '±5%'},
+        ...     ),
+        ...     TraceSpec(
+        ...         x=strain_3w, y=stress_3w,
+        ...         label='3-wave',
+        ...         style={'color': 'blue', 'linestyle': '--', 'alpha': 0.7},
+        ...     ),
+        ... ]
+        >>> trace_ids = plot.plot_traces(specs)  # doctest: +SKIP
+        """
+        if clear:
+            self.clear_traces(subplot_idx=subplot_idx)
+
+        trace_ids: List[str] = []
+
+        for spec in specs:
+            style = dict(spec.style) if spec.style else {}
+            if spec.x_series_uri or spec.y_series_uri:
+                trace_id = self.add_ontology_trace(
+                    spec.x, spec.y,
+                    x_series_type_uri=spec.x_series_uri,
+                    y_series_type_uri=spec.y_series_uri,
+                    label=spec.label,
+                    analysis_method=spec.analysis_method,
+                    x_unit_uri=spec.x_unit_uri,
+                    y_unit_uri=spec.y_unit_uri,
+                    color=style.get('color'),
+                    linestyle=style.get('linestyle', '-'),
+                    linewidth=style.get('linewidth'),
+                    alpha=style.get('alpha', 1.0),
+                    marker=style.get('marker'),
+                    subplot_idx=subplot_idx,
+                )
+            else:
+                trace_id = self.add_trace(
+                    spec.x, spec.y,
+                    label=spec.label,
+                    color=style.get('color'),
+                    linestyle=style.get('linestyle', '-'),
+                    linewidth=style.get('linewidth'),
+                    alpha=style.get('alpha', 1.0),
+                    marker=style.get('marker'),
+                    subplot_idx=subplot_idx,
+                )
+            if trace_id is not None:
+                trace_ids.append(trace_id)
+
+            if spec.uncertainty is not None:
+                y_low, y_high = spec.uncertainty
+                unc_style = dict(spec.uncertainty_style) if spec.uncertainty_style else {}
+                self.fill_between(
+                    spec.x, y_low, y_high,
+                    color=unc_style.get('color'),
+                    alpha=unc_style.get('alpha', 0.3),
+                    label=unc_style.get('label'),
+                    subplot_idx=subplot_idx,
+                )
+
+        if grid:
+            self.enable_grid(subplot_idx=subplot_idx)
+        if legend:
+            self.enable_legend(subplot_idx=subplot_idx)
+        self.refresh()
+
+        return trace_ids
 
     # =========================================================================
     # Optional Methods - Can be overridden by subclasses

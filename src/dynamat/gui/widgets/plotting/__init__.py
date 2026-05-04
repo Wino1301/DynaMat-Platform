@@ -15,6 +15,8 @@ Side primitives:
 
 * :class:`PlottingConfig` — dataclass holding figure / line / font /
   legend / grid styling
+* :class:`TraceSpec` — declarative per-trace dataclass consumed by
+  :meth:`BasePlotWidget.plot_traces` for batch panel rendering
 * :class:`SeriesMetadataResolver` — resolves ontology
   ``dyn:`SeriesType`` URIs into axis labels and legend strings via
   ``DomainQueries`` + QUDT
@@ -58,6 +60,7 @@ from .plot_widget_factory import (
 )
 from .plotting_config import PlottingConfig
 from .series_metadata_resolver import SeriesMetadataResolver
+from .trace_spec import TraceSpec
 
 # Plotly widget is optional — requires `plotly` + `PyQtWebEngine`. When
 # either is missing the symbol resolves to ``None`` so callers can do
@@ -79,4 +82,5 @@ __all__ = [
     "is_backend_available",
     "SeriesMetadataResolver",
     "DataSeriesWidget",
+    "TraceSpec",
 ]
