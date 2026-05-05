@@ -109,6 +109,11 @@ if not report.conforms:
   serialiser (needed before `validate_graph` becomes useful end-to-end)
   lands in Phase 5 alongside the SHPB migration.
 
+## Subpackages
+
+- `pages/` — pathway-agnostic wizard pages (e.g. `SpecimenSelectionPageBase`); see `pages/README.md`
+- `components/` — shared rendering panels (`SignalSpec`, `multi_signal_specs`, `TrustCardPanel`); see `components/README.md`
+
 ## See Also
 
 - `improvements/` — original design discussion captured in

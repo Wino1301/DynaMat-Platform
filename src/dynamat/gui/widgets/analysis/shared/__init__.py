@@ -32,6 +32,7 @@ from .input_contract import (
     ValidationReport,
     ValidationViolation,
 )
+from .pages import SpecimenSelectionPageBase
 from .wizard_page import WizardPage
 
 __all__ = [
@@ -42,4 +43,5 @@ __all__ = [
     "InputContract",
     "ValidationReport",
     "ValidationViolation",
+    "SpecimenSelectionPageBase",
 ]

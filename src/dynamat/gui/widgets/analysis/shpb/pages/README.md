@@ -30,7 +30,7 @@ Common terms across pages:
 ## Public API
 
 - `BaseSHPBPage` — `BaseWizardPage` extension with `_voltage_ylabel` + `_create_pulse_labels`
-- `SpecimenSelectionPage` — pathway pivot
+- `SpecimenSelectionPage` — pathway pivot; subclasses `SpecimenSelectionPageBase` from `analysis/shared/pages/` and adds elastic-test injection, "Start Elastic Calibration Test" button, and previous-test loading via TTL
 - `RawDataPage` — CSV load + column mapping
 - `EquipmentPage` — bars / gauges / DAQ / pulse shaper
 - `PulseDetectionPage` — auto-detect incident / transmitted / reflected windows
