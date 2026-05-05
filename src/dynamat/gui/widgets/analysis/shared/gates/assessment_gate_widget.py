@@ -27,8 +27,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` —
   consumer of :meth:`AssessmentGateWidget.get_criteria`
-- :mod:`dynamat.gui.widgets.metric_gate_widget` — sibling gate editor
-  for ``dqv:Metric`` thresholds
+- :mod:`dynamat.gui.widgets.analysis.shared.gates.metric_gate_widget` —
+  sibling gate editor for ``dqv:Metric`` thresholds
 """
 
 import logging

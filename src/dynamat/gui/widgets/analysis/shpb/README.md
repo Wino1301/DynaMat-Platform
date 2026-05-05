@@ -14,7 +14,7 @@ Located at `widgets/analysis/shpb/` since Phase 5a (was previously `widgets/shpb
 - **5e** — split `results_page.py` (1434 LOC) into helpers + `analysis/shared/components/`
 - **5f** — split `export_page.py` (1023 LOC), wire `InputContract` write-time SHACL gate
 - **5g** — *done.* `SpecimenSelectionPageBase` lives in `analysis/shared/pages/`; the SHPB `SpecimenSelectionPage` is now a thin subclass that adds elastic-test injection, the calibration button, and previous-test loading via the documented hooks.
-- **5h** — relocate gates (`metric_gate_widget` / `assessment_gate_widget`) to `analysis/shared/gates/`
+- **5h** — *done.* `MetricGateWidget` and `AssessmentGateWidget` live under `analysis/shared/gates/`. Package root re-exports both for backward compatibility.
 
 ## Ontology Terms Used
 

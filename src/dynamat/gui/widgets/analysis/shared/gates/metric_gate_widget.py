@@ -28,8 +28,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` —
   consumer of :meth:`MetricGateWidget.get_criteria`
-- :mod:`dynamat.gui.widgets.assessment_gate_widget` — sibling gate
-  editor for ``skos:Concept`` assessment labels
+- :mod:`dynamat.gui.widgets.analysis.shared.gates.assessment_gate_widget` —
+  sibling gate editor for ``skos:Concept`` assessment labels
 """
 
 import logging

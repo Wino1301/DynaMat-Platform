@@ -28,6 +28,8 @@ Chrome (root level):
 - `ActionPanelWidget` — left-side panel: logo, current-user selector, quick actions, recent files
 - `TerminalWidget` — right-side panel: live colour-coded message terminal
 - `ValidationResultsDialog` — modal SHACL save-time outcome dialog
+
+Quality-gate editors (re-exported from `analysis.shared.gates`):
 - `AssessmentGateWidget` — `skos:Concept` fitness/diagnostic gate editor
 - `MetricGateWidget` — `dqv:Metric` operator+threshold gate editor
 
@@ -98,7 +100,7 @@ action_panel.new_instance.connect(on_new_instance)
 ## Notes / Gotchas
 
 - **`SHPBAnalysisWizard` and the calibration wizard are at the package root** today. Phase 5 / Phase 6 of the widgets refactor moves them under `analysis/shpb/` and `analysis/strength_model_calibration/` respectively. Imports should use the re-exports here so the eventual move stays a single sweep.
-- **`AssessmentGateWidget` and `MetricGateWidget` will move to `analysis/shared/gates/`** in Phase 5 (per the widgets refactor plan, they are pathway-shared infrastructure rather than top-level chrome). Until then they live here.
+- **`AssessmentGateWidget` and `MetricGateWidget` now live under `analysis/shared/gates/`** (Phase 5h). The package root re-exports both for backward-compatible imports; new code should import from `dynamat.gui.widgets.analysis.shared.gates`.
 - **`ValidationResultsDialog` is the legacy save-gate**. The wizard pipeline uses `analysis.shared.input_contract.InputContract` instead, which produces a structurally-equivalent `ValidationReport`. Both will coexist until every form-based code path migrates to the wizard model.
 - **All ontology lookups go through `OntologyManager`** — never construct an `rdflib.Graph` directly inside a widget. The QUDT cache, namespace map, and shape graph are all owned by the manager.
 

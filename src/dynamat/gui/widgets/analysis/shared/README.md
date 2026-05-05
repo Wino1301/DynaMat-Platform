@@ -113,6 +113,7 @@ if not report.conforms:
 
 - `pages/` — pathway-agnostic wizard pages (e.g. `SpecimenSelectionPageBase`); see `pages/README.md`
 - `components/` — shared rendering panels (`SignalSpec`, `multi_signal_specs`, `TrustCardPanel`); see `components/README.md`
+- `gates/` — quality-gate editors (`MetricGateWidget`, `AssessmentGateWidget`); see `gates/README.md`
 
 ## See Also
 

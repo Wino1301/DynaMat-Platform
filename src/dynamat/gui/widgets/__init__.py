@@ -7,9 +7,7 @@ Aggregates every PyQt6 widget the DynaMat platform ships, organised into
 five subareas:
 
 * root-level **chrome**: :class:`ActionPanelWidget`,
-  :class:`TerminalWidget`, :class:`ValidationResultsDialog`, plus the
-  legacy quality-gate editors :class:`AssessmentGateWidget` and
-  :class:`MetricGateWidget`
+  :class:`TerminalWidget`, :class:`ValidationResultsDialog`
 * :mod:`~dynamat.gui.widgets.base` — universal GUI primitives
   (``QuantityValueWidget``, entity selectors, …)
 * :mod:`~dynamat.gui.widgets.plotting` — backend-agnostic plotting
@@ -52,10 +50,11 @@ from .base.entity_selector import (
 
 # Root-level chrome
 from .action_panel import ActionPanelWidget
-from .assessment_gate_widget import AssessmentGateWidget
-from .metric_gate_widget import MetricGateWidget
 from .terminal_widget import TerminalWidget
 from .validation_results_dialog import ValidationResultsDialog
+
+# Quality-gate editors (relocated under analysis/shared/gates in Phase 5h)
+from .analysis.shared.gates import AssessmentGateWidget, MetricGateWidget
 
 # SHPB analysis wizard (relocated under analysis/ in Phase 5a)
 from .analysis.shpb import SHPBAnalysisWizard
