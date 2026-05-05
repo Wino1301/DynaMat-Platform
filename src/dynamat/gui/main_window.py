@@ -422,7 +422,7 @@ class MainWindow(QMainWindow):
         if "calibration" not in self.activity_widgets:
             try:
                 logger.info("Creating Calibration Wizard")
-                from .widgets.calibration import CalibrationWizard
+                from .widgets.analysis.strength_model_calibration import CalibrationWizard
 
                 wizard = CalibrationWizard(
                     self.ontology_manager,

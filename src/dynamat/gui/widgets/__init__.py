@@ -17,9 +17,9 @@ five subareas:
 * :mod:`~dynamat.gui.widgets.analysis.shpb` — SHPB analysis wizard
   (relocated under ``analysis/`` in Phase 5a; wizard composer +
   state-aware integration land in subsequent Phase 5 sub-phases)
-* :mod:`~dynamat.gui.widgets.calibration` — strength-model calibration
-  wizard (will move under ``analysis/strength_model_calibration`` in
-  Phase 6)
+* :mod:`~dynamat.gui.widgets.analysis.strength_model_calibration` —
+  strength-model calibration wizard (relocated from ``widgets/calibration/``
+  in Phase 6)
 * :mod:`~dynamat.gui.widgets.analysis` — Phase 0 foundation for
   shape-driven analysis wizards (state, page base, SHACL gate)
 

@@ -124,8 +124,8 @@ elastic = discover_elastic_tests(config.ELASTIC_DIR)
   - `dynamat.ontology.manager` — owns `DomainQueries` and `SPARQLExecutor` instances
   - `dynamat.ontology.__init__` — re-exports for convenience
   - `dynamat.ontology.schema.gui_schema_builder` — uses the SPARQL executor
-  - `dynamat.gui.widgets.shpb.pages.*` — `extract_numeric_value`, `discover_elastic_tests`, `InstanceQueryBuilder`
-  - `dynamat.gui.widgets.calibration.*` — `CalibrationExperimentLoader`
+  - `dynamat.gui.widgets.analysis.shpb.pages.*` — `extract_numeric_value`, `discover_elastic_tests`, `InstanceQueryBuilder`
+  - `dynamat.gui.widgets.analysis.strength_model_calibration.*` — `CalibrationExperimentLoader`
   - `dynamat.gui.widgets.forms.specimen_form` — `InstanceQueryBuilder`
   - `dynamat.mechanical.shpb.metrics.bridge` — `extract_numeric_value`
   - `dynamat.mechanical.shpb.utils.reanalysis` — `extract_numeric_value`

@@ -42,15 +42,13 @@ Base primitives (re-exported):
 - `EntitySelectorWidget` / `EntitySelectorDialog` / `EntitySelectorConfig` — searchable picker for ontology individuals
 
 Wizards:
-- `SHPBAnalysisWizard` — multi-page SHPB experimental + elastic test analysis (legacy location; moves under `analysis/shpb` in Phase 5)
+- `SHPBAnalysisWizard` — multi-page SHPB experimental + elastic test analysis (lives at `analysis/shpb/`; re-exported here for backward compatibility)
 
 Submodules:
 - `base` — universal widget primitives (entity_selector, property_display, raw_data_loader, base_wizard_page, quantity_value_widget)
 - `plotting` — backend-agnostic plotting widgets (Matplotlib + Plotly behind `BasePlotWidget`); see `plotting/README.md`
 - `forms` — `SpecimenFormWidget`, `IndividualManagerWidget`
-- `shpb` — SHPB wizard (legacy location)
-- `calibration` — strength-model (JC-PINN) calibration wizard (legacy location; moves under `analysis/strength_model_calibration` in Phase 6)
-- `analysis` — Phase 0 foundation for shape-driven analysis wizards (state, page base, SHACL gate); see `analysis/shared/README.md`
+- `analysis` — analysis-pathway wizards and shared infrastructure: `analysis/shpb/` (SHPB experimental + elastic), `analysis/strength_model_calibration/` (JC-PINN calibration), `analysis/shared/` (`pages/`, `components/`, `gates/`, plus the Phase 0 state / page base / SHACL contract)
 
 ## Usage
 
@@ -99,7 +97,7 @@ action_panel.new_instance.connect(on_new_instance)
 
 ## Notes / Gotchas
 
-- **`SHPBAnalysisWizard` and the calibration wizard are at the package root** today. Phase 5 / Phase 6 of the widgets refactor moves them under `analysis/shpb/` and `analysis/strength_model_calibration/` respectively. Imports should use the re-exports here so the eventual move stays a single sweep.
+- **Both wizards now live under `analysis/`.** `SHPBAnalysisWizard` is re-exported from the package root for backward compatibility (Phase 5a relocation). The strength-model calibration wizard moved to `analysis/strength_model_calibration/` in Phase 6 and is imported via its full path; new code should follow suit.
 - **`AssessmentGateWidget` and `MetricGateWidget` now live under `analysis/shared/gates/`** (Phase 5h). The package root re-exports both for backward-compatible imports; new code should import from `dynamat.gui.widgets.analysis.shared.gates`.
 - **`ValidationResultsDialog` is the legacy save-gate**. The wizard pipeline uses `analysis.shared.input_contract.InputContract` instead, which produces a structurally-equivalent `ValidationReport`. Both will coexist until every form-based code path migrates to the wizard model.
 - **All ontology lookups go through `OntologyManager`** — never construct an `rdflib.Graph` directly inside a widget. The QUDT cache, namespace map, and shape graph are all owned by the manager.

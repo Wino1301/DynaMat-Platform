@@ -57,7 +57,7 @@ loader_criteria = {
   - `PyQt6` — Qt 6 widgets
   - `dynamat.ontology` — `OntologyManager` for class metadata + SPARQL
 - **Downstream**:
-  - `dynamat.gui.widgets.calibration.pages.data_selection_page` — primary consumer (calibration wizard page 1)
+  - `dynamat.gui.widgets.analysis.strength_model_calibration.pages.data_selection_page` — primary consumer (calibration wizard page 1)
   - `dynamat.gui.widgets` — re-exports both widgets at the package root for backward-compatible import paths
 
 ## Notes / Gotchas

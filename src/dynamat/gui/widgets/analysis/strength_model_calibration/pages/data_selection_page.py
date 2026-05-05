@@ -20,8 +20,8 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
-from ...base.base_wizard_page import BaseWizardPage
-from ...analysis.shared.gates import AssessmentGateWidget, MetricGateWidget
+from ....base.base_wizard_page import BaseWizardPage
+from ...shared.gates import AssessmentGateWidget, MetricGateWidget
 from ..constants import DYN_NS, MATERIAL_URI
 from ..workers.data_loader_worker import DataLoaderWorker
 

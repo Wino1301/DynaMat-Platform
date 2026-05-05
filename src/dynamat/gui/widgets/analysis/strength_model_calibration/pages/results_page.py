@@ -18,8 +18,8 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
-from ...base.base_wizard_page import BaseWizardPage
-from ...analysis.shared.components import SignalSpec, multi_signal_specs
+from ....base.base_wizard_page import BaseWizardPage
+from ...shared.components import SignalSpec, multi_signal_specs
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)

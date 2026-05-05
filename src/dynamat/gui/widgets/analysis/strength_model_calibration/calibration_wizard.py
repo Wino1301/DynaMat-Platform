@@ -13,8 +13,8 @@ from typing import Optional
 from PyQt6.QtWidgets import QWizard, QMessageBox
 from PyQt6.QtCore import pyqtSignal, QTimer
 
-from ....ontology import OntologyManager
-from ....ontology.qudt import QUDTManager
+from .....ontology import OntologyManager
+from .....ontology.qudt import QUDTManager
 from .state.calibration_state import CalibrationState
 from .constants import PAGE_DATA_SELECTION, PAGE_TRAINING_CONFIG, PAGE_RESULTS
 from .pages import DataSelectionPage, TrainingConfigPage, ResultsPage

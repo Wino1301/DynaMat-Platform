@@ -170,8 +170,8 @@ print(is_backend_available("plotly"))    # False if PyQtWebEngine missing
   - `dynamat.ontology.query.domain_queries` — `get_series_type_metadata`
 - **Downstream**:
   - `dynamat.gui.widgets.base.base_wizard_page` — `BaseWizardPage._create_plot` is the primary in-tree caller
-  - `dynamat.gui.widgets.shpb.pages.*` — every page that shows a chart goes through `_create_plot`
-  - `dynamat.gui.widgets.calibration.pages.*` — same pattern
+  - `dynamat.gui.widgets.analysis.shpb.pages.*` — every page that shows a chart goes through `_create_plot`
+  - `dynamat.gui.widgets.analysis.strength_model_calibration.pages.*` — same pattern
   - Notebook code paths that import `create_plot_widget` directly
 
 ## Notes / Gotchas

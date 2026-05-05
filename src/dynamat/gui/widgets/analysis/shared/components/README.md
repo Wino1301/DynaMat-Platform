@@ -105,7 +105,7 @@ The page keeps the SPARQL queries that build `stage_names` and `metric_tooltips`
 ## Dependencies
 
 - **Upstream**: `dynamat.gui.widgets.plotting.trace_spec.TraceSpec`, numpy
-- **Downstream**: `dynamat.gui.widgets.analysis.shpb.pages.*`, `dynamat.gui.widgets.calibration.pages.*` (note: calibration module is at `widgets/calibration/` pending its Phase 6 rename to `widgets/analysis/strength_model_calibration/`)
+- **Downstream**: `dynamat.gui.widgets.analysis.shpb.pages.*`, `dynamat.gui.widgets.analysis.strength_model_calibration.pages.*`
 
 ## See Also
 

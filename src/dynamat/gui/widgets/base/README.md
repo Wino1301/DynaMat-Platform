@@ -118,8 +118,8 @@ loader.data_loaded.connect(handle_load)
   - `dynamat.gui.parsers` — `rdf_core` consumed by `BaseWizardPage._build_graph_from_form_data`
   - `dynamat.gui.widgets.analysis.shared.input_contract` — `InputContract` consumed at write-time only (single SHACL gate; per-page validation removed in Phase 5e.5). Pages now record their RDF contributions via `BaseWizardPage._record_page_graph`.
 - **Downstream**:
-  - `dynamat.gui.widgets.shpb` — SHPB wizard, via `BaseSHPBPage(BaseWizardPage)`
-  - `dynamat.gui.widgets.calibration` — calibration wizard, three pages inherit `BaseWizardPage` directly
+  - `dynamat.gui.widgets.analysis.shpb` — SHPB wizard, via `BaseSHPBPage(BaseWizardPage)`
+  - `dynamat.gui.widgets.analysis.strength_model_calibration` — calibration wizard, three pages inherit `BaseWizardPage` directly
   - `dynamat.gui.widgets.forms` — forms compose `QuantityValueWidget`, `EntitySelectorDialog`
   - `dynamat.gui.builders` — form builder instantiates `QuantityValueWidget` per ontology property
   - Validation results dialog re-exported from `widgets.validation_results_dialog`

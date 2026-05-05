@@ -18,8 +18,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFont, QTextCursor
 
-from ...base.base_wizard_page import BaseWizardPage
-from ....builders.customizable_form_builder import CustomizableFormBuilder
+from ....base.base_wizard_page import BaseWizardPage
+from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ..constants import (
     DYN_NS, PINN_HYPERPARAMETER_URI, SIMPLIFIED_FIT_HYPERPARAMETER_URI,
     METHOD_PINN, METHOD_SIMPLIFIED_FIT,
