@@ -6,7 +6,7 @@ Cross-pathway reusable panel builders consumed by every analysis wizard (SHPB, s
 
 Each component is a pure builder — takes raw data + ontology URIs + styling and returns a `list[TraceSpec]` that the calling page passes to `BasePlotWidget.plot_traces`. No Qt, no logging, no state. Pages own the readiness checks, the plot-widget instances, and any pathway-specific recipe that composes these components into per-quantity panels.
 
-Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 will add `TrustCardPanel` for DQV trust-card display.
+Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 added `render_trust_card` for the DQV trust-card display. Phase 5f added `FitnessAssessmentPanel` for the fitness / diagnostic chip cluster shown above export-page action controls.
 
 ## Public API
 
@@ -19,6 +19,20 @@ Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 will add 
 
 - `TrustCardConfig` — style overrides (tier colours, chip backgrounds, critical banner, total stages)
 - `render_trust_card(layout, *, result, stage_names, metric_tooltips, config=None)` — clears a `QVBoxLayout` and populates it from any `MetricsResult`-shaped dataclass: optional critical-failure banner, stages-completed line, fitness/diagnostic chips, per-stage metric groups with tier badges and SKOS tooltips. Pure rendering; the page owns when to call it.
+
+### Fitness assessment panel
+
+- `FitnessAssessmentConfig` — style overrides (total stages, banner text, section labels, chip colours)
+- `FitnessAssessmentPanel(config=None)` — owns four widgets (`stages_label`, `critical_banner`, `fitness_label`, `diagnostics_label`); `build(layout)` adds them to a layout, `update(result)` refreshes them from a `MetricsResult`-shaped object (or `None` for the empty state). Lighter-weight than `render_trust_card` — no per-stage breakdown, no SKOS tooltips, no rebuild-on-update.
+
+```python
+from dynamat.gui.widgets.analysis.shared.components import FitnessAssessmentPanel
+
+panel = FitnessAssessmentPanel()
+panel.build(my_vbox_layout)
+# … later, when state.metrics_result changes …
+panel.update(self.state.metrics_result)
+```
 
 ## Usage
 

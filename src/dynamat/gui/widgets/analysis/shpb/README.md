@@ -12,7 +12,7 @@ Located at `widgets/analysis/shpb/` since Phase 5a (was previously `widgets/shpb
 - **5c** — `REQUIRES`/`PROVIDES` slot dependencies on each page; pathway-aware wizard composer
 - **5d** — `SHPBAnalysisState` inherits from `AnalysisStateBase` (Phase 0 unified state)
 - **5e** — split `results_page.py` (1434 LOC) into helpers + `analysis/shared/components/`
-- **5f** — split `export_page.py` (1023 LOC), wire `InputContract` write-time SHACL gate
+- **5f** — *partially done.* The validation rip-out and `InputContract` wire-up landed in 5e.5. `FitnessAssessmentPanel` extracted to `analysis/shared/components/` so calibration can reuse it. The remainder (splitting `_export_test`'s 360-LOC orchestration into merge / rename / write-CSV / write-parquet / write-TTL phases) deferred — current code is correct, not debt.
 - **5g** — *done.* `SpecimenSelectionPageBase` lives in `analysis/shared/pages/`; the SHPB `SpecimenSelectionPage` is now a thin subclass that adds elastic-test injection, the calibration button, and previous-test loading via the documented hooks.
 - **5h** — *done.* `MetricGateWidget` and `AssessmentGateWidget` live under `analysis/shared/gates/`. Package root re-exports both for backward compatibility.
 

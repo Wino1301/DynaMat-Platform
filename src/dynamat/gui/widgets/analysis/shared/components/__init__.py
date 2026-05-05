@@ -24,6 +24,10 @@ Public components:
   Card display: clears a ``QVBoxLayout`` and populates it from any
   ``MetricsResult``-shaped dataclass (DQV-style metrics + fitness
   annotations + per-stage groups + tier badges)
+* :class:`FitnessAssessmentPanel` / :class:`FitnessAssessmentConfig` —
+  fitness / diagnostic chip panel; owns its widgets via
+  :meth:`build` and refreshes them with :meth:`update` when a new
+  ``MetricsResult`` arrives
 
 Related Modules
 ---------------
@@ -36,6 +40,10 @@ Related Modules
   :func:`render_trust_card`
 """
 
+from .fitness_assessment_panel import (
+    FitnessAssessmentConfig,
+    FitnessAssessmentPanel,
+)
 from .multi_signal_panel import SignalSpec, multi_signal_specs
 from .trust_card_panel import TrustCardConfig, render_trust_card
 
@@ -44,4 +52,6 @@ __all__ = [
     "multi_signal_specs",
     "TrustCardConfig",
     "render_trust_card",
+    "FitnessAssessmentConfig",
+    "FitnessAssessmentPanel",
 ]

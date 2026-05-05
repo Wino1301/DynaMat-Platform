@@ -65,6 +65,7 @@ from .....parsers import rdf_core
 from ......mechanical.shpb.io.csv_data_handler import CSVDataHandler
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
+from ...shared.components import FitnessAssessmentPanel
 from ...shared.input_contract import InputContract
 from ..constants import DYN_NS
 
@@ -153,34 +154,8 @@ class ExportPage(BaseSHPBPage):
         fitness_layout.setContentsMargins(4, 4, 4, 4)
         fitness_layout.setSpacing(6)
 
-        # Stages completed
-        self._stages_label = QLabel("--")
-        self._stages_label.setStyleSheet("color: gray;")
-        fitness_layout.addWidget(self._stages_label)
-
-        # Critical failure banner (hidden by default)
-        self._critical_banner = QLabel("CRITICAL FAILURE — Signal integrity compromised")
-        self._critical_banner.setStyleSheet(
-            "background-color: #c62828; color: white; padding: 6px; "
-            "font-weight: bold; border-radius: 4px;"
-        )
-        self._critical_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._critical_banner.setVisible(False)
-        fitness_layout.addWidget(self._critical_banner)
-
-        # Fitness annotations display
-        fitness_layout.addWidget(QLabel("Fitness for Purpose:"))
-        self._fitness_label = QLabel("--")
-        self._fitness_label.setTextFormat(Qt.TextFormat.RichText)
-        self._fitness_label.setWordWrap(True)
-        fitness_layout.addWidget(self._fitness_label)
-
-        # Diagnostic annotations display
-        fitness_layout.addWidget(QLabel("Diagnostics:"))
-        self._diagnostics_label = QLabel("--")
-        self._diagnostics_label.setTextFormat(Qt.TextFormat.RichText)
-        self._diagnostics_label.setWordWrap(True)
-        fitness_layout.addWidget(self._diagnostics_label)
+        self._fitness_panel = FitnessAssessmentPanel()
+        self._fitness_panel.build(fitness_layout)
 
         # Override checkbox (always visible)
         self.override_check = QCheckBox("Override Fitness Assessment")
@@ -976,55 +951,15 @@ class ExportPage(BaseSHPBPage):
         self.output_label.setText("--")
 
     def _display_fitness_assessment(self) -> None:
-        """Display fitness/diagnostic annotations from the Science Trust Card."""
-        result = self.state.metrics_result
-
-        if not result:
-            self._stages_label.setText("No metrics available")
-            self._fitness_label.setText("--")
-            self._diagnostics_label.setText("--")
-            self._critical_banner.setVisible(False)
-            return
-
+        """Refresh the fitness panel from the current Science Trust Card."""
         try:
-            # Stages completed
-            self._stages_label.setText(
-                f"{result.evaluation_stages_completed}/8 stages completed"
-            )
-
-            # Critical failure banner
-            self._critical_banner.setVisible(result.critical_failure)
-
-            # Fitness annotations (green chips)
-            if result.fitness_annotations:
-                fitness_html = "  ".join(
-                    f'<span style="background-color: #2e7d32; color: white; '
-                    f'padding: 2px 6px; border-radius: 3px;">{a}</span>'
-                    for a in result.fitness_annotations
-                )
-                self._fitness_label.setText(fitness_html)
-            else:
-                self._fitness_label.setText(
-                    '<span style="color: gray;">No fitness annotations</span>'
-                )
-
-            # Diagnostic annotations (orange chips)
-            if result.diagnostic_annotations:
-                diag_html = "  ".join(
-                    f'<span style="background-color: #e65100; color: white; '
-                    f'padding: 2px 6px; border-radius: 3px;">{a}</span>'
-                    for a in result.diagnostic_annotations
-                )
-                self._diagnostics_label.setText(diag_html)
-            else:
-                self._diagnostics_label.setText(
-                    '<span style="color: gray;">No diagnostic flags</span>'
-                )
-
+            self._fitness_panel.update(self.state.metrics_result)
         except Exception as e:
             self.logger.error(f"Failed to display fitness assessment: {e}")
-            self._fitness_label.setText("Assessment Error")
-            self._diagnostics_label.setText("")
+            if self._fitness_panel.fitness_label is not None:
+                self._fitness_panel.fitness_label.setText("Assessment Error")
+            if self._fitness_panel.diagnostics_label is not None:
+                self._fitness_panel.diagnostics_label.setText("")
 
     def _configure_summary_for_test_mode(self) -> None:
         """Show/hide summary labels based on elastic vs specimen test."""
