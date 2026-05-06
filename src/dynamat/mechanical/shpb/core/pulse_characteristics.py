@@ -1,16 +1,57 @@
 """Pulse characteristics calculator for SHPB analysis.
 
-Computes theoretical pulse properties from striker geometry and bar material
-properties. These values characterize the expected stress pulse before
-detection and are stored on the SHPBCompression test instance.
+Role
+----
+Computes theoretical pulse properties (duration, length, speed,
+strain amplitude, stress amplitude, sample count) from striker
+geometry and bar-material properties using the standard 1-D wave
+relations (T = 2L/C, ε_i = V/2C, σ_i = ρCV/2).  Callers feed the
+results into the wizard's pulse-detection page (``pulse_points`` →
+``PulseDetector``) and into the test-equipment write-out (every
+characteristic becomes a ``qudt:QuantityValue`` triple on the
+``SHPBCompression`` instance).
 
-All inputs and outputs are in SI base units. Callers are responsible for
-converting to/from display units (e.g. via PropertyUnitResolver).
+Also provides :func:`calculate_measured_wave_speed`, a small free
+function that recovers the bar wave speed from raw signal arrival
+times — used during gauge-calibration runs to verify the catalog
+material's nominal value against the actual gauge geometry.
 
-Classes
--------
-PulseCharacteristicsResult : Dataclass holding computed pulse properties
-PulseCharacteristics : Calculator for theoretical pulse parameters
+All inputs and outputs are in SI base units.  Callers are
+responsible for converting to/from display units (e.g. via
+:meth:`DomainQueries.convert_property_to_si`).  Uncertainty
+propagation is internalised: callers pass absolute standard
+uncertainties on the inputs, the calculator converts to relative
+form once in the constructor, then propagates via standard RSS for
+the products and quotients in the wave equations.
+
+Pure analytical computation — no RDF / ontology coupling, no Qt,
+no I/O.
+
+Ontology Terms
+--------------
+The class outputs map onto these properties on the SHPB test
+instance (written by :class:`InstanceWriter`, not this module):
+
+- ``dyn:hasPulseDuration`` ← :attr:`PulseCharacteristicsResult.pulse_duration`
+- ``dyn:hasPulseLength`` ← ``pulse_length``
+- ``dyn:hasPulseSpeed`` ← ``pulse_speed`` (also used by
+  :func:`calculate_measured_wave_speed`)
+- ``dyn:hasPulseStrainAmplitude`` ← ``pulse_strain_amplitude``
+- ``dyn:hasPulseStressAmplitude`` ← ``pulse_stress_amplitude``
+- ``dyn:hasPulsePoints`` ← ``pulse_points``
+- ``dyn:hasMeasuredWaveSpeed`` ← :func:`calculate_measured_wave_speed`
+  (return value)
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.dependencies.calculation_engine` — primary
+  consumer; backs the 5 derived pulse-calc methods on the wizard
+  with this calculator.
+- :mod:`dynamat.mechanical.shpb.core.pulse_windows` — consumes
+  ``pulse_points`` to size the matched-filter template.
+- :mod:`dynamat.mechanical.shpb.core.stress_strain` — final
+  pipeline consumer; uses ``pulse_speed`` (= ``bar_wave_speed``)
+  in the 1-wave / 3-wave relations.
 
 References
 ----------
@@ -25,7 +66,6 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
-from typing import Optional, Tuple
 
 import numpy as np
 
@@ -71,11 +111,11 @@ class PulseCharacteristicsResult:
     pulse_strain_amplitude: float
     pulse_stress_amplitude: float
     pulse_points: int
-    pulse_duration_unc: Optional[float] = None
-    pulse_length_unc: Optional[float] = None
-    pulse_speed_unc: Optional[float] = None
-    pulse_strain_amplitude_unc: Optional[float] = None
-    pulse_stress_amplitude_unc: Optional[float] = None
+    pulse_duration_unc: float | None = None
+    pulse_length_unc: float | None = None
+    pulse_speed_unc: float | None = None
+    pulse_strain_amplitude_unc: float | None = None
+    pulse_stress_amplitude_unc: float | None = None
 
     def to_dict(self) -> dict:
         """Convert to dictionary for state storage.
@@ -136,15 +176,15 @@ class PulseCharacteristics:
     Examples
     --------
     >>> calc = PulseCharacteristics(
-    ...     striker_length=0.4572,
-    ...     bar_wave_speed=4953.3,
+    ...     striker_length=0.5,
+    ...     bar_wave_speed=5000.0,
     ...     bar_density=8050.0,
     ... )
-    >>> result = calc.calculate(striker_velocity=25.22, sampling_interval=12.5e-6)
-    >>> print(f"Duration: {result.pulse_duration*1e3:.4f} ms")
-    Duration: 0.1845 ms
+    >>> result = calc.calculate(striker_velocity=20.0, sampling_interval=1e-7)
+    >>> print(f"Duration: {result.pulse_duration*1e6:.1f} us")
+    Duration: 200.0 us
     >>> print(f"Points: {result.pulse_points}")
-    Points: 14763
+    Points: 2000
     """
 
     def __init__(
@@ -347,7 +387,7 @@ def calculate_measured_wave_speed(
     d_incident_unc: float = 0.0,
     d_transmitted_unc: float = 0.0,
     threshold_pct: float = 0.10,
-) -> Tuple[float, float]:
+) -> tuple[float, float]:
     """Measure bar wave speed from raw signal arrival times.
 
     Uses the 10% peak-amplitude threshold crossing on each raw pulse
