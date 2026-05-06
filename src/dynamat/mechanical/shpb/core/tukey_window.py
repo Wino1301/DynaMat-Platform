@@ -1,12 +1,29 @@
 """Tukey window generation for SHPB signal processing.
 
-This module provides Tukey (tapered cosine) window functions for tapering
-SHPB signals before frequency-domain operations or machine learning feature
-extraction. Tapering reduces edge effects and Gibbs phenomena.
+Role
+----
+Generates Tukey (tapered cosine) window weights used by the SHPB
+pipeline before frequency-domain operations (FFT, spectrogram) and
+machine-learning feature extraction.  Tapering reduces edge effects
+and Gibbs phenomena that arise when finite signals are treated as
+periodic.  The window is parameterised by a single taper fraction
+``alpha ∈ [0, 1]`` — α=0 collapses to a rectangular window, α=1 to a
+Hann window, and intermediate values blend a flat plateau with
+cosine-tapered shoulders.
 
-Classes
--------
-TukeyWindow : Tukey window generator for signal tapering
+Pure signal-processing utility — no RDF / ontology coupling, no Qt,
+no I/O.  Stateless beyond the configured ``alpha`` value.
+
+Ontology Terms
+--------------
+None — pure signal-processing utility, no RDF terms referenced.
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.pulse_windows` — provides the
+  :class:`PulseDetector` whose segments this window typically tapers.
+- :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — consumes
+  tapered pulses for equilibrium-driven shift optimisation.
 
 References
 ----------
@@ -25,10 +42,10 @@ logger = logging.getLogger(__name__)
 class TukeyWindow:
     """Generate Tukey (tapered cosine) windows for signal processing.
 
-    The Tukey window is a rectangular window with cosine-tapered edges,
-    useful for reducing edge effects in frequency-domain operations and
-    preparing signals for machine learning analysis. It's parameterized
-    by α ∈ [0, 1]:
+    The Tukey window is a rectangular window with cosine-tapered
+    edges, useful for reducing edge effects in frequency-domain
+    operations and preparing signals for machine-learning analysis.
+    It is parameterised by ``α ∈ [0, 1]``:
 
     - α = 0: Rectangular window (no taper)
     - α = 1: Hann window (full taper)
@@ -37,10 +54,26 @@ class TukeyWindow:
     Parameters
     ----------
     alpha : float, default 0.5
-        Taper fraction. Must be in [0, 1].
+        Taper fraction.  Must be in ``[0, 1]``.
+
         - 0.0 = rectangular window (no tapering)
         - 0.5 = half-tapered (recommended for SHPB)
         - 1.0 = Hann window (full tapering)
+
+    Attributes
+    ----------
+    alpha : float
+        The configured taper fraction.
+
+    Raises
+    ------
+    ValueError
+        If ``alpha`` is outside ``[0, 1]`` at construction.
+
+    See Also
+    --------
+    numpy.hanning : Hann window — equivalent to ``TukeyWindow(alpha=1.0)``.
+    TukeyWindow.compare_alphas : Generate multiple windows for visual comparison.
 
     Examples
     --------
@@ -48,10 +81,10 @@ class TukeyWindow:
     >>> weights = window_gen.generate(length=10000)
     >>> tapered_signal = signal * weights
 
-    >>> # Apply to SHPB pulses for ML feature extraction
+    >>> # One-shot apply()
     >>> tukey = TukeyWindow(alpha=0.3)
-    >>> inc_tapered = incident * tukey.generate(len(incident))
-    >>> trs_tapered = transmitted * tukey.generate(len(transmitted))
+    >>> inc_tapered = tukey.apply(incident)
+    >>> trs_tapered = tukey.apply(transmitted)
     """
 
     def __init__(self, alpha: float = 0.5):
@@ -67,12 +100,17 @@ class TukeyWindow:
         Parameters
         ----------
         length : int
-            Window length in samples.
+            Window length in samples.  Must be positive.
 
         Returns
         -------
         np.ndarray
-            Tukey window weights in range [0, 1].
+            Tukey window weights in range ``[0, 1]``, shape ``(length,)``.
+
+        Raises
+        ------
+        ValueError
+            If ``length`` is not positive.
 
         Notes
         -----
@@ -83,6 +121,8 @@ class TukeyWindow:
         w[n] = 0.5 * (1 + cos(π * (2n/αN - 2/α + 1)))  for N(1-α/2) ≤ n < N
 
         where N is the window length and α is the taper fraction.
+        The α=0 and α=1 cases are short-circuited for efficiency
+        (returning ``np.ones`` and ``np.hanning`` respectively).
         """
         if length <= 0:
             msg = f"length must be positive, got {length}"
@@ -123,8 +163,8 @@ class TukeyWindow:
     def apply(self, signal: np.ndarray) -> np.ndarray:
         """Apply Tukey window to a signal.
 
-        Convenience method that generates the window and applies it
-        in one step.
+        Convenience wrapper that generates a window matching ``len(signal)``
+        and multiplies element-wise.
 
         Parameters
         ----------
@@ -134,7 +174,16 @@ class TukeyWindow:
         Returns
         -------
         np.ndarray
-            Tapered signal (same length as input).
+            Tapered signal, same length and dtype as input.
+
+        Raises
+        ------
+        ValueError
+            Propagated from :meth:`generate` if ``len(signal)`` is zero.
+
+        See Also
+        --------
+        TukeyWindow.generate : Underlying weight generator.
 
         Examples
         --------
