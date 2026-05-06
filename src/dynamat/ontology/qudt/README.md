@@ -97,7 +97,6 @@ QVHelper(conv).qv_to_si(qv)  # 0.0065
   - `dynamat.gui.widgets.shpb.pages.{equipment_page, results_page}` — SI conversion during export
   - `dynamat.gui.parsers.instance_writer` — unit lookup during specimen/test writes
   - `dynamat.mechanical.shpb.metrics.bridge` — ontology-driven SI conversion inside metric calculators
-  - `dynamat.mechanical.shpb.utils.reanalysis` — same, for the reanalysis pipeline
 
 ## Notes / Gotchas
 

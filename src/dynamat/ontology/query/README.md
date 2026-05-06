@@ -128,7 +128,6 @@ elastic = discover_elastic_tests(config.ELASTIC_DIR)
   - `dynamat.gui.widgets.analysis.strength_model_calibration.*` — `CalibrationExperimentLoader`
   - `dynamat.gui.widgets.forms.specimen_form` — `InstanceQueryBuilder`
   - `dynamat.mechanical.shpb.metrics.bridge` — `extract_numeric_value`
-  - `dynamat.mechanical.shpb.utils.reanalysis` — `extract_numeric_value`
 
 ## Notes / Gotchas
 

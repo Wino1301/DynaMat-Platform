@@ -102,7 +102,6 @@ catalog.write_individual(
   - `dynamat.gui.widgets.forms.individual_manager` — sole consumer of `IndividualWriter` (class-combo + form).
   - `dynamat.gui.widgets.base.base_wizard_page` — SHPB wizard base class; composes multi-instance graphs via `rdf_core` helpers.
   - `dynamat.gui.widgets.shpb.pages.*` (`raw_data_page`, `pulse_detection_page`, `tukey_window_page`, `results_page`, `equipment_page`, `export_page`) — per-page graph contributions land through direct `rdf_core.X(...)` calls.
-  - `dynamat.mechanical.shpb.utils.reanalysis` — lazy local import of `InstanceWriter` inside `SHPBReanalyzer.__init__` (retained lazy to break the shpb ↔ gui ↔ ontology cycle).
 
 ## Notes / Gotchas
 
