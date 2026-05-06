@@ -58,12 +58,21 @@ Testing and Applications. Springer.
 from __future__ import annotations
 
 import logging
-from typing import Tuple, Dict, Optional, Sequence
+from typing import Sequence
 
 import numpy as np
 from scipy.optimize import differential_evolution
 
 logger = logging.getLogger(__name__)
+
+
+# Differential-evolution config shared by the 3-pulse and elastic
+# 2-pulse aligners.  Centralised here so future tuning changes one
+# place — both align() and align_elastic() forward to these values.
+_DE_STRATEGY: str = "best2bin"
+_DE_POPSIZE: int = 50
+_DE_MAXITER: int = 250
+_DE_TOL: float = 5e-5
 
 
 class PulseAligner:
@@ -148,7 +157,7 @@ class PulseAligner:
         bar_wave_speed: float,
         specimen_height: float,
         k_linear: float = 0.35,
-        weights: Dict[str, float] | None = None
+        weights: dict[str, float] | None = None,
     ):
         self.bar_wave_speed = bar_wave_speed
         self.specimen_height = specimen_height
@@ -166,6 +175,48 @@ class PulseAligner:
                 f"Weights sum to {sum(self.weights.values()):.3f}, not 1.0. "
                 f"Consider normalizing weights for consistent fitness scaling."
             )
+
+    @staticmethod
+    def _find_linear_region(
+        incident: np.ndarray, k_linear: float
+    ) -> np.ndarray:
+        """Return indices spanning the linear (falling-edge) region of *incident*.
+
+        Locates the steepest negative slope of the incident pulse,
+        then walks outward in both directions to the first samples
+        where the gradient recovers to ``k_linear`` of the steepest
+        slope.  The returned index range bounds the falling edge
+        used by :meth:`align` and :meth:`align_elastic` to evaluate
+        the fitness function — restricting the optimisation to this
+        region focuses on the ramp where 1-wave/3-wave agreement is
+        physically meaningful.
+
+        Parameters
+        ----------
+        incident : np.ndarray
+            Incident pulse (1D).
+        k_linear : float
+            Fraction of steepest slope used to bound the linear
+            region (typical 0.25-0.40; lower narrows, higher widens).
+
+        Returns
+        -------
+        np.ndarray
+            ``np.arange(fall_start, fall_end)`` index array.
+
+        Notes
+        -----
+        Shared between :meth:`align` (3-pulse specimen test) and
+        :meth:`align_elastic` (2-pulse bar-on-bar calibration) so a
+        single definition of "linear region" governs both fitness
+        evaluations.
+        """
+        grad_inc = np.gradient(incident)
+        target_val = np.min(grad_inc) * k_linear
+        min_idx = np.argmin(grad_inc)
+        fall_start = np.where(grad_inc[:min_idx] >= target_val)[0][-1]
+        fall_end = np.where(grad_inc[min_idx:] >= target_val)[0][0] + min_idx
+        return np.arange(fall_start, fall_end)
 
     @staticmethod
     def _shift_signal(signal: np.ndarray, shift: int) -> np.ndarray:
@@ -381,10 +432,10 @@ class PulseAligner:
         transmitted: np.ndarray,
         reflected: np.ndarray,
         time_vector: np.ndarray,
-        search_bounds_t: Tuple[int, int] | None = None,
-        search_bounds_r: Tuple[int, int] | None = None,
+        search_bounds_t: tuple[int, int] | None = None,
+        search_bounds_r: tuple[int, int] | None = None,
         debug: bool = False
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
         """Align transmitted and reflected pulses to incident.
 
         Uses differential evolution to find optimal integer shifts that
@@ -400,10 +451,10 @@ class PulseAligner:
             Reflected pulse to align.
         time_vector : np.ndarray
             Time axis (ms), same height as pulses.
-        search_bounds_t : Tuple[int, int], optional
+        search_bounds_t : tuple[int, int], optional
             Search bounds for transmitted shift (min, max) in samples.
             Defaults to ±N/2 where N is pulse height.
-        search_bounds_r : Tuple[int, int], optional
+        search_bounds_r : tuple[int, int], optional
             Search bounds for reflected shift (min, max) in samples.
             Defaults to ±N/2.
         debug : bool
@@ -445,18 +496,14 @@ class PulseAligner:
             search_bounds_r = (-N // 2, N // 2)
 
         # Find linear region of incident pulse
-        grad_inc = np.gradient(incident)
-        target_val = np.min(grad_inc) * self.k_linear
-        min_idx = np.argmin(grad_inc)
-        fall_start = np.where(grad_inc[:min_idx] >= target_val)[0][-1]
-        fall_end = np.where(grad_inc[min_idx:] >= target_val)[0][0] + min_idx
-        idx_linear = np.arange(fall_start, fall_end)
+        idx_linear = self._find_linear_region(incident, self.k_linear)
 
         if debug:
-            logger.debug(
-                f"Linear region: [{fall_start}, {fall_end}] "
-                f"({len(idx_linear)} points)"
-            )
+            if len(idx_linear) > 0:
+                logger.debug(
+                    f"Linear region: [{idx_linear[0]}, {idx_linear[-1] + 1}] "
+                    f"({len(idx_linear)} points)"
+                )
             logger.debug(
                 f"Search bounds: transmitted={search_bounds_t}, "
                 f"reflected={search_bounds_r}"
@@ -468,12 +515,12 @@ class PulseAligner:
             self._fitness_function,
             bounds,
             args=(incident, transmitted, reflected, idx_linear, time_vector),
-            strategy="best2bin",
-            popsize=50,
-            maxiter=250,
-            tol=5e-5,
+            strategy=_DE_STRATEGY,
+            popsize=_DE_POPSIZE,
+            maxiter=_DE_MAXITER,
+            tol=_DE_TOL,
             polish=True,
-            disp=debug
+            disp=debug,
         )
 
         # Extract optimal shifts
@@ -602,9 +649,9 @@ class PulseAligner:
         incident: np.ndarray,
         transmitted: np.ndarray,
         time_vector: np.ndarray,
-        search_bounds_t: Tuple[int, int] | None = None,
+        search_bounds_t: tuple[int, int] | None = None,
         debug: bool = False,
-    ) -> Tuple[np.ndarray, np.ndarray, int]:
+    ) -> tuple[np.ndarray, np.ndarray, int]:
         """Align transmitted pulse to incident for elastic bar-to-bar tests.
 
         Uses differential evolution with a 1-D search (transmitted shift
@@ -619,7 +666,7 @@ class PulseAligner:
             Transmitted pulse to align.
         time_vector : np.ndarray
             Time axis (ms), same length as pulses.
-        search_bounds_t : Tuple[int, int], optional
+        search_bounds_t : tuple[int, int], optional
             Search bounds for transmitted shift (min, max) in samples.
             Defaults to ±N/2 where N is pulse length.
         debug : bool
@@ -652,19 +699,16 @@ class PulseAligner:
         if search_bounds_t is None:
             search_bounds_t = (-N // 2, N // 2)
 
-        # Find linear region of incident pulse (same approach as 3-pulse)
-        grad_inc = np.gradient(incident)
-        target_val = np.min(grad_inc) * self.k_linear
-        min_idx = np.argmin(grad_inc)
-        fall_start = np.where(grad_inc[:min_idx] >= target_val)[0][-1]
-        fall_end = np.where(grad_inc[min_idx:] >= target_val)[0][0] + min_idx
-        idx_linear = np.arange(fall_start, fall_end)
+        # Find linear region of incident pulse (shared with 3-pulse path)
+        idx_linear = self._find_linear_region(incident, self.k_linear)
 
         if debug:
-            logger.debug(
-                f"Elastic alignment — linear region: [{fall_start}, {fall_end}] "
-                f"({len(idx_linear)} points)"
-            )
+            if len(idx_linear) > 0:
+                logger.debug(
+                    f"Elastic alignment — linear region: "
+                    f"[{idx_linear[0]}, {idx_linear[-1] + 1}] "
+                    f"({len(idx_linear)} points)"
+                )
             logger.debug(f"Search bounds: transmitted={search_bounds_t}")
 
         # 1-D differential evolution
@@ -673,10 +717,10 @@ class PulseAligner:
             self._elastic_fitness,
             bounds,
             args=(incident, transmitted, idx_linear),
-            strategy="best2bin",
-            popsize=50,
-            maxiter=250,
-            tol=5e-5,
+            strategy=_DE_STRATEGY,
+            popsize=_DE_POPSIZE,
+            maxiter=_DE_MAXITER,
+            tol=_DE_TOL,
             polish=True,
             disp=debug,
         )
@@ -697,7 +741,7 @@ class PulseAligner:
         incident: np.ndarray,
         dt: float,
         front_thresh: float = 0.08,
-    ) -> Tuple[np.ndarray, int]:
+    ) -> tuple[np.ndarray, int]:
         """Center time axis on incident pulse rise (t=0 at threshold crossing).
 
         Parameters
