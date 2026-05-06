@@ -464,8 +464,8 @@ class EntitySelectorWidget(QWidget):
             results = self.ontology_manager.sparql_executor.execute_query(query)
             for row in results:
                 return str(row['label'])
-        except Exception:
-            pass
+        except Exception as e:
+            self.logger.debug(f"rdfs:label lookup failed for {uri}: {e}")
 
         return None
 

@@ -594,8 +594,11 @@ class RawDataLoaderWidget(QWidget):
                         time_data = self._dataframe[time_col].values
                         if len(time_data) > 1:
                             return float(np.median(np.diff(time_data)))
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        logger.debug(
+                            f"Sampling-interval inference failed for column "
+                            f"{time_col!r}: {e}"
+                        )
         return None
 
     def is_mapping_complete(self) -> bool:

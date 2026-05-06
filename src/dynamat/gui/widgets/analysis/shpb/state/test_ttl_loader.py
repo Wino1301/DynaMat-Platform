@@ -406,8 +406,11 @@ class TestTTLLoader:
                             str(UNIT.MilliSEC),
                             _SAMPLING_INTERVAL_TARGET_UNIT,
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug(
+                            f"Legacy sampling-interval ms→μs conversion "
+                            f"failed: {exc}; falling back to literal *1e3"
+                        )
                 return float(obj.toPython()) * 1e3
         return None
 
