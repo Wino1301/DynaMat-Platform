@@ -44,7 +44,7 @@ from typing import Any, Dict, List
 
 # Import specialized components
 from .core import NamespaceManager, OntologyLoader
-from .query import DomainQueries, SPARQLExecutor
+from .query import DomainQueries, SHPBDomainQueries, SPARQLExecutor
 from .cache import MetadataCache
 from .schema import (
     ClassMetadata,
@@ -93,6 +93,10 @@ class OntologyManager:
         Prefix-injecting executor for all SPARQL queries.
     domain_queries : DomainQueries
         High-level domain-query API (individuals, classes, SHPB series).
+    shpb_queries : SHPBDomainQueries
+        SHPB-specialised query API (bar / specimen / material / gauge
+        property batch lookups).  Independent of :attr:`domain_queries`
+        — see :class:`SHPBDomainQueries` for scope.
     gui_schema_builder : GUISchemaBuilder
         Builds :class:`ClassMetadata` payloads for form construction.
     reload_count : int
@@ -136,6 +140,7 @@ class OntologyManager:
         # Initialize query and schema components
         self.sparql_executor = SPARQLExecutor(graph, self.namespace_manager)
         self.domain_queries = DomainQueries(self.sparql_executor, self.namespace_manager, self.qudt_manager)
+        self.shpb_queries = SHPBDomainQueries(self)
         self.gui_schema_builder = GUISchemaBuilder(
             self.sparql_executor,
             self.namespace_manager,

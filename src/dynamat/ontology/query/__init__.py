@@ -14,6 +14,8 @@ Submodules
 - :mod:`.sparql_executor` — low-level SPARQL execution + caching.
 - :mod:`.domain_queries` — high-level material / specimen / test
   queries; standalone elastic-test discovery.
+- :mod:`.shpb_domain_queries` — SHPB-specialised batch queries
+  (bar / specimen / material / gauge property lookups).
 - :mod:`.instance_query_builder` — in-memory index + lazy TTL load.
 - :mod:`.quantity_helpers` — coerce QV dicts / rdflib values / scalars
   to ``float``.
@@ -31,6 +33,7 @@ from .calibration_experiment_loader import (
 from .domain_queries import DomainQueries, discover_elastic_tests
 from .instance_query_builder import InstanceQueryBuilder
 from .quantity_helpers import extract_numeric_value, extract_uncertainty_value
+from .shpb_domain_queries import SHPBDomainQueries
 from .sparql_executor import SPARQLExecutor
 
 __all__ = [
@@ -38,6 +41,7 @@ __all__ = [
     "SPARQLExecutor",
     # Domain queries
     "DomainQueries",
+    "SHPBDomainQueries",
     "discover_elastic_tests",
     # Instance indexing
     "InstanceQueryBuilder",

@@ -4,13 +4,14 @@ SPARQL execution, domain helpers, instance indexing, and calibration data assemb
 
 ## Role in the Platform
 
-The query layer sits above `core/` (graph + namespace manager) and `cache/` (metadata cache) and gives the GUI, SHPB pipeline, and JC-PINN trainer a domain-specific query API that avoids writing SPARQL at the call site.  Five concerns live here:
+The query layer sits above `core/` (graph + namespace manager) and `cache/` (metadata cache) and gives the GUI, SHPB pipeline, and JC-PINN trainer a domain-specific query API that avoids writing SPARQL at the call site.  Six concerns live here:
 
 1. **Low-level execution** (`SPARQLExecutor`) — runs SPARQL against the main ontology graph with automatic `PREFIX` injection from `NamespaceManager` and opt-in result caching.  `OntologyManager.reload_ontology()` / `clear_caches()` invalidate the cache automatically.
 2. **Domain queries** (`DomainQueries`) — wraps the executor with material / specimen / test / series-type lookups that callers use as ordinary Python method calls.  Delegates URI resolution to `NamespaceManager` and unit-symbol lookups to `QUDTManager`.  Also hosts a small unit-resolution façade (`get_property_unit`, `convert_property_to_si`, `convert_property_from_si`) backed by a lazy `PropertyUnitResolver` — single instantiation site shared by every consumer that needs SI conversion against `dyn:hasUnit`.
-3. **Instance indexing** (`InstanceQueryBuilder`) — scans per-specimen TTL folders, builds a lightweight in-memory index graph separate from the main ontology graph, and provides lazy TTL re-parsing via `load_full_instance_data()`.
-4. **Value coercion** (`extract_numeric_value`, `extract_uncertainty_value`) — tolerant adapters for the dual "QV dict vs bare scalar vs rdflib value" shape the read path can produce.  Used by every downstream consumer that might receive either.
-5. **Calibration datasets** (`CalibrationExperimentLoader`) — bridges the ontology (specimen catalog + test instances + DQV trust cards + JC bounds) and the JC-PINN trainer by assembling a self-contained `CalibrationDataset` per material.
+3. **SHPB domain queries** (`SHPBDomainQueries`) — specialised batch queries for the SHPB testing setup: bar geometry + material elastic properties (one call), specimen geometry + standard uncertainties, gauge calibration properties, equipment-link resolution from a test instance.  Independent of `DomainQueries`; consumed by `mechanical.shpb.metrics.bridge` and `mechanical.shpb.io.calculator_builder` to drop their previously-duplicated `_lookup_material_properties` / `_lookup_bar_density` blocks.
+4. **Instance indexing** (`InstanceQueryBuilder`) — scans per-specimen TTL folders, builds a lightweight in-memory index graph separate from the main ontology graph, and provides lazy TTL re-parsing via `load_full_instance_data()`.
+5. **Value coercion** (`extract_numeric_value`, `extract_uncertainty_value`) — tolerant adapters for the dual "QV dict vs bare scalar vs rdflib value" shape the read path can produce.  Used by every downstream consumer that might receive either.
+6. **Calibration datasets** (`CalibrationExperimentLoader`) — bridges the ontology (specimen catalog + test instances + DQV trust cards + JC bounds) and the JC-PINN trainer by assembling a self-contained `CalibrationDataset` per material.
 
 The forward-looking storage architecture (TTL + SQLite + Parquet/HDF5) is documented in [`hybrid_storage_architecture.md`](hybrid_storage_architecture.md) co-located in this directory.  Phase 2 is realised today via the in-memory rdflib index; SQLite remains a planned migration.
 
@@ -44,6 +45,7 @@ Properties (selected, full list in each submodule docstring):
 Classes:
 - `SPARQLExecutor` — low-level SPARQL runner with prefix injection + opt-in cache
 - `DomainQueries` — high-level material / specimen / test / series queries
+- `SHPBDomainQueries` — SHPB-specialised batch queries (bar / specimen / material / gauge property lookups)
 - `InstanceQueryBuilder` — in-memory TTL index with lazy full-load
 - `CalibrationExperimentLoader` — JC-PINN dataset builder
 
@@ -58,7 +60,7 @@ Functions:
 - `extract_numeric_value(value)` — coerce QV dict / rdflib value / scalar to `float`
 - `extract_uncertainty_value(value)` — extract positive standard uncertainty from a QV dict
 
-All 11 names are re-exported from `dynamat.ontology.query`.
+All 12 names are re-exported from `dynamat.ontology.query`.
 
 ## Usage
 
@@ -83,6 +85,15 @@ unit = dq.get_property_unit("dyn:hasOriginalLength")     # "unit:MilliM"
 si   = dq.convert_property_to_si(10.0, "dyn:hasOriginalLength")  # 0.01 (m)
 back = dq.convert_property_from_si(si, "dyn:hasOriginalLength")  # 10.0 (mm)
 # Properties without dyn:hasUnit log a one-shot warning and pass values through.
+
+# SHPB-specialised batch queries — drops the duplicated lookups
+# previously inlined in shpb/metrics/bridge.py and shpb/io/calculator_builder.py.
+sq = om.shpb_queries                         # SHPBDomainQueries instance
+bar  = sq.get_bar_properties("dyn:IncidentBar_C350_8ft_0375in")
+spec = sq.get_specimen_geometry("dyn:DYNML_A356_0001")    # geometry + _unc
+mat  = sq.get_specimen_material_properties("dyn:A356")
+gauge = sq.get_gauge_properties("dyn:StrainGauge_SHPB_Inc")
+equip = sq.get_test_equipment_uris("dyn:DYNML_A356_0001_SHPBTest")
 
 # Instance indexing — scan once, query many times
 qb = InstanceQueryBuilder(om)
@@ -121,13 +132,14 @@ elastic = discover_elastic_tests(config.ELASTIC_DIR)
   - `dynamat.ontology.qudt` — `QUDTManager` + `QUDTConverter` for unit handling
   - `dynamat.ontology.types` — `QuantityValueDict` canonical shape
 - **Downstream** (imported by):
-  - `dynamat.ontology.manager` — owns `DomainQueries` and `SPARQLExecutor` instances
+  - `dynamat.ontology.manager` — owns `DomainQueries`, `SHPBDomainQueries`, and `SPARQLExecutor` instances
   - `dynamat.ontology.__init__` — re-exports for convenience
   - `dynamat.ontology.schema.gui_schema_builder` — uses the SPARQL executor
   - `dynamat.gui.widgets.analysis.shpb.pages.*` — `extract_numeric_value`, `discover_elastic_tests`, `InstanceQueryBuilder`
   - `dynamat.gui.widgets.analysis.strength_model_calibration.*` — `CalibrationExperimentLoader`
   - `dynamat.gui.widgets.forms.specimen_form` — `InstanceQueryBuilder`
-  - `dynamat.mechanical.shpb.metrics.bridge` — `extract_numeric_value`
+  - `dynamat.mechanical.shpb.metrics.bridge` — `extract_numeric_value`, `SHPBDomainQueries` (consumes via `om.shpb_queries`)
+  - `dynamat.mechanical.shpb.io.calculator_builder` — `SHPBDomainQueries` (planned: replaces inline material lookup during the io pass)
 
 ## Notes / Gotchas
 
@@ -138,7 +150,7 @@ elastic = discover_elastic_tests(config.ELASTIC_DIR)
 - **DQV gating short-circuits when no criteria are supplied.** `CalibrationExperimentLoader._apply_quality_gate` returns `(True, None, {}, set())` when both criteria dicts are empty — the DQV SPARQL is only fired when the caller actually asks for gating.
 - **`_to_float` was consolidated** into `extract_numeric_value` in `quantity_helpers`; the latter now handles `decimal.Decimal` and rdflib `toPython()` in addition to QV dicts and scalars.  One canonical coercion function platform-wide.
 - **`QuantityValueDict` canonical home is `dynamat.ontology.types`** (not this package).  The read path in `InstanceQueryBuilder._extract_quantity_value` populates every required + optional key of that TypedDict.
-- **Unit-resolution façade emits a one-shot `logger.warning` per missing `dyn:hasUnit` annotation.**  SHACL does not enforce that annotation today (see `qudt_shapes.ttl` — only the `qudt:QuantityValue` BNode shape is enforced), so missing-unit cases must surface explicitly without spamming logs.  The warning is gated by `_warned_missing_units: set[str]`; the value is still passed through unchanged so callers do not crash mid-calculation.  Every in-tree consumer (`gui/dependencies/dependency_manager`, `mechanical/shpb/metrics/bridge`, `mechanical/shpb/utils/reanalysis`, `gui/widgets/shpb/pages/equipment_page`, `gui/widgets/shpb/pages/results_page`) now goes through this façade — escalating to a hard raise on missing-unit is a single-method change once any annotation gaps are closed.
+- **Unit-resolution façade emits a one-shot `logger.warning` per missing `dyn:hasUnit` annotation.**  SHACL does not enforce that annotation today (see `qudt_shapes.ttl` — only the `qudt:QuantityValue` BNode shape is enforced), so missing-unit cases must surface explicitly without spamming logs.  The warning is gated by `_warned_missing_units: set[str]`; the value is still passed through unchanged so callers do not crash mid-calculation.  Every in-tree consumer (`gui/dependencies/dependency_manager`, `mechanical/shpb/metrics/bridge`, `gui/widgets/shpb/pages/equipment_page`, `gui/widgets/shpb/pages/results_page`) now goes through this façade — escalating to a hard raise on missing-unit is a single-method change once any annotation gaps are closed.
 - **Direct unit conversions (no property lookup) keep using `QUDTConverter` directly.**  When the call site already knows the unit (e.g. `unit:MicroSEC` for sample-time arrays), going through the façade adds no value — instantiate a `QUDTConverter` against `ontology_manager.qudt_manager` and call `to_si`/`array_to_si` with the unit URI.
 
 ## See Also
