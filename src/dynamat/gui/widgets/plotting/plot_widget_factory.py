@@ -11,6 +11,14 @@ matplotlib fallback when the requested backend is unavailable
 matplotlib when ``plotly`` or ``PyQtWebEngine`` is missing — the
 user-facing call always succeeds.
 
+Ontology Terms
+--------------
+Patterns:
+- ``dyn:Stress`` / ``dyn:Strain`` — typical series URIs cited in
+  the docstring examples; the factory itself is ontology-agnostic
+  but its returned widgets resolve such URIs through
+  :class:`SeriesMetadataResolver` for axis labelling
+
 Related Modules
 ---------------
 - :mod:`dynamat.config` — source of the default backend

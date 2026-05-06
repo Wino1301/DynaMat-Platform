@@ -9,6 +9,14 @@ selector but standalone-usable in any layout that needs to show a
 fixed property list. Driven by ``EntitySelectorConfig.details_properties``;
 falls back to ``display_properties`` when the details list is empty.
 
+Ontology Terms
+--------------
+Patterns:
+- ``qudt:QuantityValue`` — measurement values arrive as QV-shaped
+  dicts (``{numericValue, unit, hasQuantityKind, ...}``) and are
+  formatted as ``"<value> <unit>"`` for display by
+  :meth:`_format_value`
+
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.base.entity_selector.entity_selector_widget`

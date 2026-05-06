@@ -1,0 +1,77 @@
+# SHPB Wizard State
+
+Shared state container and re-analysis loader for the SHPB analysis wizard.
+
+## Role in the Platform
+
+Every SHPB wizard page reads / writes a single `SHPBAnalysisState` instance owned by the wizard. The state is organised per analysis stage: ontology form-data dicts (`{property_uri: value}`) for the metadata each stage produces, plus runtime arrays (`pandas.DataFrame`, `numpy.ndarray`) for raw signals, segmented pulses, calculation results. Accessor helpers (`get_equipment_value`, `get_detection_param`, …) hide the URI prefix from callers. The companion `TestTTLLoader` re-hydrates a fresh `SHPBAnalysisState` from an existing test TTL so the wizard can re-analyse a prior run.
+
+Phase 5d unified `SHPBAnalysisState` with the Phase 0 `AnalysisStateBase` so URI-keyed `_slots` accessors live alongside the federated per-stage fields. The federated layout is preserved during the transition; pages keep working without rewrites.
+
+## Ontology Terms Used
+
+Classes:
+- `dyn:Specimen` — selected on stage 1; URI stored in `specimen_uri`
+- `dyn:SHPBCompression` — equipment form data target class
+- `dyn:PulseDetectionParams` — three instances per non-elastic test (incident / transmitted / reflected); two for elastic
+- `dyn:SegmentationParams` / `dyn:AlignmentParams` — single instance each
+- `dyn:TukeyWindowParams` — optional ML-friendly tapering parameters
+- `dyn:ScienceTrustCard` — populated by the results page
+
+Properties:
+- `dyn:performedOn` — slot URI for the specimen reference
+- `dyn:hasTestType` — slot URI distinguishing experimental vs `dyn:ElasticTest`
+- `dqv:QualityMeasurement` — DQV metrics aggregated into the trust card
+
+Patterns:
+- `qudt:QuantityValue` — measurement values flow into and out of state as QV-shaped dicts
+- `dyn:hasSampleInterval` recorded in microseconds (`unit:MicroSEC`) — see commit `0f1c8e9`
+
+## Public API
+
+Classes:
+- `SHPBAnalysisState` — dataclass; the wizard owns one instance, every page reads / writes via accessors
+- `TestTTLLoader` — `load(ttl_path, state)` parses an existing test TTL and populates `state` for re-analysis
+
+## Usage
+
+```python
+from dynamat.gui.widgets.analysis.shpb.state import SHPBAnalysisState
+from dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader import TestTTLLoader
+
+# Fresh state owned by the wizard
+state = SHPBAnalysisState()
+state.is_elastic = False
+state.specimen_uri = "https://dynamat.utep.edu/ontology#DYNML_A356_0001"
+
+# Re-hydrate from a prior test TTL (used by the specimen-selection page's
+# "Load Previous Test" flow)
+loader = TestTTLLoader(qudt_manager=qudt_manager)
+loader.load(ttl_path, state)
+```
+
+## Dependencies
+
+- **Upstream**:
+  - `dataclasses`, `pandas`, `numpy` — runtime data containers
+  - `rdflib` — used by `TestTTLLoader` to traverse the test TTL
+  - `dynamat.gui.widgets.analysis.shared.analysis_state` — `AnalysisStateBase` (Phase 5d unified base)
+  - `dynamat.ontology.qudt` — `QUDTManager` for unit-aware re-load
+  - `dynamat.gui.parsers.rdf_helpers` — `extract_numeric_value` for QV-or-float reads
+- **Downstream**:
+  - `dynamat.gui.widgets.analysis.shpb.shpb_analysis_wizard` — owns the singleton state instance
+  - `dynamat.gui.widgets.analysis.shpb.pages.*` — every page reads / writes the state
+
+## Notes / Gotchas
+
+- **Sampling interval is in microseconds.** `state.sampling_interval` is the user-selected value in μs (`unit:MicroSEC`). Callers that need seconds must multiply by `1e-6` explicitly. See commit `0f1c8e9` (2026-04-12).
+- **Federated form-data fields predate the unified `_slots`.** Pages still read / write per-stage dicts (`equipment_form_data`, `detection_form_data`, …). Phase 5d added `_slots` alongside; full consolidation deferred so existing pages keep working.
+- **`reset_from_stage(n)` clears stages ≥ n.** Used by the specimen-selection page on entry and on specimen-change to wipe stale downstream state.
+- **`page_graphs` is the cumulative TTL contribution.** Each page records its RDF fragment via `BaseWizardPage._record_page_graph`; the export page merges them at write time and runs the single SHACL gate.
+
+## See Also
+
+- `src/dynamat/gui/widgets/analysis/shared/README.md` — `AnalysisStateBase` + the slot-dependency model
+- `src/dynamat/gui/widgets/analysis/shpb/README.md` — wizard architecture
+- `src/dynamat/gui/widgets/analysis/shpb/pages/README.md` — per-page state contracts
+- `memory/project_shpb_sampling_interval_us.md` — sampling-interval unit decision

@@ -12,6 +12,16 @@ and named matplotlib style presets via
 :meth:`apply_style_preset`. Always available — no optional
 dependencies beyond matplotlib itself.
 
+Ontology Terms
+--------------
+Patterns:
+- ``dyn:Time`` / ``dyn:Stress`` / ``dyn:Strain`` /
+  ``dyn:IncidentPulse`` — example series URIs whose labels and
+  units the widget resolves via
+  :class:`SeriesMetadataResolver` when the caller passes a
+  ``y_series_uri`` / ``x_series_uri``. The widget itself is
+  ontology-agnostic; URI resolution is delegated to the resolver.
+
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — abstract

@@ -8,6 +8,17 @@ search box and refresh button. Dropdown options are populated from
 the ontology by walking ``rdfs:range`` of each filter property and
 listing instances of that range class (with subclasses).
 
+Ontology Terms
+--------------
+Properties:
+- ``rdfs:range`` — walked to discover the class whose instances
+  populate each filter dropdown
+- ``rdfs:label`` — surfaced as the human-readable text for each
+  dropdown option
+- ``dyn:hasMaterial`` — canonical example of a filter property
+  whose range (``dyn:Material``) drives a dropdown of individuals
+  like ``dyn:SS316``
+
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.base.entity_selector.entity_selector_widget`
