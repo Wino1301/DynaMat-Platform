@@ -49,12 +49,29 @@ and Technology, 105(1), 61-66.
 from __future__ import annotations
 
 import logging
-from typing import Tuple, List, Dict, Sequence, Literal
+from typing import Sequence, Literal
 
 import numpy as np
 from scipy.signal import fftconvolve
 
 logger = logging.getLogger(__name__)
+
+
+# Default fraction of `pulse_points` used as the minimum distance between
+# detected peaks when the caller does not pass `min_separation`.  Pulses
+# closer than this are coalesced into one window.
+_DEFAULT_MIN_SEPARATION_FRAC: float = 0.8
+
+# Fraction of the cross-correlation tail used as the noise-floor estimate
+# inside `_matched_filter`.  10% of the trace is enough to characterise
+# the noise std for the threshold = k_sigma * std calculation.
+_NOISE_ESTIMATION_FRAC: float = 0.1
+
+# Half-sine template shape — the template runs from -pi*0.2 to pi*0.8 so
+# the template's energy peak sits at sample (n_points/2 + n_points*0.1),
+# matching the typical leading-edge offset of an SHPB pulse.
+_TEMPLATE_PRE_FRAC: float = 0.2
+_TEMPLATE_POST_FRAC: float = 0.8
 
 
 class PulseDetector:
@@ -123,7 +140,9 @@ class PulseDetector:
         self.pulse_points = pulse_points
         self.k_trials = k_trials
         self.polarity = polarity
-        self.min_separation = min_separation or int(0.8 * pulse_points)
+        self.min_separation = min_separation or int(
+            _DEFAULT_MIN_SEPARATION_FRAC * pulse_points
+        )
 
         # Build template once
         self._template = self._build_half_sine_template(pulse_points, polarity)
@@ -147,7 +166,12 @@ class PulseDetector:
         np.ndarray
             Unit L2-norm half-sine template.
         """
-        t = np.linspace(-np.pi * 0.2, np.pi * 0.8, n_points, endpoint=False)
+        t = np.linspace(
+            -np.pi * _TEMPLATE_PRE_FRAC,
+            np.pi * _TEMPLATE_POST_FRAC,
+            n_points,
+            endpoint=False,
+        )
         h = np.sin(t)
         if polarity == "compressive":
             h = -h
@@ -157,8 +181,8 @@ class PulseDetector:
         self,
         signal: np.ndarray,
         k_sigma: float,
-        debug: bool = False
-    ) -> List[Tuple[int, int]]:
+        debug: bool = False,
+    ) -> list[tuple[int, int]]:
         """Run matched-filter detector for a single k_sigma threshold.
 
         Parameters
@@ -172,14 +196,15 @@ class PulseDetector:
 
         Returns
         -------
-        List[Tuple[int, int]]
+        list of tuple of (int, int)
             Detected pulse windows as (start_idx, end_idx).
         """
         # Correlate with template
         corr = fftconvolve(signal, self._template[::-1], mode="same")
 
-        # Noise estimate from first 10% of signal
-        sigma = np.std(corr[:max(1, len(corr) // 10)])
+        # Noise estimate from the first _NOISE_ESTIMATION_FRAC of the trace
+        noise_window = max(1, int(len(corr) * _NOISE_ESTIMATION_FRAC))
+        sigma = np.std(corr[:noise_window])
         thr = k_sigma * sigma
         peaks = np.where(corr > thr)[0]
 
@@ -213,8 +238,8 @@ class PulseDetector:
         lower_bound: int | None = None,
         upper_bound: int | None = None,
         metric: Literal["median", "peak"] = "median",
-        debug: bool = False
-    ) -> Tuple[int, int]:
+        debug: bool = False,
+    ) -> tuple[int, int]:
         """Detect the best pulse window in the signal.
 
         Tries all k_sigma thresholds and selects the window with highest
@@ -235,7 +260,7 @@ class PulseDetector:
 
         Returns
         -------
-        Tuple[int, int]
+        tuple of (int, int)
             Best (start_idx, end_idx) window.
 
         Raises
@@ -252,7 +277,7 @@ class PulseDetector:
         *upper_bound* exclude every candidate, the bounds are
         relaxed once and a warning is logged before raising.
         """
-        windows_by_k: Dict[float, List[Tuple[int, int]]] = {}
+        windows_by_k: dict[float, list[tuple[int, int]]] = {}
 
         # Run detector for all k_sigma values
         for k in self.k_trials:
@@ -327,11 +352,11 @@ class PulseDetector:
     def segment_and_center(
         self,
         signal: np.ndarray,
-        window: Tuple[int, int],
+        window: tuple[int, int],
         n_points: int,
         polarity: Literal["compressive", "tensile"] | None = None,
         thresh_ratio: float = 0.01,
-        debug: bool = False
+        debug: bool = False,
     ) -> np.ndarray:
         """Expand window, center on energy median, and clean noise.
 
@@ -344,7 +369,7 @@ class PulseDetector:
         ----------
         signal : np.ndarray
             Full raw trace.
-        window : Tuple[int, int]
+        window : tuple of (int, int)
             (start_idx, end_idx) from pulse detector.
         n_points : int
             Desired output length.
