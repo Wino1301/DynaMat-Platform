@@ -1,12 +1,41 @@
 """Pulse detection and segmentation for SHPB signals.
 
-This module provides tools for locating and extracting stress pulses from
-noisy Hopkinson bar gauge traces using matched-filter (cross-correlation)
-techniques.
+Role
+----
+Locates and extracts stress pulses from noisy Hopkinson-bar gauge
+traces using matched-filter (cross-correlation) techniques against a
+unit-energy half-sine template.  Provides the upstream entry-point
+of the SHPB analysis pipeline: raw oscilloscope data in, a fixed-
+length centred pulse segment out (plus a separate rise-time
+diagnostic).
 
-Classes
--------
-PulseDetector : Configurable pulse detection and segmentation
+The detector tries multiple noise-threshold multipliers per call
+(``k_trials``) and, within each candidate set, scores windows by
+median or peak amplitude inside an optional caller-supplied bounds
+range — degrading to "best of any candidate" when the bounds
+exclude every match.
+
+Pure signal-processing — no RDF / ontology coupling, no Qt, no I/O.
+The detector is pure-functional once constructed (the half-sine
+template is built once in ``__init__`` and reused across calls).
+
+Ontology Terms
+--------------
+None — pure signal-processing utility.  Detection parameters
+(``pulse_points``, ``k_trials``, ``polarity``, etc.) are stored on
+the ``dyn:PulseDetectionParams`` instance by the wizard's pulse-
+detection page; this module never reads or writes them itself.
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.tukey_window` — typically
+  applied to detector output before frequency-domain processing.
+- :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — consumes
+  segmented pulses for shift-optimisation alignment.
+- :mod:`dynamat.mechanical.shpb.core.stress_strain` — final
+  consumer of aligned pulses.
+- :mod:`dynamat.gui.widgets.analysis.shpb.pages.pulse_detection_page`
+  — wizard page that constructs and drives :class:`PulseDetector`.
 
 References
 ----------
@@ -31,22 +60,47 @@ logger = logging.getLogger(__name__)
 class PulseDetector:
     """Detect and segment stress pulses in SHPB gauge signals.
 
-    Uses matched-filter (cross-correlation) approach with a half-sine
-    template to locate pulse windows, then centers and cleans the extracted
-    segments.
+    Uses a matched-filter (cross-correlation) approach with a unit-
+    energy half-sine template to locate pulse windows, then centres
+    and noise-cleans the extracted segments.  Configuration is
+    immutable post-construction; the half-sine template is built
+    once in ``__init__`` and reused across every call.
 
     Parameters
     ----------
     pulse_points : int
-        Nominal pulse duration in samples (Np).
+        Nominal pulse duration in samples (Np).  Sets both the
+        template length and the segmented-window width.
     k_trials : Sequence[float], optional
-        Detection thresholds to test (σ multipliers). Higher values first
-        is recommended. Defaults to (6.0, 4.0, 2.0).
+        Detection thresholds to try (sigma multipliers against the
+        first-10% noise estimate).  Higher values first is
+        recommended — :meth:`find_window` aggregates candidates
+        across all trials.  Defaults to ``(6.0, 4.0, 2.0)``.
     polarity : {'compressive', 'tensile'}, default 'compressive'
-        Sign convention for the pulse front.
+        Sign convention for the pulse front.  Controls both the
+        template polarity and the noise-suppression sign mask in
+        :meth:`segment_and_center`.
     min_separation : int, optional
         Minimum allowed distance between detected peaks in samples.
-        Defaults to ``0.8 * pulse_points``.
+        Defaults to ``int(0.8 * pulse_points)``.
+
+    Attributes
+    ----------
+    pulse_points : int
+        As above.
+    k_trials : Sequence[float]
+        As above.
+    polarity : {'compressive', 'tensile'}
+        As above.
+    min_separation : int
+        Resolved value (defaults applied).
+
+    See Also
+    --------
+    dynamat.mechanical.shpb.core.tukey_window.TukeyWindow :
+        Common downstream taper applied to the segmented pulse.
+    dynamat.mechanical.shpb.core.pulse_alignment.PulseAligner :
+        Consumes detector output for equilibrium-driven alignment.
 
     Examples
     --------
@@ -187,7 +241,16 @@ class PulseDetector:
         Raises
         ------
         RuntimeError
-            If no valid window is found.
+            If no valid window is found across any ``k_trials``
+            threshold (after the unbounded-fallback retry).
+
+        Notes
+        -----
+        Multi-threshold strategy: every value in ``self.k_trials``
+        is evaluated independently, then the union of all candidate
+        windows is scored by ``metric``.  When *lower_bound* /
+        *upper_bound* exclude every candidate, the bounds are
+        relaxed once and a warning is logged before raising.
         """
         windows_by_k: Dict[float, List[Tuple[int, int]]] = {}
 
@@ -295,7 +358,19 @@ class PulseDetector:
         Returns
         -------
         np.ndarray
-            Length n_points pulse segment, centered and cleaned.
+            Length n_points pulse segment, centred and cleaned.
+
+        Notes
+        -----
+        Three-step procedure: (1) widen the window with
+        ``half_pad = (n_points - L) // 2`` samples of leading
+        context (right-padded with zeros if the signal ends short);
+        (2) shift so the energy-weighted median sits at the segment
+        midpoint; (3) zero out samples whose magnitude falls below
+        ``thresh_ratio * max(|seg|)`` and whose sign disagrees with
+        ``polarity``.  The polarity sign mask is the noise-cleaning
+        step — without it, opposite-sign noise survives the
+        amplitude threshold.
         """
         if polarity is None:
             polarity = self.polarity
@@ -375,6 +450,20 @@ class PulseDetector:
         ------
         ValueError
             If pulse doesn't cross both thresholds.
+
+        Notes
+        -----
+        Polarity is auto-detected from the larger of ``|min(pulse)|``
+        vs ``max(pulse)`` — the signal is treated as compressive
+        when the negative excursion dominates.  No assumption is
+        made about ``self.polarity`` here, so the method works
+        symmetrically on incident / transmitted / reflected pulses.
+        Returns the time delta between the *first* threshold
+        crossings (low → high).  A degenerate pulse where the high
+        threshold is crossed before the low threshold (extremely
+        steep front near sampling resolution) yields a non-positive
+        value — callers that need to flag this should compare
+        against ``sampling_interval``.
 
         Examples
         --------
