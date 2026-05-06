@@ -77,11 +77,6 @@ class SeriesMetadataResolver:
     'Engineering Stress (1-wave)'
     """
 
-    # Namespace prefixes for URI normalization
-    DYN_NS = "https://dynamat.utep.edu/ontology#"
-    QUDT_UNIT_NS = "http://qudt.org/vocab/unit/"
-    QUDT_QK_NS = "http://qudt.org/vocab/quantitykind/"
-
     def __init__(self, ontology_manager: 'OntologyManager', qudt_manager: 'QUDTManager'):
         """
         Initialize the resolver with ontology and QUDT managers.
@@ -103,22 +98,16 @@ class SeriesMetadataResolver:
         """
         Normalize URI to full form for consistent lookups.
 
-        Handles prefixed forms like 'dyn:Stress' and 'unit:MegaPA'.
+        Delegates to :meth:`NamespaceManager.resolve_prefixed_uri` so
+        the registered prefix table is the single source of truth for
+        ``dyn:`` / ``unit:`` / ``qkdv:`` (and any future) expansions.
+        Empty input short-circuits to ``""`` for compatibility with
+        callers that pass missing metadata fields verbatim.
         """
         if not uri:
             return ""
-
-        uri = str(uri).strip()
-
-        # Handle namespace prefixes
-        if uri.startswith('dyn:'):
-            return self.DYN_NS + uri[4:]
-        elif uri.startswith('unit:'):
-            return self.QUDT_UNIT_NS + uri[5:]
-        elif uri.startswith('qkdv:'):
-            return self.QUDT_QK_NS + uri[5:]
-
-        return uri
+        ns_manager = self.ontology_manager.namespace_manager
+        return str(ns_manager.resolve_prefixed_uri(str(uri).strip()))
 
     def _get_series_metadata(self, series_type_uri: str) -> Optional[Dict[str, Any]]:
         """

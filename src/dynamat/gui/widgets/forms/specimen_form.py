@@ -505,11 +505,10 @@ class SpecimenFormWidget(QWidget):
                 return
 
         try:
-            # Build selector config from ontology annotations
-            DYN_NS = "https://dynamat.utep.edu/ontology#"
-
+            # Build selector config from ontology annotations.
+            ns = self.ontology_manager.namespace_manager
             selector_config = EntitySelectorConfig.from_ontology(
-                class_uri=f"{DYN_NS}Specimen",
+                class_uri=f"{ns.DYN}Specimen",
                 ontology_manager=self.ontology_manager,
                 show_details_panel=True,
             )
