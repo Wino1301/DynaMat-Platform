@@ -618,9 +618,6 @@ class ExportPage(BaseSHPBPage):
                         final.add((series, DYN.hasDataFile, parquet_file_node))
 
             # ── Measured pulse properties (all tests) ────────────────────────
-            QUDT = Namespace("http://qudt.org/schema/qudt/")
-            QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
-            UNIT = Namespace("http://qudt.org/vocab/unit/")
             test_node = DYN[test_id_clean]
 
             # Rise time — incident pulse, 10%-85% (from DSI metric context)
@@ -634,16 +631,21 @@ class ExportPage(BaseSHPBPage):
                         dt_s = (self.state.sampling_interval or 0) * 1e-6  # us -> s
                         rise_unc_us = dt_s * 1e6 if dt_s > 0 else 0.0
 
-                        rt_bnode = BNode()
-                        final.add((test_node, DYN.hasPulseRiseTime, rt_bnode))
-                        final.add((rt_bnode, RDF.type, QUDT.QuantityValue))
-                        final.add((rt_bnode, QUDT.numericValue,
-                                   Literal(rise_time_us, datatype=XSD.double)))
-                        final.add((rt_bnode, QUDT.unit, UNIT.MicroSEC))
-                        final.add((rt_bnode, QUDT.hasQuantityKind, QKDV.Time))
+                        qv_dict = {
+                            'value': rise_time_us,
+                            'unit': 'unit:MicroSEC',
+                            'quantity_kind': 'qkdv:Time',
+                        }
                         if rise_unc_us > 0:
-                            final.add((rt_bnode, QUDT.standardUncertainty,
-                                       Literal(rise_unc_us, datatype=XSD.double)))
+                            qv_dict['uncertainty'] = rise_unc_us
+
+                        rt_bnode = rdf_core.create_quantity_value(
+                            final, qv_dict,
+                            property_uri=f"{DYN_NS}hasPulseRiseTime",
+                            ontology_graph=self.ontology_manager.graph,
+                            ns_manager=ns,
+                        )
+                        final.add((test_node, DYN.hasPulseRiseTime, rt_bnode))
 
                         self.logger.info(
                             f"Added hasPulseRiseTime: {rise_time_us:.2f} "
@@ -693,15 +695,19 @@ class ExportPage(BaseSHPBPage):
                             d_transmitted_unc=d_trs_unc_m,
                         )
 
-                        ws_bnode = BNode()
+                        ws_bnode = rdf_core.create_quantity_value(
+                            final,
+                            {
+                                'value': c,
+                                'unit': 'unit:M-PER-SEC',
+                                'quantity_kind': 'qkdv:Velocity',
+                                'uncertainty': c_unc,
+                            },
+                            property_uri=f"{DYN_NS}hasMeasuredWaveSpeed",
+                            ontology_graph=self.ontology_manager.graph,
+                            ns_manager=ns,
+                        )
                         final.add((test_node, DYN.hasMeasuredWaveSpeed, ws_bnode))
-                        final.add((ws_bnode, RDF.type, QUDT.QuantityValue))
-                        final.add((ws_bnode, QUDT.numericValue,
-                                   Literal(c, datatype=XSD.double)))
-                        final.add((ws_bnode, QUDT.unit, UNIT['M-PER-SEC']))
-                        final.add((ws_bnode, QUDT.hasQuantityKind, QKDV.Velocity))
-                        final.add((ws_bnode, QUDT.standardUncertainty,
-                                   Literal(c_unc, datatype=XSD.double)))
 
                         self.logger.info(
                             f"Added hasMeasuredWaveSpeed: {c:.1f} "
