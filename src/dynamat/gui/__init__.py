@@ -1,88 +1,76 @@
 """
-DynaMat Platform - GUI Module (Refactored)
-Desktop application for dynamic materials testing data management
+DynaMat desktop application — public entry points and re-exports.
 
-New Architecture:
-- Core: Widget creation, form management, and data handling
-- Builders: Form building orchestration and layout management  
-- Dependencies: Dependency management and calculation engine
-- Widgets: Organized base widgets and specialized forms
+Role
+----
+Aggregates the GUI's top-level surface so callers can write
+``from dynamat.gui import DynaMatApp, OntologyFormBuilder, ...`` without
+reaching into subpackages. The package is split into four cooperating
+subpackages (``core``, ``builders``, ``dependencies``, ``widgets``)
+that drive the ontology-to-form pipeline; ``app.py`` and
+``main_window.py`` host the chrome that wires them together.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.core` — widget factory, form manager, data handler,
+  SHACL validator
+- :mod:`dynamat.gui.builders` — form-building orchestration and layout
+  strategies
+- :mod:`dynamat.gui.dependencies` — TTL-driven constraint engine,
+  calculation engine, generation engine
+- :mod:`dynamat.gui.widgets` — base primitives, plotting, forms,
+  analysis-pathway wizards
 """
 
-
+# Order matters: .app -> .main_window pulls in the widgets package
+# (via .widgets.analysis.shpb) before .dependencies tries to import
+# QuantityValueWidget from a half-loaded widgets package. Keep this
+# ordering when adding new top-level imports.
 from .app import DynaMatApp
 from .main_window import MainWindow
-from .builders import OntologyFormBuilder, LayoutManager, LayoutStyle
-from .core.widget_factory import WidgetFactory
-from .core.form_manager import FormManager
-from .core.form_field import FormField
-from .core.data_handler import FormDataHandler
+from .builders import LayoutManager, LayoutStyle, OntologyFormBuilder
+from .core import FormDataHandler, FormField, FormManager, WidgetFactory
 from .dependencies import CalculationEngine, DependencyManager
-from .widgets.forms.specimen_form import SpecimenFormWidget
-from .widgets.base.quantity_value_widget import QuantityValueWidget
-from .widgets.terminal_widget import TerminalWidget
-from .widgets.action_panel import ActionPanelWidget
+from .widgets import (
+    ActionPanelWidget,
+    QuantityValueWidget,
+    SpecimenFormWidget,
+    TerminalWidget,
+)
 
-from . import core
-from . import builders
-from . import dependencies
-from . import widgets
+from . import builders, core, dependencies, widgets
 
 __all__ = [
-    # Main application
+    # Application chrome
     'DynaMatApp',
     'MainWindow',
-    
-    # New builders architecture
+
+    # Form-building façade
     'OntologyFormBuilder',
     'LayoutManager',
     'LayoutStyle',
-    
-    # Core components
+
+    # Core form primitives
     'WidgetFactory',
     'FormManager',
     'FormField',
     'FormDataHandler',
-    
-    # Dependencies
+
+    # Dependency / calculation engines
     'DependencyManager',
     'CalculationEngine',
-    
+
     # Widgets
     'SpecimenFormWidget',
     'QuantityValueWidget',
     'TerminalWidget',
     'ActionPanelWidget',
-    
+
     # Submodules
     'core',
-    'builders', 
+    'builders',
     'dependencies',
-    'widgets',   
+    'widgets',
 ]
 
-# Version information
 __version__ = "1.0.0"
-__architecture__ = "refactored"
-
-def get_gui_info():
-    """Get information about the GUI module architecture."""
-    return {
-        'version': __version__,
-        'architecture': __architecture__,
-        'components': {
-            'core': 'Widget creation, form management, data handling',
-            'builders': 'Form building orchestration and layout management',
-            'dependencies': 'Dependency management and calculation engine',
-            'widgets': 'Base widgets and specialized forms'
-        },
-        'backward_compatibility': True,
-        'new_features': [
-            'Separation of concerns',
-            'Plugin-based widget creation',
-            'Multiple layout strategies',
-            'Centralized calculation engine',
-            'Better error handling',
-            'Improved testability'
-        ]
-    }

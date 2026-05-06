@@ -1,47 +1,106 @@
 """
-DynaMat Platform - Main Window
-Main application window with ribbon interface and activity tabs
+Top-level :class:`QMainWindow` for the DynaMat desktop application.
+
+Role
+----
+Hosts the ribbon bar, activity selector, left-side action panel /
+terminal split, and the central activity content frame. Each activity
+(specimen form, individual manager, SHPB wizard, calibration wizard,
+visualisation placeholder) is constructed lazily and cached by id so
+re-selecting an activity preserves in-progress state. The window owns
+the singleton :class:`OntologyManager` and forwards it to every
+activity widget.
+
+Ontology Terms
+--------------
+- ``dyn:Specimen`` — target class for the new-instance shortcut wired
+  to the action panel
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.app` — instantiates this window inside the
+  Qt event loop
+- :mod:`dynamat.gui.widgets.forms.specimen_form` — specimen activity
+- :mod:`dynamat.gui.widgets.forms.individual_manager` — individual
+  manager activity
+- :mod:`dynamat.gui.widgets.analysis.shpb` — SHPB wizard activity
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration` —
+  JC-PINN calibration wizard activity (lazy import to avoid loading
+  PyTorch on startup)
 """
 
 import logging
-from typing import Optional, Dict, Any
+from typing import Optional
 
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QAction, QActionGroup, QFont
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
-    QSplitter, QTabWidget, QMenuBar, QStatusBar,
-    QTextEdit, QPushButton, QLabel, QFrame,
-    QToolBar, QComboBox
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QSplitter,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
 )
-from PyQt6.QtGui import QAction, QActionGroup
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer
-from PyQt6.QtGui import QIcon, QFont
 
 from ..ontology import OntologyManager
-from .widgets.forms.specimen_form import SpecimenFormWidget
-from .widgets.forms.individual_manager import IndividualManagerWidget
-from .widgets.terminal_widget import TerminalWidget
 from .widgets.action_panel import ActionPanelWidget
 from .widgets.analysis.shpb import SHPBAnalysisWizard
+from .widgets.forms.individual_manager import IndividualManagerWidget
+from .widgets.forms.specimen_form import SpecimenFormWidget
+from .widgets.terminal_widget import TerminalWidget
 
 logger = logging.getLogger(__name__)
 
+# Canonical URI for the new-specimen shortcut emitted by the action panel.
+_DYN_NS = "https://dynamat.utep.edu/ontology#"
+_SPECIMEN_CLASS_URI = f"{_DYN_NS}Specimen"
+
+
 class MainWindow(QMainWindow):
     """
-    Main application window for DynaMat Platform.
-    
-    Features:
-    - Upper ribbon with common dropdowns
-    - Activity tabs (specimen, mechanical test, visualize)
-    - Left panel with action buttons (20% width)
-    - Bottom left terminal panel
-    - Main content area for forms/actions
+    Main application window for the DynaMat platform.
+
+    Lays out a Qt main window with five elements: a menu bar, a
+    ribbon toolbar with configuration / view dropdowns, an activity
+    toolbar (one button per activity), a horizontal splitter dividing
+    the action-panel + terminal column from the central content
+    frame, and a status bar. Activities are constructed on first
+    selection and cached in :attr:`activity_widgets` so reselecting an
+    activity restores its state.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology singleton forwarded to every activity widget.
+    parent : QWidget, optional
+        Qt parent (typically ``None`` — this is the top-level window).
+
+    Attributes
+    ----------
+    ontology_manager : OntologyManager
+        The shared ontology singleton.
+    current_activity : str or None
+        The id of the activity currently displayed in the content
+        frame, or ``None`` before the first activity is shown.
+    activity_widgets : dict[str, QWidget]
+        Cache of constructed activity widgets keyed by activity id.
+    content_widget : QWidget or None
+        The widget currently embedded in the central content frame,
+        or ``None`` between activity switches.
     """
-    
-    # Signals
+
     status_message = pyqtSignal(str)
     activity_changed = pyqtSignal(str)
-    
-    def __init__(self, ontology_manager: OntologyManager, parent=None):
+
+    def __init__(
+        self,
+        ontology_manager: OntologyManager,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
 
         self.ontology_manager = ontology_manager
@@ -67,8 +126,8 @@ class MainWindow(QMainWindow):
         
         logger.info("Main window initialized")
     
-    def _setup_window(self):
-        """Setup main window properties"""
+    def _setup_window(self) -> None:
+        """Set window title, minimum size, and starting geometry."""
         self.setWindowTitle("DynaMat Platform - Dynamic Materials Testing")
         self.setMinimumSize(1200, 800)
         self.resize(1400, 900)
@@ -76,8 +135,8 @@ class MainWindow(QMainWindow):
         # Center window on screen
         self.move(100, 100)
     
-    def _create_menu_bar(self):
-        """Create main menu bar"""
+    def _create_menu_bar(self) -> None:
+        """Build the File / Edit / View / Help menu bar."""
         menubar = self.menuBar()
         
         # File menu
@@ -116,8 +175,8 @@ class MainWindow(QMainWindow):
         help_menu.addAction("&About")
         help_menu.addAction("&Documentation")
     
-    def _create_ribbon_bar(self):
-        """Create upper ribbon bar with common dropdowns"""
+    def _create_ribbon_bar(self) -> None:
+        """Build the ribbon toolbar with configuration / view dropdowns."""
         self.ribbon_toolbar = QToolBar("Ribbon")
         self.ribbon_toolbar.setMovable(False)
         self.ribbon_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -147,8 +206,8 @@ class MainWindow(QMainWindow):
         
         self.addToolBar(self.ribbon_toolbar)
     
-    def _create_activity_bar(self):
-        """Create activity selection bar"""
+    def _create_activity_bar(self) -> None:
+        """Build the activity-selection toolbar (one button per activity)."""
         self.activity_toolbar = QToolBar("Activities")
         self.activity_toolbar.setMovable(False)
         self.activity_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
@@ -180,8 +239,8 @@ class MainWindow(QMainWindow):
         
         self.addToolBar(self.activity_toolbar)
     
-    def _create_central_widget(self):
-        """Create main central widget with panels"""
+    def _create_central_widget(self) -> None:
+        """Build the central widget: left panel + content frame splitter."""
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         
@@ -204,8 +263,8 @@ class MainWindow(QMainWindow):
         
         main_layout.addWidget(self.main_splitter)
     
-    def _create_left_panel(self):
-        """Create left panel with actions and terminal"""
+    def _create_left_panel(self) -> None:
+        """Build the left column: action panel above, terminal below."""
         left_panel = QWidget()
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(5, 5, 5, 5)
@@ -227,8 +286,8 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(left_splitter)
         self.main_splitter.addWidget(left_panel)
     
-    def _create_main_content(self):
-        """Create main content area"""
+    def _create_main_content(self) -> None:
+        """Build the central content frame (title label + activity slot)."""
         self.content_frame = QFrame()
         self.content_frame.setFrameStyle(QFrame.Shape.StyledPanel)
         self.content_layout = QVBoxLayout(self.content_frame)
@@ -248,8 +307,8 @@ class MainWindow(QMainWindow):
         
         self.main_splitter.addWidget(self.content_frame)
     
-    def _create_status_bar(self):
-        """Create status bar"""
+    def _create_status_bar(self) -> None:
+        """Build the bottom status bar with the activity indicator."""
         self.status_bar = self.statusBar()
         self.status_bar.showMessage("Ready")
         
@@ -257,16 +316,23 @@ class MainWindow(QMainWindow):
         self.activity_status = QLabel("Activity: Specimen")
         self.status_bar.addPermanentWidget(self.activity_status)
     
-    def _connect_signals(self):
-        """Connect internal signals"""
+    def _connect_signals(self) -> None:
+        """Wire status / activity / action-panel signals to handlers."""
         self.status_message.connect(self.status_bar.showMessage)
         self.activity_changed.connect(self._update_activity_status)
         
         # Connect action panel signals
         self.action_panel.new_instance.connect(self._on_new_instance)
     
-    def _initialize_specimen_activity(self):
-        """Initialize specimen activity widget immediately"""
+    def _initialize_specimen_activity(self) -> None:
+        """
+        Construct the specimen activity widget and cache it.
+
+        Fallback path used by :meth:`_show_specimen_activity` when the
+        specimen widget has not yet been cached. The eager-init path
+        runs from :meth:`__init__` via the initial
+        ``_switch_activity("specimen")`` call.
+        """
         try:
             logger.info("Initializing specimen activity widget")
             self.activity_widgets["specimen"] = SpecimenFormWidget(self.ontology_manager, main_window=self)
@@ -470,37 +536,40 @@ class MainWindow(QMainWindow):
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
     
-    def _update_activity_status(self, activity_id: str):
-        """Update activity status in status bar"""
+    def _update_activity_status(self, activity_id: str) -> None:
+        """Update the activity indicator in the status bar."""
         activity_names = {
             "specimen": "Specimen",
+            "individual": "Individual Manager",
             "mechanical": "Mechanical Test",
-            "visualize": "Visualize"
+            "calibration": "Calibration",
+            "visualize": "Visualize",
         }
         name = activity_names.get(activity_id, activity_id.title())
         self.activity_status.setText(f"Activity: {name}")
 
     def get_current_user(self) -> Optional[str]:
         """
-        Get the currently selected user URI from the action panel.
+        Return the currently selected user URI from the action panel.
 
-        Returns:
-            User URI string, or None if no user selected
+        Used by activity widgets that stamp ``dyn:hasCreatedBy`` /
+        ``dyn:hasModifiedBy`` provenance on save.
 
-        This method is used by forms to retrieve the current user for metadata tracking.
+        Returns
+        -------
+        str or None
+            User URI string, or ``None`` if no user is selected.
         """
         if self.action_panel:
             return self.action_panel.get_selected_user()
         return None
 
-    def _on_new_instance(self, class_uri: str):
-        """Handle new instance creation request"""
-        if class_uri == "https://dynamat.utep.edu/ontology#Specimen":
-            # Switch to specimen activity if not already there
+    def _on_new_instance(self, class_uri: str) -> None:
+        """Route a new-instance request from the action panel."""
+        if class_uri == _SPECIMEN_CLASS_URI:
             if self.current_activity != "specimen":
                 self._switch_activity("specimen")
-            
-            # Create new specimen
+
             if "specimen" in self.activity_widgets:
                 specimen_widget = self.activity_widgets["specimen"]
                 if hasattr(specimen_widget, 'create_new_specimen'):
@@ -508,8 +577,8 @@ class MainWindow(QMainWindow):
         else:
             logger.warning(f"Cannot create instance of {class_uri} in current interface")
 
-    def _on_ontology_reloaded(self):
-        """Handle ontology reload after individual creation"""
+    def _on_ontology_reloaded(self) -> None:
+        """Refresh dependent forms after the ontology graph is reloaded."""
         logger.info("Ontology reloaded - refreshing forms")
 
         # Refresh specimen form if it exists (to update dropdowns with new individuals)
@@ -521,8 +590,8 @@ class MainWindow(QMainWindow):
 
         self.log_message("New individuals are now available in forms")
 
-    def log_message(self, message: str, level: str = "info"):
-        """Log message to terminal and logger"""
+    def log_message(self, message: str, level: str = "info") -> None:
+        """Log a message to both the Python logger and the terminal widget."""
         # Log to Python logger
         if level == "error":
             logger.error(message)
@@ -535,8 +604,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'terminal'):
             self.terminal.add_message(message, level)
     
-    def closeEvent(self, event):
-        """Handle window close event"""
+    def closeEvent(self, event) -> None:
+        """Hide cached activity widgets and accept the close event."""
         try:
             # Clean up cached widgets properly
             for activity_id, widget in self.activity_widgets.items():
