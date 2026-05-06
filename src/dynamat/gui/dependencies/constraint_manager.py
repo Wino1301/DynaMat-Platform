@@ -38,13 +38,12 @@ Related Modules
 
 Notes
 -----
-The constraint vocabulary uses its own ``gui:`` prefix
-(``https://dynamat.utep.edu/gui/constraints#``) which is *distinct*
-from the platform-wide ``gui:`` prefix
+The constraint vocabulary shares the platform-wide ``gui:`` prefix
 (``https://dynamat.utep.edu/ontology/gui#``) registered in
-:class:`NamespaceManager` for form display annotations.  The two are
-bound only on this manager's local graph and do not collide because
-constraint TTL files are parsed in isolation here.
+:class:`NamespaceManager`.  Constraint terms (``gui:Constraint``,
+``gui:triggers``, ``gui:showFields``, …) coexist with form-annotation
+terms (``gui:hasFormGroup``, ``gui:hasDisplayName``, …) under one
+canonical namespace — there is no name overlap between the two.
 """
 
 from __future__ import annotations
@@ -237,8 +236,9 @@ class ConstraintManager:
         Local in-memory graph holding the constraint vocabulary +
         rules.
     GUI : rdflib.Namespace
-        Constraint-vocabulary namespace
-        (``https://dynamat.utep.edu/gui/constraints#``).
+        Platform-wide ``gui:`` namespace
+        (``https://dynamat.utep.edu/ontology/gui#``); shared with
+        form-annotation terms.
     DYN : rdflib.Namespace
         Domain namespace (``https://dynamat.utep.edu/ontology#``).
     constraints_by_class : dict[str, list[Constraint]]
@@ -247,9 +247,11 @@ class ConstraintManager:
         Constraint URI → :class:`Constraint`.
     """
 
-    # Constraint-vocabulary namespace — distinct from the platform-wide
-    # gui: prefix; intentionally bound only on this manager's local graph.
-    GUI = Namespace("https://dynamat.utep.edu/gui/constraints#")
+    # Platform-wide gui: namespace — same binding as NamespaceManager.GUI.
+    # Constraint terms (Constraint, triggers, showFields, …) coexist with
+    # form-annotation terms (hasFormGroup, hasDisplayName, …) under this
+    # one canonical namespace — there is no name overlap.
+    GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
     DYN = Namespace("https://dynamat.utep.edu/ontology#")
 
     def __init__(self, constraint_dir: Path | None = None):

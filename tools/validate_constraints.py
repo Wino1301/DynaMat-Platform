@@ -23,7 +23,7 @@ from dynamat.gui.dependencies import ConstraintManager
 # URI namespace mappings
 NAMESPACES = {
     'dyn': 'https://dynamat.utep.edu/ontology#',
-    'gui': 'https://dynamat.utep.edu/gui/constraints#',
+    'gui': 'https://dynamat.utep.edu/ontology/gui#',
 }
 
 

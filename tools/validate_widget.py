@@ -31,7 +31,7 @@ from tools.validators import validate_unit_value_widget
 # URI namespace mappings
 NAMESPACES = {
     'dyn': 'https://dynamat.utep.edu/ontology#',
-    'gui': 'https://dynamat.utep.edu/gui/constraints#',
+    'gui': 'https://dynamat.utep.edu/ontology/gui#',
 }
 
 

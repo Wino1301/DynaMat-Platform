@@ -95,7 +95,7 @@ errors = builder.validate_form(form)
 Define a constraint in TTL (loaded automatically from `dynamat/ontology/constraints/`):
 
 ```turtle
-@prefix gui: <https://dynamat.utep.edu/gui/constraints#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 
 # When the specimen shape is cylindrical, show diameter+height,
@@ -142,7 +142,7 @@ wizard.show()
 - **`QuantityValueWidget.getData()` returns a `{value, unit, unit_symbol}` dict** — that's the *widget surface*. The persisted form is a `qudt:QuantityValue` BNode created by `rdf_core.create_quantity_value`, which adds `numericValue` / `unit` / `quantity_kind` / `standardUncertainty` / optional `dc:source` + `prov:wasDerivedFrom`. Do not write the widget's flat dict directly into RDF — always go through `rdf_core`.
 - **Three-tier validation cadence in the wizards**: pages do widget-level readiness checks; the wizard composer enforces slot dependencies via `WizardPage.REQUIRES` / `PROVIDES`; full SHACL validation only fires at save time inside `analysis/shared/InputContract`. Per-page SHACL chains were ripped out in Phase 5e.5 — do not reintroduce them.
 - **Ontology reload propagation is sentinel-driven.** `FormManager._form_cache` snapshots `OntologyManager.reload_count` and invalidates lazily on next read. There is no observer / listener pattern; trigger reloads through `OntologyManager.reload()` and let the sentinel do the work.
-- **Constraint vocabulary `gui:` ≠ platform `gui:`.** `ConstraintManager` binds `gui: → https://dynamat.utep.edu/gui/constraints#` on its local graph; `NamespaceManager` binds `gui: → https://dynamat.utep.edu/ontology/gui#` for the rest of the platform. They are intentionally separate; constraint TTL parsing happens in isolation.
+- **One canonical `gui:` namespace.** Both form-annotation terms (`gui:hasFormGroup`, `gui:hasDisplayName`, …) and constraint terms (`gui:Constraint`, `gui:triggers`, `gui:showFields`, …) live under `https://dynamat.utep.edu/ontology/gui#`. There is no name overlap between the 11 annotation terms and the 26 constraint terms; both are bound by `NamespaceManager` and resolved consistently across the platform.
 - **Activities are cached, not destroyed.** `MainWindow._switch_activity` hides cached widgets rather than deleting them, so re-selecting an activity preserves in-progress state. The exception is the visualisation placeholder, which is a stub.
 
 ## See Also

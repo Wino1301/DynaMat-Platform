@@ -34,7 +34,7 @@ from tools.validators import (
 # URI namespace mappings
 NAMESPACES = {
     'dyn': 'https://dynamat.utep.edu/ontology#',
-    'gui': 'https://dynamat.utep.edu/gui/constraints#',
+    'gui': 'https://dynamat.utep.edu/ontology/gui#',
 }
 
 

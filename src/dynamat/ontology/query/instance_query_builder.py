@@ -135,8 +135,8 @@ class InstanceQueryBuilder:
             self.GUI = ns.GUI
         else:
             self.DYN = Namespace("https://dynamat.utep.edu/ontology#")
-            # Matches NamespaceManager's gui: prefix (ontology/gui annotations,
-            # NOT the separate /gui/constraints# vocabulary).
+            # Matches NamespaceManager's gui: prefix — the canonical platform
+            # namespace covering both form-annotation and constraint terms.
             self.GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
 
         self.index_graph.bind("dyn", self.DYN)
