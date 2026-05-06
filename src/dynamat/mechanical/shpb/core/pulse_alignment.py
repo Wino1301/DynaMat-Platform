@@ -1,12 +1,51 @@
 """Pulse alignment for SHPB signals.
 
-This module provides tools for aligning transmitted and reflected pulses
-to the incident pulse by optimizing integer sample shifts that maximize
-physical equilibrium criteria.
+Role
+----
+Aligns transmitted and reflected pulses to the incident pulse by
+finding integer sample shifts that maximise physical equilibrium
+criteria.  The 3-pulse aligner (:meth:`PulseAligner.align`) optimises
+two shifts (transmitted + reflected) against a weighted sum of four
+physics-informed metrics — Force Balance Coefficient (FBC),
+Concordance Correlation Coefficient (CCC), Strain Rate Coefficient
+of Variation (SRCV), and Normalised RMSE between the 1-wave and
+3-wave force traces.  The elastic 2-pulse variant
+(:meth:`PulseAligner.align_elastic`) optimises a single shift
+(transmitted) against a shape-similarity blend of NCC + amplitude-
+normalised NRMSE — used during bar-on-bar calibration where the
+specimen and reflected pulse are absent.
 
-Classes
--------
-PulseAligner : Configurable pulse alignment optimizer
+Optimisation runs via SciPy's :func:`differential_evolution` over
+caller-bounded shift ranges, evaluated only over the *linear region*
+of the incident pulse (the falling-edge slice between the steepest
+slope's k-linear-fraction crossings).  Restricting to the linear
+region focuses the fitness on the ramp where 1-wave / 3-wave
+agreement is physically meaningful — the plateau and tail are
+excluded.
+
+Pure signal-processing — no RDF / ontology coupling, no Qt, no I/O.
+Stateless beyond the configured wave speed, specimen height,
+``k_linear`` fraction, and fitness weights.
+
+Ontology Terms
+--------------
+None — pure signal-processing utility.  Alignment parameters are
+stored on the ``dyn:AlignmentParams`` instance by the wizard's
+alignment page (``dyn:hasKLinear``, ``dyn:hasFBCWeight``,
+``dyn:hasCCCWeight``, etc.); this module never reads or writes them.
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.pulse_windows` — supplies the
+  segmented input pulses.
+- :mod:`dynamat.mechanical.shpb.core.tukey_window` — common
+  pre-alignment taper applied to the segments.
+- :mod:`dynamat.mechanical.shpb.core.stress_strain` — final
+  consumer of aligned pulses; the equilibrium metrics this aligner
+  optimises are mirrored in ``StressStrainCalculator``'s output.
+- :mod:`dynamat.gui.widgets.analysis.shpb.pages.alignment_page`
+  and ``pages.tukey_window_page`` — wizard pages that drive
+  :class:`PulseAligner`.
 
 References
 ----------
@@ -28,27 +67,64 @@ logger = logging.getLogger(__name__)
 
 
 class PulseAligner:
-    """Align transmitted and reflected pulses using multi-criteria optimization.
+    """Align transmitted and reflected pulses using multi-criteria optimisation.
 
-    Optimizes integer sample shifts to maximize physical equilibrium between
-    1-wave and 3-wave analysis methods using physics-informed metrics:
-    - FBC  : Force Balance Coefficient
-    - CCC  : Concordance Correlation Coefficient (Lin's)
-    - SRCV : Strain Rate Coefficient of Variation
-    - NRMSE: Normalized Root Mean Square Error
+    Optimises integer sample shifts to maximise physical equilibrium
+    between 1-wave and 3-wave analysis methods using four physics-
+    informed metrics:
+
+    - FBC   : Force Balance Coefficient (front vs back force)
+    - CCC   : Lin's Concordance Correlation Coefficient (incident vs
+      transmitted - reflected)
+    - SRCV  : Strain Rate Coefficient of Variation
+      (std(reflected) / mean(|reflected|), inverted via 1/(1+x))
+    - NRMSE : Normalised RMSE between incident and (transmitted -
+      reflected), inverted via 1/(1+x)
+
+    Optimisation uses :func:`scipy.optimize.differential_evolution`
+    over caller-supplied integer-shift bounds, evaluated only over
+    the incident pulse's *linear region* (the falling-edge slice
+    bounded by the steepest slope's ``k_linear`` fraction
+    crossings).
 
     Parameters
     ----------
     bar_wave_speed : float
         Wave speed in the bar (mm/ms).
     specimen_height : float
-        Initial specimen height (mm).
+        Initial specimen height (mm).  Currently held for API
+        symmetry with downstream consumers; the optimisation itself
+        only depends on the linear-region indices and the four
+        fitness components.
     k_linear : float, default 0.35
-        Fraction of steepest slope to define linear region of incident pulse.
-        Used for isolating equilibrium check region (0.25-0.40 typical).
+        Fraction of steepest slope used to define the linear region
+        of the incident pulse.  Typical 0.25-0.40; lower values
+        narrow the region, higher values widen it.
     weights : dict, optional
-        Fitness component weights. Keys: 'fbc', 'ccc', 'srcv', 'nrmse'.
-        Defaults to {'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15}.
+        Fitness component weights — keys ``'fbc'``, ``'ccc'``,
+        ``'srcv'``, ``'nrmse'``.  Defaults to
+        ``{'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15}``.
+        A ``logger.warning`` is emitted at construction if the
+        weights do not sum to 1.0 (within atol 0.01).
+
+    Attributes
+    ----------
+    bar_wave_speed : float
+        As above.
+    specimen_height : float
+        As above.
+    k_linear : float
+        As above.
+    weights : dict
+        Resolved weights (defaults applied).
+
+    See Also
+    --------
+    PulseAligner.align : Three-pulse aligner (specimen tests).
+    PulseAligner.align_elastic : Two-pulse aligner (bar-on-bar
+        calibration; no specimen, no reflected pulse).
+    PulseAligner.compute_aligned_time : Centre time vector on the
+        aligned incident-pulse rise.
 
     Examples
     --------
