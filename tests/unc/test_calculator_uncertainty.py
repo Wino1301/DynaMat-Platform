@@ -15,7 +15,7 @@ import math
 import numpy as np
 import pytest
 
-from dynamat.mechanical.shpb.core.stress_strain import StressStrainCalculator
+from dynamat.mechanical.shpb.core import StressStrainCalculator
 
 
 # ============================================================================

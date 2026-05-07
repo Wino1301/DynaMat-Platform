@@ -47,7 +47,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
-from ...shpb.core.stress_strain import StressStrainCalculator
+from ..core import StressStrainCalculator
 from ....ontology.qudt import QUDTConverter
 from ....ontology.query import extract_numeric_value, extract_uncertainty_value
 from .specimen_loader import SpecimenLoader

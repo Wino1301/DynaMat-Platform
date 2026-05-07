@@ -10,14 +10,14 @@ The module is designed to work standalone (without ontology) or
 integrated with the DynaMat ontology via IO bridges.
 """
 
-from dynamat.mechanical.shpb.core.pulse_windows import PulseDetector
-from dynamat.mechanical.shpb.core.pulse_alignment import PulseAligner
-from dynamat.mechanical.shpb.core.pulse_characteristics import (
+from .core import (
+    PulseAligner,
     PulseCharacteristics,
     PulseCharacteristicsResult,
+    PulseDetector,
+    StressStrainCalculator,
+    TukeyWindow,
 )
-from dynamat.mechanical.shpb.core.stress_strain import StressStrainCalculator
-from dynamat.mechanical.shpb.core.tukey_window import TukeyWindow
 
 __all__ = [
     'PulseDetector',

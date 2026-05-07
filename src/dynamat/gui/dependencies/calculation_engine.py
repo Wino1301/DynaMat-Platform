@@ -67,7 +67,7 @@ from __future__ import annotations
 import logging
 import math
 
-from dynamat.mechanical.shpb.core.pulse_characteristics import PulseCharacteristics
+from dynamat.mechanical.shpb.core import PulseCharacteristics
 
 from ._kwarg_helpers import _extract_kwarg
 
