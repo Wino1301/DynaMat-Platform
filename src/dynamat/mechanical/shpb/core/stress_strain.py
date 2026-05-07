@@ -108,6 +108,8 @@ from __future__ import annotations
 
 import logging
 import math
+from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from scipy.integrate import cumulative_trapezoid
@@ -125,88 +127,171 @@ logger = logging.getLogger(__name__)
 
 # =============================================================================
 # Per-key provenance rules for every series produced by
-# :meth:`StressStrainCalculator.calculate`.
+# :meth:`StressStrainCalculator.calculate`.  Single source of truth for
+# the chain-of-derivation graph; consumed by
+# :func:`...io.results_graph_builder.build_series_graph` to attach
+# ``dyn:derivedFrom`` and ``qudt:relativeStandardUncertainty`` triples.
 #
-# Each entry is ``(kind, sources)``:
-#   ``kind == 'pulse'``        — sources are raw windowed-pulse names
-#                                ('time' / 'incident' / 'transmitted' /
-#                                'reflected') resolved by consumers to
-#                                the test's raw DataSeries URIs.
-#   ``kind == 'intermediate'`` — sources are sibling output keys whose
-#                                URIs are constructed from the test ID
-#                                (``f'dyn:{test_id}_{source}'``).
+# Each entry is a :class:`ProvenanceRule` carrying:
 #
-# Scalar outputs (``relative_uncertainty_*``,
-# ``gauge_conversion_rel_uncertainty``) are not enumerated here — the
-# table only describes array-valued series.
+# - ``kind``         — ``'pulse'`` (raw passthrough) or ``'intermediate'``
+#                      (derived from sibling outputs).
+# - ``sources``      — immediate parent column names.  For ``'pulse'``,
+#                      these are raw windowed-pulse names ('time' /
+#                      'incident' / 'transmitted' / 'reflected'); for
+#                      ``'intermediate'``, they are other entries in
+#                      this table.
+# - ``unc_channel``  — suffix used to look up the calculator's relative
+#                      standard uncertainty as
+#                      ``f'relative_uncertainty_{unc_channel}'``.
+#                      Multiple series share a channel when their
+#                      relative uncertainty propagates from a common
+#                      upstream quantity (e.g. ``bar_force`` and
+#                      ``stress`` both share ``'stress'``;
+#                      ``bar_displacement`` and the face velocities
+#                      share ``'velocity'``).  ``None`` for raw
+#                      passthroughs that carry no propagated
+#                      uncertainty.
 #
-# **Status**: this table is currently *not consumed* by any in-tree
-# code.  It is reference data preserved at module scope for the SHPB
-# I/O pass: ``mechanical/shpb/io/series_config.py`` will gain a
-# consolidated provenance lookup that supersedes the partial coverage
-# in ``SHPB_DERIVATION_MAP`` (raw-pulse provenance only) and
-# ``UNCERTAINTY_KEY_MAP`` (uncertainty-key mapping only) by reading
-# from this canonical table.  Until then, it serves as the
-# documented intent for any future caller that needs full chain-of-
-# derivation provenance for the calculator output.
+# Use :func:`walk_to_pulses` to resolve transitive raw-pulse ancestors
+# of any column.
+#
+# Scalar outputs (``relative_uncertainty_*``, ``gauge_conversion_rel_uncertainty``)
+# are not enumerated here — the table only describes array-valued
+# series.
 # =============================================================================
-SHPB_PROVENANCE_RULES: dict[str, tuple[str, list[str]]] = {
-    # Raw windowed pulses (passthroughs)
-    'time':                   ('pulse', ['time']),
-    'incident':               ('pulse', ['incident']),
-    'transmitted':            ('pulse', ['transmitted']),
-    'reflected':              ('pulse', ['reflected']),
-    # Bar-level (always computable)
-    'particle_velocity_1w':   ('pulse', ['transmitted']),
-    'bar_displacement_1w':    ('pulse', ['transmitted']),
-    'bar_force_1w':           ('pulse', ['transmitted']),
-    'output_face_velocity':   ('pulse', ['transmitted']),
+
+
+@dataclass(frozen=True)
+class ProvenanceRule:
+    """Provenance metadata for one calculator output series.
+
+    Parameters
+    ----------
+    kind : {'pulse', 'intermediate'}
+        ``'pulse'`` for raw windowed-pulse passthroughs;
+        ``'intermediate'`` for derived series whose sources are
+        other rule keys.
+    sources : tuple of str
+        Immediate parent column names.  For ``kind='pulse'``, the
+        raw pulse names this series passes through (typically
+        length-1, occasionally 2-3).  For ``kind='intermediate'``,
+        the sibling output keys feeding the formula.
+    unc_channel : str or None
+        Channel suffix used by consumers to construct the
+        relative-uncertainty result-dict key as
+        ``f'relative_uncertainty_{unc_channel}'``.  Shared across
+        series that propagate from the same upstream uncertainty;
+        ``None`` for raw passthroughs without a propagated
+        uncertainty.
+    """
+
+    kind: Literal['pulse', 'intermediate']
+    sources: tuple[str, ...]
+    unc_channel: str | None = None
+
+
+SHPB_PROVENANCE_RULES: dict[str, ProvenanceRule] = {
+    # Raw windowed pulses (passthroughs, no propagated uncertainty)
+    'time':                   ProvenanceRule('pulse', ('time',)),
+    'incident':               ProvenanceRule('pulse', ('incident',)),
+    'transmitted':            ProvenanceRule('pulse', ('transmitted',)),
+    'reflected':              ProvenanceRule('pulse', ('reflected',)),
     # Elastic-only
-    'transmission_coefficient': ('pulse', ['incident', 'transmitted']),
+    'transmission_coefficient': ProvenanceRule('pulse', ('incident', 'transmitted')),
+    # Bar-level 1-wave (transmitted-driven)
+    'particle_velocity_1w':   ProvenanceRule('pulse', ('transmitted',), 'velocity'),
+    'bar_displacement_1w':    ProvenanceRule('pulse', ('transmitted',), 'velocity'),
+    'bar_force_1w':           ProvenanceRule('pulse', ('transmitted',), 'stress'),
     # 1-wave engineering
-    'strain_rate_1w':         ('pulse', ['reflected']),
-    'strain_1w':              ('pulse', ['reflected']),
-    'stress_1w':              ('pulse', ['transmitted']),
+    'strain_rate_1w':         ProvenanceRule('pulse', ('reflected',), 'strain_rate'),
+    'strain_1w':              ProvenanceRule('pulse', ('reflected',), 'strain'),
+    'stress_1w':              ProvenanceRule('pulse', ('transmitted',), 'stress'),
     # 3-wave engineering
-    'particle_velocity_3w':   ('pulse', ['incident', 'reflected']),
-    'bar_displacement_3w':    ('pulse', ['incident', 'reflected']),
-    'bar_force_3w':           ('pulse', ['incident', 'reflected']),
-    'strain_rate_3w':         ('pulse', ['incident', 'reflected', 'transmitted']),
-    'strain_3w':              ('pulse', ['incident', 'reflected', 'transmitted']),
-    'stress_3w':              ('pulse', ['incident', 'reflected']),
-    # Face velocities
-    'input_face_velocity':    ('pulse', ['incident', 'reflected']),
-    'deformation_velocity':   ('pulse', ['incident', 'reflected', 'transmitted']),
+    'particle_velocity_3w':   ProvenanceRule('pulse', ('incident', 'reflected'), 'velocity'),
+    'bar_displacement_3w':    ProvenanceRule('pulse', ('incident', 'reflected'), 'velocity'),
+    'bar_force_3w':           ProvenanceRule('pulse', ('incident', 'reflected'), 'stress'),
+    'strain_rate_3w':         ProvenanceRule('pulse', ('incident', 'reflected', 'transmitted'), 'strain_rate'),
+    'strain_3w':              ProvenanceRule('pulse', ('incident', 'reflected', 'transmitted'), 'strain'),
+    'stress_3w':              ProvenanceRule('pulse', ('incident', 'reflected'), 'stress'),
+    # Face velocities (analysis-independent)
+    'input_face_velocity':    ProvenanceRule('pulse', ('incident', 'reflected'), 'velocity'),
+    'output_face_velocity':   ProvenanceRule('pulse', ('transmitted',), 'velocity'),
+    'deformation_velocity':   ProvenanceRule('pulse', ('incident', 'reflected', 'transmitted'), 'velocity'),
     # True quantities (depend on engineering counterparts)
-    'true_strain_1w':         ('intermediate', ['strain_1w']),
-    'true_stress_1w':         ('intermediate', ['stress_1w', 'strain_1w']),
-    'true_strain_rate_1w':    ('intermediate', ['strain_rate_1w']),
-    'true_strain_3w':         ('intermediate', ['strain_3w']),
-    'true_stress_3w':         ('intermediate', ['stress_3w', 'strain_3w']),
-    'true_strain_rate_3w':    ('intermediate', ['strain_rate_3w']),
+    'true_strain_1w':         ProvenanceRule('intermediate', ('strain_1w',), 'true_strain'),
+    'true_stress_1w':         ProvenanceRule('intermediate', ('stress_1w', 'strain_1w'), 'true_stress'),
+    'true_strain_rate_1w':    ProvenanceRule('intermediate', ('strain_rate_1w',), 'true_strain_rate'),
+    'true_strain_3w':         ProvenanceRule('intermediate', ('strain_3w',), 'true_strain'),
+    'true_stress_3w':         ProvenanceRule('intermediate', ('stress_3w', 'strain_3w'), 'true_stress'),
+    'true_strain_rate_3w':    ProvenanceRule('intermediate', ('strain_rate_3w',), 'true_strain_rate'),
     # Strain energy density (true sigma * true epsilon integral)
-    'strain_energy_density_1w': ('intermediate', ['true_stress_1w', 'true_strain_1w']),
-    'strain_energy_density_3w': ('intermediate', ['true_stress_3w', 'true_strain_3w']),
+    'strain_energy_density_1w': ProvenanceRule('intermediate', ('true_stress_1w', 'true_strain_1w'), 'sed'),
+    'strain_energy_density_3w': ProvenanceRule('intermediate', ('true_stress_3w', 'true_strain_3w'), 'sed'),
     # Power density (true sigma * true rate)
-    'power_density_1w':       ('intermediate', ['true_stress_1w', 'true_strain_rate_1w']),
-    'power_density_3w':       ('intermediate', ['true_stress_3w', 'true_strain_rate_3w']),
+    'power_density_1w':       ProvenanceRule('intermediate', ('true_stress_1w', 'true_strain_rate_1w'), 'power_density'),
+    'power_density_3w':       ProvenanceRule('intermediate', ('true_stress_3w', 'true_strain_rate_3w'), 'power_density'),
     # Work-hardening rate (d sigma_true / d epsilon_true)
-    'work_hardening_rate_1w': ('intermediate', ['true_stress_1w', 'true_strain_1w']),
-    'work_hardening_rate_3w': ('intermediate', ['true_stress_3w', 'true_strain_3w']),
+    'work_hardening_rate_1w': ProvenanceRule('intermediate', ('true_stress_1w', 'true_strain_1w'), 'whr'),
+    'work_hardening_rate_3w': ProvenanceRule('intermediate', ('true_stress_3w', 'true_strain_3w'), 'whr'),
     # Geometry (depend on engineering strain magnitude)
-    'instantaneous_length_1w': ('intermediate', ['strain_1w']),
-    'instantaneous_length_3w': ('intermediate', ['strain_3w']),
-    'instantaneous_area_1w':   ('intermediate', ['strain_1w']),
-    'instantaneous_area_3w':   ('intermediate', ['strain_3w']),
+    'instantaneous_length_1w': ProvenanceRule('intermediate', ('strain_1w',), 'length'),
+    'instantaneous_length_3w': ProvenanceRule('intermediate', ('strain_3w',), 'length'),
+    'instantaneous_area_1w':   ProvenanceRule('intermediate', ('strain_1w',), 'area'),
+    'instantaneous_area_3w':   ProvenanceRule('intermediate', ('strain_3w',), 'area'),
     # Total absorbed energy (SED * specimen volume)
-    'total_absorbed_energy_1w': ('intermediate', ['strain_energy_density_1w']),
-    'total_absorbed_energy_3w': ('intermediate', ['strain_energy_density_3w']),
+    'total_absorbed_energy_1w': ProvenanceRule('intermediate', ('strain_energy_density_1w',), 'total_energy'),
+    'total_absorbed_energy_3w': ProvenanceRule('intermediate', ('strain_energy_density_3w',), 'total_energy'),
     # Tier-2 thermal
-    'specific_energy_absorption_1w': ('intermediate', ['strain_energy_density_1w']),
-    'specific_energy_absorption_3w': ('intermediate', ['strain_energy_density_3w']),
-    'adiabatic_temp_rise_1w':        ('intermediate', ['strain_energy_density_1w']),
-    'adiabatic_temp_rise_3w':        ('intermediate', ['strain_energy_density_3w']),
+    'specific_energy_absorption_1w': ProvenanceRule('intermediate', ('strain_energy_density_1w',), 'sea'),
+    'specific_energy_absorption_3w': ProvenanceRule('intermediate', ('strain_energy_density_3w',), 'sea'),
+    'adiabatic_temp_rise_1w':        ProvenanceRule('intermediate', ('strain_energy_density_1w',), 'temp_rise'),
+    'adiabatic_temp_rise_3w':        ProvenanceRule('intermediate', ('strain_energy_density_3w',), 'temp_rise'),
 }
+
+
+def walk_to_pulses(
+    col: str,
+    *,
+    rules: dict[str, ProvenanceRule] | None = None,
+) -> tuple[str, ...]:
+    """Return *col*'s transitive raw-pulse ancestors as a sorted tuple.
+
+    Walks the provenance graph defined by *rules*: ``'pulse'`` rules
+    return their sources directly; ``'intermediate'`` rules recurse
+    through every parent.  Used by
+    :func:`...io.results_graph_builder.build_series_graph` to populate
+    ``dyn:derivedFrom`` triples on processed ``dyn:DataSeries``
+    instances, linking each back to its raw windowed-pulse URIs.
+
+    Parameters
+    ----------
+    col : str
+        Calculator output column name (must be a key in *rules*).
+    rules : dict, optional
+        Rules table to walk.  Defaults to module-level
+        :data:`SHPB_PROVENANCE_RULES`.
+
+    Returns
+    -------
+    tuple of str
+        Sorted unique raw-pulse names — a subset of
+        ``{'time', 'incident', 'transmitted', 'reflected'}``.
+
+    Raises
+    ------
+    KeyError
+        If *col* (or any transitive parent) is missing from *rules*.
+    """
+    if rules is None:
+        rules = SHPB_PROVENANCE_RULES
+    rule = rules[col]
+    if rule.kind == 'pulse':
+        return tuple(sorted(set(rule.sources)))
+    seen: set[str] = set()
+    for parent in rule.sources:
+        seen.update(walk_to_pulses(parent, rules=rules))
+    return tuple(sorted(seen))
 
 
 class StressStrainCalculator:

@@ -27,16 +27,20 @@ Ontology Terms
   ``dyn:hasQuantityKind`` / ``dyn:hasAnalysisMethod`` — per-series
   metadata
 - ``dyn:derivedFrom`` — provenance link from each processed series
-  back to its source(s)
+  back to its raw windowed-pulse sources (transitive walk of the
+  :data:`SHPB_PROVENANCE_RULES` graph)
 - ``dyn:measuredBy`` — windowed series → strain gauge link
 - ``qudt:relativeStandardUncertainty`` — propagated relative
-  uncertainty from the calculator
+  uncertainty from the calculator, looked up via the rule's
+  ``unc_channel`` field
 
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.io.series_config` — supplies
-  ``get_series_metadata`` / ``get_windowed_series_metadata`` /
-  ``SHPB_DERIVATION_MAP`` / ``UNCERTAINTY_KEY_MAP``
+  ``get_series_metadata`` / ``get_windowed_series_metadata``
+- :mod:`dynamat.mechanical.shpb.core.stress_strain` — supplies
+  :data:`SHPB_PROVENANCE_RULES` and :func:`walk_to_pulses` for
+  derivation + uncertainty-channel resolution
 - :mod:`dynamat.gui.parsers.rdf_core` — supplies
   ``setup_namespaces`` for the new graph
 - :mod:`dynamat.gui.widgets.analysis.shpb.pages.results_page` —
@@ -52,9 +56,8 @@ from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
 from ....gui.parsers import rdf_core
+from ..core import SHPB_PROVENANCE_RULES, walk_to_pulses
 from .series_config import (
-    SHPB_DERIVATION_MAP,
-    UNCERTAINTY_KEY_MAP,
     get_series_metadata,
     get_windowed_series_metadata,
 )
@@ -222,28 +225,23 @@ def build_series_graph(
         if not meta:
             continue
 
+        # Analysis-method annotation derives from the column suffix;
+        # SHPB_PROVENANCE_RULES alone owns derivation + uncertainty.
         if col_name.endswith("_1w"):
             method = "1-wave"
-            base_name = col_name[:-3]
         elif col_name.endswith("_3w"):
             method = "3-wave"
-            base_name = col_name[:-3]
         else:
             method = meta.get("analysis_method")
-            base_name = col_name
 
-        # Resolve derivedFrom via SHPB_DERIVATION_MAP — falls back
-        # to the analysis-independent face-velocity entry.
+        # dyn:derivedFrom: transitive walk to raw windowed pulses.
+        rule = SHPB_PROVENANCE_RULES.get(col_name)
         derived_uris = []
-        sources = []
-        if method:
-            sources = SHPB_DERIVATION_MAP.get(method, {}).get(base_name, [])
-        if not sources:
-            sources = SHPB_DERIVATION_MAP.get("face_velocities", {}).get(base_name, [])
-        for source in sources:
-            w_key = f"{source}_windowed"
-            if w_key in windowed_uris:
-                derived_uris.append(windowed_uris[w_key])
+        if rule is not None:
+            for source in walk_to_pulses(col_name):
+                w_key = f"{source}_windowed"
+                if w_key in windowed_uris:
+                    derived_uris.append(windowed_uris[w_key])
 
         form_data: Dict[str, Any] = {
             f"{_DYN_NS}hasSeriesType": meta["series_type"],
@@ -274,8 +272,8 @@ def build_series_graph(
 
         # Relative uncertainty from the calculator becomes a literal
         # on the new series — no QV BNode for relative scalars.
-        unc_result_key = UNCERTAINTY_KEY_MAP.get(base_name)
-        if unc_result_key:
+        if rule is not None and rule.unc_channel:
+            unc_result_key = f"relative_uncertainty_{rule.unc_channel}"
             rel_unc = results.get(unc_result_key, 0.0)
             if isinstance(rel_unc, (int, float)) and rel_unc > 0:
                 g.add(

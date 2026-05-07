@@ -29,10 +29,12 @@ exposed via the ``pulse_characteristics`` module.
 The module-level :data:`SHPB_PROVENANCE_RULES` constant from
 ``stress_strain`` is re-exported here as the canonical chain-of-
 derivation table for every output of
-:meth:`StressStrainCalculator.calculate`; the SHPB I/O pass will
-consume it to consolidate the partial provenance currently split
-across ``SHPB_DERIVATION_MAP`` and ``UNCERTAINTY_KEY_MAP`` in
-``mechanical/shpb/io/series_config.py``.
+:meth:`StressStrainCalculator.calculate`, alongside the
+:class:`ProvenanceRule` dataclass and :func:`walk_to_pulses` helper.
+The SHPB I/O layer (``results_graph_builder``) consumes them
+directly when assembling ``dyn:derivedFrom`` and
+``qudt:relativeStandardUncertainty`` triples on processed
+``dyn:DataSeries`` instances.
 
 Ontology Terms
 --------------
@@ -71,7 +73,9 @@ Public API
 - :class:`PulseCharacteristicsResult`
 - :class:`StressStrainCalculator`
 - :class:`TukeyWindow`
+- :class:`ProvenanceRule`
 - :data:`SHPB_PROVENANCE_RULES`
+- :func:`walk_to_pulses`
 
 References
 ----------
@@ -92,7 +96,12 @@ from .pulse_characteristics import (
     PulseCharacteristicsResult,
 )
 from .pulse_windows import PulseDetector
-from .stress_strain import SHPB_PROVENANCE_RULES, StressStrainCalculator
+from .stress_strain import (
+    SHPB_PROVENANCE_RULES,
+    ProvenanceRule,
+    StressStrainCalculator,
+    walk_to_pulses,
+)
 from .tukey_window import TukeyWindow
 
 __all__ = [
@@ -102,5 +111,7 @@ __all__ = [
     'PulseCharacteristicsResult',
     'StressStrainCalculator',
     'TukeyWindow',
+    'ProvenanceRule',
     'SHPB_PROVENANCE_RULES',
+    'walk_to_pulses',
 ]
