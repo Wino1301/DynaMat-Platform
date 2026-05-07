@@ -167,7 +167,7 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
             return None
         try:
             from dynamat.mechanical.shpb.io.series_config import get_series_metadata
-            meta = get_series_metadata().get(key)
+            meta = get_series_metadata(ontology_manager).get(key) if ontology_manager else None
             if meta and meta.get('unit') and hasattr(arr, '__len__') and _arr_to_si is not _identity:
                 from dynamat.ontology.qudt import QUDTConverter
                 return _converter.array_to_si(arr, meta['unit'])

@@ -137,6 +137,7 @@ def build_series_graph(
     if not results:
         raise ValueError("Calculation results not available")
 
+    ontology_manager = instance_writer.ontology
     DYN = Namespace(_DYN_NS)
     QUDT = Namespace(_QUDT_SCHEMA_NS)
     g = Graph()
@@ -163,7 +164,7 @@ def build_series_graph(
     processed_file_uri = str(processed_file_ref)
 
     # ---- Windowed DataSeries ----
-    windowed_meta = get_windowed_series_metadata()
+    windowed_meta = get_windowed_series_metadata(ontology_manager)
     if is_elastic:
         windowed_meta = {
             k: v for k, v in windowed_meta.items() if k != "reflected_windowed"
@@ -211,7 +212,7 @@ def build_series_graph(
 
     # ---- Processed DataSeries ----
     processed_uris: Dict[str, str] = {}
-    series_meta = get_series_metadata()
+    series_meta = get_series_metadata(ontology_manager)
 
     for col_name, data_array in results.items():
         if col_name.endswith("_windowed"):

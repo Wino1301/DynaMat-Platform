@@ -481,8 +481,8 @@ class ResultsPage(BaseSHPBPage):
 
             # Convert SI results back to series metadata display units
             # so downstream consumers (plots, CSV, labels) see familiar units
-            series_meta = get_series_metadata()
-            windowed_meta = get_windowed_series_metadata()
+            series_meta = get_series_metadata(self.ontology_manager)
+            windowed_meta = get_windowed_series_metadata(self.ontology_manager)
 
             # Map bare calculator keys to semantic windowed names for CSV/TTL
             _windowed_rename = {
