@@ -563,20 +563,20 @@ class StressStrainCalculator:
         A_bar = self.bar_area
 
         # ===== BAR-LEVEL QUANTITIES (always computable) =====
+        # Every formula is delegated to a per-method helper so calculate()
+        # and calculate_enriched() share a single source of truth.  Helpers
+        # internalise np.abs / sign convention; this method just orchestrates
+        # the call sequence and assembles the result dict.
         dt = time_vector[1] - time_vector[0] if len(time_vector) > 1 else 1e-6
-        particle_velocity_1w = c * transmitted_norm
-        bar_displacement_1w = c * cumulative_trapezoid(transmitted_norm, dx=dt, initial=0)
-        bar_force_1w = A_bar * E_bar * transmitted_norm
-        output_face_vel = c * transmitted_norm
 
         results = {
             'time': time_vector,
             'incident': incident_norm,
             'transmitted': transmitted_norm,
-            'particle_velocity_1w': np.abs(particle_velocity_1w),
-            'bar_displacement_1w': np.abs(bar_displacement_1w),
-            'bar_force_1w': np.abs(bar_force_1w),
-            'output_face_velocity': np.abs(output_face_vel),
+            'particle_velocity_1w': self.particle_velocity_1w(transmitted_norm),
+            'bar_displacement_1w': self.bar_displacement_1w(transmitted_norm, dt=dt),
+            'bar_force_1w': self.bar_force_1w(transmitted_norm),
+            'output_face_velocity': self.output_face_velocity(transmitted_norm),
         }
 
         # Elastic-specific: transmission coefficient (scalar stored as array)
@@ -604,74 +604,63 @@ class StressStrainCalculator:
 
         results['reflected'] = reflected_norm
 
-        # ===== 1-WAVE ANALYSIS =====
-        strain_rate_1w = -(2 * c * reflected_norm) / L
-        strain_1w = -((2 * c) / L) * cumulative_trapezoid(reflected_norm, time_vector, initial=0)
-        stress_1w = E_bar * (A_bar / A_spec) * transmitted_norm
-        true_strain_rate_1w = strain_rate_1w / (1 + strain_1w)
-        true_strain_1w = np.log(1 + strain_1w)
-        true_stress_1w = stress_1w * (1 + strain_1w)
+        # ===== 1-WAVE ANALYSIS (engineering then true) =====
+        strain_rate_1w = self.strain_rate_1w(reflected_norm)
+        strain_1w = self.strain_1w(reflected_norm, time_vector)
+        stress_1w = self.stress_1w(transmitted_norm)
+        true_strain_1w = self.true_strain_1w(strain_1w)
+        true_stress_1w = self.true_stress_1w(stress_1w, strain_1w)
+        true_strain_rate_1w = self.true_strain_rate_1w(strain_rate_1w, strain_1w)
 
         # ===== 3-WAVE ANALYSIS =====
-        particle_velocity_3w = c * (incident_norm + reflected_norm)
-        bar_displacement_3w = c * cumulative_trapezoid(
-            incident_norm + reflected_norm, dx=dt, initial=0
-        )
-        bar_force_3w = A_bar * E_bar * (incident_norm + reflected_norm)
-        strain_rate_3w = (c / L) * (incident_norm - reflected_norm - transmitted_norm)
-        strain_3w = (c / L) * cumulative_trapezoid(
-            (incident_norm - reflected_norm - transmitted_norm),
-            time_vector, initial=0
-        )
-        stress_3w = E_bar * (A_bar / A_spec) * (incident_norm + reflected_norm)
-        true_strain_rate_3w = strain_rate_3w / (1 + strain_3w)
-        true_strain_3w = np.log(1 + strain_3w)
-        true_stress_3w = stress_3w * (1 + strain_3w)
+        particle_velocity_3w = self.particle_velocity_3w(incident_norm, reflected_norm)
+        bar_displacement_3w = self.bar_displacement_3w(incident_norm, reflected_norm, dt=dt)
+        bar_force_3w = self.bar_force_3w(incident_norm, reflected_norm)
+        strain_rate_3w = self.strain_rate_3w(incident_norm, reflected_norm, transmitted_norm)
+        strain_3w = self.strain_3w(incident_norm, reflected_norm, transmitted_norm, time_vector)
+        stress_3w = self.stress_3w(incident_norm, reflected_norm)
+        true_strain_3w = self.true_strain_3w(strain_3w)
+        true_stress_3w = self.true_stress_3w(stress_3w, strain_3w)
+        true_strain_rate_3w = self.true_strain_rate_3w(strain_rate_3w, strain_3w)
 
         # ===== FACE VELOCITIES (m/s) =====
-        input_face_vel = c * (incident_norm - reflected_norm)
-        deformation_vel = c * (incident_norm - reflected_norm - transmitted_norm)
+        input_face_vel = self.input_face_velocity(incident_norm, reflected_norm)
+        deformation_vel = self.deformation_velocity(incident_norm, reflected_norm, transmitted_norm)
 
         # ===== DERIVED QUANTITIES =====
-        sed_1w = cumulative_trapezoid(
-            np.abs(true_stress_1w), np.abs(true_strain_1w), initial=0
-        )
-        sed_3w = cumulative_trapezoid(
-            np.abs(true_stress_3w), np.abs(true_strain_3w), initial=0
-        )
-        power_density_1w = np.abs(true_stress_1w) * np.abs(true_strain_rate_1w)
-        power_density_3w = np.abs(true_stress_3w) * np.abs(true_strain_rate_3w)
-        whr_1w = np.gradient(np.abs(true_stress_1w), np.abs(true_strain_1w))
-        whr_1w = np.where(np.isfinite(whr_1w), whr_1w, 0.0)
-        whr_3w = np.gradient(np.abs(true_stress_3w), np.abs(true_strain_3w))
-        whr_3w = np.where(np.isfinite(whr_3w), whr_3w, 0.0)
-        inst_length_1w = L * (1 - np.abs(strain_1w))
-        inst_length_3w = L * (1 - np.abs(strain_3w))
-        inst_area_1w = A_spec / np.maximum(1 - np.abs(strain_1w), 1e-10)
-        inst_area_3w = A_spec / np.maximum(1 - np.abs(strain_3w), 1e-10)
-        specimen_volume = A_spec * L
-        total_energy_1w = sed_1w * specimen_volume
-        total_energy_3w = sed_3w * specimen_volume
+        sed_1w = self.strain_energy_density(true_stress_1w, true_strain_1w)
+        sed_3w = self.strain_energy_density(true_stress_3w, true_strain_3w)
+        power_density_1w = self.power_density(true_stress_1w, true_strain_rate_1w)
+        power_density_3w = self.power_density(true_stress_3w, true_strain_rate_3w)
+        whr_1w = self.work_hardening_rate(true_stress_1w, true_strain_1w)
+        whr_3w = self.work_hardening_rate(true_stress_3w, true_strain_3w)
+        inst_length_1w = self.instantaneous_length(strain_1w)
+        inst_length_3w = self.instantaneous_length(strain_3w)
+        inst_area_1w = self.instantaneous_area(strain_1w)
+        inst_area_3w = self.instantaneous_area(strain_3w)
+        total_energy_1w = self.total_absorbed_energy(sed_1w)
+        total_energy_3w = self.total_absorbed_energy(sed_3w)
 
-        # Add all specimen-test results
+        # Add all specimen-test results.  Helpers already returned magnitudes
+        # (np.abs applied internally), so no further wrapping is required here.
         results.update({
-            'strain_rate_1w': np.abs(strain_rate_1w),
-            'strain_1w': np.abs(strain_1w),
-            'stress_1w': np.abs(stress_1w),
-            'true_strain_rate_1w': np.abs(true_strain_rate_1w),
-            'true_strain_1w': np.abs(true_strain_1w),
-            'true_stress_1w': np.abs(true_stress_1w),
-            'particle_velocity_3w': np.abs(particle_velocity_3w),
-            'bar_displacement_3w': np.abs(bar_displacement_3w),
-            'bar_force_3w': np.abs(bar_force_3w),
-            'strain_rate_3w': np.abs(strain_rate_3w),
-            'strain_3w': np.abs(strain_3w),
-            'stress_3w': np.abs(stress_3w),
-            'true_strain_rate_3w': np.abs(true_strain_rate_3w),
-            'true_strain_3w': np.abs(true_strain_3w),
-            'true_stress_3w': np.abs(true_stress_3w),
-            'input_face_velocity': np.abs(input_face_vel),
-            'deformation_velocity': np.abs(deformation_vel),
+            'strain_rate_1w': strain_rate_1w,
+            'strain_1w': strain_1w,
+            'stress_1w': stress_1w,
+            'true_strain_rate_1w': true_strain_rate_1w,
+            'true_strain_1w': true_strain_1w,
+            'true_stress_1w': true_stress_1w,
+            'particle_velocity_3w': particle_velocity_3w,
+            'bar_displacement_3w': bar_displacement_3w,
+            'bar_force_3w': bar_force_3w,
+            'strain_rate_3w': strain_rate_3w,
+            'strain_3w': strain_3w,
+            'stress_3w': stress_3w,
+            'true_strain_rate_3w': true_strain_rate_3w,
+            'true_strain_3w': true_strain_3w,
+            'true_stress_3w': true_stress_3w,
+            'input_face_velocity': input_face_vel,
+            'deformation_velocity': deformation_vel,
             'strain_energy_density_1w': sed_1w,
             'strain_energy_density_3w': sed_3w,
             'power_density_1w': power_density_1w,
@@ -686,16 +675,13 @@ class StressStrainCalculator:
             'total_absorbed_energy_3w': total_energy_3w,
         })
 
-        # Tier 2: conditional on material properties
+        # Tier 2: conditional on material properties (helpers raise on missing)
         if self.specimen_density is not None:
-            rho = self.specimen_density
-            results['specific_energy_absorption_1w'] = sed_1w / rho
-            results['specific_energy_absorption_3w'] = sed_3w / rho
+            results['specific_energy_absorption_1w'] = self.specific_energy_absorption(sed_1w)
+            results['specific_energy_absorption_3w'] = self.specific_energy_absorption(sed_3w)
             if self.specimen_specific_heat is not None:
-                beta = self.taylor_quinney_coefficient
-                Cp = self.specimen_specific_heat
-                results['adiabatic_temp_rise_1w'] = beta * sed_1w / (rho * Cp)
-                results['adiabatic_temp_rise_3w'] = beta * sed_3w / (rho * Cp)
+                results['adiabatic_temp_rise_1w'] = self.adiabatic_temp_rise(sed_1w)
+                results['adiabatic_temp_rise_3w'] = self.adiabatic_temp_rise(sed_3w)
 
         # ===================================================================
         # Propagated uncertainty scalars (dimensionless relative std unc)
@@ -995,6 +981,75 @@ class StressStrainCalculator:
 
     # ==================== ENRICHED CALCULATION ====================
 
+    # Per-key provenance rules consumed by :meth:`calculate_enriched`.
+    # Each entry is ``(kind, sources)``:
+    #   ``kind == 'pulse'``       — sources are raw windowed-pulse names
+    #                               ('time' / 'incident' / 'transmitted' /
+    #                               'reflected') resolved to the
+    #                               ``*_uri`` arguments.
+    #   ``kind == 'intermediate'`` — sources are sibling output keys whose
+    #                               URIs are constructed from ``test_id``
+    #                               (``f'dyn:{test_id}_{source}'``).
+    # Scalar outputs (relative_uncertainty_*, gauge_conversion_rel_uncertainty)
+    # are skipped — the enrichment pass produces one entry per array series.
+    _PROVENANCE_RULES: dict[str, tuple[str, list[str]]] = {
+        # Raw windowed pulses (passthroughs)
+        'time':                   ('pulse', ['time']),
+        'incident':               ('pulse', ['incident']),
+        'transmitted':            ('pulse', ['transmitted']),
+        'reflected':              ('pulse', ['reflected']),
+        # Bar-level (always computable)
+        'particle_velocity_1w':   ('pulse', ['transmitted']),
+        'bar_displacement_1w':    ('pulse', ['transmitted']),
+        'bar_force_1w':           ('pulse', ['transmitted']),
+        'output_face_velocity':   ('pulse', ['transmitted']),
+        # Elastic-only
+        'transmission_coefficient': ('pulse', ['incident', 'transmitted']),
+        # 1-wave engineering
+        'strain_rate_1w':         ('pulse', ['reflected']),
+        'strain_1w':              ('pulse', ['reflected']),
+        'stress_1w':              ('pulse', ['transmitted']),
+        # 3-wave engineering
+        'particle_velocity_3w':   ('pulse', ['incident', 'reflected']),
+        'bar_displacement_3w':    ('pulse', ['incident', 'reflected']),
+        'bar_force_3w':           ('pulse', ['incident', 'reflected']),
+        'strain_rate_3w':         ('pulse', ['incident', 'reflected', 'transmitted']),
+        'strain_3w':              ('pulse', ['incident', 'reflected', 'transmitted']),
+        'stress_3w':              ('pulse', ['incident', 'reflected']),
+        # Face velocities
+        'input_face_velocity':    ('pulse', ['incident', 'reflected']),
+        'deformation_velocity':   ('pulse', ['incident', 'reflected', 'transmitted']),
+        # True quantities (depend on engineering counterparts)
+        'true_strain_1w':         ('intermediate', ['strain_1w']),
+        'true_stress_1w':         ('intermediate', ['stress_1w', 'strain_1w']),
+        'true_strain_rate_1w':    ('intermediate', ['strain_rate_1w']),
+        'true_strain_3w':         ('intermediate', ['strain_3w']),
+        'true_stress_3w':         ('intermediate', ['stress_3w', 'strain_3w']),
+        'true_strain_rate_3w':    ('intermediate', ['strain_rate_3w']),
+        # Strain energy density (true σ × true ε integral)
+        'strain_energy_density_1w': ('intermediate', ['true_stress_1w', 'true_strain_1w']),
+        'strain_energy_density_3w': ('intermediate', ['true_stress_3w', 'true_strain_3w']),
+        # Power density (true σ × true rate)
+        'power_density_1w':       ('intermediate', ['true_stress_1w', 'true_strain_rate_1w']),
+        'power_density_3w':       ('intermediate', ['true_stress_3w', 'true_strain_rate_3w']),
+        # Work-hardening rate (∂σ_true / ∂ε_true)
+        'work_hardening_rate_1w': ('intermediate', ['true_stress_1w', 'true_strain_1w']),
+        'work_hardening_rate_3w': ('intermediate', ['true_stress_3w', 'true_strain_3w']),
+        # Geometry (depend on engineering strain magnitude)
+        'instantaneous_length_1w':('intermediate', ['strain_1w']),
+        'instantaneous_length_3w':('intermediate', ['strain_3w']),
+        'instantaneous_area_1w':  ('intermediate', ['strain_1w']),
+        'instantaneous_area_3w':  ('intermediate', ['strain_3w']),
+        # Total absorbed energy (SED × specimen volume)
+        'total_absorbed_energy_1w':('intermediate', ['strain_energy_density_1w']),
+        'total_absorbed_energy_3w':('intermediate', ['strain_energy_density_3w']),
+        # Tier-2 thermal
+        'specific_energy_absorption_1w': ('intermediate', ['strain_energy_density_1w']),
+        'specific_energy_absorption_3w': ('intermediate', ['strain_energy_density_3w']),
+        'adiabatic_temp_rise_1w':        ('intermediate', ['strain_energy_density_1w']),
+        'adiabatic_temp_rise_3w':        ('intermediate', ['strain_energy_density_3w']),
+    }
+
     def calculate_enriched(
         self,
         incident: np.ndarray,
@@ -1007,232 +1062,117 @@ class StressStrainCalculator:
         time_uri: str = None,
         test_id: str = None,
     ) -> Dict[str, Dict]:
-        """Calculate all series with provenance metadata per series.
+        """Calculate all series with per-series ontology metadata + provenance.
 
-        Provenance is inherent from function signatures - each ``enrich()`` call
-        explicitly passes the URIs of its inputs. No external derivation map needed.
+        Wraps :meth:`calculate` (so the formulas come from the
+        per-method helpers — single source of truth shared with the
+        notebook-friendly path) and walks the result dict to add
+        ``series_type`` / ``unit`` / ``quantity_kind`` /
+        ``analysis_method`` / ``legend_name`` / ``class_uri`` from
+        :attr:`SERIES_METADATA` plus a ``derived_from`` list resolved
+        through :attr:`_PROVENANCE_RULES`.
 
-        When ``reflected`` is None (elastic bar-to-bar test), only bar-level
-        quantities are computed.
+        Scalar entries from :meth:`calculate` (``relative_uncertainty_*``,
+        ``gauge_conversion_rel_uncertainty``) are skipped — enrichment
+        is a per-series concern, and those scalars surface separately
+        on the calculator's primary result if the caller needs them
+        (typically by also calling :meth:`calculate` directly).
 
         Parameters
         ----------
         incident, transmitted : np.ndarray
-            Input pulse arrays.
+            Input pulse arrays (voltage if ``use_voltage_input=True``,
+            else strain).
         reflected : np.ndarray or None
-            Reflected pulse. Pass None for elastic bar-to-bar tests.
+            Reflected pulse.  Pass ``None`` for elastic bar-on-bar
+            tests; only bar-level quantities are produced.
         time_vector : np.ndarray
-            Time axis (ms).
+            Time axis (SI seconds).
         incident_uri, transmitted_uri, reflected_uri, time_uri : str, optional
-            URIs of windowed input series for provenance tracking.
+            URIs of windowed input series for ``derived_from``
+            provenance.  When omitted, those entries' ``derived_from``
+            lists drop the missing source.
         test_id : str, optional
-            Test ID for generating intermediate series URIs.
+            Test ID prefix for intermediate-series URI construction
+            (``f'dyn:{test_id}_{source}'``).  When omitted,
+            intermediate-source ``derived_from`` lists are empty.
 
         Returns
         -------
         Dict[str, Dict]
-            Enriched results: ``{key: {'data': array, 'series_type': uri,
-            'unit': uri, 'derived_from': [uris], ...}}``.
+            Per-series metadata dicts:
+            ``{key: {'data': np.ndarray, 'series_type': str,
+            'unit': str, 'quantity_kind': str, 'analysis_method': str,
+            'legend_name': str, 'derived_from': list[str],
+            'class_uri': str}}``.
+
+        Notes
+        -----
+        Provenance comes from :attr:`_PROVENANCE_RULES`, a class-level
+        dict mapping every output key to its source kind
+        (``'pulse'`` for raw windowed inputs; ``'intermediate'`` for
+        sibling output series).  Adding a new derived series requires
+        appending one line to that dict in addition to the helper
+        method itself — no orchestration changes needed here.
+
+        Series types (``series_type``, ``unit``, etc.) come from
+        :attr:`dynamat.mechanical.shpb.io.series_config.SERIES_METADATA`,
+        which itself is loaded lazily from the ontology.  Keys present
+        in the calculator output but absent from ``SERIES_METADATA``
+        are still emitted with metadata fields set to ``None`` —
+        downstream consumers must handle missing annotations.
         """
         from ..io.series_config import SERIES_METADATA
 
-        has_reflected = reflected is not None
-        has_specimen = (self.specimen_area is not None
-                        and self.specimen_height is not None)
+        # Single source of truth for formulas — every numeric output
+        # comes from calculate() which orchestrates the per-method helpers.
+        base_results = self.calculate(incident, transmitted, reflected, time_vector)
 
-        N = len(time_vector)
-        if has_reflected:
-            if not (len(incident) == len(transmitted) == len(reflected) == N):
-                raise ValueError(
-                    f"All inputs must have same length. Got: time={N}, "
-                    f"incident={len(incident)}, transmitted={len(transmitted)}, "
-                    f"reflected={len(reflected)}"
-                )
-            inc_n, trs_n, ref_n = self._normalize_inputs(incident, transmitted, reflected)
-        else:
-            if not (len(incident) == len(transmitted) == N):
-                raise ValueError(
-                    f"All inputs must have same length. Got: time={N}, "
-                    f"incident={len(incident)}, transmitted={len(transmitted)}"
-                )
-            inc_n = incident / self.strain_scale_factor
-            trs_n = transmitted / self.strain_scale_factor
-            ref_n = None
+        # Lookup tables for derived_from URI resolution.
+        pulse_uris: dict[str, str | None] = {
+            'time': time_uri,
+            'incident': incident_uri,
+            'transmitted': transmitted_uri,
+            'reflected': reflected_uri,
+        }
+        intermediate_uri = (
+            (lambda name: f"dyn:{test_id}_{name}") if test_id else (lambda name: None)
+        )
 
-        results = {}
+        enriched: Dict[str, Dict] = {}
+        for key, data in base_results.items():
+            # Skip scalar fields (relative_uncertainty_*, gauge_conversion_rel_uncertainty).
+            if not hasattr(data, '__len__'):
+                continue
 
-        def enrich(key, data, derived_from_uris):
+            rule = self._PROVENANCE_RULES.get(key)
+            if rule is None:
+                # Unknown output key — skip silently rather than crash.
+                # Adding it to _PROVENANCE_RULES is the explicit fix.
+                continue
+
+            kind, sources = rule
+            if kind == 'pulse':
+                derived_from = [pulse_uris.get(s) for s in sources]
+            else:  # 'intermediate'
+                derived_from = [intermediate_uri(s) for s in sources]
+            derived_from = [u for u in derived_from if u]
+
             meta = SERIES_METADATA.get(key, {})
-            results[key] = {
+            enriched[key] = {
                 'data': data,
                 'series_type': meta.get('series_type'),
                 'unit': meta.get('unit'),
                 'quantity_kind': meta.get('quantity_kind'),
                 'analysis_method': meta.get('analysis_method'),
                 'legend_name': meta.get('legend_name'),
-                'derived_from': [u for u in derived_from_uris if u],
-                'class_uri': meta.get('class_uri', 'https://dynamat.utep.edu/ontology#ProcessedData'),
+                'derived_from': derived_from,
+                'class_uri': meta.get(
+                    'class_uri', 'https://dynamat.utep.edu/ontology#ProcessedData'
+                ),
             }
 
-        # Windowed pulses (direct from inputs)
-        enrich('time', time_vector, [time_uri])
-        enrich('incident', inc_n, [incident_uri])
-        enrich('transmitted', trs_n, [transmitted_uri])
-
-        # Bar-level quantities (always computable)
-        dt = time_vector[1] - time_vector[0] if len(time_vector) > 1 else 1e-6
-
-        _pv1 = self.particle_velocity_1w(trs_n)
-        enrich('particle_velocity_1w', _pv1, [transmitted_uri])
-
-        _bd1 = self.bar_displacement_1w(trs_n, dt=dt)
-        enrich('bar_displacement_1w', _bd1, [transmitted_uri])
-
-        _bf1 = self.bar_force_1w(trs_n)
-        enrich('bar_force_1w', _bf1, [transmitted_uri])
-
-        _ofv = self.output_face_velocity(trs_n)
-        enrich('output_face_velocity', _ofv, [transmitted_uri])
-
-        # Elastic-only: transmission coefficient
-        if not has_reflected:
-            peak_inc = np.max(np.abs(inc_n))
-            peak_trs = np.max(np.abs(trs_n))
-            tc = peak_trs / peak_inc if peak_inc > 0 else 0.0
-            enrich('transmission_coefficient', np.full_like(time_vector, tc),
-                   [incident_uri, transmitted_uri])
-
-        if not has_reflected or not has_specimen:
-            return results
-
-        # ===== Full specimen test: reflected + specimen dependent =====
-        enrich('reflected', ref_n, [reflected_uri])
-
-        # 1-wave: provenance from function arguments
-        _sr1 = self.strain_rate_1w(ref_n)
-        enrich('strain_rate_1w', _sr1, [reflected_uri])
-
-        _s1 = self.strain_1w(ref_n, time_vector)
-        enrich('strain_1w', _s1, [reflected_uri])
-
-        _sig1 = self.stress_1w(trs_n)
-        enrich('stress_1w', _sig1, [transmitted_uri])
-
-        _ts1 = self.true_strain_1w(_s1)
-        enrich('true_strain_1w', _ts1, [f"dyn:{test_id}_strain_1w"] if test_id else [])
-
-        _tsig1 = self.true_stress_1w(_sig1, _s1)
-        enrich('true_stress_1w', _tsig1,
-               [f"dyn:{test_id}_stress_1w", f"dyn:{test_id}_strain_1w"] if test_id else [])
-
-        _tsr1 = self.true_strain_rate_1w(_sr1, _s1)
-        enrich('true_strain_rate_1w', _tsr1, [f"dyn:{test_id}_strain_rate_1w"] if test_id else [])
-
-        # 3-wave: multi-input provenance
-        _pv3 = self.particle_velocity_3w(inc_n, ref_n)
-        enrich('particle_velocity_3w', _pv3, [incident_uri, reflected_uri])
-
-        _bd3 = self.bar_displacement_3w(inc_n, ref_n, dt=dt)
-        enrich('bar_displacement_3w', _bd3, [incident_uri, reflected_uri])
-
-        _bf3 = self.bar_force_3w(inc_n, ref_n)
-        enrich('bar_force_3w', _bf3, [incident_uri, reflected_uri])
-
-        _sr3 = self.strain_rate_3w(inc_n, ref_n, trs_n)
-        enrich('strain_rate_3w', _sr3, [incident_uri, reflected_uri, transmitted_uri])
-
-        _s3 = self.strain_3w(inc_n, ref_n, trs_n, time_vector)
-        enrich('strain_3w', _s3, [incident_uri, reflected_uri, transmitted_uri])
-
-        _sig3 = self.stress_3w(inc_n, ref_n)
-        enrich('stress_3w', _sig3, [incident_uri, reflected_uri])
-
-        _ts3 = self.true_strain_3w(_s3)
-        enrich('true_strain_3w', _ts3, [f"dyn:{test_id}_strain_3w"] if test_id else [])
-
-        _tsig3 = self.true_stress_3w(_sig3, _s3)
-        enrich('true_stress_3w', _tsig3,
-               [f"dyn:{test_id}_stress_3w", f"dyn:{test_id}_strain_3w"] if test_id else [])
-
-        _tsr3 = self.true_strain_rate_3w(_sr3, _s3)
-        enrich('true_strain_rate_3w', _tsr3, [f"dyn:{test_id}_strain_rate_3w"] if test_id else [])
-
-        # ===== Face velocities =====
-        _ifv = self.input_face_velocity(inc_n, ref_n)
-        enrich('input_face_velocity', _ifv, [incident_uri, reflected_uri])
-
-        _dv = self.deformation_velocity(inc_n, ref_n, trs_n)
-        enrich('deformation_velocity', _dv, [incident_uri, reflected_uri, transmitted_uri])
-
-        # ===== Derived quantities =====
-        _sed1 = self.strain_energy_density(_tsig1, _ts1)
-        enrich('strain_energy_density_1w', _sed1,
-               [f"dyn:{test_id}_true_stress_1w", f"dyn:{test_id}_true_strain_1w"] if test_id else [])
-
-        _sed3 = self.strain_energy_density(_tsig3, _ts3)
-        enrich('strain_energy_density_3w', _sed3,
-               [f"dyn:{test_id}_true_stress_3w", f"dyn:{test_id}_true_strain_3w"] if test_id else [])
-
-        _pd1 = self.power_density(_tsig1, _tsr1)
-        enrich('power_density_1w', _pd1,
-               [f"dyn:{test_id}_true_stress_1w", f"dyn:{test_id}_true_strain_rate_1w"] if test_id else [])
-
-        _pd3 = self.power_density(_tsig3, _tsr3)
-        enrich('power_density_3w', _pd3,
-               [f"dyn:{test_id}_true_stress_3w", f"dyn:{test_id}_true_strain_rate_3w"] if test_id else [])
-
-        _whr1 = self.work_hardening_rate(_tsig1, _ts1)
-        enrich('work_hardening_rate_1w', _whr1,
-               [f"dyn:{test_id}_true_stress_1w", f"dyn:{test_id}_true_strain_1w"] if test_id else [])
-
-        _whr3 = self.work_hardening_rate(_tsig3, _ts3)
-        enrich('work_hardening_rate_3w', _whr3,
-               [f"dyn:{test_id}_true_stress_3w", f"dyn:{test_id}_true_strain_3w"] if test_id else [])
-
-        _il1 = self.instantaneous_length(_s1)
-        enrich('instantaneous_length_1w', _il1,
-               [f"dyn:{test_id}_strain_1w"] if test_id else [])
-
-        _il3 = self.instantaneous_length(_s3)
-        enrich('instantaneous_length_3w', _il3,
-               [f"dyn:{test_id}_strain_3w"] if test_id else [])
-
-        _ia1 = self.instantaneous_area(_s1)
-        enrich('instantaneous_area_1w', _ia1,
-               [f"dyn:{test_id}_strain_1w"] if test_id else [])
-
-        _ia3 = self.instantaneous_area(_s3)
-        enrich('instantaneous_area_3w', _ia3,
-               [f"dyn:{test_id}_strain_3w"] if test_id else [])
-
-        _tae1 = self.total_absorbed_energy(_sed1)
-        enrich('total_absorbed_energy_1w', _tae1,
-               [f"dyn:{test_id}_strain_energy_density_1w"] if test_id else [])
-
-        _tae3 = self.total_absorbed_energy(_sed3)
-        enrich('total_absorbed_energy_3w', _tae3,
-               [f"dyn:{test_id}_strain_energy_density_3w"] if test_id else [])
-
-        # ===== Tier 2: conditional on material properties =====
-        if self.specimen_density is not None:
-            _sea1 = self.specific_energy_absorption(_sed1)
-            enrich('specific_energy_absorption_1w', _sea1,
-                   [f"dyn:{test_id}_strain_energy_density_1w"] if test_id else [])
-
-            _sea3 = self.specific_energy_absorption(_sed3)
-            enrich('specific_energy_absorption_3w', _sea3,
-                   [f"dyn:{test_id}_strain_energy_density_3w"] if test_id else [])
-
-            if self.specimen_specific_heat is not None:
-                _atr1 = self.adiabatic_temp_rise(_sed1)
-                enrich('adiabatic_temp_rise_1w', _atr1,
-                       [f"dyn:{test_id}_strain_energy_density_1w"] if test_id else [])
-
-                _atr3 = self.adiabatic_temp_rise(_sed3)
-                enrich('adiabatic_temp_rise_3w', _atr3,
-                       [f"dyn:{test_id}_strain_energy_density_3w"] if test_id else [])
-
-        return results
+        return enriched
 
     def voltage_to_strain(
         self, voltage_array: np.ndarray, gauge_params: dict
