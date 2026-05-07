@@ -47,26 +47,32 @@ inbound conversion (every numeric input → SI before construction)
 and returns a :class:`QUDTConverter` so the caller can convert
 calculator outputs back to display units after the run.
 
-The time vector is currently treated as ``unit:MilliSEC``
-unconditionally (see :func:`build_calculator` line consuming
-``converter.array_to_si(time_vector, "unit:MilliSEC")``).  An
-ontology-driven lookup of the time series' actual unit, with
-conversion-when-needed, is queued for the Tier-C cleanup commit.
+The ``time_vector`` parameter is interpreted in the unit declared
+via the ``time_unit`` keyword (default ``"unit:MilliSEC"``).  Pass
+the wizard's display unit explicitly when it differs, and the
+builder will route the conversion to SI through ``QUDTConverter``
+without changing the calculator's SI contract.
+
+The ``specimen_data`` payload is a *flat dict keyed by full
+``dyn:`` URI strings* (constructed via the manager's namespace
+``DYN``).  This shape is shared with
+:attr:`SHPBAnalysisState.specimen_data` and the wizard pages that
+populate it.  Distinct from
+:meth:`SpecimenLoader.get_specimen_data`'s nested-bucket return
+shape — the wizard does the URI-keyed flattening upstream.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
 
 from ..core import StressStrainCalculator
-from ....ontology.qudt import QUDTConverter
 from ....ontology.query import extract_numeric_value, extract_uncertainty_value
-from .specimen_loader import SpecimenLoader
 
-# Centralised here so the SHPB-side TTL key prefix is documented once.
-_DYN_NS = "https://dynamat.utep.edu/ontology#"
+if TYPE_CHECKING:
+    from ....ontology.qudt import QUDTConverter
 
 
 def _gauge_params(gauge_dict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -110,16 +116,16 @@ def build_calculator(
     time_vector: np.ndarray,
     ontology_manager,
     is_elastic: bool,
+    time_unit: str = "unit:MilliSEC",
 ) -> Tuple[
     StressStrainCalculator,
     np.ndarray,
     np.ndarray,
     Optional[np.ndarray],
     np.ndarray,
-    QUDTConverter,
+    "QUDTConverter",
 ]:
-    """
-    Construct a :class:`StressStrainCalculator` from wizard state.
+    """Construct a :class:`StressStrainCalculator` from wizard state.
 
     Parameters
     ----------
@@ -135,23 +141,30 @@ def build_calculator(
         ``uncertainties`` dict).
     specimen_data : dict or None
         Specimen properties dict from
-        :attr:`SHPBAnalysisState.specimen_data`. Reads
-        ``dyn:hasOriginalCrossSection``, ``dyn:hasOriginalHeight``,
-        ``dyn:hasMaterial``. Ignored entirely for elastic
-        bar-on-bar calibration tests.
+        :attr:`SHPBAnalysisState.specimen_data`.  Flat-keyed by full
+        ``dyn:`` URI.  Reads ``dyn:hasOriginalCrossSection``,
+        ``dyn:hasOriginalHeight``, ``dyn:hasMaterial``.  Ignored for
+        elastic bar-on-bar calibration tests.
     aligned_pulses : dict
         ``{'incident', 'transmitted', 'reflected'}`` → numpy array.
         ``reflected`` must be present for non-elastic tests; may be
         ``None`` for elastic.
     time_vector : np.ndarray
-        Time vector in ``unit:MilliSEC``. Converted to SEC and
-        returned alongside the calculator.
+        Time samples in the unit declared by *time_unit*.  Converted
+        to SEC inside the builder and returned alongside the
+        calculator.
     ontology_manager : OntologyManager
-        Source of the unit-conversion façade (``domain_queries``)
-        and the QUDT manager.
+        Source of the unit-conversion façade (``domain_queries``),
+        the SHPB-specialised query API (``shpb_queries``), and the
+        QUDT manager.
     is_elastic : bool
         ``True`` for bar-on-bar calibration; specimen + material
         lookups are skipped.
+    time_unit : str, optional
+        QUDT unit URI of *time_vector* — defaults to
+        ``"unit:MilliSEC"``, which matches the wizard's display
+        convention.  Pass an explicit value when the upstream
+        pipeline differs (e.g. ``"unit:MicroSEC"``).
 
     Returns
     -------
@@ -166,8 +179,15 @@ def build_calculator(
         If equipment / specimen / aligned-pulse data is missing or
         malformed for the requested test mode.
     """
+    # Lazy QUDTConverter import — top-level import would close a
+    # cycle through ontology/__init__ → gui chain → results_page →
+    # this module during io's first-time initialisation.
+    from ....ontology.qudt import QUDTConverter
+
     if not equipment:
         raise ValueError("Equipment properties not available")
+
+    DYN = ontology_manager.namespace_manager.DYN
 
     bar_area = extract_numeric_value(
         equipment.get("incident_bar", {}).get("cross_section")
@@ -193,41 +213,44 @@ def build_calculator(
 
     if not is_elastic:
         specimen_area = extract_numeric_value(
-            specimen_data.get(f"{_DYN_NS}hasOriginalCrossSection")
+            specimen_data.get(str(DYN.hasOriginalCrossSection))
         )
         specimen_height = extract_numeric_value(
-            specimen_data.get(f"{_DYN_NS}hasOriginalHeight")
+            specimen_data.get(str(DYN.hasOriginalHeight))
         )
         if not specimen_area or not specimen_height:
             raise ValueError("Missing specimen dimensions")
 
         specimen_area_unc = (
             extract_uncertainty_value(
-                specimen_data.get(f"{_DYN_NS}hasOriginalCrossSection")
+                specimen_data.get(str(DYN.hasOriginalCrossSection))
             )
             or 0.0
         )
         specimen_height_unc = (
             extract_uncertainty_value(
-                specimen_data.get(f"{_DYN_NS}hasOriginalHeight")
+                specimen_data.get(str(DYN.hasOriginalHeight))
             )
             or 0.0
         )
 
-        material_uri = specimen_data.get(f"{_DYN_NS}hasMaterial")
+        material_uri = specimen_data.get(str(DYN.hasMaterial))
         if material_uri:
-            loader = SpecimenLoader(ontology_manager)
-            mat_props = loader.get_multiple_properties(
-                material_uri, ["hasDensity", "hasSpecificHeat"]
+            mat_props = ontology_manager.shpb_queries.get_specimen_material_properties(
+                material_uri
             )
             specimen_density = mat_props.get("hasDensity")
             specimen_cp = mat_props.get("hasSpecificHeat")
             if specimen_density is not None:
-                unc = loader.get_property_uncertainty(material_uri, "hasDensity")
+                unc = ontology_manager.shpb_queries.get_property_uncertainty(
+                    material_uri, "hasDensity"
+                )
                 if unc is not None:
                     specimen_density_unc = unc
             if specimen_cp is not None:
-                unc = loader.get_property_uncertainty(material_uri, "hasSpecificHeat")
+                unc = ontology_manager.shpb_queries.get_property_uncertainty(
+                    material_uri, "hasSpecificHeat"
+                )
                 if unc is not None:
                     specimen_cp_unc = unc
 
@@ -313,5 +336,5 @@ def build_calculator(
         specimen_specific_heat_uncertainty=cp_unc_si,
     )
 
-    time_si = converter.array_to_si(time_vector, "unit:MilliSEC")
+    time_si = converter.array_to_si(time_vector, time_unit)
     return calculator, incident, transmitted, reflected, time_si, converter
