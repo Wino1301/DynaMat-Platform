@@ -39,6 +39,19 @@ Related Modules
   vector and the returned converter handle
 - :mod:`dynamat.gui.widgets.analysis.shpb.pages.results_page` —
   primary consumer
+
+Notes
+-----
+The calculator operates in SI; this builder owns the unit-aware
+inbound conversion (every numeric input → SI before construction)
+and returns a :class:`QUDTConverter` so the caller can convert
+calculator outputs back to display units after the run.
+
+The time vector is currently treated as ``unit:MilliSEC``
+unconditionally (see :func:`build_calculator` line consuming
+``converter.array_to_si(time_vector, "unit:MilliSEC")``).  An
+ontology-driven lookup of the time series' actual unit, with
+conversion-when-needed, is queued for the Tier-C cleanup commit.
 """
 
 from __future__ import annotations
@@ -57,9 +70,28 @@ _DYN_NS = "https://dynamat.utep.edu/ontology#"
 
 
 def _gauge_params(gauge_dict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Return the calculator's gauge-params dict or ``None`` when the
-    gauge factor is missing — that's the caller's signal to skip
-    voltage-input mode for the bar."""
+    """Return the calculator's gauge-params dict or ``None`` when missing.
+
+    Renames the wizard-state field names (``gauge_resistance`` /
+    ``calibration_voltage`` / ``calibration_resistance``) to the
+    calculator's internal names (``gauge_res`` / ``cal_voltage`` /
+    ``cal_resistance``).  ``None`` return is the caller's signal to
+    skip voltage-input mode for the corresponding bar.
+
+    Parameters
+    ----------
+    gauge_dict : dict
+        Gauge-properties dict from the wizard's analysis state.
+
+    Returns
+    -------
+    dict or None
+        Renamed sub-dict suitable for passing to
+        :class:`StressStrainCalculator`'s
+        ``incident_reflected_gauge_params`` /
+        ``transmitted_gauge_params`` kwargs.  ``None`` when
+        ``gauge_factor`` is missing or falsy.
+    """
     if not gauge_dict.get("gauge_factor"):
         return None
     return {
