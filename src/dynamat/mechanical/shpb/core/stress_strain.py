@@ -13,17 +13,22 @@ relations.  Two entry points:
   density, work-hardening rate, instantaneous geometry, plus
   Tier-2 thermal quantities when material props are supplied).
   Notebook-friendly path — no ontology coupling.
-- :meth:`StressStrainCalculator.calculate_enriched` — production
-  path used by the SHPB wizard; returns each series with
-  ``series_type`` / ``unit`` / ``quantity_kind`` / ``derived_from``
-  metadata pulled from ``SERIES_METADATA``.  Provenance is inherent
-  from each helper's input arguments — no external derivation map
-  needed.
+- :meth:`StressStrainCalculator.calculate_enriched` — RDF-aware
+  wrapper.  Calls :meth:`calculate` for the formulas, then walks
+  the result dict to attach ``series_type`` / ``unit`` /
+  ``quantity_kind`` / ``derived_from`` metadata pulled from
+  :attr:`SERIES_METADATA` and resolved through the class-level
+  :attr:`_PROVENANCE_RULES` table.  Suitable for callers that need
+  to write the calculator output back to RDF (the wizard's results
+  page consumes :meth:`calculate` directly today; the enriched form
+  is available for any consumer that wants the per-series
+  annotations).
 
 Both entry points share the same per-method analytical helpers
 (``particle_velocity_1w``, ``stress_3w``, ``power_density``, etc.)
-so the formulas live in one place and any sign / unit fix
-propagates to both paths.
+so the formulas live in one place — :meth:`calculate` orchestrates
+them; :meth:`calculate_enriched` wraps :meth:`calculate`.  Any sign
+/ unit fix to a helper propagates to both paths automatically.
 
 SI-in / SI-out: every numeric input must be in SI base units (m,
 m/s, Pa, kg/m³, J/(kg·K)).  Outputs are likewise SI.  Callers that
@@ -98,10 +103,18 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Dict, Optional
 
 import numpy as np
 from scipy.integrate import cumulative_trapezoid
+
+# Single source of truth for the Taylor-Quinney plastic-work-to-heat
+# fraction.  Lives in `metrics.thresholds` because the metrics layer
+# also references it (see stage_6_sanity.calculate_adiabatic_temperature_rise);
+# importing here keeps the calculator default and the metric default in
+# lockstep.  thresholds.py is pure-constants with no imports, so the
+# import direction here (core -> metrics) does not introduce a cycle.
+from ..metrics.thresholds import TAYLOR_QUINNEY_BETA
+
 logger = logging.getLogger(__name__)
 
 
@@ -278,22 +291,22 @@ class StressStrainCalculator:
         bar_area: float,
         bar_wave_speed: float,
         bar_elastic_modulus: float,
-        specimen_area: Optional[float] = None,
-        specimen_height: Optional[float] = None,
+        specimen_area: float | None = None,
+        specimen_height: float | None = None,
         strain_scale_factor: float = 1e4,
         use_voltage_input: bool = False,
-        incident_reflected_gauge_params: dict = None,
-        transmitted_gauge_params: dict = None,
-        incident_reflected_gauge_uncertainties: Optional[dict] = None,
-        transmitted_gauge_uncertainties: Optional[dict] = None,
+        incident_reflected_gauge_params: dict | None = None,
+        transmitted_gauge_params: dict | None = None,
+        incident_reflected_gauge_uncertainties: dict | None = None,
+        transmitted_gauge_uncertainties: dict | None = None,
         bar_area_uncertainty: float = 0.0,
         bar_elastic_modulus_uncertainty: float = 0.0,
         bar_wave_speed_uncertainty: float = 0.0,
         specimen_area_uncertainty: float = 0.0,
         specimen_height_uncertainty: float = 0.0,
-        specimen_density: Optional[float] = None,
-        specimen_specific_heat: Optional[float] = None,
-        taylor_quinney_coefficient: float = 0.9,
+        specimen_density: float | None = None,
+        specimen_specific_heat: float | None = None,
+        taylor_quinney_coefficient: float = TAYLOR_QUINNEY_BETA,
         specimen_density_uncertainty: float = 0.0,
         specimen_specific_heat_uncertainty: float = 0.0,
     ):
@@ -372,8 +385,8 @@ class StressStrainCalculator:
 
     @staticmethod
     def _compute_gauge_conversion_rel_uncertainty(
-        params: Optional[dict],
-        uncertainties: Optional[dict],
+        params: dict | None,
+        uncertainties: dict | None,
     ) -> float:
         """Compute relative uncertainty of the voltage-to-strain conversion factor.
 
@@ -437,9 +450,9 @@ class StressStrainCalculator:
         self,
         incident: np.ndarray,
         transmitted: np.ndarray,
-        reflected: Optional[np.ndarray],
+        reflected: np.ndarray | None,
         time_vector: np.ndarray
-    ) -> Dict[str, np.ndarray]:
+    ) -> dict[str, np.ndarray]:
         """Calculate stress-strain curves from aligned pulses.
 
         For standard specimen tests (reflected is not None), computes 1-wave
@@ -462,7 +475,7 @@ class StressStrainCalculator:
 
         Returns
         -------
-        Dict[str, np.ndarray]
+        dict[str, np.ndarray]
             Dictionary containing calculated series.  Keys present
             depend on whether the reflected pulse and specimen
             dimensions are available — see Notes for the conditional
@@ -1054,14 +1067,14 @@ class StressStrainCalculator:
         self,
         incident: np.ndarray,
         transmitted: np.ndarray,
-        reflected: Optional[np.ndarray],
+        reflected: np.ndarray | None,
         time_vector: np.ndarray,
         incident_uri: str = None,
         transmitted_uri: str = None,
         reflected_uri: str = None,
         time_uri: str = None,
         test_id: str = None,
-    ) -> Dict[str, Dict]:
+    ) -> dict[str, dict]:
         """Calculate all series with per-series ontology metadata + provenance.
 
         Wraps :meth:`calculate` (so the formulas come from the
@@ -1099,7 +1112,7 @@ class StressStrainCalculator:
 
         Returns
         -------
-        Dict[str, Dict]
+        dict[str, dict]
             Per-series metadata dicts:
             ``{key: {'data': np.ndarray, 'series_type': str,
             'unit': str, 'quantity_kind': str, 'analysis_method': str,
@@ -1139,7 +1152,7 @@ class StressStrainCalculator:
             (lambda name: f"dyn:{test_id}_{name}") if test_id else (lambda name: None)
         )
 
-        enriched: Dict[str, Dict] = {}
+        enriched: dict[str, dict] = {}
         for key, data in base_results.items():
             # Skip scalar fields (relative_uncertainty_*, gauge_conversion_rel_uncertainty).
             if not hasattr(data, '__len__'):
