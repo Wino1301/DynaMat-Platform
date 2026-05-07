@@ -7,10 +7,12 @@ Assembles the RDF graph fragment that represents the calculator's
 output series — one ``dyn:AnalysisFile`` for the processed CSV, the
 four windowed ``dyn:DataSeries`` (time / incident / transmitted /
 reflected), and one processed ``dyn:DataSeries`` per calculator
-output column. Series metadata (series-type URI, unit, quantity
-kind, derivation map, uncertainty key map) comes from
-``mechanical.shpb.io.series_config``; gauge / raw / file-context
-linkage comes from the wizard state passed in by the caller.
+output column.  Per-series metadata (series-type URI, unit,
+quantity kind) comes from ``mechanical.shpb.io.series_config``;
+provenance (raw-pulse derivation + uncertainty-channel selection)
+comes from ``mechanical.shpb.core.stress_strain.SHPB_PROVENANCE_RULES``
+via :func:`walk_to_pulses`; gauge / raw / file-context linkage
+comes from the wizard state passed in by the caller.
 
 Pure I/O — no Qt, no state mutation. The caller (typically the
 results page) consumes the returned ``(graph, processed_file_uri,
@@ -52,7 +54,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional, Tuple
 
-from rdflib import Graph, Literal, Namespace, URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF, XSD
 
 from ....gui.parsers import rdf_core
@@ -64,22 +66,46 @@ from .series_config import (
 
 logger = logging.getLogger(__name__)
 
-_DYN_NS = "https://dynamat.utep.edu/ontology#"
-_QUDT_SCHEMA_NS = "http://qudt.org/schema/qudt/"
-
 
 def _add_data_series(
-    g: Graph, writer, form_data: Dict[str, Any], meta: Dict[str, Any], instance_id: str
+    g: Graph,
+    writer,
+    form_data: Dict[str, Any],
+    meta: Dict[str, Any],
+    instance_id: str,
 ) -> URIRef:
     """Create a DataSeries instance and declare its SeriesType.
 
-    Wraps ``writer.create_single_instance`` and adds the second
-    ``rdf:type dyn:DataSeries`` plus the SeriesType declaration
-    needed for SHACL validation.
+    Wraps ``writer.create_single_instance`` and adds two SHACL-
+    required triples that the form-driven path doesn't emit:
+    ``<ref> rdf:type dyn:DataSeries`` (so the instance counts as a
+    DataSeries even though its primary type is ``dyn:ProcessedData``)
+    and ``<series_type> rdf:type dyn:SeriesType`` (typing for the
+    series-type individual itself).
+
+    Parameters
+    ----------
+    g : rdflib.Graph
+        Target graph to populate.
+    writer : InstanceWriter
+        Writer providing ``create_single_instance`` and the
+        ``ns_manager`` used for URI resolution.
+    form_data : dict
+        Field-keyed dict of triples to add via the form-driven path.
+    meta : dict
+        Series-type metadata; ``meta['series_type']`` must be the
+        full URI of the ``dyn:SeriesType`` individual.
+    instance_id : str
+        Local-name suffix for the new ``dyn:ProcessedData`` instance.
+
+    Returns
+    -------
+    URIRef
+        The new instance's URI.
     """
-    DYN = Namespace(_DYN_NS)
+    DYN = writer.ns_manager.DYN
     ref = writer.create_single_instance(
-        g, form_data, f"{_DYN_NS}ProcessedData", instance_id
+        g, form_data, str(DYN.ProcessedData), instance_id
     )
     g.add((ref, RDF.type, DYN.DataSeries))
     g.add((URIRef(meta["series_type"]), RDF.type, DYN.SeriesType))
@@ -141,10 +167,11 @@ def build_series_graph(
         raise ValueError("Calculation results not available")
 
     ontology_manager = instance_writer.ontology
-    DYN = Namespace(_DYN_NS)
-    QUDT = Namespace(_QUDT_SCHEMA_NS)
+    ns = instance_writer.ns_manager
+    DYN = ns.DYN
+    QUDT = ns.QUDT
     g = Graph()
-    rdf_core.setup_namespaces(g, instance_writer.ns_manager)
+    rdf_core.setup_namespaces(g, ns)
 
     csv_col_lookup = {
         k: idx
@@ -156,13 +183,13 @@ def build_series_graph(
 
     # ---- Processed AnalysisFile ----
     processed_file_form = {
-        f"{_DYN_NS}hasFilePath": "processed_results.csv",
-        f"{_DYN_NS}hasFileFormat": "csv",
-        f"{_DYN_NS}hasDataPointCount": n_points,
-        f"{_DYN_NS}hasColumnCount": len(results),
+        str(DYN.hasFilePath): "processed_results.csv",
+        str(DYN.hasFileFormat): "csv",
+        str(DYN.hasDataPointCount): n_points,
+        str(DYN.hasColumnCount): len(results),
     }
     processed_file_ref = instance_writer.create_single_instance(
-        g, processed_file_form, f"{_DYN_NS}AnalysisFile", f"{test_id}_processed_csv"
+        g, processed_file_form, str(DYN.AnalysisFile), f"{test_id}_processed_csv"
     )
     processed_file_uri = str(processed_file_ref)
 
@@ -187,26 +214,26 @@ def build_series_graph(
         raw_uri = raw_series_uris.get(raw_source) if raw_source else None
 
         form_data: Dict[str, Any] = {
-            f"{_DYN_NS}hasSeriesType": meta["series_type"],
-            f"{_DYN_NS}hasColumnName": series_name,
-            f"{_DYN_NS}hasLegendName": meta["legend_name"],
-            f"{_DYN_NS}hasDataFile": str(processed_file_ref),
-            f"{_DYN_NS}hasDataPointCount": n_points,
-            f"{_DYN_NS}hasProcessingMethod": "Pulse windowing and segmentation",
-            f"{_DYN_NS}hasFilterApplied": False,
+            str(DYN.hasSeriesType): meta["series_type"],
+            str(DYN.hasColumnName): series_name,
+            str(DYN.hasLegendName): meta["legend_name"],
+            str(DYN.hasDataFile): str(processed_file_ref),
+            str(DYN.hasDataPointCount): n_points,
+            str(DYN.hasProcessingMethod): "Pulse windowing and segmentation",
+            str(DYN.hasFilterApplied): False,
         }
         if meta.get("unit"):
-            form_data[f"{_DYN_NS}hasSeriesUnit"] = meta["unit"]
+            form_data[str(DYN.hasSeriesUnit)] = meta["unit"]
         if meta.get("quantity_kind"):
-            form_data[f"{_DYN_NS}hasQuantityKind"] = meta["quantity_kind"]
+            form_data[str(DYN.hasQuantityKind)] = meta["quantity_kind"]
         if raw_uri:
-            form_data[f"{_DYN_NS}derivedFrom"] = raw_uri
+            form_data[str(DYN.derivedFrom)] = raw_uri
 
         gauge_uri = gauge_for_windowed.get(series_name)
         if gauge_uri and meta.get("requires_gauge"):
-            form_data[f"{_DYN_NS}measuredBy"] = gauge_uri
+            form_data[str(DYN.measuredBy)] = gauge_uri
 
-        form_data[f"{_DYN_NS}hasColumnIndex"] = csv_col_lookup.get(series_name, 0)
+        form_data[str(DYN.hasColumnIndex)] = csv_col_lookup.get(series_name, 0)
 
         ref = _add_data_series(
             g, instance_writer, form_data, meta, f"{test_id}_{series_name}"
@@ -244,27 +271,27 @@ def build_series_graph(
                     derived_uris.append(windowed_uris[w_key])
 
         form_data: Dict[str, Any] = {
-            f"{_DYN_NS}hasSeriesType": meta["series_type"],
-            f"{_DYN_NS}hasLegendName": meta["legend_name"],
-            f"{_DYN_NS}hasColumnName": col_name,
-            f"{_DYN_NS}hasDataFile": str(processed_file_ref),
-            f"{_DYN_NS}hasDataPointCount": len(data_array),
-            f"{_DYN_NS}hasProcessingMethod": "SHPB stress-strain calculation",
-            f"{_DYN_NS}hasFilterApplied": False,
+            str(DYN.hasSeriesType): meta["series_type"],
+            str(DYN.hasLegendName): meta["legend_name"],
+            str(DYN.hasColumnName): col_name,
+            str(DYN.hasDataFile): str(processed_file_ref),
+            str(DYN.hasDataPointCount): len(data_array),
+            str(DYN.hasProcessingMethod): "SHPB stress-strain calculation",
+            str(DYN.hasFilterApplied): False,
         }
         if meta.get("unit"):
-            form_data[f"{_DYN_NS}hasSeriesUnit"] = meta["unit"]
+            form_data[str(DYN.hasSeriesUnit)] = meta["unit"]
         if meta.get("quantity_kind"):
-            form_data[f"{_DYN_NS}hasQuantityKind"] = meta["quantity_kind"]
+            form_data[str(DYN.hasQuantityKind)] = meta["quantity_kind"]
         if method:
-            form_data[f"{_DYN_NS}hasAnalysisMethod"] = method
+            form_data[str(DYN.hasAnalysisMethod)] = method
 
         if len(derived_uris) == 1:
-            form_data[f"{_DYN_NS}derivedFrom"] = derived_uris[0]
+            form_data[str(DYN.derivedFrom)] = derived_uris[0]
         elif len(derived_uris) > 1:
-            form_data[f"{_DYN_NS}derivedFrom"] = derived_uris
+            form_data[str(DYN.derivedFrom)] = derived_uris
 
-        form_data[f"{_DYN_NS}hasColumnIndex"] = csv_col_lookup.get(col_name, 0)
+        form_data[str(DYN.hasColumnIndex)] = csv_col_lookup.get(col_name, 0)
 
         ref = _add_data_series(
             g, instance_writer, form_data, meta, f"{test_id}_{col_name}"
