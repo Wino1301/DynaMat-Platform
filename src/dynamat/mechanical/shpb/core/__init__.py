@@ -43,8 +43,8 @@ alignment / pulse-characteristic parameters are stored on
 ``dyn:PulseDetectionParams`` / ``dyn:AlignmentParams`` /
 ``dyn:SegmentationParams`` instances by the wizard pages, and
 calculator outputs map onto ``dyn:SeriesType`` individuals via
-:attr:`dynamat.mechanical.shpb.io.series_config.SERIES_METADATA` —
-this layer never resolves any of those URIs itself.
+:func:`dynamat.mechanical.shpb.io.series_config.get_series_metadata`
+— this layer never resolves any of those URIs itself.
 
 Related Modules
 ---------------

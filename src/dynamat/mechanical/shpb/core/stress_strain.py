@@ -24,11 +24,14 @@ single derived quantity in isolation.
 
 The module-level :data:`SHPB_PROVENANCE_RULES` table documents the
 chain-of-derivation for every output key (raw pulses + intermediate
-series).  It is reference data not yet consumed by any in-tree code;
-the planned SHPB I/O pass will route series-RDF assembly through it
-to supersede the partial coverage currently split across
-``SHPB_DERIVATION_MAP`` and ``UNCERTAINTY_KEY_MAP`` in
-``mechanical/shpb/io/series_config.py``.
+series).  Each entry is a :class:`ProvenanceRule` dataclass carrying
+``kind`` / ``sources`` / ``unc_channel`` — single source of truth for
+both the raw-pulse derivation graph and the relative-uncertainty
+channel selection.  Consumed by
+:func:`dynamat.mechanical.shpb.io.results_graph_builder.build_series_graph`
+via :func:`walk_to_pulses` to attach ``dyn:derivedFrom`` triples and
+``qudt:relativeStandardUncertainty`` literals on processed
+``dyn:DataSeries`` instances.
 
 SI-in / SI-out: every numeric input must be in SI base units (m,
 m/s, Pa, kg/m³, J/(kg·K)).  Outputs are likewise SI.  Callers that
@@ -57,7 +60,7 @@ Ontology Terms
 --------------
 None directly read or written.  Every output series corresponds to
 a ``dyn:SeriesType`` individual in the ontology and is annotated
-through :attr:`dynamat.mechanical.shpb.io.series_config.SERIES_METADATA`
+through :func:`dynamat.mechanical.shpb.io.series_config.get_series_metadata`
 when the wizard's results page consumes the calculator output —
 this module never resolves those URIs itself.  Relevant series
 types include ``dyn:Stress`` / ``dyn:TrueStress`` / ``dyn:Strain``
@@ -77,12 +80,11 @@ Related Modules
   the wizard's analysis state to a configured
   :class:`StressStrainCalculator` (handles the SI round-trip and
   uncertainty plumbing).
-- :mod:`dynamat.mechanical.shpb.io.series_config` —
-  ``SERIES_METADATA`` (loaded from the ontology) consumed by the
-  results-page SI roundtrip and by ``results_graph_builder`` for
-  per-series ontology annotations.  Will eventually consume
-  :data:`SHPB_PROVENANCE_RULES` to consolidate the partial
-  provenance maps it currently hosts.
+- :mod:`dynamat.mechanical.shpb.io.series_config` — supplies the
+  per-series ontology metadata loaders (``get_series_metadata`` /
+  ``get_windowed_series_metadata``) consumed by the results-page SI
+  roundtrip and by ``results_graph_builder`` for per-series
+  annotations.
 - :mod:`dynamat.mechanical.shpb.io.results_graph_builder` —
   consumes :meth:`calculate` output (via the wizard's
   results page) to build the ``dyn:DataSeries`` RDF graph with
@@ -392,12 +394,13 @@ class StressStrainCalculator:
     dynamat.mechanical.shpb.io.calculator_builder.build_calculator :
         Constructs an instance from the wizard's analysis state
         with the SI / display-unit round-trip already plumbed.
-    dynamat.mechanical.shpb.io.series_config.SERIES_METADATA :
+    dynamat.mechanical.shpb.io.series_config.get_series_metadata :
         Per-series ontology metadata consumed by
         ``results_graph_builder`` for the RDF assembly.
     SHPB_PROVENANCE_RULES :
-        Module-level reference table documenting the chain-of-
-        derivation for every output key.
+        Module-level chain-of-derivation table consumed by
+        ``results_graph_builder`` for ``dyn:derivedFrom`` and
+        ``qudt:relativeStandardUncertainty`` triples.
 
     Notes
     -----
