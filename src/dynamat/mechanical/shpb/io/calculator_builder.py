@@ -69,7 +69,6 @@ from typing import Any, Dict, Optional, Tuple, TYPE_CHECKING
 import numpy as np
 
 from ..core import StressStrainCalculator
-from ....ontology.query import extract_numeric_value, extract_uncertainty_value
 
 if TYPE_CHECKING:
     from ....ontology.qudt import QUDTConverter
@@ -179,10 +178,11 @@ def build_calculator(
         If equipment / specimen / aligned-pulse data is missing or
         malformed for the requested test mode.
     """
-    # Lazy QUDTConverter import — top-level import would close a
-    # cycle through ontology/__init__ → gui chain → results_page →
-    # this module during io's first-time initialisation.
+    # Lazy ontology imports — top-level import would close a cycle
+    # through ontology/__init__ → gui chain → results_page → this
+    # module during io's first-time initialisation.
     from ....ontology.qudt import QUDTConverter
+    from ....ontology.query import extract_numeric_value, extract_uncertainty_value
 
     if not equipment:
         raise ValueError("Equipment properties not available")

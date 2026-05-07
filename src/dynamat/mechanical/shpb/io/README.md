@@ -1,207 +1,100 @@
-# SHPB IO Module
+# dynamat.mechanical.shpb.io
 
-This module provides RDF data extraction and test ingestion functionality for Split Hopkinson Pressure Bar (SHPB) testing. It handles the complete workflow from raw oscilloscope data to semantically annotated RDF/TTL files.
+Bridges between raw CSV / RDF and the SHPB analysis pipeline. Five modules: validate raw signals on the way in, query specimens + equipment from the ontology, build the stress-strain calculator from wizard state, and write the calculator's outputs back as RDF.
 
-## Architecture Overview
+## Role
 
-```
-+-------------------+     +-------------------+     +-------------------+
-|  CSVDataHandler   |     |  SpecimenLoader   |     | DataSeriesBuilder |
-| (Data Validation) |     | (RDF graph query) |     | (DataFrame→RDF)   |
-+-------------------+     +-------------------+     +-------------------+
-                                   |
-                                   v
-         +------------------------------------------------+
-         |              Supporting Modules                 |
-         +------------------------------------------------+
-         | - rdf_helpers (type conversion utilities)       |
-         | - series_config (SERIES_METADATA constant)      |
-         | - (see shpb/metrics/ for DQV validity)          |
-         +------------------------------------------------+
-```
+Five-module package wiring the SHPB pipeline to its inputs and outputs:
 
-Test TTL export is handled by the SHPB GUI wizard pages
-(`export_page.py`, `raw_data_page.py`, `results_page.py`) which use
-`InstanceWriter` from `gui.parsers` directly.
+- `csv_data_handler.py` — raw-signal DataFrame validation + canonical CSV writes.
+- `specimen_loader.py` — specimen file ingestion + filtered discovery; equipment-individual property reads delegate to `SHPBDomainQueries`.
+- `series_config.py` — ontology-backed series metadata loaders (`get_series_metadata` / `get_windowed_series_metadata`) with per-manager cache that invalidates on `OntologyManager.reload_count`.
+- `calculator_builder.py` — assembles a configured `StressStrainCalculator` from `SHPBAnalysisState`, doing the SI roundtrip on every numeric input.
+- `results_graph_builder.py` — emits the windowed + processed `dyn:DataSeries` RDF graph from calculator outputs, with `dyn:derivedFrom` / `qudt:relativeStandardUncertainty` provenance from `SHPB_PROVENANCE_RULES`.
 
-## Module Exports
+## Ontology Terms
+
+Bound by the consumer modules:
+
+- `dyn:Specimen` (root for `find_specimens` filtering)
+- `dyn:hasMaterial` / `dyn:hasShape` / `dyn:hasStructure` / `dyn:hasSpecimenID` / `dyn:hasMaterialName` (specimen filtering + categorisation)
+- `dyn:hasOriginal{CrossSection,Height,Diameter}` / `dyn:hasMaterial` (calculator inputs)
+- `dyn:hasDensity` / `dyn:hasSpecificHeat` (material thermal lookups via `SHPBDomainQueries`)
+- `dyn:DataSeries` (subclass `dyn:ProcessedData`) / `dyn:AnalysisFile` (output instances)
+- `dyn:hasSeriesType` / `dyn:hasSeriesUnit` / `dyn:hasQuantityKind` / `dyn:hasAnalysisMethod` / `dyn:hasColumnIndex` / `dyn:hasColumnName` (per-series annotations)
+- `dyn:derivedFrom` / `dyn:measuredBy` (provenance triples)
+- `qudt:relativeStandardUncertainty` (uncertainty triple on processed series)
+- `qudt:numericValue` / `qudt:standardUncertainty` (QV BNode unwrap)
+
+## Public API
+
+| Symbol | Purpose |
+|---|---|
+| `CSVDataHandler` | Validate + save raw-signal DataFrames (`time`/`incident`/`transmitted` columns). |
+| `SpecimenLoader` | Specimen TTL ingestion; filtered specimen discovery (`find_specimens`); flat-bucket specimen reads (`get_specimen_data`); generic equipment-individual property reads (delegating to `SHPBDomainQueries`). |
+| `build_calculator(*, equipment, specimen_data, aligned_pulses, time_vector, ontology_manager, is_elastic, time_unit='unit:MilliSEC')` | Build a configured `StressStrainCalculator` from wizard state with SI conversion of every numeric input. Returns the calculator, the SI-converted pulses + time, and the `QUDTConverter` for the outbound roundtrip. |
+| `build_series_graph(*, results, test_id, is_elastic, gauge_mapping, raw_series_uris, instance_writer)` | Emit the windowed + processed `dyn:DataSeries` graph with provenance + uncertainty triples. |
+
+`series_config.get_series_metadata(om)` / `get_windowed_series_metadata(om)` are also importable for callers that need the raw ontology-backed metadata dicts directly.
+
+## Usage
 
 ```python
+from dynamat.ontology import OntologyManager
 from dynamat.mechanical.shpb.io import (
-    # Core classes
-    SpecimenLoader,
-    CSVDataHandler,
-
-    # Helper functions
-    ensure_typed_literal,
-    apply_type_conversion_to_dict,
-
-    # Series metadata
-    SERIES_METADATA,
-    DataSeriesBuilder,
+    CSVDataHandler, SpecimenLoader,
+    build_calculator, build_series_graph,
 )
-```
 
----
-
-## Classes
-
-### CSVDataHandler
-
-Validates and saves pandas DataFrames containing SHPB raw signal data.
-
-**Key Features:**
-- Validates required columns (`time`, `incident`, `transmitted`)
-- Checks data types, NaN/Inf values, and monotonic time
-- Calculates sampling rate from time column
-- Saves to CSV with proper encoding
-
-**Example:**
-
-```python
-import pandas as pd
-from dynamat.mechanical.shpb.io import CSVDataHandler
-
-df = pd.DataFrame({
-    'time': [0.0, 1e-6, 2e-6, 3e-6],
-    'incident': [0.0, 0.1, 0.3, 0.5],
-    'transmitted': [0.0, 0.0, 0.05, 0.15]
-})
-
-handler = CSVDataHandler(df)
+# 1. Validate + save raw CSV
+handler = CSVDataHandler(raw_df)
 handler.validate_structure()
+handler.save_to_csv(output_path)
 
-print(f"Sampling rate: {handler.detect_sampling_rate():.0f} Hz")
-handler.save_to_csv(Path('output/raw_signals.csv'))
-```
+# 2. Load specimens + find one
+om = OntologyManager()
+loader = SpecimenLoader(om)
+loader.load_specimen_files()
+specimens = loader.find_specimens(material_name='dyn:A356')
 
----
+# 3. Build calculator from wizard state
+calc, inc, trs, ref, time_si, conv = build_calculator(
+    equipment=state.equipment_properties,
+    specimen_data=state.specimen_data,
+    aligned_pulses=state.aligned_pulses,
+    time_vector=state.time_vector,
+    ontology_manager=om,
+    is_elastic=state.is_elastic,
+)
+results = calc.calculate(inc, trs, ref, time_si)
 
-### SpecimenLoader
-
-High-level interface for loading and querying specimen data from RDF graphs.
-
-**Example:**
-
-```python
-from dynamat.ontology import OntologyManager
-from dynamat.mechanical.shpb.io import SpecimenLoader
-
-manager = OntologyManager()
-loader = SpecimenLoader(manager)
-
-count = loader.load_specimen_files()
-specimens = loader.find_specimens(material_name='A356')
-
-# Get detailed specimen data
-specimen_data = loader.get_specimen_data(specimens[0]['uri'])
-
-# Query individual equipment properties
-bar_length = loader.get_individual_property('dyn:IncidentBar_C350_8ft_0375in', 'hasLength')
-gauge_props = loader.get_multiple_properties(
-    'dyn:StrainGauge_SHPB_001',
-    ['hasGaugeFactor', 'hasGaugeResistance', 'hasDistanceFromSpecimen']
+# 4. Emit RDF graph for the calculator outputs
+graph, file_uri, windowed_uris, processed_uris = build_series_graph(
+    results=results,
+    test_id=state.test_id,
+    is_elastic=state.is_elastic,
+    gauge_mapping=state.gauge_mapping,
+    raw_series_uris=state.raw_series_uris,
+    instance_writer=instance_writer,
 )
 ```
 
----
+## Dependencies
 
-### Contextual Validity (DQV Metrics)
+- `mechanical.shpb.core` — `StressStrainCalculator`, `SHPB_PROVENANCE_RULES`, `walk_to_pulses`.
+- `ontology.query.shpb_domain_queries` — `SHPBDomainQueries` is the single source of truth for SHPB-domain property reads (bar / specimen / material / gauge); `SpecimenLoader`'s equipment-property methods are delegators.
+- `ontology.qudt` — `QUDTConverter` for unit conversion (lazy-imported in `build_calculator` / `build_series_graph` to keep the cold-start cycle-free).
+- `gui.parsers.rdf_core` — `setup_namespaces` + the writer plumbing used by `build_series_graph` (lazy-imported for the same reason).
 
-The contextual validity system lives in `dynamat.mechanical.shpb.metrics` and evaluates 29 DQV-compliant metrics across 8 stages.
+## Notes
 
-```python
-from dynamat.mechanical.shpb.metrics import evaluate_all
+- **Cycle-free cold imports.** `ontology/__init__.py` eagerly loads the gui chain (a longstanding convenience re-export), and the SHPB wizard pages import back from this package, so any synchronous `from ....ontology...` or `from ....gui.parsers...` at the top of the io modules closes a cycle. `calculator_builder.build_calculator` and `results_graph_builder.build_series_graph` defer those imports inside the function bodies.
+- **SI in, display out.** `build_calculator` converts every numeric input to SI before constructing the calculator and returns the `QUDTConverter` so the caller can convert calculator outputs back to display units. The calculator itself operates strictly in SI.
+- **Provenance via `SHPB_PROVENANCE_RULES`.** `build_series_graph` resolves `dyn:derivedFrom` triples by walking the canonical chain-of-derivation table to its raw-pulse ancestors via `walk_to_pulses`, and looks up `qudt:relativeStandardUncertainty` keys via the rule's `unc_channel` field. Output RDF is bit-identical to the previous flattened-map era.
+- **`SpecimenLoader.find_specimens` SPARQL injection caveat.** Filter values are interpolated directly into the query string. Inputs must be trusted (typically driven by GUI selectors). Hardening to `initBindings` is queued under the project-wide f-string parameterisation pass.
 
-result = evaluate_all(raw_signals=..., time=..., ...)
-print(f"Critical failure: {result.critical_failure}")
-print(f"Stages completed: {result.evaluation_stages_completed}")
-print(f"Fitness: {result.fitness_annotations}")
-```
+## See Also
 
----
-
-### DataSeriesBuilder
-
-Builds DataSeries instances from DataFrames using SERIES_METADATA configuration.
-
-```python
-from dynamat.mechanical.shpb.io import DataSeriesBuilder, SERIES_METADATA
-
-# Series metadata is loaded from ontology with hardcoded fallback
-stress_meta = SERIES_METADATA['stress_1w']
-print(f"Unit: {stress_meta['unit']}")
-print(f"Quantity kind: {stress_meta['quantity_kind']}")
-```
-
----
-
-### RDF Helper Functions
-
-Utilities for converting Python types to RDF Literals with explicit XSD datatypes.
-
-```python
-from dynamat.mechanical.shpb.io import ensure_typed_literal, apply_type_conversion_to_dict
-
-literal = ensure_typed_literal(25000)    # Literal(25000, datatype=XSD.integer)
-literal = ensure_typed_literal(0.35)     # Literal(0.35, datatype=XSD.double)
-literal = ensure_typed_literal(True)     # Literal(True, datatype=XSD.boolean)
-
-# Batch conversion
-form_dict = {'dyn:hasStartIndex': 7079, 'dyn:hasThreshold': 0.05}
-typed_form = apply_type_conversion_to_dict(form_dict)
-```
-
-**QuantityValue extraction:**
-
-```python
-from dynamat.mechanical.shpb.io.rdf_helpers import extract_numeric_value
-
-# Handles both QuantityValue dicts and raw scalars
-height = extract_numeric_value({'value': 6.35, 'unit': 'unit:MilliM'})  # -> 6.35
-height = extract_numeric_value(6.35)  # -> 6.35
-```
-
----
-
-## SERIES_METADATA Configuration
-
-The `SERIES_METADATA` constant provides metadata for all DataSeries types, loaded from the ontology with fallback to hardcoded values.
-
-**Available Series Types:**
-
-| Column Name | Series Type | Unit | Quantity Kind |
-|-------------|-------------|------|---------------|
-| `time` | Time | ms | Time |
-| `incident` | IncidentPulse | V | Voltage |
-| `transmitted` | TransmittedPulse | V | Voltage |
-| `strain_1w` | Strain | - | Dimensionless |
-| `stress_1w` | Stress | MPa | Stress |
-| `strain_rate_1w` | StrainRate | 1/s | StrainRate |
-| `true_strain_1w` | TrueStrain | - | Dimensionless |
-| `true_stress_1w` | TrueStress | MPa | Stress |
-| (3-wave variants) | ... | ... | ... |
-
----
-
-## Typical Workflow
-
-```python
-from dynamat.ontology import OntologyManager
-from dynamat.mechanical.shpb.io import SpecimenLoader
-
-# 1. Initialize
-manager = OntologyManager()
-loader = SpecimenLoader(manager)
-loader.load_specimen_files()
-
-# 2. Find specimen
-specimens = loader.find_specimens(material_name='A356')
-specimen_uri = specimens[0]['uri']
-
-# 3. Run analysis via GUI wizard (populates SHPBAnalysisState)
-# ... wizard pages execute detection, alignment, stress-strain, metrics ...
-
-# 4. Export page assembles the TTL using InstanceWriter from gui.parsers
-# (see dynamat/gui/widgets/shpb/pages/export_page.py)
-```
+- `dynamat/mechanical/shpb/core/README.md` — calculator + provenance rules.
+- `dynamat/ontology/query/README.md` — `SHPBDomainQueries` API.
+- `dynamat/gui/widgets/analysis/shpb/pages/` — primary consumer pages.

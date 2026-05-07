@@ -1,13 +1,54 @@
 """SHPB I/O — bridges between raw CSV / RDF and the SHPB analysis pipeline.
 
-Five modules:
+Role
+----
+Five modules wire the SHPB analysis state to and from disk:
 
-- ``csv_data_handler`` — validate + write raw-signal DataFrames.
-- ``specimen_loader`` — query specimens / individuals from the RDF graph.
-- ``series_config`` — provenance maps + ontology-backed series metadata loaders.
-- ``calculator_builder`` — assemble a ``StressStrainCalculator`` from wizard state.
-- ``results_graph_builder`` — assemble the windowed + processed
+- :class:`CSVDataHandler` — validate + write raw-signal DataFrames.
+- :class:`SpecimenLoader` — query specimens / individuals from the
+  RDF graph (delegates equipment-property reads to
+  :class:`SHPBDomainQueries`).
+- :mod:`series_config` — ontology-backed series metadata loaders
+  (:func:`get_series_metadata` / :func:`get_windowed_series_metadata`).
+- :func:`build_calculator` — assemble a configured
+  :class:`StressStrainCalculator` from wizard analysis state, with
+  unit-aware SI conversion of every numeric input.
+- :func:`build_series_graph` — assemble the windowed + processed
   ``dyn:DataSeries`` RDF graph from calculator outputs.
+
+Ontology Terms
+--------------
+None bound at the package level — see individual modules:
+``CSVDataHandler`` operates on raw CSVs (no ontology coupling);
+``SpecimenLoader`` and ``build_calculator`` consume specimen +
+equipment individuals; ``build_series_graph`` writes
+``dyn:DataSeries`` / ``dyn:AnalysisFile`` instances with their
+metadata triples.
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core` — owns
+  :class:`StressStrainCalculator` and the
+  :data:`SHPB_PROVENANCE_RULES` chain-of-derivation table.
+- :mod:`dynamat.ontology.query.shpb_domain_queries` — owns the
+  SHPB-specific batch queries that this layer's specimen / material
+  / bar / gauge reads delegate to.
+- :mod:`dynamat.gui.widgets.analysis.shpb.pages` — primary consumer.
+
+Notes
+-----
+Top-level imports through this package run during the wizard's
+boot sequence, before the ``OntologyManager`` is fully initialised.
+The ``calculator_builder`` and ``results_graph_builder`` modules
+defer their ``ontology`` / ``gui.parsers`` imports inside the
+public functions to keep the cold-start import graph cycle-free.
+
+Public API
+----------
+- :class:`SpecimenLoader`
+- :class:`CSVDataHandler`
+- :func:`build_calculator`
+- :func:`build_series_graph`
 """
 
 from .calculator_builder import build_calculator

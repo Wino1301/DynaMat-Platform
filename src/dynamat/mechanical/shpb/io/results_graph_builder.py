@@ -57,7 +57,6 @@ from typing import Any, Dict, Optional, Tuple
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF, XSD
 
-from ....gui.parsers import rdf_core
 from ..core import SHPB_PROVENANCE_RULES, walk_to_pulses
 from .series_config import (
     get_series_metadata,
@@ -163,6 +162,10 @@ def build_series_graph(
     ValueError
         If ``results`` is empty.
     """
+    # Lazy gui.parsers import — top-level would close a cycle
+    # through gui/__init__ → wizard → results_page → io.
+    from ....gui.parsers import rdf_core
+
     if not results:
         raise ValueError("Calculation results not available")
 
