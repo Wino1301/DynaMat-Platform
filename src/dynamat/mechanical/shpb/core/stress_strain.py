@@ -1,13 +1,86 @@
 """Stress-strain calculation for SHPB analysis.
 
-This module provides tools for converting aligned SHPB pulses into
-engineering stress-strain curves using 1-wave and 3-wave analysis methods.
-All results include bar displacement, bar force, engineering quantities,
-and true stress-strain calculations.
+Role
+----
+Converts aligned SHPB pulses into engineering and true stress /
+strain / strain-rate curves using both 1-wave and 3-wave Kolsky
+relations.  Two entry points:
 
-Classes
--------
-StressStrainCalculator : Configurable stress-strain computation engine
+- :meth:`StressStrainCalculator.calculate` — the analytical core.
+  Returns a flat ``dict[str, np.ndarray]`` of every derived series
+  (bar displacement, bar force, particle velocity, engineering and
+  true stress / strain / strain rate, strain energy density, power
+  density, work-hardening rate, instantaneous geometry, plus
+  Tier-2 thermal quantities when material props are supplied).
+  Notebook-friendly path — no ontology coupling.
+- :meth:`StressStrainCalculator.calculate_enriched` — production
+  path used by the SHPB wizard; returns each series with
+  ``series_type`` / ``unit`` / ``quantity_kind`` / ``derived_from``
+  metadata pulled from ``SERIES_METADATA``.  Provenance is inherent
+  from each helper's input arguments — no external derivation map
+  needed.
+
+Both entry points share the same per-method analytical helpers
+(``particle_velocity_1w``, ``stress_3w``, ``power_density``, etc.)
+so the formulas live in one place and any sign / unit fix
+propagates to both paths.
+
+SI-in / SI-out: every numeric input must be in SI base units (m,
+m/s, Pa, kg/m³, J/(kg·K)).  Outputs are likewise SI.  Callers that
+operate in display units (mm, MPa, …) convert at the boundary via
+:meth:`DomainQueries.convert_property_to_si` /
+``convert_property_array_from_si`` — see
+:mod:`dynamat.mechanical.shpb.io.calculator_builder` for the
+reference round-trip pattern.
+
+Uncertainty propagation is internalised: callers pass absolute
+standard uncertainties at construction (or gauge-conversion
+parameter uncertainties as separate dicts), the calculator stores
+their relative form once and propagates via standard RSS through
+every output formula.  Propagated relative uncertainties surface as
+scalar ``relative_uncertainty_*`` keys in the result dict.
+
+Sign convention: every output array is ``np.abs``-applied — the
+calculator surfaces magnitudes regardless of compressive vs.
+tensile input convention.  True quantities use the compressive
+formulas (``-ln(1 - ε)`` / ``σ * (1 - ε)``) on the magnitude.
+
+Pure analytical computation — no RDF / ontology coupling, no Qt,
+no I/O.
+
+Ontology Terms
+--------------
+None directly read or written.  Every output series corresponds to
+a ``dyn:SeriesType`` individual in the ontology and is annotated
+through :attr:`dynamat.mechanical.shpb.io.series_config.SERIES_METADATA`
+when the wizard's results page consumes the calculator output —
+this module never resolves those URIs itself.  Relevant series
+types include ``dyn:Stress`` / ``dyn:TrueStress`` / ``dyn:Strain``
+/ ``dyn:TrueStrain`` / ``dyn:StrainRate`` / ``dyn:BarForce`` /
+``dyn:BarDisplacement`` / ``dyn:ParticleVelocity`` /
+``dyn:StrainEnergyDensity`` / ``dyn:PowerDensity`` /
+``dyn:WorkHardeningRate`` / ``dyn:InstantaneousLength`` /
+``dyn:InstantaneousArea`` / ``dyn:TotalAbsorbedEnergy`` /
+``dyn:SpecificEnergyAbsorption`` / ``dyn:AdiabaticTempRise`` /
+``dyn:OutputFaceVelocity`` / ``dyn:DeformationVelocity``.
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — supplies
+  aligned input pulses.
+- :mod:`dynamat.mechanical.shpb.io.calculator_builder` — bridges
+  the wizard's analysis state to a configured
+  :class:`StressStrainCalculator` (handles the SI round-trip and
+  uncertainty plumbing).
+- :mod:`dynamat.mechanical.shpb.io.series_config` —
+  ``SERIES_METADATA`` consumed by :meth:`calculate_enriched` for
+  per-series ontology annotations.
+- :mod:`dynamat.mechanical.shpb.io.results_graph_builder` —
+  consumes ``calculate_enriched`` output to build the
+  ``dyn:DataSeries`` RDF graph.
+- :mod:`dynamat.mechanical.shpb.metrics.bridge` — consumes the
+  result dict (including the propagated ``relative_uncertainty_*``
+  scalars) to seed ``evaluate_all`` for DQV trust-card scoring.
 
 References
 ----------
@@ -35,14 +108,22 @@ logger = logging.getLogger(__name__)
 class StressStrainCalculator:
     """Calculate stress-strain curves from aligned SHPB pulses.
 
-    Computes engineering stress, strain, and strain rate from incident,
-    transmitted, and reflected pulses using standard SHPB equations.
-    Calculates two analysis methods (1-wave and 2/3-wave) simultaneously
-    along with derived quantities (bar displacement, bar force, true stress,
-    true strain, and true strain rate).
+    Computes engineering stress, strain, and strain rate from
+    incident, transmitted, and reflected pulses using standard
+    Kolsky-bar relations.  Both 1-wave (transmitted-only stress,
+    reflected-only strain) and 3-wave (incident + reflected +
+    transmitted) analyses are produced simultaneously, plus every
+    derived quantity (bar displacement, bar force, true stress /
+    strain / strain rate, strain energy density, power density,
+    work-hardening rate, instantaneous geometry, plus optional
+    Tier-2 thermal quantities when material density / specific heat
+    are supplied).
 
-    Results include both engineering and true quantities following the
-    compressive loading convention.
+    Results follow the compressive loading convention with
+    magnitude semantics — every output array is ``np.abs``-applied
+    so the curves surface positive regardless of input sign
+    convention; the true-quantity formulas are the compressive
+    forms (``-ln(1 - ε)`` / ``σ * (1 - ε)``) on the magnitude.
 
     Parameters
     ----------
@@ -93,6 +174,66 @@ class StressStrainCalculator:
         Absolute standard uncertainty of specimen density (kg/m³).
     specimen_specific_heat_uncertainty : float, default 0.0
         Absolute standard uncertainty of specific heat capacity (J/(kg·K)).
+
+    Attributes
+    ----------
+    bar_area, bar_wave_speed, bar_elastic_modulus : float
+        Bar elastic properties as supplied (SI base units).
+    specimen_area, specimen_height : float or None
+        Specimen geometry (None for elastic bar-on-bar tests).
+    area_ratio : float or None
+        ``bar_area / specimen_area``; None when no specimen.
+    strain_scale_factor : float
+        Pre-normalisation divisor applied to incoming strain
+        signals.
+    use_voltage_input : bool
+        Switches the input pipeline through :meth:`voltage_to_strain`.
+    incident_reflected_gauge_params, transmitted_gauge_params : dict or None
+        Gauge calibration params (only consulted when
+        ``use_voltage_input`` is True).
+    specimen_density, specimen_specific_heat : float or None
+        Optional Tier-2 thermal inputs.
+    taylor_quinney_coefficient : float
+        Plastic-work-to-heat fraction (default 0.9).
+
+    See Also
+    --------
+    StressStrainCalculator.calculate :
+        Notebook-friendly entry — flat dict of arrays in SI.
+    StressStrainCalculator.calculate_enriched :
+        Production entry — same arrays plus per-series ontology
+        annotations and provenance.
+    dynamat.mechanical.shpb.io.calculator_builder.build_calculator :
+        Constructs an instance from the wizard's analysis state
+        with the SI / display-unit round-trip already plumbed.
+    dynamat.mechanical.shpb.io.series_config.SERIES_METADATA :
+        Per-series ontology metadata consumed by
+        :meth:`calculate_enriched`.
+
+    Notes
+    -----
+    **SI-in / SI-out contract.**  Every numeric input must be in SI
+    base units (m, m/s, Pa, kg/m³, J/(kg·K)).  Outputs are likewise
+    SI.  Callers operating in display units (mm, MPa, MicroSEC, …)
+    convert at the boundary — see ``calculator_builder`` for the
+    canonical round-trip pattern.
+
+    **Uncertainty propagation is internalised.**  Constructor
+    converts every absolute uncertainty to relative form once and
+    propagates via standard RSS through every output formula.  The
+    propagated relative uncertainties surface as scalar
+    ``relative_uncertainty_*`` keys on the result dict — callers
+    feed them straight into the metrics layer (no double
+    propagation).
+
+    **Voltage-input mode** (``use_voltage_input=True``) requires
+    both ``incident_reflected_gauge_params`` and
+    ``transmitted_gauge_params`` with all four keys
+    ``gauge_res`` / ``gauge_factor`` / ``cal_voltage`` /
+    ``cal_resistance``.  Constructor raises ``ValueError`` if
+    either dict is absent or partial.  When uncertainty dicts are
+    also supplied, the gauge-conversion-factor relative uncertainty
+    is included in every downstream RSS chain.
 
     Examples
     --------
@@ -322,8 +463,62 @@ class StressStrainCalculator:
         Returns
         -------
         Dict[str, np.ndarray]
-            Dictionary containing calculated series. Keys present depend on
-            whether reflected pulse and specimen dimensions are available.
+            Dictionary containing calculated series.  Keys present
+            depend on whether the reflected pulse and specimen
+            dimensions are available — see Notes for the conditional
+            output groups.
+
+        Raises
+        ------
+        ValueError
+            When the inputs do not all share ``len(time_vector)``,
+            or when ``use_voltage_input=True`` but a required gauge
+            parameter dict is missing.
+
+        Notes
+        -----
+        **Output groups.**  Bar-level quantities
+        (``bar_displacement_1w``, ``bar_force_1w``,
+        ``particle_velocity_1w``, ``output_face_velocity``,
+        ``gauge_conversion_rel_uncertainty``,
+        ``relative_uncertainty_velocity``) are always produced.
+        When ``reflected`` is None and no specimen dimensions were
+        supplied, the result contains only those fields plus the
+        normalised input pulses — and, for elastic bar-on-bar
+        calibration tests, the scalar ``transmission_coefficient``
+        (broadcast to a constant-valued array for plotting).
+        Specimen-dependent quantities (1-wave + 3-wave stress /
+        strain / strain rate / true-* variants, face velocities,
+        SED, power density, work-hardening rate, instantaneous
+        geometry, total absorbed energy) plus the
+        ``relative_uncertainty_{stress, strain, strain_rate,
+        true_stress, true_strain, true_strain_rate, sed,
+        power_density, whr, length, area, total_energy}`` scalars
+        require both the reflected pulse and specimen dimensions.
+        Tier-2 thermal quantities (``specific_energy_absorption_*``,
+        ``adiabatic_temp_rise_*``) additionally require
+        ``specimen_density`` and (for the temperature rise)
+        ``specimen_specific_heat``.
+
+        **Sign convention.**  Every output array is wrapped in
+        ``np.abs`` — the calculator surfaces magnitudes regardless
+        of the input compressive vs. tensile sign.  True quantities
+        use the compressive forms (``-ln(1 - ε)`` / ``σ * (1 - ε)``)
+        on the magnitude.
+
+        **Time integration.**  The first sample of every cumulative
+        integral (``bar_displacement_*``, ``strain_*``, ``sed_*``,
+        ``total_absorbed_energy_*``) is anchored at zero via
+        ``cumulative_trapezoid(..., initial=0)``.
+
+        **Uncertainty.**  Relative uncertainties propagate through
+        the RSS chains documented per scalar in the Returns dict
+        (``relative_uncertainty_stress`` includes
+        ``E_bar / A_bar / A_spec / gauge`` terms;
+        ``relative_uncertainty_strain`` includes ``c / L / gauge``
+        terms; true-quantity scalars add an extra term scaling
+        with ``ε / (1 - ε)`` to capture the engineering→true
+        Jacobian's amplification near large strains).
         """
         has_reflected = reflected is not None
         has_specimen = (self.specimen_area is not None
@@ -1039,30 +1234,50 @@ class StressStrainCalculator:
 
         return results
 
-    def voltage_to_strain(self, voltage_array: np.ndarray, gauge_params: dict) -> np.ndarray:
-        """
-        Converts measured voltage from a strain gauge into strain.
+    def voltage_to_strain(
+        self, voltage_array: np.ndarray, gauge_params: dict
+    ) -> np.ndarray:
+        """Convert strain-gauge voltage measurements to dimensionless strain.
 
         Parameters
         ----------
         voltage_array : np.ndarray
-            Voltage measurements from the strain gauge (in volts).
+            Voltage measurements from the strain gauge, in volts.
         gauge_params : dict
-            Dictionary containing gauge parameters with keys:
-            - 'gauge_res' : float - Gauge resistance (ohms)
-            - 'gauge_factor' : float - Gauge sensitivity coefficient (unitless)
-            - 'cal_voltage' : float - Calibration voltage (volts)
-            - 'cal_resistance' : float - Calibration resistor resistance (ohms)
+            Gauge calibration parameters with the four keys
+            ``'gauge_res'`` (ohms), ``'gauge_factor'`` (dimensionless),
+            ``'cal_voltage'`` (volts), and ``'cal_resistance'`` (ohms).
 
         Returns
         -------
         np.ndarray
-            Calculated strain values (unitless, dimensionless).
+            Strain values (dimensionless), same shape as
+            ``voltage_array``.
+
+        Raises
+        ------
+        KeyError
+            When ``gauge_params`` is missing one of the four
+            required keys.  Constructor pre-validates the dicts
+            it receives, so callers entering through
+            :meth:`calculate` (with ``use_voltage_input=True``)
+            never trigger this branch.
 
         Notes
         -----
-        The conversion uses the formula:
-        strain = voltage * (gauge_res / (cal_voltage * gauge_factor * (gauge_res + cal_resistance)))
+        Conversion factor::
+
+            C = Rg / (Vcal * GF * (Rg + Rcal))
+            strain = voltage * C
+
+        where ``Rg`` is gauge resistance, ``Vcal`` calibration
+        voltage, ``GF`` gauge factor, and ``Rcal`` calibration-
+        resistor resistance.  The conversion-factor relative
+        uncertainty (when uncertainty inputs are supplied at
+        construction) is computed once in
+        :meth:`_compute_gauge_conversion_rel_uncertainty` and
+        forwarded into the ``relative_uncertainty_*`` propagation
+        chains in :meth:`calculate`.
         """
         gauge_res = gauge_params['gauge_res']
         gauge_factor = gauge_params['gauge_factor']
