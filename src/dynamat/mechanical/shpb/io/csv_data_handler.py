@@ -1,72 +1,115 @@
-"""
-CSV Data Handler for SHPB Raw Data
+"""CSV ingest validator + writer for SHPB raw-signal DataFrames.
 
-Handles validation and saving of pandas DataFrames containing SHPB raw signal data.
+Role
+----
+Single-purpose helper around the raw-CSV path of the SHPB wizard:
+validate that a freshly-loaded DataFrame carries the three columns
+(``time`` / ``incident`` / ``transmitted``) the analysis pipeline
+expects, that the values are finite numerics, and that the time
+column is monotonically increasing — then write the validated
+DataFrame back to disk in the canonical CSV format
+(UTF-8, comma-delimited, ``%.6f`` float precision).
+
+Pure data-quality work — no RDF coupling, no Qt, no transformation
+of the underlying signals.  The wizard's raw-data page constructs
+one of these per dropped CSV; the validation is a tripwire that
+surfaces malformed input loudly before the rest of the pipeline
+picks up garbage data downstream.
+
+Ontology Terms
+--------------
+None — this layer operates on raw CSV files before they are bound
+to any ``dyn:DataSeries`` instance.  RDF assembly happens later in
+:mod:`dynamat.mechanical.shpb.io.results_graph_builder`.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.base.raw_data_loader` — primary
+  consumer; wraps this validator behind the wizard's drag-drop
+  raw-CSV input.
+- :mod:`dynamat.mechanical.shpb.io.calculator_builder` — downstream
+  consumer of validated data via the wizard's analysis state.
 """
 
 import logging
 from pathlib import Path
-from typing import Dict, List
-import pandas as pd
+
 import numpy as np
+import pandas as pd
 
 logger = logging.getLogger(__name__)
 
 
 class CSVDataHandler:
-    """
-    Handle and validate raw SHPB signal data from pandas DataFrame.
+    """Validate and save SHPB raw-signal DataFrames.
 
-    This class validates that the DataFrame has the required structure
-    (time, incident, transmitted columns) and provides methods to save
-    the data as CSV with proper metadata.
+    Validates that a DataFrame has the three required columns
+    (``time`` / ``incident`` / ``transmitted``), all values are
+    finite numerics, the time column is monotonically increasing,
+    and the row count meets the minimum threshold.  Writes the
+    validated frame to CSV with the canonical SHPB raw-data
+    formatting.
 
-    Example:
-        >>> import pandas as pd
-        >>> df = pd.DataFrame({
-        ...     'time': [0.0, 0.001, 0.002],
-        ...     'incident': [0.1, 0.2, 0.3],
-        ...     'transmitted': [0.05, 0.1, 0.15]
-        ... })
-        >>> handler = CSVDataHandler(df)
-        >>> handler.validate_structure()  # Raises ValueError if invalid
-        >>> handler.save_to_csv(Path('output.csv'))
+    Parameters
+    ----------
+    data : pandas.DataFrame
+        The DataFrame to wrap.  Must contain at least the three
+        :attr:`REQUIRED_COLUMNS` once :meth:`validate_structure` is
+        called.
+
+    Attributes
+    ----------
+    data : pandas.DataFrame
+        The wrapped DataFrame, exposed read-only by convention.
+    REQUIRED_COLUMNS : list of str
+        ``['time', 'incident', 'transmitted']`` — the three columns
+        the SHPB analysis pipeline consumes from raw CSVs.
+    MIN_DATA_POINTS : int
+        ``10`` — minimum row count below which
+        :meth:`validate_structure` raises.
+
+    Examples
+    --------
+    >>> import pandas as pd
+    >>> from pathlib import Path
+    >>> df = pd.DataFrame({
+    ...     'time': [0.0, 0.001, 0.002],
+    ...     'incident': [0.1, 0.2, 0.3],
+    ...     'transmitted': [0.05, 0.1, 0.15],
+    ... })
+    >>> handler = CSVDataHandler(df)
+    >>> handler.validate_structure()
+    >>> handler.save_to_csv(Path('output.csv'))
     """
 
     REQUIRED_COLUMNS = ['time', 'incident', 'transmitted']
     MIN_DATA_POINTS = 10
 
     def __init__(self, data: pd.DataFrame):
-        """
-        Initialize CSV data handler with DataFrame.
-
-        Args:
-            data: pandas DataFrame with SHPB raw signal data
-
-        Example:
-            >>> df = pd.DataFrame({'time': [...], 'incident': [...], 'transmitted': [...]})
-            >>> handler = CSVDataHandler(df)
-        """
         self.data = data
         logger.debug(f"CSVDataHandler initialized with DataFrame shape: {data.shape}")
 
     def validate_structure(self):
-        """
-        Validate DataFrame structure and data quality.
+        """Validate DataFrame structure and data quality.
 
-        Checks:
-        - Required columns exist (time, incident, transmitted)
-        - Data types are numeric
-        - No NaN or Inf values
-        - Time column is monotonically increasing
-        - Minimum number of data points
+        Checks the wrapped DataFrame for the five conditions the
+        downstream pipeline assumes:
 
-        Raises:
-            ValueError: If validation fails with detailed error message
+        1. The three :attr:`REQUIRED_COLUMNS` are present.
+        2. Row count is at least :attr:`MIN_DATA_POINTS`.
+        3. Each required column has a numeric dtype.
+        4. No NaN or Inf values in the required columns.
+        5. The ``time`` column is strictly monotonically increasing.
 
-        Example:
-            >>> handler = CSVDataHandler(df)
-            >>> handler.validate_structure()  # Raises ValueError if invalid
+        Extra columns trigger a warning but do not fail validation —
+        the writer ignores them on save.
+
+        Raises
+        ------
+        ValueError
+            On any of the five failure modes above, with a message
+            naming the column / count / index that triggered the
+            failure.
         """
         # Check required columns exist
         missing_cols = set(self.REQUIRED_COLUMNS) - set(self.data.columns)
@@ -129,23 +172,28 @@ class CSVDataHandler:
         )
 
     def save_to_csv(self, output_path: Path):
-        """
-        Save DataFrame to CSV file with proper encoding.
+        """Save the DataFrame to *output_path* in canonical SHPB raw-CSV format.
 
-        Format:
-        - UTF-8 encoding
-        - Comma delimiter
-        - Header row included
-        - Float precision: 6 decimal places
+        Format: UTF-8 encoding, comma delimiter, header row included,
+        six-decimal-place float precision (``float_format='%.6f'``).
+        The parent directory is created if missing.
 
-        Args:
-            output_path: Path where CSV will be saved
+        Parameters
+        ----------
+        output_path : pathlib.Path
+            Destination file path.  Parent directory will be
+            created via ``mkdir(parents=True, exist_ok=True)``.
 
-        Raises:
-            IOError: If file cannot be written
+        Raises
+        ------
+        OSError
+            If the file cannot be written (permission denied, disk
+            full, etc.).  The original exception is preserved as
+            ``__cause__``.
 
-        Example:
-            >>> handler.save_to_csv(Path('data/raw_signals.csv'))
+        Examples
+        --------
+        >>> handler.save_to_csv(Path('data/raw_signals.csv'))
         """
         try:
             # Ensure parent directory exists
@@ -165,7 +213,7 @@ class CSVDataHandler:
                 f"({len(self.data)} rows, {file_size} bytes)"
             )
 
-        except Exception as e:
+        except OSError as e:
             logger.error(f"Failed to save CSV to {output_path}: {e}")
-            raise IOError(f"Could not save CSV file: {e}") from e
+            raise OSError(f"Could not save CSV file: {e}") from e
 
