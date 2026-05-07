@@ -4,31 +4,31 @@ Role
 ----
 Converts aligned SHPB pulses into engineering and true stress /
 strain / strain-rate curves using both 1-wave and 3-wave Kolsky
-relations.  Two entry points:
+relations.
 
-- :meth:`StressStrainCalculator.calculate` — the analytical core.
-  Returns a flat ``dict[str, np.ndarray]`` of every derived series
-  (bar displacement, bar force, particle velocity, engineering and
-  true stress / strain / strain rate, strain energy density, power
-  density, work-hardening rate, instantaneous geometry, plus
-  Tier-2 thermal quantities when material props are supplied).
-  Notebook-friendly path — no ontology coupling.
-- :meth:`StressStrainCalculator.calculate_enriched` — RDF-aware
-  wrapper.  Calls :meth:`calculate` for the formulas, then walks
-  the result dict to attach ``series_type`` / ``unit`` /
-  ``quantity_kind`` / ``derived_from`` metadata pulled from
-  :attr:`SERIES_METADATA` and resolved through the class-level
-  :attr:`_PROVENANCE_RULES` table.  Suitable for callers that need
-  to write the calculator output back to RDF (the wizard's results
-  page consumes :meth:`calculate` directly today; the enriched form
-  is available for any consumer that wants the per-series
-  annotations).
+The single entry point :meth:`StressStrainCalculator.calculate`
+returns a flat ``dict[str, np.ndarray]`` of every derived series
+(bar displacement, bar force, particle velocity, engineering and
+true stress / strain / strain rate, strain energy density, power
+density, work-hardening rate, instantaneous geometry, plus
+Tier-2 thermal quantities when material props are supplied) plus
+scalar ``relative_uncertainty_*`` keys that propagate through the
+RSS uncertainty chain.  No ontology coupling — RDF / unit / series-
+type concerns live in :mod:`dynamat.mechanical.shpb.io`.
 
-Both entry points share the same per-method analytical helpers
-(``particle_velocity_1w``, ``stress_3w``, ``power_density``, etc.)
-so the formulas live in one place — :meth:`calculate` orchestrates
-them; :meth:`calculate_enriched` wraps :meth:`calculate`.  Any sign
-/ unit fix to a helper propagates to both paths automatically.
+Internally :meth:`calculate` orchestrates the per-method analytical
+helpers (``particle_velocity_1w``, ``stress_3w``, ``power_density``,
+etc.) so each formula lives in one place.  The same helpers are
+available as standalone methods for callers that need to compute a
+single derived quantity in isolation.
+
+The module-level :data:`SHPB_PROVENANCE_RULES` table documents the
+chain-of-derivation for every output key (raw pulses + intermediate
+series).  It is reference data not yet consumed by any in-tree code;
+the planned SHPB I/O pass will route series-RDF assembly through it
+to supersede the partial coverage currently split across
+``SHPB_DERIVATION_MAP`` and ``UNCERTAINTY_KEY_MAP`` in
+``mechanical/shpb/io/series_config.py``.
 
 SI-in / SI-out: every numeric input must be in SI base units (m,
 m/s, Pa, kg/m³, J/(kg·K)).  Outputs are likewise SI.  Callers that
@@ -78,11 +78,16 @@ Related Modules
   :class:`StressStrainCalculator` (handles the SI round-trip and
   uncertainty plumbing).
 - :mod:`dynamat.mechanical.shpb.io.series_config` —
-  ``SERIES_METADATA`` consumed by :meth:`calculate_enriched` for
-  per-series ontology annotations.
+  ``SERIES_METADATA`` (loaded from the ontology) consumed by the
+  results-page SI roundtrip and by ``results_graph_builder`` for
+  per-series ontology annotations.  Will eventually consume
+  :data:`SHPB_PROVENANCE_RULES` to consolidate the partial
+  provenance maps it currently hosts.
 - :mod:`dynamat.mechanical.shpb.io.results_graph_builder` —
-  consumes ``calculate_enriched`` output to build the
-  ``dyn:DataSeries`` RDF graph.
+  consumes :meth:`calculate` output (via the wizard's
+  results page) to build the ``dyn:DataSeries`` RDF graph with
+  per-series annotations, derivedFrom links, and
+  ``qudt:relativeStandardUncertainty`` literals.
 - :mod:`dynamat.mechanical.shpb.metrics.bridge` — consumes the
   result dict (including the propagated ``relative_uncertainty_*``
   scalars) to seed ``evaluate_all`` for DQV trust-card scoring.
@@ -116,6 +121,92 @@ from scipy.integrate import cumulative_trapezoid
 from ..metrics.thresholds import TAYLOR_QUINNEY_BETA
 
 logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# Per-key provenance rules for every series produced by
+# :meth:`StressStrainCalculator.calculate`.
+#
+# Each entry is ``(kind, sources)``:
+#   ``kind == 'pulse'``        — sources are raw windowed-pulse names
+#                                ('time' / 'incident' / 'transmitted' /
+#                                'reflected') resolved by consumers to
+#                                the test's raw DataSeries URIs.
+#   ``kind == 'intermediate'`` — sources are sibling output keys whose
+#                                URIs are constructed from the test ID
+#                                (``f'dyn:{test_id}_{source}'``).
+#
+# Scalar outputs (``relative_uncertainty_*``,
+# ``gauge_conversion_rel_uncertainty``) are not enumerated here — the
+# table only describes array-valued series.
+#
+# **Status**: this table is currently *not consumed* by any in-tree
+# code.  It is reference data preserved at module scope for the SHPB
+# I/O pass: ``mechanical/shpb/io/series_config.py`` will gain a
+# consolidated provenance lookup that supersedes the partial coverage
+# in ``SHPB_DERIVATION_MAP`` (raw-pulse provenance only) and
+# ``UNCERTAINTY_KEY_MAP`` (uncertainty-key mapping only) by reading
+# from this canonical table.  Until then, it serves as the
+# documented intent for any future caller that needs full chain-of-
+# derivation provenance for the calculator output.
+# =============================================================================
+SHPB_PROVENANCE_RULES: dict[str, tuple[str, list[str]]] = {
+    # Raw windowed pulses (passthroughs)
+    'time':                   ('pulse', ['time']),
+    'incident':               ('pulse', ['incident']),
+    'transmitted':            ('pulse', ['transmitted']),
+    'reflected':              ('pulse', ['reflected']),
+    # Bar-level (always computable)
+    'particle_velocity_1w':   ('pulse', ['transmitted']),
+    'bar_displacement_1w':    ('pulse', ['transmitted']),
+    'bar_force_1w':           ('pulse', ['transmitted']),
+    'output_face_velocity':   ('pulse', ['transmitted']),
+    # Elastic-only
+    'transmission_coefficient': ('pulse', ['incident', 'transmitted']),
+    # 1-wave engineering
+    'strain_rate_1w':         ('pulse', ['reflected']),
+    'strain_1w':              ('pulse', ['reflected']),
+    'stress_1w':              ('pulse', ['transmitted']),
+    # 3-wave engineering
+    'particle_velocity_3w':   ('pulse', ['incident', 'reflected']),
+    'bar_displacement_3w':    ('pulse', ['incident', 'reflected']),
+    'bar_force_3w':           ('pulse', ['incident', 'reflected']),
+    'strain_rate_3w':         ('pulse', ['incident', 'reflected', 'transmitted']),
+    'strain_3w':              ('pulse', ['incident', 'reflected', 'transmitted']),
+    'stress_3w':              ('pulse', ['incident', 'reflected']),
+    # Face velocities
+    'input_face_velocity':    ('pulse', ['incident', 'reflected']),
+    'deformation_velocity':   ('pulse', ['incident', 'reflected', 'transmitted']),
+    # True quantities (depend on engineering counterparts)
+    'true_strain_1w':         ('intermediate', ['strain_1w']),
+    'true_stress_1w':         ('intermediate', ['stress_1w', 'strain_1w']),
+    'true_strain_rate_1w':    ('intermediate', ['strain_rate_1w']),
+    'true_strain_3w':         ('intermediate', ['strain_3w']),
+    'true_stress_3w':         ('intermediate', ['stress_3w', 'strain_3w']),
+    'true_strain_rate_3w':    ('intermediate', ['strain_rate_3w']),
+    # Strain energy density (true sigma * true epsilon integral)
+    'strain_energy_density_1w': ('intermediate', ['true_stress_1w', 'true_strain_1w']),
+    'strain_energy_density_3w': ('intermediate', ['true_stress_3w', 'true_strain_3w']),
+    # Power density (true sigma * true rate)
+    'power_density_1w':       ('intermediate', ['true_stress_1w', 'true_strain_rate_1w']),
+    'power_density_3w':       ('intermediate', ['true_stress_3w', 'true_strain_rate_3w']),
+    # Work-hardening rate (d sigma_true / d epsilon_true)
+    'work_hardening_rate_1w': ('intermediate', ['true_stress_1w', 'true_strain_1w']),
+    'work_hardening_rate_3w': ('intermediate', ['true_stress_3w', 'true_strain_3w']),
+    # Geometry (depend on engineering strain magnitude)
+    'instantaneous_length_1w': ('intermediate', ['strain_1w']),
+    'instantaneous_length_3w': ('intermediate', ['strain_3w']),
+    'instantaneous_area_1w':   ('intermediate', ['strain_1w']),
+    'instantaneous_area_3w':   ('intermediate', ['strain_3w']),
+    # Total absorbed energy (SED * specimen volume)
+    'total_absorbed_energy_1w': ('intermediate', ['strain_energy_density_1w']),
+    'total_absorbed_energy_3w': ('intermediate', ['strain_energy_density_3w']),
+    # Tier-2 thermal
+    'specific_energy_absorption_1w': ('intermediate', ['strain_energy_density_1w']),
+    'specific_energy_absorption_3w': ('intermediate', ['strain_energy_density_3w']),
+    'adiabatic_temp_rise_1w':        ('intermediate', ['strain_energy_density_1w']),
+    'adiabatic_temp_rise_3w':        ('intermediate', ['strain_energy_density_3w']),
+}
 
 
 class StressStrainCalculator:
@@ -212,16 +303,16 @@ class StressStrainCalculator:
     See Also
     --------
     StressStrainCalculator.calculate :
-        Notebook-friendly entry — flat dict of arrays in SI.
-    StressStrainCalculator.calculate_enriched :
-        Production entry — same arrays plus per-series ontology
-        annotations and provenance.
+        Single entry point — flat dict of arrays in SI.
     dynamat.mechanical.shpb.io.calculator_builder.build_calculator :
         Constructs an instance from the wizard's analysis state
         with the SI / display-unit round-trip already plumbed.
     dynamat.mechanical.shpb.io.series_config.SERIES_METADATA :
         Per-series ontology metadata consumed by
-        :meth:`calculate_enriched`.
+        ``results_graph_builder`` for the RDF assembly.
+    SHPB_PROVENANCE_RULES :
+        Module-level reference table documenting the chain-of-
+        derivation for every output key.
 
     Notes
     -----
@@ -576,10 +667,11 @@ class StressStrainCalculator:
         A_bar = self.bar_area
 
         # ===== BAR-LEVEL QUANTITIES (always computable) =====
-        # Every formula is delegated to a per-method helper so calculate()
-        # and calculate_enriched() share a single source of truth.  Helpers
-        # internalise np.abs / sign convention; this method just orchestrates
-        # the call sequence and assembles the result dict.
+        # Every formula is delegated to a per-method helper so the
+        # standalone helpers and this orchestrator share a single source
+        # of truth.  Helpers internalise np.abs / sign convention; this
+        # method just orchestrates the call sequence and assembles the
+        # result dict.
         dt = time_vector[1] - time_vector[0] if len(time_vector) > 1 else 1e-6
 
         results = {
@@ -991,201 +1083,6 @@ class StressStrainCalculator:
     def instantaneous_area(self, strain_arr: np.ndarray) -> np.ndarray:
         """Instantaneous cross-sectional area (volume conservation). Unit: m²."""
         return self.specimen_area / np.maximum(1 - strain_arr, 1e-10)
-
-    # ==================== ENRICHED CALCULATION ====================
-
-    # Per-key provenance rules consumed by :meth:`calculate_enriched`.
-    # Each entry is ``(kind, sources)``:
-    #   ``kind == 'pulse'``       — sources are raw windowed-pulse names
-    #                               ('time' / 'incident' / 'transmitted' /
-    #                               'reflected') resolved to the
-    #                               ``*_uri`` arguments.
-    #   ``kind == 'intermediate'`` — sources are sibling output keys whose
-    #                               URIs are constructed from ``test_id``
-    #                               (``f'dyn:{test_id}_{source}'``).
-    # Scalar outputs (relative_uncertainty_*, gauge_conversion_rel_uncertainty)
-    # are skipped — the enrichment pass produces one entry per array series.
-    _PROVENANCE_RULES: dict[str, tuple[str, list[str]]] = {
-        # Raw windowed pulses (passthroughs)
-        'time':                   ('pulse', ['time']),
-        'incident':               ('pulse', ['incident']),
-        'transmitted':            ('pulse', ['transmitted']),
-        'reflected':              ('pulse', ['reflected']),
-        # Bar-level (always computable)
-        'particle_velocity_1w':   ('pulse', ['transmitted']),
-        'bar_displacement_1w':    ('pulse', ['transmitted']),
-        'bar_force_1w':           ('pulse', ['transmitted']),
-        'output_face_velocity':   ('pulse', ['transmitted']),
-        # Elastic-only
-        'transmission_coefficient': ('pulse', ['incident', 'transmitted']),
-        # 1-wave engineering
-        'strain_rate_1w':         ('pulse', ['reflected']),
-        'strain_1w':              ('pulse', ['reflected']),
-        'stress_1w':              ('pulse', ['transmitted']),
-        # 3-wave engineering
-        'particle_velocity_3w':   ('pulse', ['incident', 'reflected']),
-        'bar_displacement_3w':    ('pulse', ['incident', 'reflected']),
-        'bar_force_3w':           ('pulse', ['incident', 'reflected']),
-        'strain_rate_3w':         ('pulse', ['incident', 'reflected', 'transmitted']),
-        'strain_3w':              ('pulse', ['incident', 'reflected', 'transmitted']),
-        'stress_3w':              ('pulse', ['incident', 'reflected']),
-        # Face velocities
-        'input_face_velocity':    ('pulse', ['incident', 'reflected']),
-        'deformation_velocity':   ('pulse', ['incident', 'reflected', 'transmitted']),
-        # True quantities (depend on engineering counterparts)
-        'true_strain_1w':         ('intermediate', ['strain_1w']),
-        'true_stress_1w':         ('intermediate', ['stress_1w', 'strain_1w']),
-        'true_strain_rate_1w':    ('intermediate', ['strain_rate_1w']),
-        'true_strain_3w':         ('intermediate', ['strain_3w']),
-        'true_stress_3w':         ('intermediate', ['stress_3w', 'strain_3w']),
-        'true_strain_rate_3w':    ('intermediate', ['strain_rate_3w']),
-        # Strain energy density (true σ × true ε integral)
-        'strain_energy_density_1w': ('intermediate', ['true_stress_1w', 'true_strain_1w']),
-        'strain_energy_density_3w': ('intermediate', ['true_stress_3w', 'true_strain_3w']),
-        # Power density (true σ × true rate)
-        'power_density_1w':       ('intermediate', ['true_stress_1w', 'true_strain_rate_1w']),
-        'power_density_3w':       ('intermediate', ['true_stress_3w', 'true_strain_rate_3w']),
-        # Work-hardening rate (∂σ_true / ∂ε_true)
-        'work_hardening_rate_1w': ('intermediate', ['true_stress_1w', 'true_strain_1w']),
-        'work_hardening_rate_3w': ('intermediate', ['true_stress_3w', 'true_strain_3w']),
-        # Geometry (depend on engineering strain magnitude)
-        'instantaneous_length_1w':('intermediate', ['strain_1w']),
-        'instantaneous_length_3w':('intermediate', ['strain_3w']),
-        'instantaneous_area_1w':  ('intermediate', ['strain_1w']),
-        'instantaneous_area_3w':  ('intermediate', ['strain_3w']),
-        # Total absorbed energy (SED × specimen volume)
-        'total_absorbed_energy_1w':('intermediate', ['strain_energy_density_1w']),
-        'total_absorbed_energy_3w':('intermediate', ['strain_energy_density_3w']),
-        # Tier-2 thermal
-        'specific_energy_absorption_1w': ('intermediate', ['strain_energy_density_1w']),
-        'specific_energy_absorption_3w': ('intermediate', ['strain_energy_density_3w']),
-        'adiabatic_temp_rise_1w':        ('intermediate', ['strain_energy_density_1w']),
-        'adiabatic_temp_rise_3w':        ('intermediate', ['strain_energy_density_3w']),
-    }
-
-    def calculate_enriched(
-        self,
-        incident: np.ndarray,
-        transmitted: np.ndarray,
-        reflected: np.ndarray | None,
-        time_vector: np.ndarray,
-        incident_uri: str = None,
-        transmitted_uri: str = None,
-        reflected_uri: str = None,
-        time_uri: str = None,
-        test_id: str = None,
-    ) -> dict[str, dict]:
-        """Calculate all series with per-series ontology metadata + provenance.
-
-        Wraps :meth:`calculate` (so the formulas come from the
-        per-method helpers — single source of truth shared with the
-        notebook-friendly path) and walks the result dict to add
-        ``series_type`` / ``unit`` / ``quantity_kind`` /
-        ``analysis_method`` / ``legend_name`` / ``class_uri`` from
-        :attr:`SERIES_METADATA` plus a ``derived_from`` list resolved
-        through :attr:`_PROVENANCE_RULES`.
-
-        Scalar entries from :meth:`calculate` (``relative_uncertainty_*``,
-        ``gauge_conversion_rel_uncertainty``) are skipped — enrichment
-        is a per-series concern, and those scalars surface separately
-        on the calculator's primary result if the caller needs them
-        (typically by also calling :meth:`calculate` directly).
-
-        Parameters
-        ----------
-        incident, transmitted : np.ndarray
-            Input pulse arrays (voltage if ``use_voltage_input=True``,
-            else strain).
-        reflected : np.ndarray or None
-            Reflected pulse.  Pass ``None`` for elastic bar-on-bar
-            tests; only bar-level quantities are produced.
-        time_vector : np.ndarray
-            Time axis (SI seconds).
-        incident_uri, transmitted_uri, reflected_uri, time_uri : str, optional
-            URIs of windowed input series for ``derived_from``
-            provenance.  When omitted, those entries' ``derived_from``
-            lists drop the missing source.
-        test_id : str, optional
-            Test ID prefix for intermediate-series URI construction
-            (``f'dyn:{test_id}_{source}'``).  When omitted,
-            intermediate-source ``derived_from`` lists are empty.
-
-        Returns
-        -------
-        dict[str, dict]
-            Per-series metadata dicts:
-            ``{key: {'data': np.ndarray, 'series_type': str,
-            'unit': str, 'quantity_kind': str, 'analysis_method': str,
-            'legend_name': str, 'derived_from': list[str],
-            'class_uri': str}}``.
-
-        Notes
-        -----
-        Provenance comes from :attr:`_PROVENANCE_RULES`, a class-level
-        dict mapping every output key to its source kind
-        (``'pulse'`` for raw windowed inputs; ``'intermediate'`` for
-        sibling output series).  Adding a new derived series requires
-        appending one line to that dict in addition to the helper
-        method itself — no orchestration changes needed here.
-
-        Series types (``series_type``, ``unit``, etc.) come from
-        :attr:`dynamat.mechanical.shpb.io.series_config.SERIES_METADATA`,
-        which itself is loaded lazily from the ontology.  Keys present
-        in the calculator output but absent from ``SERIES_METADATA``
-        are still emitted with metadata fields set to ``None`` —
-        downstream consumers must handle missing annotations.
-        """
-        from ..io.series_config import SERIES_METADATA
-
-        # Single source of truth for formulas — every numeric output
-        # comes from calculate() which orchestrates the per-method helpers.
-        base_results = self.calculate(incident, transmitted, reflected, time_vector)
-
-        # Lookup tables for derived_from URI resolution.
-        pulse_uris: dict[str, str | None] = {
-            'time': time_uri,
-            'incident': incident_uri,
-            'transmitted': transmitted_uri,
-            'reflected': reflected_uri,
-        }
-        intermediate_uri = (
-            (lambda name: f"dyn:{test_id}_{name}") if test_id else (lambda name: None)
-        )
-
-        enriched: dict[str, dict] = {}
-        for key, data in base_results.items():
-            # Skip scalar fields (relative_uncertainty_*, gauge_conversion_rel_uncertainty).
-            if not hasattr(data, '__len__'):
-                continue
-
-            rule = self._PROVENANCE_RULES.get(key)
-            if rule is None:
-                # Unknown output key — skip silently rather than crash.
-                # Adding it to _PROVENANCE_RULES is the explicit fix.
-                continue
-
-            kind, sources = rule
-            if kind == 'pulse':
-                derived_from = [pulse_uris.get(s) for s in sources]
-            else:  # 'intermediate'
-                derived_from = [intermediate_uri(s) for s in sources]
-            derived_from = [u for u in derived_from if u]
-
-            meta = SERIES_METADATA.get(key, {})
-            enriched[key] = {
-                'data': data,
-                'series_type': meta.get('series_type'),
-                'unit': meta.get('unit'),
-                'quantity_kind': meta.get('quantity_kind'),
-                'analysis_method': meta.get('analysis_method'),
-                'legend_name': meta.get('legend_name'),
-                'derived_from': derived_from,
-                'class_uri': meta.get(
-                    'class_uri', 'https://dynamat.utep.edu/ontology#ProcessedData'
-                ),
-            }
-
-        return enriched
 
     def voltage_to_strain(
         self, voltage_array: np.ndarray, gauge_params: dict
