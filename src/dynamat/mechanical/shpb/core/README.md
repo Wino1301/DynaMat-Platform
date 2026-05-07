@@ -1,488 +1,131 @@
-# SHPB Core Module
+# SHPB Core
 
-This module provides the core signal processing pipeline for Split Hopkinson Pressure Bar (SHPB) analysis. It handles the complete workflow from raw oscilloscope signals to stress-strain curves.
+Numerical core of the SHPB analysis pipeline — pulse detection, alignment, stress-strain computation, and tapering.
 
-## Architecture Overview
+## Role in the Platform
 
-```
-Raw Oscilloscope Data
-        |
-        v
-+-------------------+     +-------------------+     +-------------------+
-|   PulseDetector   | --> |   TukeyWindow     | --> |   PulseAligner    |
-| (Find & Segment)  |     |  (Signal Taper)   |     |  (Equilibrium     |
-|                   |     |                   |     |   Optimization)   |
-+-------------------+     +-------------------+     +-------------------+
-                                                            |
-                                                            v
-                                              +-------------------------+
-                                              | StressStrainCalculator  |
-                                              |  (1-wave & 3-wave)      |
-                                              +-------------------------+
-                                                            |
-                                                            v
-                                              Stress-Strain Curves +
-                                              Equilibrium Metrics
-```
+`mechanical.shpb.core` owns every formula and signal-processing primitive that turns raw oscilloscope gauge traces into stress-strain curves with propagated uncertainties.  Pure analytical code — no RDF, Qt, or I/O coupling — so notebooks, the SHPB wizard, and the metrics layer can all consume the same formulas.  Five files cover four pipeline stages:
 
-## Module Exports
+1. **`pulse_windows.py`** — `PulseDetector` runs a matched-filter search (FFT cross-correlation against a unit-energy half-sine template) over the configured `k_trials` noise-threshold multipliers, picks the best window inside caller-supplied bounds, then `segment_and_center` widens / energy-median-centres / sign-masks the segment.  Also computes pulse rise time between low/high percentage thresholds.
+2. **`tukey_window.py`** — `TukeyWindow` generates tapered-cosine weights (`alpha ∈ [0, 1]`) for FFT-domain prep or ML feature extraction.  Special-cases `α=0` (rectangular) and `α=1` (Hann) for efficiency.
+3. **`pulse_characteristics.py`** — `PulseCharacteristics` computes theoretical pulse properties (duration `2L/C`, length `2L`, strain amplitude `V/2C`, stress amplitude `ρCV/2`, sample count) from striker geometry + bar material, with internalised RSS uncertainty propagation.  The standalone `calculate_measured_wave_speed` recovers bar wave speed from raw signal arrival times for gauge-calibration cross-checks.
+4. **`pulse_alignment.py`** — `PulseAligner` runs SciPy `differential_evolution` over caller-supplied integer-shift bounds, evaluating fitness only over the incident pulse's *linear region* (the falling-edge slice between the steepest slope's `k_linear`-fraction crossings).  The 3-pulse `align()` blends FBC + CCC + SRCV + NRMSE; the elastic 2-pulse `align_elastic()` blends NCC + amplitude-normalised NRMSE for bar-on-bar calibration.  `compute_aligned_time` re-centres the time vector on the aligned incident-pulse rise.
+5. **`stress_strain.py`** — `StressStrainCalculator` produces 1-wave + 3-wave engineering and true stress / strain / strain-rate plus every derived quantity (bar displacement, bar force, particle / face velocities, strain energy density, power density, work-hardening rate, instantaneous geometry, plus optional Tier-2 thermal: specific energy absorption + adiabatic temperature rise).  Single entry point `calculate()` orchestrates per-method analytical helpers (`particle_velocity_1w`, `stress_3w`, `power_density`, …) so the formulas live in one place.
+
+The module-scope `SHPB_PROVENANCE_RULES` table (in `stress_strain.py`, re-exported through the package) documents the chain-of-derivation for every output key — reference data for the planned SHPB I/O pass that will consolidate the partial provenance currently split across `SHPB_DERIVATION_MAP` and `UNCERTAINTY_KEY_MAP` in `mechanical/shpb/io/series_config.py`.
+
+## Ontology Terms Used
+
+**None directly read or written by this package.**  Every numeric input/output is a plain Python float or numpy array; ontology coupling lives one layer up in `mechanical/shpb/io/`.  Downstream consumers map calculator outputs onto the following ontology individuals/properties:
+
+- **Detection / alignment / segmentation parameters** stored on `dyn:PulseDetectionParams` / `dyn:AlignmentParams` / `dyn:SegmentationParams` instances by the wizard pages (`hasPulsePoints`, `hasKTrials`, `hasDetectionPolarity`, `hasMinSeparation`, `hasDetectionLowerBound`, `hasDetectionUpperBound`, `hasSelectionMetric`, `hasKLinear`, `hasFBCWeight`, `hasCCCWeight`, `hasSRCVWeight`, `hasNRMSEWeight`, `hasTransmittedSearchMin/Max`, `hasReflectedSearchMin/Max`, `hasSegmentThreshold`, `hasCenteredSegmentPoints`).
+- **Theoretical pulse characteristics** written as `qudt:QuantityValue` triples on the `dyn:SHPBCompression` test instance: `dyn:hasPulseDuration`, `dyn:hasPulseLength`, `dyn:hasPulseSpeed`, `dyn:hasPulseStrainAmplitude`, `dyn:hasPulseStressAmplitude`, `dyn:hasPulsePoints`, `dyn:hasMeasuredWaveSpeed`.
+- **Calculator output series** map onto `dyn:SeriesType` individuals via `SERIES_METADATA` in `mechanical/shpb/io/series_config.py`: `dyn:Stress` / `dyn:TrueStress` / `dyn:Strain` / `dyn:TrueStrain` / `dyn:StrainRate` / `dyn:TrueStrainRate` / `dyn:BarForce` / `dyn:BarDisplacement` / `dyn:ParticleVelocity` / `dyn:StrainEnergyDensity` / `dyn:PowerDensity` / `dyn:WorkHardeningRate` / `dyn:InstantaneousLength` / `dyn:InstantaneousArea` / `dyn:TotalAbsorbedEnergy` / `dyn:SpecificEnergyAbsorption` / `dyn:AdiabaticTempRise` / `dyn:OutputFaceVelocity` / `dyn:DeformationVelocity` / `dyn:InputFaceVelocity` / `dyn:TransmissionCoefficient`.
+- **Propagated uncertainty scalars** (`relative_uncertainty_*` keys on the result dict) become `qudt:relativeStandardUncertainty` literals on each `dyn:DataSeries`, mapped via `UNCERTAINTY_KEY_MAP` in `series_config.py`.
+
+## Public API
+
+Seven symbols re-exported from `dynamat.mechanical.shpb.core`:
+
+| Symbol | Kind | Purpose |
+|---|---|---|
+| `PulseDetector` | class | Matched-filter pulse detection + segmentation |
+| `PulseAligner` | class | Multi-criteria shift optimisation (3-pulse + elastic 2-pulse) |
+| `PulseCharacteristics` | class | Theoretical pulse properties from striker + bar parameters |
+| `PulseCharacteristicsResult` | dataclass | Frozen result of `PulseCharacteristics.calculate()` |
+| `StressStrainCalculator` | class | Full SHPB stress-strain pipeline (single entry: `calculate()`) |
+| `TukeyWindow` | class | Tukey (tapered cosine) window generator |
+| `SHPB_PROVENANCE_RULES` | dict | Module-level reference table for chain-of-derivation provenance |
+
+The ~29 per-method helpers exposed on `StressStrainCalculator` (`particle_velocity_1w`, `bar_force_3w`, `power_density`, `work_hardening_rate`, etc. — covering both 1-wave + 3-wave engineering / true quantities, face velocities, energy, hardening, and geometry) are public methods.  Callers that need a single derived quantity in isolation can invoke them directly rather than walking the `calculate()` result dict.
+
+The standalone module-level `calculate_measured_wave_speed` function in `pulse_characteristics.py` is also public but not in `__all__`; access via `from dynamat.mechanical.shpb.core.pulse_characteristics import calculate_measured_wave_speed`.
+
+## Usage
 
 ```python
+import numpy as np
 from dynamat.mechanical.shpb.core import (
-    PulseDetector,          # Pulse detection and segmentation
-    PulseAligner,           # Multi-criteria pulse alignment
-    StressStrainCalculator, # Stress-strain computation
-    TukeyWindow,            # Signal tapering
-)
-```
-
----
-
-## Classes
-
-### PulseDetector
-
-Detects and segments stress pulses in SHPB gauge signals using matched-filter (cross-correlation) techniques with a half-sine template.
-
-**Parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `pulse_points` | int | required | Nominal pulse duration in samples |
-| `k_trials` | Sequence[float] | (6.0, 4.0, 2.0) | Detection thresholds (sigma multipliers) |
-| `polarity` | 'compressive' or 'tensile' | 'compressive' | Sign convention for pulse front |
-| `min_separation` | int | 0.8 * pulse_points | Minimum distance between detected peaks |
-
-**Key Methods:**
-
-- `find_window(signal, lower_bound, upper_bound, metric, debug)` - Detect the best pulse window
-- `segment_and_center(signal, window, n_points, polarity, thresh_ratio, debug)` - Extract and center pulse segment
-- `calculate_rise_time(pulse, time, low_pct, high_pct)` - Calculate pulse rise time
-
-**Example:**
-
-```python
-from dynamat.mechanical.shpb.core import PulseDetector
-import numpy as np
-
-# Initialize detector
-detector = PulseDetector(
-    pulse_points=15000,
-    k_trials=(5000, 2000, 1000),
-    polarity="compressive"
+    PulseDetector, TukeyWindow, PulseAligner, StressStrainCalculator,
+    PulseCharacteristics,
 )
 
-# Find pulse window in incident bar signal
-window = detector.find_window(
-    signal=incident_trace,
-    lower_bound=10000,
-    upper_bound=None,
-    debug=True
-)
-print(f"Window found: {window}")  # (start_idx, end_idx)
+# 1. Pre-test: theoretical pulse expectations
+pulse_chars = PulseCharacteristics(
+    striker_length=0.4572, bar_wave_speed=4953.3, bar_density=8050.0,
+    striker_length_unc=0.001, bar_wave_speed_unc=10.0,
+).calculate(striker_velocity=20.0, sampling_interval=1e-7,
+            striker_velocity_unc=0.1)
+print(f"expect {pulse_chars.pulse_points} samples, "
+      f"{pulse_chars.pulse_duration*1e6:.0f} us duration")
 
-# Extract and center the pulse
-segment = detector.segment_and_center(
-    signal=incident_trace,
-    window=window,
-    n_points=25000,
-    thresh_ratio=0.01
-)
-print(f"Segment length: {len(segment)}")
+# 2. Detect + segment from raw gauge trace
+det = PulseDetector(pulse_points=pulse_chars.pulse_points,
+                    k_trials=(5000, 2000, 1000), polarity="compressive")
+inc_window = det.find_window(incident_raw, lower_bound=10000)
+inc_seg = det.segment_and_center(incident_raw, inc_window, n_points=25000)
 
-# Calculate rise time (10% to 85% of peak)
-rise_time = detector.calculate_rise_time(
-    pulse=segment,
-    time=time_vector,
-    low_pct=0.10,
-    high_pct=0.85
-)
-print(f"Rise time: {rise_time:.2e} ms")
-```
-
-**Raises:**
-
-- `RuntimeError`: If no valid pulse window is found within bounds
-- `ValueError`: If pulse doesn't cross threshold percentages for rise time
-
----
-
-### PulseAligner
-
-Aligns transmitted and reflected pulses to the incident pulse using multi-criteria differential evolution optimization. Uses physics-informed metrics (FBC, CCC, SRCV, NRMSE) to maximize physical equilibrium.
-
-**Parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `bar_wave_speed` | float | required | Wave speed in bar (mm/ms) |
-| `specimen_height` | float | required | Initial specimen height (mm) |
-| `k_linear` | float | 0.35 | Fraction of steepest slope for linear region |
-| `weights` | dict | {'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15} | Fitness component weights |
-
-**Fitness Components:**
-
-| Key | Weight | Description |
-|-----|--------|-------------|
-| `fbc` | 0.35 | Force Balance Coefficient: 1 - mean(\|front - back\| / max(front, back)) |
-| `ccc` | 0.25 | Lin's Concordance Correlation Coefficient (incident vs trs-ref) |
-| `srcv` | 0.25 | Strain Rate CV: std(ref) / mean(\|ref\|), converted via 1/(1+x) |
-| `nrmse` | 0.15 | Normalized RMSE: RMSE(inc, trs-ref) / mean(\|trs-ref\|), converted via 1/(1+x) |
-
-**Example:**
-
-```python
-from dynamat.mechanical.shpb.core import PulseAligner
-
-# Initialize aligner with bar and specimen properties
-aligner = PulseAligner(
-    bar_wave_speed=4953.3,    # mm/ms
-    specimen_height=6.5,      # mm
-    k_linear=0.35,
-    weights={'fbc': 0.35, 'ccc': 0.25, 'srcv': 0.25, 'nrmse': 0.15}
-)
-
-# Align pulses with specified search bounds
-inc_aligned, trs_aligned, ref_aligned, shift_t, shift_r = aligner.align(
-    incident=inc_segment,
-    transmitted=trs_segment,
-    reflected=ref_segment,
-    time_vector=time_segment,
-    search_bounds_t=(1200, 1800),   # transmitted shift range (samples)
-    search_bounds_r=(-2800, -2400), # reflected shift range (samples)
-    debug=True
-)
-
-print(f"Transmitted shift: {shift_t:+d} samples")
-print(f"Reflected shift: {shift_r:+d} samples")
-```
-
-**Raises:**
-
-- `ValueError`: If input arrays have different lengths
-
----
-
-### StressStrainCalculator
-
-Computes engineering and true stress-strain curves from aligned SHPB pulses using both 1-wave and 3-wave analysis methods.
-
-**Parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `bar_area` | float | required | Bar cross-sectional area (mm^2) |
-| `bar_wave_speed` | float | required | Elastic wave speed in bar (mm/ms) |
-| `bar_elastic_modulus` | float | required | Bar elastic modulus (GPa) |
-| `specimen_area` | float | required | Specimen cross-sectional area (mm^2) |
-| `specimen_height` | float | required | Initial specimen height (mm) |
-| `strain_scale_factor` | float | 1e4 | Scale factor for input strain signals |
-| `use_voltage_input` | bool | False | If True, convert voltage to strain first |
-| `incident_reflected_gauge_params` | dict | None | Gauge params for voltage conversion |
-| `transmitted_gauge_params` | dict | None | Gauge params for voltage conversion |
-
-**Output Dictionary Keys:**
-
-| Key | Description | Unit |
-|-----|-------------|------|
-| `time` | Time vector | ms |
-| `incident` | Normalized incident pulse | dimensionless |
-| `transmitted` | Normalized transmitted pulse | dimensionless |
-| `reflected` | Normalized reflected pulse | dimensionless |
-| `bar_displacement_1w`, `_3w` | Bar displacement | mm |
-| `bar_force_1w`, `_3w` | Bar force | N |
-| `strain_rate_1w`, `_3w` | Engineering strain rate | 1/s |
-| `strain_1w`, `_3w` | Engineering strain | dimensionless |
-| `stress_1w`, `_3w` | Engineering stress | MPa |
-| `true_strain_rate_1w`, `_3w` | True strain rate | 1/s |
-| `true_strain_1w`, `_3w` | True strain | dimensionless |
-| `true_stress_1w`, `_3w` | True stress | MPa |
-
-**Example:**
-
-```python
-from dynamat.mechanical.shpb.core import StressStrainCalculator
-
-# Initialize calculator with bar and specimen properties
-calculator = StressStrainCalculator(
-    bar_area=283.53,           # mm^2
-    bar_wave_speed=4953.3,     # mm/ms
-    bar_elastic_modulus=199.99,# GPa
-    specimen_area=126.68,      # mm^2
-    specimen_height=6.5,       # mm
-    strain_scale_factor=1e4    # input strains scaled by 10000
-)
-
-# Calculate stress-strain curves
-results = calculator.calculate(
-    incident=inc_aligned,
-    transmitted=trs_aligned,
-    reflected=ref_aligned,
-    time_vector=time_vector
-)
-
-# Access 1-wave and 3-wave results
-stress_1w = results['stress_1w']
-strain_1w = results['strain_1w']
-stress_3w = results['stress_3w']
-strain_3w = results['strain_3w']
-
-# Plot comparison
-import matplotlib.pyplot as plt
-plt.plot(strain_1w, stress_1w, label='1-wave')
-plt.plot(strain_3w, stress_3w, label='3-wave')
-plt.xlabel('Engineering Strain')
-plt.ylabel('Engineering Stress (MPa)')
-plt.legend()
-plt.show()
-```
-
-**Using Voltage Input:**
-
-```python
-# For raw voltage data from oscilloscope
-calculator = StressStrainCalculator(
-    bar_area=283.53,
-    bar_wave_speed=4953.3,
-    bar_elastic_modulus=199.99,
-    specimen_area=126.68,
-    specimen_height=6.5,
-    use_voltage_input=True,
-    incident_reflected_gauge_params={
-        'gauge_res': 350,         # ohms
-        'gauge_factor': 2.1,      # dimensionless
-        'cal_voltage': 5.0,       # volts
-        'cal_resistance': 100000  # ohms
-    },
-    transmitted_gauge_params={
-        'gauge_res': 350,
-        'gauge_factor': 2.1,
-        'cal_voltage': 5.0,
-        'cal_resistance': 100000
-    }
-)
-
-# Now pass voltage arrays directly
-results = calculator.calculate(inc_voltage, trs_voltage, ref_voltage, time)
-```
-
-**Equilibrium Metrics:**
-
-```python
-# Calculate equilibrium quality metrics
-metrics = calculator.calculate_equilibrium_metrics(results)
-
-print(f"Force Balance Coefficient (FBC): {metrics['FBC']:.3f}")
-print(f"Stress Equilibrium Quality Index (SEQI): {metrics['SEQI']:.3f}")
-print(f"Stress Oscillation Index (SOI): {metrics['SOI']:.3f}")
-print(f"Dynamic Stress Uniformity Factor (DSUF): {metrics['DSUF']:.3f}")
-
-# Windowed metrics by loading phase
-print(f"Loading phase R^2: {metrics['windowed_DSUF_loading']:.3f}")
-print(f"Plateau phase R^2: {metrics['windowed_DSUF_plateau']:.3f}")
-```
-
-**Raises:**
-
-- `ValueError`: If input arrays have different lengths
-- `ValueError`: If voltage input enabled but gauge parameters missing
-
----
-
-### TukeyWindow
-
-Generates Tukey (tapered cosine) windows for signal processing. Useful for reducing edge effects in frequency-domain operations and preparing signals for machine learning.
-
-**Parameters:**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `alpha` | float | 0.5 | Taper fraction in [0, 1] |
-
-**Alpha Values:**
-
-| Value | Window Type | Use Case |
-|-------|-------------|----------|
-| 0.0 | Rectangular | No tapering (raw signal) |
-| 0.5 | Half-tapered | Recommended for SHPB |
-| 1.0 | Hann window | Full tapering |
-
-**Example:**
-
-```python
-from dynamat.mechanical.shpb.core import TukeyWindow
-import numpy as np
-
-# Create window generator
+# 3. Optional taper for FFT prep
 tukey = TukeyWindow(alpha=0.5)
+inc_seg = tukey.apply(inc_seg)
 
-# Generate window weights
-weights = tukey.generate(length=10000)
-print(f"Window shape: {weights.shape}")
-
-# Apply to signal (method 1)
-tapered_signal = signal * weights
-
-# Apply to signal (method 2 - convenience method)
-tapered_signal = tukey.apply(signal)
-
-# Compare different alpha values
-windows = TukeyWindow.compare_alphas(
-    length=1000,
-    alphas=[0.0, 0.25, 0.5, 0.75, 1.0]
+# 4. Align to incident pulse (3-pulse specimen test)
+aligner = PulseAligner(bar_wave_speed=4953.3, specimen_height=6.5e-3,
+                       k_linear=0.35)
+inc_a, trs_a, ref_a, shift_t, shift_r = aligner.align(
+    inc_seg, trs_seg, ref_seg, time_seg,
+    search_bounds_t=(1200, 1800), search_bounds_r=(-2800, -2400),
 )
+time_aligned, front_idx = PulseAligner.compute_aligned_time(inc_a, dt=1e-7)
 
-# Visualize
-import matplotlib.pyplot as plt
-for alpha, window in windows.items():
-    plt.plot(window, label=f'alpha={alpha}')
-plt.xlabel('Sample')
-plt.ylabel('Window weight')
-plt.legend()
-plt.show()
+# 5. Stress-strain with uncertainty propagation (SI in / SI out)
+calc = StressStrainCalculator(
+    bar_area=283.53e-6, bar_wave_speed=4953.3, bar_elastic_modulus=199.99e9,
+    specimen_area=126.68e-6, specimen_height=6.5e-3,
+    bar_area_uncertainty=1e-7, bar_elastic_modulus_uncertainty=1e9,
+    specimen_density=2700.0, specimen_specific_heat=900.0,
+)
+results = calc.calculate(inc_a, trs_a, ref_a, time_aligned)
+print(f"peak true stress: {np.max(results['true_stress_1w'])/1e6:.1f} MPa "
+      f"+/- {results['relative_uncertainty_true_stress']*100:.1f}%")
 ```
 
-**Raises:**
+For the production round-trip (display unit → SI → calculator → SI → display unit) consume `mechanical.shpb.io.calculator_builder.build_calculator` instead of constructing the calculator directly.
 
-- `ValueError`: If alpha not in [0, 1]
-- `ValueError`: If length not positive
+## Dependencies
 
----
+**Upstream** (imports from):
+- `numpy`, `scipy.signal.fftconvolve`, `scipy.optimize.differential_evolution`, `scipy.integrate.cumulative_trapezoid`
+- `dynamat.mechanical.shpb.metrics.thresholds` — `TAYLOR_QUINNEY_BETA` consumed by `StressStrainCalculator` as the Taylor-Quinney coefficient default (single source for the 0.9 value).  `thresholds.py` is pure-constants with zero imports of its own, so the `core → metrics` direction here is not a cycle risk.
 
-## Equilibrium Metrics Reference
+**Downstream** (imported by):
+- `dynamat.mechanical.shpb.io.calculator_builder` — bridges the wizard's analysis state to a configured `StressStrainCalculator` (handles the SI / display-unit round-trip).
+- `dynamat.mechanical.shpb.io.results_graph_builder` — consumes `calculate()` output (via the wizard's results page) to build the `dyn:DataSeries` RDF graph.
+- `dynamat.mechanical.shpb.metrics.bridge` — consumes calculator output (including the propagated `relative_uncertainty_*` scalars) to seed `evaluate_all` for DQV trust-card scoring.
+- `dynamat.gui.widgets.analysis.shpb.pages.{pulse_detection,alignment,tukey_window,results,export}_page` — wizard pages drive every class in this package.
+- `dynamat.gui.dependencies.calculation_engine` — wraps `PulseCharacteristics` for the dependency-driven pulse-calc methods exposed to the wizard.
+- Notebooks under `notebooks/shpb/` — direct calculator usage for ad-hoc analysis.
 
-The `StressStrainCalculator.calculate_equilibrium_metrics()` method returns several quality metrics:
+## Notes / Gotchas
 
-| Metric | Range | Good Value | Description |
-|--------|-------|------------|-------------|
-| FBC | 0-1 | > 0.95 | Force Balance Coefficient |
-| SEQI | 0-1 | > 0.90 | Stress Equilibrium Quality Index |
-| SOI | 0+ | < 0.05 | Stress Oscillation Index (lower is better) |
-| DSUF | 0-1 | > 0.98 | Dynamic Stress Uniformity Factor (R^2) |
+- **SI-in / SI-out contract on `StressStrainCalculator`.**  Every numeric input must be in SI base units (m, m/s, Pa, kg/m³, J/(kg·K)).  Outputs are likewise SI.  Callers operating in display units (mm, MPa, MicroSEC, …) convert at the boundary via `DomainQueries.convert_property_to_si` — see `mechanical/shpb/io/calculator_builder.py` for the canonical round-trip pattern.
+- **`np.abs`-everywhere magnitude semantics.**  Every calculator output array is wrapped in `np.abs` — callers see positive magnitudes regardless of input compressive vs. tensile sign convention.  True quantities use the compressive forms `-ln(1 - ε)` / `σ * (1 - ε)` on the magnitude.  Verified bit-identical (1e-12 tolerance) against the previous inline `(1 + ε)` formulation under realistic SHPB sign convention (incident + transmitted compressive, reflected tensile from interface) in commit `493ac13`'s Option C refactor.  The new helper-based path is also robust to sign-convention errors (e.g. notebook user feeding sign-flipped reflected pulses now gets correct magnitudes instead of silently-wrong tensile-formula outputs).
+- **Single source of truth for stress-strain formulas.**  Per the Option C refactor (commit `493ac13`), `calculate()` orchestrates calls to the per-method analytical helpers (`particle_velocity_1w`, `bar_force_3w`, `power_density`, `work_hardening_rate`, etc.) — the same helpers callers can invoke standalone.  The previous dual-implementation block (inline formulas in `calculate()` plus parallel helper definitions for the now-deleted `calculate_enriched`) is gone.  Any sign / unit fix to a helper propagates everywhere.
+- **`SHPB_PROVENANCE_RULES` is currently unused reference data.**  The 42-entry table lifted to module scope by commit `d8f7a89` documents the chain-of-derivation for every calculator output key.  Production today uses the partial provenance maps `SHPB_DERIVATION_MAP` and `UNCERTAINTY_KEY_MAP` in `mechanical/shpb/io/series_config.py`; the upcoming SHPB I/O pass will consume `SHPB_PROVENANCE_RULES` to consolidate them into a single canonical lookup.
+- **Taylor-Quinney coefficient comes from `metrics/thresholds.py`.**  `StressStrainCalculator.taylor_quinney_coefficient` defaults to `TAYLOR_QUINNEY_BETA = 0.9` imported from `mechanical/shpb/metrics/thresholds.py` (consolidated in commit `411d900`).  Same constant backs `Stage 6 sanity.calculate_adiabatic_temperature_rise` — change the threshold once and both layers pick it up.
+- **Linear-region detection is shared between the 3-pulse and elastic 2-pulse aligners** via `PulseAligner._find_linear_region(incident, k_linear)` (commit `e19ba54`).  Restricting fitness evaluation to the falling-edge slice between the steepest slope's `k_linear`-fraction crossings focuses optimisation on the ramp where 1-wave/3-wave agreement is physically meaningful.
+- **DE config constants centralised** at module scope in `pulse_alignment.py`: `_DE_STRATEGY = "best2bin"`, `_DE_POPSIZE = 50`, `_DE_MAXITER = 250`, `_DE_TOL = 5e-5`.  Both `align()` and `align_elastic()` forward to these — future tuning changes one place.
+- **PulseDetector defaults expressed via fractions** of the configured `pulse_points`: `_DEFAULT_MIN_SEPARATION_FRAC = 0.8` (peak-coalescence distance), `_NOISE_ESTIMATION_FRAC = 0.1` (noise-floor estimation window in `_matched_filter`).  Half-sine template shape at `_TEMPLATE_PRE_FRAC = 0.2` / `_TEMPLATE_POST_FRAC = 0.8` — the template's energy peak sits at sample `n_points/2 + n_points*0.1`, matching the typical leading-edge offset of an SHPB pulse (commit `d811443`).
+- **TukeyWindow `α=0` and `α=1` are short-circuited** in `generate()` for efficiency — `α=0` returns `np.ones(length)` (rectangular), `α=1` returns `np.hanning(length)` (Hann window) without the cosine arithmetic.
+- **`calculate_rise_time` auto-detects pulse polarity** from the larger of `|min(pulse)|` vs `max(pulse)` — works symmetrically on incident / transmitted / reflected pulses without consulting `self.polarity`.  A degenerate pulse where the high threshold is crossed before the low threshold (extremely steep front near sampling resolution) yields a non-positive value; callers that need to flag this should compare against `sampling_interval`.
+- **`PulseCharacteristics` outputs are pure SI** (seconds, metres, m/s, Pa, dimensionless).  Display-unit conversion happens at the wizard layer.  `pulse_points` is computed as `int(pulse_duration / sampling_interval)` — pass `sampling_interval` in seconds, not microseconds.
 
-**Windowed Metrics** (by loading phase):
-- `windowed_FBC_loading`, `windowed_DSUF_loading`: During 0-50% peak stress
-- `windowed_FBC_plateau`, `windowed_DSUF_plateau`: During 50-100% peak stress
-- `windowed_FBC_unloading`, `windowed_DSUF_unloading`: After peak stress
+## See Also
 
----
-
-## Typical Workflow
-
-```python
-import numpy as np
-from dynamat.mechanical.shpb.core import (
-    PulseDetector,
-    PulseAligner,
-    StressStrainCalculator,
-    TukeyWindow
-)
-
-# 1. Load raw oscilloscope data
-time = np.load('time.npy')
-incident_raw = np.load('incident.npy')
-transmitted_raw = np.load('transmitted.npy')
-
-# 2. Configure pulse detector
-detector = PulseDetector(
-    pulse_points=15000,
-    k_trials=(5000, 2000, 1000),
-    polarity="compressive"
-)
-
-# 3. Detect and extract pulses
-inc_window = detector.find_window(incident_raw, lower_bound=10000)
-trs_window = detector.find_window(transmitted_raw, lower_bound=50000)
-
-inc_segment = detector.segment_and_center(incident_raw, inc_window, n_points=25000)
-trs_segment = detector.segment_and_center(transmitted_raw, trs_window, n_points=25000)
-
-# Calculate reflected = incident (inverted) from gauge trace
-ref_segment = -inc_segment  # Simplified; actual extraction varies
-
-# 4. Optional: Apply Tukey window for smoothing
-tukey = TukeyWindow(alpha=0.3)
-inc_segment = tukey.apply(inc_segment)
-trs_segment = tukey.apply(trs_segment)
-
-# 5. Align pulses
-aligner = PulseAligner(
-    bar_wave_speed=4953.3,
-    specimen_height=6.5
-)
-
-inc_aligned, trs_aligned, ref_aligned, shift_t, shift_r = aligner.align(
-    incident=inc_segment,
-    transmitted=trs_segment,
-    reflected=ref_segment,
-    time_vector=time[:25000],
-    search_bounds_t=(1200, 1800),
-    search_bounds_r=(-2800, -2400)
-)
-
-# 6. Calculate stress-strain
-calculator = StressStrainCalculator(
-    bar_area=283.53,
-    bar_wave_speed=4953.3,
-    bar_elastic_modulus=199.99,
-    specimen_area=126.68,
-    specimen_height=6.5
-)
-
-results = calculator.calculate(inc_aligned, trs_aligned, ref_aligned, time[:25000])
-
-# 7. Assess equilibrium quality
-metrics = calculator.calculate_equilibrium_metrics(results)
-
-print(f"Test quality: FBC={metrics['FBC']:.3f}, DSUF={metrics['DSUF']:.3f}")
-
-if metrics['FBC'] > 0.95 and metrics['DSUF'] > 0.98:
-    print("Excellent equilibrium achieved!")
-elif metrics['FBC'] > 0.85:
-    print("Acceptable equilibrium, review data carefully")
-else:
-    print("Poor equilibrium, consider re-testing")
-```
-
----
-
-## Logging Configuration
-
-All classes use Python's standard logging module. Enable debug output:
-
-```python
-import logging
-
-# Enable debug logging for the core module
-logging.getLogger('dynamat.mechanical.shpb.core').setLevel(logging.DEBUG)
-
-# Or enable globally
-logging.basicConfig(level=logging.DEBUG)
-```
-
-Debug messages include:
-- Pulse detection thresholds and peaks found
-- Window selection criteria and bounds
-- Alignment optimization progress
-- Shift amounts and fitness scores
-
----
-
-## References
-
-1. Gray, G. T. (2000). Classic Split-Hopkinson Pressure Bar Testing.
-   ASM Handbook, Vol. 8: Mechanical Testing and Evaluation.
-
-2. Kolsky, H. (1949). An Investigation of the Mechanical Properties of
-   Materials at very High Rates of Loading. Proceedings of the Physical
-   Society. Section B, 62(11), 676.
-
-3. Chen, W. W., & Song, B. (2011). Split Hopkinson (Kolsky) Bar: Design,
-   Testing and Applications. Springer.
-
-4. Harris, F. J. (1978). On the use of windows for harmonic analysis with
-   the discrete Fourier transform. Proceedings of the IEEE, 66(1), 51-83.
-
-5. Follansbee, P. S., & Frantz, C. (1983). Wave propagation in the
-   split Hopkinson pressure bar. Journal of Engineering Materials
-   and Technology, 105(1), 61-66.
+- `src/dynamat/mechanical/shpb/io/` — RDF / unit-conversion / series-graph layer that wraps this package.
+- `src/dynamat/mechanical/shpb/metrics/` — DQV trust-card scoring built on top of calculator output.
+- `src/dynamat/mechanical/shpb/__init__.py` — package facade re-exporting the 6 public classes from this layer (matching `__all__` minus `SHPB_PROVENANCE_RULES`).
+- `src/dynamat/mechanical/shpb/io/calculator_builder.py` — canonical `StressStrainCalculator` constructor with SI round-trip.
+- `src/dynamat/gui/widgets/analysis/shpb/pages/results_page.py` — production driver of the SHPB pipeline (calls `build_calculator` then `calculator.calculate(...)`).
+- `notebooks/shpb/SHPB_Analysis.ipynb` — interactive walk-through of the pipeline.
+- `memory/project_shpb_doc_pass_plan.md` — plan + commit log for the SHPB doc pass this README closes the core leg of.
