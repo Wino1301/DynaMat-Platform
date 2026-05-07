@@ -216,48 +216,26 @@ class SpecimenLoader:
         by GUI selectors).  Hardening to ``initBindings`` is queued
         under the project-wide f-string parameterisation pass.
         """
-        # Build the SPARQL query with filters
         filters = []
 
+        # material_name accepts a third form (plain alloy name) which
+        # routes through dyn:hasMaterialName instead of dyn:hasMaterial.
         if material_name:
-            # Handle different material name formats
-            if material_name.startswith('http'):
-                # Full URI
-                filters.append(f'?specimen dyn:hasMaterial <{material_name}>')
-            elif material_name.startswith('dyn:'):
-                # Prefixed URI - extract the local part
-                local_part = material_name.split(':')[1]
-                material_uri = str(self.ns.DYN[local_part])
-                filters.append(f'?specimen dyn:hasMaterial <{material_uri}>')
+            if material_name.startswith(('http', 'dyn:')):
+                uri = self.ns.resolve_prefixed_uri(material_name)
+                filters.append(f'?specimen dyn:hasMaterial <{uri}>')
             else:
-                # Material name - query by name
-                filters.append(f'?specimen dyn:hasMaterial/dyn:hasMaterialName "{material_name}"')
+                filters.append(
+                    f'?specimen dyn:hasMaterial/dyn:hasMaterialName "{material_name}"'
+                )
 
         if shape:
-            # Handle different shape formats
-            if shape.startswith('http'):
-                filters.append(f'?specimen dyn:hasShape <{shape}>')
-            elif shape.startswith('dyn:'):
-                local_part = shape.split(':')[1]
-                shape_uri = str(self.ns.DYN[local_part])
-                filters.append(f'?specimen dyn:hasShape <{shape_uri}>')
-            else:
-                # Assume it's a local name like "CubicShape"
-                shape_uri = str(self.ns.DYN[shape])
-                filters.append(f'?specimen dyn:hasShape <{shape_uri}>')
+            uri = self.ns.resolve_prefixed_uri(shape)
+            filters.append(f'?specimen dyn:hasShape <{uri}>')
 
         if structure:
-            # Handle different structure formats
-            if structure.startswith('http'):
-                filters.append(f'?specimen dyn:hasStructure <{structure}>')
-            elif structure.startswith('dyn:'):
-                local_part = structure.split(':')[1]
-                structure_uri = str(self.ns.DYN[local_part])
-                filters.append(f'?specimen dyn:hasStructure <{structure_uri}>')
-            else:
-                # Assume it's a local name like "Monolithic"
-                structure_uri = str(self.ns.DYN[structure])
-                filters.append(f'?specimen dyn:hasStructure <{structure_uri}>')
+            uri = self.ns.resolve_prefixed_uri(structure)
+            filters.append(f'?specimen dyn:hasStructure <{uri}>')
 
         filter_clause = " . ".join(filters) if filters else ""
 
@@ -387,13 +365,7 @@ class SpecimenLoader:
             elif isinstance(value, int) and not isinstance(value, bool):
                 value = float(value)
 
-            # Extract local name from property URI
-            if '#' in prop:
-                prop_local = prop.split('#')[-1]
-            elif '/' in prop:
-                prop_local = prop.split('/')[-1]
-            else:
-                prop_local = prop
+            prop_local = self.ns.extract_local_name(prop)
 
             # Skip RDF type properties
             if prop_local in ['type']:
@@ -439,15 +411,13 @@ class SpecimenLoader:
         self,
         individual_uri: str,
         property_name: str,
-        return_type: str = 'value'
     ) -> Any:
         """Return a property value from any individual, unwrapping QV BNodes.
 
-        Generic single-property reader used across the SHPB pipeline
-        for equipment individuals (bars, strain gauges, materials,
-        momentum traps, pulse shapers).  Handles both flat literal
-        triples and ``qudt:QuantityValue`` blank nodes uniformly via
-        SPARQL ``COALESCE``.
+        Thin delegator to
+        :meth:`SHPBDomainQueries.get_property_value` — kept on this
+        class for the established consumer surface (calculator
+        builder, metrics bridge, equipment page, notebooks).
 
         Parameters
         ----------
@@ -458,104 +428,50 @@ class SpecimenLoader:
         property_name : str
             Property to extract.  Same shape options as
             *individual_uri*.
-        return_type : {'value', 'all'}, optional
-            ``'value'`` (default) returns the scalar.  ``'all'``
-            returns a dict with keys ``value`` / ``unit`` /
-            ``quantity_kind`` / ``raw_value``.
 
         Returns
         -------
         Any
-            Numeric (Decimal→float coerced), string, URI, dict (for
-            ``return_type='all'``), or ``None`` when the property is
-            absent.
+            Numeric (Decimal/int → float coerced), string, URI, or
+            ``None`` when the property is absent.
 
-        Notes
-        -----
-        The ``return_type`` flag is a known wart — splitting into
-        two methods (scalar vs metadata) is queued for the Tier-C
-        cleanup commit.
-
-        Examples
+        See Also
         --------
-        >>> bar_length = loader.get_individual_property(
-        ...     "dyn:IncidentBar_C350_6ft", "hasLength"
-        ... )
-        >>> details = loader.get_individual_property(
-        ...     "dyn:StrainGauge_INC_SG1", "hasGaugeFactor",
-        ...     return_type='all',
-        ... )
+        get_individual_property_with_metadata :
+            Companion returning the unit + quantity-kind alongside
+            the value.
         """
-        # Normalize URIs
-        if not individual_uri.startswith('http'):
-            if individual_uri.startswith('dyn:'):
-                individual_uri = f"{self.ns.DYN}{individual_uri.replace('dyn:', '')}"
-            else:
-                individual_uri = f"{self.ns.DYN}{individual_uri}"
+        return self.ontology_manager.shpb_queries.get_property_value(
+            individual_uri, property_name
+        )
 
-        # Normalize property name
-        if not property_name.startswith('dyn:') and not property_name.startswith('http'):
-            property_name = f"dyn:{property_name}"
+    def get_individual_property_with_metadata(
+        self,
+        individual_uri: str,
+        property_name: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Return a property value plus its unit + quantity-kind metadata.
 
-        # Query handles both direct literal values and QuantityValue BNodes.
-        # COALESCE picks the BNode numeric value when present, else the raw value.
-        query = f"""
-        PREFIX dyn: <{self.ns.DYN}>
-        PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-        PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
-        PREFIX qudt: <http://qudt.org/schema/qudt/>
-        PREFIX unit: <http://qudt.org/vocab/unit/>
+        Thin delegator to
+        :meth:`SHPBDomainQueries.get_property_with_metadata`.
 
-        SELECT ?value ?unit ?quantityKind WHERE {{
-            <{individual_uri}> {property_name} ?raw .
+        Parameters
+        ----------
+        individual_uri : str
+            Individual URI (full / prefixed / bare local name).
+        property_name : str
+            Property to extract.  Same shape options as
+            *individual_uri*.
 
-            OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
-            OPTIONAL {{ ?raw qudt:unit ?qvUnit }}
-            OPTIONAL {{ ?raw qudt:hasQuantityKind ?qvQK }}
-
-            BIND(COALESCE(?qvValue, ?raw) AS ?value)
-
-            OPTIONAL {{ {property_name} dyn:hasUnit ?annotUnit }}
-            OPTIONAL {{ {property_name} qudt:hasQuantityKind ?annotQK }}
-
-            BIND(COALESCE(?qvUnit, ?annotUnit) AS ?unit)
-            BIND(COALESCE(?qvQK, ?annotQK) AS ?quantityKind)
-        }}
+        Returns
+        -------
+        dict or None
+            ``{'value', 'unit', 'quantity_kind', 'raw_value'}`` —
+            or ``None`` when the property is absent.
         """
-
-        results = self.sparql.execute_query(query)
-
-        if not results:
-            logger.warning(f"Property '{property_name}' not found for individual '{individual_uri}'")
-            return None
-
-        result = results[0]
-        value = result.get('value')
-
-        # Convert value to appropriate Python type
-        if hasattr(value, 'toPython'):
-            value = value.toPython()
-
-        # Convert Decimal to float for numeric properties
-        # RDFLib returns Decimal for xsd:decimal literals, but we want float for consistency
-        if isinstance(value, Decimal):
-            value = float(value)
-        elif isinstance(value, int):
-            # Also convert int to float for consistency in numeric calculations
-            value = float(value)
-
-        if return_type == 'all':
-            # Return full metadata
-            return {
-                'value': value,
-                'unit': str(result.get('unit', '')).split('#')[-1] if result.get('unit') else None,
-                'quantity_kind': str(result.get('quantityKind', '')).split('/')[-1] if result.get('quantityKind') else None,
-                'raw_value': result.get('value')
-            }
-        else:
-            # Return just the value
-            return value
+        return self.ontology_manager.shpb_queries.get_property_with_metadata(
+            individual_uri, property_name
+        )
 
     def get_property_uncertainty(
         self,
@@ -585,42 +501,9 @@ class SpecimenLoader:
             Positive standard uncertainty, or ``None`` when missing
             / non-positive / property absent.
         """
-        # Normalize URIs
-        if not individual_uri.startswith('http'):
-            if individual_uri.startswith('dyn:'):
-                individual_uri = f"{self.ns.DYN}{individual_uri.replace('dyn:', '')}"
-            else:
-                individual_uri = f"{self.ns.DYN}{individual_uri}"
-
-        if not property_name.startswith('dyn:') and not property_name.startswith('http'):
-            property_name = f"dyn:{property_name}"
-
-        query = f"""
-        PREFIX dyn: <{self.ns.DYN}>
-        PREFIX qudt: <http://qudt.org/schema/qudt/>
-
-        SELECT ?unc WHERE {{
-            <{individual_uri}> {property_name} ?qv .
-            ?qv qudt:standardUncertainty ?unc .
-        }}
-        """
-
-        results = self.sparql.execute_query(query)
-        if not results:
-            return None
-
-        value = results[0].get('unc')
-        if value is not None:
-            if hasattr(value, 'toPython'):
-                value = value.toPython()
-            if isinstance(value, Decimal):
-                value = float(value)
-            elif isinstance(value, (int, float)):
-                value = float(value)
-            else:
-                return None
-            return value if value > 0 else None
-        return None
+        return self.ontology_manager.shpb_queries.get_property_uncertainty(
+            individual_uri, property_name
+        )
 
     def get_multiple_properties(
         self,
@@ -629,10 +512,8 @@ class SpecimenLoader:
     ) -> Dict[str, Any]:
         """Return a batch of property values for one individual.
 
-        Convenience wrapper that issues one
-        :meth:`get_individual_property` call per name.  N+1 SPARQL
-        round-trips for N properties — acceptable for the small
-        fixed property sets the SHPB pipeline reads (typically 2-5).
+        Thin delegator to
+        :meth:`SHPBDomainQueries.get_multiple_properties`.
 
         Parameters
         ----------
@@ -646,17 +527,8 @@ class SpecimenLoader:
         dict
             Mapping ``property_name -> value`` (or ``None`` for
             missing properties).
-
-        Examples
-        --------
-        >>> bar_props = loader.get_multiple_properties(
-        ...     "dyn:IncidentBar_C350_6ft",
-        ...     ["hasLength", "hasDiameter", "hasMaterial"],
-        ... )
         """
-        properties = {}
-        for prop_name in property_names:
-            properties[prop_name] = self.get_individual_property(individual_uri, prop_name)
-
-        return properties
+        return self.ontology_manager.shpb_queries.get_multiple_properties(
+            individual_uri, property_names
+        )
 

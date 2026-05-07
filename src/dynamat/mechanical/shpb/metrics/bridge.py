@@ -357,7 +357,7 @@ def _lookup_bar_density(material_uri: str | None, ontology_manager) -> float:
     try:
         from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
         loader = SpecimenLoader(ontology_manager)
-        density = loader.get_individual_property(material_uri, 'hasDensity', float)
+        density = loader.get_individual_property(material_uri, 'hasDensity')
         if density is not None:
             return density
     except Exception as e:

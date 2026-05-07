@@ -174,10 +174,15 @@ class SHPBDomainQueries:
         logger.info("SHPB domain queries initialized")
 
     # ============================================================================
-    # PRIVATE HELPERS — single-property and batch lookups
+    # GENERIC PROPERTY QUERIES
     # ============================================================================
+    # Single source of truth for the SHPB pipeline's property-extraction
+    # primitives.  Used by the batch query methods below
+    # (:meth:`get_bar_properties`, :meth:`get_specimen_geometry`, etc.)
+    # and consumed directly by SHPB I/O / metrics / wizard pages.
+    # :class:`SpecimenLoader`'s same-named methods now delegate here.
 
-    def _get_property_value(
+    def get_property_value(
         self, individual_uri: str, property_name: str
     ) -> Any:
         """Extract a scalar property value from *individual_uri*.
@@ -195,7 +200,7 @@ class SHPBDomainQueries:
         Returns
         -------
         Any
-            Float for numeric values, str for URI/string values, or
+            Float for numeric values, str for URI / string values, or
             ``None`` when the triple is missing.
         """
         ind = self.ns.resolve_prefixed_uri(individual_uri)
@@ -224,10 +229,82 @@ class SHPBDomainQueries:
             return numeric
         return str(raw)
 
-    def _get_property_uncertainty(
+    def get_property_with_metadata(
+        self, individual_uri: str, property_name: str
+    ) -> dict[str, Any] | None:
+        """Extract a property value plus its unit + quantity-kind metadata.
+
+        Companion to :meth:`get_property_value` for callers that need
+        the QV BNode's ``qudt:unit`` and ``qudt:hasQuantityKind`` in
+        addition to the scalar.  Falls back to the property's
+        T-Box annotations (``dyn:hasUnit`` / ``qudt:hasQuantityKind``
+        on the property definition) when the BNode does not carry
+        those triples directly.
+
+        Parameters
+        ----------
+        individual_uri : str
+            Prefixed, full, or bare-local-name URI of the individual.
+        property_name : str
+            Same shape options as *individual_uri*.
+
+        Returns
+        -------
+        dict or None
+            ``{'value': scalar, 'unit': local-name str or None,
+            'quantity_kind': local-name str or None,
+            'raw_value': original RDF term}`` — or ``None`` when
+            the property is absent.
+        """
+        ind = self.ns.resolve_prefixed_uri(individual_uri)
+        prop = self.ns.resolve_prefixed_uri(property_name)
+
+        query = f"""
+        PREFIX qudt: <http://qudt.org/schema/qudt/>
+        SELECT ?value ?unit ?quantityKind WHERE {{
+            <{ind}> <{prop}> ?raw .
+            OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
+            OPTIONAL {{ ?raw qudt:unit ?qvUnit }}
+            OPTIONAL {{ ?raw qudt:hasQuantityKind ?qvQK }}
+            BIND(COALESCE(?qvValue, ?raw) AS ?value)
+            OPTIONAL {{ <{prop}> <{self.ns.DYN}hasUnit> ?annotUnit }}
+            OPTIONAL {{ <{prop}> qudt:hasQuantityKind ?annotQK }}
+            BIND(COALESCE(?qvUnit, ?annotUnit) AS ?unit)
+            BIND(COALESCE(?qvQK, ?annotQK) AS ?quantityKind)
+        }}
+        LIMIT 1
+        """
+        results = self.sparql.execute_query(query)
+        if not results:
+            return None
+
+        row = results[0]
+        raw = row.get("value")
+        if raw is None:
+            return None
+
+        numeric = extract_numeric_value(raw)
+        value = numeric if numeric is not None else str(raw)
+
+        unit = row.get("unit")
+        qkind = row.get("quantityKind")
+        return {
+            "value": value,
+            "unit": NamespaceManager.extract_local_name(str(unit)) if unit else None,
+            "quantity_kind": (
+                NamespaceManager.extract_local_name(str(qkind)) if qkind else None
+            ),
+            "raw_value": raw,
+        }
+
+    def get_property_uncertainty(
         self, individual_uri: str, property_name: str
     ) -> float | None:
         """Extract ``qudt:standardUncertainty`` from a QV BNode.
+
+        Returns positive values only — zero / negative / missing
+        all yield ``None`` so callers can treat any non-positive
+        uncertainty as absent.
 
         Parameters
         ----------
@@ -239,8 +316,8 @@ class SHPBDomainQueries:
         Returns
         -------
         float or None
-            The uncertainty value, or ``None`` when the property is
-            absent or carries no ``qudt:standardUncertainty``.
+            The positive uncertainty value, or ``None`` when missing
+            or non-positive.
         """
         ind = self.ns.resolve_prefixed_uri(individual_uri)
         prop = self.ns.resolve_prefixed_uri(property_name)
@@ -258,21 +335,40 @@ class SHPBDomainQueries:
             return None
         return extract_uncertainty_value(results[0].get("unc"))
 
-    def _get_multiple_properties(
-        self, individual_uri: str, property_names: tuple[str, ...]
+    def get_multiple_properties(
+        self, individual_uri: str, property_names: tuple[str, ...] | list[str]
     ) -> dict[str, Any]:
-        """Batch-call :meth:`_get_property_value` over *property_names*."""
+        """Batch-call :meth:`get_property_value` over *property_names*.
+
+        N+1 SPARQL round-trips for N properties — acceptable for the
+        small fixed property sets the SHPB pipeline reads (typically
+        2-5).  Single-query batching is queued under the f-string
+        parameterisation pass.
+
+        Parameters
+        ----------
+        individual_uri : str
+            Prefixed, full, or bare-local-name URI of the individual.
+        property_names : tuple or list of str
+            Property names to extract.
+
+        Returns
+        -------
+        dict
+            ``property_name -> value`` (or ``None`` for missing
+            properties).
+        """
         return {
-            prop: self._get_property_value(individual_uri, prop)
+            prop: self.get_property_value(individual_uri, prop)
             for prop in property_names
         }
 
     def _get_multiple_uncertainties(
         self, individual_uri: str, property_names: tuple[str, ...]
     ) -> dict[str, float | None]:
-        """Batch-call :meth:`_get_property_uncertainty` keyed as ``'<prop>_unc'``."""
+        """Batch-call :meth:`get_property_uncertainty` keyed as ``'<prop>_unc'``."""
         return {
-            f"{prop}_unc": self._get_property_uncertainty(individual_uri, prop)
+            f"{prop}_unc": self.get_property_uncertainty(individual_uri, prop)
             for prop in property_names
         }
 
@@ -299,14 +395,14 @@ class SHPBDomainQueries:
             keys (:attr:`BAR_MATERIAL_PROPS`) when ``hasMaterial``
             resolves.  Missing properties yield ``None``.
         """
-        result = self._get_multiple_properties(bar_uri, self.BAR_GEOMETRY_PROPS)
+        result = self.get_multiple_properties(bar_uri, self.BAR_GEOMETRY_PROPS)
 
-        material_uri = self._get_property_value(bar_uri, "hasMaterial")
+        material_uri = self.get_property_value(bar_uri, "hasMaterial")
         result["hasMaterial"] = material_uri
 
         if material_uri:
             result.update(
-                self._get_multiple_properties(
+                self.get_multiple_properties(
                     str(material_uri), self.BAR_MATERIAL_PROPS
                 )
             )
@@ -334,7 +430,7 @@ class SHPBDomainQueries:
             via :meth:`DomainQueries.convert_property_to_si`), or
             ``None`` when missing.
         """
-        return self._get_property_value(material_uri, "hasDensity")
+        return self.get_property_value(material_uri, "hasDensity")
 
     def get_specimen_material_properties(
         self, material_uri: str
@@ -352,7 +448,7 @@ class SHPBDomainQueries:
             Keys from :attr:`SPECIMEN_MATERIAL_PROPS`.  Missing
             properties yield ``None``.
         """
-        return self._get_multiple_properties(
+        return self.get_multiple_properties(
             material_uri, self.SPECIMEN_MATERIAL_PROPS
         )
 
@@ -372,7 +468,7 @@ class SHPBDomainQueries:
             BNode carries ``qudt:standardUncertainty``.  Missing
             properties / uncertainties yield ``None``.
         """
-        result = self._get_multiple_properties(
+        result = self.get_multiple_properties(
             specimen_uri, self.SPECIMEN_GEOMETRY_PROPS
         )
         result.update(
@@ -396,7 +492,7 @@ class SHPBDomainQueries:
             Keys from :attr:`GAUGE_PROPS`.  Missing properties yield
             ``None``.
         """
-        return self._get_multiple_properties(gauge_uri, self.GAUGE_PROPS)
+        return self.get_multiple_properties(gauge_uri, self.GAUGE_PROPS)
 
     def get_test_equipment_uris(
         self, test_uri: str
