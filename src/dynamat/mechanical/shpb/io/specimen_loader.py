@@ -52,8 +52,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.query.shpb_domain_queries` — owns the
   SHPB-specific batch property queries (bar / specimen / material /
-  gauge); SpecimenLoader's three generic-property helpers are slated
-  to delegate to it in the queued Tier-C cleanup commit
+  gauge); SpecimenLoader's three equipment-property methods are
+  thin delegators to its public API
 - :mod:`dynamat.mechanical.shpb.io.calculator_builder` — primary
   consumer (specimen geometry + material density / specific heat)
 - :mod:`dynamat.mechanical.shpb.metrics.bridge` — secondary consumer
@@ -110,7 +110,7 @@ class SpecimenLoader:
     >>> manager = OntologyManager()
     >>> loader = SpecimenLoader(manager)
     >>> loader.load_specimen_files()
-    >>> specimens = loader.find_specimens(material_name="A356")
+    >>> specimens = loader.find_specimens(material_name="dyn:A356")
     >>> data = loader.get_specimen_data(specimens[0]['uri'])
 
     See Also
@@ -168,7 +168,10 @@ class SpecimenLoader:
                         self.ontology_manager.loader.graph.parse(ttl_file, format="turtle")
                         logger.debug(f"Loaded: {ttl_file.name}")
                         files_loaded += 1
-                    except Exception as e:
+                    except (OSError, SyntaxError) as e:
+                        # OSError covers I/O failures; SyntaxError is the
+                        # base of rdflib.plugins.parsers.notation3.BadSyntax
+                        # (raised on malformed Turtle input).
                         logger.error(f"Error loading {ttl_file.name}: {e}")
 
         logger.info(f"Total specimen files loaded: {files_loaded}")

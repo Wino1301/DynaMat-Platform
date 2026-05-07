@@ -37,11 +37,10 @@ Related Modules
   that populates the metadata dicts
 - :mod:`dynamat.mechanical.shpb.core.stress_strain` — owns
   :data:`SHPB_PROVENANCE_RULES`, the canonical chain-of-derivation
-  table that supersedes :data:`SHPB_DERIVATION_MAP` /
-  :data:`UNCERTAINTY_KEY_MAP` (consolidation queued as a follow-up
-  commit)
+  table consumed by ``results_graph_builder`` for derivation +
+  uncertainty-channel resolution
 - :mod:`dynamat.mechanical.shpb.io.results_graph_builder` — primary
-  consumer of both maps and both loaders
+  consumer of both loaders
 - :mod:`dynamat.gui.widgets.analysis.shpb.pages.results_page` /
   :mod:`...raw_data_page` / :mod:`dynamat.mechanical.shpb.metrics.bridge`
   — additional metadata-loader consumers

@@ -18,25 +18,31 @@ caller (typically the wizard page) can show a user-facing dialog.
 
 Ontology Terms
 --------------
-- ``dyn:hasOriginalCrossSection`` / ``dyn:hasOriginalLength`` /
-  ``dyn:hasOriginalHeight`` — bar / specimen geometry properties
-  resolved through the unit converter
-- ``dyn:hasWaveSpeed`` / ``dyn:hasElasticModulus`` — bar elastic
-  properties
+- ``dyn:hasOriginalCrossSection`` / ``dyn:hasOriginalHeight`` —
+  specimen geometry, read from ``specimen_data`` and SI-converted
+- ``dyn:hasMaterial`` — specimen → material link followed for the
+  density / specific-heat lookup
+- ``dyn:hasWaveSpeed`` / ``dyn:hasElasticModulus`` — incident-bar
+  elastic properties consumed from the equipment dict
 - ``dyn:hasDensity`` / ``dyn:hasSpecificHeat`` — material thermal
-  properties looked up via :class:`SpecimenLoader`
-- ``unit:MilliSEC`` — the time vector's source unit, converted to
-  ``unit:SEC`` for the calculator
+  properties read via
+  :meth:`SHPBDomainQueries.get_specimen_material_properties` plus
+  :meth:`SHPBDomainQueries.get_property_uncertainty`
+- ``unit:MilliSEC`` — default ``time_unit`` value (override via the
+  keyword); the converter routes it to SI before handing the time
+  vector to the calculator
 
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.core.stress_strain` — supplies
   :class:`StressStrainCalculator`, the construction target
-- :mod:`dynamat.mechanical.shpb.io.specimen_loader` — supplies
-  :class:`SpecimenLoader` used to read material properties
+- :mod:`dynamat.ontology.query.shpb_domain_queries` — supplies
+  :class:`SHPBDomainQueries` used for the material density /
+  specific-heat batch lookup and their uncertainties
 - :mod:`dynamat.ontology.qudt` — supplies
   :class:`QUDTConverter` for direct unit conversions on the time
-  vector and the returned converter handle
+  vector and the returned converter handle (lazy-imported in
+  :func:`build_calculator` to keep the cold-start cycle-free)
 - :mod:`dynamat.gui.widgets.analysis.shpb.pages.results_page` —
   primary consumer
 
