@@ -1,49 +1,126 @@
-"""
-DynaMat Platform - SHPB Specimen Loader
-Reusable class for loading and querying specimen data from RDF graphs
+"""Specimen + equipment-individual queries for the SHPB pipeline.
+
+Role
+----
+Bridge from the user-data specimen TTL tree into the in-memory RDF
+graph held by :class:`OntologyManager`, plus a small generic-property
+query layer reused by SHPB consumers (calculator builder, metrics
+bridge) for equipment-individual reads (bars, gauges, materials).
+
+Two responsibilities:
+
+1. **Specimen file loading + filtered discovery** —
+   :meth:`SpecimenLoader.load_specimen_files` parses every
+   ``user_data/specimens/*/specimen.ttl`` into the manager's graph;
+   :meth:`SpecimenLoader.find_specimens` runs a SPARQL ``SELECT`` with
+   optional material / shape / structure filters;
+   :meth:`SpecimenLoader.get_specimen_data` returns one specimen's
+   triples categorised into ``material`` / ``dimensions`` /
+   ``manufacturing`` / ``metadata`` / ``properties`` buckets.
+
+2. **Generic individual-property queries** —
+   :meth:`SpecimenLoader.get_individual_property`,
+   :meth:`SpecimenLoader.get_property_uncertainty`, and
+   :meth:`SpecimenLoader.get_multiple_properties` extract scalar
+   property values + optional uncertainties from any individual in
+   the graph.  Handles flat literal values and
+   ``qudt:QuantityValue`` BNodes uniformly via SPARQL ``COALESCE``.
+
+Ontology Terms
+--------------
+- ``dyn:Specimen`` — root class for :meth:`find_specimens` / ``rdf:type``
+  filtering
+- ``dyn:hasMaterial`` / ``dyn:hasShape`` / ``dyn:hasStructure`` /
+  ``dyn:hasSpecimenID`` / ``dyn:hasSpecimenBatchID`` /
+  ``dyn:hasManufacturedDate`` — primary filterable triples
+- ``dyn:hasMaterialName`` / ``dyn:hasMaterialCode`` /
+  ``dyn:hasAlloyDesignation`` — material-detail follow-up reads
+- ``dyn:hasOriginal{Height,Diameter,CrossSection}`` /
+  ``dyn:hasFinal{Height,Diameter,CrossSection,Length}`` — specimen
+  geometry buckets in :meth:`get_specimen_data`
+- ``dyn:hasManufacturingMethod`` / ``dyn:hasMoldTemperature`` /
+  ``dyn:hasCastCoolingDuration`` — manufacturing buckets
+- ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` /
+  ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate`` /
+  ``dyn:hasAppVersion`` — provenance metadata buckets
+- ``qudt:numericValue`` / ``qudt:standardUncertainty`` /
+  ``qudt:unit`` / ``qudt:hasQuantityKind`` — QuantityValue BNode
+  contents unwrapped by :meth:`get_individual_property` and
+  :meth:`get_property_uncertainty`
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.shpb_domain_queries` — owns the
+  SHPB-specific batch property queries (bar / specimen / material /
+  gauge); SpecimenLoader's three generic-property helpers are slated
+  to delegate to it in the queued Tier-C cleanup commit
+- :mod:`dynamat.mechanical.shpb.io.calculator_builder` — primary
+  consumer (specimen geometry + material density / specific heat)
+- :mod:`dynamat.mechanical.shpb.metrics.bridge` — secondary consumer
+  (bar / specimen lookups during metrics evaluation)
+
+Notes
+-----
+:meth:`find_specimens` interpolates ``material_name`` / ``shape`` /
+``structure`` directly into the SPARQL string.  Inputs must be
+trusted (controlled by the GUI / wizard); SPARQL injection
+hardening is queued under the project-wide f-string-parameterisation
+pass.
 """
 
 import logging
-from typing import Dict, List, Optional, Any
-from pathlib import Path
 from decimal import Decimal
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
 
 class SpecimenLoader:
-    """
-    High-level interface for loading and querying specimen data.
+    """High-level reader for specimen TTL files and equipment individuals.
 
-    Provides methods to:
-    - Load specimen TTL files into the RDF graph
-    - Query specimens with filters (material, shape, structure)
-    - Retrieve detailed specimen data as dictionaries
+    Wraps an :class:`OntologyManager` to provide three classes of
+    operations: file ingestion (loads ``user_data/specimens/`` into
+    the manager's graph), filtered specimen discovery, and generic
+    individual-property reads (used by the SHPB pipeline for bars,
+    gauges, materials).
 
-    Example usage:
-        >>> from dynamat.ontology import OntologyManager
-        >>> from dynamat.mechanical.shpb.io import SpecimenLoader
-        >>>
-        >>> manager = OntologyManager()
-        >>> loader = SpecimenLoader(manager)
-        >>>
-        >>> # Load all specimen files
-        >>> loader.load_specimen_files()
-        >>>
-        >>> # Find specimens by material
-        >>> specimens = loader.find_specimens(material_name="A356")
-        >>>
-        >>> # Get detailed data for a specific specimen
-        >>> specimen_data = loader.get_specimen_data(specimens[0]['uri'])
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        The application's shared ontology manager.  Used for the
+        SPARQL executor, namespace manager, and the ``loader.graph``
+        handle that :meth:`load_specimen_files` parses TTL files
+        into.
+
+    Attributes
+    ----------
+    ontology_manager : OntologyManager
+        The wrapped manager.
+    sparql : SPARQLExecutor
+        Direct handle to ``ontology_manager.sparql_executor`` for
+        every SELECT this class issues.
+    ns : NamespaceManager
+        Prefix resolver used to construct ``dyn:`` URIs.
+
+    Examples
+    --------
+    >>> from dynamat.ontology import OntologyManager
+    >>> from dynamat.mechanical.shpb.io import SpecimenLoader
+    >>> manager = OntologyManager()
+    >>> loader = SpecimenLoader(manager)
+    >>> loader.load_specimen_files()
+    >>> specimens = loader.find_specimens(material_name="A356")
+    >>> data = loader.get_specimen_data(specimens[0]['uri'])
+
+    See Also
+    --------
+    dynamat.ontology.query.shpb_domain_queries.SHPBDomainQueries :
+        SHPB-specific batch property queries (bars / specimens /
+        materials / gauges).
     """
 
     def __init__(self, ontology_manager):
-        """
-        Initialize the specimen loader.
-
-        Args:
-            ontology_manager: OntologyManager instance
-        """
         self.ontology_manager = ontology_manager
         self.sparql = ontology_manager.sparql_executor
         self.ns = ontology_manager.namespace_manager
@@ -51,14 +128,24 @@ class SpecimenLoader:
         logger.info("SpecimenLoader initialized")
 
     def load_specimen_files(self, specimens_dir: Optional[Path] = None) -> int:
-        """
-        Load specimen TTL files from the specimens directory into the RDF graph.
+        """Parse every specimen TTL file into the manager's graph.
 
-        Args:
-            specimens_dir: Path to specimens directory (defaults to config.SPECIMENS_DIR)
+        Walks ``specimens_dir`` (defaults to ``config.SPECIMENS_DIR``)
+        and parses every ``*.ttl`` inside each first-level subfolder
+        into ``ontology_manager.loader.graph``.  Files that fail to
+        parse are logged but do not abort the load.
 
-        Returns:
-            Number of specimen files successfully loaded
+        Parameters
+        ----------
+        specimens_dir : pathlib.Path, optional
+            Directory containing per-specimen subfolders.  Defaults to
+            :attr:`dynamat.config.config.SPECIMENS_DIR` when omitted.
+
+        Returns
+        -------
+        int
+            Count of TTL files successfully parsed.  ``0`` when the
+            directory is missing.
         """
         from dynamat.config import config
 
@@ -91,32 +178,43 @@ class SpecimenLoader:
                       material_name: Optional[str] = None,
                       shape: Optional[str] = None,
                       structure: Optional[str] = None) -> List[Dict[str, Any]]:
-        """
-        Find specimens with optional filters.
+        """Return specimens matching the optional material / shape / structure filters.
 
-        Args:
-            material_name: Filter by material name (e.g., "A356", "SS316", "dyn:A356",
-                          or full URI like "https://dynamat.utep.edu/ontology#A356")
-            shape: Filter by shape (e.g., "CubicShape", "CylindricalShape", "dyn:CubicShape",
-                  or full URI)
-            structure: Filter by structure type (e.g., "Monolithic", "Composite",
-                      "dyn:Monolithic", or full URI)
+        Each filter accepts three forms: a plain material name (queried
+        through ``dyn:hasMaterial/dyn:hasMaterialName``), a prefixed
+        URI (``dyn:A356``), or a full ``http://`` URI.  Only the
+        material filter accepts the plain-name form; ``shape`` /
+        ``structure`` are always treated as URIs (a bare local name
+        like ``"CubicShape"`` is resolved to ``self.ns.DYN.CubicShape``).
 
-        Returns:
-            List of dictionaries with specimen information:
-            [
-                {
-                    'uri': specimen URI,
-                    'id': specimen ID,
-                    'material_name': material name,
-                    'material_uri': material URI,
-                    'shape': shape URI,
-                    'structure': structure URI,
-                    'batch_id': batch ID,
-                    'manufactured_date': date
-                },
-                ...
-            ]
+        Parameters
+        ----------
+        material_name : str, optional
+            Plain name (``"A356"``), prefixed URI (``"dyn:A356"``), or
+            full URI.  ``None`` skips the filter.
+        shape : str, optional
+            Shape local name, prefixed URI, or full URI.  ``None``
+            skips the filter.
+        structure : str, optional
+            Structure local name, prefixed URI, or full URI.  ``None``
+            skips the filter.
+
+        Returns
+        -------
+        list of dict
+            One dict per matching specimen, ordered by descending
+            ``manufactured_date`` then ascending specimen ID.  Keys:
+            ``uri``, ``id``, ``material_name``, ``material_uri``,
+            ``shape``, ``structure``, ``batch_id``,
+            ``manufactured_date``.  Missing properties yield empty
+            strings or ``'N/A'``.
+
+        Notes
+        -----
+        Filter values are interpolated directly into the SPARQL
+        string.  Callers must pass trusted input (typically driven
+        by GUI selectors).  Hardening to ``initBindings`` is queued
+        under the project-wide f-string parameterisation pass.
         """
         # Build the SPARQL query with filters
         filters = []
@@ -201,23 +299,40 @@ class SpecimenLoader:
         return specimens
 
     def get_specimen_data(self, specimen_uri: str) -> Dict[str, Any]:
-        """
-        Get detailed specimen data as a dictionary.
+        """Return one specimen's properties categorised into typed buckets.
 
-        Args:
-            specimen_uri: URI of the specimen
+        Issues a SPARQL ``SELECT`` against the specimen URI, unwrapping
+        ``qudt:QuantityValue`` BNodes via ``COALESCE``, then routes
+        each property into one of five named buckets based on its
+        local name.  Material URIs trigger a follow-up query that
+        attaches ``materialName`` / ``materialCode`` /
+        ``alloyDesignation`` to the ``material`` bucket.
 
-        Returns:
-            Dictionary with all specimen properties organized by category:
-            {
-                'uri': specimen URI,
-                'id': specimen ID,
-                'material': {...},
-                'dimensions': {...},
-                'manufacturing': {...},
-                'metadata': {...},
-                'properties': {...}  # All other properties
-            }
+        Parameters
+        ----------
+        specimen_uri : str
+            Full ``http://`` URI of the specimen.
+
+        Returns
+        -------
+        dict
+            Top-level keys ``uri``, ``id`` and five property buckets:
+
+            - ``material`` : ``hasMaterial`` / ``hasShape`` /
+              ``hasStructure`` plus ``materialName`` / ``materialCode``
+              / ``alloyDesignation`` follow-up reads.
+            - ``dimensions`` : ``hasOriginal{Height,Diameter,CrossSection}``
+              / ``hasFinal{Height,Diameter,CrossSection,Length}``.
+            - ``manufacturing`` : ``hasManufacturingMethod`` /
+              ``hasManufacturedDate`` / ``hasMoldTemperature`` /
+              ``hasCastCoolingDuration``.
+            - ``metadata`` : ``hasCreatedBy`` / ``hasCreatedDate`` /
+              ``hasModifiedBy`` / ``hasModifiedDate`` /
+              ``hasAppVersion``.
+            - ``properties`` : every other property (catch-all).
+
+            Numeric values pass through ``Decimal``→``float`` and
+            ``int``→``float`` coercion for downstream consistency.
         """
         # Query handles both direct literal values and QuantityValue BNodes.
         # For BNodes, OPTIONAL patterns extract the numeric value via COALESCE.
@@ -326,49 +441,50 @@ class SpecimenLoader:
         property_name: str,
         return_type: str = 'value'
     ) -> Any:
-        """
-        Get a specific property value from any individual in the ontology.
+        """Return a property value from any individual, unwrapping QV BNodes.
 
-        This is a general-purpose helper for extracting inherited properties from
-        equipment individuals (Bar, StrainGauge, MomentumTrap, PulseShaper, etc.)
-        for use in analysis calculations.
+        Generic single-property reader used across the SHPB pipeline
+        for equipment individuals (bars, strain gauges, materials,
+        momentum traps, pulse shapers).  Handles both flat literal
+        triples and ``qudt:QuantityValue`` blank nodes uniformly via
+        SPARQL ``COALESCE``.
 
-        Args:
-            individual_uri: URI of the individual (e.g., "dyn:StrikerBar_C350_2ft")
-            property_name: Property to extract (e.g., "hasLength", "hasGaugeFactor")
-                          Can be with or without 'dyn:' prefix
-            return_type: Type of return value:
-                        'value' - Return just the value (default)
-                        'all' - Return dict with value, unit, and other metadata
+        Parameters
+        ----------
+        individual_uri : str
+            Individual URI in any of three forms: full ``http://``,
+            prefixed (``"dyn:StrikerBar_C350_2ft"``), or bare local
+            name (defaults to the ``dyn:`` namespace).
+        property_name : str
+            Property to extract.  Same shape options as
+            *individual_uri*.
+        return_type : {'value', 'all'}, optional
+            ``'value'`` (default) returns the scalar.  ``'all'``
+            returns a dict with keys ``value`` / ``unit`` /
+            ``quantity_kind`` / ``raw_value``.
 
-        Returns:
-            Property value (numeric, string, or dict depending on return_type)
-            Returns None if property not found
+        Returns
+        -------
+        Any
+            Numeric (Decimal→float coerced), string, URI, dict (for
+            ``return_type='all'``), or ``None`` when the property is
+            absent.
 
-        Example:
-            >>> loader = SpecimenLoader(ontology_manager)
-            >>> loader.load_specimen_files()
-            >>>
-            >>> # Get bar length
-            >>> bar_length = loader.get_individual_property(
-            ...     "dyn:IncidentBar_C350_6ft",
-            ...     "hasLength"
-            ... )
-            >>> print(f"Incident bar length: {bar_length} mm")
-            >>>
-            >>> # Get strain gauge factor
-            >>> gauge_factor = loader.get_individual_property(
-            ...     "dyn:StrainGauge_INC_SG1",
-            ...     "hasGaugeFactor"
-            ... )
-            >>> print(f"Gauge factor: {gauge_factor}")
-            >>>
-            >>> # Get material reference
-            >>> bar_material = loader.get_individual_property(
-            ...     "dyn:StrikerBar_C350_2ft",
-            ...     "hasMaterial"
-            ... )
-            >>> print(f"Bar material: {bar_material}")
+        Notes
+        -----
+        The ``return_type`` flag is a known wart — splitting into
+        two methods (scalar vs metadata) is queued for the Tier-C
+        cleanup commit.
+
+        Examples
+        --------
+        >>> bar_length = loader.get_individual_property(
+        ...     "dyn:IncidentBar_C350_6ft", "hasLength"
+        ... )
+        >>> details = loader.get_individual_property(
+        ...     "dyn:StrainGauge_INC_SG1", "hasGaugeFactor",
+        ...     return_type='all',
+        ... )
         """
         # Normalize URIs
         if not individual_uri.startswith('http'):
@@ -446,18 +562,28 @@ class SpecimenLoader:
         individual_uri: str,
         property_name: str
     ) -> Optional[float]:
-        """
-        Get qudt:standardUncertainty from a QuantityValue blank node.
+        """Return ``qudt:standardUncertainty`` from a QuantityValue BNode.
 
-        Queries the RDF graph for the uncertainty value attached to a
-        QuantityValue property on the given individual.
+        Reads the standard uncertainty attached to a QuantityValue
+        property on *individual_uri*.  Returns ``None`` when the
+        property is absent, when its value is a flat literal (no
+        BNode), or when ``qudt:standardUncertainty`` is missing.
+        Zero or negative values are also reported as ``None`` —
+        the SHPB consumers treat any non-positive uncertainty as
+        absent.
 
-        Args:
-            individual_uri: URI of the individual (e.g., "dyn:StrainGauge_SHPB_001")
-            property_name: Property to extract uncertainty for (e.g., "hasGaugeFactor")
+        Parameters
+        ----------
+        individual_uri : str
+            Individual URI (full / prefixed / bare local name).
+        property_name : str
+            Property to read uncertainty from.
 
-        Returns:
-            Standard uncertainty as float, or None if not found.
+        Returns
+        -------
+        float or None
+            Positive standard uncertainty, or ``None`` when missing
+            / non-positive / property absent.
         """
         # Normalize URIs
         if not individual_uri.startswith('http'):
@@ -501,34 +627,32 @@ class SpecimenLoader:
         individual_uri: str,
         property_names: List[str]
     ) -> Dict[str, Any]:
-        """
-        Get multiple properties from an individual at once.
+        """Return a batch of property values for one individual.
 
-        Args:
-            individual_uri: URI of the individual
-            property_names: List of property names to extract
+        Convenience wrapper that issues one
+        :meth:`get_individual_property` call per name.  N+1 SPARQL
+        round-trips for N properties — acceptable for the small
+        fixed property sets the SHPB pipeline reads (typically 2-5).
 
-        Returns:
-            Dictionary mapping property names to values
+        Parameters
+        ----------
+        individual_uri : str
+            Individual URI (full / prefixed / bare local name).
+        property_names : list of str
+            Property names to extract.
 
-        Example:
-            >>> loader = SpecimenLoader(ontology_manager)
-            >>> loader.load_specimen_files()
-            >>>
-            >>> # Get multiple bar properties
-            >>> bar_props = loader.get_multiple_properties(
-            ...     "dyn:IncidentBar_C350_6ft",
-            ...     ["hasLength", "hasDiameter", "hasMaterial"]
-            ... )
-            >>> print(f"Length: {bar_props['hasLength']} mm")
-            >>> print(f"Diameter: {bar_props['hasDiameter']} mm")
-            >>> print(f"Material: {bar_props['hasMaterial']}")
-            >>>
-            >>> # Get strain gauge properties
-            >>> gauge_props = loader.get_multiple_properties(
-            ...     "dyn:StrainGauge_INC_SG1",
-            ...     ["hasGaugeFactor", "hasGaugeResistance", "hasDistanceFromSpecimen"]
-            ... )
+        Returns
+        -------
+        dict
+            Mapping ``property_name -> value`` (or ``None`` for
+            missing properties).
+
+        Examples
+        --------
+        >>> bar_props = loader.get_multiple_properties(
+        ...     "dyn:IncidentBar_C350_6ft",
+        ...     ["hasLength", "hasDiameter", "hasMaterial"],
+        ... )
         """
         properties = {}
         for prop_name in property_names:
