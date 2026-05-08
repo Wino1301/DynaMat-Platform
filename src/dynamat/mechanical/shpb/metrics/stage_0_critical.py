@@ -1,6 +1,34 @@
-"""Stage 0 — Critical Pre-Check: SCD (Signal Clipping) and PSC (Pulse Separation).
+"""Stage 0 — Critical Pre-Check: SCD (Signal Clipping) + PSC (Pulse Separation).
 
-If SCD > 0 or PSC < 1.0, set critical_failure=True and skip signal-derived stages.
+Role
+----
+The two metrics evaluated here gate the rest of the pipeline.  When
+either trips the critical threshold (``SCD > 0`` for any clipped
+channel, ``PSC < 1.0`` for incident/reflected pulse overlap), the
+evaluator sets ``critical_failure=True`` and skips every signal-derived
+stage downstream.  Stage 7 (post-test validation) and Stage 8
+(annotation generation) still run because they depend on physical
+measurements / annotation rules that are independent of signal
+quality.
+
+Ontology Terms
+--------------
+None directly.  ``SCD`` carries no unit (channel-count integer);
+``PSC`` is dimensionless.  Bridge writes them as
+``dyn:Metric_SCD`` / ``dyn:Metric_PSC`` BNode measurements at DQV
+serialisation time.
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — sole caller; routes the early-abort
+  decision based on the returned ``MetricValue.value``.
+- :mod:`metrics.thresholds` — ``SCD_CRITICAL`` / ``PSC_CRITICAL``
+  constants + :func:`assess_psc`.
+
+Public API
+----------
+- :func:`detect_clipping`
+- :func:`check_pulse_separation`
 """
 
 import numpy as np
@@ -17,12 +45,36 @@ def detect_clipping(
 ) -> MetricValue:
     """Detect ADC clipping in raw signals.
 
-    Checks each channel for consecutive samples at the ADC rail.
-    If adc_full_scale/adc_bits are unavailable, checks for consecutive
-    identical extreme values as a heuristic.
+    Two detection paths:
 
-    Returns:
-        MetricValue for SCD (count of clipped channels).
+    * **With ADC metadata** — counts a channel as clipped when at least
+      ``consecutive_threshold`` samples sit within one quantisation step
+      of either ADC rail (``±adc_full_scale``).
+    * **Without ADC metadata** — heuristic fallback: a channel is
+      clipped when at least ``consecutive_threshold`` samples sit within
+      0.1 % of the channel's signal range from its peak (top or bottom).
+
+    Parameters
+    ----------
+    raw_signals : dict of str → np.ndarray
+        Per-channel raw voltage traces keyed by channel name
+        (``'incident'``, ``'reflected'``, ``'transmitted'``).
+    adc_full_scale : float or None, optional
+        Half-range of the ADC (e.g. 10.0 V for a ±10 V converter).
+    adc_bits : int or None, optional
+        ADC resolution in bits.  Combined with ``adc_full_scale`` to
+        derive the rail-tolerance step.
+    consecutive_threshold : int, optional
+        Minimum run length (in samples) of rail-adjacent values that
+        triggers a clipping flag.  Default 4.
+
+    Returns
+    -------
+    MetricValue
+        ``SCD`` — number of clipped channels.  ``CriticalFail`` /
+        ``Critical`` tier when any channel clips, ``NoClipping`` /
+        ``Pass`` otherwise.  ``context['clipped_channels']`` lists the
+        offending channel names when present.
     """
     if adc_full_scale is None or adc_bits is None:
         # Without ADC metadata, use heuristic: check for runs of identical
@@ -99,17 +151,32 @@ def check_pulse_separation(
 ) -> MetricValue:
     """Check that incident and reflected pulses are temporally separable.
 
-    PSC = t_separation / t_pulse where:
-      t_separation = 2 * d_gauge / c_bar
-      t_pulse = 2 * L_striker / c_bar  (assuming same bar material)
+    Both round-trip times share the same ``c_bar`` denominator, so the
+    ratio simplifies to a length ratio:
 
-    Args:
-        gauge_to_specimen: Distance from strain gauge to specimen (mm).
-        bar_wave_speed: Bar longitudinal wave speed (m/s).
-        striker_length: Striker bar length (mm).
+        PSC = t_separation / t_pulse = (2 d_gauge / c) / (2 L_striker / c)
+            = d_gauge / L_striker
 
-    Returns:
-        MetricValue for PSC.
+    Values ``≥ 1.0`` mean the gauge sees the incident pulse fully end
+    before the reflected pulse begins; below 1.0 the pulses overlap and
+    the calculator's strain decomposition is invalid (Stage 0 critical
+    failure).
+
+    Parameters
+    ----------
+    gauge_to_specimen : float
+        Distance from incident-bar strain gauge to specimen (m, SI).
+    bar_wave_speed : float
+        Bar longitudinal wave speed (m/s).  Used only for input
+        validation — cancels out of the ratio.
+    striker_length : float
+        Striker bar length (m, SI).
+
+    Returns
+    -------
+    MetricValue
+        ``PSC`` — separation ratio.  Skipped when ``bar_wave_speed`` or
+        ``striker_length`` are non-positive.
     """
     if bar_wave_speed <= 0 or striker_length <= 0:
         return MetricValue(
@@ -119,9 +186,7 @@ def check_pulse_separation(
             skipped=True, skip_reason="Invalid bar_wave_speed or striker_length",
         )
 
-    # Both distances in mm, wave speed in m/s -> convert consistently
-    # t = 2*d / c, but d in mm and c in m/s -> t = 2*d / (c * 1000) in seconds
-    # Since ratio cancels units: PSC = d_gauge / L_striker
+    # Both lengths SI, wave speed cancels out: PSC = d_gauge / L_striker
     psc = gauge_to_specimen / striker_length
     assessment, tier = T.assess_psc(psc)
 
@@ -137,7 +202,7 @@ def check_pulse_separation(
 
 
 def _has_consecutive_run(mask: np.ndarray, threshold: int) -> bool:
-    """Check if boolean mask has a run of True values >= threshold."""
+    """Return ``True`` when ``mask`` has any contiguous run of length ≥ ``threshold``."""
     if not np.any(mask):
         return False
     # Find runs using diff

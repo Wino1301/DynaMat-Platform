@@ -1,7 +1,32 @@
-"""Stage 1 — Signal Quality: BQI (Baseline Quality Index) and FSR (Full-Scale Range).
+"""Stage 1 — Signal Quality: BQI (Baseline) + FSR (Full-Scale Range).
 
-BQI assesses pre-trigger baseline offset and drift.
-FSR assesses ADC range utilization per channel.
+Role
+----
+Pre-pulse signal-quality metrics that gate the validity of the
+calculator's per-pulse computations.  ``BQI`` reads the baseline
+quality (offset + drift) from the pre-trigger samples; ``FSR`` reads
+how much of the ADC's full-scale range the pulse actually occupies.
+
+Both produce **lists** of :class:`MetricValue` because they fan out
+per channel: BQI emits ``BQI_offset`` + ``BQI_drift``, FSR emits one
+``FSR_<suffix>`` per channel (``inc`` / ``ref`` / ``trs``).
+
+Ontology Terms
+--------------
+None directly — values flow through DQV BNodes named
+``dyn:Metric_BQI_*`` and ``dyn:Metric_FSR_*``.
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — sole caller; runs only when Stage 0 did
+  not flag a critical failure.
+- :mod:`metrics.thresholds` — ``BQI_GOOD`` / ``BQI_ACCEPTABLE``
+  cutoffs.
+
+Public API
+----------
+- :func:`assess_baseline_quality`
+- :func:`assess_range_utilization`
 """
 
 import numpy as np
@@ -15,13 +40,30 @@ def assess_baseline_quality(
     pulse_start_idx: int,
     adc_full_scale: float | None = None,
 ) -> list[MetricValue]:
-    """Compute BQI_offset and BQI_drift from the pre-trigger region.
+    """Compute BQI_offset + BQI_drift from the pre-trigger region.
 
-    The pre-trigger region is everything before pulse_start_idx.
-    If adc_full_scale is unavailable, normalize by signal peak instead.
+    The pre-trigger region is samples ``[0:pulse_start_idx]`` (with a
+    100-sample minimum to provide statistical leverage even on short
+    files).  Values are aggregated across channels — the worst (largest)
+    offset and worst drift wins.
 
-    Returns:
-        List of [BQI_offset, BQI_drift] MetricValues.
+    Parameters
+    ----------
+    raw_signals : dict of str → np.ndarray
+        Per-channel raw voltage traces.
+    pulse_start_idx : int
+        Detected pulse-start index — everything before this is baseline.
+    adc_full_scale : float or None, optional
+        ADC half-range for normalisation.  When ``None`` the per-channel
+        peak amplitude is used as the normalisation denominator instead.
+
+    Returns
+    -------
+    list of MetricValue
+        ``[BQI_offset, BQI_drift]``.  Both metrics share the same
+        ``Good`` / ``Acceptable`` / ``BaselineProblem``-or-``DriftProblem``
+        tier mapping driven by ``BQI_GOOD`` / ``BQI_ACCEPTABLE`` from
+        :mod:`thresholds`.
     """
     if adc_full_scale is None:
         # Skip if no ADC metadata — but try using signal range as proxy
@@ -93,12 +135,32 @@ def assess_range_utilization(
     raw_signals: dict[str, np.ndarray],
     adc_full_scale: float | None = None,
 ) -> list[MetricValue]:
-    """Compute FSR (Full-Scale Range utilization) per channel.
+    """Compute FSR (Full-Scale Range utilisation) per channel.
 
-    FSR_i = max(|V_i|) / V_full_scale
+    For each of the three SHPB channels:
 
-    Returns:
-        List of FSR MetricValues (one per channel: inc, ref, trs).
+        FSR_i = max(|V_i|) / V_full_scale
+
+    Banding (per-channel):
+
+    * ``> 0.95`` — ``NearClipping`` / Failed
+    * ``0.50 – 0.95`` — ``GoodUtilization`` / Pass
+    * ``0.20 – 0.50`` — ``LowUtilization`` / Acceptable
+    * ``< 0.20`` — ``VeryLowUtilization`` / Failed
+
+    Parameters
+    ----------
+    raw_signals : dict of str → np.ndarray
+        Per-channel raw voltage traces; missing channels yield a
+        skipped FSR slot.
+    adc_full_scale : float or None, optional
+        ADC half-range.  Without this metadata FSR cannot be computed —
+        all three slots are skipped.
+
+    Returns
+    -------
+    list of MetricValue
+        ``[FSR_inc, FSR_ref, FSR_trs]`` in fixed channel order.
     """
     if adc_full_scale is None:
         # Cannot compute FSR without ADC metadata
