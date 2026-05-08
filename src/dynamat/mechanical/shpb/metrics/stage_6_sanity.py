@@ -1,15 +1,49 @@
-"""Stage 6 — Global Sanity: SNR_trs, Tail Truncation, ATR, CPI, WHR_SNR.
+"""Stage 6 — Global Sanity: SNR_trs / TailTruncation / ATR / CPI / WHR_SNR.
 
-Broad sanity checks including transmitted signal quality, signal completeness,
-adiabatic temperature rise estimation, contact persistence, and work hardening
-rate noise diagnostics.
+Role
+----
+Broad post-pulse sanity checks ranging from transmitted-signal SNR,
+through signal-truncation detection and adiabatic-temperature-rise
+estimation, to specimen-bar contact persistence and the work-
+hardening-rate noise diagnostic.  All five metrics run in the
+post-critical-failure path of :func:`evaluator.evaluate_all`.
+
+* ``SNR_trs`` — transmitted-pulse signal-to-noise ratio (dB).
+* ``TailTruncation`` — fraction of peak amplitude remaining at the
+  end of the detected pulse window.
+* ``ATR`` — adiabatic temperature rise estimate (K, Informational).
+* ``CPI`` — contact persistence index (fraction of pulse window
+  with non-negative output-face velocity).
+* ``WHR_SNR`` — work-hardening-rate signal-to-noise ratio (dB,
+  derived-series quality).
+
+Ontology Terms
+--------------
+- ``SNR_trs`` and ``WHR_SNR`` carry ``unit:DeciB``.
+- ``ATR`` carries ``unit:K``.
+- Others dimensionless.
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — sole caller.
+- :mod:`metrics.thresholds` — ``SNR_TRS_*`` / ``ATR_*`` /
+  ``TAIL_TRUNCATION_THRESHOLD`` / ``CPI_*`` / ``WHR_SNR_*`` thresholds
+  + ``T.TAYLOR_QUINNEY_BETA`` (the calculator's β default).
+
+Public API
+----------
+- :func:`calculate_transmitted_snr`
+- :func:`check_tail_truncation`
+- :func:`calculate_adiabatic_temperature_rise`
+- :func:`calculate_contact_persistence`
+- :func:`calculate_whr_snr`
 """
 
 import math
 
 import numpy as np
 
-from .dataclasses import MetricValue
+from .dataclasses import MetricValue, ScienceWindow
 from . import thresholds as T
 
 
@@ -256,7 +290,7 @@ def calculate_contact_persistence(
 
 def calculate_whr_snr(
     whr_1w: np.ndarray | None,
-    science_window: 'ScienceWindow | None',
+    science_window: ScienceWindow | None,
 ) -> MetricValue:
     """Compute WHR_SNR: signal-to-noise ratio of work hardening rate (dB).
 
@@ -274,9 +308,6 @@ def calculate_whr_snr(
         Follansbee & Kocks (1988), Acta Metallurgica 36(1).
         Rusinek & Klepaczko (2001), J. Mech. Phys. Solids 49(7).
     """
-    # Import ScienceWindow type for the None check
-    from .dataclasses import ScienceWindow as _SW
-
     if science_window is None or whr_1w is None:
         return MetricValue(
             name="WHR_SNR", value=float('nan'), unit="unit:DeciB",
