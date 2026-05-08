@@ -83,11 +83,12 @@ from .dataclasses import MetricsResult
 
 logger = logging.getLogger(__name__)
 
-DQV = "http://www.w3.org/ns/dqv#"
-DYN = "https://dynamat.utep.edu/ontology#"
 
-
-def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[str, Any]:
+def metrics_result_to_form_data(
+    result: MetricsResult,
+    test_uri: str,
+    ontology_manager,
+) -> dict[str, Any]:
     """Convert :class:`MetricsResult` into the InstanceWriter's form-data shape.
 
     The returned dict is keyed by **full URI strings** (not prefixed
@@ -107,6 +108,9 @@ def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[st
         ``"dyn:DYNML_A356_0001_SHPBTest"``); embedded as
         ``dqv:computedOn`` on every measurement BNode and as the
         ``oa:hasTarget`` of every annotation BNode.
+    ontology_manager : OntologyManager
+        Required for namespace resolution (``DYN`` / ``DQV`` URIs come
+        from ``ontology_manager.namespace_manager``).
 
     Returns
     -------
@@ -121,15 +125,30 @@ def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[st
     are not emitted as ``dqv:QualityMeasurement`` BNodes — the
     serialiser produces no triple for them.  This keeps the trust card
     free of NaN-valued artefacts.
+
+    The ``window`` annotation on Stage-4 metrics is built from the live
+    :class:`ScienceWindow` fractions (``f"{low:.0%}-{high:.0%} pulse duration"``)
+    — never from a hardcoded "15-85%" string.  If the science window
+    is absent (e.g. critical-failure path), no window annotation is
+    emitted.
     """
+    ns = ontology_manager.namespace_manager
+    DYN, DQV = str(ns.DYN), str(ns.DQV)
     form_data = {}
 
     # Card-level flat metadata
     form_data[f"{DYN}hasCriticalFailure"] = result.critical_failure
     form_data[f"{DYN}hasStagesCompleted"] = result.evaluation_stages_completed
-    if result.science_window:
-        form_data[f"{DYN}hasScienceWindowStart"] = result.science_window.start_idx
-        form_data[f"{DYN}hasScienceWindowEnd"] = result.science_window.end_idx
+    science_window = result.science_window
+    if science_window:
+        form_data[f"{DYN}hasScienceWindowStart"] = science_window.start_idx
+        form_data[f"{DYN}hasScienceWindowEnd"] = science_window.end_idx
+        window_label = (
+            f"{science_window.low_fraction:.0%}-"
+            f"{science_window.high_fraction:.0%} pulse duration"
+        )
+    else:
+        window_label = None
 
     # DQV QualityMeasurement BNodes — one per non-skipped metric
     measurements = []
@@ -146,9 +165,8 @@ def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[st
             m['unit'] = metric.unit
         if metric.uncertainty is not None:
             m['uncertainty'] = metric.uncertainty
-        # Add window context for science-window metrics (Stage 4)
-        if metric.stage == 4:
-            m['window'] = "15-85% pulse duration"
+        if metric.stage == 4 and window_label is not None:
+            m['window'] = window_label
         measurements.append(m)
     form_data[f"{DQV}hasQualityMeasurement"] = measurements
 
@@ -224,6 +242,7 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
             "property-unit conversion of scalar inputs"
         )
     _to_si = ontology_manager.domain_queries.convert_property_to_si
+    DYN = str(ontology_manager.namespace_manager.DYN)
 
     equipment = state.equipment_properties or {}
     specimen = state.specimen_data or {}
@@ -251,9 +270,28 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
     adc_bits_raw = inc_daq.get('adc_bits')
     adc_bits = int(adc_bits_raw) if adc_bits_raw is not None else None
 
-    # Bar density: SPARQL lookup via bar material_uri → SI (kg/m³)
-    bar_density_raw = _lookup_bar_density(inc_bar.get('material_uri'), ontology_manager)
-    bar_density = _to_si(bar_density_raw, 'dyn:hasDensity')
+    # Bar density: SPARQL lookup via bar material_uri → SI (kg/m³).
+    # Returns None when the material URI is missing or the material
+    # individual lacks dyn:hasDensity — downstream stage guards then
+    # skip the density-dependent metrics gracefully.
+    bar_material_uri = inc_bar.get('material_uri')
+    bar_density_raw = (
+        ontology_manager.shpb_queries.get_bar_density(bar_material_uri)
+        if bar_material_uri
+        else None
+    )
+    if bar_density_raw is None:
+        logger.warning(
+            "bar density unavailable (material_uri=%r) — IMR + KEI + MCI "
+            "+ residual-KE metrics will skip",
+            bar_material_uri,
+        )
+        # Stage 2/5 skip on `bar_density <= 0`; coerce missing to 0.0 to
+        # keep the float-only signatures of evaluate_all happy without
+        # widening the contract everywhere.
+        bar_density = 0.0
+    else:
+        bar_density = _to_si(bar_density_raw, 'dyn:hasDensity')
 
     # Gauge-to-free-end: derived from incident bar length - gauge distance (both already SI)
     inc_bar_length = _to_si(inc_bar.get('length') or 0.0, 'dyn:hasOriginalLength')
@@ -275,14 +313,29 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
         'dyn:hasOriginalCrossSection'
     )
 
-    # Specimen material properties via SPARQL lookup → convert to SI
+    # Specimen material properties via SPARQL lookup → convert to SI.
+    # Missing properties pass through as None; the unit-resolution
+    # facade is None-safe and downstream stage guards skip on None.
     material_uri = specimen.get(f'{DYN}hasMaterial')
-    mat_props = _lookup_material_properties(material_uri, ontology_manager)
-    specimen_density = _to_si(mat_props['density'], 'dyn:hasDensity')
-    specimen_wave_speed = _to_si(mat_props['wave_speed'], 'dyn:hasWaveSpeed')
-    specimen_elastic_modulus = _to_si(mat_props['elastic_modulus'], 'dyn:hasElasticModulus')
-    specimen_poissons_ratio = mat_props['poissons_ratio']  # dimensionless
-    specimen_specific_heat = _to_si(mat_props['specific_heat'], 'dyn:hasSpecificHeatCapacity')
+    if material_uri:
+        mat_props = ontology_manager.shpb_queries.get_specimen_material_properties(
+            material_uri
+        )
+    else:
+        logger.warning(
+            "specimen material URI missing — IMR / inertia / temperature "
+            "metrics will skip"
+        )
+        mat_props = {}
+    specimen_density = _to_si(mat_props.get('hasDensity'), 'dyn:hasDensity')
+    specimen_wave_speed = _to_si(mat_props.get('hasWaveSpeed'), 'dyn:hasWaveSpeed')
+    specimen_elastic_modulus = _to_si(
+        mat_props.get('hasElasticModulus'), 'dyn:hasElasticModulus'
+    )
+    specimen_poissons_ratio = mat_props.get('hasPoissonsRatio')  # dimensionless
+    specimen_specific_heat = _to_si(
+        mat_props.get('hasSpecificHeat'), 'dyn:hasSpecificHeat'
+    )
 
     # Array results read directly in SI from the parallel SI dict
     # populated by the results page (see _calculate_results in
@@ -382,6 +435,10 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
     if final_diameter_unc:
         final_diameter_unc = _to_si(final_diameter_unc, 'dyn:hasFinalDiameter')
 
+    striker_velocity, striker_velocity_unc = _extract_striker_velocity_pair(
+        state, DYN
+    )
+
     return {
         'raw_signals': raw_signals,
         'time': time if time is not None else np.array([]),
@@ -440,75 +497,38 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
         'whr_3w': results_raw.get('work_hardening_rate_3w'),
         'output_face_velocity': results_raw.get('output_face_velocity'),
         'deformation_velocity': results_raw.get('deformation_velocity'),
-        'striker_velocity': _extract_striker_velocity(state),
-        'striker_velocity_unc': _extract_striker_velocity_unc(state),
+        'striker_velocity': striker_velocity,
+        'striker_velocity_unc': striker_velocity_unc,
     }
 
 
-def _extract_striker_velocity(state) -> float | None:
-    """Extract striker velocity (m/s) from equipment form data."""
-    form = getattr(state, 'equipment_form_data', None) or {}
-    val = form.get(f'{DYN}hasStrikerVelocity')
+def _extract_striker_velocity_pair(
+    state, dyn_ns: str
+) -> tuple[float | None, float | None]:
+    """Extract striker velocity + its uncertainty from equipment form data.
+
+    Both fields live on the same ``dyn:hasStrikerVelocity`` slot — the
+    value is either a bare numeric or a QuantityValue dict carrying
+    ``qudt:numericValue`` + ``qudt:standardUncertainty``.
+
+    Parameters
+    ----------
+    state : SHPBAnalysisState
+        Source state — only ``state.equipment_form_data`` is read.
+    dyn_ns : str
+        Resolved dyn namespace URI (the prefix of ``hasStrikerVelocity``).
+
+    Returns
+    -------
+    tuple of (float or None, float or None)
+        ``(value, uncertainty)`` in m/s.  Either may be ``None`` when
+        the form-data slot is empty or carries no uncertainty.
+    """
+    form = state.equipment_form_data or {}
+    val = form.get(f'{dyn_ns}hasStrikerVelocity')
     if val is None:
-        return None
+        return None, None
     from dynamat.ontology.query import extract_numeric_value
-    return extract_numeric_value(val)
-
-
-def _extract_striker_velocity_unc(state) -> float | None:
-    """Extract striker velocity uncertainty (m/s) from equipment form data."""
-    form = getattr(state, 'equipment_form_data', None) or {}
-    val = form.get(f'{DYN}hasStrikerVelocity')
-    if val is None or not isinstance(val, dict):
-        return None
-    return val.get('uncertainty')
-
-
-def _lookup_bar_density(material_uri: str | None, ontology_manager) -> float:
-    """Look up bar density from material individual via SPARQL."""
-    if not material_uri or not ontology_manager:
-        # Fallback: C350 Maraging Steel (most common SHPB bar material)
-        return 8.0825
-
-    try:
-        from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
-        loader = SpecimenLoader(ontology_manager)
-        density = loader.get_individual_property(material_uri, 'hasDensity')
-        if density is not None:
-            return density
-    except Exception as e:
-        logger.debug(f"Could not look up bar density: {e}")
-
-    return 8.0825  # Default C350
-
-
-def _lookup_material_properties(material_uri: str | None, ontology_manager) -> dict:
-    """Look up specimen material properties from material individual via SPARQL."""
-    props = {
-        'density': None,
-        'wave_speed': None,
-        'elastic_modulus': None,
-        'poissons_ratio': None,
-        'specific_heat': None,
-    }
-    if not material_uri or not ontology_manager:
-        return props
-
-    try:
-        from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
-        loader = SpecimenLoader(ontology_manager)
-        prop_map = {
-            'density': 'hasDensity',
-            'wave_speed': 'hasWaveSpeed',
-            'elastic_modulus': 'hasElasticModulus',
-            'poissons_ratio': 'hasPoissonsRatio',
-            'specific_heat': 'hasSpecificHeat',
-        }
-        for key, prop_name in prop_map.items():
-            val = loader.get_individual_property(material_uri, prop_name)
-            if val is not None:
-                props[key] = float(val) if not isinstance(val, float) else val
-    except Exception as e:
-        logger.debug(f"Could not look up material properties: {e}")
-
-    return props
+    velocity = extract_numeric_value(val)
+    unc = val.get('uncertainty') if isinstance(val, dict) else None
+    return velocity, unc

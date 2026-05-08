@@ -573,7 +573,7 @@ class ResultsPage(BaseSHPBPage):
 
                 test_uri = f"dyn:{self.state.test_id.replace('-', '_')}" if self.state.test_id else "dyn:_val_equipment"
                 self.state.metrics_form_data = metrics_result_to_form_data(
-                    metrics_result, test_uri
+                    metrics_result, test_uri, self.ontology_manager
                 )
                 self.logger.info(
                     f"Elastic metrics: {len(metrics_result.metrics)} evaluated"
@@ -599,7 +599,7 @@ class ResultsPage(BaseSHPBPage):
                     else "dyn:_val_equipment"
                 )
                 self.state.metrics_form_data = metrics_result_to_form_data(
-                    metrics_result, test_uri
+                    metrics_result, test_uri, self.ontology_manager
                 )
 
             # Update display
