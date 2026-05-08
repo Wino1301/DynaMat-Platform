@@ -1,6 +1,58 @@
-"""All threshold constants and assessment string mappings for SHPB metrics.
+"""SHPB metric thresholds + assessment-string mapping.
 
-Centralizes the decision logic from Section 7.3 of the refactoring spec.
+Role
+----
+Single source of truth for every numeric cutoff that decides whether a
+contextual-validity metric is in the Pass / Acceptable / Failed band,
+plus the small ``assess_*`` family that maps a metric's numeric value
+onto an :class:`Assessment` (label + tier) for downstream rendering.
+Stage modules import this as ``from . import thresholds as T`` and
+reach in via ``T.<CONSTANT>`` / ``T.assess_<metric>(value)`` — keeping
+all decision boundaries reviewable in one file.
+
+Ontology Terms
+--------------
+None directly read or written.  The ``Assessment.label`` strings flow
+into ``dyn:Metric_<name>`` annotations + ``dqv:QualityMeasurement``
+BNodes via :mod:`metrics.bridge`; the ``Assessment.tier`` strings are
+purely display-side (trust card colour-coding).  The numeric thresholds
+themselves are not represented in the ontology — they are
+implementation choices documented inline by per-block comments.
+
+Related Modules
+---------------
+- :mod:`metrics.dataclasses` — :class:`MetricValue.assessment` and
+  ``.tier`` carry the strings produced here.
+- :mod:`metrics.stage_0_critical` … :mod:`metrics.stage_8_annotations`
+  — every stage imports this module as ``T``; the assessors are
+  paired one-to-one with metrics defined in those files.
+- :mod:`mechanical.shpb.core.stress_strain` — re-imports
+  :data:`TAYLOR_QUINNEY_BETA` as the calculator's default Taylor-Quinney
+  coefficient; this file is the canonical home of the constant.
+
+Public API
+----------
+- :class:`Assessment` — ``(label, tier)`` NamedTuple, return type of
+  every ``assess_*`` function.
+- :data:`TAYLOR_QUINNEY_BETA` — Taylor-Quinney coefficient (0.9).
+- 29 ``assess_<metric>`` functions — each takes a metric's numeric value
+  and returns an :class:`Assessment`.
+- ~50 named threshold constants grouped by stage.
+
+Notes
+-----
+- Threshold comparison conventions: ``>=`` / ``<=`` is used at the
+  Pass/Acceptable boundary so that boundary values land in the better
+  band.  The Acceptable/Failed boundary uses strict ``<`` / ``>`` so a
+  value at exactly the cutoff lands in Failed.
+- Several stages have a "Pass" branch and a "Critical" branch (Stage 0)
+  or an "Informational" branch (Stages 5/6/7) — see the per-function
+  bodies for the full mapping.
+- Section banners are duplicated where a stage gained derived-series
+  metrics later (e.g. Stage 4 has both the original FBC/SRCV/RPFI/CCC
+  block and a Derived-Series Concordance block).  The duplication is
+  load-bearing for grep navigation; do not consolidate without also
+  updating per-block comments.
 """
 
 from typing import NamedTuple
