@@ -1,44 +1,173 @@
 """Core dataclasses for the SHPB contextual validity metrics system.
 
-All computation receives pre-extracted numpy arrays and scalar parameters.
-No RDF imports — pure Python computation layer.
+Role
+----
+Hosts the three plain-data carriers shared by every consumer of
+``evaluate_all`` / ``evaluate_elastic`` — the single-metric record
+(:class:`MetricValue`), the science-window descriptor
+(:class:`ScienceWindow`), and the full per-test result aggregate
+(:class:`MetricsResult`).  All three are computation-layer types: no
+RDF, no Qt, no I/O.  The DQV serialisation lives one layer up in
+``metrics.bridge.metrics_result_to_form_data``.
+
+Ontology Terms
+--------------
+None directly — these dataclasses are the *upstream* of the DQV
+mapping.  The bridge layer maps ``MetricValue`` instances onto
+``dqv:QualityMeasurement`` BNodes, ``MetricsResult.fitness_annotations``
+/ ``diagnostic_annotations`` onto ``dqv:QualityAnnotation`` BNodes, and
+``ScienceWindow.start_idx`` / ``end_idx`` onto
+``dyn:hasScienceWindowStart`` / ``dyn:hasScienceWindowEnd`` scalars on
+the trust card.
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.metrics.evaluator` — produces these
+  dataclasses, one ``MetricsResult`` per ``evaluate_all`` /
+  ``evaluate_elastic`` call.
+- :mod:`dynamat.mechanical.shpb.metrics.bridge` — converts
+  ``MetricsResult`` to DQV form-data for the InstanceWriter.
+- :mod:`dynamat.mechanical.shpb.metrics.thresholds` — every
+  ``MetricValue.assessment`` / ``MetricValue.tier`` pair is sourced from
+  the :class:`~thresholds.Assessment` NamedTuple returned by an
+  ``assess_*`` function.
+
+Public API
+----------
+- :class:`MetricValue`
+- :class:`MetricsResult`
+- :class:`ScienceWindow`
 """
 
-from dataclasses import dataclass, field
-from typing import Optional
+from dataclasses import dataclass
 
 
 @dataclass
 class MetricValue:
-    """Single metric result."""
-    name: str           # e.g. "FBC_Plateau"
-    value: float        # Computed numeric value
-    unit: Optional[str]  # QUDT unit URI or None for dimensionless
-    assessment: str     # e.g. "HighTrust", "Acceptable", "CriticalFail"
-    stage: int          # 0-7
-    category: str       # e.g. "SignalQuality", "StructuralEquilibrium"
-    tier: str = ""                       # Display tier: Pass/Acceptable/Failed/Critical/Informational
-    uncertainty: Optional[float] = None  # Propagated uncertainty
-    context: Optional[dict] = None      # Extra info (e.g. per-channel FSR)
-    skipped: bool = False               # True if dependency failed
-    skip_reason: Optional[str] = None
+    """Single contextual-validity metric result.
+
+    Carries everything the trust-card UI and the DQV serialiser need
+    to render or persist one metric: numeric value + unit, semantic
+    assessment label + display tier, the originating stage, optional
+    propagated uncertainty, and a free-form ``context`` dict for
+    metric-specific extras (per-channel breakdowns, intermediate
+    integrals, etc.).
+
+    Parameters
+    ----------
+    name : str
+        Short metric identifier (e.g. ``"FBC_Plateau"``, ``"SCD"``).
+        Maps onto a ``dyn:Metric_<name>`` individual at DQV-write time.
+    value : float
+        Computed numeric value.  Always finite for non-skipped metrics;
+        ``float('nan')`` is reserved for skipped slots.
+    unit : str or None
+        QUDT unit URI (e.g. ``"unit:K"``, ``"unit:DeciB"``,
+        ``"unit:SEC"``) for dimensional metrics, or ``None`` for
+        dimensionless ones.
+    assessment : str
+        Semantic outcome label (``"HighTrust"``, ``"BarrelingDetected"``,
+        …).  Sourced from :class:`thresholds.Assessment.label`.
+    stage : int
+        Stage index in the 0–7 evaluation pipeline (Stage 8 produces
+        annotations, not metrics).
+    category : str
+        Domain grouping (e.g. ``"SignalQuality"``,
+        ``"StructuralEquilibrium"``, ``"DerivedSeriesQuality"``).  Drives
+        UI panel placement on the trust card.
+    tier : str, optional
+        Display tier — one of ``"Pass"`` / ``"Acceptable"`` /
+        ``"Failed"`` / ``"Critical"`` / ``"Informational"`` /
+        ``"Skipped"``.  Sourced from :class:`thresholds.Assessment.tier`.
+    uncertainty : float or None, optional
+        Propagated absolute uncertainty in the same unit as ``value``.
+    context : dict or None, optional
+        Free-form metric-specific dict (per-channel FSR, intermediate
+        integrals, onset indices, …).
+    skipped : bool, optional
+        ``True`` when a dependency was missing or invalid.  Skipped
+        metrics carry ``value=NaN`` and ``skip_reason`` set.
+    skip_reason : str or None, optional
+        Human-readable reason populated when ``skipped=True``.
+    """
+
+    name: str
+    value: float
+    unit: str | None
+    assessment: str
+    stage: int
+    category: str
+    tier: str = ""
+    uncertainty: float | None = None
+    context: dict | None = None
+    skipped: bool = False
+    skip_reason: str | None = None
 
 
 @dataclass
 class ScienceWindow:
-    """15%-85% pulse duration window indices."""
+    """The 15 %–85 % pulse-duration window used by Stage 4 metrics.
+
+    The window indices are absolute positions into the time-aligned
+    pulse arrays (incident / reflected / transmitted / 1-wave +
+    3-wave stress + strain rate).  The fractions are stored alongside
+    so consumers can introspect the window without re-reading the
+    constants from :mod:`science_window`.
+
+    Parameters
+    ----------
+    start_idx : int
+        First sample index of the window.
+    end_idx : int
+        One past the last sample index of the window (Python-style).
+    low_fraction : float
+        Window start as a fraction of pulse duration (default 0.15).
+    high_fraction : float
+        Window end as a fraction of pulse duration (default 0.85).
+    """
+
     start_idx: int
     end_idx: int
-    low_fraction: float   # 0.30 of pulse duration
-    high_fraction: float  # 0.85 of pulse duration
+    low_fraction: float
+    high_fraction: float
 
 
 @dataclass
 class MetricsResult:
-    """Complete evaluation result for one test."""
-    metrics: dict  # name -> MetricValue (dict[str, MetricValue])
-    fitness_annotations: list  # e.g. ["ValidForPlasticFlow", "HighConfidenceForJC"]
-    diagnostic_annotations: list  # e.g. ["BarrelingDetected", "InertiaRisk"]
-    critical_failure: bool  # True if Stage 0 failed
-    science_window: Optional[ScienceWindow]
-    evaluation_stages_completed: int  # 0-8
+    """Complete contextual-validity evaluation for one SHPB test.
+
+    Returned by both :func:`~evaluator.evaluate_all` (full 8-stage
+    pipeline) and :func:`~evaluator.evaluate_elastic` (reduced 4-stage
+    pipeline for elastic bar-to-bar tests).  The bridge layer converts
+    this into DQV form-data for serialisation under the trust-card
+    individual.
+
+    Parameters
+    ----------
+    metrics : dict of str → MetricValue
+        Per-metric results keyed by short name.  Skipped metrics are
+        present with ``skipped=True``.
+    fitness_annotations : list of str
+        Positive-tagging labels (``"ValidForPlasticFlow"``,
+        ``"HighConfidenceForJC"``, …) emitted by Stage 8.
+    diagnostic_annotations : list of str
+        Issue-flagging labels (``"BarrelingDetected"``,
+        ``"InertiaContaminated"``, …) emitted by Stage 8.
+    critical_failure : bool
+        ``True`` when Stage 0 (clipping or pulse-overlap) tripped — all
+        signal-derived stages are then skipped.
+    science_window : ScienceWindow or None
+        Computed between Stage 3 and Stage 4 when no critical failure
+        is present, ``None`` otherwise.
+    evaluation_stages_completed : int
+        Number of stages that ran end-to-end (0–8).  Stage 7 always
+        runs when post-test dimensions are supplied; Stage 8 always
+        runs (annotation pass).
+    """
+
+    metrics: dict
+    fitness_annotations: list
+    diagnostic_annotations: list
+    critical_failure: bool
+    science_window: ScienceWindow | None
+    evaluation_stages_completed: int
