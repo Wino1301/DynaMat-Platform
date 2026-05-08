@@ -1,7 +1,40 @@
-"""Stage 2 — Pre-Conditions: GDI, IMR, SRI, DSI, TC.
+"""Stage 2 — Pre-Conditions: GDI / IMR / SRI / DSI / TC.
 
-Geometric, impedance, and dispersion checks derived from test setup metadata.
-Always computable regardless of Stage 0 status.
+Role
+----
+Setup-derived checks that flow purely from test metadata (specimen
+geometry, bar properties, gauge geometry) and the aligned pulses.
+**Always computable** regardless of Stage 0 status — these metrics
+diagnose problems baked into the setup before any signal-derived
+gating applies.
+
+* ``GDI`` — Davies-Hunter L/D inertia minimum.
+* ``IMR`` — specimen / bar impedance ratio.
+* ``SRI`` — secondary-reflection separation.
+* ``DSI`` — Pochhammer-Chree dispersion severity (called once per
+  pulse; emits ``DSI`` on incident, ``DSI_trs`` on transmitted).
+* ``TC`` — bar-to-bar transmission coefficient (elastic-only).
+
+Ontology Terms
+--------------
+None directly.  Bridge maps to ``dyn:Metric_GDI`` / ``Metric_IMR`` /
+``Metric_SRI`` / ``Metric_DSI`` / ``Metric_DSI_trs`` / ``Metric_TC``
+BNodes at DQV serialisation time.
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — calls all five (TC only on the elastic
+  path).
+- :mod:`metrics.thresholds` — ``GDI_OPTIMAL_*`` / ``DSI_*`` / ``SRI_*``
+  / ``TC_*`` thresholds + corresponding ``assess_*`` functions.
+
+Public API
+----------
+- :func:`calculate_geometry_deviation`
+- :func:`calculate_impedance_ratio`
+- :func:`calculate_secondary_reflection`
+- :func:`calculate_dispersion_severity`
+- :func:`calculate_transmission_coefficient`
 """
 
 import math
@@ -19,16 +52,28 @@ def calculate_geometry_deviation(
 ) -> MetricValue:
     """Compute Geometry Deviation Index (GDI).
 
-    Pass/fail check: L/D >= sqrt(3*nu/4)  (Davies & Hunter, 1963).
+    Pass/fail check: L/D ≥ sqrt(3·ν/4) (Davies & Hunter, 1963).  The
+    reported ``value`` is the actual L/D ratio; the assessment is Pass
+    when it meets or exceeds the Davies-Hunter minimum for the
+    specimen's Poisson's ratio, Failed otherwise.
 
-    The reported value is the actual L/D ratio. The assessment is Pass
-    if L/D meets or exceeds the Davies-Hunter minimum for the specimen's
-    Poisson's ratio, Fail otherwise.
+    Parameters
+    ----------
+    specimen_length : float
+        Specimen length (m).
+    specimen_diameter : float
+        Specimen diameter (m).
+    specimen_poissons_ratio : float or None
+        Poisson's ratio (dimensionless).  Defaults to 0.33 when ``None``
+        (typical metal value, used as a fallback for materials missing
+        the property).
 
-    Args:
-        specimen_length: Specimen length (m).
-        specimen_diameter: Specimen diameter (m).
-        specimen_poissons_ratio: Poisson's ratio (dimensionless). Defaults to 0.33 if None.
+    Returns
+    -------
+    MetricValue
+        ``GDI`` — actual L/D ratio.  ``context`` carries the
+        ``poissons_ratio_used`` and ``ld_minimum_davies_hunter`` so
+        consumers can reconstruct the threshold.
     """
     if specimen_diameter <= 0 or specimen_length <= 0:
         return MetricValue(
@@ -66,9 +111,39 @@ def calculate_impedance_ratio(
 ) -> MetricValue:
     """Compute Impedance Mismatch Ratio (IMR).
 
-    beta = (rho_s * c_s * A_s) / (rho_b * c_b * A_b)
+    Acoustic-impedance ratio between specimen and bar, computed in SI:
 
-    If specimen_wave_speed is not provided, derives from E/rho.
+        β = (ρ_s · c_s · A_s) / (ρ_b · c_b · A_b)
+
+    When ``specimen_wave_speed`` is missing, derives it from
+    ``c_s = sqrt(E_s / ρ_s)`` (1-D wave speed).  Returns a skipped
+    metric when neither path yields a positive c_s or any bar property
+    is non-positive.
+
+    Parameters
+    ----------
+    specimen_density : float or None
+        Specimen density (kg/m³).
+    specimen_wave_speed : float or None
+        Specimen 1-D wave speed (m/s); derived from E/ρ when ``None``.
+    specimen_area : float
+        Specimen cross-section (m²).
+    specimen_elastic_modulus : float or None
+        Specimen Young's modulus (Pa); used only for the c_s derivation.
+    bar_density : float
+        Bar density (kg/m³).
+    bar_wave_speed : float
+        Bar 1-D wave speed (m/s).
+    bar_area : float
+        Bar cross-section (m²).
+
+    Returns
+    -------
+    MetricValue
+        ``IMR`` — dimensionless.  Tier from ``T.assess_imr``: ``< 0.1``
+        ``HighlyMismatched`` Failed; ``0.1–0.5`` ``ModeratelyMismatched``
+        Acceptable; ``0.5–2.0`` ``WellMatched`` Pass; ``≥ 2.0``
+        ``SpecimenDominant`` Failed.
     """
     # Derive specimen wave speed if not directly available
     c_s = specimen_wave_speed
@@ -116,10 +191,26 @@ def calculate_secondary_reflection(
 ) -> MetricValue:
     """Compute Secondary Reflection Index (SRI).
 
-    SRI = t_secondary / t_pulse
-    where t_secondary = 2 * d_free / c_bar, t_pulse = 2 * L_striker / c_bar
+    Same length-ratio simplification as ``PSC`` (Stage 0): both round-
+    trip times share ``c_bar`` so ``SRI = d_free / L_striker``.  The
+    metric flags whether the gauge sees a secondary free-end reflection
+    overlap with the primary pulse.
 
-    Simplifies to: SRI = d_free / L_striker
+    Parameters
+    ----------
+    gauge_to_free_end : float or None
+        Distance from incident-bar gauge to the bar's free end (m).
+        Skipped when ``None``.
+    bar_wave_speed : float
+        Bar wave speed (m/s) — used only for input validation.
+    striker_length : float
+        Striker length (m).
+
+    Returns
+    -------
+    MetricValue
+        ``SRI`` — dimensionless.  Tier from ``T.assess_sri``: ``> 1.5``
+        Pass; ``1.0–1.5`` Acceptable; ``≤ 1.0`` Failed (overlap).
     """
     if gauge_to_free_end is None:
         return MetricValue(
@@ -154,18 +245,36 @@ def calculate_dispersion_severity(
 ) -> MetricValue:
     """Compute Dispersion Severity Index (DSI) from measured rise time.
 
-    DSI = d_bar / lambda_dominant
-    where lambda_dominant = c_bar * t_rise
-    t_rise = time from 10% to 85% of peak pulse amplitude.
+    Pochhammer-Chree wave-dispersion proxy:
 
-    Call once per pulse of interest (incident, transmitted).
+        DSI = d_bar / λ_dominant
+        λ_dominant = c_bar · t_rise
 
-    Args:
-        pulse: Aligned pulse array.
-        time: Time vector (s).
-        bar_diameter: Bar diameter (m).
-        bar_wave_speed: Bar longitudinal wave speed (m/s).
-        metric_name: Metric name for the result (e.g. "DSI", "DSI_trs").
+    where ``t_rise`` is the 10 %–85 % rise time of the pulse (matches
+    the convention used by :class:`PulseDetector`).  Call once per
+    pulse of interest — the evaluator runs it on the incident pulse
+    (``metric_name="DSI"``) and on the transmitted pulse
+    (``metric_name="DSI_trs"``).
+
+    Parameters
+    ----------
+    pulse : np.ndarray
+        Aligned pulse strain trace (dimensionless).
+    time : np.ndarray
+        Time vector (s, SI).
+    bar_diameter : float
+        Bar diameter (m, SI).
+    bar_wave_speed : float
+        Bar longitudinal wave speed (m/s).
+    metric_name : str, optional
+        Metric name — typically ``"DSI"`` or ``"DSI_trs"``.
+
+    Returns
+    -------
+    MetricValue
+        DSI — dimensionless.  Tier from ``T.assess_dsi``.  ``context``
+        carries ``rise_time_s`` + ``lambda_dominant_m`` for downstream
+        introspection.
     """
     if bar_diameter <= 0 or bar_wave_speed <= 0:
         return MetricValue(
@@ -234,16 +343,26 @@ def calculate_transmission_coefficient(
 ) -> MetricValue:
     """Compute Transmission Coefficient (TC) for elastic bar-to-bar tests.
 
-    TC = peak(|transmitted|) / peak(|incident|)
+        TC = peak(|transmitted|) / peak(|incident|)
 
     For identical bars in perfect contact TC ≈ 1.0.  Values below 1.0
-    indicate energy loss at the interface (misalignment, surface finish,
-    impedance mismatch).  Values above 1.0 suggest measurement error or
-    gauge gain mismatch.
+    indicate energy loss at the interface (misalignment, surface
+    finish, impedance mismatch); values above 1.0 suggest measurement
+    error or gauge gain mismatch.
 
-    Args:
-        aligned_incident: Aligned incident pulse (dimensionless strain).
-        aligned_transmitted: Aligned transmitted pulse (dimensionless strain).
+    Parameters
+    ----------
+    aligned_incident : np.ndarray
+        Aligned incident pulse (dimensionless strain).
+    aligned_transmitted : np.ndarray
+        Aligned transmitted pulse (dimensionless strain).
+
+    Returns
+    -------
+    MetricValue
+        ``TC`` — dimensionless.  Tier from ``T.assess_tc``: ``0.95–1.05``
+        Pass; ``0.90–1.10`` Acceptable; outside Failed.  ``context``
+        carries the per-pulse peak amplitudes.
     """
     if aligned_incident is None or len(aligned_incident) < 10:
         return MetricValue(
