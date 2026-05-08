@@ -25,8 +25,12 @@ metrics layer:
    (``dqv:hasQualityMeasurement`` per non-skipped metric,
    ``dqv:hasQualityAnnotation`` per fitness / diagnostic label).
 
-Also hosts a small set of private helpers — striker-velocity extractors
-and SPARQL property lookups for bar / specimen material properties.
+Also hosts one private helper — :func:`_extract_striker_velocity_pair`,
+which pulls both the velocity and its uncertainty out of the same
+``dyn:hasStrikerVelocity`` form-data slot in a single traversal.  The
+bar / specimen-material SPARQL lookups previously inlined here as
+``_lookup_*`` helpers were migrated into ``om.shpb_queries`` in commit
+``a76bd82`` and the local helpers deleted.
 
 Ontology Terms
 --------------
@@ -42,8 +46,9 @@ Read (state-side):
   ``dyn:hasOriginalLength`` / ``dyn:hasOriginalDiameter`` /
   ``dyn:hasOriginalCrossSection`` / ``dyn:hasDistanceFromSpecimen``
   / ``dyn:hasDensity`` / ``dyn:hasPoissonsRatio`` /
-  ``dyn:hasSpecificHeat`` / ``dyn:hasSpecificHeatCapacity``
-  — bar / material individual properties (via SPARQL)
+  ``dyn:hasSpecificHeat`` — bar / material individual properties
+  (via ``om.shpb_queries.get_bar_density`` /
+  ``om.shpb_queries.get_specimen_material_properties``)
 - ``dyn:hasSamplingInterval`` — DAQ sampling interval (μs → s SI conv.)
 
 Written (form-data side, consumed by ``InstanceWriter`` later):
@@ -63,9 +68,12 @@ Related Modules
 - :mod:`gui.widgets.analysis.shpb.pages.results_page` — sole live
   caller of both functions; populates ``state.calculation_results_si``
   before invoking :func:`extract_metrics_inputs`.
-- :mod:`ontology.query.shpb_domain_queries` — currently reached
-  indirectly via :class:`SpecimenLoader`; planned target of the
-  Tier-C migration to drop the loader instantiation.
+- :mod:`ontology.query.shpb_domain_queries` — direct consumer for
+  bar density (:meth:`SHPBDomainQueries.get_bar_density`) and specimen
+  material properties
+  (:meth:`SHPBDomainQueries.get_specimen_material_properties`).
+  Migrated from the prior ``SpecimenLoader``-routed path in commit
+  ``a76bd82``.
 - :mod:`ontology.qudt.PropertyUnitResolver` — the unit-resolution
   facade behind ``DomainQueries.convert_property_to_si``; logs a
   one-shot warning per property whose ``dyn:hasUnit`` is missing.
@@ -205,7 +213,9 @@ def extract_metrics_inputs(state, ontology_manager) -> dict:
         Required (raises :class:`ValueError` if ``None``).  Used for
         scalar-input SI conversion via
         ``ontology_manager.domain_queries.convert_property_to_si`` and
-        for SPARQL property lookups in the ``_lookup_*`` helpers.
+        for bar / specimen-material SPARQL lookups via
+        ``ontology_manager.shpb_queries.get_bar_density`` /
+        ``get_specimen_material_properties``.
 
     Returns
     -------

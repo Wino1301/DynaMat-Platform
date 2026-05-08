@@ -1,14 +1,50 @@
-"""evaluate_all + evaluate_elastic orchestration.
+"""evaluate_all / evaluate_elastic — the per-stage orchestration body.
 
-Extracted from ``metrics/__init__.py`` to keep the package init slim
-(public API re-exports only).  This module owns the per-stage orchestration:
-ordering of evaluators, early-abort on Stage 0 critical failure, science-window
-computation between Stages 3 and 4, and final annotation generation.
+Role
+----
+Owns the multi-stage ordering of the metrics pipeline: which evaluator
+runs in which stage, the early-abort decision on Stage 0 critical
+failure, the science-window computation between Stages 3 and 4, and
+the final Stage 8 annotation pass.  Imports every stage's evaluators
++ the threshold module + the science-window builder + the dataclasses,
+and assembles the per-test :class:`MetricsResult`.
 
-All inputs are pre-extracted SI scalars + numpy arrays — no RDF, no Qt.
-The bridge module (`metrics.bridge.extract_metrics_inputs`) is the canonical
-caller; it pulls SI arrays from `state.calculation_results_si` and SI scalars
-from the property-unit-resolution facade on `OntologyManager.domain_queries`.
+Extracted from ``metrics/__init__.py`` in commit ``87a7753`` so the
+package init can be a thin public-API re-export façade per the
+convention used across all prior module passes.
+
+Ontology Terms
+--------------
+None directly read or written.  Every URI flows through
+:mod:`metrics.bridge` at the boundary; this module receives
+pre-extracted SI scalars + numpy arrays and emits a pure-Python
+:class:`MetricsResult`.
+
+Related Modules
+---------------
+- :mod:`metrics.bridge.extract_metrics_inputs` — canonical caller;
+  builds the kwargs dict consumed by :func:`evaluate_all`.
+- :mod:`metrics.science_window` — produces the
+  :class:`ScienceWindow` slicer between Stages 3 and 4.
+- :mod:`metrics.stage_0_critical` … :mod:`metrics.stage_8_annotations`
+  — the nine per-stage evaluator modules orchestrated here.
+- :mod:`metrics.dataclasses` — :class:`MetricValue` /
+  :class:`MetricsResult` carriers.
+
+Public API
+----------
+- :func:`evaluate_all` — full 8-stage pipeline (specimen tests).
+- :func:`evaluate_elastic` — reduced 4-stage pipeline (elastic
+  bar-to-bar tests).
+
+Notes
+-----
+``MetricsResult.evaluation_stages_completed`` reaches 8 unconditionally
+because Stage 7 (always-runnable) sets it inside an unconditional
+block.  On the critical-failure path Stages 1 / 3 / 4 / 5 / 6 are
+skipped but the counter still ends at 8.  Treat the field as
+"highest stage attempted" rather than "all stages produced data" —
+the trust card UI keys on ``critical_failure`` instead.
 """
 
 import logging
@@ -126,10 +162,83 @@ def evaluate_all(
     striker_velocity: float | None = None,
     striker_velocity_unc: float | None = None,
 ) -> MetricsResult:
-    """Evaluate all contextual validity metrics for an SHPB test.
+    """Evaluate the full 8-stage SHPB contextual-validity pipeline.
 
-    Stages are evaluated in order with early abort on critical failures.
-    Returns a MetricsResult with all computed metrics and annotations.
+    Stages run in order with early-skip behaviour on Stage 0 critical
+    failure: when SCD > 0 (any clipped channel) or PSC < 1.0 (pulse
+    overlap), ``critical_failure`` is set and Stages 1 / 3 / 4 / 5 / 6
+    are skipped.  Stages 2 (pre-conditions) and 7 (post-test) always
+    run when their inputs are present; Stage 8 (annotations) always
+    runs.  Stage 4's metrics evaluate inside the science window
+    computed between Stages 3 and 4.
+
+    Parameters
+    ----------
+    raw_signals : dict of str → np.ndarray
+        Per-channel raw voltage traces keyed by ``'incident'`` /
+        ``'reflected'`` / ``'transmitted'``.  Used by Stages 0, 1, 6.
+    time : np.ndarray
+        Time vector (s, SI).
+    sampling_interval : float
+        DAQ sampling interval (s, SI).
+    specimen_length, specimen_diameter : float
+        Specimen geometry (m, SI).
+    specimen_density, specimen_wave_speed, specimen_elastic_modulus,
+    specimen_poissons_ratio, specimen_specific_heat : float or None
+        Specimen material properties (kg/m³, m/s, Pa, dimensionless,
+        J/(kg·K)).  Missing values cascade into stage-specific skips.
+    bar_diameter, bar_wave_speed, bar_elastic_modulus, bar_density,
+    bar_area : float
+        Bar properties (m, m/s, Pa, kg/m³, m²).  ``bar_density=0.0``
+        sentinels a missing material URI; downstream stages skip
+        density-dependent metrics.
+    specimen_area : float
+        Specimen cross-section (m², SI).
+    striker_length, gauge_to_specimen : float
+        Striker / gauge geometry (m, SI).
+    gauge_to_free_end : float or None
+        Distance from incident-bar gauge to bar's free end (m).
+    aligned_incident, aligned_reflected, aligned_transmitted : np.ndarray
+        Aligned pulse strain arrays (dimensionless).
+    stress_1w, stress_3w : np.ndarray
+        1-wave / 3-wave stress (Pa, SI).
+    strain_1w, strain_3w : np.ndarray
+        1-wave / 3-wave strain (dimensionless).
+    strain_rate_1w, strain_rate_3w : np.ndarray
+        Strain rate (1/s).
+    bar_force_1w, bar_force_3w : np.ndarray
+        Bar force (N, SI).  Currently unused but reserved.
+    pulse_start_idx, pulse_end_idx : int
+        Active-pulse index window into the aligned arrays.
+    final_length, final_diameter : float or None, optional
+        Post-test specimen dimensions (m, SI).  Required by Stage 7.
+    adc_full_scale : float or None, optional
+        ADC half-range (V).  Required by Stages 0, 1.
+    adc_bits : int or None, optional
+        ADC resolution.  Required by Stage 0's strict clipping path.
+    specimen_length_unc, specimen_diameter_unc, final_length_unc,
+    final_diameter_unc : float or None, optional
+        Caliper uncertainties (m, SI).  Propagated into Stage 7.
+    stress_rel_unc, strain_rel_unc, strain_rate_rel_unc,
+    velocity_rel_unc, sed_rel_unc, power_density_rel_unc, whr_rel_unc,
+    temp_rise_rel_unc : float, optional
+        Relative uncertainties from
+        :class:`StressStrainCalculator`.
+    sed_1w, sed_3w, power_density_1w, power_density_3w, whr_1w, whr_3w,
+    output_face_velocity, deformation_velocity : np.ndarray or None,
+        optional
+        Calculator-derived series for Stage 4 / 6 derived-series
+        metrics.  ``None`` skips the dependent metrics.
+    striker_velocity, striker_velocity_unc : float or None, optional
+        Independently measured striker velocity + uncertainty (m/s)
+        — typically from timing gates.
+
+    Returns
+    -------
+    MetricsResult
+        Aggregate covering ~30 named metrics + fitness / diagnostic
+        annotations + the science-window descriptor (when no critical
+        failure) + the highest-stage-attempted counter.
     """
     metrics: dict[str, MetricValue] = {}
     stages_completed = 0
@@ -385,13 +494,46 @@ def evaluate_elastic(
 ) -> MetricsResult:
     """Evaluate reduced signal-quality metrics for elastic bar-to-bar tests.
 
-    Runs a subset of stages applicable without a specimen or reflected pulse:
-    - Stage 0: Clipping detection, pulse separation check
-    - Stage 1: Baseline quality, range utilization
-    - Stage 2 (partial): Dispersion severity (incident + transmitted)
-    - Stage 6 (partial): Transmitted SNR
+    Runs only the subset of stages that make sense without a specimen
+    or a reflected pulse:
 
-    Returns a MetricsResult with the computed metrics and annotations.
+    * **Stage 0** — clipping detection (SCD), pulse separation (PSC).
+    * **Stage 1** — baseline quality (BQI_offset / BQI_drift), range
+      utilisation (FSR_inc / FSR_ref / FSR_trs).  Skipped on critical
+      failure.
+    * **Stage 2 (partial)** — dispersion severity (DSI / DSI_trs)
+      and transmission coefficient (TC).
+    * **Stage 6 (partial)** — transmitted SNR (SNR_trs).  Skipped on
+      critical failure.
+    * **Stage 8** — annotations (always runs).
+
+    Parameters
+    ----------
+    raw_signals : dict of str → np.ndarray
+        Per-channel raw voltage traces.
+    time : np.ndarray
+        Time vector (s, SI).
+    aligned_incident, aligned_transmitted : np.ndarray
+        Aligned pulse strain arrays (dimensionless) — no reflected
+        pulse in elastic tests.
+    bar_diameter, bar_wave_speed : float
+        Bar properties (m, m/s).
+    striker_length, gauge_to_specimen : float
+        Striker / gauge geometry (m, SI).
+    pulse_start_idx, pulse_end_idx : int
+        Active-pulse index window.
+    adc_full_scale : float or None, optional
+        ADC half-range (V).
+    adc_bits : int or None, optional
+        ADC resolution.
+
+    Returns
+    -------
+    MetricsResult
+        Aggregate carrying the elastic metric subset + Stage 8
+        annotations.  ``science_window`` is always ``None`` (the
+        elastic path skips Stage 4) and
+        ``evaluation_stages_completed`` is fixed at 3.
     """
     metrics: dict[str, MetricValue] = {}
     critical_failure = False

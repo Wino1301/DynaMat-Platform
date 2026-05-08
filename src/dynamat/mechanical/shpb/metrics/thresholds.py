@@ -35,8 +35,13 @@ Public API
 - :class:`Assessment` — ``(label, tier)`` NamedTuple, return type of
   every ``assess_*`` function.
 - :data:`TAYLOR_QUINNEY_BETA` — Taylor-Quinney coefficient (0.9).
-- 29 ``assess_<metric>`` functions — each takes a metric's numeric value
-  and returns an :class:`Assessment`.
+- 25 ``assess_<metric>`` functions — each takes a metric's numeric value
+  and returns an :class:`Assessment`.  One per non-Informational metric
+  with a Pass/Acceptable/Failed banding; Informational metrics (ATR,
+  BI, EAE, IOD, VCI) emit their tier inline because they carry no
+  pass/fail decision.  Stage 2 GDI is the lone metric with a Pass /
+  Failed (no Acceptable) inline assessor — the Davies-Hunter L/D
+  minimum is hard / soft only.
 - ~50 named threshold constants grouped by stage.
 
 Notes
@@ -259,15 +264,6 @@ def assess_nrmse(value: float) -> Assessment:
         return Assessment("SignificantDisagreement", "Failed")
 
 
-def assess_gdi(value: float) -> Assessment:
-    if value < GDI_OPTIMAL_LOW:
-        return Assessment("FrictionRisk", "Failed")
-    elif value > GDI_OPTIMAL_HIGH:
-        return Assessment("InertiaRisk", "Failed")
-    else:
-        return Assessment("NearOptimalGeometry", "Pass")
-
-
 def assess_isc(value: float) -> Assessment:
     if value <= ISC_NEGLIGIBLE:
         return Assessment("NegligibleInertia", "Pass")
@@ -306,17 +302,6 @@ def assess_kei(value: float) -> Assessment:
         return Assessment("SignificantResidualMotion", "Failed")
 
 
-def assess_bi(value: float) -> Assessment:
-    if abs(value - 1.0) < 0.02:
-        return Assessment("UniformDeformation", "Pass")
-    elif value > BI_UNIFORM:
-        return Assessment("BarrelingDetected", "Failed")
-    elif value < 0.95:
-        return Assessment("AnomalousContraction", "Failed")
-    else:
-        return Assessment("MinorNonUniformity", "Acceptable")
-
-
 def assess_svc(value: float) -> Assessment:
     if SVC_LOW <= value <= SVC_HIGH:
         return Assessment("AcceptableStrainAgreement", "Pass")
@@ -324,13 +309,6 @@ def assess_svc(value: float) -> Assessment:
         return Assessment("SignalOverestimates", "Failed")
     else:
         return Assessment("SignalUnderestimates", "Failed")
-
-
-def assess_vci(value: float) -> Assessment:
-    if abs(value - 1.0) <= VCI_TOLERANCE:
-        return Assessment("VolumeConserved", "Pass")
-    else:
-        return Assessment("VolumeDeviation", "Failed")
 
 
 def assess_psc(value: float) -> Assessment:
@@ -356,15 +334,6 @@ def assess_snr(value: float) -> Assessment:
         return Assessment("AcceptableSNR", "Acceptable")
     else:
         return Assessment("LowSNR", "Failed")
-
-
-def assess_atr(value: float) -> Assessment:
-    if value < ATR_NEGLIGIBLE:
-        return Assessment("NegligibleThermalEffect", "Pass")
-    elif value < ATR_MODERATE:
-        return Assessment("ModerateThermalSoftening", "Acceptable")
-    else:
-        return Assessment("SignificantThermalSoftening", "Failed")
 
 
 def assess_imr(value: float) -> Assessment:
