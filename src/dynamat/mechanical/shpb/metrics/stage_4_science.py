@@ -1,9 +1,64 @@
-"""Stage 4 — Science Window Metrics.
+"""Stage 4 — Science-Window Metrics.
 
-Original: FBC, SRCV, RPFI, CCC, NRMSE, ISC.
-Derived-series: ECC, PDC, WHR_CCC, VDC.
+Role
+----
+Every metric in this module evaluates only inside the science window
+(default 15 % – 85 % of pulse duration; computed by
+:func:`metrics.science_window.compute_science_window`).  The window
+excludes the loading ramp and rapid-unloading tail so the metrics
+report on steady-state plastic-flow behaviour rather than wave
+mechanics.
 
-All metrics computed within the 15%-85% pulse duration science window.
+Two metric families:
+
+* **Original** — FBC plateau, SRCV, RPFI (trend + noise), CCC, NRMSE,
+  ISC.  These operate on stress / strain / strain-rate / reflected-
+  pulse arrays directly.
+* **Derived-series** — ECC, PDC, WHR_CCC, VDC.  These cross-check
+  Stage 0 (raw signals) → calculator-derived series (energy density,
+  power density, work-hardening rate, deformation velocity) using
+  Lin's CCC or NRMSE.
+
+Ontology Terms
+--------------
+DQV BNodes named ``dyn:Metric_FBC_Plateau`` / ``Metric_SRCV`` /
+``Metric_RPFI_trend`` / ``Metric_RPFI_noise`` / ``Metric_CCC`` /
+``Metric_NRMSE`` / ``Metric_ISC`` / ``Metric_ECC`` / ``Metric_PDC`` /
+``Metric_WHR_CCC`` / ``Metric_VDC``.  All dimensionless (no QUDT unit
+on the ``MetricValue``).
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — sole caller; runs only when no critical
+  failure and a science window was successfully computed.
+- :mod:`metrics.science_window` — produces the
+  :class:`ScienceWindow` slicer.
+- :mod:`metrics.thresholds` — ``FBC_*`` / ``SRCV_*`` / ``RPFI_*`` /
+  ``CCC_*`` / ``NRMSE_*`` / ``ISC_*`` / ``ECC_*`` / ``PDC_*`` /
+  ``WHR_CCC_*`` / ``VDC_*`` thresholds + corresponding ``assess_*``.
+
+Public API
+----------
+- :func:`calculate_plateau_fbc`
+- :func:`calculate_strain_rate_cv`
+- :func:`calculate_reflected_flatness`
+- :func:`calculate_concordance`
+- :func:`calculate_inertia_contribution`
+- :func:`calculate_energy_concordance`
+- :func:`calculate_power_density_concordance`
+- :func:`calculate_whr_concordance`
+- :func:`calculate_velocity_deformation_crosscheck`
+
+Notes
+-----
+``calculate_reflected_flatness`` reports a *normalised* trend
+(``trend = |slope| · N / mean_ref``) — the multiplicative ``N`` factor
+converts the per-sample slope into a fractional change over the full
+window length, so the metric is sample-rate-independent.  The
+class-internal docstring's terse formula ``RPFI_trend = |m_linear| /
+mean(eps_r)`` was missing this normalisation factor; corrected inline
+in ``calculate_reflected_flatness``'s docstring (A17 in the pre-pass
+audit).
 """
 
 import math
@@ -113,10 +168,33 @@ def calculate_reflected_flatness(
     aligned_reflected: np.ndarray,
     science_window: ScienceWindow,
 ) -> list[MetricValue]:
-    """Compute RPFI_trend and RPFI_noise within science window.
+    """Compute RPFI_trend + RPFI_noise within the science window.
 
-    RPFI_trend = |m_linear| / mean(eps_r)
-    RPFI_noise = std(residuals) / mean(eps_r)
+    Linear regression of the reflected pulse over the science window
+    decomposes its variation into a trend (slope) and a residual
+    (noise) component, both normalised by the window-mean amplitude:
+
+        RPFI_trend = |slope| · N / mean(|ε_r|)
+        RPFI_noise = std(ε_r − fit) / mean(|ε_r|)
+
+    The ``N`` factor on the trend converts the per-sample slope to the
+    fractional change *over the full window* — this normalisation
+    makes the metric sample-rate-independent.  The terse class-internal
+    formula previously written as ``|m_linear| / mean(eps_r)`` was
+    missing this factor (A17 audit).
+
+    Parameters
+    ----------
+    aligned_reflected : np.ndarray
+        Aligned reflected pulse (dimensionless strain).
+    science_window : ScienceWindow
+        Window slicer.
+
+    Returns
+    -------
+    list of MetricValue
+        ``[RPFI_trend, RPFI_noise]`` — both dimensionless.  Tier
+        bandings from ``T.assess_rpfi_trend`` / ``assess_rpfi_noise``.
     """
     if science_window is None or aligned_reflected is None:
         return [
@@ -243,10 +321,36 @@ def calculate_inertia_contribution(
     stress_rel_unc: float = 0.0,
     strain_rate_rel_unc: float = 0.0,
 ) -> MetricValue:
-    """Compute ISC: max inertia stress contribution within science window.
+    """Compute ISC: max inertia-stress contribution within the science window.
 
-    sigma_inertia(t) = rho_s * a² * eps_ddot / 8 + rho_s * L² * eps_ddot / 6
-    ISC = max(sigma_inertia / sigma_measured) within window
+    Davies-Hunter inertia correction split into radial + axial terms:
+
+        σ_inertia(t) = ρ_s · a² · ε̈ / 8 + ρ_s · L² · ε̈ / 6
+
+    where ``a = D/2`` is the specimen radius, ``L`` is its length, and
+    ``ε̈ = d(strain_rate)/dt``.  ISC reports the maximum ratio
+    ``σ_inertia / σ_measured`` over samples where the measured stress
+    is at least 10 % of its peak (avoids noise inflation during ramp).
+
+    Parameters
+    ----------
+    strain_rate_1w, stress_1w : np.ndarray
+        SI: 1/s and Pa respectively.
+    time : np.ndarray
+        Time vector (s, SI).
+    science_window : ScienceWindow
+        Window slicer.
+    specimen_density : float or None
+        Density (kg/m³); skipped when ``None``.
+    specimen_diameter, specimen_length : float
+        Geometry (m, SI).
+    stress_rel_unc, strain_rate_rel_unc : float, optional
+        Relative uncertainties — RSS-combined into the ISC uncertainty.
+
+    Returns
+    -------
+    MetricValue
+        ``ISC`` — dimensionless ratio.  Tier from ``T.assess_isc``.
     """
     if (science_window is None or specimen_density is None or
             strain_rate_1w is None or stress_1w is None):
