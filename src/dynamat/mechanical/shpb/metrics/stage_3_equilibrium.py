@@ -179,14 +179,14 @@ def calculate_inelastic_onset(
         if running_std[i] > 0 and abs(dr_ds[i + window - 1] - running_mean[i]) > 2 * running_std[i]:
             onset_idx = i + window - 1
             onset_strain = float(strain[onset_idx])
-            onset_time_ms = float(time[onset_idx] - time[0])
+            onset_time_s = float(time[onset_idx] - time[0])
             uncertainty = onset_strain * strain_rel_unc if strain_rel_unc > 0 else None
             return MetricValue(
                 name="IOD", value=onset_strain, unit=None,
                 assessment="Informational", stage=3, category="StructuralEquilibrium",
                 tier="Informational",
                 uncertainty=uncertainty,
-                context={"onset_time_ms": onset_time_ms, "onset_idx": onset_idx},
+                context={"onset_time_s": onset_time_s, "onset_idx": onset_idx},
             )
 
     return MetricValue(
@@ -207,7 +207,7 @@ def calculate_equilibrium_yield_ratio(
 
     Args:
         t_eq: Time to equilibrium (s).
-        iod_metric: IOD MetricValue with onset_time_ms in context.
+        iod_metric: IOD MetricValue with onset_time_s in context.
     """
     if t_eq <= 0 or math.isnan(t_eq):
         return MetricValue(
@@ -226,8 +226,8 @@ def calculate_equilibrium_yield_ratio(
         )
 
     ctx = iod_metric.context or {}
-    t_yield_ms = ctx.get('onset_time_ms')
-    if t_yield_ms is None or t_yield_ms <= 0:
+    t_yield_s = ctx.get('onset_time_s')
+    if t_yield_s is None or t_yield_s <= 0:
         return MetricValue(
             name="EYR", value=float('nan'), unit=None,
             assessment="Skipped", stage=3, category="StructuralEquilibrium",
@@ -235,7 +235,7 @@ def calculate_equilibrium_yield_ratio(
             skipped=True, skip_reason="No onset time available",
         )
 
-    eyr = t_yield_ms / t_eq
+    eyr = t_yield_s / t_eq
 
     if eyr > 1.0:
         assessment, tier = "ElasticDataValid", "Pass"

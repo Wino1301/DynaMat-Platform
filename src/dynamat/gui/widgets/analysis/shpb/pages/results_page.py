@@ -493,17 +493,27 @@ class ResultsPage(BaseSHPBPage):
             if not self.state.is_elastic:
                 _windowed_rename['reflected'] = 'reflected_windowed'
 
+            # Build two parallel dicts under the same windowed keys:
+            #   * `results`     — display units (MegaPA / MilliM / MilliSEC / …)
+            #     for plots, CSV export, characteristic labels.
+            #   * `results_si`  — SI units (Pa / m / s / 1/s / K / N) — sole
+            #     consumer is the metrics bridge.  Storing SI here lets
+            #     `metrics.bridge.extract_metrics_inputs` read directly
+            #     instead of trying to undo the display conversion.
             results = {}
+            results_si_named = {}
             for key, arr in results_si.items():
                 out_key = _windowed_rename.get(key, key)
                 meta = series_meta.get(key) or windowed_meta.get(out_key)
+                results_si_named[out_key] = arr
                 if meta and meta.get('unit') and hasattr(arr, '__len__'):
                     results[out_key] = converter.array_from_si(arr, meta['unit'])
                 else:
                     results[out_key] = arr  # scalars (uncertainties) pass through
 
-            # Store results (flat dict for backward compat)
+            # Store both (display for downstream UI, SI for metrics)
             self.state.calculation_results = results
+            self.state.calculation_results_si = results_si_named
 
             # Evaluate contextual validity metrics
             if self.state.is_elastic:

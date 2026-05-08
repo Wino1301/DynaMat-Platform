@@ -153,8 +153,14 @@ class SHPBAnalysisState(AnalysisStateBase):
     # ==================== RESULTS (enriched calculation output) ====================
     # {key: {'data': array, 'series_type': uri, 'unit': uri, 'derived_from': [uris], ...}}
     enriched_results: Optional[Dict[str, Dict[str, Any]]] = None
-    # Flat results dict for backward compat (key -> np.ndarray)
+    # Flat results dict in **display units** (MegaPA, MilliM, MilliSEC, …)
+    # — consumed by plots, CSV export, characteristic labels.
     calculation_results: Optional[Dict[str, np.ndarray]] = None
+    # Same keys/shape as `calculation_results`, but values in **SI units**
+    # (Pa, m, s, 1/s, K, N).  Sole consumer is the metrics bridge — keeping
+    # SI here removes the broken display→SI roundtrip in
+    # `metrics.bridge.extract_metrics_inputs`.
+    calculation_results_si: Optional[Dict[str, np.ndarray]] = None
     equilibrium_form_data: Optional[Dict[str, Any]] = None  # dyn:EquilibriumMetrics (legacy)
     metrics_form_data: Optional[Dict[str, Any]] = None  # dyn:ScienceTrustCard (DQV)
     metrics_result: Optional[Any] = None  # MetricsResult (for GUI display without re-parsing)
@@ -374,6 +380,7 @@ class SHPBAnalysisState(AnalysisStateBase):
         if stage <= 9:
             self.enriched_results = None
             self.calculation_results = None
+            self.calculation_results_si = None
             self.equilibrium_form_data = None
             self.metrics_form_data = None
             self.metrics_result = None

@@ -14,11 +14,6 @@ DQV = "http://www.w3.org/ns/dqv#"
 DYN = "https://dynamat.utep.edu/ontology#"
 
 
-def _identity(value, *_args, **_kwargs):
-    """Passthrough fallback when no converter is available."""
-    return value
-
-
 def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[str, Any]:
     """Convert MetricsResult to DQV form_data dict for InstanceWriter.
 
@@ -69,33 +64,35 @@ def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[st
     return form_data
 
 
-def extract_metrics_inputs(state, ontology_manager=None) -> dict:
+def extract_metrics_inputs(state, ontology_manager) -> dict:
     """Extract all inputs needed by evaluate_all() from SHPBAnalysisState.
 
     Uses: state.equipment_properties, state.specimen_data,
-          state.calculation_results, state.pulse_windows,
+          state.calculation_results_si, state.pulse_windows,
           state.aligned_pulses, state.tapered_pulses, etc.
 
-    All scalar values are converted to SI at this boundary via the
-    `DomainQueries` unit-resolution façade (which logs a one-shot
-    warning per property whose ``dyn:hasUnit`` annotation is missing).
-    Calculator results are already in SI (Pa, m, 1/s, N) from
-    StressStrainCalculator.
+    Scalar properties (specimen / bar geometry, gauge distances, sampling
+    interval, post-test dims) are converted to SI at this boundary via the
+    `DomainQueries` unit-resolution façade (which logs a one-shot warning
+    per property whose ``dyn:hasUnit`` annotation is missing).
+
+    Array results (stress, strain, strain rate, derived series, time
+    vector) are read directly from ``state.calculation_results_si`` — the
+    results page populates this SI-valued dict alongside the display-unit
+    one specifically so this function does not need to undo the display
+    conversion.
 
     Returns:
         kwargs dict for evaluate_all() — all values in SI units.
     """
     from dynamat.ontology.query import extract_numeric_value
 
-    # Set up SI converter from ontology-defined property units
-    _to_si = _identity  # fallback: pass through unchanged
-    _arr_to_si = _identity
-    if ontology_manager:
-        try:
-            _to_si = ontology_manager.domain_queries.convert_property_to_si
-            _arr_to_si = ontology_manager.domain_queries.convert_property_array_to_si
-        except Exception:
-            pass  # graceful fallback if domain_queries unavailable
+    if ontology_manager is None:
+        raise ValueError(
+            "extract_metrics_inputs requires an ontology_manager for "
+            "property-unit conversion of scalar inputs"
+        )
+    _to_si = ontology_manager.domain_queries.convert_property_to_si
 
     equipment = state.equipment_properties or {}
     specimen = state.specimen_data or {}
@@ -156,39 +153,27 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
     specimen_poissons_ratio = mat_props['poissons_ratio']  # dimensionless
     specimen_specific_heat = _to_si(mat_props['specific_heat'], 'dyn:hasSpecificHeatCapacity')
 
-    # Calculation results are stored in series display units (MegaPA, MilliM, etc.)
-    # Convert array results to SI for metrics computations
-    results_raw = state.calculation_results or {}
+    # Array results read directly in SI from the parallel SI dict
+    # populated by the results page (see _calculate_results in
+    # gui/widgets/analysis/shpb/pages/results_page.py).  Falls back to
+    # the display-unit dict for fields the calculator doesn't produce
+    # in SI (none today, but the lookup is preserved for safety).
+    results_raw = state.calculation_results_si or state.calculation_results or {}
 
-    def _result_to_si(key):
-        """Convert a result array from its series display unit to SI."""
-        arr = results_raw.get(key)
-        if arr is None:
-            return None
-        try:
-            from dynamat.mechanical.shpb.io.series_config import get_series_metadata
-            meta = get_series_metadata(ontology_manager).get(key) if ontology_manager else None
-            if meta and meta.get('unit') and hasattr(arr, '__len__') and _arr_to_si is not _identity:
-                from dynamat.ontology.qudt import QUDTConverter
-                return _converter.array_to_si(arr, meta['unit'])
-        except Exception:
-            pass
-        return arr
-
-    # Pulse strains (dimensionless — no conversion needed)
+    # Pulse strains (dimensionless — same in display and SI)
     aligned_incident = results_raw.get('incident_windowed')
     aligned_reflected = results_raw.get('reflected_windowed')
     aligned_transmitted = results_raw.get('transmitted_windowed')
-    # Stress, strain, strain rate, force → convert to SI for metrics
-    stress_1w = _result_to_si('stress_1w')
-    stress_3w = _result_to_si('stress_3w')
-    strain_1w = results_raw.get('strain_1w')   # dimensionless
-    strain_3w = results_raw.get('strain_3w')   # dimensionless
-    strain_rate_1w = results_raw.get('strain_rate_1w')  # already 1/s
-    strain_rate_3w = results_raw.get('strain_rate_3w')  # already 1/s
-    bar_force_1w = results_raw.get('bar_force_1w')  # already N
-    bar_force_3w = results_raw.get('bar_force_3w')  # already N
-    time = _result_to_si('time_windowed')
+    # Stress, strain, strain rate, force, time — all SI from the source dict
+    stress_1w = results_raw.get('stress_1w')        # Pa
+    stress_3w = results_raw.get('stress_3w')        # Pa
+    strain_1w = results_raw.get('strain_1w')        # dimensionless
+    strain_3w = results_raw.get('strain_3w')        # dimensionless
+    strain_rate_1w = results_raw.get('strain_rate_1w')  # 1/s
+    strain_rate_3w = results_raw.get('strain_rate_3w')  # 1/s
+    bar_force_1w = results_raw.get('bar_force_1w')  # N
+    bar_force_3w = results_raw.get('bar_force_3w')  # N
+    time = results_raw.get('time_windowed')         # s
     if time is None:
         time = state.time_vector
 
@@ -315,13 +300,13 @@ def extract_metrics_inputs(state, ontology_manager=None) -> dict:
         'power_density_rel_unc': power_density_rel_unc,
         'whr_rel_unc': whr_rel_unc,
         'temp_rise_rel_unc': temp_rise_rel_unc,
-        # Derived-series arrays (from StressStrainCalculator)
-        'sed_1w': _result_to_si('strain_energy_density_1w'),
-        'sed_3w': _result_to_si('strain_energy_density_3w'),
-        'power_density_1w': _result_to_si('power_density_1w'),
-        'power_density_3w': _result_to_si('power_density_3w'),
-        'whr_1w': _result_to_si('work_hardening_rate_1w'),
-        'whr_3w': _result_to_si('work_hardening_rate_3w'),
+        # Derived-series arrays (from StressStrainCalculator) — all SI
+        'sed_1w': results_raw.get('strain_energy_density_1w'),
+        'sed_3w': results_raw.get('strain_energy_density_3w'),
+        'power_density_1w': results_raw.get('power_density_1w'),
+        'power_density_3w': results_raw.get('power_density_3w'),
+        'whr_1w': results_raw.get('work_hardening_rate_1w'),
+        'whr_3w': results_raw.get('work_hardening_rate_3w'),
         'output_face_velocity': results_raw.get('output_face_velocity'),
         'deformation_velocity': results_raw.get('deformation_velocity'),
         'striker_velocity': _extract_striker_velocity(state),
