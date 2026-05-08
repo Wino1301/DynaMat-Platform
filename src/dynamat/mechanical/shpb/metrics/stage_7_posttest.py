@@ -1,7 +1,37 @@
-"""Stage 7 — Post-Test Validation: VCI, BI, SVC.
+"""Stage 7 — Post-Test Validation: VCI / BI / SVC.
 
-Requires physical post-test measurements (final length/diameter).
-Always computable if dimensions provided, regardless of Stage 0 status.
+Role
+----
+Physical-measurement-driven sanity checks that consume post-test
+specimen dimensions (final length, final diameter) alongside the
+calculator's strain output.  **Always computable** when both initial
+and final dimensions are provided — runs regardless of Stage 0 status,
+because the post-test measurements are independent of any signal-
+quality issue.
+
+* ``VCI`` — volume conservation index, ``V_final / V_initial``
+  (Informational).
+* ``BI`` — barreling index, ``D_measured / D_predicted``.
+* ``SVC`` — strain verification, ``ε_signal / ε_caliper``.
+
+Ontology Terms
+--------------
+None directly — values flow through ``dyn:Metric_VCI`` /
+``Metric_BI`` / ``Metric_SVC`` BNodes at DQV serialisation time.
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — sole caller.  ``VCI`` + ``BI`` always run
+  when post-test dims are supplied; ``SVC`` additionally requires the
+  calculator's strain output, so it skips on critical failure.
+- :mod:`metrics.thresholds` — ``VCI_TOLERANCE`` / ``BI_UNIFORM`` /
+  ``SVC_*`` cutoffs + assessors.
+
+Public API
+----------
+- :func:`calculate_volume_conservation`
+- :func:`calculate_barreling_index`
+- :func:`calculate_strain_verification`
 """
 
 import math

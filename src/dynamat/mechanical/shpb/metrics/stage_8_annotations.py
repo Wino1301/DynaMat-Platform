@@ -1,7 +1,52 @@
-"""Stage 8 — Annotation Generation: Fitness and diagnostic annotations.
+"""Stage 8 — Annotation Generation: fitness + diagnostic labels.
 
-Applies multi-metric decision rules from Section 7.3 of the refactoring spec
-to generate per-regime fitness labels and diagnostic flags.
+Role
+----
+Multi-metric decision-rule evaluator that emits two parallel string
+lists carried on :class:`MetricsResult`:
+
+* **Fitness annotations** — positive labels (``ValidForPlasticFlow``,
+  ``ValidForRateSensitivity``, ``ValidForElasticModulus``,
+  ``ValidForYieldStress``, ``ValidForFailureStrain``,
+  ``ConsistentConservation``, ``ValidForEnergyAnalysis``,
+  ``ValidForHardeningAnalysis``, ``HighConfidenceForJC``,
+  ``HighConfidenceForJC_Enhanced``).
+* **Diagnostic annotations** — issue flags (``SignalClipped``,
+  ``PulseOverlap``, ``LowSNR_ExpectedFromImpedance``,
+  ``DispersionUncorrected``, ``SecondaryReflectionRisk``,
+  ``InertiaRisk``, ``FrictionRisk``, ``InertiaContaminated``,
+  ``BarrelingDetected``, ``IncompleteDeformation``,
+  ``EnergyDriftDetected``, ``InelasticOnsetDetected``,
+  ``SignificantThermalSoftening``, ``VelocityMismatch``,
+  ``ContactLoss``, ``NoisyHardeningRate``,
+  ``EnergyMethodDisagreement``, ``PowerDensityDisagreement``,
+  ``HardeningRateDisagreement``,
+  ``VelocityStrainRateInconsistency``).
+
+Each rule is a small predicate over previously-evaluated
+``MetricValue`` instances; the helper :func:`v` returns the metric's
+numeric value or NaN when missing/skipped, so every rule's
+``not math.isnan(...)`` guard short-circuits cleanly when the input
+metric did not run.
+
+Ontology Terms
+--------------
+The string labels emitted here become the ``dqv:hasQualityAnnotation``
+``oa:hasBody`` URIs at DQV serialisation time, namespaced under
+``dyn:`` (e.g. ``dyn:ValidForPlasticFlow``).
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — sole caller; runs as the final stage of
+  both ``evaluate_all`` and ``evaluate_elastic``.
+- :mod:`metrics.bridge.metrics_result_to_form_data` — serialises the
+  two lists as ``dqv:QualityAnnotation`` BNodes.
+- :mod:`metrics.thresholds` — every numeric cutoff used by the rules
+  is sourced from ``T.``.
+
+Public API
+----------
+- :func:`generate_annotations`
 """
 
 import math
