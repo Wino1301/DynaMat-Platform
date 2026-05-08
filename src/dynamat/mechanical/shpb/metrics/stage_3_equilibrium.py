@@ -1,6 +1,55 @@
-"""Stage 3 — Equilibrium & Timing: T_eq, EYR, REI, VCI_vel.
+"""Stage 3 — Equilibrium & Timing: T_eq / IOD / EYR / REI / VCI_vel.
 
-Computed from pulse detection output and force balance time series.
+Role
+----
+Time-domain metrics quantifying when (and whether) the specimen reaches
+force-balance equilibrium during loading, plus the related yield-vs-
+equilibrium timing and reverberation-count consistency checks.  All
+values come from the calculator's 1-wave / 3-wave stress series + the
+aligned pulses + the time vector.
+
+* ``T_eq`` — first time the FBC ratio sustains ≥ 0.90 for 50 samples.
+* ``IOD`` — inelastic-onset detection via cumulative energy partition
+  (informational; produces ``onset_strain`` + ``onset_time_s`` in
+  context).
+* ``EYR`` — yield-vs-equilibrium ratio, consumes ``IOD``'s
+  ``onset_time_s``.
+* ``REI`` — actual reverberations / required (3 by convention).
+* ``VCI_vel`` — bar particle-velocity vs striker velocity / 2
+  (1-D wave theory cross-check).
+
+Ontology Terms
+--------------
+- ``T_eq`` carries ``unit:SEC`` (seconds, SI).
+- All others dimensionless (no QUDT unit).
+- DQV BNodes: ``dyn:Metric_T_eq`` / ``Metric_IOD`` / ``Metric_EYR`` /
+  ``Metric_REI`` / ``Metric_VCI_vel``.
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — runs the five evaluators in dependency
+  order: ``T_eq`` first, then ``IOD`` (independent), then ``EYR`` (reads
+  IOD's context dict), ``REI``, ``VCI_vel``.
+- :mod:`metrics.thresholds` — ``REI_*``, ``VCI_VEL_*`` constants +
+  ``assess_rei`` / ``assess_vci_vel``.
+
+Public API
+----------
+- :func:`calculate_time_to_equilibrium`
+- :func:`calculate_inelastic_onset`
+- :func:`calculate_equilibrium_yield_ratio`
+- :func:`calculate_reverberation_index`
+- :func:`calculate_velocity_consistency`
+
+Notes
+-----
+The IOD → EYR coupling is the only intra-stage data dependency:
+``calculate_inelastic_onset`` writes ``onset_time_s`` (seconds, SI)
+into its returned ``MetricValue.context`` dict, and
+``calculate_equilibrium_yield_ratio`` reads that same key.  See commit
+``05b0f70`` for the unit rename history (``onset_time_ms`` →
+``onset_time_s``) — the value is now genuinely seconds because the
+upstream ``time`` vector flows through ``state.calculation_results_si``.
 """
 
 import math
@@ -18,12 +67,37 @@ def calculate_time_to_equilibrium(
     fbc_threshold: float = 0.90,
     consecutive_samples: int = 50,
 ) -> MetricValue:
-    """Compute T_eq: time from pulse start until FBC consistently stays above threshold.
+    """Compute T_eq: time from pulse start until FBC stays above threshold.
 
-    FBC(t) = 1 - |F_1w(t) - F_3w(t)| / max(|F_1w(t)|, |F_3w(t)|)
+    Walks the 1-wave / 3-wave stress arrays computing the instantaneous
+    FBC ratio:
 
-    Returns:
-        MetricValue for T_eq (in s).
+        FBC(t) = 1 − |σ_1w(t) − σ_3w(t)| / max(|σ_1w(t)|, |σ_3w(t)|)
+
+    and reports the time of the first sample where FBC has just
+    sustained the ``fbc_threshold`` for ``consecutive_samples`` in a
+    row.  Samples where ``max_stress ≤ 0.01·peak`` are excluded from
+    the run-length count to avoid noise during the loading ramp.
+
+    Parameters
+    ----------
+    stress_1w : np.ndarray
+        1-wave stress (Pa, SI).
+    stress_3w : np.ndarray
+        3-wave stress (Pa, SI).
+    time : np.ndarray
+        Time vector (s, SI).
+    fbc_threshold : float, optional
+        FBC value that must be sustained.  Default 0.90.
+    consecutive_samples : int, optional
+        Minimum sustained-run length in samples.  Default 50.
+
+    Returns
+    -------
+    MetricValue
+        ``T_eq`` — sustained-equilibrium-onset time (s).  Reports
+        ``EquilibriumNotAchieved`` (Failed tier) with the full pulse
+        duration as the value when the threshold is never sustained.
     """
     if stress_1w is None or stress_3w is None or len(stress_1w) < 10:
         return MetricValue(
@@ -97,12 +171,39 @@ def calculate_inelastic_onset(
 ) -> MetricValue:
     """Compute IOD: Inelastic Onset Detection via EPR analysis.
 
-    Tracks the cumulative Energy Partition Ratio r_abs(t) and detects
-    the strain at which d(r_abs)/d(epsilon) deviates by >2sigma from
-    its running mean — indicating the elastic-to-plastic transition.
+    Tracks the cumulative Energy Partition Ratio:
 
-    Informational metric — the onset strain is reported for user
-    interpretation. Also stores onset time in context for EYR.
+        r_abs(t) = (E_inc(t) − E_ref(t) − E_trs(t)) / E_inc(t)
+
+    (cumulative wave energies via ``ε² · A_b · c_b · E_b · dt``) and
+    locates the strain index where ``d(r_abs)/dε`` first deviates by
+    > 2σ from its running mean — the elastic→plastic transition.
+
+    Informational metric (no Pass/Fail tier).  Reports the onset strain
+    as ``MetricValue.value``; the onset time and onset index live in
+    the ``context`` dict for downstream use by EYR.
+
+    Parameters
+    ----------
+    aligned_incident, aligned_reflected, aligned_transmitted : np.ndarray
+        Aligned pulse strain arrays (dimensionless).
+    strain_1w : np.ndarray
+        1-wave strain (dimensionless).
+    bar_area, bar_wave_speed, bar_elastic_modulus : float
+        Bar properties (m², m/s, Pa).
+    time : np.ndarray
+        Time vector (s, SI).
+    strain_rel_unc : float, optional
+        Propagated relative uncertainty on strain — applied to the
+        reported onset strain.
+
+    Returns
+    -------
+    MetricValue
+        ``IOD`` — onset strain (dimensionless), Informational tier.
+        ``context`` carries ``onset_time_s`` (seconds, SI — see module
+        Notes) and ``onset_idx`` (sample index into the strain array)
+        when an onset was detected.
     """
     if (aligned_incident is None or aligned_reflected is None or
             aligned_transmitted is None or strain_1w is None):
@@ -202,12 +303,25 @@ def calculate_equilibrium_yield_ratio(
 ) -> MetricValue:
     """Compute EYR: T_yield / T_eq.
 
-    Uses the inelastic onset time from IOD (EPR-based) as the yield time.
-    EYR > 1.0 means yield occurs after equilibrium (elastic data is valid).
+    Uses ``IOD``'s inelastic-onset time as ``T_yield`` (both seconds).
+    ``EYR > 1.0`` means yield occurs *after* equilibrium — the elastic
+    portion of the stress-strain curve is valid for modulus extraction.
 
-    Args:
-        t_eq: Time to equilibrium (s).
-        iod_metric: IOD MetricValue with onset_time_s in context.
+    Parameters
+    ----------
+    t_eq : float
+        Time to equilibrium (s) from
+        :func:`calculate_time_to_equilibrium`.
+    iod_metric : MetricValue
+        IOD :class:`MetricValue`; reads ``context['onset_time_s']``.
+
+    Returns
+    -------
+    MetricValue
+        ``EYR`` — dimensionless ratio.  Tier banding:
+        ``> 1.0`` ``ElasticDataValid`` Pass; ``≥ 0.8``
+        ``YieldNearEquilibrium`` Acceptable; otherwise
+        ``YieldBeforeEquilibrium`` Failed.
     """
     if t_eq <= 0 or math.isnan(t_eq):
         return MetricValue(
@@ -261,15 +375,34 @@ def calculate_reverberation_index(
 ) -> MetricValue:
     """Compute REI: n_actual / n_required.
 
-    n_actual = c_s * T_eq / (2 * L_s)
+    Number of round-trip wave reverberations the specimen experienced
+    during the time-to-equilibrium window:
 
-    Args:
-        t_eq: Time to equilibrium (s).
-        specimen_length: Specimen length (m).
-        specimen_wave_speed: Specimen wave speed (m/s), or None to derive.
-        specimen_elastic_modulus: Specimen E (Pa), for deriving c_s.
-        specimen_density: Specimen density (kg/m³), for deriving c_s.
-        n_required: Required minimum reverberations (default 3).
+        n_actual = c_s · T_eq / (2 · L_s)
+        REI      = n_actual / n_required
+
+    Parameters
+    ----------
+    t_eq : float
+        Time to equilibrium (s).
+    specimen_length : float
+        Specimen length (m, SI).
+    specimen_wave_speed : float or None
+        Specimen 1-D wave speed (m/s); derived from E/ρ when ``None``.
+    specimen_elastic_modulus : float or None
+        Specimen Young's modulus (Pa); used only for c_s derivation.
+    specimen_density : float or None
+        Specimen density (kg/m³); used only for c_s derivation.
+    n_required : int, optional
+        Minimum number of reverberations conventionally required for
+        equilibrium (default 3, the Ravichandran-Subhash convention).
+
+    Returns
+    -------
+    MetricValue
+        ``REI`` — dimensionless ratio.  Tier from ``T.assess_rei``:
+        ``> 1.0`` Pass; ``≥ 0.8`` Acceptable; below Failed.  ``context``
+        carries ``n_actual`` and ``n_required`` for introspection.
     """
     if t_eq <= 0 or math.isnan(t_eq) or specimen_length <= 0:
         return MetricValue(
@@ -333,16 +466,32 @@ def calculate_velocity_consistency(
     striker impacts a bar of equal impedance, conservation of momentum
     requires both to move at half the striker velocity.
 
-    References:
-        Gray (2000) "Classic Split-Hopkinson Pressure Bar Testing", ASM Vol. 8.
-        Ramesh (2008), Springer Handbook of Experimental Solid Mechanics, Ch. 33.
+    Parameters
+    ----------
+    aligned_incident : np.ndarray
+        Aligned incident pulse (dimensionless strain).
+    bar_wave_speed : float
+        Bar elastic wave speed (m/s).
+    striker_velocity : float or None
+        Gate-measured striker velocity (m/s).  Skipped when ``None``
+        or non-positive.
+    striker_velocity_unc : float or None, optional
+        Absolute uncertainty of striker velocity (m/s).
+    velocity_rel_unc : float, optional
+        Relative uncertainty on bar particle velocity (already includes
+        bar c + gauge terms from the calculator).
 
-    Args:
-        aligned_incident: Aligned incident pulse (dimensionless strain).
-        bar_wave_speed: Bar elastic wave speed (m/s).
-        striker_velocity: Gate-measured striker velocity (m/s), or None to skip.
-        striker_velocity_unc: Absolute uncertainty of striker velocity (m/s).
-        velocity_rel_unc: Relative uncertainty of velocity (includes bar c + gauge).
+    Returns
+    -------
+    MetricValue
+        ``VCI_vel`` — dimensionless ratio.  Tier from
+        ``T.assess_vci_vel``.  ``context`` carries the estimated and
+        striker velocities for introspection.
+
+    References
+    ----------
+    Gray (2000) "Classic Split-Hopkinson Pressure Bar Testing", ASM Vol. 8.
+    Ramesh (2008), Springer Handbook of Experimental Solid Mechanics, Ch. 33.
     """
     if striker_velocity is None or striker_velocity <= 0:
         return MetricValue(
