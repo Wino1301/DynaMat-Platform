@@ -1,6 +1,79 @@
-"""MetricsBridge: Translates between MetricsResult and DQV form data for InstanceWriter.
+"""Adapter layer between SHPBAnalysisState and the metrics pipeline.
 
-Also provides extract_metrics_inputs() to gather evaluate_all() kwargs from analysis state.
+Role
+----
+Two-direction adapter sitting on the boundary of the contextual-validity
+metrics layer:
+
+1. :func:`extract_metrics_inputs` — pulls every kwarg
+   :func:`evaluator.evaluate_all` needs out of an
+   :class:`SHPBAnalysisState`.  Scalar properties (specimen / bar
+   geometry, gauge distances, sampling interval, post-test dims) flow
+   through ``OntologyManager.domain_queries.convert_property_to_si`` so
+   the property's ``dyn:hasUnit`` annotation drives the conversion.
+   Array results (stress, strain, time, derived series) come straight
+   from ``state.calculation_results_si`` — the SI-valued parallel of
+   the display-units dict, populated by the results page so this
+   function does not have to undo the SI→display roundtrip.
+
+2. :func:`metrics_result_to_form_data` — converts the
+   :class:`MetricsResult` produced by ``evaluate_all`` into a flat
+   form-data dict the :class:`InstanceWriter` knows how to serialise:
+   card-level scalars (``dyn:hasCriticalFailure`` /
+   ``dyn:hasStagesCompleted`` / ``dyn:hasScienceWindowStart`` /
+   ``dyn:hasScienceWindowEnd``) plus two BNode-pattern lists
+   (``dqv:hasQualityMeasurement`` per non-skipped metric,
+   ``dqv:hasQualityAnnotation`` per fitness / diagnostic label).
+
+Also hosts a small set of private helpers — striker-velocity extractors
+and SPARQL property lookups for bar / specimen material properties.
+
+Ontology Terms
+--------------
+Read (state-side):
+- ``dyn:hasMaterial`` — specimen → material URI
+- ``dyn:hasOriginalHeight`` / ``dyn:hasOriginalDiameter`` /
+  ``dyn:hasOriginalCrossSection`` — specimen geometry (with optional
+  uncertainties via QuantityValue ``qudt:standardUncertainty`` BNodes)
+- ``dyn:hasFinalHeight`` / ``dyn:hasFinalDiameter`` — post-test dims
+- ``dyn:hasStrikerVelocity`` — equipment form
+- ``dyn:hasFrontIndex`` — pulse alignment form
+- ``dyn:hasWaveSpeed`` / ``dyn:hasElasticModulus`` /
+  ``dyn:hasOriginalLength`` / ``dyn:hasOriginalDiameter`` /
+  ``dyn:hasOriginalCrossSection`` / ``dyn:hasDistanceFromSpecimen``
+  / ``dyn:hasDensity`` / ``dyn:hasPoissonsRatio`` /
+  ``dyn:hasSpecificHeat`` / ``dyn:hasSpecificHeatCapacity``
+  — bar / material individual properties (via SPARQL)
+- ``dyn:hasSamplingInterval`` — DAQ sampling interval (μs → s SI conv.)
+
+Written (form-data side, consumed by ``InstanceWriter`` later):
+- ``dyn:hasCriticalFailure`` / ``dyn:hasStagesCompleted``
+- ``dyn:hasScienceWindowStart`` / ``dyn:hasScienceWindowEnd``
+- ``dqv:hasQualityMeasurement`` (BNode list, one per metric;
+  carries ``dyn:Metric_<name>`` URIs and the per-metric ``value``,
+  ``unit``, ``uncertainty``, optional Stage 4 ``window`` annotation)
+- ``dqv:hasQualityAnnotation`` (BNode list, one per fitness /
+  diagnostic label; carries ``dyn:<AnnotationName>`` body and
+  ``dqv:qualityAssessment`` motivation)
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — consumer of the kwargs dict produced
+  here; produces the :class:`MetricsResult` consumed back here.
+- :mod:`gui.widgets.analysis.shpb.pages.results_page` — sole live
+  caller of both functions; populates ``state.calculation_results_si``
+  before invoking :func:`extract_metrics_inputs`.
+- :mod:`ontology.query.shpb_domain_queries` — currently reached
+  indirectly via :class:`SpecimenLoader`; planned target of the
+  Tier-C migration to drop the loader instantiation.
+- :mod:`ontology.qudt.PropertyUnitResolver` — the unit-resolution
+  facade behind ``DomainQueries.convert_property_to_si``; logs a
+  one-shot warning per property whose ``dyn:hasUnit`` is missing.
+
+Public API
+----------
+- :func:`extract_metrics_inputs`
+- :func:`metrics_result_to_form_data`
 """
 
 import logging
@@ -15,10 +88,39 @@ DYN = "https://dynamat.utep.edu/ontology#"
 
 
 def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[str, Any]:
-    """Convert MetricsResult to DQV form_data dict for InstanceWriter.
+    """Convert :class:`MetricsResult` into the InstanceWriter's form-data shape.
 
-    Returns a dict keyed by full URI strings, with DQV BNode pattern dicts
-    as values for hasQualityMeasurement and hasQualityAnnotation.
+    The returned dict is keyed by **full URI strings** (not prefixed
+    forms) — that is the InstanceWriter's expected input shape for
+    ``form_data`` arguments.  Two BNode-pattern lists carry the bulk of
+    the payload (``dqv:hasQualityMeasurement`` per metric,
+    ``dqv:hasQualityAnnotation`` per fitness / diagnostic label) and
+    four scalar slots carry the card-level metadata.
+
+    Parameters
+    ----------
+    result : MetricsResult
+        Output of :func:`evaluator.evaluate_all` or
+        :func:`evaluator.evaluate_elastic`.
+    test_uri : str
+        Prefixed URI of the test individual (e.g.
+        ``"dyn:DYNML_A356_0001_SHPBTest"``); embedded as
+        ``dqv:computedOn`` on every measurement BNode and as the
+        ``oa:hasTarget`` of every annotation BNode.
+
+    Returns
+    -------
+    dict[str, Any]
+        Form-data dict ready to feed to
+        :meth:`InstanceWriter.write_instance` under the trust-card
+        individual.
+
+    Notes
+    -----
+    Skipped metrics (those whose ``MetricValue.skipped`` is ``True``)
+    are not emitted as ``dqv:QualityMeasurement`` BNodes — the
+    serialiser produces no triple for them.  This keeps the trust card
+    free of NaN-valued artefacts.
     """
     form_data = {}
 
@@ -65,25 +167,54 @@ def metrics_result_to_form_data(result: MetricsResult, test_uri: str) -> dict[st
 
 
 def extract_metrics_inputs(state, ontology_manager) -> dict:
-    """Extract all inputs needed by evaluate_all() from SHPBAnalysisState.
+    """Build the kwargs dict consumed by :func:`evaluator.evaluate_all`.
 
-    Uses: state.equipment_properties, state.specimen_data,
-          state.calculation_results_si, state.pulse_windows,
-          state.aligned_pulses, state.tapered_pulses, etc.
+    Reads from across the analysis-state graph (equipment / specimen /
+    calculation / alignment / DAQ form data) and assembles a single flat
+    dict in SI units — the canonical entry point that decouples the
+    metrics layer from the GUI state shape.
 
-    Scalar properties (specimen / bar geometry, gauge distances, sampling
-    interval, post-test dims) are converted to SI at this boundary via the
-    `DomainQueries` unit-resolution façade (which logs a one-shot warning
-    per property whose ``dyn:hasUnit`` annotation is missing).
+    Parameters
+    ----------
+    state : SHPBAnalysisState
+        Wizard-state instance.  Required attributes:
+        ``equipment_properties``, ``specimen_data``,
+        ``calculation_results_si``, ``raw_df``, ``time_vector``,
+        ``sampling_interval``, ``alignment_form_data``,
+        ``pulse_characteristics``, ``equipment_form_data``,
+        ``daq_config`` (optional).
+    ontology_manager : OntologyManager
+        Required (raises :class:`ValueError` if ``None``).  Used for
+        scalar-input SI conversion via
+        ``ontology_manager.domain_queries.convert_property_to_si`` and
+        for SPARQL property lookups in the ``_lookup_*`` helpers.
 
-    Array results (stress, strain, strain rate, derived series, time
-    vector) are read directly from ``state.calculation_results_si`` — the
-    results page populates this SI-valued dict alongside the display-unit
-    one specifically so this function does not need to undo the display
-    conversion.
+    Returns
+    -------
+    dict
+        Kwargs dict for :func:`evaluator.evaluate_all` — every value in
+        SI (Pa, m, s, 1/s, K, N) regardless of the ontology's display
+        unit annotation.  Empty arrays substitute for missing array
+        inputs so the evaluator's per-stage skip guards fire predictably
+        instead of raising on ``None``.
 
-    Returns:
-        kwargs dict for evaluate_all() — all values in SI units.
+    Raises
+    ------
+    ValueError
+        When ``ontology_manager`` is ``None`` — the function cannot
+        convert scalar inputs without the property-unit resolution
+        facade.
+
+    Notes
+    -----
+    Array inputs are read straight from ``state.calculation_results_si``
+    in the SI units produced by :class:`StressStrainCalculator`.  The
+    fallback to ``state.calculation_results`` exists only as a safety
+    net for the (currently empty) set of fields the calculator does not
+    produce in SI; if reached today, downstream metrics would silently
+    consume display-unit arrays.  This is the same broken roundtrip
+    that motivated commit ``05b0f70`` — keep
+    ``state.calculation_results_si`` populated.
     """
     from dynamat.ontology.query import extract_numeric_value
 
