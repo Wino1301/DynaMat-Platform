@@ -1,6 +1,38 @@
-"""Stage 5 — Conservation: E_bal, MCI, EAE, KEI.
+"""Stage 5 — Conservation: E_bal / MCI / EAE / KEI.
 
-Full-pulse integration metrics for energy and momentum conservation.
+Role
+----
+Full-pulse integration metrics for energy + momentum conservation.
+Each evaluator integrates over the **active pulse region**
+(``pulse_start_idx:pulse_end_idx``) — the evaluator slices its inputs
+to that window before calling the helpers here.
+
+* ``E_bal`` — global energy balance ``(E_ref + E_trs + W_spec) / E_inc``.
+* ``MCI`` — momentum conservation index ``J_out / (J_in − p_s)``.
+* ``EAE`` — energy absorption efficiency ``W_spec / E_inc``
+  (Informational).
+* ``KEI`` — kinetic-energy index (residual specimen KE / specimen
+  work).
+
+Ontology Terms
+--------------
+DQV BNodes ``dyn:Metric_E_bal`` / ``Metric_MCI`` / ``Metric_EAE`` /
+``Metric_KEI``.  All dimensionless.
+
+Related Modules
+---------------
+- :mod:`metrics.evaluator` — sole caller; runs only when no critical
+  failure.  Slices pulse windows + extracts E_bal context for the
+  EAE / KEI dependency chain.
+- :mod:`metrics.thresholds` — ``E_BAL_*`` / ``MCI_*`` / ``KEI_*``
+  thresholds + ``assess_*``.
+
+Public API
+----------
+- :func:`calculate_energy_balance`
+- :func:`calculate_momentum_conservation`
+- :func:`calculate_energy_absorption`
+- :func:`calculate_kinetic_energy_index`
 """
 
 import math
@@ -13,20 +45,50 @@ from . import thresholds as T
 
 def _wave_energy(strain: np.ndarray, bar_area: float, bar_wave_speed: float,
                  bar_elastic_modulus: float, dt_sec: float) -> float:
-    """Compute wave energy: E = A_b * c_b * E_b * integral(eps²) * dt.
+    """Compute wave energy ``A_b · c_b · E_b · Σ(ε²) · dt`` (J).
 
-    Args:
-        strain: Strain array (dimensionless).
-        bar_area: Bar cross-section (m²).
-        bar_wave_speed: Bar wave speed (m/s).
-        bar_elastic_modulus: Bar elastic modulus (Pa).
-        dt_sec: Time step (seconds).
-
-    Returns:
-        Energy in J (Joules).
+    All inputs SI; the dimensional analysis is
+    ``m² · m/s · Pa · 1 · s = N · m = J``.
     """
-    # A_b(m²) × c_b(m/s) × E_b(Pa=N/m²) × Σ(ε²) × dt(s) = N·m = J
     return bar_area * bar_wave_speed * bar_elastic_modulus * np.sum(strain**2) * dt_sec
+
+
+def _residual_velocity(
+    aligned_incident: np.ndarray,
+    aligned_reflected: np.ndarray,
+    aligned_transmitted: np.ndarray,
+    bar_wave_speed: float,
+) -> float:
+    """Estimate specimen rigid-body velocity at the end of active loading.
+
+    Uses the output-face velocity ``v₂(t) = c_b · ε_t`` at the peak of
+    the cumulative reflected strain — at that instant both faces have
+    approximately the same velocity, so ``v₂`` represents the
+    rigid-body translation.  Averages over a ±2.5 %-window-width slice
+    around the peak for noise robustness.
+
+    Parameters
+    ----------
+    aligned_incident, aligned_reflected, aligned_transmitted : np.ndarray
+        Aligned pulse strain arrays (dimensionless).
+    bar_wave_speed : float
+        Bar 1-D wave speed (m/s).
+
+    Returns
+    -------
+    float
+        Residual velocity (m/s).  ``0.0`` when fewer than 2 samples are
+        available.
+    """
+    n = min(len(aligned_incident), len(aligned_reflected), len(aligned_transmitted))
+    if n < 2:
+        return 0.0
+
+    v_output = bar_wave_speed * aligned_transmitted[:n]
+    cum_ref = np.cumsum(aligned_reflected[:n])
+    peak_idx = np.argmax(np.abs(cum_ref))
+    hw = max(1, n // 40)
+    return float(np.mean(v_output[max(0, peak_idx - hw):min(n, peak_idx + hw + 1)]))
 
 
 def _residual_kinetic_energy(
@@ -38,36 +100,16 @@ def _residual_kinetic_energy(
     specimen_area: float,
     specimen_length: float,
 ) -> float:
-    """Compute residual KE of specimen at end of loading, in J.
+    """Compute residual specimen KE at end of loading (J).
 
-    Uses output face velocity v₂ = c_b × ε_t at peak cumulative strain
-    (end of active loading). At this point both faces have approximately
-    the same velocity, so v₂ represents the specimen rigid-body velocity.
-
-    Returns:
-        KE in J (Joules, consistent with _wave_energy units).
+    Wraps :func:`_residual_velocity` + the ``½ m v²`` formula.  All
+    inputs SI; result has the same J units as :func:`_wave_energy`.
     """
-    n = min(len(aligned_incident), len(aligned_reflected), len(aligned_transmitted))
-    if n < 2:
-        return 0.0
-
-    # Output face velocity: v₂(t) = c_b × ε_t (signed)
-    v_output = bar_wave_speed * aligned_transmitted[:n]
-
-    # Peak cumulative strain marks end of active loading
-    cum_ref = np.cumsum(aligned_reflected[:n])
-    peak_idx = np.argmax(np.abs(cum_ref))
-
-    # Average over ±2.5% window for noise robustness
-    hw = max(1, n // 40)
-    v_residual = np.mean(
-        v_output[max(0, peak_idx - hw):min(n, peak_idx + hw + 1)]
-    )  # m/s
-
-    # All SI: kg/m³ × m² × m = kg
-    mass = specimen_density * specimen_area * specimen_length
-    ke_j = 0.5 * mass * v_residual**2  # J
-    return ke_j
+    v_residual = _residual_velocity(
+        aligned_incident, aligned_reflected, aligned_transmitted, bar_wave_speed
+    )
+    mass = specimen_density * specimen_area * specimen_length  # kg
+    return 0.5 * mass * v_residual**2  # J
 
 
 def calculate_energy_balance(
@@ -108,7 +150,7 @@ def calculate_energy_balance(
     # Same units as _wave_energy output — no conversion needed.
     v_s = specimen_area * specimen_length  # m³
     if stress_1w is not None and strain_1w is not None and len(stress_1w) > 1:
-        w_spec = v_s * np.trapezoid(np.abs(stress_1w), strain_1w)  # N·mm
+        w_spec = v_s * np.trapezoid(np.abs(stress_1w), strain_1w)  # J
     else:
         w_spec = 0.0
 
@@ -172,19 +214,13 @@ def calculate_momentum_conservation(
     j_in = bar_elastic_modulus * bar_area * np.sum(j_in_integrand) * dt
     j_out = bar_elastic_modulus * bar_area * np.sum(aligned_transmitted) * dt
 
-    # Residual specimen momentum at end of active loading
-    # Uses output face velocity v₂ = c_b × ε_t at peak cumulative strain
-    n = min(len(aligned_incident), len(aligned_reflected), len(aligned_transmitted))
-    v_output = bar_wave_speed * aligned_transmitted[:n]
-    cum_ref = np.cumsum(aligned_reflected[:n])
-    peak_idx = np.argmax(np.abs(cum_ref))
-    hw = max(1, n // 40)
-    v_residual = np.mean(
-        v_output[max(0, peak_idx - hw):min(n, peak_idx + hw + 1)]
-    )
+    # Residual specimen momentum at end of active loading — same v₂ at
+    # peak cumulative strain as KEI; shared via _residual_velocity helper.
     if specimen_density is not None and specimen_density > 0:
-        # All SI: mass = rho (kg/m³) * A (m²) * L (m) = kg
-        mass = specimen_density * specimen_area * specimen_length
+        v_residual = _residual_velocity(
+            aligned_incident, aligned_reflected, aligned_transmitted, bar_wave_speed
+        )
+        mass = specimen_density * specimen_area * specimen_length  # kg
         p_s = mass * v_residual
     else:
         p_s = 0.0
