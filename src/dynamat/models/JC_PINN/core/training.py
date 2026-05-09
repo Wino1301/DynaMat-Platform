@@ -100,6 +100,7 @@ from .losses import (
 )
 from .ema_normalizer import EMANormalizer
 from .logger import TrainingLogger
+from . import _grad_utils, _schedules
 
 logger = logging.getLogger(__name__)
 
@@ -545,52 +546,21 @@ class JCPINNTrainer:
         )
 
     # ------------------------------------------------------------------
-    # Phase / lambda helpers
+    # Phase / lambda helpers — delegators to module-scope pure functions
+    # in ``_schedules.py`` (Tier-C F2 extraction).
     # ------------------------------------------------------------------
 
     def _get_phase(self, epoch: int) -> int:
-        if epoch < self.cfg.phase1_epochs:
-            return 1
-        if epoch < self.cfg.phase3_start:
-            return 2
-        return 3
+        return _schedules.get_phase(epoch, self.cfg)
 
     def _get_lambdas(self, epoch: int, phase: int) -> dict[str, float]:
-        lam = {"data": 1.0, "phys": 0.0, "jc_direct": 0.0,
-               "phys_off": 0.0, "bound": 0.0}
-        if phase >= 2:
-            # Linear ramp from 0 → λ_max across Phase 2
-            progress = min(
-                (epoch - self.cfg.phase2_start) / max(self.cfg.phase3_start - self.cfg.phase2_start, 1),
-                1.0,
-            )
-            lam["phys"] = progress * self.cfg.lambda_phys
-            lam["jc_direct"] = progress * self.cfg.lambda_jc_direct
-            lam["phys_off"] = progress * self.cfg.lambda_phys_off
-            # Soft-wall bound penalty (active from Phase 2)
-            lam["bound"] = self.cfg.lambda_bound
-        if phase >= 3:
-            lam["phys"] = self.cfg.lambda_phys
-            lam["jc_direct"] = self.cfg.lambda_jc_direct
-            lam["phys_off"] = self.cfg.lambda_phys_off
-        return lam
+        return _schedules.get_lambdas(epoch, phase, self.cfg)
 
     def _get_lr(self, epoch: int, phase: int) -> float:
-        if phase < 3:
-            return self.cfg.lr_initial
-        # Cosine annealing in Phase 3
-        phase3_epoch = epoch - self.cfg.phase3_start
-        phase3_total = self.cfg.max_epochs - self.cfg.phase3_start
-        cosine_decay = 0.5 * (1.0 + math.cos(math.pi * phase3_epoch / max(phase3_total, 1)))
-        return self.cfg.lr_final + (self.cfg.lr_initial - self.cfg.lr_final) * cosine_decay
+        return _schedules.get_lr(epoch, phase, self.cfg)
 
     def _get_jc_lr(self, epoch: int, phase: int) -> float:
-        if phase < 3:
-            return self.cfg.jc_lr
-        phase3_epoch = epoch - self.cfg.phase3_start
-        phase3_total = self.cfg.max_epochs - self.cfg.phase3_start
-        cosine_decay = 0.5 * (1.0 + math.cos(math.pi * phase3_epoch / max(phase3_total, 1)))
-        return self.cfg.jc_lr_final + (self.cfg.jc_lr - self.cfg.jc_lr_final) * cosine_decay
+        return _schedules.get_jc_lr(epoch, phase, self.cfg)
 
     # ------------------------------------------------------------------
     # Data preparation
@@ -875,39 +845,26 @@ class JCPINNTrainer:
         return True
 
     # ------------------------------------------------------------------
-    # Gradient / weight utilities
+    # Gradient / weight utilities — delegators to module-scope pure
+    # functions in ``_grad_utils.py`` (Tier-C F2 extraction).
     # ------------------------------------------------------------------
 
     @staticmethod
     def _grad_norm(params) -> float:
-        total = 0.0
-        for p in params:
-            if p.grad is not None:
-                total += p.grad.data.norm(2).item() ** 2
-        return total ** 0.5
+        return _grad_utils.grad_norm(params)
 
     @staticmethod
     def _grad_max(params) -> float:
-        mx = 0.0
-        for p in params:
-            if p.grad is not None:
-                mx = max(mx, p.grad.data.abs().max().item())
-        return mx
+        return _grad_utils.grad_max(params)
 
     def _per_layer_grad_norms(self) -> dict[str, float]:
-        """Per-layer gradient norms for Linear layers (Gap #2).
+        """Per-layer gradient norms for the Linear layers in ``self.network``.
 
-        Returns dict with keys grad_W1, grad_W2, grad_W3, grad_Wout.
+        Returns dict with keys ``grad_W1``, ``grad_W2``, ...,
+        ``grad_Wout``.  Delegates to
+        :func:`_grad_utils.per_layer_grad_norms`.
         """
-        linears = self.network.get_linear_layers()
-        result = {}
-        names = [f"grad_W{i+1}" for i in range(len(linears) - 1)] + ["grad_Wout"]
-        for name, layer in zip(names, linears):
-            if layer.weight.grad is not None:
-                result[name] = layer.weight.grad.data.norm(2).item()
-            else:
-                result[name] = 0.0
-        return result
+        return _grad_utils.per_layer_grad_norms(self.network)
 
     def _compute_diagnostic_gradients(
         self,
