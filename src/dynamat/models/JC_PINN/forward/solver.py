@@ -23,7 +23,7 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.interpolate import interp1d
 
-from .model_io import (
+from .inputs import (
     BarConfig, MaterialProperties, MeasuredPulse, StrikerPulse,
     SpecimenGeometry,
 )

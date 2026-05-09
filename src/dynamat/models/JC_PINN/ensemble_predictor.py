@@ -179,7 +179,7 @@ class EnsemblePredictor:
         if self._models:
             return  # already loaded
 
-        from .model_io import load_constitutive_model
+        from .forward.checkpoint import load_constitutive_model
 
         for d in self.checkpoint_dirs:
             ckpt = d / self.checkpoint_name
@@ -333,8 +333,8 @@ class EnsemblePredictor:
         n_eval: int = 1000,
     ) -> Dict[int, Mode2Curve]:
         """Run constitutive_predict at each rate for all seeds, then median."""
-        from .forward_solver import constitutive_predict
-        from .model_io import material_from_dataset
+        from .forward.solver import constitutive_predict
+        from .forward.checkpoint import material_from_dataset
 
         material = material_from_dataset(self.dataset)
         n_seeds = len(self._models)

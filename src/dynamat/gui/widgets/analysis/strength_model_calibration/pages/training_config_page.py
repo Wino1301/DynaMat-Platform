@@ -394,7 +394,7 @@ class TrainingConfigPage(BaseWizardPage):
 
     def _build_training_config(self):
         """Build a TrainingConfig from PINN form data."""
-        from dynamat.models.JC_PINN.config import TrainingConfig
+        from dynamat.models.JC_PINN.core.config import TrainingConfig
 
         form_data = self.state.pinn_form_data or {}
 

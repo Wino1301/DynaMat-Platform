@@ -24,20 +24,21 @@ def __getattr__(name):
         "ModelAssessor": ".assessment.model_assessor",
         "HessianUncertainty": ".assessment.uncertainty",
         "SurfaceGenerator": ".assessment.surfaces",
-        # Forward solver (model_io)
-        "MaterialProperties": ".model_io",
-        "BarConfig": ".model_io",
-        "SpecimenGeometry": ".model_io",
-        "PulseShaperConfig": ".model_io",
-        "StrikerPulse": ".model_io",
-        "MeasuredPulse": ".model_io",
-        "load_constitutive_model": ".model_io",
-        "material_from_dataset": ".model_io",
-        # Forward solver (forward_solver)
-        "ConstitutivePredictionResult": ".forward_solver",
-        "SHPBPredictionResult": ".forward_solver",
-        "constitutive_predict": ".forward_solver",
-        "shpb_predict": ".forward_solver",
+        # Forward solver inputs (dataclasses)
+        "MaterialProperties": ".forward.inputs",
+        "BarConfig": ".forward.inputs",
+        "SpecimenGeometry": ".forward.inputs",
+        "PulseShaperConfig": ".forward.inputs",
+        "StrikerPulse": ".forward.inputs",
+        "MeasuredPulse": ".forward.inputs",
+        # Forward solver checkpoint loading
+        "load_constitutive_model": ".forward.checkpoint",
+        "material_from_dataset": ".forward.checkpoint",
+        # Forward solver ODE integration
+        "ConstitutivePredictionResult": ".forward.solver",
+        "SHPBPredictionResult": ".forward.solver",
+        "constitutive_predict": ".forward.solver",
+        "shpb_predict": ".forward.solver",
         # Ensemble
         "EnsembleConfig": ".ensemble",
         "EnsembleRunner": ".ensemble",
