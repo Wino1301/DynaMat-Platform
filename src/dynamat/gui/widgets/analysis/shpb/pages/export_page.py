@@ -540,7 +540,11 @@ class ExportPage(BaseSHPBPage):
             raw_file_id = f"{test_id_clean}_raw_csv"
             raw_file_node = rdf_core.create_instance_uri(raw_file_id, ns)
             raw_rel_path = csv_path.relative_to(save_dir).as_posix()
-            final.remove((raw_file_node, DYN.hasFilePath, None))
+            # Drop any provisional file-metadata triples (raw_data_page /
+            # results_graph_builder write placeholder values into their page
+            # graphs); _export_test is the authoritative source post-write.
+            for _prop in (DYN.hasFilePath, DYN.hasFileName, DYN.hasFileSize, DYN.hasCreatedDate):
+                final.remove((raw_file_node, _prop, None))
             final.add((raw_file_node, DYN.hasFilePath, rdf_core.convert_to_rdf_value(raw_rel_path, ns)))
             final.add((raw_file_node, DYN.hasFileName, rdf_core.convert_to_rdf_value(csv_path.name, ns)))
             final.add((raw_file_node, DYN.hasFileSize, rdf_core.convert_to_rdf_value(os.path.getsize(csv_path), ns)))
@@ -566,7 +570,12 @@ class ExportPage(BaseSHPBPage):
                 processed_file_id = f"{test_id_clean}_processed_csv"
                 processed_file_node = rdf_core.create_instance_uri(processed_file_id, ns)
                 processed_rel_path = processed_path.relative_to(save_dir).as_posix()
-                final.remove((processed_file_node, DYN.hasFilePath, None))
+                # Same defense as raw_csv — drop provisional metadata first.
+                for _prop in (
+                    DYN.hasFilePath, DYN.hasFileName, DYN.hasFileSize,
+                    DYN.hasColumnCount, DYN.hasCreatedDate,
+                ):
+                    final.remove((processed_file_node, _prop, None))
                 final.add((processed_file_node, DYN.hasFilePath, rdf_core.convert_to_rdf_value(processed_rel_path, ns)))
                 final.add((processed_file_node, DYN.hasFileName, rdf_core.convert_to_rdf_value(processed_path.name, ns)))
                 final.add((processed_file_node, DYN.hasFileSize, rdf_core.convert_to_rdf_value(os.path.getsize(processed_path), ns)))
@@ -595,6 +604,14 @@ class ExportPage(BaseSHPBPage):
                     parquet_file_id = f"{test_id_clean}_processed_parquet"
                     parquet_file_node = rdf_core.create_instance_uri(parquet_file_id, ns)
                     parquet_rel_path = parquet_path.relative_to(save_dir).as_posix()
+
+                    # Same defense — strip any prior parquet metadata first.
+                    for _prop in (
+                        DYN.hasFilePath, DYN.hasFileName, DYN.hasFileFormat,
+                        DYN.hasFileSize, DYN.hasDataPointCount, DYN.hasColumnCount,
+                        DYN.hasCompression, DYN.hasRowGroupSize, DYN.hasCreatedDate,
+                    ):
+                        final.remove((parquet_file_node, _prop, None))
 
                     final.add((parquet_file_node, RDF.type, DYN.AnalysisFile))
                     final.add((parquet_file_node, DYN.hasFilePath, rdf_core.convert_to_rdf_value(parquet_rel_path, ns)))
@@ -645,6 +662,10 @@ class ExportPage(BaseSHPBPage):
                             ontology_graph=self.ontology_manager.graph,
                             ns_manager=ns,
                         )
+                        # Drop any prior hasPulseRiseTime triple before
+                        # re-asserting; export-time computation is the
+                        # authoritative source for this measured property.
+                        final.remove((test_node, DYN.hasPulseRiseTime, None))
                         final.add((test_node, DYN.hasPulseRiseTime, rt_bnode))
 
                         self.logger.info(
@@ -707,6 +728,9 @@ class ExportPage(BaseSHPBPage):
                             ontology_graph=self.ontology_manager.graph,
                             ns_manager=ns,
                         )
+                        # Same defense as hasPulseRiseTime — strip prior
+                        # values so the freshly-computed wave speed wins.
+                        final.remove((test_node, DYN.hasMeasuredWaveSpeed, None))
                         final.add((test_node, DYN.hasMeasuredWaveSpeed, ws_bnode))
 
                         self.logger.info(
