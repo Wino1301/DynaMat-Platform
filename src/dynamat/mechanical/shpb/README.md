@@ -1,0 +1,131 @@
+# SHPB Toolkit
+
+Split Hopkinson Pressure Bar analysis — pulse detection, stress-strain computation, ontology bridge, and DQV trust-card scoring.
+
+## Role in the Platform
+
+`dynamat.mechanical.shpb` packages the platform's high-strain-rate compression analysis pipeline.  Three subpackages divide responsibility along the I/O ↔ analysis ↔ assessment seams:
+
+| Subpackage | README | Purpose |
+|---|---|---|
+| `core/` | [`core/README.md`](core/README.md) | Pure-Python signal processing — pulse detection (`PulseDetector`), multi-criteria alignment (`PulseAligner`), 1-wave + 3-wave stress-strain computation with uncertainty propagation (`StressStrainCalculator`), Tukey tapering (`TukeyWindow`), pulse-characteristic theory (`PulseCharacteristics`).  No RDF or Qt coupling. |
+| `io/` | [`io/README.md`](io/README.md) | Bridges between raw CSV / RDF and the `core` pipeline.  `SpecimenLoader` queries specimens + equipment; `build_calculator` assembles a configured `StressStrainCalculator` with unit-aware SI conversion; `build_series_graph` writes the windowed + processed `dyn:DataSeries` graph; `CSVDataHandler` validates raw signal CSVs. |
+| `metrics/` | [`metrics/README.md`](metrics/README.md) | Multi-stage DQV trust-card scoring built on `core` calculator output.  `evaluate_all` produces a `MetricsResult` carrying ~30 named metrics across eight stages (signal quality → preconditions → equilibrium → science window → conservation → sanity → posttest → annotations).  `evaluate_elastic` covers the bar-on-bar calibration path. |
+
+The package is **dual-mode**: notebooks consume `core` directly with plain numpy inputs (no ontology required), and the SHPB wizard drives the full `io → core → metrics` round-trip via the ontology-backed assembly helpers.
+
+## Ontology Terms Used
+
+None at the package facade level.  Each subpackage declares its own URI inventory — see the per-subpackage README for the full list.  Summary:
+
+- **`core/`** — none directly; all calculator inputs/outputs are plain numpy arrays + Python floats.  Detection / alignment / segmentation parameter URIs and `dyn:SeriesType` mappings are owned by the wizard pages and `io.series_config` respectively.
+- **`io/`** — reads specimen / equipment / material / gauge individuals via `SHPBDomainQueries`; writes `dyn:DataSeries` + `dyn:AnalysisFile` instances with full provenance triples (`dyn:derivedFrom`, `qudt:relativeStandardUncertainty`).
+- **`metrics/`** — materialises `dyn:Metric_*` measurement BNodes, `dyn:hasScienceWindow*` scalars, and `dqv:hasQualityMeasurement` / `dqv:hasQualityAnnotation` BNode lists through `metrics.bridge` at form-data assembly time.
+
+## Public API
+
+The package facade re-exports the six user-facing classes from `core` for notebook convenience:
+
+```python
+from dynamat.mechanical.shpb import (
+    PulseDetector, PulseAligner, PulseCharacteristics,
+    PulseCharacteristicsResult, StressStrainCalculator, TukeyWindow,
+)
+```
+
+For everything else — provenance trio, io entry points, metrics evaluators — consume the subpackage import path directly:
+
+```python
+# Provenance (chain-of-derivation table for io.results_graph_builder)
+from dynamat.mechanical.shpb.core import (
+    SHPB_PROVENANCE_RULES, ProvenanceRule, walk_to_pulses,
+)
+
+# IO (ontology bridge)
+from dynamat.mechanical.shpb.io import (
+    SpecimenLoader, CSVDataHandler, build_calculator, build_series_graph,
+)
+
+# Metrics (DQV trust-card scoring)
+from dynamat.mechanical.shpb.metrics import (
+    evaluate_all, evaluate_elastic,
+    MetricsResult, MetricValue, ScienceWindow,
+)
+```
+
+## Usage
+
+**Notebook-style standalone** (no ontology, plain numpy in / numpy out):
+
+```python
+from dynamat.mechanical.shpb import PulseDetector, PulseAligner, StressStrainCalculator
+
+det = PulseDetector(pulse_points=15000, polarity="compressive")
+window = det.find_window(incident_raw, lower_bound=10000)
+inc_seg = det.segment_and_center(incident_raw, window, n_points=25000)
+# ... repeat for transmitted + reflected, then align ...
+
+calc = StressStrainCalculator(
+    bar_area=283.53e-6, bar_wave_speed=4953.3, bar_elastic_modulus=199.99e9,
+    specimen_area=126.68e-6, specimen_height=6.5e-3,
+)
+results = calc.calculate(inc_a, trs_a, ref_a, time_a)  # SI in / SI out
+```
+
+**Wizard-driven full round-trip** (ontology-backed, from analysis state):
+
+```python
+from dynamat.mechanical.shpb.io import build_calculator, build_series_graph
+from dynamat.mechanical.shpb.metrics import evaluate_all
+from dynamat.mechanical.shpb.metrics.bridge import (
+    extract_metrics_inputs, metrics_result_to_form_data,
+)
+
+calc = build_calculator(state, ontology_manager=om)            # SI conversion at boundary
+results = calc.calculate(inc_a, trs_a, ref_a, time_a)
+state.calculation_results = results                            # display units (set by results_page)
+state.calculation_results_si = results_si                      # SI mirror (for bridge)
+graph = build_series_graph(state, ontology_manager=om)         # dyn:DataSeries + provenance
+
+inputs = extract_metrics_inputs(state, ontology_manager=om)    # SI from state
+metrics_result = evaluate_all(**inputs)
+form_data = metrics_result_to_form_data(metrics_result, ontology_manager=om)
+```
+
+See the three subpackage READMEs for the full per-symbol API reference.
+
+## Dependencies
+
+**Upstream** (imports from):
+- `numpy`, `scipy.signal`, `scipy.optimize`, `scipy.integrate` — `core` numerical primitives.
+- `pandas` — `io.csv_data_handler` raw-signal validation + DataFrame I/O.
+- `rdflib` — `io` graph assembly and read paths.
+- `dynamat.ontology` — `OntologyManager`, `DomainQueries`, `SHPBDomainQueries`, `QUDTConverter` (consumed by `io` and `metrics.bridge`).
+- `dynamat.gui.parsers.rdf_core` — used by `io.results_graph_builder` to write `qudt:QuantityValue` BNodes through the canonical helper.
+
+**Downstream** (imported by):
+- `dynamat.gui.widgets.analysis.shpb.pages.*` — production wizard pages drive every public class in this package.
+- `dynamat.gui.dependencies.calculation_engine` — wraps `PulseCharacteristics` for the dependency-driven pulse-calc methods exposed to the wizard.
+- Notebooks under `notebooks/shpb/` — direct `core` + `metrics` usage for ad-hoc analysis.
+- `tests/unc/` — uncertainty-propagation regression tests across the `core` calculator and the `metrics` stage modules.
+
+## Notes / Gotchas
+
+- **SI-in / SI-out invariant on `core`.**  Every `StressStrainCalculator` numeric input must be in SI base units (m, m/s, Pa, kg/m³, J/(kg·K)).  Display-unit conversion happens at the `io.calculator_builder` boundary via `DomainQueries.convert_property_to_si` — never inside `core`.  This invariant is what made the latent ATR×1e6 + ISC×1e6 unit bugs (caught during the metrics doc pass, commit `05b0f70`) reproducible and fixable in one place.
+- **State-level dual storage for calculator output.**  The wizard's `SHPBAnalysisState` carries calculator output in two parallel dicts: `calculation_results` (display units, for plots / CSV / characteristic labels) and `calculation_results_si` (SI, for the metrics bridge).  Both are populated at calculation time on the results page; consumers should pick the right dict for their context — the bridge previously did a broken display→SI roundtrip that silently delivered display arrays to evaluators expecting SI.
+- **Cycle-free cold imports.**  `io.calculator_builder` and `io.results_graph_builder` defer their `dynamat.ontology` / `dynamat.gui.parsers` imports inside the public function bodies — top-level package imports run during the wizard's boot sequence before `OntologyManager` is fully initialised, and a module-level import would close a cycle through `ontology/__init__.py`'s eager gui-chain load.  Keep the deferred-import pattern in any new io helpers that need the ontology façade.
+- **Provenance is canonical at `core.stress_strain.SHPB_PROVENANCE_RULES`.**  The 42-entry `dict[str, ProvenanceRule]` table (with `kind` / `sources` / `unc_channel` fields per entry) is the single source of truth for the chain-of-derivation graph and the relative-uncertainty channel selection.  `io.results_graph_builder` consumes it directly when assembling `dyn:derivedFrom` and `qudt:relativeStandardUncertainty` triples on processed `dyn:DataSeries` instances.  The previous partial maps (`SHPB_DERIVATION_MAP` + `UNCERTAINTY_KEY_MAP` in `series_config.py`) were deleted in commit `f319d54`; do not reintroduce per-purpose lookup tables.
+- **Single source for the Taylor-Quinney coefficient.**  `TAYLOR_QUINNEY_BETA = 0.9` lives in `metrics/thresholds.py` and is consumed by `core.StressStrainCalculator` (Tier-2 thermal default) and by `metrics.stage_6_sanity.calculate_adiabatic_temperature_rise`.  Change the threshold once and both layers pick it up.  This is the only `core → metrics` import — `thresholds.py` is pure-constants with zero imports of its own, so no cycle risk.
+- **`utils/` does not exist.**  A previous `mechanical/shpb/utils/` subpackage (containing `SHPBReanalyzer`) was deleted as commit 0 of the SHPB doc pass (`a6f28df`).  Notebook references like `from dynamat.mechanical.shpb.utils import SHPBReanalyzer` are stale and will fail.
+
+## See Also
+
+- [`core/README.md`](core/README.md) — signal-processing API reference + per-formula notes.
+- [`io/README.md`](io/README.md) — ontology bridge + SI round-trip pattern.
+- [`metrics/README.md`](metrics/README.md) — DQV trust-card scoring + per-stage metric inventory.
+- `src/dynamat/gui/widgets/analysis/shpb/` — SHPB wizard pages (production driver).
+- `src/dynamat/ontology/query/shpb_domain_queries.py` — SHPB-specific batch ontology queries.
+- `notebooks/shpb/SHPB_Analysis.ipynb` — interactive walk-through of the standalone pipeline.
+- `notebooks/shpb/SHPB_Analysis_RDF.ipynb` — interactive walk-through of the RDF round-trip.
+- `tools/STATISTICS_SPEC.md` — unified statistics structure consumed by the metrics layer.
+- `memory/project_shpb_doc_pass_plan.md` — plan + commit log for the SHPB doc pass this README closes the package-root leg of.
