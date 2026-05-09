@@ -70,10 +70,10 @@ class TrainingWorker(QThread):
 
     def _run_single(self, device: str) -> Dict[str, Any]:
         """Run a single-seed training + assessment + uncertainty."""
-        from dynamat.models.JC_PINN.training import JCPINNTrainer
-        from dynamat.models.JC_PINN.assessment import ModelAssessor
-        from dynamat.models.JC_PINN.uncertainty import HessianUncertainty
-        from dynamat.models.JC_PINN.surfaces import SurfaceGenerator
+        from dynamat.models.JC_PINN.core.training import JCPINNTrainer
+        from dynamat.models.JC_PINN.assessment.model_assessor import ModelAssessor
+        from dynamat.models.JC_PINN.assessment.uncertainty import HessianUncertainty
+        from dynamat.models.JC_PINN.assessment.surfaces import SurfaceGenerator
         import torch
 
         self.seed_started.emit(1, 1)

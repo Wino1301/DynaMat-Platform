@@ -21,9 +21,9 @@ def __getattr__(name):
         "EMANormalizer": ".core.ema_normalizer",
         "JCPINNTrainer": ".core.training",
         "TrainingResult": ".core.training",
-        "ModelAssessor": ".assessment",
-        "HessianUncertainty": ".uncertainty",
-        "SurfaceGenerator": ".surfaces",
+        "ModelAssessor": ".assessment.model_assessor",
+        "HessianUncertainty": ".assessment.uncertainty",
+        "SurfaceGenerator": ".assessment.surfaces",
         # Forward solver (model_io)
         "MaterialProperties": ".model_io",
         "BarConfig": ".model_io",

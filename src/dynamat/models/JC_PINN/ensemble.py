@@ -193,9 +193,9 @@ class EnsembleRunner:
         """Train, assess, and write outputs for one run."""
         import torch
         from .core.training import JCPINNTrainer
-        from .assessment import ModelAssessor
-        from .uncertainty import HessianUncertainty
-        from .surfaces import SurfaceGenerator
+        from .assessment.model_assessor import ModelAssessor
+        from .assessment.uncertainty import HessianUncertainty
+        from .assessment.surfaces import SurfaceGenerator
         from .ttl_writer import CalibrationTTLWriter
         from .json_writer import TrainingCardWriter
 
