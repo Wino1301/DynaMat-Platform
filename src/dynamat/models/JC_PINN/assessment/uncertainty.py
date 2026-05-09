@@ -1,7 +1,69 @@
-"""Hessian-based uncertainty estimation for JC parameters."""
+"""Hessian-based uncertainty estimation for JC parameters.
+
+Role
+----
+Computes 1-σ standard errors + the 5×5 covariance / correlation
+matrices for the trained Johnson-Cook parameters (A, B, n, C, m) via
+the **Gauss-Newton Hessian** of the profile loss::
+
+    L(δ) = (1/N) Σᵢ (σ_JC_i(δ) − σ_obs_i)²
+    H_GN = (2/N) · J^T · J,    J[i, k] = ∂σ_JC_i / ∂δ_k
+
+Two purposes downstream:
+
+- Per-parameter SE → ``qudt:standardUncertainty`` literals on the JC
+  parameter QV BNodes written to the parameter card TTL.
+- The 5×5 correlation matrix → identifiability diagnostic: parameters
+  whose row/column is dominated by off-diagonal entries are
+  unconstrained by data.  In particular, ``m`` correlation > 0.95
+  with any other parameter flags ``identifiability_flag_m =
+  "unidentifiable"``.
+
+Why Gauss-Newton (not the *true* second derivative): training
+minimises a *joint* loss (data + phys + jc_direct + phys_off + bound),
+so δ* is **not** a stationary point of the profile loss alone.  The
+true ∂²L/∂δ² at a non-stationary point can be indefinite, yielding
+negative covariance diagonals that floor to zero — the opposite of
+the desired diagnostic signal.  ``J^T J`` is PSD by construction;
+truly unidentifiable directions surface as very large SE or large
+correlation, not as zeros.
+
+Why CPU float64: CUDA float32 autograd through ``torch.pow(x, n)``
+with small ``x`` can produce NaN in the second backward pass — the
+second derivative ``d²(x^n) / dn² = x^n · ln(x)²`` is undefined at
+``x = 0`` because ``ln(0) = -inf``.  Computing on CPU in float64
+with positive clamps keeps the Jacobian finite.
+
+Ontology Terms
+--------------
+Outputs flow into:
+
+- ``qudt:standardUncertainty`` on each JC parameter
+  :class:`qudt:QuantityValue` BNode (5 literals: A/B/n/C/m).
+- ``dyn:hasIdentifiabilityFlag_M`` literal on
+  :class:`dyn:JCParameterCard`.
+- (Future) ``dyn:Metric_HessianRank`` /
+  ``dyn:Metric_HessianConditionNumber`` /
+  ``dyn:Metric_HessianMinEigenvalue`` ``dqv:QualityMeasurement`` BNodes
+  — see ``project_jcpinn_ontology_audit.md`` for the proposed wiring.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.core.jc_layer` —
+  :class:`JCParameterLayer`; the Hessian is computed against its
+  ``delta`` parameter via :func:`torch.autograd.functional.jacobian`.
+- :mod:`dynamat.models.JC_PINN.io.ttl_writer` — consumes
+  ``standard_errors`` and ``identifiability_flag_m`` for the
+  parameter-card TTL.
+- :mod:`dynamat.models.JC_PINN.ensemble.runner` — calls this once per
+  seed; the median seed's SE becomes the ensemble-card consensus SE.
+
+Public API
+----------
+- :class:`HessianUncertainty`
+"""
 
 import logging
-from typing import Dict, Tuple
 
 import numpy as np
 import torch
@@ -10,40 +72,53 @@ logger = logging.getLogger(__name__)
 
 
 class HessianUncertainty:
-    """Compute standard errors via Gauss-Newton Hessian of the profile loss.
+    """Compute parameter standard errors via the Gauss-Newton Hessian.
 
-    Profile residuals: r_i(δ) = σ_JC_i(δ) - σ_obs_i
-    Profile loss:      L(δ) = (1/N) Σ r_i²
+    Math
+    ----
+    Profile residuals: ``rᵢ(δ) = σ_JC_i(δ) − σ_obs_i``.
+    Profile loss:      ``L(δ) = (1/N) Σ rᵢ²``.
 
-    Gauss-Newton Hessian (always positive semi-definite):
-        H_GN = (2/N) · J^T · J       where J[i,k] = ∂r_i/∂δ_k
-    Covariance / SE (δ-space):
-        s² = L(δ*) / (N − 5)
-        Cov_δ = s² · H_GN⁺           (pinv for degenerate directions)
+    Gauss-Newton Hessian (PSD by construction)::
+
+        H_GN = (2/N) · J^T · J        where J[i, k] = ∂rᵢ/∂δ_k
+
+    Variance / covariance / SE in δ-space::
+
+        s² = L(δ*) / (N − 5)            # 5 parameters: A B n C m
+        Cov_δ = s² · (H_GN + λI)⁻¹      # ridge-regularized
         SE_δ  = √diag(Cov_δ)
-    Chain rule to θ-space through the sigmoid bound transform:
-        ∂θ/∂δ = (θ_max - θ_min) · σ(δ) · (1 - σ(δ))
 
-    Why Gauss-Newton (not the true Hessian): training minimizes a joint
-    loss (data, phys, bound, ...), so δ* is not a stationary point of the
-    profile loss alone. The true ∂²L/∂δ² at a non-stationary point can be
-    indefinite, yielding negative covariance diagonals that get clipped to
-    zero. J^T J is PSD by construction and gives meaningful SEs even when
-    the profile and joint optima disagree.
+    Chain rule to θ-space (the bounded parameter values reported to
+    users) through the sigmoid bound transform::
 
-    Directions truly unidentifiable by the data (e.g. ``m`` when T* is
-    small across all tests) surface as very large SE or large correlation,
-    not as zeros — exactly the desired diagnostic behaviour.
+        ∂θ/∂δ = (θ_max − θ_min) · σ(δ) · (1 − σ(δ))
+        SE_θ  = SE_δ · |∂θ/∂δ|
 
-    Computed on CPU in float64 to avoid CUDA float32 autograd issues with
-    ``torch.pow`` near singular inputs.
+    The ridge ``λ = 1e-10 · λ_max`` keeps unidentifiable directions
+    visible as *large* SE rather than crushing them to zero (which is
+    what naive pinv would do).
 
-    Args:
-        jc_layer: Trained JCParameterLayer.
-        device: Torch device (used for profile loss only; H runs on CPU).
+    Parameters
+    ----------
+    jc_layer : JCParameterLayer
+        Trained layer carrying the unbounded δ parameter and the
+        ``theta_min`` / ``theta_max`` buffers.
+    device : str, default "cpu"
+        Torch device for the **profile-loss evaluation only** (the
+        Hessian computation always runs on CPU in float64 — see the
+        module docstring for the float32-NaN rationale).
+
+    Notes
+    -----
+    Truly unidentifiable directions (e.g. ``m`` when T* is small
+    across all tests) surface as very large SE or large correlation
+    — exactly the desired diagnostic.  This is the opposite of what
+    a naive pinv would do (it would crush SE to zero on near-null
+    directions).
     """
 
-    def __init__(self, jc_layer, device="cpu", **kwargs):
+    def __init__(self, jc_layer, device: str = "cpu"):
         self.jc_layer = jc_layer
         self.device = torch.device(device)
 
@@ -52,26 +127,55 @@ class HessianUncertainty:
         eps: torch.Tensor,
         edot: torch.Tensor,
         Tstar: torch.Tensor,
-        sigma_obs: torch.Tensor = None,
+        sigma_obs: torch.Tensor | None = None,
         n_col: int = 10000,
-    ) -> Dict:
+    ) -> dict:
         """Compute Hessian-based uncertainty estimates.
 
-        Args:
-            eps: Strain points (M,).
-            edot: Strain rate points (M,).
-            Tstar: T* points (M,).
-            sigma_obs: Observed stress (M,). If provided, profile loss
-                is computed against data; otherwise falls back to zeros.
-            n_col: Number of points (used for DoF calculation).
+        Subsamples up to 20000 points for the Jacobian computation
+        (full data not needed for curvature; subsample is faster +
+        keeps memory bounded).  Profile-loss evaluation uses the full
+        input.
 
-        Returns:
-            Dict with keys:
-                'standard_errors': {A: se, B: se, ...}
-                'covariance_matrix': 5×5 numpy array
-                'correlation_matrix': 5×5 numpy array
-                'profile_loss': float
-                'identifiability_flag_m': str
+        Parameters
+        ----------
+        eps : torch.Tensor
+            Strain points, shape ``(M,)``.
+        edot : torch.Tensor
+            Strain rate points, shape ``(M,)``.
+        Tstar : torch.Tensor
+            Homologous-temperature points, shape ``(M,)``.
+        sigma_obs : torch.Tensor or None, default None
+            Observed stress, shape ``(M,)``.  When provided, profile
+            loss is computed against the data; otherwise falls back
+            to zeros (loss-floor estimate of curvature only).
+        n_col : int, default 10000
+            Sample count used for the variance DoF estimate
+            ``s² = L* / (N − p)``.
+
+        Returns
+        -------
+        dict
+            Keys:
+
+            - ``standard_errors`` : ``dict[str, float]`` —
+              ``{A: SE, B: SE, n: SE, C: SE, m: SE}`` in θ-space.
+            - ``covariance_matrix`` : ``np.ndarray`` shape ``(5, 5)``.
+            - ``correlation_matrix`` : ``np.ndarray`` shape ``(5, 5)``.
+            - ``hessian_rank`` : ``int``, numerical rank of ``J^T J``
+              with tolerance ``1e-10 · λ_max``.
+            - ``hessian_eigvals`` : ``list[float]`` ascending.
+            - ``profile_loss`` : ``float``, ``L(δ*)`` on full data.
+            - ``identifiability_flag_m`` : ``str``, one of
+              ``"identified"``, ``"prior_dominated"``,
+              ``"unidentifiable"``.
+
+        Notes
+        -----
+        On Jacobian computation failure (NaN / Inf or autograd
+        runtime error) returns :meth:`_empty_result` — a dict with
+        the same keys but NaN values and an additional
+        ``failed: True`` flag with ``failure_reason``.
         """
         if sigma_obs is None:
             sigma_obs = torch.zeros_like(eps)
@@ -229,7 +333,14 @@ class HessianUncertainty:
         }
 
     @staticmethod
-    def _empty_result(reason: str = "unknown") -> Dict:
+    def _empty_result(reason: str = "unknown") -> dict:
+        """Return a NaN-filled result dict for failed Jacobian paths.
+
+        Preserves the result shape so consumers don't need
+        ``KeyError`` guards; the ``failed`` + ``failure_reason`` keys
+        signal the failure mode (``jacobian_failed: <exc>`` or
+        ``jacobian_nan_inf``).
+        """
         names = ("A", "B", "n", "C", "m")
         return {
             "standard_errors": {n: float("nan") for n in names},
