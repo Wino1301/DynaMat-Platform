@@ -1,17 +1,49 @@
-"""Checkpoint loading + dataset adapter (split from former model_io.py).
+"""Checkpoint loading + dataset adapter for the JC-PINN forward solver.
 
-Two functions move here:
+Role
+----
+Two functions:
 
 - :func:`load_constitutive_model` — reconstruct a trained
   :class:`~dynamat.models.JC_PINN.core.network.SeparableNetwork` +
-  :class:`~dynamat.models.JC_PINN.core.jc_layer.JCParameterLayer` from a
-  ``.pt`` checkpoint produced by ``training.py``.
-- :func:`material_from_dataset` — adapt a :class:`CalibrationDataset`
-  into a :class:`MaterialProperties` instance.
+  :class:`~dynamat.models.JC_PINN.core.jc_layer.JCParameterLayer`
+  from a ``.pt`` checkpoint produced by
+  :meth:`JCPINNTrainer._save_checkpoint`.
+- :func:`material_from_dataset` — adapt a
+  :class:`CalibrationDataset` into a :class:`MaterialProperties`
+  instance for the solver.
 
-Torch is imported lazily inside :func:`load_constitutive_model` so the
-module remains importable without a PyTorch installation (matches the
-package facade's design intent).
+Torch is imported lazily inside :func:`load_constitutive_model` so
+the module remains importable without a PyTorch installation
+(matches the package facade's design intent — config + writers work
+without torch).
+
+Ontology Terms
+--------------
+None directly.  Loaded models flow into downstream consumers
+(:class:`ModelAssessor` / :class:`SurfaceGenerator` / forward solver)
+that may emit RDF on their results, but this module sits below that
+layer.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.core.training` — produces the
+  ``.pt`` checkpoint format consumed by :func:`load_constitutive_model`.
+- :mod:`dynamat.models.JC_PINN.core.network` — :class:`SeparableNetwork`
+  reconstructed from ``checkpoint["network_state"]``.
+- :mod:`dynamat.models.JC_PINN.core.jc_layer` — :class:`JCParameterLayer`
+  reconstructed from ``checkpoint["jc_layer_state"]``.
+- :mod:`dynamat.models.JC_PINN.forward.inputs` —
+  :class:`MaterialProperties` returned by
+  :func:`material_from_dataset`.
+- :mod:`dynamat.models.JC_PINN.ensemble.predictor` —
+  :class:`EnsemblePredictor` calls :func:`load_constitutive_model`
+  N times for multi-checkpoint inference.
+
+Public API
+----------
+- :func:`load_constitutive_model`
+- :func:`material_from_dataset`
 """
 
 import logging
@@ -22,21 +54,76 @@ from .inputs import MaterialProperties
 logger = logging.getLogger(__name__)
 
 
+def _resolve_field(checkpoint: dict, config, field: str, default):
+    """Resolve an architecture field across (checkpoint, config, default).
+
+    Three-source precedence with explicit-None preservation:
+
+    1. If ``field`` is a key in ``checkpoint``, return its value
+       (which may be ``None`` — that's intentional, e.g.
+       ``coupling_dims=None`` means "pure separable, no coupling").
+    2. Else if ``config`` is provided, return ``getattr(config, field)``.
+    3. Else return ``default``.
+
+    Note the use of ``in`` (not ``checkpoint.get(...)``) — that's
+    what preserves the explicit-``None`` semantics: a checkpoint key
+    set to ``None`` is treated as "this field was authored as None"
+    rather than "this field is absent".
+    """
+    if field in checkpoint:
+        return checkpoint[field]
+    if config is not None:
+        return getattr(config, field)
+    return default
+
+
 def load_constitutive_model(
     checkpoint_path,
     config=None,
-    device="cpu",
+    device: str = "cpu",
 ):
     """Load a trained JC-PINN model from a checkpoint.
 
-    Args:
-        checkpoint_path: Path to .pt checkpoint (format from training.py:_save_checkpoint).
-        config: Optional TrainingConfig for architecture params.
-            Defaults to (32,32)/(16,16)/tanh/softplus.
-        device: Torch device string.
+    Reconstructs both the :class:`SeparableNetwork` and the
+    :class:`JCParameterLayer` from a ``.pt`` checkpoint, returns
+    them in eval mode.  Architecture parameters are resolved with
+    a three-source precedence (checkpoint → config → defaults) via
+    :func:`_resolve_field`; the dummy normalization + dummy bounds
+    used at construction time are immediately overwritten by
+    ``load_state_dict``.
 
-    Returns:
-        (network, jc_layer) tuple, both in eval mode.
+    Parameters
+    ----------
+    checkpoint_path : pathlib.Path or str
+        Path to a ``.pt`` checkpoint produced by
+        :meth:`JCPINNTrainer._save_checkpoint`.
+    config : TrainingConfig or None, default None
+        Optional :class:`TrainingConfig` whose architecture fields
+        (``branch_dims`` / ``coupling_dims`` / ``activation`` /
+        ``output_activation``) seed the reconstruction when the
+        checkpoint omits them.  When neither checkpoint nor config
+        carries a field, fallback defaults are
+        ``(32, 32)`` / ``(16, 16)`` / ``"tanh"`` / ``"softplus"``.
+    device : str, default "cpu"
+        Torch device string for ``map_location`` and ``.to(device)``.
+
+    Returns
+    -------
+    tuple[SeparableNetwork, JCParameterLayer]
+        Both in eval mode and on the requested device.
+
+    Notes
+    -----
+    The dummy ``set_normalization((0.0, 1.0), (1.0, 10.0), (0.0,
+    1.0))`` and dummy bounds passed to the constructors are
+    placeholders — ``load_state_dict`` immediately overwrites the
+    normalization buffers and ``theta_min`` / ``theta_max``
+    /``delta``.  They exist only to make those buffers tensor-typed
+    so ``load_state_dict`` can assign into them.
+
+    ``edot_ref`` is a Python attribute (not a buffer), so it isn't
+    part of ``state_dict``; read it from the checkpoint with a
+    fallback to ``1.0`` (the constructor default).
     """
     import torch
     from ..core.network import SeparableNetwork
@@ -45,33 +132,13 @@ def load_constitutive_model(
     checkpoint_path = Path(checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
 
-    # Architecture from checkpoint, config, or defaults.
-    # Use sentinel to distinguish "key absent" from "key explicitly None"
-    # (coupling_dims=None means pure separable, no coupling network).
-    _ABSENT = object()
-    branch_dims = checkpoint.get("branch_dims", _ABSENT)
-    coupling_dims = checkpoint.get("coupling_dims", _ABSENT)
-    activation = checkpoint.get("activation", _ABSENT)
-    output_activation = checkpoint.get("output_activation", _ABSENT)
-
-    if config is not None:
-        if branch_dims is _ABSENT:
-            branch_dims = config.branch_dims
-        if coupling_dims is _ABSENT:
-            coupling_dims = config.coupling_dims
-        if activation is _ABSENT:
-            activation = config.activation
-        if output_activation is _ABSENT:
-            output_activation = config.output_activation
-
-    if branch_dims is _ABSENT:
-        branch_dims = (32, 32)
-    if coupling_dims is _ABSENT:
-        coupling_dims = (16, 16)
-    if activation is _ABSENT:
-        activation = "tanh"
-    if output_activation is _ABSENT:
-        output_activation = "softplus"
+    # Architecture resolution: checkpoint → config → defaults.
+    # `_resolve_field` preserves explicit-None for `coupling_dims`
+    # (None means "pure separable, no coupling network").
+    branch_dims = _resolve_field(checkpoint, config, "branch_dims", (32, 32))
+    coupling_dims = _resolve_field(checkpoint, config, "coupling_dims", (16, 16))
+    activation = _resolve_field(checkpoint, config, "activation", "tanh")
+    output_activation = _resolve_field(checkpoint, config, "output_activation", "softplus")
 
     # Ensure tuples (checkpoint may store lists); None stays None
     branch_dims = tuple(branch_dims)
@@ -112,13 +179,23 @@ def load_constitutive_model(
 
 
 def material_from_dataset(dataset) -> MaterialProperties:
-    """Extract MaterialProperties from a CalibrationDataset.
+    """Adapt a :class:`CalibrationDataset` into a :class:`MaterialProperties`.
 
-    Args:
-        dataset: CalibrationDataset with density, specific_heat, melting_point, T_room.
+    Parameters
+    ----------
+    dataset : CalibrationDataset
+        Must expose ``density`` (kg/m³), ``specific_heat`` (J/kg·K),
+        ``melting_point`` (K), and ``T_room`` (K) attributes.
+        ``elastic_modulus`` (MPa) is read via ``getattr`` with a
+        ``None`` fallback — datasets that don't carry an elastic
+        modulus produce a :class:`MaterialProperties` with
+        ``elastic_modulus=None`` and the solver skips the elastic
+        cap accordingly.
 
-    Returns:
-        MaterialProperties instance.
+    Returns
+    -------
+    MaterialProperties
+        SI-units dataclass ready for the solver.
     """
     return MaterialProperties(
         density=dataset.density,
