@@ -82,7 +82,7 @@ class TestTTLLoader:
         self._specimen_dir: Optional[Path] = None
         self._converter = None
         if qudt_manager is not None:
-            from .....ontology.qudt import QUDTConverter
+            from dynamat.ontology.qudt import QUDTConverter
             self._converter = QUDTConverter(qudt_manager)
 
     def load(self, ttl_path: Path, state: SHPBAnalysisState) -> bool:
