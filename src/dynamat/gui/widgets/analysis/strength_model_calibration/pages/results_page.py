@@ -387,7 +387,7 @@ class ResultsPage(BaseWizardPage):
             return
 
         try:
-            from dynamat.models.JC_PINN.ttl_writer import CalibrationTTLWriter
+            from dynamat.models.JC_PINN.io.ttl_writer import CalibrationTTLWriter
 
             output_path = Path(dir_path)
             material_name = self.state.material_name or "unknown"

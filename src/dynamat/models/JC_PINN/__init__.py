@@ -7,8 +7,8 @@ without a PyTorch installation.
 # Non-torch modules (always available)
 from .core.config import TrainingConfig
 from .core.logger import TrainingLogger
-from .ttl_writer import CalibrationTTLWriter
-from .json_writer import TrainingCardWriter
+from .io.ttl_writer import CalibrationTTLWriter
+from .io.json_writer import TrainingCardWriter
 
 
 def __getattr__(name):
@@ -44,7 +44,7 @@ def __getattr__(name):
         "EnsembleRunner": ".ensemble.runner",
         "EnsembleResult": ".ensemble.runner",
         "SeedResult": ".ensemble.runner",
-        "EnsembleTTLWriter": ".ensemble_writer",
+        "EnsembleTTLWriter": ".io.ensemble_writer",
         # Ensemble prediction (multi-checkpoint loader + averaging)
         "EnsemblePredictor": ".ensemble.predictor",
         "EnsemblePrediction": ".ensemble.predictor",
