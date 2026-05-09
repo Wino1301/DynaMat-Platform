@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from .config import TrainingConfig
+from .core.config import TrainingConfig
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +192,7 @@ class EnsembleRunner:
                          label: str = None) -> SeedResult:
         """Train, assess, and write outputs for one run."""
         import torch
-        from .training import JCPINNTrainer
+        from .core.training import JCPINNTrainer
         from .assessment import ModelAssessor
         from .uncertainty import HessianUncertainty
         from .surfaces import SurfaceGenerator

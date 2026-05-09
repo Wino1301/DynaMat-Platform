@@ -189,8 +189,8 @@ def load_constitutive_model(
         (network, jc_layer) tuple, both in eval mode.
     """
     import torch
-    from .network import SeparableNetwork
-    from .jc_layer import JCParameterLayer
+    from .core.network import SeparableNetwork
+    from .core.jc_layer import JCParameterLayer
 
     checkpoint_path = Path(checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)

@@ -5,8 +5,8 @@ without a PyTorch installation.
 """
 
 # Non-torch modules (always available)
-from .config import TrainingConfig
-from .logger import TrainingLogger
+from .core.config import TrainingConfig
+from .core.logger import TrainingLogger
 from .ttl_writer import CalibrationTTLWriter
 from .json_writer import TrainingCardWriter
 
@@ -14,14 +14,13 @@ from .json_writer import TrainingCardWriter
 def __getattr__(name):
     """Lazy import for torch-dependent classes."""
     _lazy = {
-        "SeparableNetwork": ".network",
-        "JCParameterLayer": ".jc_layer",
-        "compute_data_loss": ".losses",
-        "compute_physics_loss": ".losses",
-        "EMANormalizer": ".ema_normalizer",
-        "CollocationSampler": ".collocation",
-        "JCPINNTrainer": ".training",
-        "TrainingResult": ".training",
+        "SeparableNetwork": ".core.network",
+        "JCParameterLayer": ".core.jc_layer",
+        "compute_data_loss": ".core.losses",
+        "compute_physics_loss": ".core.losses",
+        "EMANormalizer": ".core.ema_normalizer",
+        "JCPINNTrainer": ".core.training",
+        "TrainingResult": ".core.training",
         "ModelAssessor": ".assessment",
         "HessianUncertainty": ".uncertainty",
         "SurfaceGenerator": ".surfaces",

@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from scipy.interpolate import interp1d
 
-from .config import TrainingConfig
+from .core.config import TrainingConfig
 
 logger = logging.getLogger(__name__)
 
