@@ -1,9 +1,56 @@
-"""ModelAssessor: per-test and aggregate quality metrics for JC-PINN."""
+"""ModelAssessor: per-test and aggregate quality metrics for a trained JC-PINN.
+
+Role
+----
+Post-training fit-quality + JC-adequacy assessment.  Given a trained
+:class:`SeparableNetwork` + :class:`JCParameterLayer` and the
+:class:`CalibrationDataset` they were calibrated on, computes:
+
+- **Fit quality** (per test): RMSE, NRMSE, Lin's Concordance
+  Correlation Coefficient (CCC), mean bias, max absolute error,
+  lag-1 residual autocorrelation ρ_e.
+- **JC adequacy** (per test): the residual ``r(t) = σ̂_NN − σ_JC``
+  measures how well the closed-form JC equation captures the network's
+  surface.  Yields RMSE_r, ``adequacy_ratio = RMSE_r / RMSE``, and
+  lag-1 autocorrelation ρ_r.
+- **Aggregate**: median ± IQR across all tests for every metric.
+
+Outputs three CSV families under ``output_dir/assessment/``:
+
+- ``per_test_metrics.csv`` — one row per test with all 13 metrics.
+- ``material_summary.csv`` — single-row aggregate (median + IQR).
+- ``residuals/{test_id}_residual.csv`` — per-test residual time series
+  (one row per time sample) for diagnostic plotting.
+
+Ontology Terms
+--------------
+None directly — outputs are CSV artifacts referenced as
+:class:`dyn:AnalysisFile` instances by downstream RDF writers.  The
+fit-quality metrics produced here populate
+:class:`dqv:QualityMeasurement` blank nodes attached to the
+:class:`dyn:JCParameterCard` by
+:mod:`dynamat.models.JC_PINN.io.ttl_writer`.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.core.network` — :class:`SeparableNetwork`.
+- :mod:`dynamat.models.JC_PINN.core.jc_layer` — :class:`JCParameterLayer`.
+- :mod:`dynamat.models.JC_PINN.assessment.uncertainty` — companion
+  Hessian-SE assessor (different concern: parameter uncertainty rather
+  than fit quality).
+- :mod:`dynamat.models.JC_PINN.assessment.surfaces` — companion
+  surface CSV generator (consumes the same trained models).
+- :mod:`dynamat.models.JC_PINN.ensemble.runner` — calls this assessor
+  once per seed; the GUI worker calls it once per single-seed run.
+
+Public API
+----------
+- :class:`ModelAssessor`
+"""
 
 import csv
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import numpy as np
 import torch
@@ -12,22 +59,54 @@ logger = logging.getLogger(__name__)
 
 
 class ModelAssessor:
-    """Compute assessment metrics for a trained JC-PINN model.
+    """Compute per-test + aggregate assessment metrics for a JC-PINN.
 
-    Per-test: RMSE, NRMSE, CCC (Lin's), mean_bias, max_abs_error, ρ_e.
-    JC adequacy: r(t) = σ̂ − σ_JC, then RMSE_r, adequacy_ratio, ρ_r.
-    Aggregation: median ± IQR across included tests.
+    Parameters
+    ----------
+    network : SeparableNetwork
+        Trained network in eval mode (assessor calls ``.eval()`` defensively).
+    jc_layer : JCParameterLayer
+        Trained JC layer in eval mode.
+    dataset : CalibrationDataset
+        Source dataset; iterates ``dataset.tests`` and consumes each
+        test's ``strain``, ``strain_rate``, ``T_star``, ``stress``,
+        ``time``, ``w_point`` fields plus optional
+        ``assessment_start`` / ``assessment_end`` window indices.
+    output_dir : pathlib.Path or str
+        Root output directory; assessor writes under
+        ``output_dir/assessment/``.
+    device : str, default "cpu"
+        Torch device identifier.
+    elastic_modulus : float or None, default None
+        Specimen elastic modulus in MPa.  When provided, both NN and
+        JC predictions are capped at the elastic limit
+        ``E·max(ε, 0)`` — keeps the NN from drawing beyond the
+        physical yield surface during the sub-elastic regime.
 
-    Args:
-        network: Trained SeparableNetwork.
-        jc_layer: Trained JCParameterLayer.
-        dataset: CalibrationDataset.
-        output_dir: Path for writing CSV outputs.
-        device: Torch device.
+    Attributes
+    ----------
+    assessment_dir, residuals_dir : Path
+        Resolved output subdirectories; created on construction.
+    E_mpa : float or None
+        Stored elastic modulus (alias).
+
+    Notes
+    -----
+    The assessment window precedence is:
+
+    1. Test-level ``assessment_start`` / ``assessment_end`` (set by
+       the loader's DQV science-window logic).
+    2. ``w_point > 0`` mask (loading window) — fallback when no DQV
+       window is present.
+    3. All points — fallback when both above yield empty masks.
+
+    All assess-window slicing happens inside :meth:`assess`; the
+    per-test residual CSV captures the *full* time series with the
+    window mask in the ``in_window`` column for downstream plotting.
     """
 
     def __init__(self, network, jc_layer, dataset, output_dir, device="cpu",
-                 elastic_modulus=None):
+                 elastic_modulus: float | None = None):
         self.network = network
         self.jc_layer = jc_layer
         self.dataset = dataset
@@ -40,11 +119,23 @@ class ModelAssessor:
         self.residuals_dir.mkdir(parents=True, exist_ok=True)
 
     @torch.no_grad()
-    def assess(self) -> Dict:
+    def assess(self) -> dict:
         """Run full assessment and write CSV outputs.
 
-        Returns:
-            Dict with 'per_test' (list of dicts) and 'summary' (aggregate dict).
+        Iterates every test in the dataset, computes fit-quality + JC
+        adequacy metrics, writes per-test residual CSVs, then
+        aggregates median ± IQR across tests and writes the two
+        summary CSVs.
+
+        Returns
+        -------
+        dict
+            ``{"per_test": list[dict], "summary": dict}`` where each
+            ``per_test`` row carries 13 metrics plus identifiers
+            (``test_id``, ``specimen_id``, ``n_points``,
+            ``strain_rate_mean``) and ``summary`` carries
+            ``{key}_median`` + ``{key}_iqr`` for every numeric metric
+            plus ``n_tests``.
         """
         self.network.eval()
         self.jc_layer.eval()
@@ -133,7 +224,17 @@ class ModelAssessor:
 
     @staticmethod
     def _concordance_correlation(pred: np.ndarray, obs: np.ndarray) -> float:
-        """Lin's Concordance Correlation Coefficient."""
+        """Lin's Concordance Correlation Coefficient.
+
+        ``CCC = 2·cov(pred, obs) / (var(pred) + var(obs) + (mean(pred) − mean(obs))²)``.
+        Equals 1 for perfect agreement, 0 for no concordance, −1 for
+        perfect anticorrelation.  Stricter than Pearson correlation
+        because the mean-difference term penalises bias.
+
+        Returns ``0.0`` for fewer than 2 points and ``1.0`` for the
+        degenerate case where the denominator collapses to numerical
+        zero (both signals constant).
+        """
         if len(pred) < 2:
             return 0.0
         mu_p, mu_o = np.mean(pred), np.mean(obs)
@@ -146,7 +247,13 @@ class ModelAssessor:
 
     @staticmethod
     def _autocorrelation(residuals: np.ndarray) -> float:
-        """Lag-1 autocorrelation of residuals."""
+        """Lag-1 autocorrelation of residuals.
+
+        Diagnostic for whether residuals carry serial structure (a
+        well-fit model should produce ~uncorrelated residuals; |ρ|
+        close to 1 signals systematic miss).  Returns ``0.0`` for
+        fewer than 3 points or when residuals are identically zero.
+        """
         if len(residuals) < 3:
             return 0.0
         r = residuals - np.mean(residuals)
@@ -159,8 +266,14 @@ class ModelAssessor:
     # Aggregation
     # ------------------------------------------------------------------
 
-    def _aggregate(self, per_test: List[Dict]) -> Dict:
-        """Compute median ± IQR across tests."""
+    def _aggregate(self, per_test: list[dict]) -> dict:
+        """Compute median ± IQR across tests for every numeric metric.
+
+        Aggregates the 9 numeric metrics (RMSE / NRMSE / CCC / mean_bias
+        / max_abs_error / rho_e / RMSE_r / adequacy_ratio / rho_r);
+        identifiers (test_id, specimen_id) and counts (n_points,
+        strain_rate_mean) are not aggregated.
+        """
         summary = {}
         numeric_keys = [
             "RMSE", "NRMSE", "CCC", "mean_bias", "max_abs_error",
@@ -182,7 +295,8 @@ class ModelAssessor:
     # CSV writers
     # ------------------------------------------------------------------
 
-    def _write_per_test_csv(self, per_test: List[Dict]):
+    def _write_per_test_csv(self, per_test: list[dict]) -> None:
+        """Write ``per_test_metrics.csv`` (one row per test)."""
         path = self.assessment_dir / "per_test_metrics.csv"
         if not per_test:
             return
@@ -191,14 +305,22 @@ class ModelAssessor:
             writer.writeheader()
             writer.writerows(per_test)
 
-    def _write_summary_csv(self, summary: Dict):
+    def _write_summary_csv(self, summary: dict) -> None:
+        """Write ``material_summary.csv`` (single aggregate row)."""
         path = self.assessment_dir / "material_summary.csv"
         with open(path, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=summary.keys())
             writer.writeheader()
             writer.writerow(summary)
 
-    def _write_residual_csv(self, test, sigma_nn, sigma_jc, mask):
+    def _write_residual_csv(self, test, sigma_nn, sigma_jc, mask) -> None:
+        """Write ``residuals/{test_id}_residual.csv`` (full time series).
+
+        Captures every sample (not just window-masked ones) with the
+        ``in_window`` column flagging the assessment window — lets
+        downstream plotting tools render full-trajectory residuals
+        with the science window highlighted.
+        """
         test_label = test.test_id.replace("-", "_").replace(" ", "_")
         path = self.residuals_dir / f"{test_label}_residual.csv"
         with open(path, "w", newline="") as f:
