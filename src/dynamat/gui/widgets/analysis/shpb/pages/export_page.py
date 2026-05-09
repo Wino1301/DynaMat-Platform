@@ -772,7 +772,7 @@ class ExportPage(BaseSHPBPage):
             report = contract.validate_graph(final)
 
             if not report.conforms:
-                from ...validation_results_dialog import ValidationResultsDialog
+                from dynamat.gui.widgets.validation_results_dialog import ValidationResultsDialog
                 dialog = ValidationResultsDialog(
                     self._report_to_validation_result(report), parent=self
                 )
