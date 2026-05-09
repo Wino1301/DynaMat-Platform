@@ -1,9 +1,53 @@
-"""CSV-based training logger for JC-PINN."""
+"""CSV-based training logger for JC-PINN.
+
+Role
+----
+Captures per-epoch training metrics, periodic gradient diagnostics, and
+periodic network-health snapshots to three flat CSV files in the
+trainer's output directory.  No torch dependency — the trainer
+extracts plain Python floats / ints from the model state and hands them
+to this logger as dicts.
+
+The logger is fail-soft on missing keys: ``DictWriter`` writes empty
+strings when a metric isn't present in the dict (used for per-loss
+diagnostic gradients that only fire on convergence-check epochs).
+
+Ontology Terms
+--------------
+None — the CSV files are downstream artifacts referenced by
+:class:`dyn:AnalysisFile` instances written by
+:mod:`dynamat.models.JC_PINN.io.ttl_writer` only by relative path.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.core.training` — sole consumer;
+  instantiates one ``TrainingLogger`` per training run inside
+  ``JCPINNTrainer.__init__``.
+- :mod:`dynamat.models.JC_PINN.io.ttl_writer` — references the produced
+  CSV files via ``dyn:hasFilePath`` triples on
+  :class:`dyn:AnalysisFile` individuals.
+
+Public API
+----------
+- :class:`TrainingLogger`
+
+Notes
+-----
+The ``EPOCH_COLS`` / ``GRAD_COLS`` / ``HEALTH_COLS`` class constants
+define the CSV schema.  The trainer currently emits a few additional
+metrics (``lambda_phys_off`` / ``lambda_bound`` / ``EMA_phys_off`` /
+``EMA_bound`` / ``L_phys_off_*`` / ``L_bound_*`` / ``RMSE_PHYS_OFF``)
+that are NOT in ``EPOCH_COLS`` and therefore get silently dropped by
+``DictWriter``.  This is a pre-existing schema drift, not introduced
+by the doc pass.  The fix is to extend ``EPOCH_COLS`` to include the
+phase-2-onward columns, but doing so is a downstream-consumer change
+(any tooling that parses ``epoch_metrics.csv`` would also need to
+handle the wider schema).  Flagged here, not fixed in this pass.
+"""
 
 import csv
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -11,7 +55,8 @@ logger = logging.getLogger(__name__)
 class TrainingLogger:
     """Logs training metrics to CSV files.
 
-    Creates directory structure::
+    Creates a fixed directory layout under ``output_dir`` on
+    construction::
 
         output_dir/
         ├── logs/
@@ -21,6 +66,29 @@ class TrainingLogger:
         ├── assessment/
         │   └── residuals/
         └── surfaces/
+
+    The three CSV files in ``logs/`` are opened on ``__init__`` and
+    held open until :meth:`close` is called (typically at the end of
+    :meth:`JCPINNTrainer.train`).  Headers are written immediately.
+
+    Parameters
+    ----------
+    output_dir : pathlib.Path or str
+        Root output directory for this training run.
+
+    Attributes
+    ----------
+    output_dir, logs_dir, assessment_dir, residuals_dir, surfaces_dir : Path
+        Resolved subdirectory paths.  Created on construction.
+
+    Notes
+    -----
+    The ``assessment/`` and ``surfaces/`` subdirectories are not
+    populated by the logger itself — they're created here as a
+    convenience for the trainer's downstream consumers
+    (:class:`ModelAssessor` writes residuals into ``assessment/``,
+    :class:`SurfaceGenerator` writes constitutive surfaces into
+    ``surfaces/``).
     """
 
     EPOCH_COLS = [
@@ -74,25 +142,51 @@ class TrainingLogger:
         self._health_writer = csv.DictWriter(self._health_file, fieldnames=self.HEALTH_COLS)
         self._health_writer.writeheader()
 
-    def log_epoch(self, metrics: Dict):
-        """Write one row to epoch_metrics.csv."""
+    def log_epoch(self, metrics: dict) -> None:
+        """Write one row to ``epoch_metrics.csv``.
+
+        Parameters
+        ----------
+        metrics : dict
+            Per-epoch metrics keyed by column name (see ``EPOCH_COLS``).
+            Missing keys are written as empty strings.
+
+        Notes
+        -----
+        Trainer keys absent from ``EPOCH_COLS`` are silently dropped
+        — see the module docstring's schema-drift note.
+        """
         row = {k: metrics.get(k, "") for k in self.EPOCH_COLS}
         self._epoch_writer.writerow(row)
 
-    def log_gradients(self, metrics: Dict):
-        """Write one row to gradient_norms.csv.
+    def log_gradients(self, metrics: dict) -> None:
+        """Write one row to ``gradient_norms.csv``.
 
-        Per-loss gradient columns (grad_L_data_phi, etc.) are only populated
-        at diagnostic epochs; DictWriter writes empty strings for missing keys.
+        Parameters
+        ----------
+        metrics : dict
+            Gradient-norm metrics keyed by column name (see
+            ``GRAD_COLS``).
+
+        Notes
+        -----
+        Per-loss gradient columns (``grad_L_data_phi`` etc.) are only
+        populated on convergence-check epochs by the trainer's
+        :meth:`_compute_diagnostic_gradients`; on other epochs those
+        keys are absent and ``DictWriter`` writes empty strings.
         """
         row = {k: metrics.get(k, "") for k in self.GRAD_COLS}
         self._grad_writer.writerow(row)
 
-    def log_health(self, rows: Union[Dict, List[Dict]]):
-        """Write one or more rows to network_health.csv.
+    def log_health(self, rows: dict | list[dict]) -> None:
+        """Write one or more rows to ``network_health.csv``.
 
-        Args:
-            rows: A single dict (legacy) or list of dicts (one per layer).
+        Parameters
+        ----------
+        rows : dict or list[dict]
+            Either a single dict (legacy single-row form) or a list
+            of per-layer dicts (modern form — one row per Linear
+            layer in the network).
         """
         if isinstance(rows, dict):
             rows = [rows]
@@ -100,13 +194,24 @@ class TrainingLogger:
             row = {k: row_data.get(k, "") for k in self.HEALTH_COLS}
             self._health_writer.writerow(row)
 
-    def flush(self):
-        """Flush all CSV files to disk."""
+    def flush(self) -> None:
+        """Flush all CSV files to disk.
+
+        Called periodically by the trainer (every
+        ``cfg.log_interval`` epochs) so progress is visible in
+        external CSV-watching tools without waiting for the run to
+        finish.
+        """
         for f in [self._epoch_file, self._grad_file, self._health_file]:
             f.flush()
 
-    def close(self):
-        """Flush and close all CSV files."""
+    def close(self) -> None:
+        """Flush and close all CSV files.
+
+        Called once by the trainer at the end of :meth:`train`.  Safe
+        to call multiple times; subsequent flushes/writes on the
+        closed handles will raise.
+        """
         for f in [self._epoch_file, self._grad_file, self._health_file]:
             f.flush()
             f.close()
