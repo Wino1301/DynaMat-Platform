@@ -871,8 +871,8 @@ class ExportPage(BaseSHPBPage):
         the dialog renders the report correctly until it migrates to
         the wizard-era shape directly.
         """
-        from ....core import ValidationIssue, ValidationResult
-        from ....core.form_validator import ValidationSeverity
+        from dynamat.gui.core import ValidationIssue, ValidationResult
+        from dynamat.gui.core.form_validator import ValidationSeverity
 
         def _as_issue(v, severity):
             return ValidationIssue(

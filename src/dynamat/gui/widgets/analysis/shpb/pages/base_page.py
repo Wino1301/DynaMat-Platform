@@ -27,8 +27,8 @@ from ....base.base_wizard_page import BaseWizardPage
 
 if TYPE_CHECKING:
     from ..state.analysis_state import SHPBAnalysisState
-    from ....ontology import OntologyManager
-    from ....ontology.qudt import QUDTManager
+    from dynamat.ontology import OntologyManager
+    from dynamat.ontology.qudt import QUDTManager
 
 
 class BaseSHPBPage(BaseWizardPage):
