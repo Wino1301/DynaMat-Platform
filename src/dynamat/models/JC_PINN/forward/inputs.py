@@ -1,20 +1,58 @@
-"""Forward-solver input dataclasses (split from former model_io.py).
+"""Forward-solver input dataclasses.
 
-Six SI-unit dataclasses consumed by the forward solver:
+Role
+----
+Six SI-unit dataclasses that describe the experimental setup for the
+forward-solver ODE integrators in :mod:`solver`:
 
-- :class:`MaterialProperties` — thermal/physical material properties.
-- :class:`BarConfig` — SHPB bar configuration (length / wave speed / area / density).
-- :class:`SpecimenGeometry` — specimen height + cross-section.
+- :class:`MaterialProperties` — thermal + physical specimen properties
+  (density, specific heat, melting point, Taylor-Quinney coefficient,
+  optional elastic modulus).
+- :class:`BarConfig` — SHPB bar configuration (wave speed, elastic
+  modulus, cross-section area, density).
+- :class:`SpecimenGeometry` — specimen height + cross-section area.
 - :class:`PulseShaperConfig` — pulse shaper type + rise time.
-- :class:`StrikerPulse` — trapezoidal pulse with cosine rise/fall transitions.
-- :class:`MeasuredPulse` — measured incident strain time series for post-test comparison.
+- :class:`StrikerPulse` — trapezoidal incident pulse with cosine
+  rise/fall transitions; planning mode (synthetic from striker
+  parameters).
+- :class:`MeasuredPulse` — measured incident strain time series;
+  post-test mode (interpolated from real test data).
 
-Pure dataclass module — no torch, no scipy, no RDF coupling.
+Pure dataclass module — no torch, no scipy, no RDF coupling.  Imports
+only :mod:`math` (for ``StrikerPulse.__post_init__``) and
+:mod:`numpy` (for the ``MeasuredPulse`` array fields).
+
+Ontology Terms
+--------------
+None directly read or written here — these dataclasses describe the
+in-memory shape consumed by the solver.  Their values originate from
+the :class:`CalibrationDataset` (material properties + specimen
+geometry) and from caller-supplied SHPB bar / striker parameters.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.forward.solver` — sole consumer of
+  every dataclass here; both :func:`constitutive_predict` (Level 1)
+  and :func:`shpb_predict` (Level 2) take these as arguments.
+- :mod:`dynamat.models.JC_PINN.forward.checkpoint` —
+  :func:`material_from_dataset` constructs a
+  :class:`MaterialProperties` from a dataset.
+- :mod:`dynamat.models.JC_PINN.ensemble.predictor` — uses
+  ``material_from_dataset`` (via ``forward.checkpoint``) when running
+  Mode 2 rate-indexed forward predictions.
+
+Public API
+----------
+- :class:`MaterialProperties`
+- :class:`BarConfig`
+- :class:`SpecimenGeometry`
+- :class:`PulseShaperConfig`
+- :class:`StrikerPulse`
+- :class:`MeasuredPulse`
 """
 
 import math
 from dataclasses import dataclass, field
-from typing import Optional
 
 import numpy as np
 
@@ -25,19 +63,52 @@ import numpy as np
 
 @dataclass
 class MaterialProperties:
-    """Material thermal/physical properties in SI units."""
+    """Material thermal / physical properties in SI units.
+
+    Attributes
+    ----------
+    density : float
+        Mass density, kg/m³.
+    specific_heat : float
+        Specific heat capacity at constant pressure, J/(kg·K).
+    melting_point : float
+        Melting point, K.
+    T_room : float, default 293.0
+        Room temperature reference, K.  Used by both ``T*`` mapping
+        in the solver and by :func:`material_from_dataset`.
+    beta : float, default 0.9
+        Taylor-Quinney coefficient (fraction of plastic work
+        converted to heat).  ``0.9`` is the canonical metals value.
+    elastic_modulus : float or None, default None
+        Specimen elastic modulus, MPa.  Optional — when provided,
+        the solver caps the stress response to ``E·ε`` while below
+        yield (sub-elastic regime); when None, the elastic cap is
+        skipped and the model surface alone determines stress.
+    """
 
     density: float          # kg/m^3
     specific_heat: float    # J/(kg*K)
     melting_point: float    # K
     T_room: float = 293.0   # K
     beta: float = 0.9       # Taylor-Quinney coefficient
-    elastic_modulus: Optional[float] = None  # MPa (for elastic regime)
+    elastic_modulus: float | None = None  # MPa (for elastic regime)
 
 
 @dataclass
 class BarConfig:
-    """SHPB bar configuration in SI units."""
+    """SHPB bar configuration in SI units.
+
+    Attributes
+    ----------
+    wave_speed : float
+        Elastic wave speed in the bar material, m/s.
+    elastic_modulus : float
+        Bar elastic modulus, Pa.
+    area : float
+        Bar cross-section area, m².
+    density : float
+        Bar mass density, kg/m³.
+    """
 
     wave_speed: float       # m/s
     elastic_modulus: float  # Pa
@@ -47,7 +118,15 @@ class BarConfig:
 
 @dataclass
 class SpecimenGeometry:
-    """Specimen geometry in SI units."""
+    """Specimen geometry in SI units.
+
+    Attributes
+    ----------
+    height : float
+        Specimen height, m.
+    area : float
+        Specimen cross-section area, m².
+    """
 
     height: float           # m
     area: float             # m^2
@@ -55,13 +134,21 @@ class SpecimenGeometry:
 
 @dataclass
 class PulseShaperConfig:
-    """Pulse shaper configuration for incident wave.
+    """Pulse shaper configuration for the incident wave.
 
     Supported types:
-        "none"        — flat top (ideal rectangular pulse)
-        "linear"      — linear ramp to peak over *rise_time*
-        "exponential"  — exponential rise (1 - e^{-t/rise_time})
-        "cosine"      — half-cosine bell (smooth, no sharp edges)
+
+    - ``"none"`` — flat top (ideal rectangular pulse).
+    - ``"linear"`` — linear ramp to peak over *rise_time*.
+    - ``"exponential"`` — exponential rise ``1 − exp(−t / rise_time)``.
+    - ``"cosine"`` — half-cosine bell (smooth, no sharp edges).
+
+    Attributes
+    ----------
+    type : str, default "cosine"
+        One of ``"none"`` / ``"linear"`` / ``"exponential"`` / ``"cosine"``.
+    rise_time : float, default 30e-6
+        Pulse rise time, seconds.  Ignored when ``type == "none"``.
     """
 
     type: str = "cosine"      # "cosine" | "linear" | "exponential" | "none"
@@ -73,40 +160,59 @@ class StrikerPulse:
     """Trapezoidal incident pulse with cosine rise/fall transitions.
 
     Models the incident strain pulse from a striker bar impact.  The
-    envelope is flat-topped (duration ``T_pulse = 2L/c``) with smooth
-    cosine transitions whose widths are set by *rise_time* and
-    *fall_time*.
+    envelope is flat-topped (duration ``T_pulse = 2 L / c``) with
+    smooth cosine transitions whose widths are set by ``rise_time``
+    and ``fall_time``.
 
-    **Time convention**: t = 0 corresponds to the moment the pulse
-    reaches 0.08% of ``eps_max`` (the practical detection threshold).
-    The cosine rise occurs at t < 0, the plateau spans
-    ``[0, T_plateau]``, and the cosine fall follows.  This matches
-    standard SHPB testing practice where data acquisition triggers at
-    the leading-edge threshold.
+    **Time convention**: ``t = 0`` corresponds to the moment the
+    pulse reaches ``rise_threshold * eps_max`` (default 0.08% of
+    peak strain — the practical detection threshold).  The cosine
+    rise occurs at ``t < 0``, the plateau spans ``[0, T_plateau]``,
+    and the cosine fall follows.  This matches standard SHPB testing
+    practice where data acquisition triggers at the leading-edge
+    threshold.
 
     Parameters
     ----------
     v_striker : float
-        Striker velocity (m/s).
+        Striker velocity, m/s.
     L_striker : float
-        Striker length (m).
+        Striker length, m.
     bar_wave_speed : float
-        Elastic wave speed in bar material (m/s).
+        Elastic wave speed in bar material, m/s.
     rise_time : float, default 30e-6
-        Rise-time of the cosine transition (s).  Set to 0 for a
+        Rise-time of the cosine transition, s.  Set to 0 for a
         rectangular pulse (no shaper).
     fall_time : float or None
-        Fall-time of the cosine transition (s).  Defaults to
-        *rise_time* (symmetric transitions).
+        Fall-time of the cosine transition, s.  Defaults to
+        ``rise_time`` (symmetric transitions).
     rise_threshold : float, default 0.0008
-        Fraction of ``eps_max`` that defines t = 0 (default 0.08%).
+        Fraction of ``eps_max`` that defines ``t = 0`` (default 0.08%).
+
+    Attributes
+    ----------
+    eps_max : float
+        Peak compressive strain ``v_striker / (2 c_bar)``.
+    T_pulse : float
+        Total pulse duration ``2 L / c``.
+    T_plateau : float
+        Flat-top duration ``T_pulse − rise_time − fall_time``.
+
+    Notes
+    -----
+    If ``rise_time + fall_time > T_pulse`` (incompatible with
+    ``2L/c``), both transitions are scaled down proportionally to
+    fit; the plateau then collapses toward zero.
+
+    The instance is callable: ``pulse(t)`` returns ε_i(t) (positive
+    for compression).  Outside the pulse window returns 0.
     """
 
     v_striker: float
     L_striker: float
     bar_wave_speed: float
     rise_time: float = 30e-6
-    fall_time: Optional[float] = None
+    fall_time: float | None = None
     rise_threshold: float = 0.0008
 
     # Derived (computed in __post_init__)
@@ -140,7 +246,8 @@ class StrikerPulse:
     def __call__(self, t: float) -> float:
         """Return incident strain at time *t* (positive for compression).
 
-        t = 0 is at the rise threshold; negative *t* is the early rise.
+        ``t = 0`` is at the rise threshold; negative *t* is the early
+        rise.  Returns ``0.0`` outside the pulse window.
         """
         # Map caller time to internal pulse time (rise starts at 0)
         t_int = t + self._t_offset
@@ -159,7 +266,7 @@ class StrikerPulse:
 
     @property
     def duration(self) -> float:
-        """Total pulse duration from t=0 to end of fall (s)."""
+        """Total pulse duration from ``t=0`` to end of fall, seconds."""
         return self.T_pulse - self._t_offset
 
 
@@ -168,8 +275,19 @@ class MeasuredPulse:
     """Measured incident pulse from experimental data.
 
     Provides the actual incident strain time series for post-test
-    forward comparison. The solver interpolates this at ODE evaluation
-    times.
+    forward comparison.  The solver builds an interpolator over
+    ``(time, strain)`` and queries it at every ODE evaluation time.
+
+    Attributes
+    ----------
+    time : np.ndarray
+        Sample times, seconds, shape ``(N,)``.  Must start at or
+        before 0 in the solver's time convention.
+    strain : np.ndarray
+        Incident strain (dimensionless), shape ``(N,)``.  Sign is
+        normalized inside the solver via ``np.abs`` — the
+        positive-compressive convention is enforced regardless of
+        the sign convention used in the experimental data.
     """
 
     time: np.ndarray     # (N,) seconds — must start at or before 0
