@@ -302,17 +302,33 @@ def build_series_graph(
 
         # Relative uncertainty from the calculator becomes a literal
         # on the new series — no QV BNode for relative scalars.
+        # SHACL ProcessedDataShape requires values in [0, 1) when present;
+        # skip-with-warning on out-of-range values so a propagated rel-unc
+        # >= 1 (typically caused by very large strains where the
+        # engineering→true correction blows up, or by an upstream
+        # uncertainty-input bug) doesn't block the entire export. The
+        # calculator's underlying uncertainty bug, if any, is then visible
+        # in the warning log without gating the wizard's save path.
         if rule is not None and rule.unc_channel:
             unc_result_key = f"relative_uncertainty_{rule.unc_channel}"
             rel_unc = results.get(unc_result_key, 0.0)
             if isinstance(rel_unc, (int, float)) and rel_unc > 0:
-                g.add(
-                    (
-                        ref,
-                        QUDT.relativeStandardUncertainty,
-                        Literal(float(rel_unc), datatype=XSD.double),
+                if rel_unc < 1.0:
+                    g.add(
+                        (
+                            ref,
+                            QUDT.relativeStandardUncertainty,
+                            Literal(float(rel_unc), datatype=XSD.double),
+                        )
                     )
-                )
+                else:
+                    logger.warning(
+                        "Skipping qudt:relativeStandardUncertainty on %s — "
+                        "propagated value %.3f is outside SHACL-permitted [0, 1). "
+                        "This usually indicates a calculator uncertainty-input bug; "
+                        "review StressStrainCalculator inputs for unit consistency.",
+                        col_name, float(rel_unc),
+                    )
 
         processed_uris[col_name] = str(ref)
 
