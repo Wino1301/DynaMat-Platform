@@ -17,6 +17,12 @@ Ontology Terms
 - ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
   ``dyn:AlignmentParams`` — sub-instance classes; one BNode each in
   the loaded TTL
+- ``dyn:DAQChannelConfig`` — per-channel DAQ instance carrying
+  ``dyn:hasADCFullScale`` / ``dyn:hasADCBits`` /
+  ``dyn:hasTriggerThreshold``; linked from the test via
+  ``dyn:hasIncidentDAQConfig`` / ``dyn:hasTransmissionDAQConfig`` and
+  hydrated into ``state.daq_config`` so re-exports preserve the
+  SHACL-required clipping-detection metadata
 - ``dyn:ScienceTrustCard`` + ``dqv:QualityMeasurement`` — DQV trust
   card extracted into ``state.metrics_form_data``
 
@@ -57,6 +63,8 @@ _SUB_INSTANCE_PREDICATES = {
     f"{DYN_NS}hasScienceTrustCard",
     f"{DYN_NS}hasDataSeries",
     f"{DYN_NS}hasPulseDetectionParams",
+    f"{DYN_NS}hasIncidentDAQConfig",
+    f"{DYN_NS}hasTransmissionDAQConfig",
     f"{DYN_NS}performedOn",
 }
 
@@ -106,6 +114,7 @@ class TestTTLLoader:
 
             self._load_test_id(state)
             self._load_raw_data(state)
+            self._load_daq_config(state)
             self._load_equipment_form_data(state)
             self._load_detection_form_data(state)
             self._load_alignment_form_data(state)
@@ -204,6 +213,50 @@ class TestTTLLoader:
         # Build raw file metadata
         if raw_file_uri:
             state.raw_file_metadata = self._extract_properties(raw_file_uri)
+
+    def _load_daq_config(self, state: SHPBAnalysisState) -> None:
+        """Extract per-channel DAQChannelConfig into state.daq_config.
+
+        Reads ``dyn:hasIncidentDAQConfig`` / ``dyn:hasTransmissionDAQConfig``
+        links from the test instance, then pulls each channel's
+        ``hasADCFullScale`` / ``hasADCBits`` / ``hasTriggerThreshold`` into
+        the dict shape ``raw_data_page._save_daq_config`` produces — so
+        the page can ``_restore_daq_config`` from the loaded state and the
+        export path writes the SHACL-required ``hasADCFullScale`` triples.
+
+        Without this, "Load Previous Test" left ``state.daq_config = None``
+        and the DAQChannelConfig instances were silently dropped on
+        re-export, tripping the "ADC full-scale range is required for
+        signal clipping detection" SHACL violation.
+        """
+        channel_links = (
+            ('incident', DYN.hasIncidentDAQConfig),
+            ('transmitted', DYN.hasTransmissionDAQConfig),
+        )
+        prop_to_key = {
+            f"{DYN_NS}hasADCFullScale": 'adc_full_scale',
+            f"{DYN_NS}hasADCBits": 'adc_bits',
+            f"{DYN_NS}hasTriggerThreshold": 'trigger_threshold',
+        }
+
+        daq: Dict[str, Dict[str, Any]] = {}
+        for channel, link_prop in channel_links:
+            cfg_uri = next(
+                self._graph.objects(self._test_uri, link_prop), None
+            )
+            if cfg_uri is None:
+                continue
+            props = self._extract_properties(cfg_uri)
+            channel_cfg: Dict[str, Any] = {}
+            for prop_uri, value in props.items():
+                key = prop_to_key.get(prop_uri)
+                if key is not None:
+                    channel_cfg[key] = value
+            if channel_cfg:
+                daq[channel] = channel_cfg
+
+        if daq:
+            state.daq_config = daq
 
     def _load_equipment_form_data(self, state: SHPBAnalysisState) -> None:
         """Extract direct properties of SHPBCompression as equipment form data.
