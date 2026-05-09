@@ -1,10 +1,91 @@
-"""JC-PINN training loop with 3-phase curriculum."""
+"""JC-PINN training loop with 3-phase curriculum.
+
+Role
+----
+The orchestration layer of JC-PINN calibration.  Wires together the
+five core building blocks — :class:`SeparableNetwork`,
+:class:`JCParameterLayer`, the four loss functions in :mod:`losses`,
+:class:`EMANormalizer`, :class:`TrainingLogger` — into a single
+:class:`JCPINNTrainer` that drives the 3-phase curriculum end-to-end.
+
+Curriculum phases (controlled by lambda schedules in
+:meth:`JCPINNTrainer._get_lambdas`):
+
+- **Phase 1** ``[0, phase1_epochs)`` — data-only warm-up; only
+  ``L_data`` is active.  Network learns to fit observed stress; JC
+  parameters drift only via the bound penalty (which itself is
+  inactive in Phase 1).
+- **Phase 2** ``[phase2_start, phase3_start)`` — physics ramp.
+  ``L_phys``, ``L_jc_direct``, ``L_phys_off`` ramp linearly from 0
+  to their full ``cfg`` values.  ``L_bound`` becomes active at
+  constant strength.
+- **Phase 3** ``[phase3_start, max_epochs)`` — full-weight + cosine
+  LR annealing on both NN (``lr_initial → lr_final``) and JC
+  parameters (``jc_lr → jc_lr_final``) optimizers.
+
+Two separate optimizers run in parallel — Adam on the NN weights, SGD
+(default) or Adam on the JC delta parameters — to keep momentum
+buffers from coupling across the very different gradient magnitudes
+of the two parameter sets.
+
+Ontology Terms
+--------------
+None directly — outputs (CSV logs, .pt checkpoints) are referenced as
+:class:`dyn:AnalysisFile` by downstream RDF writers in
+:mod:`dynamat.models.JC_PINN.io.ttl_writer`.  The ``cfg`` dataclass
+shadows :class:`dyn:PINNHyperparameterConfig` properties — see
+``config.py`` for the binding.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.core.config` — :class:`TrainingConfig`.
+- :mod:`dynamat.models.JC_PINN.core.network` — :class:`SeparableNetwork`.
+- :mod:`dynamat.models.JC_PINN.core.jc_layer` — :class:`JCParameterLayer`.
+- :mod:`dynamat.models.JC_PINN.core.losses` — 4 loss primitives.
+- :mod:`dynamat.models.JC_PINN.core.ema_normalizer` — loss balancing.
+- :mod:`dynamat.models.JC_PINN.core.logger` — CSV outputs.
+- :mod:`dynamat.models.JC_PINN.ensemble.runner` — wraps this trainer
+  for N-seed ensemble runs.
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker`
+  — GUI worker that drives the trainer in a background thread.
+
+Public API
+----------
+- :class:`JCPINNTrainer`
+- :class:`TrainingResult`
+
+Notes
+-----
+Lines ~829.  Mixed concerns by design (training is fundamentally
+stateful pipeline code — data prep produces 12+ instance attributes
+consumed by the train loop and collocation samplers).  Reader-friendly
+substructure:
+
+- ``__init__`` (~70 L) — model + optimizer + EMA + logger + hooks.
+- :meth:`train` (~230 L) — main loop.
+- ``_get_phase`` / ``_get_lambdas`` / ``_get_lr`` / ``_get_jc_lr`` (~50 L)
+  — phase / lambda / LR scheduling helpers (target of Tier-C **F2**:
+  these will move to module-scope pure functions in ``_schedules.py``
+  during the next commit).
+- ``_prepare_data`` / ``_sample_on_trajectory`` / ``_sample_off_trajectory``
+  (~150 L) — data prep + collocation sampling.
+- ``_save_checkpoint`` / ``_check_convergence`` — checkpointing +
+  convergence.
+- ``_grad_norm`` / ``_grad_max`` / ``_per_layer_grad_norms`` /
+  ``_compute_diagnostic_gradients`` / network-health helpers (~120 L)
+  — gradient + activation diagnostics (target of Tier-C **F2**:
+  ``_grad_norm`` / ``_grad_max`` / ``_per_layer_grad_norms`` move to
+  ``_grad_utils.py``; the rest stay here).
+
+The deeper refactor (extract data prep, convergence, full diagnostics
+class) — option F3 in the doc-pass plan — is deferred as it touches
+the data-layout contract and warrants a separate validation pass.
+"""
 
 import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import numpy as np
 import torch
@@ -25,33 +106,110 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class TrainingResult:
-    """Result returned by JCPINNTrainer.train()."""
+    """Result returned by :meth:`JCPINNTrainer.train`.
+
+    Carries trained models + final parameter values + convergence
+    metadata; consumed by :class:`ModelAssessor`,
+    :class:`HessianUncertainty`, :class:`SurfaceGenerator`,
+    :class:`CalibrationTTLWriter`, and the GUI results page.
+
+    Attributes
+    ----------
+    network : SeparableNetwork
+        Trained network in eval mode.
+    jc_layer : JCParameterLayer
+        Trained JC layer in eval mode.
+    jc_params : dict[str, float]
+        Final bounded parameter values keyed by ``A``, ``B``, ``n``,
+        ``C``, ``m``.
+    sigmoid_values : dict[str, float]
+        Final ``sigmoid(δ)`` values — useful for the bound-corridor
+        health check.
+    final_epoch : int
+        The last epoch executed (may be less than ``max_epochs`` if
+        ``stop_event`` was triggered early).
+    converged : bool
+        Whether the trainer's stable-loss + parameter-stability +
+        sigmoid-corridor convergence test passed.
+    convergence_epoch : int or None
+        Epoch at which convergence was first detected; ``None`` if
+        the run terminated without converging.
+    best_data_loss, best_phys_loss : float
+        Lowest loss values seen across the run; used to choose
+        ``best_data`` and ``best_phys`` checkpoints.
+    output_dir : pathlib.Path
+        Root directory for this training run's artifacts (checkpoints,
+        CSV logs, residuals, surfaces).
+    """
 
     network: SeparableNetwork
     jc_layer: JCParameterLayer
-    jc_params: Dict[str, float]
-    sigmoid_values: Dict[str, float]
+    jc_params: dict[str, float]
+    sigmoid_values: dict[str, float]
     final_epoch: int
     converged: bool
-    convergence_epoch: Optional[int]
+    convergence_epoch: int | None
     best_data_loss: float
     best_phys_loss: float
     output_dir: Path
 
 
 class JCPINNTrainer:
-    """Trains a JC-PINN model with 3-phase curriculum.
+    """Trains a JC-PINN model with the 3-phase curriculum.
 
-    Phase 1 (0–phase1_epochs): Data-only warm-up (λ_phys=0).
-    Phase 2 (phase2_start–phase3_start): λ_phys ramps 0→1 linearly.
-    Phase 3 (phase3_start–max_epochs): All losses active, cosine LR annealing.
+    See the module docstring for the curriculum overview.
 
-    Args:
-        dataset: CalibrationDataset from the loader.
-        config: TrainingConfig with hyperparameters.
-        output_dir: Directory for checkpoints, logs, and outputs.
-        device: Torch device ('cpu' or 'cuda').
-        seed: Random seed for reproducibility.
+    Parameters
+    ----------
+    dataset : CalibrationDataset
+        Loaded calibration dataset (returned by
+        :meth:`CalibrationExperimentLoader.load`).  Trainer reads
+        ``dataset.tests``, ``dataset.jc_bounds``, ``dataset.edot_ref``.
+    config : TrainingConfig
+        Hyperparameters; see :class:`TrainingConfig` for every field's
+        meaning and default rationale.
+    output_dir : pathlib.Path or str
+        Root directory for checkpoints + CSV logs.  Subdirectory
+        layout (``logs/``, ``assessment/``, ``surfaces/``) is created
+        by :class:`TrainingLogger`.
+    device : str, default "cpu"
+        Torch device identifier; passed to :class:`torch.device`.
+    seed : int or None, default None
+        Reproducibility seed for ``torch.manual_seed`` and
+        ``numpy.random.seed``.  If ``None``, falls back to
+        ``config.seed``.
+
+    Attributes
+    ----------
+    network : SeparableNetwork
+        The data-driven half of the PINN.
+    jc_layer : JCParameterLayer
+        The differentiable JC equation with sigmoid-bounded parameters.
+    cfg : TrainingConfig
+        Stored config (alias for the constructor argument).
+    opt_nn, opt_jc : torch.optim.Optimizer
+        Separate optimizers for NN weights (Adam) and JC delta
+        (SGD or Adam, controlled by ``config.jc_optimizer``).
+    ema : EMANormalizer
+        5-loss EMA loss balancer (data, phys, jc_direct, phys_off, bound).
+    logger : TrainingLogger
+        CSV writer; opens 3 files in ``output_dir/logs/``.
+
+    Notes
+    -----
+    The trainer deliberately keeps NN and JC parameters on separate
+    optimizers because their gradient magnitudes differ by orders of
+    magnitude and their loss-coupling pattern requires different
+    momentum / step-size strategies.  Adam on NN is standard.  SGD
+    (no momentum by default) on JC avoids buffer explosion under the
+    noisy collocation gradients.
+
+    Cancellation: the trainer exposes a ``_should_stop`` callable that
+    the GUI's :class:`TrainingWorker` overrides to inject a
+    ``threading.Event`` check between epochs.  This monkey-patch
+    interface is the target of Decision 9 / Tier-C **C** in the doc
+    pass — a future commit replaces it with an explicit
+    ``stop_event: threading.Event | None`` constructor argument.
     """
 
     def __init__(self, dataset, config: TrainingConfig, output_dir,
@@ -119,7 +277,7 @@ class JCPINNTrainer:
         self._prev_weight_norms = self._snapshot_weight_norms()
 
         # Convergence tracking
-        self._history: List[Dict] = []
+        self._history: list[dict] = []
         self._best_data_loss = float("inf")
         self._best_phys_loss = float("inf")
 
@@ -129,8 +287,28 @@ class JCPINNTrainer:
     def train(self) -> TrainingResult:
         """Run the full training loop.
 
-        Returns:
-            TrainingResult with trained models and metadata.
+        Iterates ``cfg.max_epochs`` times, checking ``_should_stop`` at
+        the top of each iteration so the GUI worker can request early
+        termination.  Per epoch:
+
+        1. Determine current phase + lambda + LR schedules.
+        2. Optionally resample collocation points (per ``cfg`` interval).
+        3. Forward pass on batched data + collocation tensors.
+        4. Compute the 5 raw losses.
+        5. EMA-normalize and weight-sum into total loss.
+        6. Backprop, clip JC gradients, step both optimizers.
+        7. Log epoch metrics; on ``log_interval`` epochs also log
+           gradient norms + per-layer health rows.
+        8. Save best-data / best-phys / phase-boundary / final
+           checkpoints.
+        9. On convergence-check epochs (Phase 3+), test for
+           convergence.
+
+        Returns
+        -------
+        TrainingResult
+            Trained models + final parameters + convergence metadata.
+            See :class:`TrainingResult` for full attribute breakdown.
         """
         converged = False
         convergence_epoch = None
@@ -377,7 +555,7 @@ class JCPINNTrainer:
             return 2
         return 3
 
-    def _get_lambdas(self, epoch: int, phase: int) -> Dict[str, float]:
+    def _get_lambdas(self, epoch: int, phase: int) -> dict[str, float]:
         lam = {"data": 1.0, "phys": 0.0, "jc_direct": 0.0,
                "phys_off": 0.0, "bound": 0.0}
         if phase >= 2:
@@ -716,7 +894,7 @@ class JCPINNTrainer:
                 mx = max(mx, p.grad.data.abs().max().item())
         return mx
 
-    def _per_layer_grad_norms(self) -> Dict[str, float]:
+    def _per_layer_grad_norms(self) -> dict[str, float]:
         """Per-layer gradient norms for Linear layers (Gap #2).
 
         Returns dict with keys grad_W1, grad_W2, grad_W3, grad_Wout.
@@ -735,8 +913,8 @@ class JCPINNTrainer:
         self,
         L_data: torch.Tensor,
         L_phys: torch.Tensor,
-        lambdas: Dict[str, float],
-    ) -> Dict[str, float]:
+        lambdas: dict[str, float],
+    ) -> dict[str, float]:
         """Per-loss gradient decomposition (periodic diagnostic).
 
         Requires separate backward passes per loss component. Called only at
@@ -779,14 +957,14 @@ class JCPINNTrainer:
     # Network health utilities (Gap #3)
     # ------------------------------------------------------------------
 
-    def _snapshot_weight_norms(self) -> Dict[int, float]:
+    def _snapshot_weight_norms(self) -> dict[int, float]:
         """Snapshot ||W|| for each Linear layer (for update-ratio)."""
         return {
             i: layer.weight.data.norm(2).item()
             for i, layer in enumerate(self.network.get_linear_layers())
         }
 
-    def _build_health_rows(self, epoch: int) -> List[Dict]:
+    def _build_health_rows(self, epoch: int) -> list[dict]:
         """Build per-layer health rows from activation stats and weights."""
         linears = self.network.get_linear_layers()
         act_stats = self.network.get_activation_stats()
