@@ -1,18 +1,95 @@
-"""Ensemble analysis: N-seed runs for robustness assessment of JC parameters."""
+"""Ensemble analysis: N-seed orchestration + aggregation for JC-PINN.
+
+Role
+----
+Orchestrates N-seed JC-PINN training and aggregates the per-seed
+results into ensemble-level consensus parameters with quality
+metrics.  Supports two modes:
+
+- **Ensemble** (default) — same :class:`TrainingConfig` per seed,
+  varying the random seed only.  Quantifies optimizer / init
+  epistemic uncertainty.  Produces median ± IQR per JC parameter
+  and three DQV metrics (param spread, surface uncertainty,
+  adequacy concordance).
+- **Sweep** — vary :class:`TrainingConfig` per run via
+  ``config_overrides`` (a list of dicts applied via
+  :func:`dataclasses.replace`).  Useful for hyperparameter
+  comparison; ``EnsembleRunner.print_comparison`` formats the
+  results.
+
+Per-seed pipeline (inside :meth:`_run_single_seed`):
+
+1. Train via :class:`JCPINNTrainer`.
+2. Assess fit quality + JC adequacy via :class:`ModelAssessor`.
+3. Compute Hessian SE via :class:`HessianUncertainty`.
+4. Generate constitutive surface CSVs via :class:`SurfaceGenerator`.
+5. Write per-seed activity TTL + parameter card TTL +
+   training_card.json.
+
+Ensemble-level outputs after all seeds complete:
+
+- ``ensemble_summary/param_spread.csv``
+- ``ensemble_summary/surface_uncertainty.csv``
+- ``ensemble_summary/adequacy_concordance.csv``
+- ``calibration_activity.ttl`` (ensemble activity)
+- ``ensemble_summary/ensemble_card.ttl`` (ensemble parameter card)
+- ``training_card.json`` (ensemble JSON summary)
+
+Cancellation / progress: :class:`EnsembleRunner` accepts a
+``stop_event: threading.Event`` and an
+``on_seed_start: Callable[[int, int, Path], None]`` callback for
+GUI integration.  The ``stop_event`` is checked before each seed
+*and* propagated into each per-seed :class:`JCPINNTrainer` for
+between-epoch cancellation; the callback receives the 1-based
+seed index, total seed count, and the live ``epoch_metrics.csv``
+path so the GUI can poll training progress.
+
+Ontology Terms
+--------------
+Outputs flow through :mod:`dynamat.models.JC_PINN.io.ttl_writer`
+and :mod:`dynamat.models.JC_PINN.io.ensemble_writer`; see those
+modules' docstrings for the URI inventory (``dyn:JCCalibrationActivity``,
+``dyn:EnsembleCalibrationActivity``, ``dyn:JCParameterCard``,
+``dyn:EnsembleParameterCard``, ``dyn:Metric_ParamSpread``,
+``dyn:Metric_SurfaceUncertainty``, ``dyn:Metric_AdequacyConcordance``,
++ the QV BNodes for each JC parameter).
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.core.training` — :class:`JCPINNTrainer`.
+- :mod:`dynamat.models.JC_PINN.assessment.model_assessor`
+- :mod:`dynamat.models.JC_PINN.assessment.uncertainty`
+- :mod:`dynamat.models.JC_PINN.assessment.surfaces`
+- :mod:`dynamat.models.JC_PINN.io.ttl_writer` /
+  :mod:`dynamat.models.JC_PINN.io.ensemble_writer` /
+  :mod:`dynamat.models.JC_PINN.io.json_writer`
+- :mod:`dynamat.models.JC_PINN.ensemble._aggregation` —
+  :func:`aggregate_jc_params` shared helper.
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker`
+  — GUI worker that drives the runner in a background thread.
+
+Public API
+----------
+- :class:`EnsembleConfig`
+- :class:`EnsembleRunner`
+- :class:`EnsembleResult`
+- :class:`SeedResult`
+"""
 
 import csv
-import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 import numpy as np
 
 from ..core.config import TrainingConfig
+from ._aggregation import PARAM_NAMES, aggregate_jc_params
 
 logger = logging.getLogger(__name__)
 
@@ -39,10 +116,10 @@ class EnsembleConfig:
     """
 
     n_seeds: int = 5
-    seeds: Optional[List[int]] = None
-    training_config: Optional[TrainingConfig] = None
-    config_overrides: Optional[List[Dict[str, Any]]] = None
-    labels: Optional[List[str]] = None
+    seeds: list[int] | None = None
+    training_config: TrainingConfig | None = None
+    config_overrides: list[dict[str, Any]] | None = None
+    labels: list[str] | None = None
 
     def __post_init__(self):
         if self.config_overrides:
@@ -66,8 +143,8 @@ class SeedResult:
     seed_index: int           # 1-based
     label: str                # human-readable run label
     training_result: object   # TrainingResult
-    assessment: Dict          # from ModelAssessor.assess()
-    uncertainty: Dict         # from HessianUncertainty.compute()
+    assessment: dict          # from ModelAssessor.assess()
+    uncertainty: dict         # from HessianUncertainty.compute()
     output_dir: Path
     activity_id: str          # "CALIB_{material}_s{index}"
     card_id: str              # "PARAM_{material}_s{index}"
@@ -78,10 +155,10 @@ class SeedResult:
 class EnsembleResult:
     """Aggregated result from all seed runs."""
 
-    seed_results: List[SeedResult]
-    consensus_params: Dict[str, float]     # median {A, B, n, C, m}
-    consensus_se: Dict[str, float]         # Hessian SE from median seed
-    param_iqr: Dict[str, float]            # IQR per param
+    seed_results: list[SeedResult]
+    consensus_params: dict[str, float]     # median {A, B, n, C, m}
+    consensus_se: dict[str, float]         # Hessian SE from median seed
+    param_iqr: dict[str, float]            # IQR per param
     param_spread: float                     # max CV (ParamSpreadMetric)
     surface_uncertainty: float              # median IQR of sigma_hat (MPa)
     adequacy_concordance: float             # fraction agreeing
@@ -351,33 +428,27 @@ class EnsembleRunner:
     # Aggregation
     # ------------------------------------------------------------------
 
-    def _aggregate(self, seed_results: List[SeedResult]) -> EnsembleResult:
-        """Compute consensus parameters and quality metrics."""
-        param_names = ("A", "B", "n", "C", "m")
+    def _aggregate(self, seed_results: list[SeedResult]) -> EnsembleResult:
+        """Compute consensus parameters and quality metrics across seeds.
 
-        # Collect per-param values across seeds
-        param_values = {p: [] for p in param_names}
-        for sr in seed_results:
-            for p in param_names:
-                param_values[p].append(sr.training_result.jc_params[p])
+        Median + IQR + median-seed-index delegate to
+        :func:`_aggregation.aggregate_jc_params`; the param-spread
+        (max coefficient of variation), surface uncertainty, and
+        adequacy concordance are computed locally.
+        """
+        # Per-parameter median + IQR + median-seed selection
+        # (Tier-C A: shared helper consumed by both runner + predictor)
+        per_seed = [sr.training_result.jc_params for sr in seed_results]
+        consensus_params, param_iqr, median_seed_index = aggregate_jc_params(per_seed)
 
-        # Median and IQR per parameter
-        consensus_params = {}
-        param_iqr = {}
+        # Param spread = max coefficient of variation across the 5 JC params
         param_cv = {}
-        for p in param_names:
-            arr = np.array(param_values[p])
-            consensus_params[p] = float(np.median(arr))
-            param_iqr[p] = float(np.percentile(arr, 75) - np.percentile(arr, 25))
+        for p in PARAM_NAMES:
+            arr = np.array([s[p] for s in per_seed])
             std = float(np.std(arr))
             mean = float(np.mean(arr))
             param_cv[p] = std / abs(mean) if abs(mean) > 1e-10 else 0.0
-
-        # Param spread = max CV
         param_spread = max(param_cv.values())
-
-        # Find median seed: minimizes sum |p_i - median_i| / IQR_i
-        median_seed_index = self._find_median_seed(seed_results, consensus_params, param_iqr)
 
         # Consensus SE from median seed
         consensus_se = seed_results[median_seed_index].uncertainty["standard_errors"]
@@ -406,29 +477,7 @@ class EnsembleRunner:
             card_id=card_id,
         )
 
-    @staticmethod
-    def _find_median_seed(
-        seed_results: List[SeedResult],
-        consensus_params: Dict[str, float],
-        param_iqr: Dict[str, float],
-    ) -> int:
-        """Find seed minimizing sum |p_i - median_i| / IQR_i."""
-        param_names = ("A", "B", "n", "C", "m")
-        best_idx = 0
-        best_score = float("inf")
-
-        for idx, sr in enumerate(seed_results):
-            score = 0.0
-            for p in param_names:
-                iqr = param_iqr[p] if param_iqr[p] > 1e-10 else 1.0
-                score += abs(sr.training_result.jc_params[p] - consensus_params[p]) / iqr
-            if score < best_score:
-                best_score = score
-                best_idx = idx
-
-        return best_idx
-
-    def _compute_surface_uncertainty(self, seed_results: List[SeedResult]):
+    def _compute_surface_uncertainty(self, seed_results: list[SeedResult]):
         """Compute median IQR of sigma_hat across seeds on a 50x20 grid at T*=0.
 
         Returns:
@@ -486,7 +535,7 @@ class EnsembleRunner:
         return float(np.median(point_iqr)), grid_data
 
     @staticmethod
-    def _compute_adequacy_concordance(seed_results: List[SeedResult]) -> float:
+    def _compute_adequacy_concordance(seed_results: list[SeedResult]) -> float:
         """Fraction of seeds that agree on adequacy (median rho_r < 0.3)."""
         n_adequate = 0
         for sr in seed_results:
@@ -521,7 +570,6 @@ class EnsembleRunner:
 
     def _write_param_spread_csv(self, result: EnsembleResult, summary_dir: Path):
         """param_spread.csv: param, median, iqr, cv, s1..sN."""
-        param_names = ("A", "B", "n", "C", "m")
         path = summary_dir / "param_spread.csv"
 
         header = ["param", "median", "iqr", "cv"]
@@ -531,7 +579,7 @@ class EnsembleRunner:
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(header)
-            for p in param_names:
+            for p in PARAM_NAMES:
                 row = [
                     p,
                     result.consensus_params[p],
