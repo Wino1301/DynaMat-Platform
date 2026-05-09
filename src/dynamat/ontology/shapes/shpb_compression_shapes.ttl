@@ -32,49 +32,20 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:targetClass dyn:SHPBCompression ;
     rdfs:comment "Validation rules for SHPB compression test instances" ;
 
-    # =========================================================================
-    # REQUIRED FIELDS — Inherited from MechanicalTest
-    # (Duplicated here so validation works on partial graphs without
-    #  needing the full OWL class hierarchy for RDFS inference.)
+    # NOTE: hasTestID / performedOn / hasTestDate / hasUser are NOT
+    # re-declared here. MechanicalTestShape already enforces them, and
+    # InputContract.validate_graph performs subclass-closure inference
+    # before SHACL runs — so any dyn:SHPBCompression instance is also
+    # typed as dyn:MechanicalTest at validation time and inherits the
+    # parent shape's constraints. Re-declaring them produced two
+    # validation results per missing field (each shape's property fires
+    # independently), which inflated the export-time violation report
+    # without adding any validation coverage.
     #
-    # NOTE: performedOn and hasUser use sh:nodeKind sh:IRI instead of
-    # sh:class because their targets (Specimen, User) are validated in
-    # their own contexts.  Using sh:class here would require adding
-    # rdf:type triples to the partial graph, which triggers SpecimenShape
-    # and UserShape on incomplete data.
-    # =========================================================================
-
-    sh:property [
-        sh:path dyn:hasTestID ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:datatype xsd:string ;
-        sh:message "Test ID is required" ;
-        sh:severity sh:Violation ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:performedOn ;
-        sh:nodeKind sh:IRI ;
-        sh:minCount 0 ; sh:maxCount 1 ;
-        sh:message "Test should be performed on a specimen (not required for elastic calibration)" ;
-        sh:severity sh:Warning ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasTestDate ;
-        sh:minCount 1 ; sh:maxCount 1 ;
-        sh:datatype xsd:date ;
-        sh:message "Test date is required" ;
-        sh:severity sh:Violation ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasUser ;
-        sh:nodeKind sh:IRI ;
-        sh:minCount 1 ;
-        sh:message "An operator must be assigned to the test" ;
-        sh:severity sh:Violation ;
-    ] ;
+    # The earlier comment about "validation working on partial graphs
+    # without RDFS inference" is obsolete: subclass closure was added
+    # to InputContract precisely so per-class shape duplication wouldn't
+    # be needed.
 
     # =========================================================================
     # REQUIRED FIELDS — SHPB-specific (Critical for calculations)
