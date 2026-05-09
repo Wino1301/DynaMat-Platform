@@ -388,6 +388,7 @@ class ResultsPage(BaseWizardPage):
 
         try:
             from dynamat.models.JC_PINN.io.ttl_writer import CalibrationTTLWriter
+            writer = CalibrationTTLWriter(self.ontology_manager)
 
             output_path = Path(dir_path)
             material_name = self.state.material_name or "unknown"
@@ -422,7 +423,6 @@ class ResultsPage(BaseWizardPage):
                 "dqv_metrics": [],
             }
 
-            writer = CalibrationTTLWriter()
             writer.write_activity(activity_data, output_path / "calibration_activity.ttl")
             writer.write_parameter_card(card_data, output_path / "parameter_card.ttl")
 

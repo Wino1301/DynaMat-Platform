@@ -18,6 +18,7 @@ def write_outputs(
     diagnostics_result,
     dataset,
     output_dir,
+    ontology_manager,
     config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Path]:
     """Write TTL activity, TTL parameter card, and JSON training card.
@@ -30,6 +31,8 @@ def write_outputs(
         diagnostics_result: DiagnosticsResult from diagnostics.py.
         dataset: CalibrationDataset.
         output_dir: Directory for output files.
+        ontology_manager: OntologyManager — required by the
+            CalibrationTTLWriter for namespace resolution.
         config: Optional calibration config dict (thresholds, windows).
 
     Returns:
@@ -60,7 +63,7 @@ def write_outputs(
         "timestamp": timestamp,
     }
 
-    ttl_writer = CalibrationTTLWriter()
+    ttl_writer = CalibrationTTLWriter(ontology_manager)
     activity_path = output_dir / "calibration_activity.ttl"
     ttl_writer.write_activity(activity_data, activity_path)
 
