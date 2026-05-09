@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from .core.config import TrainingConfig
+from ..core.config import TrainingConfig
 
 logger = logging.getLogger(__name__)
 
@@ -192,12 +192,12 @@ class EnsembleRunner:
                          label: str = None) -> SeedResult:
         """Train, assess, and write outputs for one run."""
         import torch
-        from .core.training import JCPINNTrainer
-        from .assessment.model_assessor import ModelAssessor
-        from .assessment.uncertainty import HessianUncertainty
-        from .assessment.surfaces import SurfaceGenerator
-        from .ttl_writer import CalibrationTTLWriter
-        from .json_writer import TrainingCardWriter
+        from ..core.training import JCPINNTrainer
+        from ..assessment.model_assessor import ModelAssessor
+        from ..assessment.uncertainty import HessianUncertainty
+        from ..assessment.surfaces import SurfaceGenerator
+        from ..ttl_writer import CalibrationTTLWriter
+        from ..json_writer import TrainingCardWriter
 
         cfg = training_config or self.config.training_config
         label = label or f"seed_{seed_index:02d}"
@@ -549,7 +549,7 @@ class EnsembleRunner:
 
     def _write_ensemble_ttl(self, result: EnsembleResult, summary_dir: Path):
         """Write ensemble activity + ensemble parameter card TTL."""
-        from .ensemble_writer import EnsembleTTLWriter
+        from ..ensemble_writer import EnsembleTTLWriter
 
         timestamp = datetime.now().isoformat()
         ttl_writer = EnsembleTTLWriter(self.om)
@@ -597,7 +597,7 @@ class EnsembleRunner:
 
     def _write_ensemble_json(self, result: EnsembleResult):
         """Write ensemble-level training_card.json."""
-        from .json_writer import TrainingCardWriter
+        from ..json_writer import TrainingCardWriter
 
         json_writer = TrainingCardWriter()
         json_writer.write({

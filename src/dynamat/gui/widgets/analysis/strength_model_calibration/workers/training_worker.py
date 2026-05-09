@@ -138,7 +138,7 @@ class TrainingWorker(QThread):
 
     def _run_ensemble(self, device: str) -> Dict[str, Any]:
         """Run ensemble training (N seeds)."""
-        from dynamat.models.JC_PINN.ensemble import EnsembleConfig, EnsembleRunner
+        from dynamat.models.JC_PINN.ensemble.runner import EnsembleConfig, EnsembleRunner
 
         ensemble_config = EnsembleConfig(
             n_seeds=self.ensemble_size,

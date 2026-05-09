@@ -39,17 +39,17 @@ def __getattr__(name):
         "SHPBPredictionResult": ".forward.solver",
         "constitutive_predict": ".forward.solver",
         "shpb_predict": ".forward.solver",
-        # Ensemble
-        "EnsembleConfig": ".ensemble",
-        "EnsembleRunner": ".ensemble",
-        "EnsembleResult": ".ensemble",
-        "SeedResult": ".ensemble",
+        # Ensemble training (multi-seed runner)
+        "EnsembleConfig": ".ensemble.runner",
+        "EnsembleRunner": ".ensemble.runner",
+        "EnsembleResult": ".ensemble.runner",
+        "SeedResult": ".ensemble.runner",
         "EnsembleTTLWriter": ".ensemble_writer",
-        # Ensemble predictor
-        "EnsemblePredictor": ".ensemble_predictor",
-        "EnsemblePrediction": ".ensemble_predictor",
-        "Mode1Curve": ".ensemble_predictor",
-        "Mode2Curve": ".ensemble_predictor",
+        # Ensemble prediction (multi-checkpoint loader + averaging)
+        "EnsemblePredictor": ".ensemble.predictor",
+        "EnsemblePrediction": ".ensemble.predictor",
+        "Mode1Curve": ".ensemble.predictor",
+        "Mode2Curve": ".ensemble.predictor",
     }
     if name in _lazy:
         import importlib
