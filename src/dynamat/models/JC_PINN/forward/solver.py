@@ -1,23 +1,87 @@
 """Forward solver: predict material response at untested conditions.
 
-Level 1 (constitutive_predict): ODE integration of the constitutive response
-    at a prescribed strain-rate profile. No wave mechanics.
+Role
+----
+Two-level forward predictor for a trained JC-PINN
+:class:`SeparableNetwork`:
 
-Level 2 (shpb_predict): Equilibrium-based ODE that simulates an SHPB
-    experiment, including incident/reflected/transmitted pulses.
-    Uses stress-equilibrium assumption (valid for short specimens with many
-    wave transits) rather than impedance matching.
+- **Level 1** (:func:`constitutive_predict`) — ODE integration of the
+  constitutive response at a prescribed strain-rate profile.  No wave
+  mechanics.  Use cases: planning sweeps over rate / temperature,
+  MAT_224 export tables, surface visualization.
+- **Level 2** (:func:`shpb_predict`) — equilibrium-based ODE that
+  simulates an SHPB experiment with incident / reflected /
+  transmitted pulses.  Uses the stress-equilibrium assumption (front
+  ≈ back face force; valid for short specimens with many wave
+  transits) rather than impedance matching.  Use cases: planning a
+  test before running it, post-test comparison against actual
+  recorded pulses.
 
-Pulse source modes:
-    - Planning: :class:`StrikerPulse` (trapezoidal with cosine transitions)
-      generated from striker parameters — for experiment planning.
-    - Measured: :class:`MeasuredPulse` with interpolated incident strain from
-      actual test data — for post-test comparison / validation.
+Pulse source modes (Level 2 only, exactly one required):
+
+- **Planning** — :class:`StrikerPulse` synthesized from striker
+  velocity / length / bar wave speed.
+- **Measured** — :class:`MeasuredPulse` with the actual incident
+  strain time series; the solver builds an interpolator and queries
+  it at every ODE evaluation time.
+
+The ODE uses a positive-compressive convention internally; measured
+data is auto-normalized via ``np.abs`` so callers don't have to think
+about sign convention.
+
+Ontology Terms
+--------------
+None directly — the solver consumes plain dataclasses + a torch
+``Module`` and produces plain numpy arrays in its result dataclasses.
+Downstream consumers (notebooks, MAT_224 exporters,
+:class:`EnsemblePredictor`) write CSV artifacts that may be
+referenced as :class:`dyn:AnalysisFile` instances elsewhere.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.core.network` — :class:`SeparableNetwork`
+  is the trained network passed in; ``forward(eps, edot, Tstar)``
+  invoked at every ODE RHS evaluation.
+- :mod:`dynamat.models.JC_PINN.forward.inputs` — every input
+  dataclass.
+- :mod:`dynamat.models.JC_PINN.forward.checkpoint` — produces the
+  trained network via :func:`load_constitutive_model`.
+- :mod:`dynamat.models.JC_PINN.ensemble.predictor` — primary
+  consumer; calls :func:`constitutive_predict` once per checkpoint
+  per rate for Mode 2 forward predictions.
+- :mod:`dynamat.ontology.qudt` —
+  :class:`QUDTConverter` is the canonical MPa↔Pa unit conversion
+  source; passed in optionally, falls back to a hardcoded ``1e6``
+  factor when None.
+
+Public API
+----------
+- :class:`ConstitutivePredictionResult`
+- :class:`SHPBPredictionResult`
+- :func:`constitutive_predict`
+- :func:`shpb_predict`
+
+Notes
+-----
+**Perf hotspot**: :func:`_query_nn_no_grad` is called inside scipy's
+adaptive-step ODE RHS at every internal evaluation point.  Each call
+builds three single-element CPU tensors and dispatches a
+``no_grad`` forward pass through the network — for a full
+:func:`shpb_predict` integration this is potentially ~10k+ NN
+queries per call.  For the realistic SHPB workloads we run today
+this is acceptable (<10s per integration on CPU), but the obvious
+optimisation paths if it ever becomes a bottleneck are: (a) batch
+multiple ``t_eval`` points and reconstruct a posteriori (loses
+adaptive stepping precision), or (b) pre-tabulate the network on
+a (ε, ε̇, T*) grid and interpolate at RHS evaluation time (trades
+NN-query cost for grid-resolution error).  Flagged here as a
+known optimisation opportunity rather than a bug.
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Optional, Tuple, TYPE_CHECKING, Union
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.integrate import solve_ivp
@@ -37,7 +101,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MPA_TO_PA = 1e6
 
 
-def _resolve_mpa_to_pa(converter: Optional["QUDTConverter"] = None) -> float:
+def _resolve_mpa_to_pa(converter: "QUDTConverter | None" = None) -> float:
     """Resolve MPa-to-Pa factor: QUDT lookup if converter provided, else fallback."""
     if converter is not None:
         return converter.get_conversion_factor('unit:MegaPA', 'unit:PA')
@@ -50,7 +114,28 @@ def _resolve_mpa_to_pa(converter: Optional["QUDTConverter"] = None) -> float:
 
 @dataclass
 class ConstitutivePredictionResult:
-    """Result of a Level 1 constitutive prediction."""
+    """Result of a Level 1 constitutive prediction.
+
+    Attributes
+    ----------
+    time : np.ndarray
+        Evaluation times, seconds, shape ``(n_eval,)``.
+    strain : np.ndarray
+        Strain trajectory, shape ``(n_eval,)``.
+    strain_rate : np.ndarray
+        Strain rate per second, shape ``(n_eval,)``.
+    stress : np.ndarray
+        Stress in MPa, shape ``(n_eval,)``.
+    T_star : np.ndarray
+        Homologous temperature ``T*``, shape ``(n_eval,)``.
+    t_end : float
+        Final integration time (seconds).
+    solve_status : int
+        scipy ``solve_ivp`` status code (``0`` = success).
+    n_evaluations : int
+        Number of RHS evaluations during integration (cost
+        diagnostic).
+    """
 
     time: np.ndarray         # (M,) seconds
     strain: np.ndarray       # (M,)
@@ -64,7 +149,29 @@ class ConstitutivePredictionResult:
 
 @dataclass
 class SHPBPredictionResult:
-    """Result of a Level 2 SHPB prediction."""
+    """Result of a Level 2 SHPB prediction.
+
+    Attributes
+    ----------
+    time, strain, strain_rate, stress, T_star : np.ndarray
+        Same as :class:`ConstitutivePredictionResult` — specimen
+        state through the SHPB integration.
+    incident, reflected, transmitted : np.ndarray
+        Strain pulses on the bars (incident + reflected on the
+        input bar, transmitted on the output bar), shape
+        ``(n_eval,)``.  Sign convention: positive-compressive.
+    impedance_ratio : np.ndarray
+        ``eps_t / eps_i`` (transmission ratio), shape ``(n_eval,)``.
+        ``0.0`` where the incident pulse is too small to divide.
+    t_end : float
+        Final integration time (seconds).
+    pulse_duration : float
+        Total incident pulse duration ``2 L / c``, seconds.
+    solve_status : int
+        scipy ``solve_ivp`` status code.
+    n_evaluations : int
+        Number of RHS evaluations during integration.
+    """
 
     time: np.ndarray
     strain: np.ndarray
@@ -118,33 +225,51 @@ def _build_pulse_interpolator(measured: MeasuredPulse) -> Callable[[float], floa
 
 def constitutive_predict(
     network,
-    strain_rate_profile: Union[float, Callable[[float], float]],
+    strain_rate_profile: float | Callable[[float], float],
     material: MaterialProperties,
-    t_span: Tuple[float, float],
+    t_span: tuple[float, float],
     T0: float = 293.0,
     n_eval: int = 1000,
     device: str = "cpu",
-    converter: Optional["QUDTConverter"] = None,
+    converter: "QUDTConverter | None" = None,
 ) -> ConstitutivePredictionResult:
     """Predict constitutive response at a prescribed strain-rate history.
 
-    Integrates the coupled ODE:
-        d(eps)/dt  = edot(t)
-        dT*/dt = beta * sigma_hat * |edot| / (rho * Cp * dT_melt)
+    Integrates the coupled ODE::
 
-    Args:
-        network: Trained SeparableNetwork (frozen, eval mode).
-        strain_rate_profile: Constant float (/s) or callable t -> edot(t).
-        material: MaterialProperties.
-        t_span: (t_start, t_end) in seconds.
-        T0: Initial temperature in K (default 293 K).
-        n_eval: Number of evaluation points for dense output.
-        device: Torch device string.
-        converter: Optional QUDTConverter for unit lookups. Falls back to
-            hardcoded 1e6 if not provided.
+        dε/dt  = edot(t)
+        dT*/dt = β · σ̂ · |edot| / (ρ · C_p · ΔT_melt)
 
-    Returns:
-        ConstitutivePredictionResult.
+    where σ̂ is the network prediction at ``(ε, |edot|, T*)`` (with
+    optional elastic cap when ``material.elastic_modulus`` is set)
+    and ``ΔT_melt = T_melt − T_room``.
+
+    Parameters
+    ----------
+    network : SeparableNetwork
+        Trained network in eval mode.
+    strain_rate_profile : float or Callable[[float], float]
+        Strain rate per second.  Accepts a constant scalar (constant
+        rate prescribed) or a callable ``t → edot(t)``.
+    material : MaterialProperties
+        Specimen thermal/physical properties.
+    t_span : tuple[float, float]
+        ``(t_start, t_end)`` in seconds.
+    T0 : float, default 293.0
+        Initial absolute temperature in K.
+    n_eval : int, default 1000
+        Number of dense-output evaluation points.
+    device : str, default "cpu"
+        Torch device identifier.
+    converter : QUDTConverter or None, default None
+        QUDT unit converter for the MPa→Pa factor.  When None, falls
+        back to hardcoded ``1e6``.
+
+    Returns
+    -------
+    ConstitutivePredictionResult
+        Trajectory + scipy diagnostics; see the dataclass docstring
+        for attribute breakdown.
     """
     import torch
     device = torch.device(device)
@@ -238,62 +363,89 @@ def shpb_predict(
     bar: BarConfig,
     specimen: SpecimenGeometry,
     material: MaterialProperties,
-    striker_pulse: Optional[StrikerPulse] = None,
-    measured_pulse: Optional[MeasuredPulse] = None,
-    t_span: Optional[Tuple[float, float]] = None,
-    pulse_duration: Optional[float] = None,
+    striker_pulse: StrikerPulse | None = None,
+    measured_pulse: MeasuredPulse | None = None,
+    t_span: tuple[float, float] | None = None,
+    pulse_duration: float | None = None,
     n_eval: int = 1000,
     device: str = "cpu",
-    converter: Optional["QUDTConverter"] = None,
+    converter: "QUDTConverter | None" = None,
 ) -> SHPBPredictionResult:
     """Predict SHPB experiment via equilibrium-based ODE.
 
-    Uses stress equilibrium (front-face force = back-face force) rather than
-    impedance matching.  Valid for short specimens with many wave transits,
-    which is the standard regime for SHPB compression tests.
+    Uses stress equilibrium (front-face force ≈ back-face force)
+    rather than impedance matching.  Valid for short specimens with
+    many wave transits — the standard regime for SHPB compression
+    tests.
 
     Two pulse-source modes (exactly one must be provided):
 
-    **Planning mode**: pass a :class:`StrikerPulse` built from striker
-    velocity, length, and bar wave speed.
-
-    **Measured mode**: pass a :class:`MeasuredPulse` with the actual
-    incident strain time series from test data.
+    - **Planning** — pass :class:`StrikerPulse` built from striker
+      velocity, length, and bar wave speed.
+    - **Measured** — pass :class:`MeasuredPulse` with the actual
+      incident strain time series from test data.
 
     The ODE uses a **positive-compressive convention** internally.
-    Measured pulse data is converted automatically (via ``abs``).
+    Measured pulse data is auto-normalized via ``np.abs`` so the
+    sign convention used in the experimental data doesn't matter.
 
-    Integrates:
-        eps_i(t)  = incident pulse (StrikerPulse or measured)
-        sigma     = NN(eps, edot, T*)  (constitutive model)
-        eps_t     = sigma × A_s / (E_bar × A_bar)   (force balance on output bar)
-        eps_r     = eps_t − eps_i                     (equilibrium: eps_i + eps_r = eps_t)
-        edot      = 2 c_bar / L_s × (eps_i − eps_t)  (1-wave strain rate)
-        d(eps)/dt = edot
-        dT*/dt    = beta × sigma × edot / (rho × Cp × DT_melt)
+    Integrates::
 
-    Args:
-        network: Trained SeparableNetwork.
-        bar: BarConfig.
-        specimen: SpecimenGeometry.
-        material: MaterialProperties.
-        striker_pulse: StrikerPulse for planning mode.
-        measured_pulse: MeasuredPulse for post-test comparison.
-        t_span: Optional (t_start, t_end). Overrides auto-computation.
-        pulse_duration: Pulse duration in seconds (``2L/c``). When
-            ``t_span`` is None, integration runs ``(0, pulse_duration)``.
-            Defaults to ``StrikerPulse.duration`` for planning mode.
-            For measured mode, pass the known ``2L/c`` from the test to
-            avoid integrating through noisy unloading tails.
-        n_eval: Number of evaluation points.
-        device: Torch device string.
-        converter: Optional QUDTConverter for unit lookups.
+        ε_i(t)  = incident pulse (StrikerPulse callable or interpolated)
+        σ̂      = NN(ε, edot, T*)
+        ε_t     = σ̂ · A_s / (E_bar · A_bar)            (output-bar force balance)
+        ε_r     = ε_t − ε_i                             (equilibrium)
+        edot    = 2 c_bar / L_s · (ε_i − ε_t)           (1-wave strain rate)
+        dε/dt   = edot
+        dT*/dt  = β · σ̂ · edot / (ρ · C_p · ΔT_melt)
 
-    Returns:
-        SHPBPredictionResult.
+    Loading is declared finished when ``edot ≤ 0`` after meaningful
+    loading (``ε > 1e-4``) — the solver short-circuits the RHS to
+    zero from that point so it strides quickly to ``t_end`` without
+    chattering at the ``edot = 0`` boundary.
 
-    Raises:
-        ValueError: If neither or both pulse sources are provided.
+    Parameters
+    ----------
+    network : SeparableNetwork
+        Trained network in eval mode.
+    bar : BarConfig
+        SHPB bar configuration.
+    specimen : SpecimenGeometry
+        Specimen height + cross-section.
+    material : MaterialProperties
+        Specimen thermal/physical properties.
+    striker_pulse : StrikerPulse or None
+        Use for planning mode.  Mutually exclusive with
+        ``measured_pulse``.
+    measured_pulse : MeasuredPulse or None
+        Use for post-test mode.  Mutually exclusive with
+        ``striker_pulse``.
+    t_span : tuple[float, float] or None, default None
+        Optional ``(t_start, t_end)``.  Overrides auto-computation
+        from the pulse source.
+    pulse_duration : float or None, default None
+        Pulse duration in seconds (``2 L / c``).  When ``t_span``
+        is None, integration runs ``(0, pulse_duration)``.  Defaults
+        to ``StrikerPulse.duration`` for planning mode.  For measured
+        mode, pass the known ``2 L / c`` from the test to avoid
+        integrating through noisy unloading tails.
+    n_eval : int, default 1000
+        Number of dense-output evaluation points.
+    device : str, default "cpu"
+        Torch device identifier.
+    converter : QUDTConverter or None, default None
+        QUDT unit converter for the MPa→Pa factor.  When None, falls
+        back to hardcoded ``1e6``.
+
+    Returns
+    -------
+    SHPBPredictionResult
+        Specimen state + reconstructed bar pulses + scipy diagnostics.
+
+    Raises
+    ------
+    ValueError
+        If neither or both pulse sources are provided.
     """
     import torch
 
