@@ -1,4 +1,29 @@
-"""EMA loss normalizer for multi-objective training."""
+"""EMA loss normalizer for multi-objective JC-PINN training.
+
+Role
+----
+Equalizes loss-term magnitudes across the five JC-PINN losses (data,
+physics, jc_direct, phys_off, bound) by dividing each by its running
+exponential moving average.  Without normalization, losses with
+naturally-larger raw values would dominate the gradient signal even
+when their relative importance (set by the lambda schedule in
+:mod:`dynamat.models.JC_PINN.core.training`) is small.
+
+Ontology Terms
+--------------
+None — pure-numeric utility consumed only by the trainer.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.core.training` — sole consumer; calls
+  :meth:`EMANormalizer.normalize` once per loss term per epoch.
+- :mod:`dynamat.models.JC_PINN.core.losses` — produces the raw loss
+  tensors that flow through this normalizer.
+
+Public API
+----------
+- :class:`EMANormalizer`
+"""
 
 import torch
 
@@ -6,12 +31,34 @@ import torch
 class EMANormalizer:
     """Exponential Moving Average normalizer for loss balancing.
 
-    Each loss is divided by its running EMA to equalize magnitudes.
-    EMA starts at 1.0 and updates with ``torch.no_grad()``.
+    Each loss is divided by its running EMA so that all normalized
+    losses carry roughly the same magnitude regardless of their raw
+    scale.  EMAs start at 1.0 and update under :func:`torch.no_grad`
+    so the running average itself does not contribute to gradients.
 
-    Args:
-        n_losses: Number of loss terms to track.
-        alpha: EMA smoothing factor (0 = no update, 1 = instant).
+    Parameters
+    ----------
+    n_losses : int, default 4
+        Number of loss terms to track.  The trainer uses 5 (data,
+        physics-on, jc_direct, physics-off, bound).
+    alpha : float, default 0.01
+        EMA smoothing factor in ``(0, 1]``.  ``0`` disables updates
+        (EMA frozen at initial value); ``1`` makes the EMA equal to
+        the latest raw value (no smoothing).  Trainer default is
+        ``0.01`` (≈100-epoch effective window).
+
+    Attributes
+    ----------
+    alpha : float
+        Stored smoothing factor.
+    ema : list[float]
+        Per-loss running averages, length ``n_losses``.
+
+    Notes
+    -----
+    A small constant ``1e-8`` is added to the EMA in the denominator
+    of :meth:`normalize` to guard against division by zero in the
+    pathological case of a loss term being identically zero.
     """
 
     def __init__(self, n_losses: int = 4, alpha: float = 0.01):
@@ -21,18 +68,33 @@ class EMANormalizer:
     def normalize(self, loss_idx: int, loss_val: torch.Tensor) -> torch.Tensor:
         """Normalize a loss by its EMA and update the running average.
 
-        Args:
-            loss_idx: Index of this loss term.
-            loss_val: Raw loss tensor (scalar).
+        Parameters
+        ----------
+        loss_idx : int
+            Index of this loss term in ``self.ema``.
+        loss_val : torch.Tensor
+            Raw scalar loss tensor (must be 0-d or have a single
+            element so ``.item()`` works).
 
-        Returns:
-            Normalized loss tensor.
+        Returns
+        -------
+        torch.Tensor
+            Normalized loss tensor (raw value divided by current EMA);
+            still differentiable, since only the EMA update path is
+            wrapped in ``torch.no_grad``.
         """
         raw = loss_val.detach().item()
         with torch.no_grad():
             self.ema[loss_idx] = (1.0 - self.alpha) * self.ema[loss_idx] + self.alpha * raw
         return loss_val / (self.ema[loss_idx] + 1e-8)
 
-    def get_emas(self):
-        """Return current EMA values."""
+    def get_emas(self) -> list[float]:
+        """Return a copy of the current EMA values.
+
+        Returns
+        -------
+        list[float]
+            Snapshot of ``self.ema`` (defensive copy — caller mutation
+            does not affect internal state).
+        """
         return list(self.ema)
