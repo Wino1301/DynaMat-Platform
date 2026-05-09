@@ -56,30 +56,29 @@ Public API
 
 Notes
 -----
-Lines ~829.  Mixed concerns by design (training is fundamentally
-stateful pipeline code — data prep produces 12+ instance attributes
-consumed by the train loop and collocation samplers).  Reader-friendly
-substructure:
+Mixed concerns by design — training is fundamentally stateful pipeline
+code; ``_prepare_data`` produces 12+ instance attributes consumed by
+the train loop and collocation samplers.  Reader-friendly substructure:
 
-- ``__init__`` (~70 L) — model + optimizer + EMA + logger + hooks.
-- :meth:`train` (~230 L) — main loop.
-- ``_get_phase`` / ``_get_lambdas`` / ``_get_lr`` / ``_get_jc_lr`` (~50 L)
-  — phase / lambda / LR scheduling helpers (target of Tier-C **F2**:
-  these will move to module-scope pure functions in ``_schedules.py``
-  during the next commit).
-- ``_prepare_data`` / ``_sample_on_trajectory`` / ``_sample_off_trajectory``
-  (~150 L) — data prep + collocation sampling.
+- ``__init__`` — model + optimizer + EMA + logger + hooks.
+- :meth:`train` — main loop.
+- ``_get_phase`` / ``_get_lambdas`` / ``_get_lr`` / ``_get_jc_lr`` —
+  thin delegators to the pure-function curriculum schedules in
+  :mod:`_schedules`.
+- ``_prepare_data`` / ``_sample_on_trajectory`` /
+  ``_sample_off_trajectory`` — data prep + collocation sampling.
 - ``_save_checkpoint`` / ``_check_convergence`` — checkpointing +
-  convergence.
-- ``_grad_norm`` / ``_grad_max`` / ``_per_layer_grad_norms`` /
-  ``_compute_diagnostic_gradients`` / network-health helpers (~120 L)
-  — gradient + activation diagnostics (target of Tier-C **F2**:
-  ``_grad_norm`` / ``_grad_max`` / ``_per_layer_grad_norms`` move to
-  ``_grad_utils.py``; the rest stay here).
+  convergence test.
+- ``_compute_diagnostic_gradients`` + network-health helpers
+  (``_snapshot_weight_norms`` / ``_build_health_rows``) — diagnostic
+  gradient decomposition + per-layer activation/weight health rows.
+- ``_grad_norm`` / ``_grad_max`` / ``_per_layer_grad_norms`` —
+  delegators to :mod:`_grad_utils`.
 
-The deeper refactor (extract data prep, convergence, full diagnostics
-class) — option F3 in the doc-pass plan — is deferred as it touches
-the data-layout contract and warrants a separate validation pass.
+A deeper refactor that extracts data prep + collocation + diagnostics
+into separate modules (and turns the trainer into pure orchestration)
+is plausible but warrants a separate validation pass — it changes the
+data-layout contract and the trainer's instance-state surface.
 """
 
 import logging
@@ -212,9 +211,8 @@ class JCPINNTrainer:
 
     Cancellation: pass a :class:`threading.Event` as ``stop_event`` to
     the constructor; the train loop polls ``stop_event.is_set()``
-    between epochs and breaks cleanly when set.  Decision 9 of the
-    doc pass replaced an earlier private-attribute monkey-patch
-    convention with this explicit constructor argument.
+    between epochs and breaks cleanly when set, returning a partial
+    :class:`TrainingResult`.
     """
 
     def __init__(self, dataset, config: TrainingConfig, output_dir,
@@ -277,10 +275,10 @@ class JCPINNTrainer:
         # Logger
         self.logger = TrainingLogger(self.output_dir)
 
-        # Activation hooks for network health (Gap #3)
+        # Activation hooks for network health
         self.network.register_activation_hooks()
 
-        # Snapshot of weight norms for update-ratio computation (Gap #3)
+        # Snapshot of weight norms for update-ratio computation
         self._prev_weight_norms = self._snapshot_weight_norms()
 
         # Convergence tracking
@@ -917,7 +915,7 @@ class JCPINNTrainer:
         return result
 
     # ------------------------------------------------------------------
-    # Network health utilities (Gap #3)
+    # Network health utilities
     # ------------------------------------------------------------------
 
     def _snapshot_weight_norms(self) -> dict[int, float]:

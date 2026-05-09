@@ -28,7 +28,7 @@ Public API
 - :func:`per_layer_grad_norms`
 """
 
-from typing import Iterable
+from collections.abc import Iterable
 
 import torch.nn as nn
 
