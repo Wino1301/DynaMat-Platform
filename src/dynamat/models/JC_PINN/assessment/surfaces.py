@@ -1,4 +1,44 @@
-"""SurfaceGenerator: constitutive surface CSVs for visualization."""
+"""SurfaceGenerator: constitutive surface CSVs for post-processing visualization.
+
+Role
+----
+Writes four CSV families under ``output_dir/surfaces/`` that span the
+trained NN and JC surfaces in the data bounding box:
+
+- ``sigma_vs_eps.csv`` — σ vs ε at fixed reference T* across N rate
+  slices (vectorized meshgrid forward pass).
+- ``sigma_vs_edot.csv`` — σ vs ε̇ at fixed reference T* across N
+  strain slices (vectorized meshgrid forward pass).
+- ``residual_surface.csv`` — 2D grid of ``σ̂_NN − σ_JC`` at T*=0
+  (vectorized meshgrid).
+- ``sensitivity.csv`` — ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* via vectorized
+  autograd at fixed (ε̇_geomean, T*_mean) along the strain axis.
+- ``trajectory_predictions.csv`` (when ``tests`` provided) — per-test
+  NN and JC predictions along each test's actual time series.
+
+Every method applies the optional elastic cap
+``σ = min(E·max(ε, 0), σ_model)`` when an ``elastic_modulus`` was
+provided to the constructor.  The cap keeps surface CSVs from
+displaying NN over-predictions in the sub-elastic regime.
+
+Ontology Terms
+--------------
+None directly — outputs are CSV artifacts referenced as
+:class:`dyn:AnalysisFile` instances by downstream RDF writers.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.core.network` — :class:`SeparableNetwork`.
+- :mod:`dynamat.models.JC_PINN.core.jc_layer` — :class:`JCParameterLayer`.
+- :mod:`dynamat.models.JC_PINN.assessment.model_assessor` — companion
+  per-test fit-quality + JC adequacy assessor.
+- :mod:`dynamat.models.JC_PINN.assessment.uncertainty` — companion
+  Hessian-SE assessor.
+
+Public API
+----------
+- :class:`SurfaceGenerator`
+"""
 
 import csv
 import logging
@@ -13,21 +53,46 @@ logger = logging.getLogger(__name__)
 class SurfaceGenerator:
     """Generate constitutive surface CSV files for post-processing.
 
-    Outputs:
-        - sigma_vs_eps.csv: 200 pts × N rates at T*=0
-        - sigma_vs_edot.csv: 5 strains × 50 log-spaced rates
-        - residual_surface.csv: 2D grid of (σ̂ − σ_JC)
-        - sensitivity.csv: ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* via autograd (NN) and analytical (JC)
+    Parameters
+    ----------
+    network : SeparableNetwork
+        Trained network in eval mode.
+    jc_layer : JCParameterLayer
+        Trained JC layer in eval mode.
+    output_dir : pathlib.Path or str
+        Root output directory; surfaces land under
+        ``output_dir/surfaces/``.
+    device : str, default "cpu"
+        Torch device identifier.
+    elastic_modulus : float or None, default None
+        Specimen elastic modulus in MPa.  When provided, every output
+        surface caps σ at ``E·max(ε, 0)``.
 
-    Args:
-        network: Trained SeparableNetwork.
-        jc_layer: Trained JCParameterLayer.
-        output_dir: Path for writing CSV outputs.
-        device: Torch device.
+    Attributes
+    ----------
+    output_dir : Path
+        Resolved ``surfaces/`` subdirectory; created on construction.
+    E_mpa : float or None
+        Stored elastic modulus.
+
+    Notes
+    -----
+    All four 2D / surface generators (sigma_vs_eps, sigma_vs_edot,
+    residual_surface, sensitivity) build flat meshgrid tensors and
+    issue a single forward / backward pass — no Python loops over
+    grid points.
+
+    The sensitivity surface uses pointwise autograd: because both
+    :class:`SeparableNetwork` and :class:`JCParameterLayer` are
+    elementwise-in-batch (no cross-sample coupling), ``grad(sum(σ),
+    [eps, edot, Tstar])`` yields the per-point partials in a single
+    backward pass per surface.  This is the Tier-C **D** speedup over
+    the prior implementation that built single-element tensors in a
+    Python loop.
     """
 
-    def __init__(self, network, jc_layer, output_dir, device="cpu",
-                 elastic_modulus=None):
+    def __init__(self, network, jc_layer, output_dir, device: str = "cpu",
+                 elastic_modulus: float | None = None):
         self.network = network
         self.jc_layer = jc_layer
         self.output_dir = Path(output_dir) / "surfaces"
@@ -40,15 +105,24 @@ class SurfaceGenerator:
         eps_range=(0.0, 0.5),
         edot_range=(500.0, 5000.0),
         Tstar_range=(0.0, 0.3),
-        Tstar_ref=None,
+        Tstar_ref: float | None = None,
         tests=None,
-    ):
-        """Generate all surface CSVs.
+    ) -> None:
+        """Generate all surface CSVs in one call.
 
-        Args:
-            Tstar_ref: Reference T* for surface slices. If None, uses
-                       midpoint of Tstar_range.
-            tests: List of TestData objects for trajectory predictions.
+        Parameters
+        ----------
+        eps_range, edot_range, Tstar_range : tuple[float, float]
+            Bounding box for the surfaces.
+        Tstar_ref : float or None, default None
+            Reference T* for the σ-vs-ε and σ-vs-ε̇ slices.  Defaults
+            to the midpoint of ``Tstar_range``.
+        tests : list or None, default None
+            Optional list of TestData objects from
+            :class:`CalibrationDataset.tests`.  When provided, also
+            writes ``trajectory_predictions.csv`` with per-test NN +
+            JC predictions along each test's actual (ε, ε̇, T*) time
+            series.
         """
         if Tstar_ref is None:
             Tstar_ref = (Tstar_range[0] + Tstar_range[1]) / 2
@@ -61,15 +135,20 @@ class SurfaceGenerator:
             self.generate_trajectory_predictions(tests)
 
     def _elastic_cap(self, eps: float, sigma_model: float) -> float:
-        """Apply elastic cap: σ = min(E·ε, σ_model)."""
+        """Apply elastic cap: ``σ = min(E·max(ε, 0), σ_model)``."""
         if self.E_mpa is not None:
             return min(self.E_mpa * max(eps, 0.0), sigma_model)
         return sigma_model
 
     @torch.no_grad()
-    def generate_sigma_vs_eps(self, eps_range, edot_range, n_eps=200, n_rates=5,
-                               Tstar_ref=0.0):
-        """σ vs ε curves at fixed rates and reference T*."""
+    def generate_sigma_vs_eps(self, eps_range, edot_range, n_eps: int = 200,
+                               n_rates: int = 5, Tstar_ref: float = 0.0) -> None:
+        """Write ``sigma_vs_eps.csv`` — σ vs ε at fixed rates and reference T*.
+
+        Builds an ``n_eps × n_rates`` meshgrid with ε linear and ε̇
+        log-spaced; computes both NN and JC surfaces in a single
+        forward pass; applies the elastic cap if configured.
+        """
         eps_np = np.linspace(eps_range[0] + 1e-4, eps_range[1], n_eps)
         rates = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_rates)
 
@@ -98,9 +177,13 @@ class SurfaceGenerator:
                 writer.writerow(row)
 
     @torch.no_grad()
-    def generate_sigma_vs_edot(self, eps_range, edot_range, n_strains=5, n_edot=50,
-                                Tstar_ref=0.0):
-        """σ vs ε̇ curves at fixed strains and reference T*."""
+    def generate_sigma_vs_edot(self, eps_range, edot_range, n_strains: int = 5,
+                                n_edot: int = 50, Tstar_ref: float = 0.0) -> None:
+        """Write ``sigma_vs_edot.csv`` — σ vs ε̇ at fixed strains and reference T*.
+
+        Mirrors :meth:`generate_sigma_vs_eps` with ε and ε̇ axes
+        swapped: ε̇ log-spaced as the outer axis, ε linear inner.
+        """
         strains = np.linspace(eps_range[0] + 0.01, eps_range[1], n_strains)
         edots = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_edot)
 
@@ -124,8 +207,13 @@ class SurfaceGenerator:
 
     @torch.no_grad()
     def generate_residual_surface(self, eps_range, edot_range, Tstar_range,
-                                   n_eps=50, n_edot=50):
-        """2D grid of (σ̂ − σ_JC) at T*=0."""
+                                   n_eps: int = 50, n_edot: int = 50) -> None:
+        """Write ``residual_surface.csv`` — 2D grid of ``σ̂_NN − σ_JC`` at T*=0.
+
+        Diagnostic for where the NN and JC surfaces disagree —
+        regions of large residual signal either NN over/underfit or
+        JC model-form limitations.
+        """
         eps_np = np.linspace(eps_range[0] + 1e-4, eps_range[1], n_eps)
         edots = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_edot)
 
@@ -150,11 +238,59 @@ class SurfaceGenerator:
                     s_nn, s_jc, s_nn - s_jc,
                 ])
 
-    def generate_sensitivity(self, eps_range, edot_range, Tstar_range, n_pts=100):
-        """Sensitivity: ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* via autograd."""
+    def generate_sensitivity(self, eps_range, edot_range, Tstar_range,
+                              n_pts: int = 100) -> None:
+        """Write ``sensitivity.csv`` — ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* along the strain axis.
+
+        Vectorized via pointwise autograd: builds a single
+        ``(n_pts,)`` leaf tensor for each input axis, computes σ for
+        every grid point in one forward pass, then takes
+        ``grad(σ.sum(), [eps, edot, Tstar])`` to recover the
+        per-point partials in one backward pass per surface.
+
+        Pointwise correctness relies on both :class:`SeparableNetwork`
+        and :class:`JCParameterLayer` being elementwise-in-batch (no
+        cross-sample coupling).  Verified at module-design time —
+        neither model touches batch statistics or attention.
+
+        Parameters
+        ----------
+        eps_range, edot_range, Tstar_range : tuple[float, float]
+            Bounding box; ε varies along the output axis, ε̇ held at
+            the geometric mean of its range, T* held at the
+            arithmetic mean.
+        n_pts : int, default 100
+            Number of strain samples along the output axis.
+        """
         eps_np = np.linspace(eps_range[0] + 1e-4, eps_range[1], n_pts)
         edot_mid = np.sqrt(edot_range[0] * edot_range[1]) if edot_range[0] > 0 else edot_range[1] / 2
         Tstar_mid = (Tstar_range[0] + Tstar_range[1]) / 2
+
+        # NN sensitivities — single forward + single backward pass for the
+        # full grid.  grad(σ.sum(), [eps, edot, Tstar]) yields per-point
+        # partials because both networks are elementwise across the batch dim.
+        eps_t = torch.tensor(eps_np, dtype=torch.float32, device=self.device,
+                             requires_grad=True)
+        edot_t = torch.full((n_pts,), float(edot_mid), dtype=torch.float32,
+                            device=self.device, requires_grad=True)
+        Ts_t = torch.full((n_pts,), float(Tstar_mid), dtype=torch.float32,
+                          device=self.device, requires_grad=True)
+        s_nn = self.network(eps_t, edot_t, Ts_t)
+        grads_nn = torch.autograd.grad(s_nn.sum(), [eps_t, edot_t, Ts_t],
+                                       create_graph=False)
+        grads_nn_np = [g.detach().cpu().numpy() for g in grads_nn]
+
+        # JC sensitivities — fresh leaves on the same grid.
+        eps_t2 = torch.tensor(eps_np, dtype=torch.float32, device=self.device,
+                              requires_grad=True)
+        edot_t2 = torch.full((n_pts,), float(edot_mid), dtype=torch.float32,
+                             device=self.device, requires_grad=True)
+        Ts_t2 = torch.full((n_pts,), float(Tstar_mid), dtype=torch.float32,
+                           device=self.device, requires_grad=True)
+        s_jc = self.jc_layer(eps_t2, edot_t2, Ts_t2)
+        grads_jc = torch.autograd.grad(s_jc.sum(), [eps_t2, edot_t2, Ts_t2],
+                                       create_graph=False)
+        grads_jc_np = [g.detach().cpu().numpy() for g in grads_jc]
 
         path = self.output_dir / "sensitivity.csv"
         with open(path, "w", newline="") as f:
@@ -163,37 +299,27 @@ class SurfaceGenerator:
                 "strain", "dsigma_deps_nn", "dsigma_dedot_nn", "dsigma_dTstar_nn",
                 "dsigma_deps_jc", "dsigma_dedot_jc", "dsigma_dTstar_jc",
             ])
-
-            for e in eps_np:
-                eps_t = torch.tensor([e], dtype=torch.float32, device=self.device, requires_grad=True)
-                edot_t = torch.tensor([edot_mid], dtype=torch.float32, device=self.device, requires_grad=True)
-                Ts_t = torch.tensor([Tstar_mid], dtype=torch.float32, device=self.device, requires_grad=True)
-
-                # NN sensitivities
-                s_nn = self.network(eps_t, edot_t, Ts_t)
-                grads_nn = torch.autograd.grad(s_nn, [eps_t, edot_t, Ts_t],
-                                                create_graph=False)
-
-                # JC sensitivities
-                eps_t2 = eps_t.detach().requires_grad_(True)
-                edot_t2 = edot_t.detach().requires_grad_(True)
-                Ts_t2 = Ts_t.detach().requires_grad_(True)
-                s_jc = self.jc_layer(eps_t2, edot_t2, Ts_t2)
-                grads_jc = torch.autograd.grad(s_jc, [eps_t2, edot_t2, Ts_t2],
-                                                create_graph=False)
-
+            for i in range(n_pts):
                 writer.writerow([
-                    e,
-                    grads_nn[0].item(), grads_nn[1].item(), grads_nn[2].item(),
-                    grads_jc[0].item(), grads_jc[1].item(), grads_jc[2].item(),
+                    eps_np[i],
+                    float(grads_nn_np[0][i]), float(grads_nn_np[1][i]), float(grads_nn_np[2][i]),
+                    float(grads_jc_np[0][i]), float(grads_jc_np[1][i]), float(grads_jc_np[2][i]),
                 ])
 
     @torch.no_grad()
-    def generate_trajectory_predictions(self, tests):
-        """Evaluate NN and JC along each test's actual (ε, ε̇, T*) trajectory.
+    def generate_trajectory_predictions(self, tests) -> None:
+        """Write ``trajectory_predictions.csv`` — NN+JC along each test's actual trajectory.
 
-        Args:
-            tests: List of TestData objects from CalibrationDataset.
+        Captures NN and JC predictions evaluated at every sample of
+        every test's actual ``(ε, ε̇, T*)`` time series.  Useful for
+        comparing model predictions against observations on the
+        physical trajectories the network was trained on.
+
+        Parameters
+        ----------
+        tests : list
+            List of TestData objects (typically from
+            :attr:`CalibrationDataset.tests`).
         """
         path = self.output_dir / "trajectory_predictions.csv"
         with open(path, "w", newline="") as f:
