@@ -86,9 +86,8 @@ class SurfaceGenerator:
     :class:`SeparableNetwork` and :class:`JCParameterLayer` are
     elementwise-in-batch (no cross-sample coupling), ``grad(sum(σ),
     [eps, edot, Tstar])`` yields the per-point partials in a single
-    backward pass per surface.  This is the Tier-C **D** speedup over
-    the prior implementation that built single-element tensors in a
-    Python loop.
+    backward pass per surface — O(2) backward passes total regardless
+    of grid size.
     """
 
     def __init__(self, network, jc_layer, output_dir, device: str = "cpu",
