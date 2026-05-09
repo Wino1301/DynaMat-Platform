@@ -24,23 +24,42 @@
 
 dyn:EntityShape a sh:NodeShape ;
     sh:targetClass dyn:Entity ;
+    # rdfs:label / dyn:hasDescription / dyn:hasName accept BOTH xsd:string
+    # (plain) and rdf:langString (language-tagged) literals.  Catalog
+    # individuals across class_individuals/ use the language-tagged form
+    # (e.g. dyn:hasName "Zeiss Axio Observer 7"@en) and the previous
+    # sh:datatype xsd:string clause flagged every one of them as a SHACL
+    # violation whenever the wizard merged a referenced individual into
+    # its data graph (common when adding rdf:type hints on gauges /
+    # SeriesType / Material instances to satisfy sh:class constraints).
+    # See FAIR data principles: language-tagged labels are interoperable
+    # (Interoperability/Reusability), and SHACL provides sh:or for this.
     sh:property [
         sh:path rdfs:label ;
-        sh:datatype xsd:string ;
+        sh:or (
+            [ sh:datatype xsd:string ]
+            [ sh:datatype rdf:langString ]
+        ) ;
         sh:maxCount 1 ;
         sh:name "Label" ;
         sh:description "Human-readable label for the entity (using standard rdfs:label)" ;
     ] ;
     sh:property [
         sh:path dyn:hasDescription ;
-        sh:datatype xsd:string ;
+        sh:or (
+            [ sh:datatype xsd:string ]
+            [ sh:datatype rdf:langString ]
+        ) ;
         sh:maxCount 1 ;
         sh:name "Description" ;
         sh:description "Detailed description of the entity" ;
     ] ;
     sh:property [
         sh:path dyn:hasName ;
-        sh:datatype xsd:string ;
+        sh:or (
+            [ sh:datatype xsd:string ]
+            [ sh:datatype rdf:langString ]
+        ) ;
         sh:maxCount 1 ;
         sh:name "Name" ;
         sh:description "Primary name or identifier for the entity" ;
@@ -147,7 +166,10 @@ dyn:UserShape a sh:NodeShape ;
     # added to a user_class.ttl file if needed.
     sh:property [
         sh:path dyn:hasName ;
-        sh:datatype xsd:string ;
+        sh:or (
+            [ sh:datatype xsd:string ]
+            [ sh:datatype rdf:langString ]
+        ) ;
         sh:maxCount 1 ;
         sh:name "Name" ;
         sh:description "Name of the user" ;

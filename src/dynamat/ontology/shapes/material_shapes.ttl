@@ -282,7 +282,13 @@ dyn:MaterialShape a sh:NodeShape ;
     # Data Properties - Notes and Metadata
     sh:property [
         sh:path dyn:hasDescription ;
-        sh:datatype xsd:string ;
+        # Accept plain xsd:string and language-tagged rdf:langString —
+        # catalog Material individuals use "...@en" form. See core_shapes.ttl
+        # EntityShape comment for the full rationale.
+        sh:or (
+            [ sh:datatype xsd:string ]
+            [ sh:datatype rdf:langString ]
+        ) ;
         sh:maxCount 1 ;
         sh:name "Description" ;
         sh:description "Additional description or notes about the material" ;

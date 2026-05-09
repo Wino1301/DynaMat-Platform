@@ -334,10 +334,15 @@ dyn:MaterialModelShape a sh:NodeShape ;
 dyn:SoftwareModelShape a sh:NodeShape ;
     sh:targetClass dyn:SoftwareModel ;
     
-    # Basic software information (from base InformationObject)
+    # Basic software information (from base InformationObject).
+    # Name / Description allow plain xsd:string and language-tagged
+    # rdf:langString (catalog convention; see core_shapes.ttl EntityShape).
     sh:property [
         sh:path dyn:hasName ;
-        sh:datatype xsd:string ;
+        sh:or (
+            [ sh:datatype xsd:string ]
+            [ sh:datatype rdf:langString ]
+        ) ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Software Name" ;
@@ -345,7 +350,7 @@ dyn:SoftwareModelShape a sh:NodeShape ;
         sh:group "SoftwareInfo" ;
         sh:order 1 ;
     ] ;
-    
+
     sh:property [
         sh:path dyn:hasVersion ;
         sh:datatype xsd:string ;
@@ -355,10 +360,13 @@ dyn:SoftwareModelShape a sh:NodeShape ;
         sh:group "SoftwareInfo" ;
         sh:order 2 ;
     ] ;
-    
+
     sh:property [
         sh:path dyn:hasDescription ;
-        sh:datatype xsd:string ;
+        sh:or (
+            [ sh:datatype xsd:string ]
+            [ sh:datatype rdf:langString ]
+        ) ;
         sh:maxCount 1 ;
         sh:name "Description" ;
         sh:description "Description of software configuration" ;
