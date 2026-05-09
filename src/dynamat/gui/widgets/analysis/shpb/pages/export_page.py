@@ -784,6 +784,35 @@ class ExportPage(BaseSHPBPage):
                         f"with TC={tc_metric.value:.4f}"
                     )
 
+            # Diagnostic: dump every (subject, predicate) pair in `final`
+            # carrying > 1 distinct object — the SHACL maxCount-1 violations
+            # in the recent export block were caused by silent data-side
+            # duplicates whose source was not statically traceable. With
+            # this log line a single failed export reveals the second
+            # writer for every property. Logged at INFO so it lands in the
+            # standard run log; cheap because final is at most a few k
+            # triples.
+            from collections import defaultdict
+            _by_sp: dict[tuple, set] = defaultdict(set)
+            for s, p, o in final:
+                _by_sp[(s, p)].add(o)
+            _dups = [(s, p, vs) for (s, p), vs in _by_sp.items() if len(vs) > 1]
+            if _dups:
+                self.logger.info(
+                    "[export-dup-scan] %d (subject, predicate) pairs in final "
+                    "carry > 1 distinct object — these are the SHACL maxCount-1 "
+                    "candidates. Subjects/predicates listed below; values trimmed.",
+                    len(_dups),
+                )
+                for s, p, vs in _dups:
+                    # Only show local names + value count; full URIs are noisy.
+                    s_local = str(s).rsplit('#', 1)[-1].rsplit('/', 1)[-1]
+                    p_local = str(p).rsplit('#', 1)[-1].rsplit('/', 1)[-1]
+                    self.logger.info(
+                        "[export-dup-scan]   %s -> %s   (%d values)",
+                        s_local, p_local, len(vs),
+                    )
+
             # Final SHACL validation
             # Note: rdf:type triples for ontology-defined individuals are added
             # by InstanceWriter for sh:class validation; stripped after validation.
