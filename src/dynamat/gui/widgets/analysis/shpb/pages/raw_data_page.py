@@ -489,7 +489,7 @@ class RawDataPage(BaseSHPBPage):
             }
 
             # Load ontology-driven series metadata
-            from .....mechanical.shpb.io.series_config import get_series_metadata
+            from dynamat.mechanical.shpb.io.series_config import get_series_metadata
             series_metadata = get_series_metadata(self.ontology_manager)
 
             for key, col_name in self.state.column_mapping.items():

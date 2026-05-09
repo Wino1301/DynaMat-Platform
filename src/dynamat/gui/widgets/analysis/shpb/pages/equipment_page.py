@@ -445,7 +445,7 @@ class EquipmentPage(BaseSHPBPage):
                        Defaults to today if not provided.
         """
         from datetime import date as date_cls
-        from .....config import config
+        from dynamat.config import config
 
         if not test_date:
             test_date = date_cls.today().strftime('%Y%m%d')

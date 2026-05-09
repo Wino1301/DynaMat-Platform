@@ -655,7 +655,7 @@ class ExportPage(BaseSHPBPage):
             # Measured wave speed — elastic tests only (raw signal timing)
             if self.state.is_elastic:
                 try:
-                    from .....mechanical.shpb.core.pulse_characteristics import (
+                    from dynamat.mechanical.shpb.core.pulse_characteristics import (
                         calculate_measured_wave_speed,
                     )
 
@@ -801,7 +801,7 @@ class ExportPage(BaseSHPBPage):
 
             # ── Consensus trigger (non-blocking, post-write) ─────────────
             try:
-                from .....ontology.consensus import ConsensusRunner
+                from dynamat.ontology.consensus import ConsensusRunner
                 runner = ConsensusRunner(self.ontology_manager)
 
                 bar_material = (self.state.equipment_properties or {}).get(

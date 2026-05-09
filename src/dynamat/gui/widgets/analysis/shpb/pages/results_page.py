@@ -520,8 +520,8 @@ class ResultsPage(BaseSHPBPage):
                 # Elastic tests: reduced signal-quality metrics
                 self.set_status("Evaluating elastic signal-quality metrics...")
 
-                from .....mechanical.shpb.metrics import evaluate_elastic
-                from .....mechanical.shpb.metrics.bridge import metrics_result_to_form_data
+                from dynamat.mechanical.shpb.metrics import evaluate_elastic
+                from dynamat.mechanical.shpb.metrics.bridge import metrics_result_to_form_data
 
                 _to_si = self.ontology_manager.domain_queries.convert_property_to_si
 
@@ -542,7 +542,7 @@ class ResultsPage(BaseSHPBPage):
                 # DAQ metadata
                 daq = getattr(self.state, 'daq_config', None) or {}
                 inc_daq = daq.get('incident', {})
-                from .....ontology.query import extract_numeric_value as _env
+                from dynamat.ontology.query import extract_numeric_value as _env
                 adc_fs = _env(inc_daq.get('adc_full_scale'))
                 adc_bits_raw = inc_daq.get('adc_bits')
                 adc_bits = int(adc_bits_raw) if adc_bits_raw is not None else None
@@ -582,8 +582,8 @@ class ResultsPage(BaseSHPBPage):
                 # Standard test: full 29 metrics across 8 stages
                 self.set_status("Evaluating contextual validity metrics...")
 
-                from .....mechanical.shpb.metrics import evaluate_all
-                from .....mechanical.shpb.metrics.bridge import (
+                from dynamat.mechanical.shpb.metrics import evaluate_all
+                from dynamat.mechanical.shpb.metrics.bridge import (
                     extract_metrics_inputs, metrics_result_to_form_data
                 )
 
