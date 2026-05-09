@@ -194,9 +194,9 @@ class EnsembleRunner:
         self.om = ontology_manager
         self.device = device
 
-        # Cancellation + progress callback (Decision 9 / Tier-C C).
-        # Replaces a previous monkey-patch convention where the GUI
-        # worker overrode ``_run_single_seed`` to inject these.
+        # Cancellation + per-seed progress callback (checked between
+        # seeds in `_run_sequential` and propagated into each per-seed
+        # JCPINNTrainer for between-epoch cancellation).
         self.stop_event = stop_event
         self.on_seed_start = on_seed_start
 
@@ -437,7 +437,7 @@ class EnsembleRunner:
         adequacy concordance are computed locally.
         """
         # Per-parameter median + IQR + median-seed selection
-        # (Tier-C A: shared helper consumed by both runner + predictor)
+        # (shared helper consumed by both runner and predictor)
         per_seed = [sr.training_result.jc_params for sr in seed_results]
         consensus_params, param_iqr, median_seed_index = aggregate_jc_params(per_seed)
 

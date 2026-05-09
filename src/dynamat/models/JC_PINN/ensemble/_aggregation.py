@@ -2,11 +2,11 @@
 
 Role
 ----
-Pure-function module extracted from :mod:`runner` and :mod:`predictor`
-(Tier-C **A**).  Both consumers compute the same median + IQR per JC
-parameter across N seeds and the same "median seed" selection.
-Centralising here removes ~30 lines of duplicate logic and makes the
-aggregation algorithm a single audit point.
+Pure-function aggregation primitives consumed by both :mod:`runner`
+and :mod:`predictor`: median + IQR per JC parameter across N seeds,
+plus the canonical "median seed" selection (the seed whose parameter
+vector has the smallest IQR-weighted L1 distance from the per-param
+median).  Single audit point for the aggregation algorithm.
 
 Median seed = ``argmin_i Σ_p |p_i − median_p| / max(iqr_p, 1.0)`` —
 the seed whose JC parameter vector has the smallest IQR-weighted

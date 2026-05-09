@@ -247,8 +247,8 @@ class EnsemblePredictor:
         """Extract JC params from all seeds, compute median + IQR + median-seed.
 
         Delegates aggregation to
-        :func:`._aggregation.aggregate_jc_params` (Tier-C **A**;
-        shared with :class:`EnsembleRunner`).
+        :func:`._aggregation.aggregate_jc_params` (shared with
+        :class:`EnsembleRunner`).
 
         Returns
         -------
