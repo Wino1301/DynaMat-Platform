@@ -84,6 +84,7 @@ the data-layout contract and warrants a separate validation pass.
 
 import logging
 import math
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -179,6 +180,10 @@ class JCPINNTrainer:
         Reproducibility seed for ``torch.manual_seed`` and
         ``numpy.random.seed``.  If ``None``, falls back to
         ``config.seed``.
+    stop_event : threading.Event or None, default None
+        Optional cancellation hook.  When set (e.g. by the GUI worker
+        on a stop button), the train loop breaks cleanly at the next
+        epoch boundary and ``train()`` returns the partial result.
 
     Attributes
     ----------
@@ -205,21 +210,22 @@ class JCPINNTrainer:
     (no momentum by default) on JC avoids buffer explosion under the
     noisy collocation gradients.
 
-    Cancellation: the trainer exposes a ``_should_stop`` callable that
-    the GUI's :class:`TrainingWorker` overrides to inject a
-    ``threading.Event`` check between epochs.  This monkey-patch
-    interface is the target of Decision 9 / Tier-C **C** in the doc
-    pass — a future commit replaces it with an explicit
-    ``stop_event: threading.Event | None`` constructor argument.
+    Cancellation: pass a :class:`threading.Event` as ``stop_event`` to
+    the constructor; the train loop polls ``stop_event.is_set()``
+    between epochs and breaks cleanly when set.  Decision 9 of the
+    doc pass replaced an earlier private-attribute monkey-patch
+    convention with this explicit constructor argument.
     """
 
     def __init__(self, dataset, config: TrainingConfig, output_dir,
-                 device="cpu", seed=None):
+                 device="cpu", seed=None,
+                 stop_event: threading.Event | None = None):
         self.dataset = dataset
         self.cfg = config
         self.output_dir = Path(output_dir)
         self.device = torch.device(device)
         self.seed = seed if seed is not None else config.seed
+        self.stop_event = stop_event
 
         # Set seeds
         torch.manual_seed(self.seed)
@@ -282,15 +288,15 @@ class JCPINNTrainer:
         self._best_data_loss = float("inf")
         self._best_phys_loss = float("inf")
 
-        # Overridable stop hook — GUI sets this to check threading.Event
-        self._should_stop = lambda: False
+        # `self.stop_event` set in the body above from the constructor arg.
+        # The train() loop polls `self.stop_event.is_set()` between epochs.
 
     def train(self) -> TrainingResult:
         """Run the full training loop.
 
-        Iterates ``cfg.max_epochs`` times, checking ``_should_stop`` at
-        the top of each iteration so the GUI worker can request early
-        termination.  Per epoch:
+        Iterates ``cfg.max_epochs`` times, checking ``self.stop_event``
+        at the top of each iteration so the GUI worker can request
+        early termination.  Per epoch:
 
         1. Determine current phase + lambda + LR schedules.
         2. Optionally resample collocation points (per ``cfg`` interval).
@@ -315,7 +321,7 @@ class JCPINNTrainer:
         convergence_epoch = None
 
         for epoch in range(self.cfg.max_epochs):
-            if self._should_stop():
+            if self.stop_event is not None and self.stop_event.is_set():
                 logger.info(f"Training stopped by user at epoch {epoch}")
                 break
 

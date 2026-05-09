@@ -78,11 +78,12 @@ class TrainingWorker(QThread):
 
         self.seed_started.emit(1, 1)
 
-        # Train
+        # Train — stop_event arg is the explicit cancellation hook
+        # (Decision 9 / Tier-C C of the JC-PINN doc pass).
         trainer = JCPINNTrainer(
             self.dataset, self.training_config, self.output_dir, device,
+            stop_event=self.stop_requested,
         )
-        trainer._should_stop = lambda: self.stop_requested.is_set()
         self.active_csv_path = trainer.logger.logs_dir / "epoch_metrics.csv"
         training_result = trainer.train()
 
@@ -145,25 +146,21 @@ class TrainingWorker(QThread):
             training_config=self.training_config,
         )
 
+        # Per-seed progress callback: emit the GUI signal + track the
+        # active CSV path for live polling.  Replaces a previous
+        # monkey-patch on `runner._run_single_seed` (Decision 9 of the
+        # JC-PINN doc pass — the runner now exposes both `stop_event`
+        # and `on_seed_start` as explicit constructor arguments).
+        def _on_seed_start(seed_idx, total, csv_path):
+            self.seed_started.emit(seed_idx, total)
+            self.active_csv_path = csv_path
+
         runner = EnsembleRunner(
             self.dataset, ensemble_config, self.output_dir,
             ontology_manager=self._om, device=device,
+            stop_event=self.stop_requested,
+            on_seed_start=_on_seed_start,
         )
-
-        # Inject stop check: the runner calls _run_single_seed for each seed.
-        # We track seed progress via the seed_started signal.
-        original_run_seed = runner._run_single_seed
-
-        def instrumented_run_seed(seed_idx, seed, label, cfg, *args, **kwargs):
-            if self.stop_requested.is_set():
-                raise InterruptedError("Stop requested by user")
-            self.seed_started.emit(seed_idx, self.ensemble_size)
-            # Update active CSV path for this seed
-            seed_dir = self.output_dir / label
-            self.active_csv_path = seed_dir / "logs" / "epoch_metrics.csv"
-            return original_run_seed(seed_idx, seed, label, cfg, *args, **kwargs)
-
-        runner._run_single_seed = instrumented_run_seed
 
         ensemble_result = runner.run()
 

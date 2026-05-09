@@ -3,11 +3,12 @@
 import csv
 import json
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 
@@ -106,13 +107,21 @@ class EnsembleRunner:
     """
 
     def __init__(self, dataset, config: EnsembleConfig, output_dir,
-                 ontology_manager=None, device="cpu"):
+                 ontology_manager=None, device="cpu",
+                 stop_event: threading.Event | None = None,
+                 on_seed_start: Callable[[int, int, Path], None] | None = None):
         self.dataset = dataset
         self.config = config
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.om = ontology_manager
         self.device = device
+
+        # Cancellation + progress callback (Decision 9 / Tier-C C).
+        # Replaces a previous monkey-patch convention where the GUI
+        # worker overrode ``_run_single_seed`` to inject these.
+        self.stop_event = stop_event
+        self.on_seed_start = on_seed_start
 
         # Material name for IDs
         self._mat_name = dataset.material_name.replace(" ", "").replace("-", "")
@@ -158,6 +167,19 @@ class EnsembleRunner:
         for i, seed in enumerate(self.config.seeds[:n_runs]):
             seed_index = i + 1
             label = self.config.labels[i]
+
+            # Cancellation check before starting each seed
+            if self.stop_event is not None and self.stop_event.is_set():
+                logger.info(
+                    f"Ensemble stopped by user before seed {seed_index}/{n_runs}"
+                )
+                break
+
+            # Progress callback (GUI uses this to emit seed_started signal
+            # and update its live-CSV-watch path)
+            if self.on_seed_start is not None:
+                csv_path = self.output_dir / label / "logs" / "epoch_metrics.csv"
+                self.on_seed_start(seed_index, n_runs, csv_path)
 
             # Per-run config override (sweep mode)
             if self.config.config_overrides:
@@ -213,6 +235,7 @@ class EnsembleRunner:
         # 1. Train
         trainer = JCPINNTrainer(
             self.dataset, cfg, seed_dir, self.device, seed=seed,
+            stop_event=self.stop_event,
         )
         training_result = trainer.train()
 
