@@ -1,30 +1,71 @@
 """Ensemble predictor: load N trained checkpoints and produce averaged predictions.
 
-Given a CalibrationDataset and a list of seed checkpoint directories, this module:
+Role
+----
+Multi-checkpoint inference / aggregation companion to
+:class:`EnsembleRunner`.  Where the runner *trains* N seeds end-to-end,
+the predictor *loads* N already-trained checkpoints from disk and
+produces ensemble-averaged predictions.  Two modes:
 
-1. Loads each seed's network + JC layer from disk.
-2. Extracts JC parameters → median (consensus) and IQR.
-3. Mode 1 (aggregate curve): evaluates each seed's NN along every test trajectory,
-   interpolates onto a common strain grid, then takes the pointwise median across
-   seeds.  This mirrors Section 5 of the evaluation notebook.
-4. Mode 2 (rate-indexed table): runs ``constitutive_predict`` at each prescribed
-   constant strain rate with adiabatic heating, then takes the pointwise median
-   across seeds.  This mirrors Section 8 and produces MAT_224 Table 1.
+- **Mode 1 — aggregate trajectory curve**: each seed's network is
+  evaluated along every test's actual ``(ε, ε̇, T*)`` trajectory,
+  interpolated onto a common strain grid, then pointwise-median'd
+  across seeds.  Captures NN behavior under the experimental
+  trajectories the seeds were trained on.
+- **Mode 2 — rate-indexed forward table**: each seed runs
+  :func:`constitutive_predict` at each prescribed constant strain
+  rate (with adiabatic heating); pointwise-median'd across seeds.
+  Produces MAT_224 Table 1 — the LS-DYNA-consumable load-curve
+  table.
 
-All outputs are exported as CSV files.
+JC parameter aggregation (median ± IQR + median seed selection) is
+shared with :class:`EnsembleRunner` via :mod:`._aggregation`.
+
+Outputs (CSV under ``output_dir``):
+
+- ``jc_params_ensemble.csv`` — per-parameter median + IQR + per-seed values.
+- ``mode1_aggregate.csv`` — aggregate trajectory curve.
+- ``mat224/load_curve_<rate>s.csv`` — per-rate Mode 2 curves.
+- ``mat224/mat224_table1_ensemble.csv`` — combined MAT_224 table.
+
+Ontology Terms
+--------------
+None directly — outputs are CSV artifacts.  The MAT_224 table is the
+LS-DYNA solver-consumable form; downstream RDF emission of the
+ensemble parameter card is handled by :class:`EnsembleRunner` via
+:mod:`io.ensemble_writer`.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.forward.checkpoint` —
+  :func:`load_constitutive_model` reconstructs each seed's models.
+- :mod:`dynamat.models.JC_PINN.forward.solver` —
+  :func:`constitutive_predict` drives the Mode 2 forward predictions.
+- :mod:`dynamat.models.JC_PINN.forward.inputs` —
+  :func:`material_from_dataset` (via ``forward.checkpoint``)
+  adapts dataset → :class:`MaterialProperties`.
+- :mod:`dynamat.models.JC_PINN.ensemble._aggregation` —
+  :func:`aggregate_jc_params` shared with :class:`EnsembleRunner`.
+
+Public API
+----------
+- :class:`EnsemblePredictor`
+- :class:`EnsemblePrediction`
+- :class:`Mode1Curve`
+- :class:`Mode2Curve`
 """
 
 import csv
 import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy.interpolate import interp1d
 
 from ..core.config import TrainingConfig
+from ._aggregation import aggregate_jc_params
 
 logger = logging.getLogger(__name__)
 
@@ -60,16 +101,16 @@ class EnsemblePrediction:
     """Complete ensemble prediction output."""
 
     # JC parameters
-    jc_params_median: Dict[str, float]
-    jc_params_iqr: Dict[str, float]
-    per_seed_params: List[Dict[str, float]]
+    jc_params_median: dict[str, float]
+    jc_params_iqr: dict[str, float]
+    per_seed_params: list[dict[str, float]]
 
     # Mode 1: aggregate curve
     mode1: Mode1Curve
 
     # Mode 2: rate-indexed table
-    mode2: Dict[int, Mode2Curve]        # rate → curve
-    prediction_rates: List[int]
+    mode2: dict[int, Mode2Curve]        # rate → curve
+    prediction_rates: list[int]
 
     # Metadata
     n_seeds: int
@@ -96,8 +137,8 @@ class EnsemblePredictor:
     def __init__(
         self,
         dataset,
-        checkpoint_dirs: List[Path],
-        config: Optional[TrainingConfig] = None,
+        checkpoint_dirs: list[Path],
+        config: TrainingConfig | None = None,
         device: str = "cpu",
         checkpoint_name: str = "checkpoint_final.pt",
     ):
@@ -108,7 +149,7 @@ class EnsemblePredictor:
         self.checkpoint_name = checkpoint_name
 
         # Loaded on first call to predict()
-        self._models: List[Tuple] = []   # [(network, jc_layer), ...]
+        self._models: list[tuple] = []   # [(network, jc_layer), ...]
 
     # ------------------------------------------------------------------
     # Public API
@@ -203,33 +244,19 @@ class EnsemblePredictor:
     # ------------------------------------------------------------------
 
     def _extract_jc_params(self):
-        """Extract JC params from all seeds, compute median and IQR.
+        """Extract JC params from all seeds, compute median + IQR + median-seed.
 
-        Returns:
-            (median_dict, iqr_dict, per_seed_list, median_seed_index)
+        Delegates aggregation to
+        :func:`._aggregation.aggregate_jc_params` (Tier-C **A**;
+        shared with :class:`EnsembleRunner`).
+
+        Returns
+        -------
+        tuple[dict[str, float], dict[str, float], list[dict[str, float]], int]
+            ``(median, iqr, per_seed_params, median_seed_index)``.
         """
-        param_names = ("A", "B", "n", "C", "m")
         per_seed = [jc.get_params() for _, jc in self._models]
-
-        values = {p: np.array([s[p] for s in per_seed]) for p in param_names}
-
-        median = {p: float(np.median(values[p])) for p in param_names}
-        iqr = {
-            p: float(np.percentile(values[p], 75) - np.percentile(values[p], 25))
-            for p in param_names
-        }
-
-        # Find median seed (min normalised L1 distance)
-        best_idx, best_score = 0, float("inf")
-        for idx, params in enumerate(per_seed):
-            score = sum(
-                abs(params[p] - median[p]) / max(iqr[p], 1e-10)
-                for p in param_names
-            )
-            if score < best_score:
-                best_score = score
-                best_idx = idx
-
+        median, iqr, best_idx = aggregate_jc_params(per_seed)
         return median, iqr, per_seed, best_idx
 
     # ------------------------------------------------------------------
@@ -309,7 +336,7 @@ class EnsemblePredictor:
     # Mode 2: rate-indexed forward predictions
     # ------------------------------------------------------------------
 
-    def _auto_detect_rates(self, rate_step: int) -> List[int]:
+    def _auto_detect_rates(self, rate_step: int) -> list[int]:
         """Determine prediction rates from dataset, rounded to rate_step grid."""
         test_mean_rates = np.array([
             np.mean(np.abs(t.strain_rate[t.w_point > 0]))
@@ -327,11 +354,11 @@ class EnsemblePredictor:
 
     def _predict_mode2(
         self,
-        rates: List[int],
+        rates: list[int],
         target_strain: float = 2.0,
         T0: float = 293.0,
         n_eval: int = 1000,
-    ) -> Dict[int, Mode2Curve]:
+    ) -> dict[int, Mode2Curve]:
         """Run constitutive_predict at each rate for all seeds, then median."""
         from ..forward.solver import constitutive_predict
         from ..forward.checkpoint import material_from_dataset
