@@ -535,7 +535,7 @@ class SpecimenFormWidget(QWidget):
                 self.current_specimen_uri = data.get('uri')
 
                 # Update status
-                specimen_id = data.get(f'{DYN_NS}hasSpecimenID', 'Unknown')
+                specimen_id = data.get(f'{ns.DYN}hasSpecimenID', 'Unknown')
                 self.status_label.setText(f"Loaded specimen: {specimen_id}")
                 self.logger.info(f"Loaded existing specimen: {specimen_id}")
             else:
