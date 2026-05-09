@@ -40,6 +40,7 @@ Related Modules
 from __future__ import annotations
 
 import logging
+from datetime import date, datetime
 from typing import Any, Dict, List, Union
 
 from PyQt6.QtWidgets import (
@@ -720,13 +721,32 @@ class FormDataHandler:
             return False
 
     def _set_date_edit_value(self, widget: QDateEdit, value: Any) -> bool:
-        """Parse an ISO-8601 ``yyyy-MM-dd`` string and apply it."""
+        """Apply *value* to *widget* — accepts ISO string, ``datetime.date``,
+        ``datetime.datetime``, or :class:`QDate`.
+
+        ``test_ttl_loader._python_value`` returns ``datetime.date`` /
+        ``datetime`` objects (from ``Literal.toPython()`` on xsd:date /
+        xsd:dateTime literals); the previous string-only branch silently
+        dropped those payloads, leaving the widget at today's default and
+        any user edits to the loaded test came on top of an unintentional
+        baseline. Multi-shape support keeps the loader-extract roundtrip
+        symmetric across persistence boundaries.
+        """
         try:
-            if isinstance(value, str):
-                date = QDate.fromString(value, "yyyy-MM-dd")
-                if date.isValid():
-                    widget.setDate(date)
-                    return True
+            qdate: QDate | None = None
+            if isinstance(value, QDate):
+                qdate = value
+            elif isinstance(value, datetime):
+                qdate = QDate(value.year, value.month, value.day)
+            elif isinstance(value, date):
+                qdate = QDate(value.year, value.month, value.day)
+            elif isinstance(value, str):
+                qdate = QDate.fromString(value, "yyyy-MM-dd")
+                if not qdate.isValid():
+                    qdate = QDate.fromString(value, Qt.DateFormat.ISODate)
+            if qdate is not None and qdate.isValid():
+                widget.setDate(qdate)
+                return True
             return False
         except Exception:
             return False
