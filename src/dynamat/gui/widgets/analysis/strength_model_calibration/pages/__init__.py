@@ -1,7 +1,13 @@
-"""JC-PINN Calibration Wizard pages."""
+"""JC-PINN Calibration Wizard pages (4-page workflow)."""
 
-from .data_selection_page import DataSelectionPage
+from .dqv_setup_page import DQVSetupPage
+from .dataset_exploration_page import DatasetExplorationPage
 from .training_config_page import TrainingConfigPage
-from .results_page import ResultsPage
+from .evaluation_page import EvaluationPage
 
-__all__ = ["DataSelectionPage", "TrainingConfigPage", "ResultsPage"]
+__all__ = [
+    "DQVSetupPage",
+    "DatasetExplorationPage",
+    "TrainingConfigPage",
+    "EvaluationPage",
+]

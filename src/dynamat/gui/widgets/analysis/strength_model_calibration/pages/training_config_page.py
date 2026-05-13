@@ -318,17 +318,17 @@ class TrainingConfigPage(BaseWizardPage):
                 )
                 self._log_display.appendPlainText(line)
 
-                # Update progress bar
+                # Update progress bar.  Pull max_epochs from the live
+                # TrainingConfig the worker is using; falls back to the
+                # dataclass factory default when training_config isn't yet
+                # populated (e.g. polling fires before _on_start_training
+                # finished assigning state.training_config).
                 try:
                     ep = int(epoch)
-                    max_ep = self.state.dataset.tests[0].stress.shape[0] if self.state.dataset else 5000
-                    # Use max_epochs from config
-                    from_form = self.state.pinn_form_data or {}
-                    max_epochs_val = from_form.get(f"{DYN_NS}hasMaxEpochs", 5000)
-                    try:
-                        max_ep = int(max_epochs_val)
-                    except (ValueError, TypeError):
-                        max_ep = 5000
+                    max_ep = getattr(self.state.training_config, "max_epochs", None)
+                    if max_ep is None:
+                        from dynamat.models.JC_PINN.core.config import TrainingConfig
+                        max_ep = TrainingConfig().max_epochs
                     self.show_progress(indeterminate=False, value=ep, maximum=max_ep)
                     self._epoch_label.setText(f"Epoch {ep}/{max_ep} — Phase {phase}")
                 except (ValueError, TypeError):
@@ -393,7 +393,23 @@ class TrainingConfigPage(BaseWizardPage):
     # ==================== CONFIG BUILDING ====================
 
     def _build_training_config(self):
-        """Build a TrainingConfig from PINN form data."""
+        """Dispatch by method to build the right config dataclass from form data.
+
+        PINN → :class:`TrainingConfig` from ``state.pinn_form_data``;
+        SimplifiedFit → :class:`JCFitConfig` from ``state.simplified_form_data``.
+
+        The hardcoded fallback values below duplicate the dataclass
+        factory defaults — Tier-C 7 of the doc-pass commit will replace
+        them with a single schema-driven assignment using the same
+        ``gui:hasFieldName`` annotations the writer consumes.
+        """
+        method_uri = self._method_combo.currentData()
+        if method_uri == METHOD_SIMPLIFIED_FIT:
+            return self._build_simplified_fit_config()
+        return self._build_pinn_training_config()
+
+    def _build_pinn_training_config(self):
+        """Build a :class:`TrainingConfig` from PINN form data."""
         from dynamat.models.JC_PINN.core.config import TrainingConfig
 
         form_data = self.state.pinn_form_data or {}
@@ -456,6 +472,50 @@ class TrainingConfigPage(BaseWizardPage):
             random_jc_init=_get("hasRandomJCInit", False, bool),
             seed=_get("hasSeed", 42, int),
             log_interval=_get("hasLogInterval", 100, int),
+        )
+
+    def _build_simplified_fit_config(self):
+        """Build a :class:`JCFitConfig` from SimplifiedFit form data.
+
+        The 5 SimplifiedFitHyperparameterConfig ontology properties shadow
+        ``JCFitConfig`` fields via ``gui:hasFieldName`` (Tier-C E close-out
+        commit ``bf6c4f9`` on 2026-05-13).  ``lm`` is intentionally excluded
+        from the ontology's ``gui:hasValidValues`` because scipy rejects it
+        with bounds — the writer + dataclass agree on ``trf`` / ``dogbox``
+        only.
+        """
+        from dynamat.models.JC_fit.core.fit import JCFitConfig
+
+        form_data = self.state.simplified_form_data or {}
+
+        def _get_float(prop_name, default):
+            val = form_data.get(f"{DYN_NS}{prop_name}")
+            if val is None or val == "":
+                return default
+            try:
+                return float(val)
+            except (ValueError, TypeError):
+                return default
+
+        def _get_int_or_none(prop_name):
+            val = form_data.get(f"{DYN_NS}{prop_name}")
+            if val is None or val == "":
+                return None
+            try:
+                return int(val)
+            except (ValueError, TypeError):
+                return None
+
+        def _get_method(prop_name, default="trf"):
+            val = form_data.get(f"{DYN_NS}{prop_name}")
+            return str(val) if val else default
+
+        return JCFitConfig(
+            method=_get_method("hasOptimizerMethod", "trf"),
+            ftol=_get_float("hasFTol", 1e-8),
+            xtol=_get_float("hasXTol", 1e-8),
+            gtol=_get_float("hasGTol", 1e-8),
+            max_nfev=_get_int_or_none("hasMaxFunctionEvaluations"),
         )
 
     # ==================== LIFECYCLE ====================

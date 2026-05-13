@@ -13,7 +13,8 @@ MATERIAL_URI = f"{DYN_NS}Material"
 METHOD_PINN = f"{DYN_NS}PINN"
 METHOD_SIMPLIFIED_FIT = f"{DYN_NS}SimplifiedFit"
 
-# Page IDs
-PAGE_DATA_SELECTION = 0
-PAGE_TRAINING_CONFIG = 1
-PAGE_RESULTS = 2
+# Page IDs (4-page wizard: DQV setup → dataset exploration → training → evaluation)
+PAGE_DQV_SETUP = 0
+PAGE_DATASET_EXPLORATION = 1
+PAGE_TRAINING_CONFIG = 2
+PAGE_EVALUATION = 3

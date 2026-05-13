@@ -15,18 +15,35 @@ from ..constants import DYN_NS
 class CalibrationState:
     """Shared state for the JC-PINN Calibration Wizard.
 
-    Organized by wizard page to match the 3-page workflow.
+    Organized by wizard page to match the 4-page workflow
+    (DQV setup → dataset exploration → training → evaluation).
     """
 
-    # ==================== PAGE 1: Data Selection ====================
+    # ==================== PAGE 1: DQV Setup ====================
+    # Material + manufacturing filter selections persisted so Back
+    # navigation from Page 2 keeps the user's gate configuration.
     material_uri: Optional[str] = None
     material_name: Optional[str] = None
+    selected_method_uris: List[str] = field(default_factory=list)
+
+    # DQV gate criteria built from MetricGateWidget + AssessmentGateWidget
+    # on Page 1; consumed by the data-loader worker called from Page 2.
+    quality_measurement_criteria: Optional[Dict[str, Any]] = None
+    quality_assessment_criteria: Optional[Dict[str, Any]] = None
+    batch_uris: Optional[List[str]] = None
+
+    # CalibrationConfig form data (4 BNode properties: science-window
+    # bounds + FBC sigmoid scalars).  Auto-built via CustomizableFormBuilder
+    # on Page 1; consumed by the writer's _write_calibration_config at
+    # export time.
     calibration_config_form_data: Optional[Dict[str, Any]] = None
 
-    # CalibrationDataset from CalibrationExperimentLoader.load()
+    # ==================== PAGE 2: Dataset Exploration ====================
+    # CalibrationDataset from CalibrationExperimentLoader.load(), populated
+    # by the data-loader worker after the user clicks Load Data.
     dataset: Optional[Any] = None
 
-    # ==================== PAGE 2: Training Configuration ====================
+    # ==================== PAGE 3: Training Configuration ====================
     method_uri: Optional[str] = None  # full URI: dyn:PINN or dyn:SimplifiedFit
 
     # Ensemble settings
@@ -38,7 +55,8 @@ class CalibrationState:
     simplified_form_data: Optional[Dict[str, Any]] = None
 
     # ==================== Training Results (populated by worker) ====================
-    # TrainingConfig used for the run (for TTL serialization)
+    # TrainingConfig (PINN) or JCFitConfig (SimplifiedFit) used for the run
+    # (for TTL serialization via the writer's method-dispatch).
     training_config: Optional[Any] = None
     # Single-seed: TrainingResult; Ensemble: EnsembleResult
     training_result: Optional[Any] = None
@@ -46,7 +64,7 @@ class CalibrationState:
     uncertainty: Optional[Dict] = None      # from HessianUncertainty.compute()
     output_dir: Optional[Path] = None       # training output directory
 
-    # ==================== PAGE 3: Results & Export ====================
+    # ==================== PAGE 4: Evaluation & Export ====================
     exported_file_path: Optional[Path] = None
 
     # ==================== Cumulative SHACL Validation ====================

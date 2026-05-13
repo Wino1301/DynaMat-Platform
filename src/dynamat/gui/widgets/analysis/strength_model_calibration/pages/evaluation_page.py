@@ -1,8 +1,13 @@
-"""Results Page — Parameter card, assessment metrics, visualizations, export.
+"""Evaluation Page — Parameter card, assessment metrics, visualizations, export.
 
-Page 3 (final) of the JC-PINN Calibration Wizard. Displays fitted JC
+Page 4 (final) of the JC-PINN Calibration Wizard. Displays fitted JC
 parameters, quality metrics, and visualization tabs. Exports results
-as TTL via CalibrationTTLWriter.
+through the shared :mod:`dynamat.models.calibration_io` writers.
+
+Renamed from ``results_page.py`` in the 4-page split (Commit A of the
+strength-model calibration refactor); the bespoke TTL emission in
+:meth:`EvaluationPage._on_save_card` is replaced by a unified-writer
+call in the next commit (Commit B — export rewrite).
 """
 
 import csv
@@ -28,20 +33,20 @@ JC_PARAM_NAMES = ["A", "B", "n", "C", "m"]
 JC_PARAM_UNITS = ["MPa", "MPa", "—", "—", "—"]
 
 
-class ResultsPage(BaseWizardPage):
-    """Model performance and results page.
+class EvaluationPage(BaseWizardPage):
+    """Model evaluation + export page.
 
     Features:
     - JC parameter card (values, SE, sigmoid, identifiability)
     - Per-test assessment table (RMSE, CCC, adequacy)
     - Visualization tabs: stress-strain, surfaces, residuals, convergence, ensemble
-    - Export button for TTL output
+    - Export button for TTL + JSON output (bespoke today; rewritten in Commit B)
     """
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
 
-        self.setTitle("Calibration Results")
+        self.setTitle("Evaluation")
         self.setSubTitle("Review fitted parameters, quality metrics, and save results.")
 
         self._param_table: Optional[QTableWidget] = None

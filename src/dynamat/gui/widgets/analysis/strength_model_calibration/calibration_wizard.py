@@ -1,9 +1,13 @@
 """JC-PINN Calibration Wizard — Main container for constitutive model calibration.
 
-A 3-page QWizard following the SHPB Analysis Wizard pattern:
-  1. Data Selection — material, quality gates, experiment loading
-  2. Training Configuration — method, hyperparameters, training execution
-  3. Results — parameter card, metrics, visualizations, export
+A 4-page QWizard following the SHPB Analysis Wizard pattern:
+  1. DQV Setup — material, manufacturing filter, DQV gates, JC bounds preview,
+     CalibrationConfig form (science-window + FBC sigmoid).
+  2. Dataset Exploration — load tests under the gates, manifest preview,
+     stress-strain overlay.
+  3. Training Configuration — method (PINN or SimplifiedFit), hyperparameters,
+     ensemble toggle, live progress.
+  4. Evaluation — parameter card, per-test metrics, visualizations, export.
 """
 
 import logging
@@ -16,19 +20,24 @@ from PyQt6.QtCore import pyqtSignal, QTimer
 from .....ontology import OntologyManager
 from .....ontology.qudt import QUDTManager
 from .state.calibration_state import CalibrationState
-from .constants import PAGE_DATA_SELECTION, PAGE_TRAINING_CONFIG, PAGE_RESULTS
-from .pages import DataSelectionPage, TrainingConfigPage, ResultsPage
+from .constants import (
+    PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG, PAGE_EVALUATION,
+)
+from .pages import (
+    DQVSetupPage, DatasetExplorationPage, TrainingConfigPage, EvaluationPage,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class CalibrationWizard(QWizard):
-    """3-page wizard for JC-PINN constitutive model calibration.
+    """4-page wizard for JC-PINN constitutive model calibration.
 
     Workflow:
-    1. Data Selection: choose material, configure quality gates, load tests
-    2. Training Configuration: select method, set hyperparameters, run training
-    3. Results: view fitted parameters, assessment metrics, export TTL
+    1. DQV Setup: choose material, set DQV gates, fill CalibrationConfig form
+    2. Dataset Exploration: load tests, inspect manifest, preview stress-strain
+    3. Training Configuration: select method, set hyperparameters, run training
+    4. Evaluation: view fitted parameters, assessment metrics, export TTL/JSON
 
     Signals:
         calibration_completed: Emitted with output Path when results are saved.
@@ -89,21 +98,26 @@ class CalibrationWizard(QWizard):
         self.setButtonText(QWizard.WizardButton.CancelButton, "Cancel")
 
     def _create_pages(self) -> None:
-        """Create and register wizard pages."""
-        self.data_page = DataSelectionPage(
+        """Create and register the 4 wizard pages."""
+        self.dqv_page = DQVSetupPage(
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
-        self.setPage(PAGE_DATA_SELECTION, self.data_page)
+        self.setPage(PAGE_DQV_SETUP, self.dqv_page)
+
+        self.exploration_page = DatasetExplorationPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_DATASET_EXPLORATION, self.exploration_page)
 
         self.training_page = TrainingConfigPage(
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
         self.setPage(PAGE_TRAINING_CONFIG, self.training_page)
 
-        self.results_page = ResultsPage(
+        self.evaluation_page = EvaluationPage(
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
-        self.setPage(PAGE_RESULTS, self.results_page)
+        self.setPage(PAGE_EVALUATION, self.evaluation_page)
 
         self.logger.info(f"Created {len(self.pageIds())} wizard pages")
 
@@ -128,9 +142,10 @@ class CalibrationWizard(QWizard):
     def _on_page_changed(self, page_id: int) -> None:
         """Handle page navigation."""
         page_names = {
-            PAGE_DATA_SELECTION: "Data Selection",
+            PAGE_DQV_SETUP: "DQV Setup",
+            PAGE_DATASET_EXPLORATION: "Dataset Exploration",
             PAGE_TRAINING_CONFIG: "Training Configuration",
-            PAGE_RESULTS: "Results",
+            PAGE_EVALUATION: "Evaluation",
         }
         self.logger.info(f"Navigated to page: {page_names.get(page_id, page_id)}")
 

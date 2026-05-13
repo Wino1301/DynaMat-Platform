@@ -1,0 +1,416 @@
+"""DQV Setup Page — Filter, quality gates, JC bounds preview, calibration config.
+
+Page 1 of the JC-PINN Calibration Wizard.  The user picks a material,
+optionally filters by manufacturing method, configures DQV gates
+(metric + assessment-label), reviews the JC parameter bounds the
+ontology will resolve at fit time, and fills in the
+``dyn:CalibrationConfig`` form (science-window bounds + FBC sigmoid
+scalars).  No data is loaded here — that happens on Page 2.
+
+Outputs persisted to :class:`CalibrationState` for the
+:class:`DatasetExplorationPage` to consume on Next:
+
+- ``material_uri`` / ``material_name``
+- ``selected_method_uris``
+- ``quality_measurement_criteria``
+- ``quality_assessment_criteria``
+- ``batch_uris``
+- ``calibration_config_form_data``
+"""
+
+import logging
+from typing import Any, Dict, List, Optional
+
+from PyQt6.QtWidgets import (
+    QVBoxLayout, QLabel, QComboBox,
+    QTableWidget, QTableWidgetItem, QWidget,
+    QScrollArea, QAbstractItemView, QListWidget, QListWidgetItem,
+)
+from PyQt6.QtCore import Qt
+
+from ....base.base_wizard_page import BaseWizardPage
+from .....builders.customizable_form_builder import CustomizableFormBuilder
+from ...shared.gates import AssessmentGateWidget, MetricGateWidget
+from ..constants import CALIBRATION_CONFIG_URI, MATERIAL_URI
+
+logger = logging.getLogger(__name__)
+
+
+class DQVSetupPage(BaseWizardPage):
+    """DQV setup page — material/method filters, gates, bounds, calibration config.
+
+    Sets up everything the loader needs but does not call it.  The
+    Next button advances to :class:`DatasetExplorationPage`, which
+    invokes the loader with the state populated here.
+    """
+
+    def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
+        super().__init__(state, ontology_manager, qudt_manager, parent)
+
+        self.setTitle("DQV Setup")
+        self.setSubTitle(
+            "Pick a material, configure quality gates, "
+            "and set calibration windowing parameters."
+        )
+
+        self._material_combo: Optional[QComboBox] = None
+        self._mfg_method_list: Optional[QListWidget] = None
+        self._metric_gate: Optional[MetricGateWidget] = None
+        self._assessment_gate: Optional[AssessmentGateWidget] = None
+        self._bounds_table: Optional[QTableWidget] = None
+        self._calib_config_form: Optional[QWidget] = None
+        self._calib_config_builder: Optional[CustomizableFormBuilder] = None
+        self._materials: List[Dict[str, Any]] = []
+
+        # Cache: material_uri -> [{batch_uri, label, methods: [{uri, label}]}]
+        self._batch_cache: Dict[str, List[Dict[str, Any]]] = {}
+
+    # ==================== UI ====================
+
+    def _setup_ui(self) -> None:
+        layout = self._create_base_layout()
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(4, 4, 4, 4)
+        content_layout.setSpacing(6)
+
+        self._build_filter_group(content_layout)
+        self._build_assessment_gate_group(content_layout)
+        self._build_metric_gate_group(content_layout)
+        self._build_bounds_group(content_layout)
+        self._build_calibration_config_group(content_layout)
+
+        content_layout.addStretch()
+        scroll.setWidget(content)
+        layout.addWidget(scroll)
+
+        self._add_status_area()
+
+    def _build_filter_group(self, parent_layout: QVBoxLayout) -> None:
+        """Material selector + manufacturing-method multi-select."""
+        group = self._create_group_box("Specimen Filters")
+        gl = QVBoxLayout(group)
+
+        gl.addWidget(QLabel("Material:"))
+        self._material_combo = QComboBox()
+        self._material_combo.currentIndexChanged.connect(self._on_material_changed)
+        gl.addWidget(self._material_combo)
+
+        gl.addWidget(QLabel("Manufacturing Method:"))
+        self._mfg_method_list = QListWidget()
+        self._mfg_method_list.setMaximumHeight(120)
+        self._mfg_method_list.setToolTip(
+            "Check one or more methods to filter by batch.\n"
+            "Leave all unchecked to include all batches."
+        )
+        gl.addWidget(self._mfg_method_list)
+
+        parent_layout.addWidget(group)
+
+    def _build_assessment_gate_group(self, parent_layout: QVBoxLayout) -> None:
+        """DQV assessment-label gates (annotation presence / absence)."""
+        group = self._create_group_box("Assessment Label Gates")
+        gl = QVBoxLayout(group)
+        self._assessment_gate = AssessmentGateWidget(self.ontology_manager)
+        gl.addWidget(self._assessment_gate)
+        parent_layout.addWidget(group)
+
+    def _build_metric_gate_group(self, parent_layout: QVBoxLayout) -> None:
+        """DQV metric gates (numeric thresholds on dyn:Metric_* values)."""
+        group = self._create_group_box("Quality Metric Gates")
+        gl = QVBoxLayout(group)
+        self._metric_gate = MetricGateWidget(self.ontology_manager)
+        gl.addWidget(self._metric_gate)
+        parent_layout.addWidget(group)
+
+    def _build_bounds_group(self, parent_layout: QVBoxLayout) -> None:
+        """Read-only JC parameter bounds preview (populated on material change)."""
+        group = self._create_group_box("JC Parameter Bounds")
+        gl = QVBoxLayout(group)
+
+        self._bounds_table = QTableWidget(5, 3)
+        self._bounds_table.setHorizontalHeaderLabels(["Parameter", "Lower", "Upper"])
+        self._bounds_table.horizontalHeader().setStretchLastSection(True)
+        self._bounds_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._bounds_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        row_h = self._bounds_table.verticalHeader().defaultSectionSize()
+        header_h = self._bounds_table.horizontalHeader().height() or 25
+        self._bounds_table.setFixedHeight(header_h + row_h * 5 + 4)
+        for row, param in enumerate(["A (MPa)", "B (MPa)", "n", "C", "m"]):
+            self._bounds_table.setItem(row, 0, QTableWidgetItem(param))
+            self._bounds_table.setItem(row, 1, QTableWidgetItem("—"))
+            self._bounds_table.setItem(row, 2, QTableWidgetItem("—"))
+        gl.addWidget(self._bounds_table)
+        parent_layout.addWidget(group)
+
+    def _build_calibration_config_group(self, parent_layout: QVBoxLayout) -> None:
+        """CalibrationConfig form auto-built from the ontology.
+
+        The ``dyn:CalibrationConfig`` class declares 4 properties
+        (science-window bounds + FBC sigmoid scalars).  The form's
+        field set is whatever the ontology declares — adding a new
+        property + ``gui:hasFormGroup`` annotation extends this form
+        automatically (no GUI edit needed).
+        """
+        group = self._create_group_box("Calibration Config")
+        gl = QVBoxLayout(group)
+
+        self._calib_config_builder = CustomizableFormBuilder(self.ontology_manager)
+        try:
+            self._calib_config_form = self._calib_config_builder.build_form(
+                CALIBRATION_CONFIG_URI, parent=self,
+            )
+            gl.addWidget(self._calib_config_form)
+        except Exception as e:
+            logger.warning(f"Failed to build CalibrationConfig form: {e}")
+            fallback = QLabel(f"CalibrationConfig form unavailable: {e}")
+            fallback.setStyleSheet("color: gray;")
+            gl.addWidget(fallback)
+
+        parent_layout.addWidget(group)
+
+    # ==================== INITIALIZATION ====================
+
+    def initializePage(self) -> None:
+        super().initializePage()
+        if not self._materials:
+            self._populate_materials()
+        self._restore_state()
+
+    def _populate_materials(self) -> None:
+        """Fill the material combo from ``dyn:Material`` individuals."""
+        try:
+            instances = self.ontology_manager.domain_queries.get_instances_of_class(
+                MATERIAL_URI, include_subclasses=True,
+            )
+            self._materials = instances
+            self._material_combo.blockSignals(True)
+            self._material_combo.clear()
+            self._material_combo.addItem("— Select Material —", None)
+            for inst in instances:
+                label = inst.get("label") or inst.get("name") or inst["uri"].split("#")[-1]
+                self._material_combo.addItem(label, inst["uri"])
+            self._material_combo.blockSignals(False)
+        except Exception as e:
+            logger.error(f"Failed to load materials: {e}")
+            self.set_status(f"Error loading materials: {e}", is_error=True)
+
+    def _restore_state(self) -> None:
+        """Restore user-facing widgets from state on Back navigation."""
+        if self.state.material_uri:
+            for i in range(self._material_combo.count()):
+                if self._material_combo.itemData(i) == self.state.material_uri:
+                    self._material_combo.setCurrentIndex(i)
+                    break
+
+        # Restore manufacturing-method check states from previously
+        # selected URIs.  The list itself was populated by the material-
+        # change handler when the user originally picked a material.
+        selected = set(self.state.selected_method_uris or [])
+        for i in range(self._mfg_method_list.count()):
+            item = self._mfg_method_list.item(i)
+            uri = item.data(Qt.ItemDataRole.UserRole)
+            if uri:
+                state = Qt.CheckState.Checked if uri in selected else Qt.CheckState.Unchecked
+                item.setCheckState(state)
+
+        # Restore the CalibrationConfig form data.
+        if self.state.calibration_config_form_data and self._calib_config_builder and self._calib_config_form:
+            self._calib_config_builder.set_form_data(
+                self._calib_config_form, self.state.calibration_config_form_data,
+            )
+
+    # ==================== EVENT HANDLERS ====================
+
+    def _on_material_changed(self, index: int) -> None:
+        """Material picked → repopulate manufacturing-method list + bounds preview."""
+        uri = self._material_combo.currentData()
+        if uri is None:
+            self._mfg_method_list.clear()
+            self._clear_bounds()
+            return
+
+        self.state.material_uri = uri
+        self.state.material_name = self._material_combo.currentText()
+        self._populate_manufacturing_methods(uri)
+        self._update_bounds_display(uri)
+
+    # ==================== BATCH / MANUFACTURING QUERIES ====================
+
+    def _query_batches_for_material(self, material_uri: str) -> List[Dict[str, Any]]:
+        """Query SpecimenBatchID individuals for a material.
+
+        Returns list of dicts: ``{uri, label, methods: [{uri, label}]}``.
+        Results are cached on the page instance so repeated material
+        switching avoids re-issuing the SPARQL query.
+        """
+        if material_uri in self._batch_cache:
+            return self._batch_cache[material_uri]
+
+        query = f"""
+        SELECT ?batch ?batchLabel ?method ?methodLabel WHERE {{
+            ?batch a dyn:SpecimenBatchID .
+            ?batch dyn:hasMaterial <{material_uri}> .
+            ?batch dyn:hasManufacturingMethod ?method .
+            OPTIONAL {{ ?batch rdfs:label ?batchLabel }}
+            OPTIONAL {{ ?method rdfs:label ?methodLabel }}
+        }}
+        ORDER BY ?batchLabel ?methodLabel
+        """
+        try:
+            rows = self.ontology_manager.sparql_executor.execute_query(query)
+        except Exception as e:
+            logger.error(f"Failed to query batches: {e}")
+            self._batch_cache[material_uri] = []
+            return []
+
+        batches_map: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            b_uri = str(row["batch"])
+            if b_uri not in batches_map:
+                b_label = str(row.get("batchLabel") or b_uri.split("#")[-1])
+                batches_map[b_uri] = {"uri": b_uri, "label": b_label, "methods": []}
+            m_uri = str(row["method"])
+            m_label = str(row.get("methodLabel") or m_uri.split("#")[-1])
+            if not any(m["uri"] == m_uri for m in batches_map[b_uri]["methods"]):
+                batches_map[b_uri]["methods"].append({"uri": m_uri, "label": m_label})
+
+        result = list(batches_map.values())
+        self._batch_cache[material_uri] = result
+        return result
+
+    def _populate_manufacturing_methods(self, material_uri: str) -> None:
+        """Populate the manufacturing-method checklist from the material's batches."""
+        self._mfg_method_list.clear()
+        batches = self._query_batches_for_material(material_uri)
+
+        seen: Dict[str, str] = {}
+        for batch in batches:
+            for method in batch["methods"]:
+                if method["uri"] not in seen:
+                    seen[method["uri"]] = method["label"]
+
+        if not seen:
+            item = QListWidgetItem("No manufacturing methods found")
+            item.setFlags(Qt.ItemFlag.NoItemFlags)
+            self._mfg_method_list.addItem(item)
+            return
+
+        for uri, label in sorted(seen.items(), key=lambda x: x[1]):
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, uri)
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self._mfg_method_list.addItem(item)
+
+    def _get_selected_method_uris(self) -> List[str]:
+        """Return URIs of checked manufacturing methods (empty = no filter)."""
+        selected = []
+        for i in range(self._mfg_method_list.count()):
+            item = self._mfg_method_list.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                uri = item.data(Qt.ItemDataRole.UserRole)
+                if uri:
+                    selected.append(uri)
+        return selected
+
+    def _resolve_batch_uris_for_methods(
+        self, material_uri: str, method_uris: List[str]
+    ) -> Optional[List[str]]:
+        """Find batch URIs whose methods include ANY of the selected methods.
+
+        Returns ``None`` if no methods are selected (meaning "all batches").
+        """
+        if not method_uris:
+            return None
+
+        batches = self._query_batches_for_material(material_uri)
+        method_set = set(method_uris)
+        matching = [b["uri"] for b in batches if {m["uri"] for m in b["methods"]} & method_set]
+        return matching or None
+
+    # ==================== JC BOUNDS ====================
+
+    def _update_bounds_display(self, material_uri: str) -> None:
+        """Populate the JC bounds table from the ontology."""
+        try:
+            from dynamat.ontology.query import CalibrationExperimentLoader
+            loader = CalibrationExperimentLoader(self.ontology_manager)
+            bounds = loader._resolve_jc_bounds(material_uri)
+            if bounds:
+                for row, name in enumerate(["A", "B", "n", "C", "m"]):
+                    lo, hi = getattr(bounds, name)
+                    self._bounds_table.setItem(row, 1, QTableWidgetItem(f"{lo:.4g}"))
+                    self._bounds_table.setItem(row, 2, QTableWidgetItem(f"{hi:.4g}"))
+                self.set_status(f"Bounds loaded (Level {bounds.level})")
+            else:
+                self._clear_bounds()
+                self.set_status("No bounds found for this material", is_error=True)
+        except Exception as e:
+            logger.warning(f"Could not resolve bounds: {e}")
+            self._clear_bounds()
+
+    def _clear_bounds(self) -> None:
+        if not self._bounds_table:
+            return
+        for row in range(5):
+            self._bounds_table.setItem(row, 1, QTableWidgetItem("—"))
+            self._bounds_table.setItem(row, 2, QTableWidgetItem("—"))
+
+    # ==================== STATE PERSISTENCE ====================
+
+    def _save_state(self) -> None:
+        """Persist user-facing selections + form data to state.
+
+        Called before navigation away from this page (Next or Back) so
+        :class:`DatasetExplorationPage` can build the loader call from
+        state and :class:`DQVSetupPage` can restore the UI on re-entry.
+        """
+        if not self.state.material_uri:
+            return
+
+        self.state.selected_method_uris = self._get_selected_method_uris()
+        self.state.batch_uris = self._resolve_batch_uris_for_methods(
+            self.state.material_uri, self.state.selected_method_uris,
+        )
+
+        self.state.quality_measurement_criteria = (
+            self._metric_gate.get_criteria() if self._metric_gate else None
+        ) or None
+        self.state.quality_assessment_criteria = (
+            self._assessment_gate.get_criteria() if self._assessment_gate else None
+        ) or None
+
+        # CalibrationConfig form data (consumed by the writer at export time).
+        if self._calib_config_builder and self._calib_config_form:
+            try:
+                self.state.calibration_config_form_data = (
+                    self._calib_config_builder.get_form_data(self._calib_config_form)
+                )
+            except Exception as e:
+                logger.warning(f"Failed to read CalibrationConfig form: {e}")
+
+    # ==================== VALIDATION ====================
+
+    def validatePage(self) -> bool:
+        """Require material selection before advancing to the loader page."""
+        if not self.state.material_uri:
+            self.show_warning(
+                "No Material",
+                "Please select a material before continuing.",
+            )
+            return False
+
+        self._save_state()
+        return True
+
+    def cleanupPage(self) -> None:
+        """Save state on Back navigation too."""
+        self._save_state()
+        super().cleanupPage()
