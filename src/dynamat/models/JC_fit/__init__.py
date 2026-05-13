@@ -23,12 +23,6 @@ def __getattr__(name):
         # diagnostics.py (numpy only)
         "DiagnosticsResult": ".diagnostics",
         "assess_fit": ".diagnostics",
-        "rmse": ".diagnostics",
-        "nrmse": ".diagnostics",
-        "concordance_correlation": ".diagnostics",
-        "mean_bias": ".diagnostics",
-        "max_abs_error": ".diagnostics",
-        "autocorrelation_lag1": ".diagnostics",
         # writer.py (rdflib via JC_PINN writers)
         "write_outputs": ".writer",
     }

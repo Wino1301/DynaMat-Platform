@@ -1,7 +1,9 @@
 """Per-test and aggregate quality metrics for the simplified JC fit.
 
-Metric functions reimplemented in pure NumPy (no torch dependency).
-Matches JC_PINN/assessment.py:121-166 for the non-adequacy metrics.
+Scalar metrics (RMSE / NRMSE / CCC / mean bias / max abs error / lag-1
+autocorrelation) come from
+:mod:`dynamat.models.calibration_io._metrics` — shared with JC_PINN
+so both calibration methods compute fit quality identically.
 """
 
 import csv
@@ -12,60 +14,17 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from ..calibration_io._metrics import (
+    autocorrelation_lag1,
+    concordance_correlation,
+    max_abs_error,
+    mean_bias,
+    nrmse,
+    rmse,
+)
 from .jc_model import PARAM_NAMES, jc_stress
 
 logger = logging.getLogger(__name__)
-
-
-# ------------------------------------------------------------------
-# Standalone metric functions
-# ------------------------------------------------------------------
-
-def rmse(pred: np.ndarray, obs: np.ndarray) -> float:
-    """Root mean squared error."""
-    return float(np.sqrt(np.mean((pred - obs) ** 2)))
-
-
-def nrmse(pred: np.ndarray, obs: np.ndarray) -> float:
-    """Normalized RMSE (by observed range)."""
-    obs_range = float(np.max(obs) - np.min(obs))
-    if obs_range < 1e-12:
-        return 0.0
-    return rmse(pred, obs) / obs_range
-
-
-def concordance_correlation(pred: np.ndarray, obs: np.ndarray) -> float:
-    """Lin's Concordance Correlation Coefficient."""
-    if len(pred) < 2:
-        return 0.0
-    mu_p, mu_o = np.mean(pred), np.mean(obs)
-    var_p, var_o = np.var(pred), np.var(obs)
-    cov = np.mean((pred - mu_p) * (obs - mu_o))
-    denom = var_p + var_o + (mu_p - mu_o) ** 2
-    if denom < 1e-12:
-        return 1.0
-    return float(2.0 * cov / denom)
-
-
-def mean_bias(pred: np.ndarray, obs: np.ndarray) -> float:
-    """Mean bias (pred - obs)."""
-    return float(np.mean(pred - obs))
-
-
-def max_abs_error(pred: np.ndarray, obs: np.ndarray) -> float:
-    """Maximum absolute error."""
-    return float(np.max(np.abs(pred - obs)))
-
-
-def autocorrelation_lag1(residuals: np.ndarray) -> float:
-    """Lag-1 autocorrelation of residuals."""
-    if len(residuals) < 3:
-        return 0.0
-    r = residuals - np.mean(residuals)
-    denom = np.sum(r ** 2)
-    if denom < 1e-12:
-        return 0.0
-    return float(np.sum(r[:-1] * r[1:]) / denom)
 
 
 # ------------------------------------------------------------------
