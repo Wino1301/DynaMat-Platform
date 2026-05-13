@@ -23,9 +23,9 @@ artifacts produced after an N-seed ensemble run completes:
 Inherits from :class:`CalibrationTTLWriter` to reuse :meth:`_uri`,
 :meth:`_jc_param_qv`, :meth:`_write_calibration_config`,
 :meth:`_write_applicability_condition`,
-:meth:`_write_dqv_measurement`, and the cached ``self._ns``
-namespace handle.  Extends with two writers that emit the
-ensemble-only triples.
+:meth:`_write_dqv_measurement`, :meth:`_write_analysis_files`, and
+the cached ``self._ns`` namespace handle.  Extends with two writers
+that emit the ensemble-only triples.
 
 Ontology Terms
 --------------

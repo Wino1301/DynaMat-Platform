@@ -414,9 +414,11 @@ class CalibrationTTLWriter:
         """Attach a :class:`dyn:PINNHyperparameterConfig` BNode to the activity.
 
         Iterates :data:`_PINN_HYPERPARAMETER_MAP`; for each
-        ``(ontology property, dataclass field, XSD type, converter)``
-        tuple, reads the field via ``getattr`` and writes a typed
-        literal.  Fields with ``None`` values are skipped.
+        ``ontology_property → (dataclass_field, xsd_key, converter)``
+        entry, reads the dataclass field via ``getattr`` and writes a
+        typed literal via :data:`_XSD_TYPE_MAP`.  Fields with ``None``
+        values are skipped (the ``getattr(..., None)`` fallback lets
+        callers pass partial configs without raising).
         """
         DYN = self._ns.DYN
         hp_bnode = BNode()

@@ -133,9 +133,14 @@ class TrainingCardWriter:
 
         Handles types that escape the recursive :meth:`_sanitize`
         walk (e.g. ``np.ndarray`` nested inside a ``np.ndarray``).
-        Falls back to ``str(obj)`` for anything with a ``__dict__``;
-        raises :class:`TypeError` for opaque types — JSON serialization
-        should fail loudly rather than silently produce garbage.
+        Falls back to ``str(obj)`` for anything with a ``__dict__``.
+
+        Raises
+        ------
+        TypeError
+            For opaque types with no ``__dict__`` and no
+            numpy-native conversion path.  Fail-loudly contract —
+            silent fallback would risk producing garbage JSON.
         """
         if isinstance(obj, np.ndarray):
             return obj.tolist()
