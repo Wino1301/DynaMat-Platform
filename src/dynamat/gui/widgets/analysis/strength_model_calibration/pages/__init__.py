@@ -1,4 +1,27 @@
-"""JC-PINN Calibration Wizard pages (4-page workflow)."""
+"""Wizard pages for the JC-PINN Calibration Wizard (4-page workflow).
+
+Role
+----
+One page per wizard stage:
+
+- :mod:`.dqv_setup_page` — Page 1: material + manufacturing filter,
+  DQV gates, JC bounds preview, CalibrationConfig form.
+- :mod:`.dataset_exploration_page` — Page 2: load tests under the
+  gates, manifest preview, stress-strain overlay.
+- :mod:`.training_config_page` — Page 3: method selector,
+  hyperparameter form (PINN or SimplifiedFit), ensemble toggle,
+  live training progress.
+- :mod:`.evaluation_page` — Page 4: parameter card, per-test
+  metrics, visualizations, export through the unified writer
+  helper.
+
+Public API
+----------
+- :class:`DQVSetupPage`
+- :class:`DatasetExplorationPage`
+- :class:`TrainingConfigPage`
+- :class:`EvaluationPage`
+"""
 
 from .dqv_setup_page import DQVSetupPage
 from .dataset_exploration_page import DatasetExplorationPage

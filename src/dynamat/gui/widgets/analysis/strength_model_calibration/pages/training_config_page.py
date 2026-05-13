@@ -178,38 +178,52 @@ class TrainingConfigPage(BaseWizardPage):
         self.state.ensemble_enabled = checked
 
     def _save_active_form(self) -> None:
-        """Save the currently visible form data to the correct state field."""
+        """Persist the currently-visible form's data to the right state field.
+
+        Form-builder exceptions are demoted to ``logger.debug`` rather than
+        re-raised because both call sites (method-switch and start-training)
+        run in tight UI loops where a noisy traceback would mask the user's
+        intent.  Silent ``pass`` was the prior idiom — replaced with debug
+        logging during the doc-pass commit so the failures are at least
+        diagnosable.
+        """
         method_uri = self._method_combo.currentData()
         if method_uri == METHOD_PINN and self._pinn_builder and self._pinn_form:
             try:
                 self.state.pinn_form_data = self._pinn_builder.get_form_data(
                     self._pinn_form
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Failed to read PINN form data: %s", e)
         elif self._simplified_builder and self._simplified_form:
             try:
                 self.state.simplified_form_data = self._simplified_builder.get_form_data(
                     self._simplified_form
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Failed to read SimplifiedFit form data: %s", e)
 
     def _restore_active_form(self) -> None:
-        """Restore form data for the currently visible form."""
+        """Restore the currently-visible form's data from state.
+
+        Same noisy-traceback rationale as :meth:`_save_active_form` — restore
+        is even more likely to hit benign exceptions because the saved form
+        data may carry keys the new ontology no longer declares (e.g. after
+        an ontology reload during a session).
+        """
         method_uri = self._method_combo.currentData()
         if method_uri == METHOD_PINN and self.state.pinn_form_data:
             try:
                 self._pinn_builder.set_form_data(self._pinn_form, self.state.pinn_form_data)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Failed to restore PINN form data: %s", e)
         elif self.state.simplified_form_data:
             try:
                 self._simplified_builder.set_form_data(
                     self._simplified_form, self.state.simplified_form_data
                 )
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug("Failed to restore SimplifiedFit form data: %s", e)
 
     # ==================== TRAINING EXECUTION ====================
 

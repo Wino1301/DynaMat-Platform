@@ -1,4 +1,41 @@
-"""Constants for the JC-PINN Calibration Wizard."""
+"""Ontology + page-id constants for the JC-PINN Calibration Wizard.
+
+Role
+----
+Single source of truth for the ``dyn:`` URIs the wizard threads
+through every page, plus the four page-id integers QWizard uses to
+register and navigate between pages.
+
+Ontology Terms
+--------------
+- :class:`dyn:CalibrationConfig` — auto-built form on Page 1
+  (science-window + FBC sigmoid).
+- :class:`dyn:PINNHyperparameterConfig` /
+  :class:`dyn:SimplifiedFitHyperparameterConfig` — per-method
+  hyperparameter forms on Page 3.
+- :class:`dyn:CalibrationMethod` — class of the method individuals.
+- :class:`dyn:Material` — domain root for the material combo on
+  Page 1.
+- :class:`dyn:PINN` / :class:`dyn:SimplifiedFit` — method
+  individuals selected by the Page 3 combo; values match the
+  writer's ``_SCHEMA_SPECS`` registry keys (``"PINN"`` /
+  ``"SimplifiedFit"``).
+
+Public API
+----------
+- :data:`DYN_NS`
+- :data:`CALIBRATION_CONFIG_URI`
+- :data:`PINN_HYPERPARAMETER_URI`
+- :data:`SIMPLIFIED_FIT_HYPERPARAMETER_URI`
+- :data:`CALIBRATION_METHOD_URI`
+- :data:`MATERIAL_URI`
+- :data:`METHOD_PINN`
+- :data:`METHOD_SIMPLIFIED_FIT`
+- :data:`PAGE_DQV_SETUP`
+- :data:`PAGE_DATASET_EXPLORATION`
+- :data:`PAGE_TRAINING_CONFIG`
+- :data:`PAGE_EVALUATION`
+"""
 
 DYN_NS = "https://dynamat.utep.edu/ontology#"
 

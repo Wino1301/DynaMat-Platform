@@ -1,14 +1,67 @@
-"""Background worker for JC-PINN training (single-seed or ensemble)."""
+"""Background worker for JC-PINN training (single-seed or ensemble).
+
+Role
+----
+Wraps :class:`JCPINNTrainer` (single-seed) or :class:`EnsembleRunner`
+(multi-seed) in a :class:`QThread` so the GUI stays responsive while
+training runs.  The worker exposes a ``stop_requested``
+:class:`threading.Event` the GUI sets to cooperatively cancel between
+epochs, and an ``active_csv_path`` the page polls for live progress
+updates.
+
+Ontology Terms
+--------------
+None directly — the worker hands off to JC-PINN's training pipeline,
+which carries the ontology coupling via its writer modules at write
+time.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN` — lazy facade re-exporting the
+  training + assessment classes consumed here.
+- :mod:`dynamat.ontology.qudt` — supplies :class:`QUDTConverter` for
+  the GPa → MPa material-elastic-modulus conversion at the
+  assessor boundary.
+
+Public API
+----------
+- :class:`TrainingWorker`
+"""
+
+from __future__ import annotations
 
 import logging
 import threading
 import traceback
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
 logger = logging.getLogger(__name__)
+
+
+# Cached at module scope so successive trainer runs share one resolver
+# instance.  The conversion factor is computed lazily on first call.
+_GPA_TO_MPA_CONVERTER = None
+
+
+def _gpa_to_mpa(value_gpa: float) -> float:
+    """Convert GPa → MPa through :class:`QUDTConverter`.
+
+    Lazy-initialises the converter singleton on first call.  Replaces
+    the hardcoded ``* 1000.0`` factor that previously lived inline at
+    the assessor-construction site (Tier-C 3 of the doc-pass plan).
+    """
+    global _GPA_TO_MPA_CONVERTER
+    if _GPA_TO_MPA_CONVERTER is None:
+        from dynamat.ontology.qudt import QUDTConverter, QUDTManager
+        manager = QUDTManager()
+        manager.load()
+        _GPA_TO_MPA_CONVERTER = QUDTConverter(manager)
+    return _GPA_TO_MPA_CONVERTER.convert(
+        value_gpa, "unit:GigaPA", "unit:MegaPA",
+    )
 
 
 class TrainingWorker(QThread):
@@ -36,7 +89,7 @@ class TrainingWorker(QThread):
         ensemble_size: int = 5,
         ontology_manager=None,
         parent=None,
-    ):
+    ) -> None:
         super().__init__(parent)
         self.dataset = dataset
         self.training_config = training_config
@@ -49,7 +102,7 @@ class TrainingWorker(QThread):
         self.stop_requested = threading.Event()
 
         # Path to the active epoch_metrics.csv (set once training starts)
-        self.active_csv_path: Optional[Path] = None
+        self.active_csv_path: Path | None = None
 
     def run(self) -> None:
         try:
@@ -68,12 +121,14 @@ class TrainingWorker(QThread):
             logger.error(f"Training failed: {msg}")
             self.finished_error.emit(msg)
 
-    def _run_single(self, device: str) -> Dict[str, Any]:
-        """Run a single-seed training + assessment + uncertainty."""
-        from dynamat.models.JC_PINN.core.training import JCPINNTrainer
-        from dynamat.models.JC_PINN.assessment.model_assessor import ModelAssessor
-        from dynamat.models.JC_PINN.assessment.uncertainty import HessianUncertainty
-        from dynamat.models.JC_PINN.assessment.surfaces import SurfaceGenerator
+    def _run_single(self, device: str) -> dict[str, Any]:
+        """Run a single-seed training + assessment + uncertainty + surfaces."""
+        # JC-PINN's lazy facade re-exports every symbol below; importing
+        # through it keeps consumer paths short + lets the package author
+        # rewire internals without touching the GUI.
+        from dynamat.models.JC_PINN import (
+            HessianUncertainty, JCPINNTrainer, ModelAssessor, SurfaceGenerator,
+        )
         import torch
 
         self.seed_started.emit(1, 1)
@@ -96,10 +151,13 @@ class TrainingWorker(QThread):
                 "stopped_early": True,
             }
 
-        # Assessment
-        E_mpa = None
+        # Assessment — convert the dataset's material elastic modulus
+        # (GPa, as stored in the ontology) to MPa (the unit the assessor
+        # consumes) through the platform-standard QUDTConverter instead
+        # of a hardcoded * 1000 factor.
+        E_mpa: float | None = None
         if self.dataset.elastic_modulus_gpa is not None:
-            E_mpa = self.dataset.elastic_modulus_gpa * 1000.0
+            E_mpa = _gpa_to_mpa(self.dataset.elastic_modulus_gpa)
         assessor = ModelAssessor(
             training_result.network, training_result.jc_layer,
             self.dataset, self.output_dir, device,
@@ -137,9 +195,9 @@ class TrainingWorker(QThread):
             "stopped_early": False,
         }
 
-    def _run_ensemble(self, device: str) -> Dict[str, Any]:
+    def _run_ensemble(self, device: str) -> dict[str, Any]:
         """Run ensemble training (N seeds)."""
-        from dynamat.models.JC_PINN.ensemble.runner import EnsembleConfig, EnsembleRunner
+        from dynamat.models.JC_PINN import EnsembleConfig, EnsembleRunner
 
         ensemble_config = EnsembleConfig(
             n_seeds=self.ensemble_size,

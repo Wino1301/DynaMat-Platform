@@ -1,5 +1,25 @@
-"""Calibration wizard state module."""
+"""Wizard-wide state + export helper for the calibration wizard.
+
+Role
+----
+Two modules:
+
+- :mod:`.calibration_state` — :class:`CalibrationState` dataclass
+  shared by every page; carries form data, the loaded dataset,
+  training results, assessment / uncertainty dicts, and the
+  cumulative SHACL graph.
+- :mod:`.calibration_writer` — :func:`export_calibration_session`
+  helper that mirrors :mod:`dynamat.models.JC_fit.io.writer` for
+  the single-seed write path + copies the output directory tree
+  to the user-chosen destination.
+
+Public API
+----------
+- :class:`CalibrationState`
+- :func:`export_calibration_session`
+"""
 
 from .calibration_state import CalibrationState
+from .calibration_writer import export_calibration_session
 
-__all__ = ["CalibrationState"]
+__all__ = ["CalibrationState", "export_calibration_session"]

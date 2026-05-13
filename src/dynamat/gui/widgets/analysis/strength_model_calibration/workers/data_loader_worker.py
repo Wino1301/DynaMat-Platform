@@ -1,8 +1,36 @@
-"""Background worker for loading calibration experiment data."""
+"""Background worker for loading calibration experiment data.
+
+Role
+----
+Wraps :class:`CalibrationExperimentLoader.load` in a :class:`QThread`
+so the SPARQL discovery + CSV-loading sweep doesn't block the
+wizard's event loop while Page 2 waits for the dataset.  Emits
+``finished_ok(dataset)`` / ``finished_error(traceback_str)`` /
+``status(progress_msg)``.
+
+Ontology Terms
+--------------
+None directly — every URI consumed by the loader (material URI,
+metric URIs, annotation URIs, batch URIs) is passed through from the
+GUI as plain strings.
+
+Related Modules
+---------------
+- :mod:`dynamat.ontology.query.calibration_experiment_loader` —
+  the loader the worker invokes.
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.pages.dataset_exploration_page`
+  — Page 2 owns this worker.
+
+Public API
+----------
+- :class:`DataLoaderWorker`
+"""
+
+from __future__ import annotations
 
 import logging
 import traceback
-from typing import Any, Dict, Optional
+from typing import Any
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
@@ -10,31 +38,61 @@ logger = logging.getLogger(__name__)
 
 
 class DataLoaderWorker(QThread):
-    """Load calibration data in a background thread.
+    """Run :class:`CalibrationExperimentLoader.load` off the GUI thread.
 
-    Wraps CalibrationExperimentLoader.load() to avoid blocking the GUI
-    during SPARQL queries and CSV loading.
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loader constructor argument.
+    material_uri : str
+        Full ``dyn:Material`` URI to load tests for.
+    quality_measurement_criteria : dict or None
+        DQV metric gates ``{metric_uri: (operator, threshold)}``.
+        ``None`` disables metric gating.
+    quality_assessment_criteria : dict or None
+        DQV assessment-label gates ``{annotation_uri: True|False}``.
+        ``None`` disables annotation gating.
+    stress_drop_fraction : float or None
+        Loading-window stress-drop fraction; ``None`` uses the
+        loader default.
+    batch_uris : list[str] or None
+        Optional batch filter.  ``None`` = include every batch for
+        the material.
+    parent : QObject or None, optional
+        Standard Qt parent.
 
-    Signals:
-        finished_ok: Emitted with CalibrationDataset on success.
-        finished_error: Emitted with error message on failure.
-        status: Emitted with progress status messages.
+    Attributes
+    ----------
+    finished_ok : pyqtSignal[object]
+        Emitted with the loaded :class:`CalibrationDataset` on
+        success.
+    finished_error : pyqtSignal[str]
+        Emitted with a formatted traceback on failure.
+    status : pyqtSignal[str]
+        Mirrors progress messages to the page's status bar.
+
+    Notes
+    -----
+    The worker never raises into the Qt event loop — every
+    exception is caught and re-surfaced as a ``finished_error``
+    signal so the page can show a dialog without the application
+    crashing.
     """
 
-    finished_ok = pyqtSignal(object)   # CalibrationDataset
-    finished_error = pyqtSignal(str)   # error message
-    status = pyqtSignal(str)           # progress text
+    finished_ok = pyqtSignal(object)
+    finished_error = pyqtSignal(str)
+    status = pyqtSignal(str)
 
     def __init__(
         self,
-        ontology_manager,
+        ontology_manager: Any,
         material_uri: str,
-        quality_measurement_criteria: Optional[Dict] = None,
-        quality_assessment_criteria: Optional[Dict] = None,
-        stress_drop_fraction: Optional[float] = None,
-        batch_uris: Optional[list] = None,
-        parent=None,
-    ):
+        quality_measurement_criteria: dict[str, Any] | None = None,
+        quality_assessment_criteria: dict[str, Any] | None = None,
+        stress_drop_fraction: float | None = None,
+        batch_uris: list[str] | None = None,
+        parent: Any = None,
+    ) -> None:
         super().__init__(parent)
         self._om = ontology_manager
         self._material_uri = material_uri
@@ -44,6 +102,7 @@ class DataLoaderWorker(QThread):
         self._batch_uris = batch_uris
 
     def run(self) -> None:
+        """Thread entry point — invokes the loader and emits the result."""
         try:
             from dynamat.ontology.query import CalibrationExperimentLoader
 
@@ -70,5 +129,5 @@ class DataLoaderWorker(QThread):
 
         except Exception:
             msg = traceback.format_exc()
-            logger.error(f"Data loading failed: {msg}")
+            logger.error("Data loading failed: %s", msg)
             self.finished_error.emit(msg)

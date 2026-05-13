@@ -1,0 +1,90 @@
+# Strength-Model Calibration Wizard
+
+4-page QWizard for Johnson-Cook constitutive-model calibration via the JC-PINN or simplified-fit methods. Sister wizard to `analysis/shpb/`; both share the `analysis/shared/` primitives (state, page base, components, gates, SHACL contract).
+
+## Role in the Platform
+
+`gui/widgets/analysis/strength_model_calibration` is the desktop face of every model in `dynamat.models.{JC_PINN, JC_fit, calibration_io}`. The wizard runs from the activity toolbar's "Calibration" action — pick a material, configure DQV gates, load tests, pick a method + hyperparameters, run training, review parameters + metrics, and export.
+
+Three subpackages plus the wizard container, constants, and module facade:
+
+| Subpackage | Purpose | Detailed README |
+|---|---|---|
+| **`pages/`** | Four wizard pages (DQV setup → dataset exploration → training → evaluation) | [`pages/README.md`](pages/README.md) |
+| **`state/`** | Shared `CalibrationState` dataclass + the unified export helper that mirrors notebook-precedent write calls | [`state/README.md`](state/README.md) |
+| **`workers/`** | Two `QThread` subclasses (data loader + trainer) so the GUI stays responsive | [`workers/README.md`](workers/README.md) |
+
+Plus:
+- **`calibration_wizard.py`** — the `QWizard` container.
+- **`constants.py`** — ontology URIs and page-id integers.
+- **`__init__.py`** — exports `CalibrationWizard` + `CalibrationState`.
+
+## Ontology Terms Used
+
+**None directly read or written by the page UI code.** The wizard drives ontology coupling through three downstream layers:
+
+- **`dyn:CalibrationConfig`** — auto-built form on Page 1 via `CustomizableFormBuilder` (4 properties: science-window bounds + FBC sigmoid scalars). Serialised by the writer's `_write_calibration_config` at export.
+- **`dyn:PINNHyperparameterConfig`** / **`dyn:SimplifiedFitHyperparameterConfig`** — auto-built forms on Page 3 driven by the same builder. Serialised by the writer's method-aware `_write_hyperparameter_config` dispatch (the Tier-C E mechanism from `bf6c4f9`).
+- **`dyn:JCCalibrationActivity`** / **`dyn:JCParameterCard`** — emitted at export time by the unified writer pipeline (`state/calibration_writer.py`).
+- **DQV gates** — `MetricGateWidget` and `AssessmentGateWidget` (from `analysis/shared/gates/`) build the dicts the loader consumes.
+- **`dyn:hasManufacturingMethod`** / **`dyn:SpecimenBatchID`** — SPARQL-queried on Page 1 to populate the manufacturing-method checklist + resolve batch URIs.
+
+## Public API
+
+| Symbol | Kind | Purpose |
+|---|---|---|
+| `CalibrationWizard(ontology_manager, qudt_manager=None, main_window=None, parent=None)` | class | Top-level `QWizard` container instantiated by `main_window._show_calibration_activity` |
+| `CalibrationState` | dataclass | Shared state passed between pages; carries form data + runtime results |
+
+## Usage
+
+The wizard is reached through the activity toolbar today; programmatic construction looks like this:
+
+```python
+from PyQt6.QtWidgets import QApplication
+from dynamat.ontology import OntologyManager
+from dynamat.gui.widgets.analysis.strength_model_calibration import CalibrationWizard
+
+app = QApplication([])
+om = OntologyManager()
+wizard = CalibrationWizard(om)
+wizard.show()
+app.exec()
+```
+
+The wizard emits `calibration_completed(Path)` when the user saves and `calibration_cancelled` when they cancel.
+
+## Dependencies
+
+**Upstream**:
+- `PyQt6` — widget framework.
+- `dynamat.ontology.OntologyManager` — passed to every page for SPARQL + form building.
+- `dynamat.ontology.qudt` — supplies the `QUDTConverter` used by `workers/training_worker._gpa_to_mpa`.
+- `dynamat.ontology.query.calibration_experiment_loader.CalibrationExperimentLoader` — the data loader the data-loader worker wraps.
+- `dynamat.models.JC_PINN` — lazy facade re-exporting `JCPINNTrainer`, `ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`, `EnsembleRunner`, `EnsembleConfig`, `TrainingConfig`.
+- `dynamat.models.JC_fit.core.fit.JCFitConfig` — config dataclass for the SimplifiedFit branch (worker integration pending).
+- `dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter` / `json_writer.TrainingCardWriter` — invoked by the export helper.
+- `dynamat.gui.widgets.base.base_wizard_page.BaseWizardPage` — page scaffolding (layout helpers, plot factory, status bar, lifecycle template).
+- `dynamat.gui.widgets.builders.customizable_form_builder.CustomizableFormBuilder` — auto-builds the three ontology-driven forms (CalibrationConfig + PINNHyperparameterConfig + SimplifiedFitHyperparameterConfig).
+- `dynamat.gui.widgets.analysis.shared.gates.{MetricGateWidget, AssessmentGateWidget}` — DQV gate widgets used on Page 1.
+
+**Downstream consumers**:
+- `dynamat.gui.main_window._show_calibration_activity` — instantiates the wizard when the user clicks the toolbar's Calibration action.
+
+## Notes
+
+- **Entry point is the activity toolbar, not the action panel.** `main_window.py` registers a `QAction` in the activity toolbar that dispatches to `_show_calibration_activity → CalibrationWizard(...)`. The left-side `action_panel.py` is a different surface (instance-creation quick actions) and intentionally doesn't expose a Calibration button.
+- **Export goes through the unified writer.** `evaluation_page._on_save_card` delegates to `state.calibration_writer.export_calibration_session`, which mirrors `notebooks/JC-PINN/JC_Simplified_Fit.ipynb` line-for-line. GUI users and notebook users emit identical RDF + JSON.
+- **Single-seed vs ensemble export branch.** Single-seed writes TTL + JSON fresh from the in-memory state (the trainer wrote only CSVs + checkpoint). Ensemble skips the write step entirely (the `EnsembleRunner` already wrote everything during training) and only copies the output tree. See Decision 5 in `memory/project_strength_model_calibration_plan.md`.
+- **State typing via TYPE_CHECKING.** `CalibrationState` field types refer to dataclasses from `JC_PINN` / `JC_fit` / `calibration_io` via `TYPE_CHECKING` only; the state module stays importable without torch / scipy / rdflib at module-load time.
+- **Cooperative training cancellation.** `TrainingWorker.stop_requested` is a `threading.Event` the page sets when the user clicks Stop Early; both `JCPINNTrainer` and `EnsembleRunner` poll it between epochs / between seeds (Decision 9 of the JC-PINN doc pass).
+- **No CSS / theming.** Pages use Qt's default styles; visual polish is out of scope for the analysis subtree and lives in the main window's stylesheet if anywhere.
+- **SimplifiedFit GUI worker support is partial.** Page 3's form selector switches to the SimplifiedFit form, and `_build_simplified_fit_config` returns a valid `JCFitConfig`, but `training_worker._run_single` / `_run_ensemble` only wrap `JCPINNTrainer` / `EnsembleRunner`. Wiring `fit_jc_parameters` through the worker is deferred; the export helper already handles the dispatch when it lands.
+
+## See Also
+
+- `src/dynamat/gui/widgets/analysis/shpb/` — sibling 8-page SHPB analysis wizard.
+- `src/dynamat/gui/widgets/analysis/shared/` — shared page primitives (state, gates, components).
+- `src/dynamat/models/calibration_io/README.md` — the cross-method writer package consumed at export.
+- `notebooks/JC-PINN/JC_PINN_Calibration.ipynb` / `JC_Simplified_Fit.ipynb` — the notebook precedent the GUI mirrors.
+- `memory/project_strength_model_calibration_plan.md` — pass plan + per-commit status table.

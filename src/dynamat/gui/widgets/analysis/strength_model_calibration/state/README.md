@@ -1,0 +1,73 @@
+# State + Export Helper
+
+`CalibrationState` (the shared dataclass) and `export_calibration_session` (the unified-writer export helper). Two modules; one for shared mutable state, one for write-time IO.
+
+## Role in the Platform
+
+- **`calibration_state.py`** — `CalibrationState` is the single shared object the wizard threads through every page. Each page writes results into state; downstream pages read from state. Form data lives as `{property_uri: value}` dicts so adding an ontology property automatically extends the form without a state edit; runtime objects (dataset, training result, assessment, uncertainty) are typed via `TYPE_CHECKING` so the state module stays importable without torch / scipy / rdflib at module-load time.
+- **`calibration_writer.py`** — `export_calibration_session(state, om, destination)` is the single export entry point. Mirrors `notebooks/JC-PINN/JC_Simplified_Fit.ipynb`'s `write_outputs(...)` call line-for-line so the GUI emits byte-equivalent RDF + JSON to the notebook path. Branches on `state.is_ensemble()`:
+  - **Single-seed**: writes TTL + JSON fresh into `state.output_dir`, then copies the tree to destination.
+  - **Ensemble**: `EnsembleRunner.run()` already wrote TTL + JSON during training; helper only copies the tree (Decision 5 of the calibration plan).
+
+## Ontology Terms Used
+
+`CalibrationState` itself holds prefixed URIs as plain strings — no direct triples written. The export helper assembles input dicts that the `calibration_io` writers consume; URIs that flow through include:
+
+- `dyn:JCCalibrationActivity`, `dyn:JCParameterCard` — emitted by the writer when the helper calls `write_activity` / `write_parameter_card`.
+- `dyn:hasMethod` literal `"PINN"` or `"SimplifiedFit"` — selected from `state.method_uri`.
+- `dyn:hasHyperparameterConfig` BNode of type `dyn:PINNHyperparameterConfig` or `dyn:SimplifiedFitHyperparameterConfig` — dispatched by the writer's `_SCHEMA_SPECS` registry.
+- `dyn:CalibrationConfig` BNode — built from `state.calibration_config_form_data`.
+- `dyn:hasApplicability` QV BNodes (3 conditions: dimensionless strain + per-sec strain-rate + dimensionless T*) — built by `_build_applicability` in the export helper.
+- `dqv:QualityMeasurement` BNodes for the 6 standard fit-quality metrics — built by `_derive_dqv_metrics` from `state.assessment.summary`.
+- `qudt:standardUncertainty` literals on each JC parameter QV BNode — from `state.uncertainty["standard_errors"]`.
+
+## Public API
+
+| Symbol | Kind | Purpose |
+|---|---|---|
+| `CalibrationState` | dataclass | Wizard-wide shared state |
+| `export_calibration_session(state, om, destination) -> Path` | function | Single export entry; dispatches by mode |
+
+## Usage
+
+```python
+from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+    CalibrationState, export_calibration_session,
+)
+
+# CalibrationState is constructed by the wizard, not by user code.
+state = CalibrationState()
+# ... pages mutate state during the workflow ...
+
+# Export entry point — typically called from the evaluation page's Save button.
+output_path = export_calibration_session(state, ontology_manager, destination="/path/to/save")
+```
+
+## Dependencies
+
+**Upstream**:
+- `dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter` — emits the TTLs.
+- `dynamat.models.calibration_io.json_writer.TrainingCardWriter` — emits the JSON.
+- `dynamat.models.JC_PINN.core.config.TrainingConfig` — referenced via `TYPE_CHECKING` for state field typing.
+- `dynamat.models.JC_PINN.{core.training, ensemble.runner, assessment.{model_assessor, uncertainty}}` — same, for `TrainingResult` / `EnsembleResult` / `AssessmentResult` / `UncertaintyResult`.
+- `dynamat.models.JC_fit.core.fit` — same, for `JCFitConfig` / `FitResult`.
+- `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — same, for `state.dataset`.
+
+**Downstream consumers**:
+- All four wizard pages (state is the common bus).
+- `evaluation_page._on_save_card` — only call site of `export_calibration_session`.
+
+## Notes
+
+- **Form data is dict-shaped.** `pinn_form_data`, `simplified_form_data`, and `calibration_config_form_data` are `{property_uri: value}` dicts so adding an ontology property automatically extends the corresponding form on next render. Don't add typed accessors for individual hyperparameter fields — read through `state.get_active_form_data()` or directly out of the dict at consumption time.
+- **`state.training_config` carries different dataclass types by method.** `TrainingConfig` for PINN runs, `JCFitConfig` for SimplifiedFit runs. The export helper inspects `state.method_uri` (or falls back to type checks) to build the JSON optimizer block. Always use `getattr(cfg, field, default)` rather than typed attribute access to handle the dual-type contract.
+- **`state.is_ensemble()` checks for `consensus_params`.** This is the distinguishing field on `EnsembleResult` vs `TrainingResult`/`FitResult`. Any future result class that needs to participate in the ensemble branch should expose `consensus_params` to opt in.
+- **Single-seed export writes the activity TTL freshly because the trainer doesn't.** `JCPINNTrainer.train()` writes CSVs + checkpoint but stops short of the RDF + JSON artefacts. The runner DOES write everything for ensemble mode — so the helper has to dispatch.
+- **`_build_applicability` is duplicated in three places** (JC_PINN runner, JC_fit writer, this helper). All three implementations are byte-identical. Promoting it to `calibration_io` as a shared helper is deferred — small Tier-C item parked in the doc-pass plan.
+- **`_copy_tree` uses `shutil.copytree(src, dest, dirs_exist_ok=True)`.** Source contents land flat under destination (source basename is not preserved as a subfolder).
+
+## See Also
+
+- `src/dynamat/models/calibration_io/README.md` — the writers `calibration_writer.py` delegates to.
+- `src/dynamat/models/JC_fit/io/writer.py` — notebook-side export with the exact same dict-assembly shape this helper mirrors.
+- `src/dynamat/models/JC_PINN/ensemble/runner.py` — ensemble-side internal writes (the helper's "skip" branch leans on these).
