@@ -25,7 +25,7 @@ None directly added at the writer-driver level — every URI emission goes throu
 
 | Symbol | Kind | Purpose |
 |---|---|---|
-| `write_outputs(fit_result, uncertainty_result, diagnostics_result, dataset, output_dir, ontology_manager, config=None)` | function | Write activity TTL + parameter-card TTL + training-card JSON |
+| `write_outputs(fit_result, uncertainty_result, diagnostics_result, dataset, output_dir, ontology_manager, config=None, fit_config=None)` | function | Write activity TTL + parameter-card TTL + training-card JSON.  When `fit_config` is provided, the activity TTL also emits a `dyn:SimplifiedFitHyperparameterConfig` BNode. |
 
 ## Usage
 

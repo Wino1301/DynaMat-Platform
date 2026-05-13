@@ -43,15 +43,15 @@ Direct ontology coupling lives in the shared
 :mod:`dynamat.models.calibration_io` (TTL writers) and
 :mod:`.core.config` (every ``TrainingConfig`` field shadows a
 ``dyn:PINNHyperparameterConfig`` property — coupling map in
-:meth:`calibration_io.ttl_writer.CalibrationTTLWriter._load_pinn_hyperparameter_schema`,
+:meth:`calibration_io.ttl_writer.CalibrationTTLWriter._load_hyperparameter_schema`,
 which reads :class:`dyn:PINNHyperparameterConfig` properties annotated
 with ``gui:hasFieldName`` directly from the ontology graph).  Key URIs
 emitted:
 
 - ``dyn:JCCalibrationActivity`` / ``dyn:EnsembleCalibrationActivity``
 - ``dyn:JCParameterCard`` / ``dyn:EnsembleParameterCard``
-- ``dyn:PINNHyperparameterConfig`` (BNode carrying 33 hyperparameter
-  properties)
+- ``dyn:PINNHyperparameterConfig`` (BNode carrying 35 hyperparameter
+  properties — 34 domain-bound + ``dyn:hasSeed``)
 - ``dyn:CalibrationConfig`` (BNode carrying DQV gating + science-window
   weighting)
 - ``dyn:Metric_ParamSpread`` / ``dyn:Metric_SurfaceUncertainty`` /
@@ -84,8 +84,9 @@ Related Modules
   GUI wizard driving the trainer in a background thread; consumes
   the ensemble runner via the worker class.
 - :mod:`dynamat.models.JC_fit` — sibling-package consumer of the
-  TTL + JSON writers (Decision 6 — boundary deferred until JC_fit
-  doc pass starts).
+  shared calibration writers in :mod:`dynamat.models.calibration_io`
+  (Decision 6, closed 2026-05-13 — both packages import the writers
+  from there as peers).
 
 Public API
 ----------

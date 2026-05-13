@@ -51,7 +51,7 @@ Writes:
 - ``dyn:hasApplicabilityCondition`` / ``dyn:hasAnalysisFile`` /
   ``dyn:hasFilePath``.
 - 33 ``dyn:has*`` PINN hyperparameter properties (full list in
-  :meth:`CalibrationTTLWriter._load_pinn_hyperparameter_schema`).
+  :meth:`CalibrationTTLWriter._load_hyperparameter_schema`).
 - ``rdfs:label``.
 - ``prov:startedAtTime`` / ``prov:endedAtTime`` / ``prov:used`` /
   ``prov:generated`` / ``prov:wasGeneratedBy``.
@@ -73,7 +73,7 @@ Related Modules
   :data:`JC_PARAM_MAP` and the ``_uri`` / ``_jc_param_qv`` patterns.
 - :mod:`dynamat.models.JC_PINN.ensemble.runner` — primary consumer
   (per-seed calls).
-- :mod:`dynamat.models.JC_fit.writer` — sibling-package consumer
+- :mod:`dynamat.models.JC_fit.io.writer` — sibling-package consumer
   (this writer's TTL schema is the de-facto shared calibration
   RDF schema).
 
@@ -232,7 +232,7 @@ class CalibrationTTLWriter:
             - ``config`` : dict — calibration config (thresholds + weighting).
             - ``training_config`` : TrainingConfig — full hyperparameter
               dataclass (serialised via the ontology-driven schema
-              built by :meth:`CalibrationTTLWriter._load_pinn_hyperparameter_schema`).
+              built by :meth:`CalibrationTTLWriter._load_hyperparameter_schema`).
             - ``analysis_files`` : list[dict] — ``{uri, label, path, vis_type}``.
             - ``timestamp`` : str (ISO 8601) — ``prov:startedAtTime``.
             - ``end_timestamp`` : str (optional) — ``prov:endedAtTime``.
@@ -482,10 +482,10 @@ class CalibrationTTLWriter:
         :class:`dyn:*HyperparameterConfig` subclass + ontology schema:
 
         - ``"PINN"`` → :class:`dyn:PINNHyperparameterConfig` driven by
-          :data:`_PINN_SCHEMA_SPEC` (35 properties; domain-bound +
-          ``hasSeed`` addendum).
+          ``_SCHEMA_SPECS["PINN"]`` (35 properties; 34 domain-bound +
+          the ``hasSeed`` addendum).
         - ``"SimplifiedFit"`` → :class:`dyn:SimplifiedFitHyperparameterConfig`
-          driven by :data:`_SIMPLIFIED_FIT_SCHEMA_SPEC` (5 properties).
+          driven by ``_SCHEMA_SPECS["SimplifiedFit"]`` (5 properties).
 
         For each schema row, reads the dataclass field via ``getattr``
         and writes a typed literal using the ontology's ``rdfs:range``

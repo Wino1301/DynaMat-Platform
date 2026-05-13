@@ -19,7 +19,7 @@ for the calibration RDF schema (Decision 6 of the doc pass).
   ``qkdv:`` quantity kinds, and ``unit:`` URIs.  The
   ``dyn:PINNHyperparameterConfig`` schema (35 properties) is resolved
   at write time from the ontology via the ``gui:hasFieldName``
-  annotation — see :meth:`CalibrationTTLWriter._load_pinn_hyperparameter_schema`.
+  annotation — see :meth:`CalibrationTTLWriter._load_hyperparameter_schema`.
 - :mod:`dynamat.models.calibration_io.ensemble_writer` — :class:`EnsembleTTLWriter` inherits from
   :class:`CalibrationTTLWriter` and adds two methods for the
   ensemble-level pair: :class:`dyn:EnsembleCalibrationActivity` +
@@ -84,9 +84,9 @@ Related Modules
 - :mod:`dynamat.ontology.core.namespace_manager` — namespace
   resolution + graph prefix binding via
   ``setup_graph_namespaces``.
-- :mod:`dynamat.models.JC_fit.writer` — sibling-package consumer
-  treating these writers as the de-facto shared calibration RDF
-  schema (Decision 6 — boundary deferred until the JC_fit doc pass).
+- :mod:`dynamat.models.JC_fit.io.writer` — sibling-package consumer
+  treating these writers as the shared calibration RDF schema
+  (Decision 6, closed 2026-05-13).
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.pages.results_page`
   — GUI consumer of :class:`CalibrationTTLWriter` for the
   "Save Card" flow.

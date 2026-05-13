@@ -34,8 +34,10 @@ serialised:
   :class:`qudt:QuantityValue` BNodes carrying ``qudt:standardUncertainty``.
 - :class:`dyn:SimplifiedFitHyperparameterConfig` BNode shadowing the
   :class:`JCFitConfig` dataclass (the bridge is the ontology's
-  ``gui:hasFieldName`` annotations — see
-  :class:`dynamat.models.JC_PINN.io.ttl_writer.CalibrationTTLWriter._load_simplified_fit_hyperparameter_schema`).
+  ``gui:hasFieldName`` annotations on the 5 SimplifiedFit properties,
+  read at write time by
+  :meth:`dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter._load_hyperparameter_schema`
+  using the ``_SCHEMA_SPECS["SimplifiedFit"]`` registry entry).
 - :class:`dyn:hasIdentifiabilityFlag_M` on every parameter card.
 - :class:`dqv:QualityMeasurement` BNodes for the six fit-quality DQV
   metrics.

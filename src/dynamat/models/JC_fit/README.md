@@ -22,7 +22,7 @@ The package facade is a torch-free lazy table mirroring JC_PINN's pattern: `PARA
 
 - **`dyn:JCCalibrationActivity`** — PROV-O activity with `dyn:hasMethod "SimplifiedFit"`, `prov:used` test links, `prov:generated` card link.
 - **`dyn:JCParameterCard`** — five JC parameter `qudt:QuantityValue` BNodes (each with `qudt:standardUncertainty` from `compute_uncertainty`), `dyn:hasApplicability` bounds, six `dqv:QualityMeasurement` BNodes, `dyn:hasIdentifiabilityFlag_M`.
-- **`dyn:SimplifiedFitHyperparameterConfig`** (after Tier-C E lands) — BNode shadowing `JCFitConfig` via `gui:hasFieldName` ontology annotations.
+- **`dyn:SimplifiedFitHyperparameterConfig`** — BNode shadowing `JCFitConfig` via `gui:hasFieldName` annotations on the 5 SimplifiedFit ontology properties (`hasOptimizerMethod`, `hasFTol`, `hasXTol`, `hasGTol`, `hasMaxFunctionEvaluations`).  Emitted when `write_outputs` is called with `fit_config=<JCFitConfig instance>`.
 
 Upstream the loader resolves the JC bounds:
 
@@ -50,7 +50,7 @@ Lazy (scipy required, imported on first attribute access):
 | `DiagnosticsResult` | dataclass | Per-test + aggregate fit quality + DQV metric list |
 | `assess_fit(params, dataset)` | function | Pure-compute fit-quality assessment |
 | `write_assessment_csvs(result, params, dataset, output_dir)` | function | Emit per-test + summary + per-test residual CSVs |
-| `write_outputs(fit_result, uncertainty_result, diagnostics_result, dataset, output_dir, ontology_manager, config=None)` | function | Write activity TTL + parameter-card TTL + training-card JSON |
+| `write_outputs(fit_result, uncertainty_result, diagnostics_result, dataset, output_dir, ontology_manager, config=None, fit_config=None)` | function | Write activity TTL + parameter-card TTL + training-card JSON.  Pass `fit_config` to emit the `dyn:SimplifiedFitHyperparameterConfig` BNode. |
 
 ## Usage
 
@@ -71,7 +71,8 @@ loader = CalibrationExperimentLoader(om)
 dataset = loader.load("dyn:A356", ...)
 
 # 2. Fit
-fit_result = fit_jc_parameters(dataset, JCFitConfig(method="trf", verbose=1))
+fit_config = JCFitConfig(method="trf", verbose=1)
+fit_result = fit_jc_parameters(dataset, fit_config)
 
 # 3. Uncertainty
 unc = compute_uncertainty(fit_result)
@@ -80,10 +81,13 @@ unc = compute_uncertainty(fit_result)
 diag = assess_fit(fit_result.params, dataset)
 write_assessment_csvs(diag, fit_result.params, dataset, output_dir=Path("./output"))
 
-# 5. Write RDF + JSON artefacts
+# 5. Write RDF + JSON artefacts (pass fit_config to emit the
+#    dyn:SimplifiedFitHyperparameterConfig BNode shadowing the
+#    optimiser configuration into the activity TTL)
 paths = write_outputs(fit_result, unc, diag, dataset,
                      output_dir="./output",
-                     ontology_manager=om)
+                     ontology_manager=om,
+                     fit_config=fit_config)
 ```
 
 ## Dependencies

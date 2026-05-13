@@ -209,7 +209,7 @@ def write_outputs(
         "bounds_level": dataset.jc_bounds.level,
         "optimizer": {
             "type": "scipy.optimize.least_squares",
-            "method": "trf",
+            "method": fit_config.method if fit_config is not None else "trf",
             "nfev": fit_result.nfev,
             "njev": fit_result.njev,
             "cost": fit_result.cost,

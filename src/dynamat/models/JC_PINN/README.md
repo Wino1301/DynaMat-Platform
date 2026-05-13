@@ -38,7 +38,7 @@ The package is consumed in two modes:
 
 ## Ontology Terms Used
 
-The package is the source of truth for the JC-PINN ontology coupling.  Direct writes happen through the `calibration_io.ttl_writer` / `calibration_io.ensemble_writer` modules; `core.config.TrainingConfig` shadows the field set serialised by those writers via the `gui:hasFieldName` annotation on each `dyn:PINNHyperparameterConfig` property (resolved at write time by `CalibrationTTLWriter._load_pinn_hyperparameter_schema`).
+The package is the source of truth for the JC-PINN ontology coupling.  Direct writes happen through the `calibration_io.ttl_writer` / `calibration_io.ensemble_writer` modules; `core.config.TrainingConfig` shadows the field set serialised by those writers via the `gui:hasFieldName` annotation on each `dyn:PINNHyperparameterConfig` property (resolved at write time by `CalibrationTTLWriter._load_hyperparameter_schema`).
 
 **Classes**:
 - `dyn:JCCalibrationActivity` — per-seed PROV-O activity.
@@ -198,7 +198,7 @@ See `gui.widgets.analysis.strength_model_calibration.workers.training_worker` fo
 
 **Downstream** (imported by):
 - `dynamat.gui.widgets.analysis.strength_model_calibration` — calibration wizard pages + GUI worker.
-- `dynamat.models.JC_fit.writer` — sibling-package consumer of the TTL + JSON writers in `dynamat.models.calibration_io` (Decision 6, closed — `calibration_io` is the shared schema source of truth).
+- `dynamat.models.JC_fit.io.writer` — sibling-package consumer of the TTL + JSON writers in `dynamat.models.calibration_io` (Decision 6, closed — `calibration_io` is the shared schema source of truth).
 - Notebooks under `notebooks/JC-PINN/` — `JC_PINN_Calibration.ipynb` (single-seed), `JC_PINN_Ensemble.ipynb` (multi-seed), `JC_PINN_Evaluation.ipynb` (multi-checkpoint inference).
 
 ## Notes / Gotchas
@@ -228,8 +228,8 @@ The doc-pass plan deliberately deferred these — they're not "wontfix" but scop
 - **Tier-C E** (`forward.solver._query_nn_no_grad` perf hotspot): ~10k+ NN queries per `shpb_predict` integration via scipy's adaptive-step ODE RHS.  C3 + C4 helper extractions halved per-step NN queries on the post-yield path (the 4 call sites now route through a single elastic-cap helper) — the future fix is now a single-site change.  Pickup signal: when `shpb_predict` slowness blocks a workflow.
 - **Tier-C F3 / F4** (deeper `core.training.JCPINNTrainer` refactor): extract convergence + diagnostics (F3, ~250 LOC) or full split incl. data prep (F4, overkill).  Pickup signal: when `training.py` readability becomes a concrete maintainer blocker.
 - **Tier-C H** (surface-uncertainty grid overlap): `EnsembleRunner._compute_surface_uncertainty` builds a 50×20 `(ε, ε̇)` meshgrid that overlaps `SurfaceGenerator.generate_residual_surface`'s construction.  Different aggregation semantics (across-seed vs per-model); shared scaffolding deferred until a third grid diagnostic asks for the same shape.
-- ~~**Tier-C I**~~ (`_PINN_HYPERPARAMETER_MAP` → ontology-driven) — Closed 2026-05-13.  Each `dyn:PINNHyperparameterConfig` property now carries `gui:hasFieldName "<TrainingConfig field>"`; the writer's `CalibrationTTLWriter._load_pinn_hyperparameter_schema` SPARQL-queries them at write time and uses `rdfs:range` directly as the XSD datatype.  Code-side `_CONVERTER_OVERRIDES` retains the four irreducible non-trivial coercions (tuple-to-comma-string for `branch_dims`/`coupling_dims`, low/high extraction for `sigmoid_corridor`).  Picked up 2 previously-silently-omitted properties (`hasOnTrajectoryResampleInterval`, `hasOffTrajectoryResampleInterval`) — they're now serialised correctly.
-- ~~**Decision 6**~~ (JC_fit ↔ JC_PINN.io boundary) — Closed 2026-05-13.  Writers lifted to `models/calibration_io/`; `JC_PINN.io` deleted.  `JC_PINN/__init__` still re-exports the four eager symbols (`CalibrationTTLWriter`, `EnsembleTTLWriter`, `TrainingCardWriter`, `JC_PARAM_MAP`) so existing consumers don't break.  `JC_fit/writer.py` imports from `dynamat.models.calibration_io.*` directly.  Schema is now shared, not parent-owned.
+- ~~**Tier-C I**~~ (`_PINN_HYPERPARAMETER_MAP` → ontology-driven) — Closed 2026-05-13.  Each `dyn:PINNHyperparameterConfig` property now carries `gui:hasFieldName "<TrainingConfig field>"`; the writer's `CalibrationTTLWriter._load_hyperparameter_schema` SPARQL-queries them at write time and uses `rdfs:range` directly as the XSD datatype.  Code-side `_CONVERTER_OVERRIDES` retains the four irreducible non-trivial coercions (tuple-to-comma-string for `branch_dims`/`coupling_dims`, low/high extraction for `sigmoid_corridor`).  Picked up 2 previously-silently-omitted properties (`hasOnTrajectoryResampleInterval`, `hasOffTrajectoryResampleInterval`) — they're now serialised correctly.
+- ~~**Decision 6**~~ (JC_fit ↔ JC_PINN.io boundary) — Closed 2026-05-13.  Writers lifted to `models/calibration_io/`; `JC_PINN.io` deleted.  `JC_PINN/__init__` still re-exports the four eager symbols (`CalibrationTTLWriter`, `EnsembleTTLWriter`, `TrainingCardWriter`, `JC_PARAM_MAP`) so existing consumers don't break.  `JC_fit/io/writer.py` imports from `dynamat.models.calibration_io.*` directly.  Schema is now shared, not parent-owned.
 - ~~**Decision 10**~~ (`models/__init__.py` + `calibration_defaults.py`) — Closed 2026-05-13.  `models/__init__.py` now carries a full module docstring + eager re-exports `MEASUREMENT_CRITERIA_DEFAULTS` + `ASSESSMENT_CRITERIA_DEFAULTS` for notebook + GUI discoverability.  A new `models/README.md` documents the four-way layout (`JC_PINN/` + `JC_fit/` + `calibration_io/` + `calibration_defaults.py`) and the peer-consumer contract closed by Decision 6.
 
 ## See Also

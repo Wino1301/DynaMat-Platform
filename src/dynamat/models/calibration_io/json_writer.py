@@ -30,7 +30,7 @@ Related Modules
   captures the same per-run information as queryable triples.
 - :mod:`dynamat.models.JC_PINN.ensemble.runner` — per-seed +
   ensemble-level consumer.
-- :mod:`dynamat.models.JC_fit.writer` — sibling-package consumer
+- :mod:`dynamat.models.JC_fit.io.writer` — sibling-package consumer
   (JC_fit's writer delegates to this one as the de-facto shared
   calibration JSON schema).
 

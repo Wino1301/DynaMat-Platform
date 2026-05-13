@@ -56,7 +56,7 @@ field of :class:`TrainingConfig` shadows an ontology property
 under ``dyn:PINNHyperparameterConfig``; the serialization is
 driven by the ontology's ``gui:hasFieldName`` annotations,
 resolved at write time by
-:meth:`dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter._load_pinn_hyperparameter_schema`.
+:meth:`dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter._load_hyperparameter_schema`.
 Trained δ values and curriculum metadata are emitted as
 ``qudt:QuantityValue`` BNodes by the writers in
 :mod:`dynamat.models.calibration_io`.
