@@ -48,8 +48,17 @@ Public API
 
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .inputs import MaterialProperties
+
+if TYPE_CHECKING:
+    from dynamat.models.JC_PINN.core.config import TrainingConfig
+    from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
+    from dynamat.models.JC_PINN.core.network import SeparableNetwork
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationDataset,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -78,10 +87,10 @@ def _resolve_field(checkpoint: dict, config, field: str, default):
 
 
 def load_constitutive_model(
-    checkpoint_path,
-    config=None,
+    checkpoint_path: Path | str,
+    config: "TrainingConfig | None" = None,
     device: str = "cpu",
-):
+) -> tuple["SeparableNetwork", "JCParameterLayer"]:
     """Load a trained JC-PINN model from a checkpoint.
 
     Reconstructs both the :class:`SeparableNetwork` and the
@@ -102,8 +111,9 @@ def load_constitutive_model(
         (``branch_dims`` / ``coupling_dims`` / ``activation`` /
         ``output_activation``) seed the reconstruction when the
         checkpoint omits them.  When neither checkpoint nor config
-        carries a field, fallback defaults are
-        ``(32, 32)`` / ``(16, 16)`` / ``"tanh"`` / ``"softplus"``.
+        carries a field, the last-resort fallback defaults match
+        the canonical calibration-notebook arch:
+        ``(16, 16)`` / ``(16, 16)`` / ``"silu"`` / ``"softplus"``.
     device : str, default "cpu"
         Torch device string for ``map_location`` and ``.to(device)``.
 
@@ -111,6 +121,18 @@ def load_constitutive_model(
     -------
     tuple[SeparableNetwork, JCParameterLayer]
         Both in eval mode and on the requested device.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``checkpoint_path`` doesn't exist.
+    RuntimeError
+        If the checkpoint's ``state_dict`` shape disagrees with the
+        reconstructed network arch (e.g. checkpoint trained with
+        ``branch_dims=(32, 32)`` loaded into a default-constructed
+        network with ``branch_dims=(16, 16)``).  ``load_state_dict``
+        surfaces the mismatch as a ``RuntimeError`` with the
+        offending parameter name.
 
     Notes
     -----
@@ -181,7 +203,7 @@ def load_constitutive_model(
     return network, jc_layer
 
 
-def material_from_dataset(dataset) -> MaterialProperties:
+def material_from_dataset(dataset: "CalibrationDataset") -> MaterialProperties:
     """Adapt a :class:`CalibrationDataset` into a :class:`MaterialProperties`.
 
     Parameters

@@ -28,7 +28,6 @@ def __getattr__(name):
         "MaterialProperties": ".forward.inputs",
         "BarConfig": ".forward.inputs",
         "SpecimenGeometry": ".forward.inputs",
-        "PulseShaperConfig": ".forward.inputs",
         "StrikerPulse": ".forward.inputs",
         "MeasuredPulse": ".forward.inputs",
         # Forward solver checkpoint loading

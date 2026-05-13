@@ -11,7 +11,6 @@ forward-solver ODE integrators in :mod:`solver`:
 - :class:`BarConfig` — SHPB bar configuration (wave speed, elastic
   modulus, cross-section area, density).
 - :class:`SpecimenGeometry` — specimen height + cross-section area.
-- :class:`PulseShaperConfig` — pulse shaper type + rise time.
 - :class:`StrikerPulse` — trapezoidal incident pulse with cosine
   rise/fall transitions; planning mode (synthetic from striker
   parameters).
@@ -46,15 +45,17 @@ Public API
 - :class:`MaterialProperties`
 - :class:`BarConfig`
 - :class:`SpecimenGeometry`
-- :class:`PulseShaperConfig`
 - :class:`StrikerPulse`
 - :class:`MeasuredPulse`
 """
 
+import logging
 import math
 from dataclasses import dataclass, field
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------------
@@ -133,29 +134,6 @@ class SpecimenGeometry:
 
 
 @dataclass
-class PulseShaperConfig:
-    """Pulse shaper configuration for the incident wave.
-
-    Supported types:
-
-    - ``"none"`` — flat top (ideal rectangular pulse).
-    - ``"linear"`` — linear ramp to peak over *rise_time*.
-    - ``"exponential"`` — exponential rise ``1 − exp(−t / rise_time)``.
-    - ``"cosine"`` — half-cosine bell (smooth, no sharp edges).
-
-    Attributes
-    ----------
-    type : str, default "cosine"
-        One of ``"none"`` / ``"linear"`` / ``"exponential"`` / ``"cosine"``.
-    rise_time : float, default 30e-6
-        Pulse rise time, seconds.  Ignored when ``type == "none"``.
-    """
-
-    type: str = "cosine"      # "cosine" | "linear" | "exponential" | "none"
-    rise_time: float = 30e-6  # seconds (used by linear/exponential)
-
-
-@dataclass
 class StrikerPulse:
     """Trapezoidal incident pulse with cosine rise/fall transitions.
 
@@ -226,12 +204,27 @@ class StrikerPulse:
         self.T_pulse = 2.0 * self.L_striker / self.bar_wave_speed
         if self.fall_time is None:
             self.fall_time = self.rise_time
-        # Clamp so rise + fall cannot exceed total pulse duration
+        # Clamp so rise + fall cannot exceed total pulse duration.
+        # When the requested transitions exceed the geometric pulse
+        # duration ``2 L / c`` they get scaled down proportionally
+        # and the plateau collapses toward zero — log a warning so the
+        # condition surfaces in test runs (otherwise a degenerate
+        # plateau looks like a tuning issue rather than a config
+        # mistake).
         total_transition = self.rise_time + self.fall_time
         if total_transition > self.T_pulse:
             scale = self.T_pulse / total_transition
+            orig_rise, orig_fall = self.rise_time, self.fall_time
             self.rise_time *= scale
             self.fall_time *= scale
+            logger.warning(
+                "StrikerPulse: rise+fall (%.1f µs) > T_pulse (%.1f µs); "
+                "scaling transitions by %.3f (rise %.1f→%.1f µs, "
+                "fall %.1f→%.1f µs).  Plateau collapses toward zero.",
+                total_transition * 1e6, self.T_pulse * 1e6, scale,
+                orig_rise * 1e6, self.rise_time * 1e6,
+                orig_fall * 1e6, self.fall_time * 1e6,
+            )
         self.T_plateau = self.T_pulse - self.rise_time - self.fall_time
 
         # Time offset: shift so t=0 is where the cosine rise reaches

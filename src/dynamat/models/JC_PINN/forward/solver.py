@@ -97,15 +97,47 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Fallback factor used when no QUDTConverter is provided.
-_DEFAULT_MPA_TO_PA = 1e6
+# Module-cached MPa→Pa factor, lazy-initialised via the platform's QUDT
+# pipeline on first call to ``_resolve_mpa_to_pa`` when no converter is
+# explicitly threaded in.  Replaces a hardcoded ``1e6`` that bypassed
+# the QUDT unit registry — keeping a single source of truth across the
+# platform's MPa↔Pa boundary.
+_CACHED_MPA_TO_PA: float | None = None
 
 
 def _resolve_mpa_to_pa(converter: "QUDTConverter | None" = None) -> float:
-    """Resolve MPa-to-Pa factor: QUDT lookup if converter provided, else fallback."""
+    """Resolve the MPa→Pa conversion factor via the platform QUDT registry.
+
+    Parameters
+    ----------
+    converter : QUDTConverter or None, default None
+        Caller-supplied converter (typically from
+        ``OntologyManager.qudt_manager``).  When provided, queries it
+        directly.  When ``None``, initialises a private
+        :class:`QUDTConverter` singleton on first call and caches the
+        resolved factor at module scope for the lifetime of the
+        process.
+
+    Returns
+    -------
+    float
+        Conversion factor ``f`` such that ``value_pa = value_mpa · f``.
+        Numerically ``1e6`` but resolved through the QUDT pipeline so
+        the platform's unit registry remains the single source of
+        truth (no hardcoded conversion constants).
+    """
     if converter is not None:
         return converter.get_conversion_factor('unit:MegaPA', 'unit:PA')
-    return _DEFAULT_MPA_TO_PA
+
+    global _CACHED_MPA_TO_PA
+    if _CACHED_MPA_TO_PA is None:
+        # Lazy import to keep the solver torch-free at module level
+        # (QUDTConverter pulls in the QUDT cache, ~700 unit entries).
+        from dynamat.ontology.qudt import QUDTConverter, QUDTManager
+        _CACHED_MPA_TO_PA = QUDTConverter(QUDTManager()).get_conversion_factor(
+            'unit:MegaPA', 'unit:PA',
+        )
+    return _CACHED_MPA_TO_PA
 
 
 # ------------------------------------------------------------------
@@ -192,8 +224,25 @@ class SHPBPredictionResult:
 # Helper functions
 # ------------------------------------------------------------------
 
-def _query_nn_no_grad(network, eps, edot, Tstar, device) -> float:
-    """Single-point NN query without gradient tracking. Returns stress in MPa."""
+def _query_nn_no_grad(
+    network, eps: float, edot: float, Tstar: float, device,
+) -> float:
+    """Single-point NN query without gradient tracking. Returns stress in MPa.
+
+    Parameters
+    ----------
+    network : SeparableNetwork
+        Trained network (must be in eval mode upstream).
+    eps, edot, Tstar : float
+        Single-point strain / strain rate / homologous temperature.
+    device : torch.device or str
+        Target device for the tiny single-element tensors.
+
+    Returns
+    -------
+    float
+        Stress at the query point in MPa.
+    """
     import torch
     with torch.no_grad():
         eps_t = torch.tensor([eps], dtype=torch.float32, device=device)
@@ -201,6 +250,100 @@ def _query_nn_no_grad(network, eps, edot, Tstar, device) -> float:
         Ts_t = torch.tensor([Tstar], dtype=torch.float32, device=device)
         return network(eps_t, edot_t, Ts_t).item()
 
+
+def _apply_elastic_cap(
+    sigma_model: float, eps: float, E_mpa: float | None,
+) -> float:
+    """Apply the elastic-cap rule: ``σ = min(E·max(ε, 0), σ_model)``.
+
+    Pure-scalar helper — does **not** query the network.  Callers must
+    pass the already-queried ``sigma_model`` (MPa).  Returns
+    ``sigma_model`` unchanged when ``E_mpa`` is ``None`` (cap disabled).
+
+    Both Level-1 (:func:`constitutive_predict`) and Level-2
+    (:func:`shpb_predict`) use this helper after a single NN query
+    per step.  Previous in-line ``if E_mpa and E·ε < query(): cap
+    else: query()`` patterns queried the network twice per step on
+    the post-yield path; this helper makes the single-query pattern
+    the only call shape.
+
+    Parameters
+    ----------
+    sigma_model : float
+        Model-predicted stress in MPa (output of the network query).
+    eps : float
+        Current strain.
+    E_mpa : float or None
+        Specimen elastic modulus in MPa; ``None`` disables capping.
+
+    Returns
+    -------
+    float
+        Stress in MPa, capped at the elastic limit when applicable.
+    """
+    if E_mpa is None:
+        return sigma_model
+    return min(E_mpa * max(eps, 0.0), sigma_model)
+
+
+def _equilibrium_decompose(
+    sigma_MPa: float,
+    eps: float,
+    eps_i: float,
+    MPa_to_Pa: float,
+    bar: BarConfig,
+    specimen: SpecimenGeometry,
+) -> tuple[float, float, float]:
+    """Decompose specimen stress + incident strain into ``(eps_t, eps_r, edot)``.
+
+    Uses the stress-equilibrium assumption (front-face force ≈
+    back-face force; valid for short specimens with many wave
+    transits — the standard SHPB compression regime):
+
+    .. math::
+
+        \\varepsilon_t  &= \\sigma_{Pa} \\cdot A_s' / (E_{bar} \\cdot A_{bar}) \\\\
+        \\varepsilon_r  &= \\varepsilon_t - \\varepsilon_i             \\\\
+        \\dot\\varepsilon &= (2 c_{bar} / L_s) (\\varepsilon_i - \\varepsilon_t)
+
+    Volume-conservation correction on the specimen area:
+    ``A_s' = A_s / max(1 - ε, 1e-3)`` — the `1e-3` floor prevents
+    blow-up near full compression while remaining negligibly close
+    to 1 across the SHPB working range (ε ≲ 0.4).
+
+    Pure-math; no NN query.  Used by both the ODE RHS and the
+    dense-output reconstruction in :func:`shpb_predict`, ensuring
+    the two code paths apply identical equilibrium math.
+
+    Parameters
+    ----------
+    sigma_MPa : float
+        Specimen stress in MPa.
+    eps : float
+        Current specimen strain.
+    eps_i : float
+        Incident strain at this time step.
+    MPa_to_Pa : float
+        Pre-resolved conversion factor (typically from
+        :func:`_resolve_mpa_to_pa`).
+    bar : BarConfig
+        SHPB bar configuration (provides ``wave_speed``,
+        ``elastic_modulus`` in Pa, ``area``).
+    specimen : SpecimenGeometry
+        Specimen geometry (provides ``height``, ``area``).
+
+    Returns
+    -------
+    tuple[float, float, float]
+        ``(eps_t, eps_r, edot_val)`` — transmitted strain, reflected
+        strain, specimen strain rate.
+    """
+    sigma_Pa = sigma_MPa * MPa_to_Pa
+    A_current = specimen.area / max(1.0 - eps, 1e-3)
+    eps_t = sigma_Pa * A_current / (bar.elastic_modulus * bar.area)
+    eps_r = eps_t - eps_i
+    edot_val = (2.0 * bar.wave_speed / specimen.height) * (eps_i - eps_t)
+    return eps_t, eps_r, edot_val
 
 
 def _build_pulse_interpolator(measured: MeasuredPulse) -> Callable[[float], float]:
@@ -292,21 +435,17 @@ def constitutive_predict(
 
     E_mpa = material.elastic_modulus  # MPa or None
 
-    def _elastic_cap(eps, sigma_model):
-        """σ = min(E·ε, σ_model)."""
-        if E_mpa is not None:
-            return min(E_mpa * max(eps, 0.0), sigma_model)
-        return sigma_model
-
     def rhs(t, y):
         eps, Tstar = y[0], y[1]
         Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)  # clamp
         edot_val = edot_fn(t)
 
-        with torch.no_grad():
-            sigma_model = _query_nn_no_grad(network, max(eps, 1e-10), abs(edot_val), Tstar, device)
-
-        sigma_MPa = _elastic_cap(eps, sigma_model)
+        # Single NN query per step, then scalar elastic cap via the
+        # shared helper (matches the shpb_predict pattern).
+        sigma_model = _query_nn_no_grad(
+            network, max(eps, 1e-10), abs(edot_val), Tstar, device,
+        )
+        sigma_MPa = _apply_elastic_cap(sigma_model, eps, E_mpa)
 
         sigma_Pa = sigma_MPa * MPa_to_Pa
         dTstar_dt = (
@@ -335,12 +474,12 @@ def constitutive_predict(
 
     # Reconstruct stress by querying NN at dense points
     stress_eval = np.empty(n_eval)
-    with torch.no_grad():
-        for i in range(n_eval):
-            sigma_model = _query_nn_no_grad(
-                network, max(eps_eval[i], 1e-10), abs(edot_eval[i]), Tstar_eval[i], device,
-            )
-            stress_eval[i] = _elastic_cap(eps_eval[i], sigma_model)
+    for i in range(n_eval):
+        sigma_model = _query_nn_no_grad(
+            network, max(eps_eval[i], 1e-10), abs(edot_eval[i]),
+            Tstar_eval[i], device,
+        )
+        stress_eval[i] = _apply_elastic_cap(sigma_model, eps_eval[i], E_mpa)
 
     return ConstitutivePredictionResult(
         time=t_eval,
@@ -449,8 +588,17 @@ def shpb_predict(
     """
     import torch
 
-    if (striker_pulse is None) == (measured_pulse is None):
-        raise ValueError("Provide exactly one of striker_pulse or measured_pulse.")
+    if striker_pulse is None and measured_pulse is None:
+        raise ValueError(
+            "shpb_predict requires a pulse source — pass either "
+            "striker_pulse (planning mode) or measured_pulse (post-test "
+            "mode).  Both were None."
+        )
+    if striker_pulse is not None and measured_pulse is not None:
+        raise ValueError(
+            "shpb_predict accepts exactly one pulse source — got both "
+            "striker_pulse and measured_pulse.  Pass only one."
+        )
 
     device = torch.device(device)
     MPa_to_Pa = _resolve_mpa_to_pa(converter)
@@ -492,8 +640,6 @@ def shpb_predict(
 
     # ---- Bar / specimen constants ----
     c_bar = bar.wave_speed
-    E_bar_Pa = bar.elastic_modulus       # Pa
-    A_bar = bar.area                     # m^2
     L_s = specimen.height
     DT_melt = material.melting_point - material.T_room
     rho_specimen = material.density
@@ -517,30 +663,23 @@ def shpb_predict(
             return [0.0, 0.0]
 
         Tstar = max(min(Tstar, 1.0 - 1e-7), 0.0)
+        eps_i = _pulse_fn(t)  # incident pulse, positive-compressive
 
-        # Incident pulse (positive for compression)
-        eps_i = _pulse_fn(t)
-
-        # Previous edot for NN query (explicit stepping)
+        # Previous edot for the NN query (explicit-step semantics)
         edot_for_query = abs(edot_prev[0]) if abs(edot_prev[0]) > 1.0 else 1.0
 
-        # Elastic cap: E·ε while below yield
-        if E_mpa is not None and E_mpa * max(eps, 0.0) < _query_nn_no_grad(
-            network, max(eps, 1e-10), edot_for_query, Tstar, device
-        ):
-            sigma_MPa = E_mpa * max(eps, 0.0)
-        else:
-            sigma_MPa = _query_nn_no_grad(
-                network, max(eps, 1e-10), edot_for_query, Tstar, device,
-            )
+        # Single NN query + scalar elastic cap (was: two queries on
+        # the post-yield path — see _apply_elastic_cap docstring).
+        sigma_model = _query_nn_no_grad(
+            network, max(eps, 1e-10), edot_for_query, Tstar, device,
+        )
+        sigma_MPa = _apply_elastic_cap(sigma_model, eps, E_mpa)
 
-        # Equilibrium-based strain rate:
-        #   eps_t = sigma * A_s / (E_bar * A_bar)   (output-bar force balance)
-        #   edot  = 2c/L * (eps_i - eps_t)          (1-wave)
-        sigma_Pa = sigma_MPa * MPa_to_Pa
-        A_current = specimen.area / max(1.0 - eps, 1e-3)  # volume conservation
-        eps_t = sigma_Pa * A_current / (E_bar_Pa * A_bar)
-        edot_val = (2.0 * c_bar / L_s) * (eps_i - eps_t)
+        # Stress-equilibrium decomposition (shared with the
+        # dense-output reconstruction below).
+        _eps_t, _eps_r, edot_val = _equilibrium_decompose(
+            sigma_MPa, eps, eps_i, MPa_to_Pa, bar, specimen,
+        )
 
         # Track peak strain; once edot reverses after meaningful loading,
         # declare loading finished — eliminates chattering at the
@@ -554,6 +693,7 @@ def shpb_predict(
         edot_prev[0] = edot_val
 
         # Temperature rise
+        sigma_Pa = sigma_MPa * MPa_to_Pa
         dTstar_dt = (
             material.beta * sigma_Pa * edot_val
             / (rho_specimen * material.specific_heat * DT_melt)
@@ -606,23 +746,19 @@ def shpb_predict(
             impedance_eval[i] = last_good['eps_t'] / eps_i if abs(eps_i) > 1e-15 else 0.0
             continue
 
-        # Same elastic-cap / NN logic as ODE RHS
+        # Single NN query + scalar elastic cap (matches RHS).
         edot_query = max(abs(edot_recon), 1.0)
-        if E_mpa is not None and E_mpa * max(eps, 0.0) < _query_nn_no_grad(
-            network, max(eps, 1e-10), edot_query, Tstar, device
-        ):
-            sigma_MPa = E_mpa * max(eps, 0.0)
-        else:
-            sigma_MPa = _query_nn_no_grad(
-                network, max(eps, 1e-10), edot_query, Tstar, device,
-            )
+        sigma_model = _query_nn_no_grad(
+            network, max(eps, 1e-10), edot_query, Tstar, device,
+        )
+        sigma_MPa = _apply_elastic_cap(sigma_model, eps, E_mpa)
 
-        # Equilibrium reconstruction (same as ODE RHS)
-        sigma_Pa = sigma_MPa * MPa_to_Pa
-        A_current = specimen.area / max(1.0 - eps, 1e-3)
-        eps_t = sigma_Pa * A_current / (E_bar_Pa * A_bar)
-        eps_r = eps_t - eps_i
-        edot_val = (2.0 * c_bar / L_s) * (eps_i - eps_t)
+        # Equilibrium reconstruction — shared with the ODE RHS via
+        # the _equilibrium_decompose helper, so both code paths apply
+        # identical math.
+        eps_t, eps_r, edot_val = _equilibrium_decompose(
+            sigma_MPa, eps, eps_i, MPa_to_Pa, bar, specimen,
+        )
 
         # Detect loading end (mirrors ODE logic)
         if edot_val <= 0.0 and eps > 1e-4:
