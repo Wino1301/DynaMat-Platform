@@ -38,7 +38,10 @@ Ontology Terms
 Direct ontology coupling lives in :mod:`.io` (TTL writers) and
 :mod:`.core.config` (every ``TrainingConfig`` field shadows a
 ``dyn:PINNHyperparameterConfig`` property — coupling map in
-:data:`io.ttl_writer._PINN_HYPERPARAMETER_MAP`).  Key URIs emitted:
+:meth:`io.ttl_writer.CalibrationTTLWriter._load_pinn_hyperparameter_schema`,
+which reads :class:`dyn:PINNHyperparameterConfig` properties annotated
+with ``gui:hasFieldName`` directly from the ontology graph).  Key URIs
+emitted:
 
 - ``dyn:JCCalibrationActivity`` / ``dyn:EnsembleCalibrationActivity``
 - ``dyn:JCParameterCard`` / ``dyn:EnsembleParameterCard``

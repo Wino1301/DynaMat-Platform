@@ -11,10 +11,10 @@ writers cache:
   per-seed :class:`dyn:JCCalibrationActivity` + :class:`dyn:JCParameterCard`
   TTL pair.  Owns the canonical :data:`JC_PARAM_MAP` table mapping
   the 5 JC parameter names to their ``dyn:has*`` ontology properties,
-  ``qkdv:`` quantity kinds, and ``unit:`` URIs, and the
-  :data:`_PINN_HYPERPARAMETER_MAP` table mapping ``TrainingConfig``
-  fields to ``dyn:PINNHyperparameterConfig`` properties (33 entries
-  + the boolean / integer / double / string XSD-type map).
+  ``qkdv:`` quantity kinds, and ``unit:`` URIs.  The
+  ``dyn:PINNHyperparameterConfig`` schema (35 properties) is resolved
+  at write time from the ontology via the ``gui:hasFieldName``
+  annotation — see :meth:`CalibrationTTLWriter._load_pinn_hyperparameter_schema`.
 - :mod:`.ensemble_writer` — :class:`EnsembleTTLWriter` inherits from
   :class:`CalibrationTTLWriter` and adds two methods for the
   ensemble-level pair: :class:`dyn:EnsembleCalibrationActivity` +
@@ -70,8 +70,10 @@ Related Modules
   :class:`TrainingCardWriter` for the JSON sibling at both
   per-seed and ensemble level.
 - :mod:`dynamat.models.JC_PINN.core.config` — :class:`TrainingConfig`
-  shadow source of the :data:`_PINN_HYPERPARAMETER_MAP` entries;
-  TYPE_CHECKING import for type annotations.
+  shadow source of the hyperparameter fields written under
+  ``dyn:PINNHyperparameterConfig``; TYPE_CHECKING import for type
+  annotations.  Coupling now mediated by the ontology's
+  ``gui:hasFieldName`` annotations (single source of truth bridge).
 - :mod:`dynamat.gui.parsers.rdf_core` — canonical platform QV BNode
   builder consumed by ``_jc_param_qv``.
 - :mod:`dynamat.ontology.core.namespace_manager` — namespace

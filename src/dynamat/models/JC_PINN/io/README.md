@@ -10,9 +10,10 @@ RDF (Turtle) + JSON persistence bridge — turns a calibration run's in-memory d
    - `<seed_dir>/calibration_activity.ttl` (one `dyn:JCCalibrationActivity` with `dyn:CalibrationConfig` + `dyn:PINNHyperparameterConfig` BNodes + `dyn:AnalysisFile` references)
    - `<seed_dir>/parameter_card.ttl` (one `dyn:JCParameterCard` carrying the 5 JC parameter `qudt:QuantityValue` BNodes with `qudt:standardUncertainty`, applicability conditions, DQV measurements, `dyn:hasIdentifiabilityFlag_M`)
    
-   Owns two canonical lookup tables:
+   Owns one canonical lookup table:
    - **`JC_PARAM_MAP`** — `{A, B, n, C, m}` → `(ontology_property, quantity_kind_uri, unit_uri)`.  The single source of truth for the JC-parameter → ontology mapping; consumed by both TTL writers.
-   - **`_PINN_HYPERPARAMETER_MAP`** — `(ontology_local_name, TrainingConfig_field, xsd_key, converter)` for the 33 PINN hyperparameter properties.  Plus the `_XSD_TYPE_MAP` lookup (`string` / `integer` / `double` / `boolean`).
+
+   The `dyn:PINNHyperparameterConfig` schema (35 properties: 34 domain-bound + the domain-free `dyn:hasSeed`) is driven by the ontology directly — `CalibrationTTLWriter._load_pinn_hyperparameter_schema` SPARQL-queries every property carrying a `gui:hasFieldName "<TrainingConfig field>"` annotation at write time and uses each property's `rdfs:range` URI as the literal datatype.  Two code-side adjuncts remain: `_CONVERTER_OVERRIDES` for the four fields that need non-trivial value coercion (`branch_dims`/`coupling_dims` tuple-to-comma-string + `sigmoid_corridor` low/high extraction), and `_DOMAIN_FREE_PINN_FIELDS` for the lone domain-free property.
    
    QV BNode creation routes through `dynamat.gui.parsers.rdf_core.create_quantity_value` (Decision 7 of the doc pass) — the canonical platform helper used by every other RDF-emitting module.  The `_jc_param_qv` wrapper filters NaN uncertainties and lets `rdf_core` handle everything else (numericValue / unit / quantity-kind / standardUncertainty triples).
 
@@ -61,7 +62,7 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 
 | Symbol | Kind | Purpose |
 |---|---|---|
-| `CalibrationTTLWriter` | class | Per-seed `dyn:JCCalibrationActivity` + `dyn:JCParameterCard` writer; carries `JC_PARAM_MAP` + `_PINN_HYPERPARAMETER_MAP` + shared private helpers |
+| `CalibrationTTLWriter` | class | Per-seed `dyn:JCCalibrationActivity` + `dyn:JCParameterCard` writer; carries `JC_PARAM_MAP` + ontology-driven hyperparameter schema loader + shared private helpers |
 | `EnsembleTTLWriter` | class | Inherits `CalibrationTTLWriter`; adds `write_ensemble_activity` + `write_ensemble_parameter_card` for the ensemble pair |
 | `TrainingCardWriter` | class | Pure-JSON reproducibility-card writer (no ontology coupling) |
 | `JC_PARAM_MAP` | dict | `{A,B,n,C,m}` → `(ontology_prop, quantity_kind_uri, unit_uri)`; shared between both TTL writers |
@@ -147,7 +148,7 @@ The typical call sequence inside `EnsembleRunner._run_single_seed` is: `write_ac
 - **Shared `_write_analysis_files` helper** (introduced in C5 close-out) consolidates the 12-line `dyn:AnalysisFile` BNode block that was duplicated between `write_activity` and `write_ensemble_activity`.  Same triples now flow from one helper — any future change to the analysis-file shape lands in one place.
 - **QV BNode creation routes through `rdf_core.create_quantity_value` (Decision 7).**  `_jc_param_qv` is a thin wrapper that filters NaN uncertainties and forwards the rest to the shared helper.  Direct `rdflib`-level QV construction is **not** used here — keeps the QV shape consistent with the platform-wide convention.
 - **`JC_PARAM_MAP` is the single source of truth for the JC-parameter → ontology mapping.**  Module-scope dict at `ttl_writer.py`; consumed by both `CalibrationTTLWriter.write_parameter_card` and `EnsembleTTLWriter.write_ensemble_parameter_card`.  Adding a new bounded calibration parameter to JC-PINN requires updating this table + the ontology property definitions + the SHACL shape; today the mapping is hand-maintained.
-- **`_PINN_HYPERPARAMETER_MAP` is a 3-source-of-truth coupling (Tier-C I, deferred).**  Every entry shadows a `TrainingConfig` dataclass field AND a `dyn:PINNHyperparameterConfig` property in the ontology.  Adding a new training hyperparameter today requires updating the dataclass, the ontology TTL (property + SHACL shape entry), AND this map.  The end-state vision (option I2 in the doc pass plan) is to derive the map from the ontology at runtime via new `gui:hasFieldName` + `gui:hasFieldType` annotations; pickup signal is the GUI auto-form-generation work for `dyn:PINNHyperparameterConfig`.
+- **The PINN hyperparameter schema is driven by the ontology (Tier-C I, closed 2026-05-13).**  Each `dyn:PINNHyperparameterConfig` property carries `gui:hasFieldName "<TrainingConfig field>"`; `CalibrationTTLWriter._load_pinn_hyperparameter_schema` SPARQL-queries them at write time and uses each property's `rdfs:range` as the literal datatype.  Two code-side adjuncts remain: `_CONVERTER_OVERRIDES` for the four fields needing non-trivial value coercion (`branch_dims`/`coupling_dims` tuple-to-comma-string + `sigmoid_corridor` low/high extraction), and `_DOMAIN_FREE_PINN_FIELDS` for the lone domain-free property (`dyn:hasSeed` is reused across two classes).  Adding a new hyperparameter requires the dataclass field + the ontology property — no writer edit unless non-default coercion is needed.
 - **`_WEIGHTING_PROPS` module constant** maps the four flat-scalar calibration weighting properties (`hasScienceWindowLower` / `hasScienceWindowUpper` / `hasFBCSigmoidCenter` / `hasFBCSigmoidWidth`) to their `cfg` dict keys.  Lifted to module scope in C5 (was a local dict rebuilt on every `_write_calibration_config` call).
 - **`TrainingCardWriter` is stateless.**  Constructor takes no args; the class only exists to namespace `_sanitize` + `_json_default` + the `write` driver.  Two callers can share one instance or each construct their own — either works.
 - **JSON sanitisation handles common nesting only.**  `_sanitize` recurses through dicts + walks lists element-wise (with the same numpy → native coercions per element).  Deeper nesting (e.g. lists of lists of dicts) is caught at serialize time by `_json_default`.  Truly opaque types raise `TypeError` rather than silently producing garbage — fail-loud contract.
@@ -155,10 +156,10 @@ The typical call sequence inside `EnsembleRunner._run_single_seed` is: `write_ac
 
 ## See Also
 
-- `src/dynamat/models/JC_PINN/core/config.py` — `TrainingConfig` shadow source of `_PINN_HYPERPARAMETER_MAP`.
+- `src/dynamat/models/JC_PINN/core/config.py` — `TrainingConfig` shadow source of the hyperparameter fields; coupling now mediated by `gui:hasFieldName` ontology annotations.
 - `src/dynamat/models/JC_PINN/ensemble/runner.py` — primary consumer; consult `_run_single_seed` and `_write_ensemble_outputs` for the canonical call sequence.
 - `src/dynamat/gui/parsers/rdf_core.py` — canonical platform `create_quantity_value` helper consumed by `_jc_param_qv`.
-- `src/dynamat/ontology/class_properties/hyperparameter_config_class.ttl` — ontology side of the `_PINN_HYPERPARAMETER_MAP` coupling.
+- `src/dynamat/ontology/class_properties/hyperparameter_config_class.ttl` — ontology source of truth for the hyperparameter schema; carries `gui:hasFieldName` on each property.
 - `src/dynamat/ontology/shapes/jc_calibration_shapes.ttl` — SHACL shapes validating the per-seed + ensemble TTL output.
 - `src/dynamat/models/JC_fit/writer.py` — sibling-package consumer (Decision 6 boundary).
 - `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the doc pass this README closes the io leg of.

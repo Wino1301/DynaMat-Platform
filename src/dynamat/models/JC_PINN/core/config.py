@@ -25,12 +25,13 @@ Ontology Terms
 --------------
 None directly used at runtime.  However, **every field in this
 dataclass shadows an ontology property** under
-:class:`dyn:PINNHyperparameterConfig`; see
-:data:`dynamat.models.JC_PINN.io.ttl_writer._PINN_HYPERPARAMETER_MAP`
-for the field-name → ontology-property mapping consumed at
-serialization time.  Adding a new field here requires a parallel
-update to that map AND to the ontology TTL — see the doc pass plan's
-"Hyperparameter map → ontology-driven (option I2)" deferred item.
+:class:`dyn:PINNHyperparameterConfig`.  The field-name → ontology-
+property bridge lives in the ontology itself: each property carries
+``gui:hasFieldName "<TrainingConfig field>"``, resolved at write time
+by :meth:`dynamat.models.JC_PINN.io.ttl_writer.CalibrationTTLWriter._load_pinn_hyperparameter_schema`.
+Adding a new field here requires a parallel update to the ontology
+(declare the property + its ``gui:hasFieldName``) — no writer edit
+needed unless the new field requires non-default value coercion.
 
 Related Modules
 ---------------

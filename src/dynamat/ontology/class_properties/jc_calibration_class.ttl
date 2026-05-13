@@ -125,6 +125,7 @@ dyn:forMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 
 dyn:hasSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:range xsd:integer ;
+    gui:hasFieldName "seed" ;
     rdfs:label "Random Seed"@en ;
     gui:hasDisplayName "Random Seed" ;
     gui:hasFormGroup "Results" ;

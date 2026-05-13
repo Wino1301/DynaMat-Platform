@@ -53,9 +53,10 @@ Ontology Terms
 --------------
 None directly read or written by this package.  However, every
 field of :class:`TrainingConfig` shadows an ontology property
-under ``dyn:PINNHyperparameterConfig``; the serialization mapping
-lives in
-:data:`dynamat.models.JC_PINN.io.ttl_writer._PINN_HYPERPARAMETER_MAP`.
+under ``dyn:PINNHyperparameterConfig``; the serialization is
+driven by the ontology's ``gui:hasFieldName`` annotations,
+resolved at write time by
+:meth:`dynamat.models.JC_PINN.io.ttl_writer.CalibrationTTLWriter._load_pinn_hyperparameter_schema`.
 Trained δ values and curriculum metadata are emitted as
 ``qudt:QuantityValue`` BNodes by the writers in
 :mod:`dynamat.models.JC_PINN.io`.

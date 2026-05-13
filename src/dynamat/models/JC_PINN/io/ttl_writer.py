@@ -51,7 +51,7 @@ Writes:
 - ``dyn:hasApplicabilityCondition`` / ``dyn:hasAnalysisFile`` /
   ``dyn:hasFilePath``.
 - 33 ``dyn:has*`` PINN hyperparameter properties (full list in
-  :data:`_PINN_HYPERPARAMETER_MAP`).
+  :meth:`CalibrationTTLWriter._load_pinn_hyperparameter_schema`).
 - ``rdfs:label``.
 - ``prov:startedAtTime`` / ``prov:endedAtTime`` / ``prov:used`` /
   ``prov:generated`` / ``prov:wasGeneratedBy``.
@@ -83,13 +83,17 @@ Public API
 
 Notes
 -----
-The :data:`_PINN_HYPERPARAMETER_MAP` literal table is a
-three-source-of-truth coupling between ``TrainingConfig`` fields,
-ontology ``dyn:has*`` property URIs, and the writer's serialization
-logic.  Adding a new training hyperparameter requires updating all
-three.  Future GUI-driven form auto-generation will collapse this
-to a single ontology-driven source — see the doc-pass plan's
-"Hyperparameter map → ontology-driven (option I2)" deferred item.
+The PINN hyperparameter schema is driven by the ontology — every
+property under :class:`dyn:PINNHyperparameterConfig` carrying a
+``gui:hasFieldName`` annotation is picked up at write time, along
+with its ``rdfs:range`` for typing.  Two code-side adjuncts remain:
+:data:`_CONVERTER_OVERRIDES` for the four fields that need
+non-trivial value coercion, and :data:`_DOMAIN_FREE_PINN_FIELDS`
+for ``dyn:hasSeed`` (reused across two classes, so it can't carry
+a single ``rdfs:domain``).  Adding a new hyperparameter requires
+adding the ``TrainingConfig`` field and the matching ontology
+property (with ``gui:hasFieldName "<field_name>"``) — the writer
+needs no edits unless the new field requires non-default coercion.
 """
 
 import logging
@@ -175,7 +179,8 @@ class CalibrationTTLWriter:
             - ``bounds_uri`` : str — JC bounds individual URI.
             - ``config`` : dict — calibration config (thresholds + weighting).
             - ``training_config`` : TrainingConfig — full hyperparameter
-              dataclass (serialized via :data:`_PINN_HYPERPARAMETER_MAP`).
+              dataclass (serialised via the ontology-driven schema
+              built by :meth:`CalibrationTTLWriter._load_pinn_hyperparameter_schema`).
             - ``analysis_files`` : list[dict] — ``{uri, label, path, vis_type}``.
             - ``timestamp`` : str (ISO 8601) — ``prov:startedAtTime``.
             - ``end_timestamp`` : str (optional) — ``prov:endedAtTime``.
@@ -413,24 +418,95 @@ class CalibrationTTLWriter:
     ) -> None:
         """Attach a :class:`dyn:PINNHyperparameterConfig` BNode to the activity.
 
-        Iterates :data:`_PINN_HYPERPARAMETER_MAP`; for each
-        ``ontology_property → (dataclass_field, xsd_key, converter)``
-        entry, reads the dataclass field via ``getattr`` and writes a
-        typed literal via :data:`_XSD_TYPE_MAP`.  Fields with ``None``
-        values are skipped (the ``getattr(..., None)`` fallback lets
-        callers pass partial configs without raising).
+        Iterates :meth:`_load_pinn_hyperparameter_schema`; for each
+        ``(property_local_name, field_name, xsd_range_uri)`` row,
+        reads the dataclass field via ``getattr`` and writes a typed
+        literal using the ontology's ``rdfs:range`` as the datatype.
+        Coercion is the natural Python type implied by the range
+        (:data:`_XSD_DEFAULT_PY`) unless a :data:`_CONVERTER_OVERRIDES`
+        entry replaces it.  Fields with ``None`` values are skipped
+        (the ``getattr(..., None)`` fallback lets callers pass
+        partial configs without raising).
         """
         DYN = self._ns.DYN
         hp_bnode = BNode()
         graph.add((activity_uri, DYN.hasHyperparameterConfig, hp_bnode))
         graph.add((hp_bnode, RDF.type, DYN.PINNHyperparameterConfig))
 
-        for ont_name, (field_name, xsd_key, converter) in _PINN_HYPERPARAMETER_MAP.items():
+        for prop_local, field_name, range_uri in self._load_pinn_hyperparameter_schema():
             value = getattr(training_config, field_name, None)
-            if value is not None:
-                xsd_type = _XSD_TYPE_MAP[xsd_key]
-                graph.add((hp_bnode, DYN[ont_name],
-                           Literal(converter(value), datatype=xsd_type)))
+            if value is None:
+                continue
+            converter = _CONVERTER_OVERRIDES.get(prop_local) \
+                        or _XSD_DEFAULT_PY.get(range_uri)
+            if converter is None:
+                logger.warning(
+                    "No converter for ontology property %s (range %s); skipping",
+                    prop_local, range_uri,
+                )
+                continue
+            graph.add((hp_bnode, DYN[prop_local],
+                       Literal(converter(value), datatype=range_uri)))
+
+    def _load_pinn_hyperparameter_schema(
+        self,
+    ) -> list[tuple[str, str, URIRef]]:
+        """Resolve the PINN hyperparameter schema from the ontology.
+
+        SPARQL-queries every property with
+        ``rdfs:domain dyn:PINNHyperparameterConfig`` carrying a
+        ``gui:hasFieldName`` annotation, then appends the lone
+        domain-free entry (``dyn:hasSeed``) listed in
+        :data:`_DOMAIN_FREE_PINN_FIELDS`.  Result cached per writer
+        instance so each ``write_activity`` call costs one SPARQL
+        execution at most.
+
+        Returns
+        -------
+        list of (str, str, URIRef)
+            Tuples of ``(ontology_property_local_name,
+            TrainingConfig_field_name, xsd_range_uri)`` sorted by
+            property local name for deterministic TTL output.
+        """
+        cached = getattr(self, "_pinn_schema_cache", None)
+        if cached is not None:
+            return cached
+
+        q = """
+        PREFIX dyn: <https://dynamat.utep.edu/ontology#>
+        PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        SELECT ?prop ?field ?range WHERE {
+            ?prop rdfs:domain dyn:PINNHyperparameterConfig ;
+                  gui:hasFieldName ?field ;
+                  rdfs:range ?range .
+        }
+        """
+        rows: list[tuple[str, str, URIRef]] = []
+        for prop_uri, field_lit, range_uri in self.om.graph.query(q):
+            local = self._ns.extract_local_name(str(prop_uri))
+            rows.append((local, str(field_lit), URIRef(str(range_uri))))
+
+        # Domain-free addenda (hasSeed is reused on JCParameterCard +
+        # JCCalibrationActivity, so it can't carry a single rdfs:domain
+        # without overloading the semantics — listed here explicitly).
+        DYN = self._ns.DYN
+        GUI = self._ns.GUI
+        for prop_local in _DOMAIN_FREE_PINN_FIELDS:
+            prop = DYN[prop_local]
+            field = self.om.graph.value(prop, GUI.hasFieldName)
+            rng = self.om.graph.value(prop, RDFS.range)
+            if field is None or rng is None:
+                logger.warning(
+                    "Domain-free PINN field %s missing gui:hasFieldName "
+                    "or rdfs:range — skipping", prop_local,
+                )
+                continue
+            rows.append((prop_local, str(field), URIRef(str(rng))))
+
+        rows.sort(key=lambda r: r[0])
+        self._pinn_schema_cache = rows
+        return rows
 
     def _write_applicability_condition(
         self,
@@ -537,49 +613,37 @@ JC_PARAM_MAP: dict[str, tuple[str, str, str]] = {
 }
 
 
-# Ontology local name → (TrainingConfig field, XSD datatype key, converter).
-# The 3-source-of-truth coupling flagged in the module docstring's Notes
-# section: every entry here shadows a TrainingConfig dataclass field AND
-# a dyn:has* property on dyn:PINNHyperparameterConfig in the ontology.
-_PINN_HYPERPARAMETER_MAP: dict[str, tuple[str, str, Any]] = {
-    "hasBranchDims":               ("branch_dims", "string", lambda t: ",".join(str(x) for x in t)),
-    "hasCouplingDims":             ("coupling_dims", "string", lambda t: ",".join(str(x) for x in t)),
-    "hasActivation":               ("activation", "string", str),
-    "hasOutputActivation":         ("output_activation", "string", str),
-    "hasPhase1Epochs":             ("phase1_epochs", "integer", int),
-    "hasPhase2Start":              ("phase2_start", "integer", int),
-    "hasPhase3Start":              ("phase3_start", "integer", int),
-    "hasMaxEpochs":                ("max_epochs", "integer", int),
-    "hasLearningRateInitial":      ("lr_initial", "double", float),
-    "hasLearningRateFinal":        ("lr_final", "double", float),
-    "hasJCOptimizer":              ("jc_optimizer", "string", str),
-    "hasJCLearningRate":           ("jc_lr", "double", float),
-    "hasJCLearningRateFinal":      ("jc_lr_final", "double", float),
-    "hasJCMomentum":               ("jc_momentum", "double", float),
-    "hasJCGradientClip":           ("jc_grad_clip", "double", float),
-    "hasEMAAlpha":                 ("ema_alpha", "double", float),
-    "hasLambdaPhysics":            ("lambda_phys", "double", float),
-    "hasLambdaJCDirect":           ("lambda_jc_direct", "double", float),
-    "hasLambdaPhysicsOff":         ("lambda_phys_off", "double", float),
-    "hasLambdaBound":              ("lambda_bound", "double", float),
-    "hasCollocationRatio":         ("collocation_ratio", "double", float),
-    "hasCollocationEarlyStrain":   ("collocation_early_strain", "double", float),
-    "hasCollocationEarlyFraction": ("collocation_early_frac", "double", float),
-    "hasOffTrajectoryNPoints":     ("off_trajectory_n_points", "integer", int),
-    "hasConvergenceCheckInterval": ("convergence_check_interval", "integer", int),
-    "hasDataLossRelTol":           ("data_loss_rel_tol", "double", float),
-    "hasPhysicsLossRelTol":        ("phys_loss_rel_tol", "double", float),
-    "hasParamRelTol":              ("param_rel_tol", "double", float),
-    "hasSigmoidCorridorLow":       ("sigmoid_corridor", "double", lambda t: float(t[0])),
-    "hasSigmoidCorridorHigh":      ("sigmoid_corridor", "double", lambda t: float(t[1])),
-    "hasLogInterval":              ("log_interval", "integer", int),
-    "hasRandomJCInit":             ("random_jc_init", "boolean", bool),
-    "hasSeed":                     ("seed", "integer", int),
+# --- PINNHyperparameterConfig coupling ---------------------------------
+#
+# The writer drives :class:`dyn:PINNHyperparameterConfig` serialisation
+# from the ontology: properties with ``rdfs:domain
+# dyn:PINNHyperparameterConfig`` carrying a ``gui:hasFieldName``
+# annotation are picked up at write time + the corresponding
+# ``TrainingConfig`` attribute is emitted with the datatype declared by
+# ``rdfs:range``.  See :meth:`CalibrationTTLWriter._load_pinn_hyperparameter_schema`.
+#
+# The remaining two tables carry only what cannot live in the ontology:
+#
+#  * ``_CONVERTER_OVERRIDES`` — value coercion for the 4 fields that
+#    aren't a direct ``getattr``-then-cast (the two tuple-valued
+#    architecture sizes + the two ends of ``sigmoid_corridor``).
+#  * ``_XSD_DEFAULT_PY`` — natural Python type implied by each XSD
+#    range URI, used when no override applies.
+#  * ``_DOMAIN_FREE_PINN_FIELDS`` — explicit list of domain-free
+#    properties (``dyn:hasSeed`` only today) so the schema loader can
+#    pick them up without overloading ``rdfs:domain`` semantics.
+_CONVERTER_OVERRIDES: dict[str, Any] = {
+    "hasBranchDims":          lambda v: ",".join(str(x) for x in v),
+    "hasCouplingDims":        lambda v: ",".join(str(x) for x in v),
+    "hasSigmoidCorridorLow":  lambda v: float(v[0]),
+    "hasSigmoidCorridorHigh": lambda v: float(v[1]),
 }
 
-_XSD_TYPE_MAP = {
-    "string": XSD.string,
-    "integer": XSD.integer,
-    "double": XSD.double,
-    "boolean": XSD.boolean,
+_XSD_DEFAULT_PY: dict[URIRef, Any] = {
+    XSD.integer: int,
+    XSD.double:  float,
+    XSD.string:  str,
+    XSD.boolean: bool,
 }
+
+_DOMAIN_FREE_PINN_FIELDS: tuple[str, ...] = ("hasSeed",)
