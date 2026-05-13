@@ -50,7 +50,7 @@ Writes:
   properties).
 - ``dyn:hasApplicabilityCondition`` / ``dyn:hasAnalysisFile`` /
   ``dyn:hasFilePath``.
-- 30+ ``dyn:has*`` PINN hyperparameter properties (full list in
+- 33 ``dyn:has*`` PINN hyperparameter properties (full list in
   :data:`_PINN_HYPERPARAMETER_MAP`).
 - ``rdfs:label``.
 - ``prov:startedAtTime`` / ``prov:endedAtTime`` / ``prov:used`` /
@@ -96,13 +96,33 @@ import logging
 import math
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rdflib import OWL, RDF, RDFS, XSD, BNode, Graph, Literal, URIRef
 
 from dynamat.gui.parsers.rdf_core import create_quantity_value
 
+if TYPE_CHECKING:
+    from dynamat.models.JC_PINN.core.config import TrainingConfig
+    from dynamat.ontology import OntologyManager
+
 logger = logging.getLogger(__name__)
+
+
+# ----------------------------------------------------------------------
+# Calibration-config helper constants
+# ----------------------------------------------------------------------
+
+# Mapping from ontology property local-name to ``cfg`` dict key for
+# the four flat-scalar calibration weighting parameters.  Module-level
+# so the dict isn't rebuilt on every ``_write_calibration_config``
+# call.  Order is the canonical insertion order for the TTL output.
+_WEIGHTING_PROPS: dict[str, str] = {
+    "hasScienceWindowLower": "science_window_lower",
+    "hasScienceWindowUpper": "science_window_upper",
+    "hasFBCSigmoidCenter": "fbc_sigmoid_center",
+    "hasFBCSigmoidWidth": "fbc_sigmoid_width",
+}
 
 
 class CalibrationTTLWriter:
@@ -124,7 +144,7 @@ class CalibrationTTLWriter:
         access.
     """
 
-    def __init__(self, ontology_manager):
+    def __init__(self, ontology_manager: "OntologyManager") -> None:
         if ontology_manager is None:
             raise ValueError(
                 "CalibrationTTLWriter requires an OntologyManager — "
@@ -166,7 +186,7 @@ class CalibrationTTLWriter:
             The same ``path`` argument.
         """
         ns = self._ns
-        DYN, GUI, PROV = ns.DYN, ns.GUI, ns.PROV
+        DYN, PROV = ns.DYN, ns.PROV
 
         g = Graph()
         ns.setup_graph_namespaces(g)
@@ -213,22 +233,11 @@ class CalibrationTTLWriter:
         if training_config is not None:
             self._write_hyperparameter_config(g, activity_uri, training_config)
 
-        # Analysis files
-        for af in data.get("analysis_files", []):
-            af_uri = DYN[af["uri"]]
-            g.add((activity_uri, DYN.hasAnalysisFile, af_uri))
-            g.add((af_uri, RDF.type, DYN.AnalysisFile))
-            if "label" in af:
-                g.add((af_uri, RDFS.label, Literal(af["label"], lang="en")))
-            if "path" in af:
-                g.add((af_uri, DYN.hasFilePath,
-                       Literal(af["path"], datatype=XSD.string)))
-            if "vis_type" in af:
-                g.add((af_uri, GUI.hasVisualizationType,
-                       Literal(af["vis_type"], datatype=XSD.string)))
+        # Analysis files (shared helper — same shape for ensemble path)
+        self._write_analysis_files(g, activity_uri, data.get("analysis_files", []))
 
         g.serialize(destination=str(path), format="turtle")
-        logger.info(f"Wrote calibration activity TTL: {path}")
+        logger.info("Wrote calibration activity TTL: %s", path)
         return path
 
     def write_parameter_card(
@@ -311,7 +320,7 @@ class CalibrationTTLWriter:
                    Literal(data["identifiability_flag_m"], datatype=XSD.string)))
 
         g.serialize(destination=str(path), format="turtle")
-        logger.info(f"Wrote parameter card TTL: {path}")
+        logger.info("Wrote parameter card TTL: %s", path)
         return path
 
     # ------------------------------------------------------------------
@@ -331,8 +340,14 @@ class CalibrationTTLWriter:
             return self._ns.resolve_prefixed_uri(uri_str)
         return self._ns.DYN[uri_str]
 
-    def _jc_param_qv(self, graph: Graph, value: float, unit_uri,
-                     quantity_kind_uri, uncertainty: float | None) -> BNode:
+    def _jc_param_qv(
+        self,
+        graph: Graph,
+        value: float,
+        unit_uri: str | URIRef,
+        quantity_kind_uri: str | URIRef | None,
+        uncertainty: float | None,
+    ) -> BNode:
         """Build a JC-parameter ``qudt:QuantityValue`` BNode.
 
         Thin wrapper around
@@ -352,8 +367,12 @@ class CalibrationTTLWriter:
             value_dict["uncertainty"] = float(uncertainty)
         return create_quantity_value(graph, value_dict, ns_manager=self._ns)
 
-    def _write_calibration_config(self, graph: Graph, activity_uri: URIRef,
-                                   cfg: dict) -> None:
+    def _write_calibration_config(
+        self,
+        graph: Graph,
+        activity_uri: URIRef,
+        cfg: dict[str, Any],
+    ) -> None:
         """Attach a :class:`dyn:CalibrationConfig` BNode to the activity."""
         DYN = self._ns.DYN
 
@@ -379,21 +398,19 @@ class CalibrationTTLWriter:
             graph.add((crit_bnode, DYN.hasRequired,
                        Literal(bool(required), datatype=XSD.boolean)))
 
-        # Weighting parameters (flat scalars)
-        weighting_props = {
-            "hasScienceWindowLower": "science_window_lower",
-            "hasScienceWindowUpper": "science_window_upper",
-            "hasFBCSigmoidCenter": "fbc_sigmoid_center",
-            "hasFBCSigmoidWidth": "fbc_sigmoid_width",
-        }
-        for ont_prop, cfg_key in weighting_props.items():
+        # Weighting parameters (flat scalars).  Mapping at module
+        # scope: :data:`_WEIGHTING_PROPS`.
+        for ont_prop, cfg_key in _WEIGHTING_PROPS.items():
             if cfg_key in cfg:
                 graph.add((config_bnode, DYN[ont_prop],
                            Literal(float(cfg[cfg_key]), datatype=XSD.double)))
 
-    def _write_hyperparameter_config(self, graph: Graph,
-                                      activity_uri: URIRef,
-                                      training_config) -> None:
+    def _write_hyperparameter_config(
+        self,
+        graph: Graph,
+        activity_uri: URIRef,
+        training_config: "TrainingConfig",
+    ) -> None:
         """Attach a :class:`dyn:PINNHyperparameterConfig` BNode to the activity.
 
         Iterates :data:`_PINN_HYPERPARAMETER_MAP`; for each
@@ -413,8 +430,12 @@ class CalibrationTTLWriter:
                 graph.add((hp_bnode, DYN[ont_name],
                            Literal(converter(value), datatype=xsd_type)))
 
-    def _write_applicability_condition(self, graph: Graph,
-                                        card_uri: URIRef, cond: dict) -> None:
+    def _write_applicability_condition(
+        self,
+        graph: Graph,
+        card_uri: URIRef,
+        cond: dict[str, str | float],
+    ) -> None:
         """Write a single applicability-bounds QV BNode.
 
         Uses bounds-QV semantics (``qudt:lowerBound`` /
@@ -439,8 +460,12 @@ class CalibrationTTLWriter:
         if "unit" in cond:
             graph.add((bnode, QUDT.unit, self._uri(cond["unit"])))
 
-    def _write_dqv_measurement(self, graph: Graph, card_uri: URIRef,
-                                m: dict) -> None:
+    def _write_dqv_measurement(
+        self,
+        graph: Graph,
+        card_uri: URIRef,
+        m: dict[str, str | float],
+    ) -> None:
         """Write a single DQV ``hasQualityMeasurement`` BNode."""
         DQV = self._ns.DQV
         meas_bnode = BNode()
@@ -448,6 +473,48 @@ class CalibrationTTLWriter:
         graph.add((meas_bnode, DQV.isMeasurementOf, self._uri(m["metric_uri"])))
         graph.add((meas_bnode, DQV.value,
                    Literal(float(m["value"]), datatype=XSD.double)))
+
+    def _write_analysis_files(
+        self,
+        graph: Graph,
+        activity_uri: URIRef,
+        analysis_files: list[dict[str, str]],
+    ) -> None:
+        """Attach :class:`dyn:AnalysisFile` BNodes to an activity URI.
+
+        Shared between :meth:`write_activity` (per-seed activities)
+        and :meth:`EnsembleTTLWriter.write_ensemble_activity`
+        (ensemble activities) — the analysis-files block is identical
+        across both writer paths.
+
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            Graph to mutate.
+        activity_uri : URIRef
+            Parent activity URI; each ``dyn:AnalysisFile`` is linked
+            via ``dyn:hasAnalysisFile``.
+        analysis_files : list[dict[str, str]]
+            One dict per file with keys ``uri`` (local name; required),
+            ``label`` (optional, written as ``rdfs:label`` with
+            language tag ``en``), ``path`` (optional, written as
+            ``dyn:hasFilePath`` xsd:string), and ``vis_type``
+            (optional, written as ``gui:hasVisualizationType``
+            xsd:string).
+        """
+        DYN, GUI = self._ns.DYN, self._ns.GUI
+        for af in analysis_files:
+            af_uri = DYN[af["uri"]]
+            graph.add((activity_uri, DYN.hasAnalysisFile, af_uri))
+            graph.add((af_uri, RDF.type, DYN.AnalysisFile))
+            if "label" in af:
+                graph.add((af_uri, RDFS.label, Literal(af["label"], lang="en")))
+            if "path" in af:
+                graph.add((af_uri, DYN.hasFilePath,
+                           Literal(af["path"], datatype=XSD.string)))
+            if "vis_type" in af:
+                graph.add((af_uri, GUI.hasVisualizationType,
+                           Literal(af["vis_type"], datatype=XSD.string)))
 
 
 # ----------------------------------------------------------------------

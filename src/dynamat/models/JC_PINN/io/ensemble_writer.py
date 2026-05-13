@@ -52,11 +52,12 @@ Public API
 """
 
 import logging
+import math
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from rdflib import OWL, RDF, RDFS, XSD, Graph, Literal
+from rdflib import OWL, RDF, XSD, Graph, Literal
 
 from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter
 
@@ -103,7 +104,7 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             The same ``path`` argument.
         """
         ns = self._ns
-        DYN, GUI, PROV = ns.DYN, ns.GUI, ns.PROV
+        DYN, PROV = ns.DYN, ns.PROV
 
         g = Graph()
         ns.setup_graph_namespaces(g)
@@ -143,22 +144,12 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         if cfg:
             self._write_calibration_config(g, activity_uri, cfg)
 
-        # Analysis files
-        for af in data.get("analysis_files", []):
-            af_uri = DYN[af["uri"]]
-            g.add((activity_uri, DYN.hasAnalysisFile, af_uri))
-            g.add((af_uri, RDF.type, DYN.AnalysisFile))
-            if "label" in af:
-                g.add((af_uri, RDFS.label, Literal(af["label"], lang="en")))
-            if "path" in af:
-                g.add((af_uri, DYN.hasFilePath,
-                       Literal(af["path"], datatype=XSD.string)))
-            if "vis_type" in af:
-                g.add((af_uri, GUI.hasVisualizationType,
-                       Literal(af["vis_type"], datatype=XSD.string)))
+        # Analysis files (parent-class helper — same shape as the
+        # per-seed activity writer).
+        self._write_analysis_files(g, activity_uri, data.get("analysis_files", []))
 
         g.serialize(destination=str(path), format="turtle")
-        logger.info(f"Wrote ensemble activity TTL: {path}")
+        logger.info("Wrote ensemble activity TTL: %s", path)
         return path
 
     def write_ensemble_parameter_card(
@@ -197,8 +188,6 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         pathlib.Path
             The same ``path`` argument.
         """
-        import math
-
         ns = self._ns
         DYN, PROV = ns.DYN, ns.PROV
 
@@ -262,5 +251,5 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
                    Literal(data["identifiability_flag_m"], datatype=XSD.string)))
 
         g.serialize(destination=str(path), format="turtle")
-        logger.info(f"Wrote ensemble parameter card TTL: {path}")
+        logger.info("Wrote ensemble parameter card TTL: %s", path)
         return path

@@ -124,11 +124,11 @@ class TrainingCardWriter:
         with open(path, "w") as f:
             json.dump(card, f, indent=2, default=self._json_default)
 
-        logger.info(f"Wrote training card JSON: {path}")
+        logger.info("Wrote training card JSON: %s", path)
         return path
 
     @staticmethod
-    def _json_default(obj):
+    def _json_default(obj: Any) -> Any:
         """Fallback ``json.dump`` serializer for non-native types.
 
         Handles types that escape the recursive :meth:`_sanitize`
@@ -149,7 +149,7 @@ class TrainingCardWriter:
             return str(obj)
         raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
 
-    def _sanitize(self, data: dict) -> dict:
+    def _sanitize(self, data: dict[str, Any]) -> dict[str, Any]:
         """Recursively convert numpy types to Python natives.
 
         Walks the input dict; for each value: dicts recurse, ndarrays

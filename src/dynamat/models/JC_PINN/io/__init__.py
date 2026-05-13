@@ -1,5 +1,105 @@
 """JC-PINN RDF / JSON persistence bridge.
 
-Placeholder during the structural refactor — full standards-schema
-rewrite lands in the closing commit of the JC-PINN doc pass.
+Role
+----
+Three writers that turn a JC-PINN calibration run's in-memory dicts
+into on-disk artefacts.  Two RDF (Turtle / TTL) writers + one JSON
+writer; all stateless save for the ontology-manager handle the TTL
+writers cache:
+
+- :mod:`.ttl_writer` — :class:`CalibrationTTLWriter` produces the
+  per-seed :class:`dyn:JCCalibrationActivity` + :class:`dyn:JCParameterCard`
+  TTL pair.  Owns the canonical :data:`JC_PARAM_MAP` table mapping
+  the 5 JC parameter names to their ``dyn:has*`` ontology properties,
+  ``qkdv:`` quantity kinds, and ``unit:`` URIs, and the
+  :data:`_PINN_HYPERPARAMETER_MAP` table mapping ``TrainingConfig``
+  fields to ``dyn:PINNHyperparameterConfig`` properties (33 entries
+  + the boolean / integer / double / string XSD-type map).
+- :mod:`.ensemble_writer` — :class:`EnsembleTTLWriter` inherits from
+  :class:`CalibrationTTLWriter` and adds two methods for the
+  ensemble-level pair: :class:`dyn:EnsembleCalibrationActivity` +
+  :class:`dyn:EnsembleParameterCard`.  Inheritance gives free access
+  to the parent's URI resolution helper (``_uri``), QV BNode builder
+  (``_jc_param_qv``), calibration-config + applicability-condition +
+  DQV-measurement + analysis-files writers — so the only ensemble-
+  specific code is the two ``write_ensemble_*`` driver methods.
+- :mod:`.json_writer` — :class:`TrainingCardWriter` produces the
+  ``training_card.json`` reproducibility record.  Pure-JSON output
+  with numpy-type sanitisation (recursive ``_sanitize`` over dicts
+  + lists, ``_json_default`` fallback at serialize time).  No
+  ontology coupling; same data captured in a different serialization
+  for tools that don't speak RDF (notebooks, plotting, MAT_224
+  pipelines).
+
+The TTL writers route every ``qudt:QuantityValue`` BNode through
+:func:`dynamat.gui.parsers.rdf_core.create_quantity_value` (Decision 7
+of the doc pass) — the canonical platform helper used by every other
+RDF-emitting module.  The writer's own ``_jc_param_qv`` is a thin
+wrapper that filters NaN uncertainties and passes the rest to the
+shared helper.
+
+Both TTL writers require an :class:`OntologyManager` at construction
+(Decision 8) — the writer reads namespaces + prefix bindings from
+``ontology_manager.namespace_manager``; ``None`` raises ``ValueError``
+loudly so callers can't fall back to a hardcoded namespace map.
+
+Ontology Terms
+--------------
+Writes the full per-seed + ensemble vocabulary; see :mod:`.ttl_writer`
+and :mod:`.ensemble_writer` module docstrings for the URI inventories.
+Key URIs:
+
+- ``dyn:JCCalibrationActivity`` / ``dyn:EnsembleCalibrationActivity``
+- ``dyn:JCParameterCard`` / ``dyn:EnsembleParameterCard``
+- ``dyn:CalibrationConfig`` / ``dyn:PINNHyperparameterConfig`` BNodes
+- ``dyn:Metric_ParamSpread`` / ``dyn:Metric_SurfaceUncertainty`` /
+  ``dyn:Metric_AdequacyConcordance`` (ensemble DQV)
+- ``dyn:hasEnsembleIQR`` on each ensemble-card JC parameter QV BNode
+- ``dyn:hasIdentifiabilityFlag_M`` on every parameter card
+- ``qudt:QuantityValue`` / ``qudt:standardUncertainty`` /
+  ``qudt:lowerBound`` / ``qudt:upperBound`` (via :mod:`rdf_core`)
+- PROV-O: ``prov:startedAtTime`` / ``prov:endedAtTime`` /
+  ``prov:used`` / ``prov:generated`` / ``prov:wasGeneratedBy`` /
+  ``prov:wasInformedBy`` / ``prov:hadMember``
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN.ensemble.runner` — primary consumer;
+  invokes :class:`CalibrationTTLWriter` per seed and
+  :class:`EnsembleTTLWriter` once per ensemble run.  Also calls
+  :class:`TrainingCardWriter` for the JSON sibling at both
+  per-seed and ensemble level.
+- :mod:`dynamat.models.JC_PINN.core.config` — :class:`TrainingConfig`
+  shadow source of the :data:`_PINN_HYPERPARAMETER_MAP` entries;
+  TYPE_CHECKING import for type annotations.
+- :mod:`dynamat.gui.parsers.rdf_core` — canonical platform QV BNode
+  builder consumed by ``_jc_param_qv``.
+- :mod:`dynamat.ontology.core.namespace_manager` — namespace
+  resolution + graph prefix binding via
+  ``setup_graph_namespaces``.
+- :mod:`dynamat.models.JC_fit.writer` — sibling-package consumer
+  treating these writers as the de-facto shared calibration RDF
+  schema (Decision 6 — boundary deferred until the JC_fit doc pass).
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.pages.results_page`
+  — GUI consumer of :class:`CalibrationTTLWriter` for the
+  "Save Card" flow.
+
+Public API
+----------
+- :class:`CalibrationTTLWriter`
+- :class:`EnsembleTTLWriter`
+- :class:`TrainingCardWriter`
+- :data:`JC_PARAM_MAP` — shared JC-parameter → ontology mapping
+  (consumed by both TTL writers).
 """
+
+from .ensemble_writer import EnsembleTTLWriter
+from .json_writer import TrainingCardWriter
+from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter
+
+__all__ = [
+    "CalibrationTTLWriter",
+    "EnsembleTTLWriter",
+    "TrainingCardWriter",
+    "JC_PARAM_MAP",
+]
