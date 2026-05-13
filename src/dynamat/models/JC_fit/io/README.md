@@ -1,0 +1,79 @@
+# JC_fit IO
+
+Single-function driver that assembles the calibration artefact trio and delegates RDF + JSON emission to the shared `calibration_io` writers.
+
+## Role in the Platform
+
+`models.JC_fit.io.writer.write_outputs` is the package's only output-facing function.  Given the three result dataclasses (`FitResult`, `UncertaintyResult`, `DiagnosticsResult`) plus the source `CalibrationDataset`, it builds the activity / card / JSON input dicts in the shape `calibration_io`'s writers expect and invokes them in sequence.
+
+Three files land in `output_dir/`:
+
+- **`calibration_activity.ttl`** — `dyn:JCCalibrationActivity` with `dyn:hasMethod "SimplifiedFit"`, PROV-O timestamps + `used` test links + `generated` card link, `dyn:hasCalibrationConfig` BNode (DQV gates + science-window scalars), three `dyn:AnalysisFile` references for the trio.
+- **`parameter_card.ttl`** — `dyn:JCParameterCard` with five JC parameter `qudt:QuantityValue` BNodes (each carrying `qudt:standardUncertainty`), `dyn:hasApplicability` bounds, six `dqv:QualityMeasurement` BNodes, `dyn:hasIdentifiabilityFlag_M`.
+- **`training_card.json`** — pure-JSON reproducibility record carrying everything the TTL captures plus the full covariance + correlation matrices and the scipy optimiser diagnostics.
+
+This package owns no RDF emission itself — every triple goes through `calibration_io.ttl_writer.CalibrationTTLWriter` or `calibration_io.json_writer.TrainingCardWriter`.  Adding a new applicability condition or DQV metric means updating the writer in `calibration_io` once; both JC_PINN and JC_fit pick it up automatically.
+
+## Ontology Terms Used
+
+None directly added at the writer-driver level — every URI emission goes through `calibration_io`.  This module provides:
+
+- `dyn:hasMethod "SimplifiedFit"` on the activity.
+- `qkdv:DimensionlessRatio` / `qkdv:StrainRate` / `unit:UNITLESS` / `unit:PER-SEC` — quantity-kind + unit URIs (prefixed forms) attached to applicability conditions.
+
+## Public API
+
+| Symbol | Kind | Purpose |
+|---|---|---|
+| `write_outputs(fit_result, uncertainty_result, diagnostics_result, dataset, output_dir, ontology_manager, config=None)` | function | Write activity TTL + parameter-card TTL + training-card JSON |
+
+## Usage
+
+```python
+from dynamat.ontology import OntologyManager
+from dynamat.models.JC_fit.io import write_outputs
+
+om = OntologyManager()
+paths = write_outputs(
+    fit_result=fit_result,
+    uncertainty_result=uncertainty,
+    diagnostics_result=diagnostics,
+    dataset=dataset,
+    output_dir="./output/A356_simplified",
+    ontology_manager=om,
+    config={
+        "science_window_lower": 0.85,
+        "science_window_upper": 0.95,
+        # ... thresholds etc.
+    },
+)
+print(paths["activity_ttl"])    # → output/A356_simplified/calibration_activity.ttl
+print(paths["parameter_card_ttl"])
+print(paths["training_card_json"])
+```
+
+## Dependencies
+
+**Upstream**:
+- `numpy` — only used to compute per-test mean strain rate for the JSON.
+- `dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter` — emits both TTL files.
+- `dynamat.models.calibration_io.json_writer.TrainingCardWriter` — emits the JSON.
+- `dynamat.models.JC_fit.core.jc_model.PARAM_NAMES` — used to assemble the bounds dict in canonical order.
+- `dynamat.ontology.OntologyManager` — required by `CalibrationTTLWriter`.
+
+**Downstream consumers**:
+- `notebooks/JC-PINN/JC_Simplified_Fit.ipynb` — the only runtime consumer today.
+
+## Notes
+
+- **Decision 8 contract.**  `ontology_manager` is **required** (positional argument).  The shared writers raise `ValueError` if it's `None`.  No legacy fallback — pre-Decision-8 notebook patterns will fail at construction.
+- **Prefixed URIs in applicability conditions** (Tier-C B, closed 2026-05-13).  The earlier era used full HTTP URIs (`http://qudt.org/vocab/quantitykind/DimensionlessRatio`) with a comment that `CalibrationTTLWriter._uri()` only resolved `dyn:` and `http://`.  The writer's `_uri()` now delegates to `NamespaceManager.resolve_prefixed_uri` which handles any prefix the manager knows about — including `qkdv:` and `unit:` — so the workaround is gone and the file uses prefixed forms consistent with the rest of the calibration vocab.
+- **JSON sanitisation handled upstream.**  `numpy.ndarray` values (covariance + correlation matrices) pass straight through to `TrainingCardWriter`; that writer's `_sanitize` + `_json_default` handle the conversion.  Don't try to `.tolist()` here.
+- **Method label is hard-coded** as `"SimplifiedFit"` in two places (activity `dyn:hasMethod` value + JSON `method` field).  Both shadow the ontology individual `dyn:SimplifiedFit` defined in `class_individuals/jc_calibration_individuals.ttl`.  Renaming the ontology individual requires updating both call sites.
+- **Tier-C E coupling (deferred).**  The writer's `_write_hyperparameter_config` currently only handles JC_PINN's `TrainingConfig`; SimplifiedFit's `JCFitConfig` doesn't yet round-trip through `dyn:SimplifiedFitHyperparameterConfig`.  Closure planned in the next commit (generalises the writer to dispatch by method).
+
+## See Also
+
+- `src/dynamat/models/calibration_io/README.md` — the shared writers.
+- `src/dynamat/models/JC_PINN/ensemble/runner.py` — JC_PINN equivalent caller (same dict shape).
+- `src/dynamat/ontology/class_individuals/jc_calibration_individuals.ttl` — `dyn:SimplifiedFit` method individual.

@@ -9,7 +9,7 @@ Sibling packages that share a single calibration RDF schema and the matching `Tr
 | Subpackage / module | Purpose | Detailed README |
 |---|---|---|
 | **`JC_PINN/`** | Physics-Informed Neural Network calibration of the Johnson-Cook flow-stress model — 3-phase curriculum, separable network + differentiable JC layer, Hessian-based parameter SE + identifiability, multi-seed ensembles, forward solver | [`JC_PINN/README.md`](JC_PINN/README.md) |
-| **`JC_fit/`** | Baseline simplified-fit calibration via `scipy.optimize.least_squares` over the standard JC analytic form.  No PyTorch dependency; produces the same RDF + JSON artefacts as the PINN path | (no README yet — pending its own doc pass) |
+| **`JC_fit/`** | Baseline simplified-fit calibration via `scipy.optimize.least_squares` over the standard JC analytic form.  No PyTorch dependency; produces the same RDF + JSON artefacts as the PINN path | [`JC_fit/README.md`](JC_fit/README.md) |
 | **`calibration_io/`** | Shared RDF (TTL) + JSON writers (`CalibrationTTLWriter`, `EnsembleTTLWriter`, `TrainingCardWriter`).  Cross-method source of truth for the `dyn:JCCalibrationActivity` / `dyn:JCParameterCard` schema | [`calibration_io/README.md`](calibration_io/README.md) |
 | **`calibration_defaults.py`** | Flat module of DQV gating defaults: `MEASUREMENT_CRITERIA_DEFAULTS` (numeric metric gates) + `ASSESSMENT_CRITERIA_DEFAULTS` (annotation-presence gates).  Re-exported from `dynamat.models` for notebook + GUI discoverability | n/a |
 

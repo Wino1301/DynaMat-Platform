@@ -1,0 +1,70 @@
+# JC_fit Core
+
+Pure-NumPy Johnson-Cook flow-stress equation + scipy nonlinear least-squares driver.
+
+## Role in the Platform
+
+`models.JC_fit.core` is the numerical heart of the simplified-fit calibration path.  Two modules:
+
+1. **`jc_model.py`** — the closed-form Johnson-Cook equation `σ = (A + B·ε^n) · (1 + C·ln(ε̇/ε̇₀)) · (1 − T*^m)` as a vectorised NumPy function plus a thin closure adapter (`jc_stress_callable`) that bakes a params dict into a `(ε, ε̇, T*)`-only signature for forward-solver interop.  Numerical guards (small-strain clamp, minimum strain-rate, homologous-temperature ceiling) mirror those in `JC_PINN.core.jc_layer` so parameter vectors transfer cleanly between calibration methods.
+
+2. **`fit.py`** — `fit_jc_parameters(dataset, config=None)` drives `scipy.optimize.least_squares` over the concatenation of every test's loading window.  Per-point residuals are weighted by `√(w_point · w_test)` so the dataset's science-window mask and per-test trust-weighting flow into the optimisation naturally.  Parameter vector is constrained to `dataset.jc_bounds` via scipy's box-constrained `trf` method (`lm` and `dogbox` also accepted via `JCFitConfig.method`).
+
+No torch dependency anywhere in this subpackage.
+
+## Ontology Terms Used
+
+**None directly used at runtime.**  The five parameter names (`A` / `B` / `n` / `C` / `m`) are ontology-bound via `dynamat.models.calibration_io.ttl_writer.JC_PARAM_MAP` when the writer serialises a fit result.  Bounds resolution happens upstream in `CalibrationExperimentLoader`.
+
+## Public API
+
+| Symbol | Kind | Purpose |
+|---|---|---|
+| `PARAM_NAMES` | tuple | Canonical ordering `("A", "B", "n", "C", "m")` |
+| `jc_stress(params, eps, eps_dot, T_star, eps_dot_0=1.0)` | function | Vectorised JC equation, returns stress in MPa |
+| `jc_stress_callable(params_dict, eps_dot_0=1.0)` | function | Closure adapter for forward-solver consumers |
+| `JCFitConfig` | dataclass | Optimiser config: `method` / `ftol` / `xtol` / `gtol` / `max_nfev` / `verbose` |
+| `FitResult` | dataclass | Fit output: `params` / `params_array` / `jacobian` / `residuals` / scipy diagnostics |
+| `fit_jc_parameters(dataset, config=None)` | function | Run the least-squares fit |
+
+## Usage
+
+```python
+from dynamat.models.JC_fit.core import fit_jc_parameters, JCFitConfig
+
+# Default config (trf, tol 1e-8, silent)
+result = fit_jc_parameters(dataset)
+
+# Custom tolerances + verbose termination report
+result = fit_jc_parameters(dataset, JCFitConfig(ftol=1e-10, verbose=1))
+
+print(f"A={result.params['A']:.2f} B={result.params['B']:.2f}")
+print(f"cost={result.cost:.4f} nfev={result.nfev}")
+```
+
+## Dependencies
+
+**Upstream**:
+- `numpy` — vectorised math.
+- `scipy.optimize.least_squares` — the optimiser.
+- `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — input type (`TYPE_CHECKING` only).
+
+**Downstream consumers**:
+- `JC_fit.assessment.uncertainty.compute_uncertainty` — consumes `FitResult.jacobian` + `.residuals` for the covariance estimate.
+- `JC_fit.assessment.diagnostics.assess_fit` — consumes `FitResult.params` to re-evaluate `jc_stress` per test.
+- `JC_fit.io.writer.write_outputs` — consumes the full `FitResult` for the TTL + JSON serialisation.
+- Forward-solver code wanting a JC-shaped callable consumes `jc_stress_callable`.
+
+## Notes
+
+- **Numerical guards match `JC_PINN.core.jc_layer`.**  The three clamps (`eps_safe = max(eps, 1e-10)`, `edot_safe = max(|eps_dot|, eps_dot_0)`, `Tstar_safe = clip(T_star, 0, 1 - 1e-7)`) are intentionally identical to the torch implementation so a parameter vector calibrated by either method evaluates to the same numerical stress here.  Don't change them in one place without changing them in the other.
+- **Sign convention: compression-positive.**  Strain is `|true_strain|`, stress comes back positive.  The platform's SHPB data pipeline normalises raw signals to this convention upstream; engineering-sign callers should `np.abs` their strain inputs.
+- **Midpoint initial guess.**  `fit_jc_parameters` starts at `0.5 · (lower + upper)` for every parameter — matches JC_PINN's default `sigmoid(0) = 0.5` midpoint init.  Side-by-side runs on the same dataset start from the same parameter values, making the cross-method comparison meaningful.
+- **Combined per-point weighting.**  Residual is `√(w_point) · √(w_test) · (σ_JC - σ_obs)`.  The two-level weighting matches JC_PINN's data-loss contract: `w_point` carries the science-window Tukey weights; `w_test` carries the per-test trust scalar from the calibration trust card.
+- **bounds=(lower, upper)** is required for the `trf` method (default).  `lm` ignores bounds and uses an unconstrained Levenberg-Marquardt step — useful for diagnostics but not recommended for production fits where the bounds are physically meaningful.
+
+## See Also
+
+- `src/dynamat/models/JC_PINN/core/jc_layer.py` — torch sibling of `jc_model`; keep numerical guards aligned.
+- `src/dynamat/models/JC_fit/assessment/uncertainty.py` — primary consumer of `FitResult.jacobian`.
+- `src/dynamat/ontology/query/calibration_experiment_loader.py` — `CalibrationDataset` source.

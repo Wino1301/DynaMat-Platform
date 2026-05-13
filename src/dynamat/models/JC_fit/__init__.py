@@ -1,33 +1,130 @@
-"""JC_fit: Simplified least-squares Johnson-Cook parameter fitting.
+"""JC_fit: simplified least-squares Johnson-Cook calibration.
 
-Baseline calibration method using scipy.optimize.least_squares.
-Produces identical output formats to JC_PINN (dual card TTL + JSON, DQV metrics).
+Role
+----
+Baseline calibration method for the Johnson-Cook flow-stress model
+using ``scipy.optimize.least_squares``.  Produces the same RDF + JSON
+artefacts as :mod:`dynamat.models.JC_PINN` via the shared
+:mod:`dynamat.models.calibration_io` writers — both methods serve as
+peer consumers of the cross-method calibration RDF schema
+(Decision 6 of the doc pass).
 
-Dependencies: NumPy, SciPy only (no PyTorch).
+Three subpackages plus a lazy-import facade:
+
+- :mod:`.core` — pure-NumPy JC equation + scipy least-squares driver.
+  Two modules: :mod:`.core.jc_model` (the equation itself) and
+  :mod:`.core.fit` (the optimisation loop).  No torch dependency.
+- :mod:`.assessment` — Jacobian-based uncertainty
+  (:mod:`.assessment.uncertainty`) + per-test fit-quality metrics
+  (:mod:`.assessment.diagnostics`).  Scalar metric primitives come
+  from :mod:`dynamat.models.calibration_io._metrics` so JC_PINN and
+  JC_fit compute fit quality identically.
+- :mod:`.io` — :func:`write_outputs` driver that orchestrates the
+  shared calibration writers to emit the activity TTL + parameter-card
+  TTL + training-card JSON.
+
+Ontology Terms
+--------------
+Direct ontology coupling lives in :mod:`dynamat.models.calibration_io`
+(TTL writers).  Key URIs emitted when this package's outputs are
+serialised:
+
+- :class:`dyn:JCCalibrationActivity` with ``dyn:hasMethod "SimplifiedFit"``.
+- :class:`dyn:JCParameterCard` with five JC parameter
+  :class:`qudt:QuantityValue` BNodes carrying ``qudt:standardUncertainty``.
+- :class:`dyn:SimplifiedFitHyperparameterConfig` BNode shadowing the
+  :class:`JCFitConfig` dataclass (the bridge is the ontology's
+  ``gui:hasFieldName`` annotations — see
+  :class:`dynamat.models.JC_PINN.io.ttl_writer.CalibrationTTLWriter._load_simplified_fit_hyperparameter_schema`).
+- :class:`dyn:hasIdentifiabilityFlag_M` on every parameter card.
+- :class:`dqv:QualityMeasurement` BNodes for the six fit-quality DQV
+  metrics.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.JC_PINN` — sibling calibration method (PINN);
+  consumes the same :class:`CalibrationDataset` + writes the same
+  schema through :mod:`calibration_io`.
+- :mod:`dynamat.models.calibration_io` — shared TTL + JSON writers
+  and metric primitives.
+- :mod:`dynamat.ontology.query.calibration_experiment_loader` —
+  upstream loader producing :class:`CalibrationDataset`.
+
+Public API
+----------
+Eager (no scipy / rdflib dependency):
+
+- :data:`PARAM_NAMES`
+- :func:`jc_stress`
+- :func:`jc_stress_callable`
+
+Lazy (scipy required, imported on first attribute access):
+
+- :class:`JCFitConfig`, :class:`FitResult`, :func:`fit_jc_parameters`
+- :class:`UncertaintyResult`, :func:`compute_uncertainty`
+- :class:`DiagnosticsResult`, :func:`assess_fit`,
+  :func:`write_assessment_csvs`
+- :func:`write_outputs`
+
+Notes
+-----
+**Lazy-import contract.**  ``jc_model.py`` is the only module
+imported eagerly; everything else materialises on first attribute
+access via :data:`_LAZY` so callers that only need the JC equation
+(e.g. forward-solver interop) don't pull in scipy.
 """
 
-# Eager imports (NumPy only)
-from .jc_model import jc_stress, jc_stress_callable, PARAM_NAMES
+from typing import Any
+
+# Eager imports (NumPy only — pure-Python JC equation).
+from .core.jc_model import PARAM_NAMES, jc_stress, jc_stress_callable
 
 
-def __getattr__(name):
-    """Lazy import for SciPy/rdflib-dependent classes."""
-    _lazy = {
-        # fit.py (scipy)
-        "JCFitConfig": ".fit",
-        "FitResult": ".fit",
-        "fit_jc_parameters": ".fit",
-        # uncertainty.py (numpy only, but depends on FitResult)
-        "UncertaintyResult": ".uncertainty",
-        "compute_uncertainty": ".uncertainty",
-        # diagnostics.py (numpy only)
-        "DiagnosticsResult": ".diagnostics",
-        "assess_fit": ".diagnostics",
-        # writer.py (rdflib via JC_PINN writers)
-        "write_outputs": ".writer",
-    }
-    if name in _lazy:
+# Lazy-import table.  Submodule paths follow the new ``core / assessment
+# / io`` subpackage layout.  Every entry resolves on first attribute
+# access via the ``__getattr__`` hook below.
+_LAZY: dict[str, str] = {
+    # --- Core fit driver (.core.fit) ---
+    "JCFitConfig":            ".core.fit",
+    "FitResult":              ".core.fit",
+    "fit_jc_parameters":      ".core.fit",
+
+    # --- Uncertainty (.assessment.uncertainty) ---
+    "UncertaintyResult":      ".assessment.uncertainty",
+    "compute_uncertainty":    ".assessment.uncertainty",
+
+    # --- Diagnostics (.assessment.diagnostics) ---
+    "DiagnosticsResult":      ".assessment.diagnostics",
+    "assess_fit":             ".assessment.diagnostics",
+    "write_assessment_csvs":  ".assessment.diagnostics",
+
+    # --- Output writer (.io.writer) ---
+    "write_outputs":          ".io.writer",
+}
+
+
+__all__ = [
+    # Eager
+    "PARAM_NAMES",
+    "jc_stress",
+    "jc_stress_callable",
+    # Lazy (sorted alphabetically for the public surface)
+    *sorted(_LAZY.keys()),
+]
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-import dispatch for the scipy / rdflib-dependent surface.
+
+    Raises
+    ------
+    AttributeError
+        If ``name`` is neither in :data:`_LAZY` nor in the eager
+        imports above — matches Python's default attribute-access
+        semantics so ``dir()`` and autocomplete behave correctly.
+    """
+    if name in _LAZY:
         import importlib
-        mod = importlib.import_module(_lazy[name], __package__)
+        mod = importlib.import_module(_LAZY[name], __package__)
         return getattr(mod, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
