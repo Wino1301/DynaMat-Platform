@@ -1,0 +1,123 @@
+# JC-PINN Assessment
+
+Post-training diagnostics for a trained JC-PINN: per-test fit quality + JC adequacy, Hessian-based parameter SE + identifiability, and constitutive surface CSVs.
+
+## Role in the Platform
+
+`models.JC_PINN.assessment` is the diagnostic layer that turns a trained `SeparableNetwork` + `JCParameterLayer` into the numerical artefacts a downstream consumer needs — TTL writers attaching `dqv:QualityMeasurement` and `qudt:standardUncertainty` triples, GUI summary tables, plotting notebooks, and ensemble aggregators.  Three independent classes with no inter-dependency:
+
+1. **`model_assessor.py`** — `ModelAssessor.assess()` iterates every test in the dataset, computes 9 numeric metrics (RMSE, NRMSE, Lin's CCC, mean bias, max absolute error, lag-1 residual autocorrelation ρ_e, JC-adequacy residual RMSE_r, adequacy_ratio = RMSE_r/RMSE, lag-1 adequacy autocorrelation ρ_r), and writes them as `assessment/per_test_metrics.csv` (one row per test) plus an aggregate median ± IQR table at `assessment/material_summary.csv`.  Per-test residual time series go to `assessment/residuals/{test_id}_residual.csv` for diagnostic plotting.  Honours a test-level `assessment_start`/`assessment_end` DQV science window when present; falls back to `w_point > 0` (loading window) or all points.
+
+2. **`uncertainty.py`** — `HessianUncertainty.compute()` builds the Gauss-Newton Hessian `H_GN = (2/N) · Jᵀ J` of the profile loss w.r.t. the unbounded δ parameters, ridge-regularises with `RIDGE_RCOND · λ_max`, inverts to a covariance matrix, maps δ-space SE to θ-space via the sigmoid chain rule, and reports the 5×5 correlation matrix.  An `identifiability_flag_m` (`"identified"`/`"prior_dominated"`/`"unidentifiable"`) summarises whether the thermal exponent `m` is data-constrained.  Always runs on CPU in float64 — CUDA float32 autograd through `torch.pow(x, n)` with small `x` produces NaN in the second backward pass because `d²(x^n)/dn² = x^n · ln(x)²` diverges at `x = 0`.
+
+3. **`surfaces.py`** — `SurfaceGenerator.generate_all()` writes four grid-based surface CSVs (σ vs ε at fixed rates, σ vs ε̇ at fixed strains, NN-vs-JC residual surface at T*=0, ∂σ/∂{ε, ε̇, T*} sensitivity along the strain axis) plus one trajectory-based CSV (per-test NN+JC predictions along the actual time series).  Every grid method is vectorised: single forward pass for σ surfaces; O(2) backward passes total for the sensitivity surface via batched `grad(σ.sum(), [eps, edot, Tstar])` — pointwise correct because both `SeparableNetwork` and `JCParameterLayer` are elementwise-in-batch.
+
+All three classes accept an optional `elastic_modulus: float | None` (MPa); when provided, σ values are capped at `E · max(ε, 0)` so post-yield diagnostics don't get contaminated by sub-elastic NN over-predictions.  `SurfaceGenerator.generate_sensitivity` deliberately skips the cap — the cap is a `min()` operator on σ, not on its derivative.
+
+The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `compute(..., sigmoid_corridor=cfg.sigmoid_corridor)` so the `prior_dominated` flag uses the same `(low, high)` band as the trainer's convergence-healthy check.  Default `(0.10, 0.90)` matches the trainer default; widening / narrowing both is a single-knob operation.
+
+## Ontology Terms Used
+
+**None directly read or written by this package.**  Outputs feed three downstream consumers:
+
+- **`io.ttl_writer.CalibrationTTLWriter`** consumes `ModelAssessor.assess()` and `HessianUncertainty.compute()` results to populate the calibration activity + parameter card.  Per-parameter SE values become `qudt:standardUncertainty` literals on each JC `qudt:QuantityValue` BNode (5 parameters: A, B, n, C, m).  `identifiability_flag_m` becomes a `dyn:hasIdentifiabilityFlag_M` literal on the `dyn:JCParameterCard`.  Per-test fit metrics may become `dqv:QualityMeasurement` BNodes on the card (under future DQV expansion — `improvements/project_jcpinn_ontology_audit.md`).
+- **`io.json_writer.TrainingCardWriter`** serialises the same dicts to JSON for non-RDF tools.
+- **`io.ttl_writer` + `io.ensemble_writer`** register CSV outputs (`per_test_metrics.csv`, `material_summary.csv`, `surfaces/*.csv`, `assessment/residuals/*.csv`) as `dyn:AnalysisFile` individuals via `dyn:hasFilePath`.
+
+## Public API
+
+| Symbol | Kind | Purpose |
+|---|---|---|
+| `ModelAssessor` | class | Per-test fit-quality + JC-adequacy metrics + aggregates |
+| `TestMetrics` | TypedDict | Shape of one row in `per_test_metrics.csv` (4 identifiers + 9 numeric metrics) |
+| `AssessmentResult` | TypedDict | Shape of `ModelAssessor.assess()` return: `{per_test: list[TestMetrics], summary: dict}` |
+| `HessianUncertainty` | class | Gauss-Newton SE + covariance + correlation + `m` identifiability flag |
+| `UncertaintyResult` | TypedDict | Shape of `HessianUncertainty.compute()` return; same keys present in both success and failure paths |
+| `SurfaceGenerator` | class | Five constitutive-surface CSV writers (four grid-based + one trajectory-based) |
+
+## Usage
+
+```python
+from pathlib import Path
+from dynamat.models.JC_PINN.assessment import (
+    ModelAssessor, HessianUncertainty, SurfaceGenerator,
+)
+
+# After training: result.network and result.jc_layer are eval-mode tensors.
+
+# 1. Fit-quality + JC-adequacy
+assessor = ModelAssessor(
+    network=result.network,
+    jc_layer=result.jc_layer,
+    dataset=dataset,
+    output_dir=Path("runs/A356_seed42"),
+    device="cpu",
+    elastic_modulus=getattr(dataset, "elastic_modulus", None),  # MPa
+)
+assessment = assessor.assess()
+print(f"median RMSE: {assessment['summary']['RMSE_median']:.1f} MPa")
+
+# 2. Hessian-based SE — thread the trainer's corridor so the
+# prior_dominated flag agrees with the convergence check.
+hessian = HessianUncertainty(result.jc_layer, device="cpu")
+uncertainty = hessian.compute(
+    eps=vw_eps, edot=vw_edot, Tstar=vw_Ts,
+    sigma_obs=vw_stress,
+    sigmoid_corridor=cfg.sigmoid_corridor,
+)
+print(f"SE(A) = {uncertainty['standard_errors']['A']:.3f} MPa")
+print(f"m flag = {uncertainty['identifiability_flag_m']}")
+
+# 3. Constitutive surfaces — all five CSVs at once
+surfaces = SurfaceGenerator(
+    network=result.network,
+    jc_layer=result.jc_layer,
+    output_dir=Path("runs/A356_seed42"),
+    elastic_modulus=getattr(dataset, "elastic_modulus", None),
+)
+surfaces.generate_all(
+    eps_range=dataset.strain_range,
+    edot_range=dataset.strain_rate_range,
+    Tstar_range=dataset.T_star_range,
+    tests=dataset.tests,   # also writes trajectory_predictions.csv
+)
+```
+
+For multi-seed runs the ensemble runner (`ensemble.runner.EnsembleRunner`) invokes all three per seed in the order above, then aggregates `uncertainty.standard_errors` from the median seed for the `dyn:EnsembleParameterCard`.
+
+## Dependencies
+
+**Upstream** (imports from):
+- `torch`, `torch.autograd.functional.jacobian`, `numpy`, `numpy.linalg` — Hessian computation + surface forward/backward passes.
+- `csv`, `pathlib` — stdlib I/O.
+- `dynamat.models.JC_PINN.core.network.SeparableNetwork`,
+  `dynamat.models.JC_PINN.core.jc_layer.JCParameterLayer` — type-only via `TYPE_CHECKING`.
+- `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — type-only via `TYPE_CHECKING`.
+
+**Downstream** (imported by):
+- `dynamat.models.JC_PINN.__init__` — re-exports all three classes lazily.
+- `dynamat.models.JC_PINN.ensemble.runner` — per-seed orchestrator; passes `cfg.sigmoid_corridor` into `HessianUncertainty.compute` and `getattr(dataset, "elastic_modulus", None)` into both `ModelAssessor` and `SurfaceGenerator`.
+- `dynamat.models.JC_PINN.io.ttl_writer.CalibrationTTLWriter` — consumes `ModelAssessor.assess()` summary + `HessianUncertainty.compute()` SE for the parameter card.
+- `dynamat.models.JC_PINN.io.json_writer.TrainingCardWriter` — consumes the same dicts for JSON output.
+- `dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker` — GUI worker driving a single-seed calibration via the wizard.
+- Notebooks under `notebooks/JC-PINN/` — `JC_PINN_Calibration.ipynb`, `JC_PINN_Evaluation.ipynb`, `JC_PINN_Ensemble.ipynb` all read the CSV outputs for plotting + post-hoc analysis.
+
+## Notes / Gotchas
+
+- **CPU + float64 enforcement in `HessianUncertainty`.**  CUDA float32 autograd through `torch.pow(x, n)` with small `x` produces NaN in the second backward pass because the second derivative `d²(x^n) / dn² = x^n · ln(x)²` diverges at `x = 0`.  All `eps_safe` / `edot_safe` / `Tstar_safe` clamps inside `compute()` are strictly positive; the Hessian + ridge inversion runs on CPU regardless of the `device` argument (`device` only affects the full-data profile-loss evaluation).
+- **Ridge regularisation, not pinv.**  `Cov = s² · (H_GN + RIDGE_RCOND·λ_max · I)⁻¹` keeps unidentifiable directions visible as *large* SE rather than crushing them to zero (which is what a naive pinv would do).  Truly unidentifiable directions surface as either very large diagonal SE or correlation > `M_UNIDENTIFIABLE_CORR` (`= 0.95`).
+- **Gauss-Newton over the true Hessian by design.**  Training minimises a *joint* loss (data + phys + jc_direct + phys_off + bound), so δ* is **not** a stationary point of the profile loss alone.  The true `∂²L/∂δ²` at a non-stationary point can be indefinite, yielding negative covariance diagonals.  `Jᵀ J` is PSD by construction; the documented trade-off is that GN underestimates curvature near sharp curvature features.  See `uncertainty.py` module docstring for the full rationale.
+- **`compute(..., sigmoid_corridor=...)` is opt-in.**  When omitted, falls back to `HessianUncertainty.DEFAULT_SIGMOID_CORRIDOR = (0.10, 0.90)`.  The ensemble runner threads `cfg.sigmoid_corridor` through so the `prior_dominated` flag agrees with the trainer's convergence-healthy check exactly — they're the same band.
+- **`UncertaintyResult` shape is stable across success and failure paths.**  `_empty_result()` (returned on Jacobian NaN/Inf or autograd RuntimeError) carries the same 7 success keys plus `failed: True` + `failure_reason`.  Consumers can index the dict without `KeyError` guards.
+- **Elastic cap is applied in 4 of 5 surface methods.**  `sigma_vs_eps`, `sigma_vs_edot`, `residual_surface`, and `trajectory_predictions` cap σ at `E·max(ε, 0)`.  `generate_sensitivity` deliberately skips — the cap is a `min()` operator on σ, not a transformation of its derivative.  Without the cap on `residual_surface`, the diagnostic would track `E·ε − σ_JC` at low ε (a purely elastic over-prediction artefact); capping gives a genuine post-yield NN-vs-JC disagreement signal.
+- **`_EPS_LOWER_FLOOR = 1e-4` clamp** on the strain axis prevents `pow(0, n)` in the JC strain-hardening term `B·ε^n` for non-integer `n`.  Applied uniformly by `generate_sigma_vs_eps`, `generate_sigma_vs_edot`, `generate_residual_surface`, and `generate_sensitivity` — previously the constant was repeated inline (and `sigma_vs_edot` used `0.01` instead, an inconsistency).
+- **Assessment window precedence in `ModelAssessor`.**  Test-level `assessment_start` / `assessment_end` (set by the loader's DQV science window) take priority over `w_point > 0` (loading window), which itself takes priority over all-points fallback.  All three are computed inside `assess()`; the per-test residual CSV always captures the *full* time series with the active window flagged in the `in_window` column.
+- **The Hessian computation subsamples to `MAX_HESSIAN_PTS = 20000`.**  Curvature estimation converges well below the cap; additional samples cost memory + time without changing the result.  The profile-loss evaluation (used for the variance scale `s² = L*/dof`) uses the **full** input.
+
+## See Also
+
+- `src/dynamat/models/JC_PINN/core/` — supplies the trained models consumed by every class here.
+- `src/dynamat/models/JC_PINN/ensemble/runner.py` — per-seed orchestrator; consult for the canonical call sequence.
+- `src/dynamat/models/JC_PINN/io/ttl_writer.py` — consumes assessor + uncertainty dicts for the calibration / parameter-card TTL.
+- `improvements/project_jcpinn_ontology_audit.md` — proposed DQV expansion for Hessian-rank / -condition-number / -min-eigenvalue metrics on `dyn:JCParameterCard`.
+- `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the doc pass this README closes the assessment leg of.

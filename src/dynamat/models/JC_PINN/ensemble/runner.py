@@ -346,13 +346,22 @@ class EnsembleRunner:
         ])
 
         hessian = HessianUncertainty(jc_layer, device=self.device)
+        # Pass cfg.sigmoid_corridor so the prior_dominated diagnostic
+        # uses the same band as the trainer's convergence-healthy
+        # check (Item 5 of the assessment audit).
         uncertainty = hessian.compute(
             vw_eps, vw_edot, vw_Ts,
-            sigma_obs=vw_stress, n_col=len(vw_eps),
+            sigma_obs=vw_stress,
+            sigmoid_corridor=cfg.sigmoid_corridor,
         )
 
-        # 4. Surfaces
-        surfaces = SurfaceGenerator(network, jc_layer, seed_dir, self.device)
+        # 4. Surfaces — elastic-cap propagation matches the assessor
+        # call above, so per-seed CSVs are consistent across the
+        # ensemble run.
+        surfaces = SurfaceGenerator(
+            network, jc_layer, seed_dir, self.device,
+            elastic_modulus=getattr(self.dataset, "elastic_modulus", None),
+        )
         surfaces.generate_all(
             eps_range=self.dataset.strain_range,
             edot_range=self.dataset.strain_rate_range,

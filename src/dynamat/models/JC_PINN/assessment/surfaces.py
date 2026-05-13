@@ -16,10 +16,13 @@ trained NN and JC surfaces in the data bounding box:
 - ``trajectory_predictions.csv`` (when ``tests`` provided) — per-test
   NN and JC predictions along each test's actual time series.
 
-Every method applies the optional elastic cap
-``σ = min(E·max(ε, 0), σ_model)`` when an ``elastic_modulus`` was
-provided to the constructor.  The cap keeps surface CSVs from
-displaying NN over-predictions in the sub-elastic regime.
+Every σ-valued surface method (``sigma_vs_eps``, ``sigma_vs_edot``,
+``residual_surface``, ``trajectory_predictions``) applies the
+optional elastic cap ``σ = min(E·max(ε, 0), σ_model)`` when an
+``elastic_modulus`` was provided to the constructor.  The cap keeps
+surface CSVs from displaying NN over-predictions in the sub-elastic
+regime.  :meth:`generate_sensitivity` deliberately skips the cap —
+the cap is a ``min()`` operator on σ, not on ∂σ.
 
 Ontology Terms
 --------------
@@ -43,11 +46,23 @@ Public API
 import csv
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 
+if TYPE_CHECKING:
+    from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
+    from dynamat.models.JC_PINN.core.network import SeparableNetwork
+
 logger = logging.getLogger(__name__)
+
+
+#: Lower clamp on the strain axis used by every grid-building method.
+#: ``pow(0, n)`` for non-integer ``n`` is undefined; clamping at a
+#: tiny positive value keeps the JC layer's strain-hardening term
+#: finite at the bottom of the grid.
+_EPS_LOWER_FLOOR: float = 1e-4
 
 
 class SurfaceGenerator:
@@ -77,10 +92,12 @@ class SurfaceGenerator:
 
     Notes
     -----
-    All four 2D / surface generators (sigma_vs_eps, sigma_vs_edot,
-    residual_surface, sensitivity) build flat meshgrid tensors and
-    issue a single forward / backward pass — no Python loops over
-    grid points.
+    The four grid-based surface generators (``sigma_vs_eps``,
+    ``sigma_vs_edot``, ``residual_surface``, ``sensitivity``) build
+    flat meshgrid tensors and issue a single forward / backward pass
+    — no Python loops over grid points.  ``trajectory_predictions``
+    is per-test (driven by the dataset's actual time series) so it
+    iterates tests but vectorises within each.
 
     The sensitivity surface uses pointwise autograd: because both
     :class:`SeparableNetwork` and :class:`JCParameterLayer` are
@@ -90,8 +107,14 @@ class SurfaceGenerator:
     of grid size.
     """
 
-    def __init__(self, network, jc_layer, output_dir, device: str = "cpu",
-                 elastic_modulus: float | None = None):
+    def __init__(
+        self,
+        network: "SeparableNetwork",
+        jc_layer: "JCParameterLayer",
+        output_dir: Path | str,
+        device: str = "cpu",
+        elastic_modulus: float | None = None,
+    ) -> None:
         self.network = network
         self.jc_layer = jc_layer
         self.output_dir = Path(output_dir) / "surfaces"
@@ -101,11 +124,11 @@ class SurfaceGenerator:
 
     def generate_all(
         self,
-        eps_range=(0.0, 0.5),
-        edot_range=(500.0, 5000.0),
-        Tstar_range=(0.0, 0.3),
+        eps_range: tuple[float, float] = (0.0, 0.5),
+        edot_range: tuple[float, float] = (500.0, 5000.0),
+        Tstar_range: tuple[float, float] = (0.0, 0.3),
         Tstar_ref: float | None = None,
-        tests=None,
+        tests: list | None = None,
     ) -> None:
         """Generate all surface CSVs in one call.
 
@@ -128,7 +151,7 @@ class SurfaceGenerator:
         logger.info(f"Elastic modulus for surfaces: {self.E_mpa} MPa")
         self.generate_sigma_vs_eps(eps_range, edot_range, Tstar_ref=Tstar_ref)
         self.generate_sigma_vs_edot(eps_range, edot_range, Tstar_ref=Tstar_ref)
-        self.generate_residual_surface(eps_range, edot_range, Tstar_range)
+        self.generate_residual_surface(eps_range, edot_range)
         self.generate_sensitivity(eps_range, edot_range, Tstar_range)
         if tests is not None:
             self.generate_trajectory_predictions(tests)
@@ -140,15 +163,21 @@ class SurfaceGenerator:
         return sigma_model
 
     @torch.no_grad()
-    def generate_sigma_vs_eps(self, eps_range, edot_range, n_eps: int = 200,
-                               n_rates: int = 5, Tstar_ref: float = 0.0) -> None:
+    def generate_sigma_vs_eps(
+        self,
+        eps_range: tuple[float, float],
+        edot_range: tuple[float, float],
+        n_eps: int = 200,
+        n_rates: int = 5,
+        Tstar_ref: float = 0.0,
+    ) -> None:
         """Write ``sigma_vs_eps.csv`` — σ vs ε at fixed rates and reference T*.
 
         Builds an ``n_eps × n_rates`` meshgrid with ε linear and ε̇
         log-spaced; computes both NN and JC surfaces in a single
         forward pass; applies the elastic cap if configured.
         """
-        eps_np = np.linspace(eps_range[0] + 1e-4, eps_range[1], n_eps)
+        eps_np = np.linspace(eps_range[0] + _EPS_LOWER_FLOOR, eps_range[1], n_eps)
         rates = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_rates)
 
         # Vectorized: build (n_eps * n_rates,) flat tensors
@@ -176,14 +205,21 @@ class SurfaceGenerator:
                 writer.writerow(row)
 
     @torch.no_grad()
-    def generate_sigma_vs_edot(self, eps_range, edot_range, n_strains: int = 5,
-                                n_edot: int = 50, Tstar_ref: float = 0.0) -> None:
+    def generate_sigma_vs_edot(
+        self,
+        eps_range: tuple[float, float],
+        edot_range: tuple[float, float],
+        n_strains: int = 5,
+        n_edot: int = 50,
+        Tstar_ref: float = 0.0,
+    ) -> None:
         """Write ``sigma_vs_edot.csv`` — σ vs ε̇ at fixed strains and reference T*.
 
         Mirrors :meth:`generate_sigma_vs_eps` with ε and ε̇ axes
         swapped: ε̇ log-spaced as the outer axis, ε linear inner.
+        Applies the elastic cap if configured.
         """
-        strains = np.linspace(eps_range[0] + 0.01, eps_range[1], n_strains)
+        strains = np.linspace(eps_range[0] + _EPS_LOWER_FLOOR, eps_range[1], n_strains)
         edots = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_edot)
 
         # Vectorized: build (n_edot * n_strains,) flat tensors
@@ -195,6 +231,13 @@ class SurfaceGenerator:
         sigma_nn_all = self.network(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
         sigma_jc_all = self.jc_layer(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
 
+        # Elastic cap (broadcast across the rate axis — limit is
+        # ε-only, identical across the n_edot rows).
+        if self.E_mpa is not None:
+            elastic_limit = self.E_mpa * np.maximum(strain_grid, 0.0)
+            sigma_nn_all = np.minimum(elastic_limit, sigma_nn_all)
+            sigma_jc_all = np.minimum(elastic_limit, sigma_jc_all)
+
         path = self.output_dir / "sigma_vs_edot.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
@@ -205,15 +248,23 @@ class SurfaceGenerator:
                 writer.writerow(row)
 
     @torch.no_grad()
-    def generate_residual_surface(self, eps_range, edot_range, Tstar_range,
-                                   n_eps: int = 50, n_edot: int = 50) -> None:
+    def generate_residual_surface(
+        self,
+        eps_range: tuple[float, float],
+        edot_range: tuple[float, float],
+        n_eps: int = 50,
+        n_edot: int = 50,
+    ) -> None:
         """Write ``residual_surface.csv`` — 2D grid of ``σ̂_NN − σ_JC`` at T*=0.
 
         Diagnostic for where the NN and JC surfaces disagree —
         regions of large residual signal either NN over/underfit or
-        JC model-form limitations.
+        JC model-form limitations.  T* is fixed at 0 (cold regime)
+        rather than swept; both surfaces are elastic-capped before
+        the residual is taken so the diagnostic reflects post-yield
+        behaviour only.
         """
-        eps_np = np.linspace(eps_range[0] + 1e-4, eps_range[1], n_eps)
+        eps_np = np.linspace(eps_range[0] + _EPS_LOWER_FLOOR, eps_range[1], n_eps)
         edots = np.logspace(np.log10(max(edot_range[0], 1.0)), np.log10(edot_range[1]), n_edot)
 
         # Vectorized: build (n_eps * n_edot,) flat tensors
@@ -224,6 +275,15 @@ class SurfaceGenerator:
 
         sigma_nn_flat = self.network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
         sigma_jc_flat = self.jc_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
+
+        # Elastic cap on both surfaces before the residual.  Without
+        # this, the residual at low ε would track ``E·ε − σ_JC`` (a
+        # purely elastic over-prediction artefact); capping gives a
+        # genuine post-yield NN-vs-JC disagreement signal.
+        if self.E_mpa is not None:
+            elastic_limit = self.E_mpa * np.maximum(eps_grid.ravel(), 0.0)
+            sigma_nn_flat = np.minimum(elastic_limit, sigma_nn_flat)
+            sigma_jc_flat = np.minimum(elastic_limit, sigma_jc_flat)
 
         path = self.output_dir / "residual_surface.csv"
         with open(path, "w", newline="") as f:
@@ -237,8 +297,13 @@ class SurfaceGenerator:
                     s_nn, s_jc, s_nn - s_jc,
                 ])
 
-    def generate_sensitivity(self, eps_range, edot_range, Tstar_range,
-                              n_pts: int = 100) -> None:
+    def generate_sensitivity(
+        self,
+        eps_range: tuple[float, float],
+        edot_range: tuple[float, float],
+        Tstar_range: tuple[float, float],
+        n_pts: int = 100,
+    ) -> None:
         """Write ``sensitivity.csv`` — ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* along the strain axis.
 
         Vectorized via pointwise autograd: builds a single
@@ -261,7 +326,7 @@ class SurfaceGenerator:
         n_pts : int, default 100
             Number of strain samples along the output axis.
         """
-        eps_np = np.linspace(eps_range[0] + 1e-4, eps_range[1], n_pts)
+        eps_np = np.linspace(eps_range[0] + _EPS_LOWER_FLOOR, eps_range[1], n_pts)
         edot_mid = np.sqrt(edot_range[0] * edot_range[1]) if edot_range[0] > 0 else edot_range[1] / 2
         Tstar_mid = (Tstar_range[0] + Tstar_range[1]) / 2
 
@@ -306,7 +371,7 @@ class SurfaceGenerator:
                 ])
 
     @torch.no_grad()
-    def generate_trajectory_predictions(self, tests) -> None:
+    def generate_trajectory_predictions(self, tests: list) -> None:
         """Write ``trajectory_predictions.csv`` — NN+JC along each test's actual trajectory.
 
         Captures NN and JC predictions evaluated at every sample of

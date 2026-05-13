@@ -64,11 +64,35 @@ Public API
 """
 
 import logging
+from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 import torch
 
+if TYPE_CHECKING:
+    from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
+
 logger = logging.getLogger(__name__)
+
+
+class UncertaintyResult(TypedDict, total=False):
+    """Shape of the dict returned by :meth:`HessianUncertainty.compute`.
+
+    All keys are present in both the success path and the failure
+    path (the latter via :meth:`HessianUncertainty._empty_result`),
+    so consumers can index without ``KeyError`` guards.  ``failed``
+    + ``failure_reason`` are only present on the failure path.
+    """
+
+    standard_errors: dict[str, float]
+    covariance_matrix: np.ndarray
+    correlation_matrix: np.ndarray
+    hessian_rank: int
+    hessian_eigvals: list[float]
+    profile_loss: float
+    identifiability_flag_m: str
+    failed: bool
+    failure_reason: str
 
 
 class HessianUncertainty:
@@ -118,7 +142,33 @@ class HessianUncertainty:
     directions).
     """
 
-    def __init__(self, jc_layer, device: str = "cpu"):
+    #: Subsample cap for the Jacobian computation.  Curvature
+    #: estimation converges with a few thousand samples; further
+    #: points cost memory + time without changing the result.
+    MAX_HESSIAN_PTS: int = 20000
+
+    #: Ridge regularization scale, relative to the largest eigenvalue
+    #: of ``J^T J``.  Small enough not to perturb identifiable
+    #: directions; large enough to keep unidentifiable directions
+    #: visible as finite-but-large SE rather than zeros.
+    RIDGE_RCOND: float = 1e-10
+
+    #: Default sigmoid corridor for the ``prior_dominated`` flag.
+    #: Matches :attr:`TrainingConfig.sigmoid_corridor` default; the
+    #: trainer threads its actual corridor into :meth:`compute` so
+    #: this diagnostic agrees with the convergence-healthy check.
+    DEFAULT_SIGMOID_CORRIDOR: tuple[float, float] = (0.10, 0.90)
+
+    #: Correlation threshold above which ``m`` is flagged as
+    #: ``unidentifiable`` (dominated by off-diagonal coupling with
+    #: another parameter).
+    M_UNIDENTIFIABLE_CORR: float = 0.95
+
+    def __init__(
+        self,
+        jc_layer: "JCParameterLayer",
+        device: str = "cpu",
+    ) -> None:
         self.jc_layer = jc_layer
         self.device = torch.device(device)
 
@@ -128,14 +178,14 @@ class HessianUncertainty:
         edot: torch.Tensor,
         Tstar: torch.Tensor,
         sigma_obs: torch.Tensor | None = None,
-        n_col: int = 10000,
-    ) -> dict:
+        sigmoid_corridor: tuple[float, float] | None = None,
+    ) -> UncertaintyResult:
         """Compute Hessian-based uncertainty estimates.
 
-        Subsamples up to 20000 points for the Jacobian computation
-        (full data not needed for curvature; subsample is faster +
-        keeps memory bounded).  Profile-loss evaluation uses the full
-        input.
+        Subsamples up to :attr:`MAX_HESSIAN_PTS` for the Jacobian
+        computation (curvature converges well below the cap; further
+        samples cost memory + time without changing the result).
+        Profile-loss evaluation uses the full input regardless.
 
         Parameters
         ----------
@@ -149,44 +199,52 @@ class HessianUncertainty:
             Observed stress, shape ``(M,)``.  When provided, profile
             loss is computed against the data; otherwise falls back
             to zeros (loss-floor estimate of curvature only).
-        n_col : int, default 10000
-            Sample count used for the variance DoF estimate
-            ``s² = L* / (N − p)``.
+        sigmoid_corridor : tuple[float, float] or None, default None
+            Lower/upper sigmoid bounds for the ``prior_dominated``
+            identifiability flag — a parameter whose
+            ``sigmoid(δ)`` falls outside this band is considered
+            pinned at a bound.  When ``None``, falls back to
+            :attr:`DEFAULT_SIGMOID_CORRIDOR` ``= (0.10, 0.90)``
+            matching :attr:`TrainingConfig.sigmoid_corridor`'s
+            default.  The ensemble runner threads
+            ``cfg.sigmoid_corridor`` here so the flag agrees with the
+            convergence-healthy check.
 
         Returns
         -------
-        dict
-            Keys:
+        UncertaintyResult
+            TypedDict with keys:
 
-            - ``standard_errors`` : ``dict[str, float]`` —
-              ``{A: SE, B: SE, n: SE, C: SE, m: SE}`` in θ-space.
-            - ``covariance_matrix`` : ``np.ndarray`` shape ``(5, 5)``.
-            - ``correlation_matrix`` : ``np.ndarray`` shape ``(5, 5)``.
-            - ``hessian_rank`` : ``int``, numerical rank of ``J^T J``
-              with tolerance ``1e-10 · λ_max``.
-            - ``hessian_eigvals`` : ``list[float]`` ascending.
-            - ``profile_loss`` : ``float``, ``L(δ*)`` on full data.
-            - ``identifiability_flag_m`` : ``str``, one of
-              ``"identified"``, ``"prior_dominated"``,
-              ``"unidentifiable"``.
+            - ``standard_errors`` — ``{A: SE, B: SE, n: SE, C: SE,
+              m: SE}`` in θ-space.
+            - ``covariance_matrix`` — ``(5, 5)`` ndarray.
+            - ``correlation_matrix`` — ``(5, 5)`` ndarray.
+            - ``hessian_rank`` — numerical rank of ``J^T J`` with
+              tolerance :attr:`RIDGE_RCOND` ``· λ_max``.
+            - ``hessian_eigvals`` — list of floats, ascending.
+            - ``profile_loss`` — ``L(δ*)`` on full data.
+            - ``identifiability_flag_m`` — one of ``"identified"``,
+              ``"prior_dominated"``, ``"unidentifiable"``.
 
         Notes
         -----
         On Jacobian computation failure (NaN / Inf or autograd
-        runtime error) returns :meth:`_empty_result` — a dict with
-        the same keys but NaN values and an additional
-        ``failed: True`` flag with ``failure_reason``.
+        runtime error) returns :meth:`_empty_result` — same key set
+        with NaN values plus ``failed: True`` and ``failure_reason``.
         """
         if sigma_obs is None:
             sigma_obs = torch.zeros_like(eps)
+
+        if sigmoid_corridor is None:
+            sigmoid_corridor = self.DEFAULT_SIGMOID_CORRIDOR
+        corridor_low, corridor_high = sigmoid_corridor
 
         target = sigma_obs.detach()
         n_pts = len(eps)
 
         # Subsample for Hessian efficiency (full data not needed for curvature)
-        max_hessian_pts = 20000
-        if n_pts > max_hessian_pts:
-            idx = np.random.choice(n_pts, max_hessian_pts, replace=False)
+        if n_pts > self.MAX_HESSIAN_PTS:
+            idx = np.random.choice(n_pts, self.MAX_HESSIAN_PTS, replace=False)
             idx.sort()
             eps_h = eps[idx]
             edot_h = edot[idx]
@@ -264,8 +322,7 @@ class HessianUncertainty:
         # large finite SEs that loudly flag the unidentifiability.
         eigvals = np.linalg.eigvalsh(H)          # ascending, all ≥ 0 for PSD H
         lam_max = float(eigvals[-1])
-        rcond = 1e-10
-        ridge = rcond * lam_max
+        ridge = self.RIDGE_RCOND * lam_max
         rank = int(np.sum(eigvals > ridge))
         try:
             H_inv = np.linalg.inv(H + ridge * np.eye(5))
@@ -309,9 +366,10 @@ class HessianUncertainty:
             if i != m_idx:
                 max_corr_m = max(max_corr_m, abs(R[m_idx, i]))
 
-        if max_corr_m > 0.95:
+        if max_corr_m > self.M_UNIDENTIFIABLE_CORR:
             flag_m = "unidentifiable"
-        elif sig_vals[m_idx] < 0.05 or sig_vals[m_idx] > 0.95:
+        elif (sig_vals[m_idx] < corridor_low
+              or sig_vals[m_idx] > corridor_high):
             flag_m = "prior_dominated"
         else:
             flag_m = "identified"
@@ -333,19 +391,21 @@ class HessianUncertainty:
         }
 
     @staticmethod
-    def _empty_result(reason: str = "unknown") -> dict:
+    def _empty_result(reason: str = "unknown") -> UncertaintyResult:
         """Return a NaN-filled result dict for failed Jacobian paths.
 
-        Preserves the result shape so consumers don't need
-        ``KeyError`` guards; the ``failed`` + ``failure_reason`` keys
-        signal the failure mode (``jacobian_failed: <exc>`` or
-        ``jacobian_nan_inf``).
+        Preserves the full :class:`UncertaintyResult` key set so
+        consumers don't need ``KeyError`` guards; the ``failed`` +
+        ``failure_reason`` keys signal the failure mode
+        (``jacobian_failed: <exc>`` or ``jacobian_nan_inf``).
         """
         names = ("A", "B", "n", "C", "m")
         return {
             "standard_errors": {n: float("nan") for n in names},
             "covariance_matrix": np.full((5, 5), float("nan")),
             "correlation_matrix": np.full((5, 5), float("nan")),
+            "hessian_rank": 0,
+            "hessian_eigvals": [],
             "profile_loss": float("nan"),
             "identifiability_flag_m": "unidentifiable",
             "failed": True,

@@ -17,7 +17,8 @@ Post-training fit-quality + JC-adequacy assessment.  Given a trained
 
 Outputs three CSV families under ``output_dir/assessment/``:
 
-- ``per_test_metrics.csv`` — one row per test with all 13 metrics.
+- ``per_test_metrics.csv`` — one row per test with 9 numeric metrics
+  + 4 identifier / count columns.
 - ``material_summary.csv`` — single-row aggregate (median + IQR).
 - ``residuals/{test_id}_residual.csv`` — per-test residual time series
   (one row per time sample) for diagnostic plotting.
@@ -51,11 +52,48 @@ Public API
 import csv
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 import torch
 
+if TYPE_CHECKING:
+    from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
+    from dynamat.models.JC_PINN.core.network import SeparableNetwork
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationDataset,
+    )
+
 logger = logging.getLogger(__name__)
+
+
+class TestMetrics(TypedDict):
+    """Per-test row written to ``per_test_metrics.csv``.
+
+    Four identifiers + nine numeric metrics; consumers indexing into
+    this dict get IDE completion on the field set.
+    """
+
+    test_id: str
+    specimen_id: str
+    n_points: int
+    strain_rate_mean: float
+    RMSE: float
+    NRMSE: float
+    CCC: float
+    mean_bias: float
+    max_abs_error: float
+    rho_e: float
+    RMSE_r: float
+    adequacy_ratio: float
+    rho_r: float
+
+
+class AssessmentResult(TypedDict):
+    """Shape of the dict returned by :meth:`ModelAssessor.assess`."""
+
+    per_test: list[TestMetrics]
+    summary: dict[str, float | int | None]
 
 
 class ModelAssessor:
@@ -105,8 +143,24 @@ class ModelAssessor:
     window mask in the ``in_window`` column for downstream plotting.
     """
 
-    def __init__(self, network, jc_layer, dataset, output_dir, device="cpu",
-                 elastic_modulus: float | None = None):
+    #: Column ordering for ``residuals/{test_id}_residual.csv``.
+    #: Long format — one row per time sample with the assessment
+    #: window flagged via ``in_window``.
+    RESIDUAL_COLS: tuple[str, ...] = (
+        "time", "strain", "strain_rate", "T_star",
+        "sigma_obs", "sigma_nn", "sigma_jc",
+        "residual_data", "residual_adequacy", "in_window",
+    )
+
+    def __init__(
+        self,
+        network: "SeparableNetwork",
+        jc_layer: "JCParameterLayer",
+        dataset: "CalibrationDataset",
+        output_dir: Path | str,
+        device: str = "cpu",
+        elastic_modulus: float | None = None,
+    ) -> None:
         self.network = network
         self.jc_layer = jc_layer
         self.dataset = dataset
@@ -119,7 +173,7 @@ class ModelAssessor:
         self.residuals_dir.mkdir(parents=True, exist_ok=True)
 
     @torch.no_grad()
-    def assess(self) -> dict:
+    def assess(self) -> AssessmentResult:
         """Run full assessment and write CSV outputs.
 
         Iterates every test in the dataset, computes fit-quality + JC
@@ -129,11 +183,11 @@ class ModelAssessor:
 
         Returns
         -------
-        dict
-            ``{"per_test": list[dict], "summary": dict}`` where each
-            ``per_test`` row carries 13 metrics plus identifiers
-            (``test_id``, ``specimen_id``, ``n_points``,
-            ``strain_rate_mean``) and ``summary`` carries
+        AssessmentResult
+            ``{"per_test": list[TestMetrics], "summary": dict}``.
+            Each ``per_test`` row carries 9 numeric metrics + 4
+            identifier / count columns (``test_id``, ``specimen_id``,
+            ``n_points``, ``strain_rate_mean``).  ``summary`` carries
             ``{key}_median`` + ``{key}_iqr`` for every numeric metric
             plus ``n_tests``.
         """
@@ -319,27 +373,24 @@ class ModelAssessor:
         Captures every sample (not just window-masked ones) with the
         ``in_window`` column flagging the assessment window — lets
         downstream plotting tools render full-trajectory residuals
-        with the science window highlighted.
+        with the science window highlighted.  Schema =
+        :attr:`RESIDUAL_COLS`.
         """
         test_label = test.test_id.replace("-", "_").replace(" ", "_")
         path = self.residuals_dir / f"{test_label}_residual.csv"
         with open(path, "w", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerow([
-                "time", "strain", "strain_rate", "T_star",
-                "sigma_obs", "sigma_nn", "sigma_jc",
-                "residual_data", "residual_adequacy", "in_window",
-            ])
+            writer = csv.DictWriter(f, fieldnames=self.RESIDUAL_COLS)
+            writer.writeheader()
             for i in range(len(test.stress)):
-                writer.writerow([
-                    test.time[i],
-                    test.strain[i],
-                    test.strain_rate[i],
-                    test.T_star[i],
-                    test.stress[i],
-                    sigma_nn[i],
-                    sigma_jc[i],
-                    sigma_nn[i] - test.stress[i],
-                    sigma_nn[i] - sigma_jc[i],
-                    int(mask[i]),
-                ])
+                writer.writerow({
+                    "time": test.time[i],
+                    "strain": test.strain[i],
+                    "strain_rate": test.strain_rate[i],
+                    "T_star": test.T_star[i],
+                    "sigma_obs": test.stress[i],
+                    "sigma_nn": sigma_nn[i],
+                    "sigma_jc": sigma_jc[i],
+                    "residual_data": sigma_nn[i] - test.stress[i],
+                    "residual_adequacy": sigma_nn[i] - sigma_jc[i],
+                    "in_window": int(mask[i]),
+                })
