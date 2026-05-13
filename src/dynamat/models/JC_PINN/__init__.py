@@ -29,8 +29,9 @@ The package owns five subpackages plus a leaf helper module:
 Torch-dependent modules are imported lazily via ``__getattr__`` so
 callers that only need :class:`TrainingConfig` / :class:`TrainingLogger`
 / the writers (TTL + JSON) can import this package without a PyTorch
-installation.  The four eager imports plus
-:data:`JC_PARAM_MAP` are torch-free.
+installation.  All 5 eager symbols (:class:`TrainingConfig`,
+:class:`TrainingLogger`, :class:`CalibrationTTLWriter`,
+:class:`TrainingCardWriter`, :data:`JC_PARAM_MAP`) are torch-free.
 
 Ontology Terms
 --------------
@@ -131,9 +132,11 @@ Notes
 **Lazy-import contract.**  The ``__getattr__`` hook materialises
 torch-dependent symbols on first attribute access; an import that
 only touches eager symbols (``TrainingConfig`` etc.) never pulls in
-PyTorch.  The four eager imports + :data:`JC_PARAM_MAP` are all
-torch-free at module-load time (rdflib + json + numpy only).
+PyTorch.  All 5 eager symbols are torch-free at module-load time
+(rdflib + json + numpy only).
 """
+
+from typing import Any
 
 # Eager (torch-free) imports.  Loadable on a Python install that
 # lacks PyTorch entirely — useful for TTL/JSON writer call sites,
@@ -221,7 +224,7 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str):
+def __getattr__(name: str) -> Any:
     """Lazy import for torch-dependent classes + functions.
 
     Resolves on first attribute access via :data:`_LAZY`; subsequent

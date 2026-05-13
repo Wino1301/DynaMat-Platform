@@ -27,7 +27,7 @@ material response at arbitrary ``(ε, ε̇, T*)`` conditions:
   :class:`SHPBPredictionResult` dataclasses.
 
 The solver shares two pure-math helpers between its Level 1 and
-Level 2 paths — :func:`_apply_elastic_cap` (scalar elastic-limit
+Level 2 paths — :func:`elastic_cap` (scalar elastic-limit
 ``σ = min(E·ε, σ_model)`` applied after a single NN query per step)
 and :func:`_equilibrium_decompose` (SHPB stress-equilibrium
 decomposition into transmitted / reflected strains + strain rate).
@@ -98,9 +98,10 @@ inside scipy's adaptive-step ODE RHS issues ~10k+ NN queries per
 :func:`shpb_predict` integration.  Acceptable for current SHPB
 workloads (<10s per integration on CPU); flagged in
 :mod:`.solver`'s module Notes as a known optimisation opportunity.
-The :func:`_apply_elastic_cap` + :func:`_equilibrium_decompose`
-helper extraction in this pass reduces the cost ~2× by collapsing
-four near-identical NN-query call sites into one, and sets up a
+The :func:`elastic_cap` + :func:`_equilibrium_decompose`
+helper extraction in this pass halves the per-step NN-query cost on
+the post-yield path (2→1 query per step) by routing the four
+call sites through a single elastic-cap helper, and sets up a
 single-site fix for the deferred E refactor when its pickup signal
 fires (``shpb_predict`` slowness blocks a workflow).
 """

@@ -202,7 +202,7 @@ See `gui.widgets.analysis.strength_model_calibration.workers.training_worker` fo
 
 ## Notes / Gotchas
 
-**Eager-import surface is torch-free.**  Only 4 symbols + `JC_PARAM_MAP` resolve at module-load time; the lazy table covers everything torch-dependent.  Consumers that only need to construct + serialise a `TrainingConfig` (e.g., the GUI's pre-training validation phase) can import this package without PyTorch installed.
+**Eager-import surface is torch-free.**  Only 5 symbols (`TrainingConfig`, `TrainingLogger`, `CalibrationTTLWriter`, `TrainingCardWriter`, `JC_PARAM_MAP`) resolve at module-load time; the lazy table covers everything torch-dependent.  Consumers that only need to construct + serialise a `TrainingConfig` (e.g., the GUI's pre-training validation phase) can import this package without PyTorch installed.
 
 **Unified `sigmoid_corridor` field** (post-C1 Item 2) drives both `compute_bound_penalty`'s active range AND `JCPINNTrainer._check_convergence`'s healthy-band test.  Default `(0.10, 0.90)`; widen toward `(0.05, 0.95)` to let parameters settle nearer their physical bounds; narrow toward `(0.20, 0.80)` for a more aggressive midpoint bias.  Threaded through `HessianUncertainty.compute(sigmoid_corridor=...)` so the `prior_dominated` identifiability flag agrees with the convergence-healthy check by default.
 
@@ -212,7 +212,7 @@ See `gui.widgets.analysis.strength_model_calibration.workers.training_worker` fo
 
 **Checkpoints carry 11 keys** (post-C1 Item 3).  Network + JC layer state dicts, JC params + sigmoid values, tag, **epoch**, architecture metadata (branch_dims / coupling_dims / activation / output_activation), `edot_ref`.  Optimiser state was dropped — no resume path exists; `JC_PINN_Evaluation.ipynb` reads `epoch` to populate `TrainingResult.final_epoch` correctly post-fix.
 
-**`elastic_cap` is the single source for `σ = min(E·ε, σ_model)`** (post-C4 Item M).  Scalar and vectorised forms in `_elastic.py`; consumed by `forward.solver._constitutive_predict / _shpb_predict`, `assessment.model_assessor`, `assessment.surfaces` (4 sites), `ensemble.predictor._predict_mode1`.  No inline copies remain anywhere in the package.
+**`elastic_cap` is the single source for `σ = min(E·ε, σ_model)`** (post-C4 Item M).  Scalar and vectorised forms in `_elastic.py`; consumed by `forward.solver._constitutive_predict / _shpb_predict`, `assessment.model_assessor`, `assessment.surfaces`, `ensemble.predictor._predict_mode1` (4 consumer methods, 8 call sites across the package).  No inline copies remain anywhere in the package.
 
 **Both TTL writers require an `OntologyManager`** (Decision 8).  `CalibrationTTLWriter(None)` raises `ValueError` loudly.  The writer reads namespaces + prefix bindings from `ontology_manager.namespace_manager`; there's no fallback to a hardcoded namespace map.  `EnsembleTTLWriter` inherits from `CalibrationTTLWriter` (Tier-C B) so the same constraint applies.
 
@@ -224,7 +224,7 @@ See `gui.widgets.analysis.strength_model_calibration.workers.training_worker` fo
 
 The doc-pass plan deliberately deferred these — they're not "wontfix" but scope cuts to keep the pass focused on documentation + small-surface fixes.  All have explicit pickup signals; the parking lot lives in `memory/project_jcpinn_doc_pass_plan.md`.
 
-- **Tier-C E** (`forward.solver._query_nn_no_grad` perf hotspot): ~10k+ NN queries per `shpb_predict` integration via scipy's adaptive-step ODE RHS.  C3 + C4 helper extractions reduced the call-site count from 4 to 1 — the future fix is now a single-site change.  Pickup signal: when `shpb_predict` slowness blocks a workflow.
+- **Tier-C E** (`forward.solver._query_nn_no_grad` perf hotspot): ~10k+ NN queries per `shpb_predict` integration via scipy's adaptive-step ODE RHS.  C3 + C4 helper extractions halved per-step NN queries on the post-yield path (the 4 call sites now route through a single elastic-cap helper) — the future fix is now a single-site change.  Pickup signal: when `shpb_predict` slowness blocks a workflow.
 - **Tier-C F3 / F4** (deeper `core.training.JCPINNTrainer` refactor): extract convergence + diagnostics (F3, ~250 LOC) or full split incl. data prep (F4, overkill).  Pickup signal: when `training.py` readability becomes a concrete maintainer blocker.
 - **Tier-C H** (surface-uncertainty grid overlap): `EnsembleRunner._compute_surface_uncertainty` builds a 50×20 `(ε, ε̇)` meshgrid that overlaps `SurfaceGenerator.generate_residual_surface`'s construction.  Different aggregation semantics (across-seed vs per-model); shared scaffolding deferred until a third grid diagnostic asks for the same shape.
 - **Tier-C I** (`_PINN_HYPERPARAMETER_MAP` → ontology-driven): the 33-entry map in `io.ttl_writer` is a 3-source-of-truth coupling (TrainingConfig fields + ontology properties + writer table).  End state is option I2 — ontology carries `gui:hasFieldName` + `gui:hasFieldType` annotations consumed by both writer + form builder.  Pickup signal: when the GUI auto-form-generation work for `dyn:PINNHyperparameterConfig` begins.
