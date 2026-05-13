@@ -83,7 +83,28 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class Mode1Curve:
-    """Aggregate stress-strain curve (Section 5 style)."""
+    """Aggregate stress-strain curve from Mode 1 (trajectory) predictions.
+
+    Each seed's network is evaluated along every test's actual
+    ``(ε, ε̇, T*)`` trajectory; results are interpolated onto a
+    common strain grid, nanmedian'd across tests within each seed,
+    then nanmedian'd / IQR'd across seeds at each grid point.
+
+    Attributes
+    ----------
+    strain : np.ndarray
+        Common strain grid spanning the dataset's strain range,
+        shape ``(grid_points,)``.
+    stress_median : np.ndarray
+        Pointwise median across seeds, MPa, shape ``(grid_points,)``.
+    stress_iqr : np.ndarray
+        Pointwise IQR across seeds, MPa, shape ``(grid_points,)``.
+    n_seeds : int
+        Number of seeds contributing to the median.
+    n_tests : int
+        Number of dataset tests evaluated (per-seed inner median is
+        over these).
+    """
 
     strain: np.ndarray           # (N,) common strain grid
     stress_median: np.ndarray    # (N,) pointwise median across seeds
@@ -122,7 +143,46 @@ class Mode2Curve:
 
 @dataclass
 class EnsemblePrediction:
-    """Complete ensemble prediction output."""
+    """Complete ensemble prediction output.
+
+    Combines JC-parameter aggregation, Mode 1 aggregate trajectory
+    curve, and Mode 2 rate-indexed forward predictions into a
+    single dataclass that downstream consumers
+    (:class:`EnsemblePredictor._export*` writers, notebooks) can
+    iterate over without managing separate result containers.
+
+    Attributes
+    ----------
+    jc_params_median : dict[str, float]
+        Per-parameter median across seeds (keys ``A`` / ``B`` /
+        ``n`` / ``C`` / ``m``).  Produced by
+        :func:`_aggregation.aggregate_jc_params`.
+    jc_params_iqr : dict[str, float]
+        Per-parameter inter-quartile range across seeds.
+    per_seed_params : list[dict[str, float]]
+        Per-seed raw JC parameter dicts (one per loaded checkpoint,
+        same ordering as :attr:`EnsemblePredictor.checkpoint_dirs`
+        after successful loads).
+    mode1 : Mode1Curve
+        Aggregate trajectory curve — see :class:`Mode1Curve`.
+    mode2 : dict[int, Mode2Curve]
+        Rate-indexed forward-prediction curves.  Keys are strain
+        rates in /s, integer-aligned to ``rate_step``; values are
+        :class:`Mode2Curve` per-rate consensus curves.
+    prediction_rates : list[int]
+        Sorted strain rates (/s) used in Mode 2.  Equivalent to
+        ``sorted(mode2.keys())``; kept as a separate field for
+        ordered access without re-sorting the dict.
+    n_seeds : int
+        Number of seeds whose checkpoints were successfully loaded
+        (may be less than ``len(checkpoint_dirs)`` if files were
+        missing).
+    median_seed_index : int
+        0-based index into ``per_seed_params`` of the seed with the
+        smallest IQR-weighted L1 distance from the per-param median
+        — same selection rule as in
+        :class:`runner.EnsembleResult`.
+    """
 
     # JC parameters
     jc_params_median: dict[str, float]

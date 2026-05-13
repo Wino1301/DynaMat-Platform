@@ -122,15 +122,38 @@ ADEQUACY_RHO_R_THRESHOLD: float = 0.3
 class EnsembleConfig:
     """Configuration for ensemble analysis or hyperparameter comparison.
 
-    Two modes:
+    Two operating modes selected by which optional fields are set:
 
-    **Ensemble** (default): Same config, different seeds.
-        Set ``n_seeds`` and ``seeds``; all runs use ``training_config``.
+    - **Ensemble** (default) — same ``training_config`` per run,
+      varying the random seed only.  Set ``n_seeds`` and ``seeds``.
+    - **Sweep** — vary ``training_config`` per run via
+      ``config_overrides`` (each dict applied on top of
+      ``training_config`` via :func:`dataclasses.replace`).
+      ``n_seeds`` is inferred from ``len(config_overrides)``.
 
-    **Sweep**: Different configs per run.
-        Set ``config_overrides`` — a list of dicts, each applied on top of
-        ``training_config`` via ``dataclasses.replace()``.  ``n_seeds`` is
-        inferred from the list length.  Use ``labels`` for readable output.
+    Attributes
+    ----------
+    n_seeds : int, default 5
+        Number of seeds / runs.  In sweep mode this is overwritten
+        by ``__post_init__`` to ``len(config_overrides)``.
+    seeds : list[int] or None, default None
+        Per-run reproducibility seeds.  When ``None``, takes the
+        first ``n_seeds`` entries from
+        :data:`runner.DEFAULT_SEEDS` ``= [42, 123, 256, 512, 789]``.
+    training_config : TrainingConfig or None, default None
+        Base :class:`TrainingConfig`.  When ``None``,
+        ``__post_init__`` instantiates ``TrainingConfig()`` with
+        default values.  In sweep mode this is the base each
+        override is layered onto.
+    config_overrides : list[dict[str, Any]] or None, default None
+        Sweep-mode per-run overrides.  Each dict is applied via
+        :func:`dataclasses.replace(training_config, **override)`.
+        When ``None``, ensemble mode is used.
+    labels : list[str] or None, default None
+        Human-readable run labels (used for per-seed output
+        directory names and the comparison table).  When ``None``,
+        ``__post_init__`` generates ``"seed_NN"`` in ensemble mode
+        or ``"run_NN"`` in sweep mode.
     """
 
     n_seeds: int = 5
@@ -139,7 +162,7 @@ class EnsembleConfig:
     config_overrides: list[dict[str, Any]] | None = None
     labels: list[str] | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.config_overrides:
             self.n_seeds = len(self.config_overrides)
         if self.seeds is None:
@@ -204,7 +227,48 @@ class SeedResult:
 
 @dataclass
 class EnsembleResult:
-    """Aggregated result from all seed runs."""
+    """Aggregated result from all seed runs.
+
+    Attributes
+    ----------
+    seed_results : list[SeedResult]
+        Per-seed result dataclasses for every seed that completed
+        successfully (failed seeds don't appear here — they're
+        logged via the ``failed_seeds`` channel inside
+        :meth:`EnsembleRunner._run_sequential`).
+    consensus_params : dict[str, float]
+        Per-parameter median across seeds, keys ``A`` / ``B`` /
+        ``n`` / ``C`` / ``m``.  Produced by
+        :func:`_aggregation.aggregate_jc_params`.
+    consensus_se : dict[str, float]
+        Hessian SE for each JC parameter from the **median seed
+        only** (not averaged across seeds — see README).
+    param_iqr : dict[str, float]
+        Per-parameter inter-quartile range across seeds.
+    param_spread : float
+        Maximum coefficient of variation across the 5 JC
+        parameters (``dyn:Metric_ParamSpread``).
+    surface_uncertainty : float
+        Median IQR of ``σ̂`` across seeds over a 50×20 ``(ε, ε̇)``
+        grid at ``T*=0``, in MPa
+        (``dyn:Metric_SurfaceUncertainty``).
+    adequacy_concordance : float
+        Fraction of seeds whose median per-test ``|ρ_r|`` falls
+        below :data:`ADEQUACY_RHO_R_THRESHOLD`
+        (``dyn:Metric_AdequacyConcordance``).
+    median_seed_index : int
+        0-based index of the seed in ``seed_results`` whose JC
+        parameter vector has the smallest IQR-weighted L1 distance
+        from the per-param median.  Source of ``consensus_se``.
+    output_dir : Path
+        Root output directory for the ensemble run.
+    activity_id : str
+        Ensemble activity URI fragment
+        (``"ENSEMBLE_{material}"``).
+    card_id : str
+        Ensemble parameter-card URI fragment
+        (``"EPARAMS_{material}"``).
+    """
 
     seed_results: list[SeedResult]
     consensus_params: dict[str, float]     # median {A, B, n, C, m}
@@ -319,9 +383,11 @@ class EnsembleRunner:
         self._write_ensemble_outputs(ensemble_result, surface_grid_data)
 
         logger.info(
-            f"Ensemble complete: {len(seed_results)}/{len(self.config.seeds)} seeds, "
-            f"param_spread={ensemble_result.param_spread:.4f}, "
-            f"concordance={ensemble_result.adequacy_concordance:.2f}"
+            "Ensemble complete: %d/%d seeds, "
+            "param_spread=%.4f, concordance=%.2f",
+            len(seed_results), len(self.config.seeds),
+            ensemble_result.param_spread,
+            ensemble_result.adequacy_concordance,
         )
         return ensemble_result
 
@@ -350,7 +416,8 @@ class EnsembleRunner:
             # Cancellation check before starting each seed
             if self.stop_event is not None and self.stop_event.is_set():
                 logger.info(
-                    f"Ensemble stopped by user before seed {seed_index}/{n_runs}"
+                    "Ensemble stopped by user before seed %d/%d",
+                    seed_index, n_runs,
                 )
                 break
 
@@ -371,14 +438,15 @@ class EnsembleRunner:
                 result = self._run_single_seed(seed, seed_index, cfg, label)
                 seed_results.append(result)
                 logger.info(
-                    f"[{label}] ({seed_index}/{n_runs}, seed={seed}) "
-                    f"completed ({result.elapsed_seconds:.0f}s): "
-                    f"A={result.training_result.jc_params['A']:.1f}"
+                    "[%s] (%d/%d, seed=%d) completed (%.0fs): A=%.1f",
+                    label, seed_index, n_runs, seed,
+                    result.elapsed_seconds,
+                    result.training_result.jc_params['A'],
                 )
             except (RuntimeError, ValueError, np.linalg.LinAlgError) as e:
                 logger.exception(
-                    f"[{label}] ({seed_index}/{n_runs}, seed={seed}) "
-                    f"failed: {e}"
+                    "[%s] (%d/%d, seed=%d) failed: %s",
+                    label, seed_index, n_runs, seed, e,
                 )
                 failed_seeds.append((seed, str(e)))
 
@@ -728,8 +796,11 @@ class EnsembleRunner:
         self._write_ensemble_ttl(result, summary_dir)
         self._write_ensemble_json(result)
 
-    def _write_param_spread_csv(self, result: EnsembleResult, summary_dir: Path) -> None:
-        """param_spread.csv: param, median, iqr, cv, s1..sN."""
+    @staticmethod
+    def _write_param_spread_csv(
+        result: EnsembleResult, summary_dir: Path,
+    ) -> None:
+        """``param_spread.csv``: param, median, iqr, cv, s1..sN."""
         path = summary_dir / "param_spread.csv"
 
         header = ["param", "median", "iqr", "cv"]
@@ -871,8 +942,18 @@ class EnsembleRunner:
     # Helpers
     # ------------------------------------------------------------------
 
-    def _build_applicability(self) -> list:
-        """Build applicability conditions from dataset ranges."""
+    def _build_applicability(self) -> list[dict[str, str | float]]:
+        """Build applicability conditions from dataset ranges.
+
+        Returns
+        -------
+        list[dict[str, str | float]]
+            Three dicts (strain / strain-rate / T* ranges), each
+            with keys ``quantity_kind`` (QUDT URI), ``lower`` /
+            ``upper`` (numeric range bounds), and ``unit`` (QUDT
+            URI).  Consumed by both ``write_parameter_card`` and
+            ``write_ensemble_parameter_card`` in the TTL writers.
+        """
         return [
             {
                 "quantity_kind": "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
