@@ -270,6 +270,12 @@ class ModelAssessor:
         self._write_per_test_csv(per_test)
         self._write_summary_csv(summary)
 
+        logger.info(
+            "Assessed %d tests → %s/{per_test_metrics,material_summary}.csv "
+            "+ %d residual CSVs",
+            len(per_test), self.assessment_dir, len(per_test),
+        )
+
         return {"per_test": per_test, "summary": summary}
 
     # ------------------------------------------------------------------
@@ -320,15 +326,19 @@ class ModelAssessor:
     # Aggregation
     # ------------------------------------------------------------------
 
-    def _aggregate(self, per_test: list[dict]) -> dict:
+    def _aggregate(
+        self, per_test: list[TestMetrics],
+    ) -> dict[str, float | int | None]:
         """Compute median ± IQR across tests for every numeric metric.
 
         Aggregates the 9 numeric metrics (RMSE / NRMSE / CCC / mean_bias
         / max_abs_error / rho_e / RMSE_r / adequacy_ratio / rho_r);
         identifiers (test_id, specimen_id) and counts (n_points,
-        strain_rate_mean) are not aggregated.
+        strain_rate_mean) are not aggregated.  Empty ``per_test``
+        produces ``None`` for every ``_median``/``_iqr`` pair and
+        ``n_tests=0``.
         """
-        summary = {}
+        summary: dict[str, float | int | None] = {}
         numeric_keys = [
             "RMSE", "NRMSE", "CCC", "mean_bias", "max_abs_error",
             "rho_e", "RMSE_r", "adequacy_ratio", "rho_r",
@@ -367,7 +377,13 @@ class ModelAssessor:
             writer.writeheader()
             writer.writerow(summary)
 
-    def _write_residual_csv(self, test, sigma_nn, sigma_jc, mask) -> None:
+    def _write_residual_csv(
+        self,
+        test,
+        sigma_nn: np.ndarray,
+        sigma_jc: np.ndarray,
+        mask: np.ndarray,
+    ) -> None:
         """Write ``residuals/{test_id}_residual.csv`` (full time series).
 
         Captures every sample (not just window-masked ones) with the
@@ -375,6 +391,20 @@ class ModelAssessor:
         downstream plotting tools render full-trajectory residuals
         with the science window highlighted.  Schema =
         :attr:`RESIDUAL_COLS`.
+
+        Parameters
+        ----------
+        test : TestData
+            One element of ``CalibrationDataset.tests``; structural
+            interface (read access to ``test_id`` + numpy attributes
+            ``time``, ``strain``, ``strain_rate``, ``T_star``,
+            ``stress``, ``w_point``).
+        sigma_nn, sigma_jc : np.ndarray
+            Predicted stress from the network and JC layer over the
+            full test time series.
+        mask : np.ndarray
+            Boolean mask flagging the assessment window; written to
+            the ``in_window`` column as 0/1.
         """
         test_label = test.test_id.replace("-", "_").replace(" ", "_")
         path = self.residuals_dir / f"{test_label}_residual.csv"

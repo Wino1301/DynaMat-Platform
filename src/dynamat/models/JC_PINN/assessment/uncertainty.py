@@ -226,12 +226,32 @@ class HessianUncertainty:
             - ``identifiability_flag_m`` — one of ``"identified"``,
               ``"prior_dominated"``, ``"unidentifiable"``.
 
+        Raises
+        ------
+        Never — fail-soft contract.  Empty input, NaN / Inf in the
+        Jacobian, autograd ``RuntimeError`` / ``ValueError``, and
+        singular-after-ridge Hessians are all caught and routed to
+        :meth:`_empty_result` with a descriptive
+        ``failure_reason``.
+
         Notes
         -----
         On Jacobian computation failure (NaN / Inf or autograd
         runtime error) returns :meth:`_empty_result` — same key set
         with NaN values plus ``failed: True`` and ``failure_reason``.
         """
+        n_pts = len(eps)
+        if n_pts == 0:
+            # Empty input — defensive guard against caller mistakes.
+            # No data → no curvature → no SE.  Returning _empty_result
+            # preserves the dict shape and lets the runner log the
+            # condition via failure_reason.
+            logger.warning(
+                "HessianUncertainty.compute called with empty input; "
+                "returning empty result."
+            )
+            return self._empty_result(reason="empty_input")
+
         if sigma_obs is None:
             sigma_obs = torch.zeros_like(eps)
 
@@ -240,7 +260,6 @@ class HessianUncertainty:
         corridor_low, corridor_high = sigmoid_corridor
 
         target = sigma_obs.detach()
-        n_pts = len(eps)
 
         # Subsample for Hessian efficiency (full data not needed for curvature)
         if n_pts > self.MAX_HESSIAN_PTS:
