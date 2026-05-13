@@ -2,7 +2,7 @@
 
 Role
 ----
-Six SI-unit dataclasses that describe the experimental setup for the
+Five SI-unit dataclasses that describe the experimental setup for the
 forward-solver ODE integrators in :mod:`solver`:
 
 - :class:`MaterialProperties` — thermal + physical specimen properties
@@ -17,8 +17,9 @@ forward-solver ODE integrators in :mod:`solver`:
 - :class:`MeasuredPulse` — measured incident strain time series;
   post-test mode (interpolated from real test data).
 
-Pure dataclass module — no torch, no scipy, no RDF coupling.  Imports
-only :mod:`math` (for ``StrikerPulse.__post_init__``) and
+Pure dataclass module — no torch, no scipy, no RDF coupling.  Stdlib
+imports only: :mod:`math` (for ``StrikerPulse.__post_init__``
+trigonometry), :mod:`logging` (for the rise+fall-clamp warning), plus
 :mod:`numpy` (for the ``MeasuredPulse`` array fields).
 
 Ontology Terms

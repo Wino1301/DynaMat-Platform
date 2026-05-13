@@ -48,7 +48,7 @@ Public API
 
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .inputs import MaterialProperties
 
@@ -63,7 +63,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _resolve_field(checkpoint: dict, config, field: str, default):
+def _resolve_field(
+    checkpoint: dict,
+    config: "TrainingConfig | None",
+    field: str,
+    default: Any,
+) -> Any:
     """Resolve an architecture field across (checkpoint, config, default).
 
     Three-source precedence with explicit-None preservation:
@@ -221,6 +226,16 @@ def material_from_dataset(dataset: "CalibrationDataset") -> MaterialProperties:
     -------
     MaterialProperties
         SI-units dataclass ready for the solver.
+
+    Raises
+    ------
+    AttributeError
+        If ``dataset`` is missing any of the four required attributes
+        (``density``, ``specific_heat``, ``melting_point``,
+        ``T_room``).  The loader is expected to populate all four
+        from the material's ontology QV BNodes; a missing attribute
+        signals an upstream loader or ontology gap, not a per-call
+        error to handle here.
     """
     return MaterialProperties(
         density=dataset.density,

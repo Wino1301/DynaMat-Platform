@@ -51,8 +51,9 @@ Related Modules
   per rate for Mode 2 forward predictions.
 - :mod:`dynamat.ontology.qudt` —
   :class:`QUDTConverter` is the canonical MPa↔Pa unit conversion
-  source; passed in optionally, falls back to a hardcoded ``1e6``
-  factor when None.
+  source; passed in optionally.  When ``None``,
+  :func:`_resolve_mpa_to_pa` lazy-initialises a module-cached
+  QUDT-backed factor (no hardcoded conversion constants).
 
 Public API
 ----------
@@ -63,19 +64,25 @@ Public API
 
 Notes
 -----
-**Perf hotspot**: :func:`_query_nn_no_grad` is called inside scipy's
-adaptive-step ODE RHS at every internal evaluation point.  Each call
-builds three single-element CPU tensors and dispatches a
-``no_grad`` forward pass through the network — for a full
-:func:`shpb_predict` integration this is potentially ~10k+ NN
+**Perf hotspot (Tier-C E, deferred)**: :func:`_query_nn_no_grad` is
+called inside scipy's adaptive-step ODE RHS at every internal
+evaluation point.  Each call builds three single-element CPU tensors
+and dispatches a ``no_grad`` forward pass through the network — for a
+full :func:`shpb_predict` integration this is potentially ~10k+ NN
 queries per call.  For the realistic SHPB workloads we run today
-this is acceptable (<10s per integration on CPU), but the obvious
-optimisation paths if it ever becomes a bottleneck are: (a) batch
-multiple ``t_eval`` points and reconstruct a posteriori (loses
-adaptive stepping precision), or (b) pre-tabulate the network on
-a (ε, ε̇, T*) grid and interpolate at RHS evaluation time (trades
-NN-query cost for grid-resolution error).  Flagged here as a
-known optimisation opportunity rather than a bug.
+this is acceptable (<10s per integration on CPU); flagged as a
+known optimisation opportunity, not a bug.
+
+The :func:`_apply_elastic_cap` + :func:`_equilibrium_decompose`
+helper extraction (C3 close-out) collapsed four near-identical NN-
+query call sites into two: one in :func:`shpb_predict`'s ODE RHS,
+one in its dense-output reconstruction loop.  Closing the perf
+hotspot is therefore now a single-helper change at the
+``_query_nn_no_grad`` call site — the obvious paths are
+(a) batch multiple ``t_eval`` points and reconstruct a posteriori
+(loses adaptive stepping precision), or (b) pre-tabulate the network
+on an ``(ε, ε̇, T*)`` grid and interpolate at RHS evaluation time
+(trades NN-query cost for grid-resolution error).
 """
 
 import logging
@@ -405,8 +412,9 @@ def constitutive_predict(
     device : str, default "cpu"
         Torch device identifier.
     converter : QUDTConverter or None, default None
-        QUDT unit converter for the MPa→Pa factor.  When None, falls
-        back to hardcoded ``1e6``.
+        QUDT unit converter for the MPa→Pa factor.  When ``None``,
+        :func:`_resolve_mpa_to_pa` lazy-initialises a module-cached
+        QUDT-backed factor (no hardcoded conversion constants).
 
     Returns
     -------
@@ -573,8 +581,9 @@ def shpb_predict(
     device : str, default "cpu"
         Torch device identifier.
     converter : QUDTConverter or None, default None
-        QUDT unit converter for the MPa→Pa factor.  When None, falls
-        back to hardcoded ``1e6``.
+        QUDT unit converter for the MPa→Pa factor.  When ``None``,
+        :func:`_resolve_mpa_to_pa` lazy-initialises a module-cached
+        QUDT-backed factor (no hardcoded conversion constants).
 
     Returns
     -------
