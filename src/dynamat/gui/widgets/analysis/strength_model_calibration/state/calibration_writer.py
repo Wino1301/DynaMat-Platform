@@ -1,0 +1,492 @@
+"""Unified export pipeline for the calibration wizard.
+
+Role
+----
+Single :func:`export_calibration_session` entry that takes the wizard's
+in-memory :class:`CalibrationState`, an :class:`OntologyManager`, and a
+user-chosen destination directory; assembles the activity / parameter-
+card / training-card input dicts in the shape the
+:mod:`dynamat.models.calibration_io` writers expect; emits the TTL +
+JSON via those writers; and copies the full training output tree
+(``state.output_dir``) into the destination so the user gets every
+artefact (CSVs, checkpoints, surfaces) alongside the freshly-written
+TTL.
+
+Mirrors :mod:`dynamat.models.JC_fit.io.writer.write_outputs` and the
+TTL emission in
+:mod:`dynamat.models.JC_PINN.ensemble.runner._write_seed_ttl` so the
+GUI-emitted output is byte-equivalent to the notebook / runner paths.
+Decision 4 + Decision 5 of the strength-model calibration plan.
+
+Two paths by mode:
+
+- **Single-seed**: the trainer + assessor + surface generator have
+  already written CSVs + checkpoint into ``state.output_dir``, but
+  **not** the activity / parameter-card TTL.  This helper writes them
+  fresh via :class:`CalibrationTTLWriter` + :class:`TrainingCardWriter`,
+  then copies the whole tree to the destination.
+- **Ensemble**: :class:`EnsembleRunner.run` already wrote every TTL +
+  JSON (per-seed + ensemble-level) into ``state.output_dir`` during
+  training.  This helper skips the write step and only copies the
+  tree.  Re-emitting from the in-memory ``EnsembleResult`` would
+  duplicate the runner's work and risk divergence if the in-memory
+  dataclass doesn't carry every field the runner wrote.
+
+Ontology Terms
+--------------
+No URIs added at this level — every triple goes through
+:mod:`dynamat.models.calibration_io.ttl_writer`.  This module provides:
+
+- ``dyn:hasMethod "PINN"`` or ``"SimplifiedFit"`` on the activity.
+- ``qkdv:DimensionlessRatio`` / ``qkdv:StrainRate`` / ``unit:UNITLESS``
+  / ``unit:PER-SEC`` — quantity-kind + unit URIs (prefixed forms)
+  attached to applicability conditions via the writer.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.calibration_io.ttl_writer` — emits the TTL.
+- :mod:`dynamat.models.calibration_io.json_writer` — emits the JSON.
+- :mod:`dynamat.models.JC_fit.io.writer` — notebook precedent
+  (mirrors the dict-assembly shape).
+- :mod:`dynamat.models.JC_PINN.ensemble.runner` — equivalent caller
+  for in-tree ensemble runs.
+
+Public API
+----------
+- :func:`export_calibration_session`
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from dynamat.ontology import OntologyManager
+
+    from .calibration_state import CalibrationState
+
+logger = logging.getLogger(__name__)
+
+
+def export_calibration_session(
+    state: "CalibrationState",
+    ontology_manager: "OntologyManager",
+    destination: Path | str,
+) -> Path:
+    """Write calibration artefacts + copy the training tree to ``destination``.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Wizard state populated by Page 1-3.  Must satisfy
+        ``state.has_training_result()`` and carry a valid
+        ``state.output_dir`` (the tempdir the trainer / runner wrote
+        into).
+    ontology_manager : OntologyManager
+        Required by :class:`CalibrationTTLWriter` for namespace
+        resolution + graph prefix binding (Decision 8).
+    destination : pathlib.Path or str
+        User-chosen output directory.  Created if missing.  Existing
+        contents are preserved; only files this helper writes get
+        added or overwritten.
+
+    Returns
+    -------
+    pathlib.Path
+        ``destination`` as a resolved :class:`Path`.
+
+    Raises
+    ------
+    ValueError
+        If the state lacks a training result or its ``output_dir`` is
+        missing / unreadable.
+    """
+    destination = Path(destination)
+
+    if not state.has_training_result():
+        raise ValueError("No training result to export; run training first.")
+    if not state.output_dir:
+        raise ValueError("state.output_dir is unset; cannot export.")
+    src_dir = Path(state.output_dir)
+    if not src_dir.exists():
+        raise ValueError(
+            f"Training output directory {src_dir} no longer exists "
+            "(tempdir cleaned up?); re-run training to recreate artefacts."
+        )
+
+    destination.mkdir(parents=True, exist_ok=True)
+
+    # Single-seed needs fresh TTL emission; ensemble's runner already
+    # wrote everything during training.  See module Role section.
+    if not state.is_ensemble():
+        _write_single_seed_artefacts(state, ontology_manager)
+    else:
+        logger.info(
+            "Ensemble export — runner already wrote TTL + JSON; "
+            "copying tree only.",
+        )
+
+    _copy_tree(src_dir, destination)
+
+    state.exported_file_path = destination
+    logger.info("Calibration session exported to %s", destination)
+    return destination
+
+
+# ----------------------------------------------------------------------
+# Single-seed TTL + JSON emission
+# ----------------------------------------------------------------------
+
+def _write_single_seed_artefacts(
+    state: "CalibrationState",
+    ontology_manager: "OntologyManager",
+) -> None:
+    """Write the three single-seed artefacts into ``state.output_dir``.
+
+    Mirrors the shape of :func:`dynamat.models.JC_fit.io.writer.write_outputs`.
+    Three files land in ``state.output_dir``:
+
+    - ``calibration_activity.ttl`` — :class:`dyn:JCCalibrationActivity`.
+    - ``parameter_card.ttl`` — :class:`dyn:JCParameterCard`.
+    - ``training_card.json`` — pure-JSON reproducibility record.
+    """
+    from dynamat.models.calibration_io.json_writer import TrainingCardWriter
+    from dynamat.models.calibration_io.ttl_writer import CalibrationTTLWriter
+
+    output_dir = Path(state.output_dir)
+    method_label = _resolve_method_label(state)
+    timestamp = datetime.now().isoformat()
+    material_name = (state.material_name or "unknown").replace(" ", "_")
+    timestamp_short = datetime.now().strftime("%Y%m%dT%H%M%S")
+    activity_id = f"CalibActivity_{material_name}_{timestamp_short}"
+    card_id = f"CalibCard_{material_name}_{timestamp_short}"
+
+    activity_data = _build_activity_data(
+        state=state,
+        activity_id=activity_id,
+        card_id=card_id,
+        method_label=method_label,
+        timestamp=timestamp,
+        output_dir=output_dir,
+    )
+    card_data = _build_card_data(
+        state=state,
+        activity_id=activity_id,
+        card_id=card_id,
+    )
+
+    writer = CalibrationTTLWriter(ontology_manager)
+    writer.write_activity(activity_data, output_dir / "calibration_activity.ttl")
+    writer.write_parameter_card(card_data, output_dir / "parameter_card.ttl")
+
+    json_writer = TrainingCardWriter()
+    json_data = _build_json_data(
+        state=state,
+        method_label=method_label,
+        timestamp=timestamp,
+    )
+    json_writer.write(json_data, output_dir / "training_card.json")
+
+    logger.info("Single-seed TTL + JSON written to %s", output_dir)
+
+
+def _resolve_method_label(state: "CalibrationState") -> str:
+    """Map the state's `method_uri` to the string the writer dispatches on.
+
+    The writer's `_SCHEMA_SPECS` registry keys on ``"PINN"`` and
+    ``"SimplifiedFit"`` exactly — match those strings here.
+    """
+    from ..constants import METHOD_PINN, METHOD_SIMPLIFIED_FIT
+
+    if state.method_uri == METHOD_SIMPLIFIED_FIT:
+        return "SimplifiedFit"
+    if state.method_uri == METHOD_PINN:
+        return "PINN"
+    # Fallback: trainer worker only supports PINN today.
+    logger.warning(
+        "state.method_uri=%r; defaulting to 'PINN' for the writer "
+        "dispatch.", state.method_uri,
+    )
+    return "PINN"
+
+
+def _build_activity_data(
+    state: "CalibrationState",
+    activity_id: str,
+    card_id: str,
+    method_label: str,
+    timestamp: str,
+    output_dir: Path,
+) -> dict[str, Any]:
+    """Assemble the activity_data dict ``CalibrationTTLWriter.write_activity`` expects."""
+    dataset = state.dataset
+    bounds_uri = ""
+    if dataset is not None and hasattr(dataset, "jc_bounds"):
+        bounds_uri = getattr(dataset.jc_bounds, "source_uri", "") or ""
+
+    test_uris = []
+    if dataset is not None:
+        test_uris = [getattr(t, "test_uri", "") for t in dataset.tests if getattr(t, "test_uri", "")]
+
+    activity_data: dict[str, Any] = {
+        "activity_id": activity_id,
+        "method": method_label,
+        "seed": _resolve_seed(state),
+        "material_uri": state.material_uri or "",
+        "test_uris": test_uris,
+        "card_uri": f"dyn:{card_id}",
+        "bounds_uri": bounds_uri,
+        "config": state.calibration_config_form_data or {},
+        "analysis_files": _build_analysis_files(activity_id, output_dir),
+        "timestamp": timestamp,
+    }
+    if state.training_config is not None:
+        activity_data["training_config"] = state.training_config
+    return activity_data
+
+
+def _build_card_data(
+    state: "CalibrationState",
+    activity_id: str,
+    card_id: str,
+) -> dict[str, Any]:
+    """Assemble the card_data dict ``CalibrationTTLWriter.write_parameter_card`` expects."""
+    jc_params = state.get_jc_params() or {}
+    se = state.get_standard_errors() or {}
+    unc = state.uncertainty or {}
+    assessment = state.assessment or {}
+    dqv_metrics = (
+        assessment.get("dqv_metrics")  # JC_fit-shaped DiagnosticsResult
+        or _derive_dqv_metrics(assessment.get("summary") or {})
+    )
+
+    return {
+        "card_id": card_id,
+        "material_uri": state.material_uri or "",
+        "activity_uri": f"dyn:{activity_id}",
+        "seed": _resolve_seed(state),
+        "is_active": True,
+        "jc_params": jc_params,
+        "standard_errors": se,
+        "applicability": _build_applicability(state.dataset),
+        "dqv_metrics": dqv_metrics,
+        "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
+    }
+
+
+def _build_json_data(
+    state: "CalibrationState",
+    method_label: str,
+    timestamp: str,
+) -> dict[str, Any]:
+    """Assemble the dict ``TrainingCardWriter.write`` consumes."""
+    import numpy as np  # local import — JSON writer needs numpy values intact
+
+    dataset = state.dataset
+    jc_params = state.get_jc_params() or {}
+    se = state.get_standard_errors() or {}
+    unc = state.uncertainty or {}
+    assessment = state.assessment or {}
+    summary = assessment.get("summary") or {}
+
+    tests_payload: list[dict[str, Any]] = []
+    bounds_payload: dict[str, tuple[float, float]] = {}
+    bounds_source: str | None = None
+    bounds_level: Any = None
+    if dataset is not None:
+        from dynamat.models.JC_fit.core.jc_model import PARAM_NAMES
+        for p in PARAM_NAMES:
+            try:
+                lo, hi = getattr(dataset.jc_bounds, p)
+                bounds_payload[p] = (lo, hi)
+            except (AttributeError, ValueError):
+                continue
+        bounds_source = getattr(dataset.jc_bounds, "source_uri", None)
+        bounds_level = getattr(dataset.jc_bounds, "level", None)
+
+        for t in dataset.tests:
+            tests_payload.append({
+                "test_id": getattr(t, "test_id", ""),
+                "specimen_id": getattr(t, "specimen_id", ""),
+                "n_points": int(len(getattr(t, "stress", []))),
+                "strain_rate_mean": float(
+                    np.mean(np.abs(t.strain_rate))
+                ) if hasattr(t, "strain_rate") else 0.0,
+            })
+
+    return {
+        "method": method_label,
+        "material_uri": state.material_uri or "",
+        "material_name": state.material_name or "",
+        "tests": tests_payload,
+        "bounds": bounds_payload,
+        "bounds_source": bounds_source,
+        "bounds_level": bounds_level,
+        "optimizer": _build_optimizer_block(state, method_label),
+        "jc_params": jc_params,
+        "standard_errors": se,
+        "covariance_matrix": unc.get("covariance_matrix"),
+        "correlation_matrix": unc.get("correlation_matrix"),
+        "residual_variance": unc.get("residual_variance"),
+        "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
+        "seed": _resolve_seed(state),
+        "timestamp": timestamp,
+        "assessment_summary": summary,
+        "n_tests": len(tests_payload),
+        "n_points": sum(t.get("n_points", 0) for t in tests_payload),
+        "generator": f"JC-{method_label} (DynaMat GUI Calibration Wizard)",
+    }
+
+
+def _build_optimizer_block(
+    state: "CalibrationState", method_label: str,
+) -> dict[str, Any]:
+    """JSON optimizer block summarising the run for reproducibility."""
+    cfg = state.training_config
+    if cfg is None:
+        return {"type": method_label}
+
+    if method_label == "SimplifiedFit":
+        return {
+            "type": "scipy.optimize.least_squares",
+            "method": getattr(cfg, "method", "trf"),
+            "ftol": getattr(cfg, "ftol", None),
+            "xtol": getattr(cfg, "xtol", None),
+            "gtol": getattr(cfg, "gtol", None),
+            "max_nfev": getattr(cfg, "max_nfev", None),
+        }
+    # PINN
+    return {
+        "type": "JCPINNTrainer",
+        "max_epochs": getattr(cfg, "max_epochs", None),
+        "phase1_epochs": getattr(cfg, "phase1_epochs", None),
+        "phase2_start": getattr(cfg, "phase2_start", None),
+        "phase3_start": getattr(cfg, "phase3_start", None),
+        "lr_initial": getattr(cfg, "lr_initial", None),
+        "lr_final": getattr(cfg, "lr_final", None),
+        "jc_optimizer": getattr(cfg, "jc_optimizer", None),
+        "jc_lr": getattr(cfg, "jc_lr", None),
+        "ensemble_enabled": state.ensemble_enabled,
+        "ensemble_size": state.ensemble_size if state.ensemble_enabled else None,
+    }
+
+
+# ----------------------------------------------------------------------
+# Shared helpers
+# ----------------------------------------------------------------------
+
+def _resolve_seed(state: "CalibrationState") -> int:
+    """Pull the seed off the training_config when present (PINN); else 0."""
+    cfg = state.training_config
+    if cfg is not None and hasattr(cfg, "seed"):
+        try:
+            return int(cfg.seed)
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def _build_applicability(dataset) -> list[dict[str, Any]]:
+    """Build the three :class:`dyn:hasApplicability` bound conditions.
+
+    Mirrors :func:`dynamat.models.JC_fit.io.writer._build_applicability`
+    line-for-line so GUI-emitted and notebook-emitted parameter cards
+    carry identical applicability triples.  Promoting this to a shared
+    helper in :mod:`dynamat.models.calibration_io` is parked under
+    Tier-C of the doc-pass commit; for now duplication keeps the
+    cross-module change surface small.
+    """
+    if dataset is None:
+        return []
+
+    conditions: list[dict[str, Any]] = []
+    if hasattr(dataset, "strain_range"):
+        conditions.append({
+            "quantity_kind": "qkdv:DimensionlessRatio",
+            "lower": dataset.strain_range[0],
+            "upper": dataset.strain_range[1],
+            "unit": "unit:UNITLESS",
+        })
+    if hasattr(dataset, "strain_rate_range"):
+        conditions.append({
+            "quantity_kind": "qkdv:StrainRate",
+            "lower": dataset.strain_rate_range[0],
+            "upper": dataset.strain_rate_range[1],
+            "unit": "unit:PER-SEC",
+        })
+    if hasattr(dataset, "T_star_range"):
+        conditions.append({
+            "quantity_kind": "qkdv:DimensionlessRatio",
+            "lower": dataset.T_star_range[0],
+            "upper": dataset.T_star_range[1],
+            "unit": "unit:UNITLESS",
+        })
+    return conditions
+
+
+def _build_analysis_files(activity_id: str, output_dir: Path) -> list[dict[str, str]]:
+    """Build the three :class:`dyn:AnalysisFile` reference dicts.
+
+    These reference the TTL + JSON files this helper is about to write.
+    The writer attaches them to the activity with ``prov:generated`` +
+    ``dyn:hasFilePath`` triples.
+    """
+    return [
+        {
+            "uri": f"{activity_id}_ActivityTTL",
+            "label": "Calibration activity (TTL)",
+            "path": str(output_dir / "calibration_activity.ttl"),
+            "vis_type": "metadata",
+        },
+        {
+            "uri": f"{activity_id}_ParameterCard",
+            "label": "Parameter card (TTL)",
+            "path": str(output_dir / "parameter_card.ttl"),
+            "vis_type": "metadata",
+        },
+        {
+            "uri": f"{activity_id}_TrainingCard",
+            "label": "Training card (JSON)",
+            "path": str(output_dir / "training_card.json"),
+            "vis_type": "metadata",
+        },
+    ]
+
+
+def _derive_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build a DQV metric list from a JC_PINN-style assessment summary.
+
+    JC_fit's ``DiagnosticsResult`` already carries a pre-shaped
+    ``dqv_metrics`` list; JC_PINN's ``ModelAssessor.assess()`` returns
+    only the raw summary, so we reshape here to the same dict-of-dicts
+    the writer expects.  Mirrors JC_fit.assessment.diagnostics._DQV_METRIC_MAP.
+    """
+    mapping = (
+        ("RMSE_median",          "dyn:RMSEMetric"),
+        ("NRMSE_median",         "dyn:NRMSEMetric"),
+        ("CCC_median",           "dyn:CCCMetric"),
+        ("mean_bias_median",     "dyn:MeanBiasMetric"),
+        ("max_abs_error_median", "dyn:MaxAbsErrorMetric"),
+        ("rho_e_median",         "dyn:ResidualAutocorrDataMetric"),
+    )
+    out: list[dict[str, Any]] = []
+    for key, uri in mapping:
+        val = summary.get(key)
+        if val is not None:
+            out.append({"metric_uri": uri, "value": val})
+    return out
+
+
+def _copy_tree(src: Path, dest: Path) -> None:
+    """Copy every file under ``src`` into ``dest`` preserving relative paths.
+
+    ``shutil.copytree`` with ``dirs_exist_ok=True`` collapses the
+    behaviour we want — the destination directory may or may not
+    pre-exist; either way the source contents land flat under it
+    (the source basename is not preserved as a subfolder).
+    """
+    shutil.copytree(src, dest, dirs_exist_ok=True)

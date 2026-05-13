@@ -25,7 +25,6 @@ from PyQt6.QtCore import Qt
 
 from ....base.base_wizard_page import BaseWizardPage
 from ...shared.components import SignalSpec, multi_signal_specs
-from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
 
@@ -380,62 +379,36 @@ class EvaluationPage(BaseWizardPage):
     # ==================== EXPORT ====================
 
     def _on_save_card(self) -> None:
-        """Export parameter card as TTL."""
+        """Export the full calibration session to the user-chosen directory.
+
+        Delegates to :func:`export_calibration_session` (in the shared
+        state helper) which writes TTL + JSON via the
+        :mod:`dynamat.models.calibration_io` writers and copies the
+        training output tree.  The helper handles single-seed vs
+        ensemble (the runner already wrote ensemble TTLs during
+        training; helper just copies in that case).
+        """
         if not self.state.has_training_result():
             self.show_warning("No Results", "No training results to save.")
             return
 
         dir_path = QFileDialog.getExistingDirectory(
-            self, "Select output directory for TTL files",
+            self, "Select output directory for calibration artefacts",
         )
         if not dir_path:
             return
 
         try:
-            from dynamat.models.calibration_io.ttl_writer import CalibrationTTLWriter
-            writer = CalibrationTTLWriter(self.ontology_manager)
+            from ..state.calibration_writer import export_calibration_session
 
-            output_path = Path(dir_path)
-            material_name = self.state.material_name or "unknown"
-
-            # Build writer data from state
-            jc = self.state.get_jc_params() or {}
-            se = self.state.get_standard_errors() or {}
-            unc = self.state.uncertainty or {}
-
-            activity_data = {
-                "activity_id": f"CALIB_{material_name}",
-                "method": "PINN",
-                "seed": jc.get("seed", 42),
-                "material_uri": self.state.material_uri,
-                "test_uris": [t.test_uri for t in self.state.dataset.tests],
-                "card_uri": f"{DYN_NS}PARAM_{material_name}",
-                "timestamp": "",
-                "config": {},
-                "training_config": self.state.training_config,
-            }
-
-            card_data = {
-                "card_id": f"PARAM_{material_name}",
-                "material_uri": self.state.material_uri,
-                "seed": jc.get("seed", 42),
-                "is_active": True,
-                "jc_params": jc,
-                "standard_errors": se,
-                "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
-                "activity_uri": f"{DYN_NS}CALIB_{material_name}",
-                "applicability": [],
-                "dqv_metrics": [],
-            }
-
-            writer.write_activity(activity_data, output_path / "calibration_activity.ttl")
-            writer.write_parameter_card(card_data, output_path / "parameter_card.ttl")
-
-            self.state.exported_file_path = output_path
+            output_path = export_calibration_session(
+                self.state, self.ontology_manager, Path(dir_path),
+            )
             self.set_status(f"Saved to {output_path}")
-
+            logger.info("Calibration session exported to %s", output_path)
         except Exception as e:
-            self.show_error("Export Error", f"Failed to save: {e}")
+            logger.error("Export failed: %s", e, exc_info=True)
+            self.show_error("Export Error", f"Failed to save: {e}", str(e))
 
     # ==================== VALIDATION ====================
 
