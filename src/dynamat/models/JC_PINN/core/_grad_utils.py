@@ -80,32 +80,35 @@ def grad_max(params: Iterable) -> float:
     return mx
 
 
-def per_layer_grad_norms(network) -> dict[str, float]:
-    """L2 gradient norms keyed per Linear layer in a network.
+def per_layer_grad_norms(network) -> list[dict[str, str | float]]:
+    """L2 gradient norms for every Linear layer, in long format.
 
-    Layer names follow the trainer's CSV-column convention:
-    ``grad_W1``, ``grad_W2``, ..., ``grad_Wout`` (the last Linear
-    layer's gradient norm is always ``grad_Wout``).
+    One dict per Linear layer, with explicit sub-network labelling
+    via :meth:`SeparableNetwork.get_linear_layers_named`.  The long
+    format scales to any architecture (any ``branch_dims`` /
+    ``coupling_dims`` shape) without column-schema drift — mirrors
+    the per-layer rows already produced for
+    ``logs/network_health.csv``.
 
     Parameters
     ----------
     network : SeparableNetwork
-        Must expose ``get_linear_layers() -> list[nn.Linear]`` (any
-        torch module that satisfies that contract works; this is not
-        strictly tied to :class:`SeparableNetwork`).
+        Must expose ``get_linear_layers_named() ->
+        list[tuple[str, str, nn.Linear]]``.
 
     Returns
     -------
-    dict[str, float]
-        ``{"grad_W1": norm, ..., "grad_Wout": norm}``.  Layers whose
-        weight gradient is ``None`` get value ``0.0``.
+    list[dict[str, str | float]]
+        One row per Linear layer, each with keys ``"sub_network"``
+        (e.g. ``"branch_eps"``), ``"layer"`` (e.g. ``"W1"`` /
+        ``"Wout"``), and ``"grad_norm"`` (float, ``0.0`` when the
+        weight gradient is ``None``).
     """
-    linears: list[nn.Linear] = network.get_linear_layers()
-    result: dict[str, float] = {}
-    names = [f"grad_W{i+1}" for i in range(len(linears) - 1)] + ["grad_Wout"]
-    for name, layer in zip(names, linears):
+    rows: list[dict[str, str | float]] = []
+    for tag, name, layer in network.get_linear_layers_named():
         if layer.weight.grad is not None:
-            result[name] = layer.weight.grad.data.norm(2).item()
+            norm = layer.weight.grad.data.norm(2).item()
         else:
-            result[name] = 0.0
-    return result
+            norm = 0.0
+        rows.append({"sub_network": tag, "layer": name, "grad_norm": norm})
+    return rows

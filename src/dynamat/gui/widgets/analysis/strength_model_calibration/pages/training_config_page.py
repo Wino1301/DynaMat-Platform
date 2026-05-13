@@ -421,9 +421,9 @@ class TrainingConfigPage(BaseWizardPage):
                 return default
 
         return TrainingConfig(
-            branch_dims=_get_tuple("hasBranchDims", (32, 32)),
+            branch_dims=_get_tuple("hasBranchDims", (16, 16)),
             coupling_dims=_get_tuple("hasCouplingDims", (16, 16)),
-            activation=_get_str("hasActivation", "tanh"),
+            activation=_get_str("hasActivation", "silu"),
             output_activation=_get_str("hasOutputActivation", "softplus"),
             phase1_epochs=_get("hasPhase1Epochs", 500, int),
             phase2_start=_get("hasPhase2Start", 500, int),
@@ -449,8 +449,11 @@ class TrainingConfigPage(BaseWizardPage):
             data_loss_rel_tol=_get("hasDataLossRelTol", 0.01),
             phys_loss_rel_tol=_get("hasPhysicsLossRelTol", 0.01),
             param_rel_tol=_get("hasParamRelTol", 0.005),
-            sigmoid_healthy_min=_get("hasSigmoidHealthyMin", 0.05),
-            sigmoid_healthy_max=_get("hasSigmoidHealthyMax", 0.95),
+            sigmoid_corridor=(
+                _get("hasSigmoidCorridorLow", 0.10),
+                _get("hasSigmoidCorridorHigh", 0.90),
+            ),
+            random_jc_init=_get("hasRandomJCInit", False, bool),
             seed=_get("hasSeed", 42, int),
             log_interval=_get("hasLogInterval", 100, int),
         )

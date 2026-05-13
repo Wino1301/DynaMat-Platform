@@ -144,10 +144,27 @@ class TrainingConfig:
         Per-parameter relative-change tolerance (more stringent than
         loss tolerances since JC params should plateau before the
         losses fully settle).
-    sigmoid_healthy_min, sigmoid_healthy_max : float
-        Sigmoid(δ) corridor for the convergence-healthy test.  All 5
-        parameters must be inside this band before convergence is
-        declared.
+    sigmoid_corridor : tuple[float, float]
+        Single sigmoid-space corridor consumed by **both** the
+        soft-wall bound penalty (:func:`compute_bound_penalty`) and
+        the convergence-healthy check
+        (:meth:`JCPINNTrainer._check_convergence`).  Inside the band
+        the penalty is zero and the convergence check accepts the
+        parameter; outside, the penalty grows quadratically and
+        convergence is refused.  Default ``(0.10, 0.90)`` — widen
+        toward ``(0.05, 0.95)`` to let parameters settle nearer their
+        physical bounds; narrow toward ``(0.20, 0.80)`` for a more
+        aggressive midpoint bias.
+    random_jc_init : bool, default False
+        If True, the trainer constructs :class:`JCParameterLayer` with
+        ``random_init=True`` — JC parameters start at a random point
+        uniformly sampled within bounds (``sigmoid(δ) ~ U(0, 1)``).
+        Combined with the per-seed ``torch.manual_seed(...)`` already
+        applied by the trainer, this gives genuinely independent
+        initial conditions across an ensemble of seeds.  Default
+        ``False`` preserves the legacy midpoint init.  Mutually
+        exclusive with passing ``init_params`` to
+        :class:`JCPINNTrainer` (warm-start workflow).
     seed : int
         Reproducibility seed for ``torch.manual_seed`` and
         ``numpy.random.seed``.
@@ -159,10 +176,15 @@ class TrainingConfig:
     field here.  All other lambdas are scaled relative to it.
     """
 
-    # Architecture (separable backbone: 1D branches + coupling)
-    branch_dims: tuple[int, ...] = (32, 32)       # hidden dims for each 1D branch
+    # Architecture (separable backbone: 1D branches + coupling).
+    # Defaults match the canonical calibration notebook configuration
+    # (notebooks/JC-PINN/JC_PINN_Calibration.ipynb) and the SeparableNetwork
+    # / EMANormalizer constructor defaults, so direct construction in
+    # notebooks and tests yields identical behaviour to the config-driven
+    # trainer.
+    branch_dims: tuple[int, ...] = (16, 16)       # hidden dims for each 1D branch
     coupling_dims: tuple[int, ...] | None = (16, 16)  # None = pure separable (no coupling)
-    activation: str = "tanh"
+    activation: str = "silu"
     output_activation: str = "softplus"
 
     # Curriculum phases
@@ -207,8 +229,74 @@ class TrainingConfig:
     data_loss_rel_tol: float = 0.01       # <1% change over 100 epochs
     phys_loss_rel_tol: float = 0.01
     param_rel_tol: float = 0.005          # <0.5% change over 100 epochs
-    sigmoid_healthy_min: float = 0.05
-    sigmoid_healthy_max: float = 0.95
+    sigmoid_corridor: tuple[float, float] = (0.10, 0.90)
+
+    # JC parameter initialisation strategy (mutually exclusive with
+    # JCPINNTrainer's ``init_params`` warm-start kwarg)
+    random_jc_init: bool = False
 
     # Reproducibility
     seed: int = 42
+
+    def __post_init__(self) -> None:
+        """Validate field constraints; raise ``ValueError`` on violation.
+
+        Catches the most common authoring mistakes — degenerate phase
+        ordering (which would silently collide phase-boundary
+        checkpoints in ``JCPINNTrainer._save_checkpoint``), inverted
+        LR ranges, out-of-band ``ema_alpha``, empty ``branch_dims``,
+        and out-of-band collocation fractions.  Runs once at
+        construction; the dataclass itself remains immutable in
+        spirit (no validation on subsequent field assignment).
+        """
+        if not (0 <= self.phase1_epochs <= self.phase2_start
+                < self.phase3_start <= self.max_epochs):
+            raise ValueError(
+                "Phase boundaries must satisfy "
+                "0 <= phase1_epochs <= phase2_start < phase3_start <= max_epochs; "
+                f"got phase1_epochs={self.phase1_epochs}, "
+                f"phase2_start={self.phase2_start}, "
+                f"phase3_start={self.phase3_start}, "
+                f"max_epochs={self.max_epochs}"
+            )
+        if self.lr_initial < self.lr_final:
+            raise ValueError(
+                f"lr_initial ({self.lr_initial}) must be >= lr_final "
+                f"({self.lr_final}) for cosine annealing to make sense"
+            )
+        if self.jc_lr < self.jc_lr_final:
+            raise ValueError(
+                f"jc_lr ({self.jc_lr}) must be >= jc_lr_final "
+                f"({self.jc_lr_final}) for cosine annealing to make sense"
+            )
+        if not (0.0 < self.ema_alpha <= 1.0):
+            raise ValueError(
+                f"ema_alpha must be in (0, 1]; got {self.ema_alpha}"
+            )
+        if not self.branch_dims:
+            raise ValueError("branch_dims must be a non-empty tuple")
+        if self.coupling_dims is not None and not self.coupling_dims:
+            raise ValueError(
+                "coupling_dims must be non-empty when set; pass None to disable coupling"
+            )
+        if not (0.0 <= self.collocation_early_frac <= 1.0):
+            raise ValueError(
+                f"collocation_early_frac must be in [0, 1]; "
+                f"got {self.collocation_early_frac}"
+            )
+        if self.jc_optimizer not in ("sgd", "adam"):
+            raise ValueError(
+                f"jc_optimizer must be 'sgd' or 'adam'; got {self.jc_optimizer!r}"
+            )
+        if (not isinstance(self.sigmoid_corridor, tuple)
+                or len(self.sigmoid_corridor) != 2):
+            raise ValueError(
+                "sigmoid_corridor must be a 2-tuple (low, high); "
+                f"got {self.sigmoid_corridor!r}"
+            )
+        low, high = self.sigmoid_corridor
+        if not (0.0 < low < high < 1.0):
+            raise ValueError(
+                "sigmoid_corridor must satisfy 0 < low < high < 1; "
+                f"got {self.sigmoid_corridor}"
+            )

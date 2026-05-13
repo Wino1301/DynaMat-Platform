@@ -38,9 +38,10 @@ class EMANormalizer:
 
     Parameters
     ----------
-    n_losses : int, default 4
-        Number of loss terms to track.  The trainer uses 5 (data,
-        physics-on, jc_direct, physics-off, bound).
+    n_losses : int, default 5
+        Number of loss terms to track.  Default matches the trainer's
+        5-loss schedule (data, physics-on, jc_direct, physics-off,
+        bound).
     alpha : float, default 0.01
         EMA smoothing factor in ``(0, 1]``.  ``0`` disables updates
         (EMA frozen at initial value); ``1`` makes the EMA equal to
@@ -61,7 +62,7 @@ class EMANormalizer:
     pathological case of a loss term being identically zero.
     """
 
-    def __init__(self, n_losses: int = 4, alpha: float = 0.01):
+    def __init__(self, n_losses: int = 5, alpha: float = 0.01):
         self.alpha = alpha
         self.ema = [1.0] * n_losses
 

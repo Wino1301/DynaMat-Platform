@@ -501,10 +501,16 @@ _PINN_HYPERPARAMETER_MAP: dict[str, tuple[str, str, Any]] = {
     "hasDataLossRelTol":           ("data_loss_rel_tol", "double", float),
     "hasPhysicsLossRelTol":        ("phys_loss_rel_tol", "double", float),
     "hasParamRelTol":              ("param_rel_tol", "double", float),
-    "hasSigmoidHealthyMin":        ("sigmoid_healthy_min", "double", float),
-    "hasSigmoidHealthyMax":        ("sigmoid_healthy_max", "double", float),
+    "hasSigmoidCorridorLow":       ("sigmoid_corridor", "double", lambda t: float(t[0])),
+    "hasSigmoidCorridorHigh":      ("sigmoid_corridor", "double", lambda t: float(t[1])),
     "hasLogInterval":              ("log_interval", "integer", int),
+    "hasRandomJCInit":             ("random_jc_init", "boolean", bool),
     "hasSeed":                     ("seed", "integer", int),
 }
 
-_XSD_TYPE_MAP = {"string": XSD.string, "integer": XSD.integer, "double": XSD.double}
+_XSD_TYPE_MAP = {
+    "string": XSD.string,
+    "integer": XSD.integer,
+    "double": XSD.double,
+    "boolean": XSD.boolean,
+}

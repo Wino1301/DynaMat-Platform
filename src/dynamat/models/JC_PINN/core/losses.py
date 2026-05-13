@@ -31,9 +31,9 @@ Related Modules
 - :mod:`dynamat.models.JC_PINN.core.training` — sole consumer; see the
   ``train()`` loop for the per-phase lambda weighting and detach
   strategy that distinguishes on-trajectory from off-trajectory
-  physics losses.
-- :mod:`dynamat.models.JC_PINN.core.jc_layer` — ``compute_bound_penalty``
-  reads ``jc_layer.delta`` directly.
+  physics losses.  The trainer passes ``self.jc_layer.delta`` into
+  :func:`compute_bound_penalty`; this module has no dependency on
+  the JC layer class itself.
 
 Public API
 ----------
@@ -143,28 +143,38 @@ def compute_jc_direct_loss(
 
 
 def compute_bound_penalty(
-    jc_layer,
+    delta: torch.Tensor,
     inner_low: float = 0.10,
     inner_high: float = 0.90,
 ) -> torch.Tensor:
     """Soft-wall penalty activating only near sigmoid bounds.
 
     Zero cost when ``sigmoid(δ) ∈ [inner_low, inner_high]``.  Outside
-    that corridor the penalty rises quadratically, discouraging JC
+    that corridor the penalty rises quadratically, discouraging
     parameters from drifting to bounds without strong data support.
 
-    The penalty is computed in *sigmoid space* rather than θ space so
-    it is invariant under bound widening: sigmoid stays in ``(0, 1)``
-    regardless of the physical bounds set by the loader's
-    ``CalibrationDataset.jc_bounds``.
+    The penalty is computed in *sigmoid space* rather than the
+    physical θ space, so it is invariant under bound widening: the
+    sigmoid stays in ``(0, 1)`` regardless of the physical
+    ``(theta_min, theta_max)`` mapping applied downstream.
+
+    Mathematically generic: any sigmoid-bounded parameter tensor will
+    do.  The JC-PINN trainer threads
+    ``TrainingConfig.sigmoid_corridor`` into both this call and
+    :meth:`JCPINNTrainer._check_convergence`, so "penalty active" and
+    "convergence refused" agree exactly.
 
     Parameters
     ----------
-    jc_layer : dynamat.models.JC_PINN.core.jc_layer.JCParameterLayer
-        Layer carrying the unbounded ``δ`` :class:`torch.nn.Parameter`.
+    delta : torch.Tensor
+        The unbounded sigmoid-space coordinates — typically
+        :attr:`JCParameterLayer.delta`, a length-5 :class:`nn.Parameter`.
+        Any shape is accepted; the penalty is summed over all elements.
     inner_low : float, default 0.10
         Lower sigmoid threshold below which the quadratic penalty
-        activates.
+        activates.  Defaults match
+        :data:`TrainingConfig.sigmoid_corridor` so direct callers
+        (notebooks, tests) get the canonical band.
     inner_high : float, default 0.90
         Upper sigmoid threshold above which the quadratic penalty
         activates.
@@ -172,9 +182,9 @@ def compute_bound_penalty(
     Returns
     -------
     torch.Tensor
-        Scalar penalty (sum over all 5 JC parameters).
+        Scalar penalty (sum over all elements of ``delta``).
     """
-    sig = torch.sigmoid(jc_layer.delta)
+    sig = torch.sigmoid(delta)
     penalty_low = torch.clamp(inner_low - sig, min=0.0) ** 2
     penalty_high = torch.clamp(sig - inner_high, min=0.0) ** 2
     return torch.sum(penalty_low + penalty_high)

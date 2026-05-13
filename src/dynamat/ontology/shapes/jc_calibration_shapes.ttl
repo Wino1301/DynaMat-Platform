@@ -826,21 +826,28 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasSigmoidHealthyMin ;
-        sh:datatype xsd:double ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:maxExclusive 1 ;
-        sh:name "Sigmoid Healthy Min" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasSigmoidHealthyMax ;
+        sh:path dyn:hasSigmoidCorridorLow ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minExclusive 0 ;
-        sh:maxInclusive 1 ;
-        sh:name "Sigmoid Healthy Max" ;
+        sh:maxExclusive 1 ;
+        sh:name "Sigmoid Corridor Low" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasSigmoidCorridorHigh ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:maxExclusive 1 ;
+        sh:name "Sigmoid Corridor High" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasRandomJCInit ;
+        sh:datatype xsd:boolean ;
+        sh:maxCount 1 ;
+        sh:name "Random JC Init" ;
     ] ;
 
     # Logging

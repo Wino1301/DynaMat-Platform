@@ -32,8 +32,8 @@ Related Modules
 - :mod:`dynamat.models.JC_PINN.core.training` — instantiates this layer
   with bounds from the calibration dataset.
 - :mod:`dynamat.models.JC_PINN.core.losses` —
-  :func:`compute_bound_penalty` reads ``self.delta`` directly to
-  enforce the soft-wall corridor.
+  :func:`compute_bound_penalty` consumes :attr:`delta` (passed in by
+  the trainer) to enforce the soft-wall corridor.
 - :mod:`dynamat.models.JC_PINN.assessment.uncertainty` — Hessian-based
   SE computation differentiates this layer's prediction w.r.t. δ.
 
@@ -41,6 +41,8 @@ Public API
 ----------
 - :class:`JCParameterLayer`
 """
+
+import math
 
 import torch
 import torch.nn as nn
@@ -59,6 +61,21 @@ class JCParameterLayer(nn.Module):
         evaluates ``ln(|ε̇| / ε̇₀)``; values of |ε̇| below ε̇₀ are
         clamped to ε̇₀ before the log so the rate factor never
         contributes a negative or NaN value to the JC product.
+    init_params : dict[str, float] or None, default None
+        Optional warm-start: maps parameter name → physical θ value.
+        Each provided key is inverted through the sigmoid mapping to
+        recover the corresponding δ.  Missing keys fall back to
+        midpoint (``δ=0`` → ``sigmoid=0.5``), so partial dicts are
+        accepted.  θ values outside the configured bounds raise
+        ``ValueError``.  Mutually exclusive with ``random_init``.
+    random_init : bool, default False
+        If True, sample ``sigmoid(δ) ~ U(0, 1)`` (clamped to
+        ``[1e-7, 1-1e-7]`` to avoid ``logit`` blow-up at the
+        boundaries) and invert to produce a random δ vector.
+        Respects the current torch RNG state, so an ensemble seeded
+        via ``torch.manual_seed(...)`` upstream gets a different
+        deterministic init per seed.  Mutually exclusive with
+        ``init_params``.
 
     Attributes
     ----------
@@ -71,8 +88,16 @@ class JCParameterLayer(nn.Module):
     delta : torch.nn.Parameter
         Length-5 unconstrained tensor; ``sigmoid(delta)`` maps onto
         ``[0, 1]`` and then linearly into ``[theta_min, theta_max]``.
-        Initialized to zeros → sigmoid(0)=0.5 → midpoint of every
-        parameter's range.
+        Three init modes (see ``init_params`` / ``random_init``
+        parameters above): midpoint (default), warm-start, or random
+        within bounds.
+
+    Raises
+    ------
+    ValueError
+        If both ``init_params`` and ``random_init`` are provided,
+        or if any ``init_params`` value is outside the corresponding
+        ``bounds`` entry.
 
     Notes
     -----
@@ -92,9 +117,21 @@ class JCParameterLayer(nn.Module):
 
     PARAM_NAMES = ("A", "B", "n", "C", "m")
 
-    def __init__(self, bounds: dict[str, tuple[float, float]],
-                 edot_ref: float = 1.0):
+    def __init__(
+        self,
+        bounds: dict[str, tuple[float, float]],
+        edot_ref: float = 1.0,
+        init_params: dict[str, float] | None = None,
+        random_init: bool = False,
+    ) -> None:
         super().__init__()
+        if init_params is not None and random_init:
+            raise ValueError(
+                "init_params and random_init are mutually exclusive — "
+                "warm-start from known parameter values OR randomly sample "
+                "within bounds, not both"
+            )
+
         self.edot_ref = edot_ref
 
         # Store bounds as buffers (not trainable)
@@ -103,8 +140,68 @@ class JCParameterLayer(nn.Module):
         self.register_buffer("theta_min", mins)
         self.register_buffer("theta_max", maxs)
 
-        # Raw unconstrained parameters δ — initialized at 0 → sigmoid(0)=0.5 → midpoint
-        self.delta = nn.Parameter(torch.zeros(5))
+        # Initialize raw unconstrained parameters δ via one of three modes
+        self.delta = nn.Parameter(
+            self._init_delta(bounds, init_params, random_init)
+        )
+
+    @classmethod
+    def _init_delta(
+        cls,
+        bounds: dict[str, tuple[float, float]],
+        init_params: dict[str, float] | None,
+        random_init: bool,
+    ) -> torch.Tensor:
+        """Compute the initial δ vector for one of three modes.
+
+        Selection order: ``random_init`` → ``init_params`` → midpoint
+        (the mutual-exclusion check in ``__init__`` guarantees at most
+        one of the first two is active).
+
+        Parameters
+        ----------
+        bounds : dict[str, tuple[float, float]]
+            Per-parameter ``(min, max)`` from the caller; used both
+            to validate ``init_params`` values and as the inversion
+            target.
+        init_params : dict[str, float] or None
+            User-supplied θ values (partial dict allowed; missing
+            keys fall back to midpoint).
+        random_init : bool
+            Sample ``sigmoid(δ) ~ U(0, 1)`` if True.
+
+        Returns
+        -------
+        torch.Tensor
+            Length-5 float32 tensor.
+        """
+        if random_init:
+            # Sample sigmoid(δ) ~ U(0, 1) (clamped to avoid logit ±inf)
+            u = torch.rand(5).clamp_(1e-7, 1.0 - 1e-7)
+            return torch.logit(u)
+
+        if init_params is not None:
+            delta_vals: list[float] = []
+            for name in cls.PARAM_NAMES:
+                if name not in init_params:
+                    # Partial dict — fall back to midpoint for this param
+                    delta_vals.append(0.0)
+                    continue
+                theta = float(init_params[name])
+                lo, hi = bounds[name]
+                if not (lo <= theta <= hi):
+                    raise ValueError(
+                        f"init_params[{name!r}]={theta} outside bounds "
+                        f"[{lo}, {hi}]"
+                    )
+                # θ = lo + (hi - lo) · sigmoid(δ)  →  δ = logit((θ-lo)/(hi-lo))
+                sig = (theta - lo) / (hi - lo)
+                sig = max(min(sig, 1.0 - 1e-7), 1e-7)
+                delta_vals.append(math.log(sig / (1.0 - sig)))
+            return torch.tensor(delta_vals, dtype=torch.float32)
+
+        # Default: midpoint — sigmoid(0) = 0.5 → θ at midpoint of each bound
+        return torch.zeros(5)
 
     def _bounded_params(self) -> torch.Tensor:
         """Map δ → θ via sigmoid."""
@@ -180,13 +277,15 @@ class JCParameterLayer(nn.Module):
     def get_sigmoid_values(self) -> dict[str, float]:
         """Return ``sigmoid(δ)`` values keyed by name.
 
-        Healthy training keeps these in ``[0.05, 0.95]`` for all 5
-        parameters — values outside that band signal a parameter
-        pinned at its bound (likely a bound-widening or
-        identifiability concern).  The trainer's convergence check
-        consults this and the soft-wall penalty in
+        Healthy training keeps these in the configured
+        :attr:`TrainingConfig.sigmoid_corridor` (default
+        ``(0.10, 0.90)``) for all 5 parameters — values outside that
+        band signal a parameter pinned at its bound (likely a
+        bound-widening or identifiability concern).  Same band the
+        soft-wall penalty in
         :func:`~dynamat.models.JC_PINN.core.losses.compute_bound_penalty`
-        actively discourages drift outside ``[0.10, 0.90]``.
+        uses, so "penalty active" and "convergence refused" agree
+        exactly.
 
         Returns
         -------

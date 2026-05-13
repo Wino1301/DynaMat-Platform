@@ -2,15 +2,19 @@
 
 Role
 ----
-Captures per-epoch training metrics, periodic gradient diagnostics, and
-periodic network-health snapshots to three flat CSV files in the
-trainer's output directory.  No torch dependency — the trainer
-extracts plain Python floats / ints from the model state and hands them
-to this logger as dicts.
+Captures per-epoch training metrics, periodic gradient diagnostics
+(aggregate + per-layer), and periodic network-health snapshots to
+four flat CSV files in the trainer's output directory.  No torch
+dependency — the trainer extracts plain Python floats / ints from
+the model state and hands them to this logger as dicts.
 
 The logger is fail-soft on missing keys: ``DictWriter`` writes empty
 strings when a metric isn't present in the dict (used for per-loss
 diagnostic gradients that only fire on convergence-check epochs).
+Per-layer gradient norms and network-health rows use long format —
+one row per ``(epoch, layer)`` — so they scale to any
+``branch_dims`` / ``coupling_dims`` shape without column-schema
+drift.
 
 Ontology Terms
 --------------
@@ -33,16 +37,27 @@ Public API
 
 Notes
 -----
-The ``EPOCH_COLS`` / ``GRAD_COLS`` / ``HEALTH_COLS`` class constants
-define the CSV schema.  The trainer currently emits a few additional
-metrics (``lambda_phys_off`` / ``lambda_bound`` / ``EMA_phys_off`` /
-``EMA_bound`` / ``L_phys_off_*`` / ``L_bound_*`` / ``RMSE_PHYS_OFF``)
-that are NOT in ``EPOCH_COLS`` and therefore get silently dropped by
-``DictWriter``.  This is a pre-existing schema drift, not introduced
-by the doc pass.  The fix is to extend ``EPOCH_COLS`` to include the
-phase-2-onward columns, but doing so is a downstream-consumer change
-(any tooling that parses ``epoch_metrics.csv`` would also need to
-handle the wider schema).  Flagged here, not fixed in this pass.
+Four class constants define the CSV schemas: ``EPOCH_COLS``,
+``GRAD_COLS``, ``PER_LAYER_GRAD_COLS``, ``HEALTH_COLS``.
+
+``EPOCH_COLS`` covers every metric the trainer emits, including the
+Phase-2-onward off-trajectory and soft-wall terms
+(``lambda_phys_off`` / ``lambda_bound`` / ``EMA_phys_off`` /
+``EMA_bound`` / ``L_phys_off_*`` / ``L_bound_*`` / ``RMSE_PHYS_OFF``).
+Phase 1 rows carry ``0.0`` for those columns because the trainer
+initialises the corresponding loss tensors to zero before the lambda
+ramps activate; the canonical signal for "which phase produced this
+row" is the ``phase`` column itself, not the presence/absence of a
+column.  Consumers that want to restrict to Phase 2+ rows should
+filter on ``phase >= 2`` rather than treating zero loss values as
+missing.
+
+``GRAD_COLS`` is wide format and aggregate-only (network-wide grad
+norms + per-loss diagnostics).  Per-layer gradient norms live in
+``per_layer_gradient_norms.csv`` (long format,
+``PER_LAYER_GRAD_COLS``), one row per Linear layer per log-epoch
+with explicit ``sub_network`` + ``layer`` labels.  Same shape as
+``network_health.csv`` (``HEALTH_COLS``).
 """
 
 import csv
@@ -62,14 +77,22 @@ class TrainingLogger:
         ├── logs/
         │   ├── epoch_metrics.csv
         │   ├── gradient_norms.csv
+        │   ├── per_layer_gradient_norms.csv
         │   └── network_health.csv
         ├── assessment/
         │   └── residuals/
         └── surfaces/
 
-    The three CSV files in ``logs/`` are opened on ``__init__`` and
+    The four CSV files in ``logs/`` are opened on ``__init__`` and
     held open until :meth:`close` is called (typically at the end of
     :meth:`JCPINNTrainer.train`).  Headers are written immediately.
+    Two are wide-format (one row per log-epoch):
+    ``epoch_metrics.csv`` (all aggregate per-epoch metrics) and
+    ``gradient_norms.csv`` (aggregate gradient diagnostics).  Two are
+    long-format (one row per ``(epoch, layer)``):
+    ``per_layer_gradient_norms.csv`` (gradient norm per Linear layer,
+    labelled by sub-network) and ``network_health.csv`` (activation
+    stats + weight norms per layer).
 
     Parameters
     ----------
@@ -94,10 +117,14 @@ class TrainingLogger:
     EPOCH_COLS = [
         "epoch", "phase", "lr",
         "lambda_data", "lambda_phys", "lambda_jc_direct",
+        "lambda_phys_off", "lambda_bound",
         "L_data_raw", "L_phys_raw", "L_jc_direct_raw",
-        "RMSE_NN", "RMSE_PHYS", "RMSE_JC",
+        "L_phys_off_raw", "L_bound_raw",
+        "RMSE_NN", "RMSE_PHYS", "RMSE_JC", "RMSE_PHYS_OFF",
         "EMA_data", "EMA_phys", "EMA_jc_direct",
+        "EMA_phys_off", "EMA_bound",
         "L_data_norm", "L_phys_norm", "L_jc_direct_norm",
+        "L_phys_off_norm", "L_bound_norm",
         "L_total",
         "A", "B", "n", "C", "m",
         "delta_0", "delta_1", "delta_2", "delta_3", "delta_4",
@@ -109,7 +136,10 @@ class TrainingLogger:
         "grad_phi_total", "grad_delta_total",
         "grad_L_data_phi", "grad_L_phys_phi",
         "grad_L_phys_delta",
-        "grad_W1", "grad_W2", "grad_W3", "grad_Wout",
+    ]
+
+    PER_LAYER_GRAD_COLS = [
+        "epoch", "sub_network", "layer", "grad_norm",
     ]
 
     HEALTH_COLS = [
@@ -137,6 +167,14 @@ class TrainingLogger:
         self._grad_file = open(self.logs_dir / "gradient_norms.csv", "w", newline="")
         self._grad_writer = csv.DictWriter(self._grad_file, fieldnames=self.GRAD_COLS)
         self._grad_writer.writeheader()
+
+        self._per_layer_grad_file = open(
+            self.logs_dir / "per_layer_gradient_norms.csv", "w", newline="",
+        )
+        self._per_layer_grad_writer = csv.DictWriter(
+            self._per_layer_grad_file, fieldnames=self.PER_LAYER_GRAD_COLS,
+        )
+        self._per_layer_grad_writer.writeheader()
 
         self._health_file = open(self.logs_dir / "network_health.csv", "w", newline="")
         self._health_writer = csv.DictWriter(self._health_file, fieldnames=self.HEALTH_COLS)
@@ -174,9 +212,38 @@ class TrainingLogger:
         populated on convergence-check epochs by the trainer's
         :meth:`_compute_diagnostic_gradients`; on other epochs those
         keys are absent and ``DictWriter`` writes empty strings.
+        Per-layer gradient norms are emitted separately to
+        ``per_layer_gradient_norms.csv`` via
+        :meth:`log_per_layer_grad_norms`.
         """
         row = {k: metrics.get(k, "") for k in self.GRAD_COLS}
         self._grad_writer.writerow(row)
+
+    def log_per_layer_grad_norms(
+        self, epoch: int, rows: list[dict[str, str | float]],
+    ) -> None:
+        """Write one row per Linear layer to ``per_layer_gradient_norms.csv``.
+
+        Long-format companion to :meth:`log_gradients` — each input
+        row carries the labels needed to disambiguate which Linear
+        produced the gradient (sub-network tag + local position).
+        Scales to any network architecture; mirrors the per-layer
+        rows already written to ``network_health.csv``.
+
+        Parameters
+        ----------
+        epoch : int
+            Current epoch; prepended to each output row.
+        rows : list[dict]
+            Long-format rows from
+            :func:`_grad_utils.per_layer_grad_norms` — each must have
+            keys ``sub_network``, ``layer``, ``grad_norm``.
+        """
+        for row_data in rows:
+            row = {"epoch": epoch}
+            for k in ("sub_network", "layer", "grad_norm"):
+                row[k] = row_data.get(k, "")
+            self._per_layer_grad_writer.writerow(row)
 
     def log_health(self, rows: dict | list[dict]) -> None:
         """Write one or more rows to ``network_health.csv``.
@@ -194,24 +261,34 @@ class TrainingLogger:
             row = {k: row_data.get(k, "") for k in self.HEALTH_COLS}
             self._health_writer.writerow(row)
 
+    def _all_files(self):
+        """Yield every CSV file handle managed by this logger."""
+        return (
+            self._epoch_file,
+            self._grad_file,
+            self._per_layer_grad_file,
+            self._health_file,
+        )
+
     def flush(self) -> None:
         """Flush all CSV files to disk.
 
         Called periodically by the trainer (every
         ``cfg.log_interval`` epochs) so progress is visible in
         external CSV-watching tools without waiting for the run to
-        finish.
+        finish.  No-op for handles that are already closed.
         """
-        for f in [self._epoch_file, self._grad_file, self._health_file]:
-            f.flush()
+        for f in self._all_files():
+            if not f.closed:
+                f.flush()
 
     def close(self) -> None:
         """Flush and close all CSV files.
 
-        Called once by the trainer at the end of :meth:`train`.  Safe
-        to call multiple times; subsequent flushes/writes on the
-        closed handles will raise.
+        Called once by the trainer at the end of :meth:`train`.
+        Idempotent — already-closed handles are skipped.
         """
-        for f in [self._epoch_file, self._grad_file, self._health_file]:
-            f.flush()
-            f.close()
+        for f in self._all_files():
+            if not f.closed:
+                f.flush()
+                f.close()

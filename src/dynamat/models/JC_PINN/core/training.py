@@ -86,10 +86,16 @@ import math
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 import torch.nn as nn
+
+if TYPE_CHECKING:
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationDataset,
+    )
 
 from .config import TrainingConfig
 from .network import SeparableNetwork
@@ -183,6 +189,14 @@ class JCPINNTrainer:
         Optional cancellation hook.  When set (e.g. by the GUI worker
         on a stop button), the train loop breaks cleanly at the next
         epoch boundary and ``train()`` returns the partial result.
+    init_params : dict[str, float] or None, default None
+        Optional warm-start: ``{"A": ..., "B": ..., "n": ..., "C": ...,
+        "m": ...}`` of physical θ values used to initialise the JC
+        layer's δ via inverse sigmoid mapping.  Partial dicts are
+        accepted — missing keys fall back to midpoint
+        (``sigmoid(δ)=0.5``).  Values must be inside
+        ``dataset.jc_bounds``.  Mutually exclusive with
+        ``config.random_jc_init``.
 
     Attributes
     ----------
@@ -198,7 +212,9 @@ class JCPINNTrainer:
     ema : EMANormalizer
         5-loss EMA loss balancer (data, phys, jc_direct, phys_off, bound).
     logger : TrainingLogger
-        CSV writer; opens 3 files in ``output_dir/logs/``.
+        CSV writer; opens 4 files in ``output_dir/logs/``
+        (``epoch_metrics``, ``gradient_norms``,
+        ``per_layer_gradient_norms``, ``network_health``).
 
     Notes
     -----
@@ -213,11 +229,38 @@ class JCPINNTrainer:
     the constructor; the train loop polls ``stop_event.is_set()``
     between epochs and breaks cleanly when set, returning a partial
     :class:`TrainingResult`.
+
+    JC initialisation: by default the JC layer's δ starts at zero
+    (midpoint of every bound).  Two opt-in alternatives:
+
+    - ``config.random_jc_init=True`` — sample within bounds
+      (``sigmoid(δ) ~ U(0, 1)``); per-seed deterministic.  Enables
+      genuine per-seed init variability in ensemble runs.
+    - ``init_params={"A": ..., ...}`` constructor kwarg — warm-start
+      from a known parameter set (e.g., a literature JC fit or a
+      prior calibration).  Partial dicts allowed; missing keys
+      default to midpoint.
+
+    The two are mutually exclusive — passing both raises
+    ``ValueError`` at construction.
     """
 
-    def __init__(self, dataset, config: TrainingConfig, output_dir,
-                 device="cpu", seed=None,
-                 stop_event: threading.Event | None = None):
+    def __init__(
+        self,
+        dataset: "CalibrationDataset",
+        config: TrainingConfig,
+        output_dir: Path | str,
+        device: str = "cpu",
+        seed: int | None = None,
+        stop_event: threading.Event | None = None,
+        init_params: dict[str, float] | None = None,
+    ) -> None:
+        if init_params is not None and config.random_jc_init:
+            raise ValueError(
+                "init_params (warm-start) and config.random_jc_init "
+                "(random within bounds) are mutually exclusive — choose one"
+            )
+
         self.dataset = dataset
         self.cfg = config
         self.output_dir = Path(output_dir)
@@ -244,7 +287,15 @@ class JCPINNTrainer:
             "C": dataset.jc_bounds.C,
             "m": dataset.jc_bounds.m,
         }
-        self.jc_layer = JCParameterLayer(bounds_dict, edot_ref=dataset.edot_ref).to(self.device)
+        # JC init: warm-start (init_params) > random (cfg flag) > midpoint.
+        # Mutual exclusion is enforced above; both paths default to midpoint
+        # via the JCParameterLayer's own defaults when neither is active.
+        self.jc_layer = JCParameterLayer(
+            bounds_dict,
+            edot_ref=dataset.edot_ref,
+            init_params=init_params,
+            random_init=config.random_jc_init,
+        ).to(self.device)
 
         # Set input normalization from data bounding box
         self._set_normalization()
@@ -266,8 +317,9 @@ class JCPINNTrainer:
                 self.jc_layer.parameters(), lr=config.jc_lr,
             )
 
-        # LR scheduler for Phase 3 — cosine annealing from lr_initial to lr_final
-        self.scheduler = None  # Created when Phase 3 starts
+        # Cosine LR annealing in Phase 3 is applied manually inside the
+        # train loop via ``_get_lr`` / ``_get_jc_lr`` writes into
+        # ``pg["lr"]`` — no torch ``LRScheduler`` object is constructed.
 
         # EMA normalizer (5 losses: data, phys_on, jc_direct, phys_off, bound)
         self.ema = EMANormalizer(n_losses=5, alpha=config.ema_alpha)
@@ -303,7 +355,8 @@ class JCPINNTrainer:
         5. EMA-normalize and weight-sum into total loss.
         6. Backprop, clip JC gradients, step both optimizers.
         7. Log epoch metrics; on ``log_interval`` epochs also log
-           gradient norms + per-layer health rows.
+           aggregate gradient norms, per-layer gradient norms (long
+           format), and per-layer network-health rows.
         8. Save best-data / best-phys / phase-boundary / final
            checkpoints.
         9. On convergence-check epochs (Phase 3+), test for
@@ -391,7 +444,10 @@ class JCPINNTrainer:
             # --- Soft-wall bound penalty (Phase 2+) ---
             L_bound = torch.tensor(0.0, device=self.device)
             if lambdas["bound"] > 0:
-                L_bound = compute_bound_penalty(self.jc_layer)
+                low, high = self.cfg.sigmoid_corridor
+                L_bound = compute_bound_penalty(
+                    self.jc_layer.delta, inner_low=low, inner_high=high,
+                )
 
             # --- EMA normalization ---
             L_data_norm = self.ema.normalize(0, L_data_mean)
@@ -434,10 +490,16 @@ class JCPINNTrainer:
                     "epoch": epoch,
                     "grad_phi_total": self._grad_norm(self.network.parameters()),
                     "grad_delta_total": self._grad_norm(self.jc_layer.parameters()),
-                    **self._per_layer_grad_norms(),
                     **diag_grads,
                 }
                 self.logger.log_gradients(grad_metrics)
+
+                # Per-layer gradient norms — long format, one row per
+                # Linear layer.  Separate file scales to any arch
+                # without column-schema drift (see logger.py).
+                self.logger.log_per_layer_grad_norms(
+                    epoch, self._per_layer_grad_norms(),
+                )
 
                 health_rows = self._build_health_rows(epoch)
                 self.logger.log_health(health_rows)
@@ -501,18 +563,18 @@ class JCPINNTrainer:
             pl = L_phys.item()
             if dl < self._best_data_loss:
                 self._best_data_loss = dl
-                self._save_checkpoint("best_data")
+                self._save_checkpoint("best_data", epoch)
             if pl < self._best_phys_loss and phase >= 2:
                 self._best_phys_loss = pl
-                self._save_checkpoint("best_phys")
+                self._save_checkpoint("best_phys", epoch)
 
             # Checkpoints at phase boundaries
             if epoch == self.cfg.phase1_epochs:
-                self._save_checkpoint("phase1_end")
+                self._save_checkpoint("phase1_end", epoch)
             if epoch == (self.cfg.phase2_start + self.cfg.phase3_start) // 2:
-                self._save_checkpoint("phase2_mid")
+                self._save_checkpoint("phase2_mid", epoch)
             if epoch == self.cfg.phase3_start:
-                self._save_checkpoint("phase3_start")
+                self._save_checkpoint("phase3_start", epoch)
 
             # Convergence check
             if (epoch > 0 and epoch % self.cfg.convergence_check_interval == 0
@@ -532,8 +594,12 @@ class JCPINNTrainer:
                     f"n={jc_params['n']:.3f} C={jc_params['C']:.4f} m={jc_params['m']:.3f}"
                 )
 
-        # Final checkpoint
-        self._save_checkpoint("final")
+        # Final checkpoint.  ``epoch`` is the last value bound by the
+        # ``for`` loop above — either ``cfg.max_epochs - 1`` (normal
+        # completion) or the iteration where ``stop_event`` fired
+        # (early-stop).  ``__post_init__`` guarantees ``max_epochs >= 1``
+        # so ``epoch`` is always defined here.
+        self._save_checkpoint("final", epoch)
         self.logger.close()
 
         return TrainingResult(
@@ -541,7 +607,7 @@ class JCPINNTrainer:
             jc_layer=self.jc_layer,
             jc_params=self.jc_layer.get_params(),
             sigmoid_values=self.jc_layer.get_sigmoid_values(),
-            final_epoch=self.cfg.max_epochs - 1,
+            final_epoch=epoch,
             converged=converged,
             convergence_epoch=convergence_epoch,
             best_data_loss=self._best_data_loss,
@@ -782,17 +848,29 @@ class JCPINNTrainer:
     # Checkpoints
     # ------------------------------------------------------------------
 
-    def _save_checkpoint(self, tag: str):
-        """Save model checkpoint."""
+    def _save_checkpoint(self, tag: str, epoch: int) -> None:
+        """Save model checkpoint.
+
+        Parameters
+        ----------
+        tag : str
+            Filename suffix (``checkpoint_{tag}.pt``).  Standard tags:
+            ``best_data`` / ``best_phys`` / ``phase1_end`` /
+            ``phase2_mid`` / ``phase3_start`` / ``final``.
+        epoch : int
+            Current training epoch.  Stored under ``"epoch"`` so
+            downstream consumers (notably the Evaluation notebook's
+            :class:`TrainingResult` stub) can report when the
+            checkpoint was taken.
+        """
         path = self.output_dir / f"checkpoint_{tag}.pt"
         torch.save({
             "network_state": self.network.state_dict(),
             "jc_layer_state": self.jc_layer.state_dict(),
-            "opt_nn_state": self.opt_nn.state_dict(),
-            "opt_jc_state": self.opt_jc.state_dict(),
             "jc_params": self.jc_layer.get_params(),
             "sigmoid_values": self.jc_layer.get_sigmoid_values(),
             "tag": tag,
+            "epoch": epoch,
             # Network architecture metadata for checkpoint loading
             "activation": self.cfg.activation,
             "output_activation": self.cfg.output_activation,
@@ -840,10 +918,13 @@ class JCPINNTrainer:
                 if p_change > self.cfg.param_rel_tol:
                     return False
 
-        # Sigmoid health: all params must be away from bounds
+        # Sigmoid health: all params must be inside the configured
+        # corridor.  Same band the soft-wall penalty uses — see
+        # ``TrainingConfig.sigmoid_corridor`` for the unified design.
         sig = self.jc_layer.get_sigmoid_values()
+        low, high = self.cfg.sigmoid_corridor
         for name, val in sig.items():
-            if val < self.cfg.sigmoid_healthy_min or val > self.cfg.sigmoid_healthy_max:
+            if val < low or val > high:
                 return False
 
         return True
@@ -861,12 +942,13 @@ class JCPINNTrainer:
     def _grad_max(params) -> float:
         return _grad_utils.grad_max(params)
 
-    def _per_layer_grad_norms(self) -> dict[str, float]:
+    def _per_layer_grad_norms(self) -> list[dict[str, str | float]]:
         """Per-layer gradient norms for the Linear layers in ``self.network``.
 
-        Returns dict with keys ``grad_W1``, ``grad_W2``, ...,
-        ``grad_Wout``.  Delegates to
-        :func:`_grad_utils.per_layer_grad_norms`.
+        Returns a long-format list of dicts — one per Linear layer,
+        with keys ``sub_network``, ``layer``, ``grad_norm``.  Consumed
+        directly by :meth:`TrainingLogger.log_per_layer_grad_norms`.
+        Delegates to :func:`_grad_utils.per_layer_grad_norms`.
         """
         return _grad_utils.per_layer_grad_norms(self.network)
 

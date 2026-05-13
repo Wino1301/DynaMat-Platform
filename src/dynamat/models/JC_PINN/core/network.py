@@ -153,16 +153,17 @@ class SeparableNetwork(nn.Module):
 
     Parameters
     ----------
-    branch_dims : tuple[int, ...], default (32, 32)
+    branch_dims : tuple[int, ...], default (16, 16)
         Hidden-layer widths for each 1D branch.  Same shape applied
-        to all three branches.
+        to all three branches.  Default matches
+        :attr:`TrainingConfig.branch_dims`.
     coupling_dims : tuple[int, ...] or None, default (16, 16)
         Hidden-layer widths for the 3→1 coupling network.  ``None``
         disables coupling — pure-separable mode.  Useful when data
         coverage doesn't support fitting cross-variable interactions.
     activation : str, default "silu"
         Hidden-layer activation; one of ``"tanh"``, ``"relu"``,
-        ``"silu"``.
+        ``"silu"``.  Matches :attr:`TrainingConfig.activation`.
     output_activation : str, default "softplus"
         Final positivity-enforcing activation; one of
         ``"softplus"``, ``"relu"``.
@@ -195,7 +196,7 @@ class SeparableNetwork(nn.Module):
 
     def __init__(
         self,
-        branch_dims: tuple[int, ...] = (32, 32),
+        branch_dims: tuple[int, ...] = (16, 16),
         coupling_dims: tuple[int, ...] | None = (16, 16),
         activation: str = "silu",
         output_activation: str = "softplus",
@@ -345,10 +346,56 @@ class SeparableNetwork(nn.Module):
     def get_linear_layers(self) -> list[nn.Linear]:
         """Return all :class:`nn.Linear` layers across every sub-network.
 
-        Used by the trainer's ``_per_layer_grad_norms`` and
-        ``_snapshot_weight_norms`` for per-layer health metrics.
+        Used by the trainer's ``_snapshot_weight_norms`` for per-layer
+        weight-norm tracking.  Callers that need to label each layer
+        with its sub-network of origin should use
+        :meth:`get_linear_layers_named` instead.
         """
         linears = []
         for seq in self._sub_networks():
             linears.extend(m for m in seq if isinstance(m, nn.Linear))
         return linears
+
+    def get_linear_layers_named(self) -> list[tuple[str, str, nn.Linear]]:
+        """Return ``(sub_network_tag, layer_local_name, Linear)`` triples.
+
+        Yields the same Linears as :meth:`get_linear_layers`, but with
+        unambiguous labels:
+
+        - ``sub_network_tag`` ∈ ``{"branch_eps", "branch_edot",
+          "branch_Tstar", "coupling"}`` — identifies which of the
+          (up to four) sub-networks the Linear belongs to.  The
+          coupling tag is omitted when ``coupling_dims=None``.
+        - ``layer_local_name`` ∈ ``{"W1", "W2", ..., "Wout"}`` —
+          1-indexed position within the sub-network's
+          ``Linear-Act-...-Linear[-OutAct]`` stack, with the final
+          Linear always named ``"Wout"``.
+
+        Used by the trainer's per-layer gradient diagnostics
+        (``logs/per_layer_gradient_norms.csv``) so each row carries
+        an explicit sub-network label.
+
+        Returns
+        -------
+        list[tuple[str, str, torch.nn.Linear]]
+            One triple per Linear, in sub-network iteration order
+            (``branch_eps``, ``branch_edot``, ``branch_Tstar``,
+            optional ``coupling``).
+        """
+        result: list[tuple[str, str, nn.Linear]] = []
+        named_seqs: list[tuple[str, nn.Sequential]] = [
+            ("branch_eps", self.branch_eps),
+            ("branch_edot", self.branch_edot),
+            ("branch_Tstar", self.branch_Tstar),
+        ]
+        if self.coupling is not None:
+            named_seqs.append(("coupling", self.coupling))
+
+        for tag, seq in named_seqs:
+            linears = [m for m in seq if isinstance(m, nn.Linear)]
+            local_names = (
+                [f"W{i+1}" for i in range(len(linears) - 1)] + ["Wout"]
+            )
+            for name, layer in zip(local_names, linears):
+                result.append((tag, name, layer))
+        return result

@@ -135,9 +135,12 @@ def load_constitutive_model(
     # Architecture resolution: checkpoint → config → defaults.
     # `_resolve_field` preserves explicit-None for `coupling_dims`
     # (None means "pure separable, no coupling network").
-    branch_dims = _resolve_field(checkpoint, config, "branch_dims", (32, 32))
+    # Last-resort defaults match TrainingConfig + SeparableNetwork
+    # constructor defaults — used only when both the checkpoint AND a
+    # caller-supplied config are silent on the field.
+    branch_dims = _resolve_field(checkpoint, config, "branch_dims", (16, 16))
     coupling_dims = _resolve_field(checkpoint, config, "coupling_dims", (16, 16))
-    activation = _resolve_field(checkpoint, config, "activation", "tanh")
+    activation = _resolve_field(checkpoint, config, "activation", "silu")
     output_activation = _resolve_field(checkpoint, config, "output_activation", "softplus")
 
     # Ensure tuples (checkpoint may store lists); None stays None

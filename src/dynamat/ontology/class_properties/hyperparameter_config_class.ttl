@@ -49,8 +49,8 @@ dyn:hasBranchDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Architecture" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
-    gui:hasDefaultValue "32,32" ;
-    rdfs:comment "Comma-separated hidden dimensions for each 1D branch (e.g., '32,32')."@en .
+    gui:hasDefaultValue "16,16" ;
+    rdfs:comment "Comma-separated hidden dimensions for each 1D branch (e.g., '16,16')."@en .
 
 dyn:hasCouplingDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
@@ -72,7 +72,7 @@ dyn:hasActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
     gui:hasValidValues "tanh,relu,silu" ;
-    gui:hasDefaultValue "tanh" ;
+    gui:hasDefaultValue "silu" ;
     rdfs:comment "Hidden layer activation function."@en .
 
 dyn:hasOutputActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -398,27 +398,38 @@ dyn:hasParamRelTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue 0.005 ;
     rdfs:comment "Relative change threshold for JC parameter convergence (e.g., 0.005 = less than 0.5% change)."@en .
 
-dyn:hasSigmoidHealthyMin rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasSigmoidCorridorLow rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
-    rdfs:label "Sigmoid Healthy Min"@en ;
-    gui:hasDisplayName "Sigmoid Healthy Min" ;
+    rdfs:label "Sigmoid Corridor Low"@en ;
+    gui:hasDisplayName "Sigmoid Corridor Low" ;
     gui:hasFormGroup "Convergence" ;
     gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 5 ;
-    gui:hasDefaultValue 0.05 ;
-    rdfs:comment "Minimum healthy sigmoid value. Parameters with sigmoid below this are flagged as prior-dominated."@en .
+    gui:hasDefaultValue 0.10 ;
+    rdfs:comment "Lower bound of the unified sigmoid corridor consumed by both the soft-wall bound penalty and the convergence-healthy check. Parameters with sigmoid below this value receive a quadratic push back inward AND fail the convergence-healthy test."@en .
 
-dyn:hasSigmoidHealthyMax rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasSigmoidCorridorHigh rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
-    rdfs:label "Sigmoid Healthy Max"@en ;
-    gui:hasDisplayName "Sigmoid Healthy Max" ;
+    rdfs:label "Sigmoid Corridor High"@en ;
+    gui:hasDisplayName "Sigmoid Corridor High" ;
     gui:hasFormGroup "Convergence" ;
     gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 6 ;
-    gui:hasDefaultValue 0.95 ;
-    rdfs:comment "Maximum healthy sigmoid value. Parameters with sigmoid above this are flagged as prior-dominated."@en .
+    gui:hasDefaultValue 0.90 ;
+    rdfs:comment "Upper bound of the unified sigmoid corridor consumed by both the soft-wall bound penalty and the convergence-healthy check. Parameters with sigmoid above this value receive a quadratic push back inward AND fail the convergence-healthy test."@en .
+
+dyn:hasRandomJCInit rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "Random JC Init"@en ;
+    gui:hasDisplayName "Random JC Init" ;
+    gui:hasFormGroup "Convergence" ;
+    gui:hasGroupOrder 7 ;
+    gui:hasDisplayOrder 7 ;
+    gui:hasDefaultValue "false"^^xsd:boolean ;
+    rdfs:comment "If true, JC parameters initialise at a random point uniformly sampled within bounds (sigmoid(δ) ~ U(0, 1)).  Combined with the per-seed RNG, this gives genuinely independent initial conditions across an ensemble.  Default false → midpoint init.  Mutually exclusive with warm-start (handled at the trainer API; not serialized here)."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Reproducibility (groupOrder 8)
