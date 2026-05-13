@@ -12,7 +12,6 @@ A 4-page QWizard following the SHPB Analysis Wizard pattern:
 
 import logging
 from pathlib import Path
-from typing import Optional
 
 from PyQt6.QtWidgets import QWizard, QMessageBox
 from PyQt6.QtCore import pyqtSignal, QTimer
@@ -50,7 +49,7 @@ class CalibrationWizard(QWizard):
     def __init__(
         self,
         ontology_manager: OntologyManager,
-        qudt_manager: Optional[QUDTManager] = None,
+        qudt_manager: QUDTManager | None = None,
         main_window=None,
         parent=None,
     ):
@@ -66,7 +65,7 @@ class CalibrationWizard(QWizard):
                 self.qudt_manager = QUDTManager()
                 self.qudt_manager.load()
             except Exception as e:
-                self.logger.warning(f"Failed to initialize QUDT manager: {e}")
+                self.logger.warning("Failed to initialize QUDT manager: %s", e)
                 self.qudt_manager = None
         else:
             self.qudt_manager = qudt_manager
@@ -119,7 +118,7 @@ class CalibrationWizard(QWizard):
         )
         self.setPage(PAGE_EVALUATION, self.evaluation_page)
 
-        self.logger.info(f"Created {len(self.pageIds())} wizard pages")
+        self.logger.info("Created %d wizard pages", len(self.pageIds()))
 
     def _connect_signals(self) -> None:
         """Connect wizard signals."""
@@ -130,7 +129,7 @@ class CalibrationWizard(QWizard):
         """Handle wizard completion or cancellation."""
         if result == QWizard.DialogCode.Accepted:
             if self.state.exported_file_path:
-                self.logger.info(f"Calibration completed: {self.state.exported_file_path}")
+                self.logger.info("Calibration completed: %s", self.state.exported_file_path)
                 self.calibration_completed.emit(Path(self.state.exported_file_path))
             else:
                 self.logger.info("Wizard finished (no export)")
@@ -147,7 +146,7 @@ class CalibrationWizard(QWizard):
             PAGE_TRAINING_CONFIG: "Training Configuration",
             PAGE_EVALUATION: "Evaluation",
         }
-        self.logger.info(f"Navigated to page: {page_names.get(page_id, page_id)}")
+        self.logger.info("Navigated to page: %s", page_names.get(page_id, page_id))
 
     def reset_calibration(self) -> None:
         """Reset wizard to initial state."""
@@ -175,7 +174,7 @@ class CalibrationWizard(QWizard):
         self.show()
         self.logger.info("Calibration reset to initial state")
 
-    def get_current_user(self) -> Optional[str]:
+    def get_current_user(self) -> str | None:
         """Get currently selected user from main window."""
         if self.main_window and hasattr(self.main_window, 'get_current_user'):
             return self.main_window.get_current_user()

@@ -8,7 +8,6 @@ and a training logger with progress monitoring.
 import csv
 import logging
 from pathlib import Path
-from typing import Optional
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
@@ -45,20 +44,20 @@ class TrainingConfigPage(BaseWizardPage):
         self.setTitle("Training Configuration")
         self.setSubTitle("Configure hyperparameters and run calibration.")
 
-        self._method_combo: Optional[QComboBox] = None
-        self._ensemble_check: Optional[QCheckBox] = None
-        self._seed_spinner: Optional[QSpinBox] = None
-        self._form_stack: Optional[QStackedWidget] = None
-        self._pinn_form: Optional[QWidget] = None
-        self._simplified_form: Optional[QWidget] = None
-        self._pinn_builder: Optional[CustomizableFormBuilder] = None
-        self._simplified_builder: Optional[CustomizableFormBuilder] = None
-        self._log_display: Optional[QPlainTextEdit] = None
-        self._epoch_label: Optional[QLabel] = None
-        self._start_btn: Optional[QPushButton] = None
-        self._stop_btn: Optional[QPushButton] = None
-        self._worker: Optional[TrainingWorker] = None
-        self._poll_timer: Optional[QTimer] = None
+        self._method_combo: QComboBox | None = None
+        self._ensemble_check: QCheckBox | None = None
+        self._seed_spinner: QSpinBox | None = None
+        self._form_stack: QStackedWidget | None = None
+        self._pinn_form: QWidget | None = None
+        self._simplified_form: QWidget | None = None
+        self._pinn_builder: CustomizableFormBuilder | None = None
+        self._simplified_builder: CustomizableFormBuilder | None = None
+        self._log_display: QPlainTextEdit | None = None
+        self._epoch_label: QLabel | None = None
+        self._start_btn: QPushButton | None = None
+        self._stop_btn: QPushButton | None = None
+        self._worker: TrainingWorker | None = None
+        self._poll_timer: QTimer | None = None
         self._last_csv_line: int = 0  # track CSV read position
         self._training_active: bool = False
 
@@ -146,7 +145,7 @@ class TrainingConfigPage(BaseWizardPage):
                 PINN_HYPERPARAMETER_URI, parent=self,
             )
         except Exception as e:
-            logger.warning(f"Failed to build PINN form: {e}")
+            logger.warning("Failed to build PINN form: %s", e)
             self._pinn_form = QLabel(f"PINN form unavailable: {e}")
         self._form_stack.addWidget(self._pinn_form)
 
@@ -157,11 +156,9 @@ class TrainingConfigPage(BaseWizardPage):
                 SIMPLIFIED_FIT_HYPERPARAMETER_URI, parent=self,
             )
         except Exception as e:
-            logger.warning(f"Failed to build SimplifiedFit form: {e}")
+            logger.warning("Failed to build SimplifiedFit form: %s", e)
             self._simplified_form = QLabel(f"SimplifiedFit form unavailable: {e}")
         self._form_stack.addWidget(self._simplified_form)
-
-    # ==================== EVENT HANDLERS ====================
 
     def _on_method_changed(self, index: int) -> None:
         """Switch the visible form when method changes."""
@@ -224,8 +221,6 @@ class TrainingConfigPage(BaseWizardPage):
                 )
             except Exception as e:
                 logger.debug("Failed to restore SimplifiedFit form data: %s", e)
-
-    # ==================== TRAINING EXECUTION ====================
 
     def _on_start_training(self) -> None:
         """Build config from form and start training worker."""
@@ -353,7 +348,7 @@ class TrainingConfigPage(BaseWizardPage):
                 self._log_display.moveCursor(QTextCursor.MoveOperation.End)
 
         except Exception as e:
-            logger.debug(f"CSV poll error (non-fatal): {e}")
+            logger.debug("CSV poll error (non-fatal): %s", e)
 
     def _on_training_finished(self, result: dict) -> None:
         """Handle training completion."""
@@ -403,8 +398,6 @@ class TrainingConfigPage(BaseWizardPage):
         self.set_status("Training failed!", is_error=True)
         self._log_display.appendPlainText(f"\n--- ERROR ---\n{error_msg}")
         self.show_error("Training Error", "Training failed. See log for details.")
-
-    # ==================== CONFIG BUILDING ====================
 
     def _build_training_config(self):
         """Dispatch by method to build the right config dataclass from form data.
@@ -531,8 +524,6 @@ class TrainingConfigPage(BaseWizardPage):
             gtol=_get_float("hasGTol", 1e-8),
             max_nfev=_get_int_or_none("hasMaxFunctionEvaluations"),
         )
-
-    # ==================== LIFECYCLE ====================
 
     def initializePage(self) -> None:
         super().initializePage()

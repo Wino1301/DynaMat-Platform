@@ -118,7 +118,7 @@ class TrainingWorker(QThread):
 
         except Exception:
             msg = traceback.format_exc()
-            logger.error(f"Training failed: {msg}")
+            logger.error("Training failed: %s", msg)
             self.finished_error.emit(msg)
 
     def _run_single(self, device: str) -> dict[str, Any]:

@@ -125,7 +125,6 @@ class CalibrationState:
         by the export-page SHACL gate.
     """
 
-    # ==================== PAGE 1: DQV Setup ====================
     material_uri: str | None = None
     material_name: str | None = None
     selected_method_uris: list[str] = field(default_factory=list)
@@ -134,30 +133,23 @@ class CalibrationState:
     batch_uris: list[str] | None = None
     calibration_config_form_data: dict[str, Any] | None = None
 
-    # ==================== PAGE 2: Dataset Exploration ====================
     dataset: "CalibrationDataset | None" = None
 
-    # ==================== PAGE 3: Training Configuration ====================
     method_uri: str | None = None
     ensemble_enabled: bool = False
     ensemble_size: int = 5
     pinn_form_data: dict[str, Any] | None = None
     simplified_form_data: dict[str, Any] | None = None
 
-    # ==================== Training results (populated by worker) ====================
     training_config: "TrainingConfig | JCFitConfig | None" = None
     training_result: "TrainingResult | EnsembleResult | FitResult | None" = None
     assessment: "AssessmentResult | None" = None
     uncertainty: "UncertaintyResult | None" = None
     output_dir: Path | None = None
 
-    # ==================== PAGE 4: Evaluation & Export ====================
     exported_file_path: Path | None = None
 
-    # ==================== Cumulative SHACL validation ====================
     page_graphs: dict[str, "Graph"] = field(default_factory=dict)
-
-    # ==================== Accessor helpers ====================
 
     def get_config_value(self, property_name: str) -> Any:
         """Read a value from the :class:`dyn:CalibrationConfig` form body.

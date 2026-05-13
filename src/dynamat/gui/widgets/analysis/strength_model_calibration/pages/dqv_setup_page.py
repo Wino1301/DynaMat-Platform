@@ -19,7 +19,7 @@ Outputs persisted to :class:`CalibrationState` for the
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QLabel, QComboBox,
@@ -53,19 +53,17 @@ class DQVSetupPage(BaseWizardPage):
             "and set calibration windowing parameters."
         )
 
-        self._material_combo: Optional[QComboBox] = None
-        self._mfg_method_list: Optional[QListWidget] = None
-        self._metric_gate: Optional[MetricGateWidget] = None
-        self._assessment_gate: Optional[AssessmentGateWidget] = None
-        self._bounds_table: Optional[QTableWidget] = None
-        self._calib_config_form: Optional[QWidget] = None
-        self._calib_config_builder: Optional[CustomizableFormBuilder] = None
-        self._materials: List[Dict[str, Any]] = []
+        self._material_combo: QComboBox | None = None
+        self._mfg_method_list: QListWidget | None = None
+        self._metric_gate: MetricGateWidget | None = None
+        self._assessment_gate: AssessmentGateWidget | None = None
+        self._bounds_table: QTableWidget | None = None
+        self._calib_config_form: QWidget | None = None
+        self._calib_config_builder: CustomizableFormBuilder | None = None
+        self._materials: list[dict[str, Any]] = []
 
         # Cache: material_uri -> [{batch_uri, label, methods: [{uri, label}]}]
-        self._batch_cache: Dict[str, List[Dict[str, Any]]] = {}
-
-    # ==================== UI ====================
+        self._batch_cache: dict[str, list[dict[str, Any]]] = {}
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
@@ -168,14 +166,12 @@ class DQVSetupPage(BaseWizardPage):
             )
             gl.addWidget(self._calib_config_form)
         except Exception as e:
-            logger.warning(f"Failed to build CalibrationConfig form: {e}")
+            logger.warning("Failed to build CalibrationConfig form: %s", e)
             fallback = QLabel(f"CalibrationConfig form unavailable: {e}")
             fallback.setStyleSheet("color: gray;")
             gl.addWidget(fallback)
 
         parent_layout.addWidget(group)
-
-    # ==================== INITIALIZATION ====================
 
     def initializePage(self) -> None:
         super().initializePage()
@@ -198,7 +194,7 @@ class DQVSetupPage(BaseWizardPage):
                 self._material_combo.addItem(label, inst["uri"])
             self._material_combo.blockSignals(False)
         except Exception as e:
-            logger.error(f"Failed to load materials: {e}")
+            logger.error("Failed to load materials: %s", e)
             self.set_status(f"Error loading materials: {e}", is_error=True)
 
     def _restore_state(self) -> None:
@@ -226,8 +222,6 @@ class DQVSetupPage(BaseWizardPage):
                 self._calib_config_form, self.state.calibration_config_form_data,
             )
 
-    # ==================== EVENT HANDLERS ====================
-
     def _on_material_changed(self, index: int) -> None:
         """Material picked → repopulate manufacturing-method list + bounds preview."""
         uri = self._material_combo.currentData()
@@ -241,9 +235,7 @@ class DQVSetupPage(BaseWizardPage):
         self._populate_manufacturing_methods(uri)
         self._update_bounds_display(uri)
 
-    # ==================== BATCH / MANUFACTURING QUERIES ====================
-
-    def _query_batches_for_material(self, material_uri: str) -> List[Dict[str, Any]]:
+    def _query_batches_for_material(self, material_uri: str) -> list[dict[str, Any]]:
         """Query SpecimenBatchID individuals for a material.
 
         Returns list of dicts: ``{uri, label, methods: [{uri, label}]}``.
@@ -266,11 +258,11 @@ class DQVSetupPage(BaseWizardPage):
         try:
             rows = self.ontology_manager.sparql_executor.execute_query(query)
         except Exception as e:
-            logger.error(f"Failed to query batches: {e}")
+            logger.error("Failed to query batches: %s", e)
             self._batch_cache[material_uri] = []
             return []
 
-        batches_map: Dict[str, Dict[str, Any]] = {}
+        batches_map: dict[str, dict[str, Any]] = {}
         for row in rows:
             b_uri = str(row["batch"])
             if b_uri not in batches_map:
@@ -290,7 +282,7 @@ class DQVSetupPage(BaseWizardPage):
         self._mfg_method_list.clear()
         batches = self._query_batches_for_material(material_uri)
 
-        seen: Dict[str, str] = {}
+        seen: dict[str, str] = {}
         for batch in batches:
             for method in batch["methods"]:
                 if method["uri"] not in seen:
@@ -309,7 +301,7 @@ class DQVSetupPage(BaseWizardPage):
             item.setCheckState(Qt.CheckState.Unchecked)
             self._mfg_method_list.addItem(item)
 
-    def _get_selected_method_uris(self) -> List[str]:
+    def _get_selected_method_uris(self) -> list[str]:
         """Return URIs of checked manufacturing methods (empty = no filter)."""
         selected = []
         for i in range(self._mfg_method_list.count()):
@@ -321,8 +313,8 @@ class DQVSetupPage(BaseWizardPage):
         return selected
 
     def _resolve_batch_uris_for_methods(
-        self, material_uri: str, method_uris: List[str]
-    ) -> Optional[List[str]]:
+        self, material_uri: str, method_uris: list[str]
+    ) -> list[str] | None:
         """Find batch URIs whose methods include ANY of the selected methods.
 
         Returns ``None`` if no methods are selected (meaning "all batches").
@@ -334,8 +326,6 @@ class DQVSetupPage(BaseWizardPage):
         method_set = set(method_uris)
         matching = [b["uri"] for b in batches if {m["uri"] for m in b["methods"]} & method_set]
         return matching or None
-
-    # ==================== JC BOUNDS ====================
 
     def _update_bounds_display(self, material_uri: str) -> None:
         """Populate the JC bounds table from the ontology."""
@@ -353,7 +343,7 @@ class DQVSetupPage(BaseWizardPage):
                 self._clear_bounds()
                 self.set_status("No bounds found for this material", is_error=True)
         except Exception as e:
-            logger.warning(f"Could not resolve bounds: {e}")
+            logger.warning("Could not resolve bounds: %s", e)
             self._clear_bounds()
 
     def _clear_bounds(self) -> None:
@@ -362,8 +352,6 @@ class DQVSetupPage(BaseWizardPage):
         for row in range(5):
             self._bounds_table.setItem(row, 1, QTableWidgetItem("—"))
             self._bounds_table.setItem(row, 2, QTableWidgetItem("—"))
-
-    # ==================== STATE PERSISTENCE ====================
 
     def _save_state(self) -> None:
         """Persist user-facing selections + form data to state.
@@ -394,9 +382,7 @@ class DQVSetupPage(BaseWizardPage):
                     self._calib_config_builder.get_form_data(self._calib_config_form)
                 )
             except Exception as e:
-                logger.warning(f"Failed to read CalibrationConfig form: {e}")
-
-    # ==================== VALIDATION ====================
+                logger.warning("Failed to read CalibrationConfig form: %s", e)
 
     def validatePage(self) -> bool:
         """Require material selection before advancing to the loader page."""

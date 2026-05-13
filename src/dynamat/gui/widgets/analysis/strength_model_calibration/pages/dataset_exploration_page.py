@@ -20,7 +20,6 @@ Writes:
 """
 
 import logging
-from typing import Optional
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QLabel, QPushButton,
@@ -53,14 +52,12 @@ class DatasetExplorationPage(BaseWizardPage):
             "page, then review which tests are included or excluded."
         )
 
-        self._load_btn: Optional[QPushButton] = None
-        self._manifest_table: Optional[QTableWidget] = None
-        self._summary_label: Optional[QLabel] = None
-        self._gate_summary_label: Optional[QLabel] = None
+        self._load_btn: QPushButton | None = None
+        self._manifest_table: QTableWidget | None = None
+        self._summary_label: QLabel | None = None
+        self._gate_summary_label: QLabel | None = None
         self._plot = None
-        self._worker: Optional[DataLoaderWorker] = None
-
-    # ==================== UI ====================
+        self._worker: DataLoaderWorker | None = None
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
@@ -104,8 +101,6 @@ class DatasetExplorationPage(BaseWizardPage):
 
         self._add_status_area()
 
-    # ==================== INITIALIZATION ====================
-
     def initializePage(self) -> None:
         super().initializePage()
         self._refresh_gate_summary()
@@ -135,8 +130,6 @@ class DatasetExplorationPage(BaseWizardPage):
         if n_qa:
             bits.append(f"{n_qa} assessment gate(s)")
         self._gate_summary_label.setText("  •  ".join(bits))
-
-    # ==================== DATA LOADING ====================
 
     def _on_load_data(self) -> None:
         """Kick off the background loader using Page 1's gate configuration."""
@@ -182,8 +175,6 @@ class DatasetExplorationPage(BaseWizardPage):
         self.hide_progress()
         self._load_btn.setEnabled(True)
         self.show_error("Data Loading Error", "Failed to load calibration data.", error_msg)
-
-    # ==================== RENDER ====================
 
     def _render_dataset(self, dataset) -> None:
         """Populate the manifest table + stress-strain preview from a dataset."""
@@ -246,8 +237,6 @@ class DatasetExplorationPage(BaseWizardPage):
             self._summary_label.setStyleSheet("color: gray;")
         if self._plot:
             self._plot.clear()
-
-    # ==================== VALIDATION ====================
 
     def validatePage(self) -> bool:
         """Require dataset loaded + at least one included test before advancing."""

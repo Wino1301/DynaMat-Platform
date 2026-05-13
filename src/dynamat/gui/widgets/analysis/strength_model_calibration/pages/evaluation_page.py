@@ -13,7 +13,7 @@ call in the next commit (Commit B — export rewrite).
 import csv
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -48,13 +48,13 @@ class EvaluationPage(BaseWizardPage):
         self.setTitle("Evaluation")
         self.setSubTitle("Review fitted parameters, quality metrics, and save results.")
 
-        self._param_table: Optional[QTableWidget] = None
-        self._ident_label: Optional[QLabel] = None
-        self._summary_labels: Dict[str, QLabel] = {}
-        self._assessment_table: Optional[QTableWidget] = None
-        self._viz_tabs: Optional[QTabWidget] = None
-        self._plots: Dict[str, Any] = {}
-        self._save_btn: Optional[QPushButton] = None
+        self._param_table: QTableWidget | None = None
+        self._ident_label: QLabel | None = None
+        self._summary_labels: dict[str, QLabel] = {}
+        self._assessment_table: QTableWidget | None = None
+        self._viz_tabs: QTabWidget | None = None
+        self._plots: dict[str, Any] = {}
+        self._save_btn: QPushButton | None = None
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
@@ -159,8 +159,6 @@ class EvaluationPage(BaseWizardPage):
             tab_widget=self._viz_tabs, tab_name="Convergence",
         )
 
-    # ==================== POPULATE FROM STATE ====================
-
     def _on_page_ready(self) -> None:
         """Populate all displays from training results."""
         if not self.state.has_training_result():
@@ -251,8 +249,6 @@ class EvaluationPage(BaseWizardPage):
 
         self._assessment_table.resizeColumnsToContents()
 
-    # ==================== VISUALIZATION ====================
-
     def _plot_convergence(self) -> None:
         """Plot loss curves from epoch_metrics.csv."""
         plot = self._plots.get("convergence")
@@ -296,7 +292,7 @@ class EvaluationPage(BaseWizardPage):
             plot.set_ylabel("Loss")
             plot.refresh()
         except Exception as e:
-            logger.warning(f"Failed to plot convergence: {e}")
+            logger.warning("Failed to plot convergence: %s", e)
 
     def _plot_stress_strain(self) -> None:
         """Plot stress-strain: observed vs NN vs JC per test."""
@@ -338,7 +334,7 @@ class EvaluationPage(BaseWizardPage):
 
         try:
             # Parse trajectory CSV — grouped by test_id
-            tests_data: Dict[str, Dict[str, list]] = {}
+            tests_data: dict[str, dict[str, list]] = {}
             with open(traj_path, "r", newline="") as f:
                 for row in csv.DictReader(f):
                     tid = row.get("test_id", "unknown")
@@ -374,9 +370,7 @@ class EvaluationPage(BaseWizardPage):
             plot.set_ylabel("True Stress (MPa)")
             plot.refresh()
         except Exception as e:
-            logger.warning(f"Failed to plot stress-strain: {e}")
-
-    # ==================== EXPORT ====================
+            logger.warning("Failed to plot stress-strain: %s", e)
 
     def _on_save_card(self) -> None:
         """Export the full calibration session to the user-chosen directory.
@@ -409,8 +403,6 @@ class EvaluationPage(BaseWizardPage):
         except Exception as e:
             logger.error("Export failed: %s", e, exc_info=True)
             self.show_error("Export Error", f"Failed to save: {e}", str(e))
-
-    # ==================== VALIDATION ====================
 
     def validatePage(self) -> bool:
         """Final page — always allow Finish."""
