@@ -8,7 +8,7 @@ Pure-NumPy Johnson-Cook flow-stress equation + scipy nonlinear least-squares dri
 
 1. **`jc_model.py`** — the closed-form Johnson-Cook equation `σ = (A + B·ε^n) · (1 + C·ln(ε̇/ε̇₀)) · (1 − T*^m)` as a vectorised NumPy function plus a thin closure adapter (`jc_stress_callable`) that bakes a params dict into a `(ε, ε̇, T*)`-only signature for forward-solver interop.  Numerical guards (small-strain clamp, minimum strain-rate, homologous-temperature ceiling) mirror those in `JC_PINN.core.jc_layer` so parameter vectors transfer cleanly between calibration methods.
 
-2. **`fit.py`** — `fit_jc_parameters(dataset, config=None)` drives `scipy.optimize.least_squares` over the concatenation of every test's loading window.  Per-point residuals are weighted by `√(w_point · w_test)` so the dataset's science-window mask and per-test trust-weighting flow into the optimisation naturally.  Parameter vector is constrained to `dataset.jc_bounds` via scipy's box-constrained `trf` method (`lm` and `dogbox` also accepted via `JCFitConfig.method`).
+2. **`fit.py`** — `fit_jc_parameters(dataset, config=None)` drives `scipy.optimize.least_squares` over the concatenation of every test's loading window.  Per-point residuals are weighted by `√(w_point · w_test)` so the dataset's science-window mask and per-test trust-weighting flow into the optimisation naturally.  Parameter vector is constrained to `dataset.jc_bounds` via scipy's box-constrained `trf` (default) or `dogbox` method (`JCFitConfig.method` selects).  scipy's `lm` is unsupported here — it doesn't accept `bounds=` and the JC parameter corridor is physically meaningful.
 
 No torch dependency anywhere in this subpackage.
 
@@ -61,7 +61,7 @@ print(f"cost={result.cost:.4f} nfev={result.nfev}")
 - **Sign convention: compression-positive.**  Strain is `|true_strain|`, stress comes back positive.  The platform's SHPB data pipeline normalises raw signals to this convention upstream; engineering-sign callers should `np.abs` their strain inputs.
 - **Midpoint initial guess.**  `fit_jc_parameters` starts at `0.5 · (lower + upper)` for every parameter — matches JC_PINN's default `sigmoid(0) = 0.5` midpoint init.  Side-by-side runs on the same dataset start from the same parameter values, making the cross-method comparison meaningful.
 - **Combined per-point weighting.**  Residual is `√(w_point) · √(w_test) · (σ_JC - σ_obs)`.  The two-level weighting matches JC_PINN's data-loss contract: `w_point` carries the science-window Tukey weights; `w_test` carries the per-test trust scalar from the calibration trust card.
-- **bounds=(lower, upper)** is required for the `trf` method (default).  `lm` ignores bounds and uses an unconstrained Levenberg-Marquardt step — useful for diagnostics but not recommended for production fits where the bounds are physically meaningful.
+- **`bounds=(lower, upper)` is unconditional.**  scipy's `trf` (default) and `dogbox` both accept and respect the JC parameter bounds.  scipy's `lm` does **not** accept `bounds=` and raises `ValueError: Method 'lm' doesn't support bounds` if attempted — so `lm` is intentionally excluded from `JCFitConfig.method` and from the ontology's `gui:hasValidValues` on `dyn:hasOptimizerMethod`.  The corridor is loader-resolved from `dataset.jc_bounds.<param>` and is physically meaningful (negative `A`, `n > 1`, `m < 0` are mechanically nonsense even though JC is still numerically defined there), so dropping bounds is not a safe diagnostic option for this calibration path.
 
 ## See Also
 

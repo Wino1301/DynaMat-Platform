@@ -497,8 +497,8 @@ dyn:hasOptimizerMethod rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Optimizer" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
-    gui:hasValidValues "trf,lm,dogbox" ;
-    rdfs:comment "scipy.optimize.least_squares method: 'trf' (trust region reflective, default), 'lm' (Levenberg-Marquardt), 'dogbox'."@en .
+    gui:hasValidValues "trf,dogbox" ;
+    rdfs:comment "scipy.optimize.least_squares method: 'trf' (trust region reflective, default + recommended) or 'dogbox' (rectangular trust region).  Both support box-bound constraints; 'lm' (Levenberg-Marquardt) is unconstrained-only — scipy raises 'Method ''lm'' doesn''t support bounds' when bounds are passed — and is excluded because the JC parameter bounds are physically meaningful (loader-resolved from the dataset's JCBoundsIndividual)."@en .
 
 dyn:hasFTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;

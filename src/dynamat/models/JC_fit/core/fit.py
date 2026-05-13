@@ -13,8 +13,11 @@ residual
 over the concatenation of every test's loading window.  The
 parameter vector is constrained to the loader-resolved
 ``dataset.jc_bounds`` corridor via scipy's box-constrained ``trf``
-(trust region reflective) method; ``lm`` and ``dogbox`` are also
-accepted via :class:`JCFitConfig`.
+(trust region reflective; default) method; ``dogbox`` (rectangular
+trust region) is also accepted via :class:`JCFitConfig`.  scipy's
+``lm`` algorithm is intentionally excluded — it does not accept
+``bounds=`` and the JC parameter corridor is physically meaningful,
+so dropping the bounds isn't a safe diagnostic option here.
 
 Designed as the **baseline** calibration method for cross-checking
 :class:`dynamat.models.JC_PINN.core.training.JCPINNTrainer`: same
@@ -77,11 +80,14 @@ class JCFitConfig:
     Attributes
     ----------
     method : str, default "trf"
-        scipy ``least_squares`` algorithm.  Must be one of ``"trf"``
-        (trust region reflective; the default + recommended for
-        box-constrained problems), ``"lm"`` (Levenberg-Marquardt;
-        unconstrained, ignores bounds), or ``"dogbox"``.  The
-        ontology counterpart is :class:`dyn:hasOptimizerMethod`.
+        scipy ``least_squares`` algorithm.  Must be ``"trf"`` (trust
+        region reflective; the default + recommended for
+        box-constrained problems) or ``"dogbox"`` (rectangular trust
+        region; also bound-supporting).  scipy's ``"lm"`` is
+        unsupported here — it doesn't accept ``bounds=`` and the JC
+        parameter bounds are physically meaningful; passing ``"lm"``
+        raises ``ValueError`` from scipy.  Ontology counterpart:
+        :class:`dyn:hasOptimizerMethod`.
     ftol : float, default 1e-8
         Tolerance for termination by the change of the cost function.
     xtol : float, default 1e-8
