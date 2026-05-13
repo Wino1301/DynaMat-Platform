@@ -37,6 +37,11 @@ goes through :mod:`dynamat.models.calibration_io`.  This module
 provides:
 
 - ``dyn:hasMethod "SimplifiedFit"`` on the activity.
+- :class:`dyn:SimplifiedFitHyperparameterConfig` BNode when
+  ``fit_config`` is passed — emitted via the writer's
+  method-aware dispatch (the ontology's ``gui:hasFieldName``
+  annotations on the 5 SimplifiedFit properties drive the
+  serialisation).
 - :class:`qkdv:DimensionlessRatio` / :class:`qkdv:StrainRate` /
   :class:`unit:UNITLESS` / :class:`unit:PER-SEC` — quantity-kind +
   unit URIs (prefixed forms) attached to applicability conditions.
@@ -75,7 +80,7 @@ if TYPE_CHECKING:
 
     from ..assessment.diagnostics import DiagnosticsResult
     from ..assessment.uncertainty import UncertaintyResult
-    from ..core.fit import FitResult
+    from ..core.fit import FitResult, JCFitConfig
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +93,7 @@ def write_outputs(
     output_dir: Path | str,
     ontology_manager: "OntologyManager",
     config: dict[str, Any] | None = None,
+    fit_config: "JCFitConfig | None" = None,
 ) -> dict[str, Path]:
     """Write activity TTL, parameter-card TTL, and training-card JSON.
 
@@ -117,6 +123,14 @@ def write_outputs(
         Calibration-config dict (DQV gating + science-window scalars)
         threaded into the activity TTL's ``dyn:CalibrationConfig``
         BNode.  ``None`` → empty dict (no gates emitted).
+    fit_config : JCFitConfig, optional
+        The optimiser configuration that produced this fit.  When
+        provided, the activity TTL emits a
+        :class:`dyn:SimplifiedFitHyperparameterConfig` BNode shadowing
+        every field via the ontology's ``gui:hasFieldName``
+        annotations.  ``None`` skips the hyperparameter-config block
+        (legacy behaviour; the rest of the activity TTL is unaffected).
+
     Returns
     -------
     dict[str, pathlib.Path]
@@ -147,6 +161,9 @@ def write_outputs(
         "analysis_files": _build_analysis_files(activity_id, output_dir),
         "timestamp": timestamp,
     }
+    if fit_config is not None:
+        activity_data["training_config"] = fit_config
+
     ttl_writer = CalibrationTTLWriter(ontology_manager)
     activity_path = output_dir / "calibration_activity.ttl"
     ttl_writer.write_activity(activity_data, activity_path)
