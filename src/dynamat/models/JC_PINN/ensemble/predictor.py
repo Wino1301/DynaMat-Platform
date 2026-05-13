@@ -60,12 +60,19 @@ import logging
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.interpolate import interp1d
 
+from .._elastic import elastic_cap_array
 from ..core.config import TrainingConfig
 from ._aggregation import aggregate_jc_params
+
+if TYPE_CHECKING:
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationDataset,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -87,13 +94,30 @@ class Mode1Curve:
 
 @dataclass
 class Mode2Curve:
-    """Single rate forward-prediction curve."""
+    """Single rate forward-prediction curve.
+
+    Attributes
+    ----------
+    strain : np.ndarray
+        Strain trajectory, shape ``(n_eval,)``.
+    stress_median : np.ndarray
+        Pointwise median across seeds, MPa, shape ``(n_eval,)``.
+    stress_iqr : np.ndarray
+        Pointwise IQR across seeds, MPa, shape ``(n_eval,)``.
+    T_star_median : np.ndarray
+        Pointwise median homologous temperature across seeds.
+    rate : int
+        Strain rate (/s).  Matches the integer keys of
+        :attr:`EnsemblePrediction.mode2` — both
+        ``EnsemblePrediction.prediction_rates`` and the
+        ``mode2`` dict keys are ``int`` (rate_step-aligned).
+    """
 
     strain: np.ndarray
     stress_median: np.ndarray
     stress_iqr: np.ndarray
     T_star_median: np.ndarray
-    rate: float
+    rate: int
 
 
 @dataclass
@@ -124,24 +148,34 @@ class EnsemblePrediction:
 class EnsemblePredictor:
     """Load N trained checkpoints and produce ensemble-averaged predictions.
 
-    Args:
-        dataset: CalibrationDataset from the loader.
-        checkpoint_dirs: Paths to seed output directories.  Each must contain
-            a ``checkpoint_final.pt`` file (or specify ``checkpoint_name``).
-        config: TrainingConfig for architecture reconstruction.  If None,
-            architecture is read from each checkpoint.
-        device: Torch device string.
-        checkpoint_name: Filename of the checkpoint inside each directory.
+    Parameters
+    ----------
+    dataset : CalibrationDataset
+        Dataset from :class:`CalibrationExperimentLoader`; provides
+        ``tests``, ``strain_range`` / ``strain_rate_range`` /
+        ``T_star_range`` and the optional ``elastic_modulus``
+        property consumed by Mode 1's vectorised elastic cap.
+    checkpoint_dirs : list[Path]
+        Paths to seed output directories.  Each must contain a
+        ``checkpoint_final.pt`` file (or specify ``checkpoint_name``).
+    config : TrainingConfig or None, default None
+        Optional architecture seed for :func:`load_constitutive_model`.
+        When ``None``, architecture metadata is read from each
+        checkpoint.
+    device : str, default "cpu"
+        Torch device identifier.
+    checkpoint_name : str, default "checkpoint_final.pt"
+        Filename of the checkpoint inside each directory.
     """
 
     def __init__(
         self,
-        dataset,
+        dataset: "CalibrationDataset",
         checkpoint_dirs: list[Path],
         config: TrainingConfig | None = None,
         device: str = "cpu",
         checkpoint_name: str = "checkpoint_final.pt",
-    ):
+    ) -> None:
         self.dataset = dataset
         self.checkpoint_dirs = [Path(d) for d in checkpoint_dirs]
         self.config = config
@@ -166,16 +200,34 @@ class EnsemblePredictor:
     ) -> EnsemblePrediction:
         """Run ensemble predictions and export results.
 
-        Args:
-            output_dir: Directory for CSV outputs.
-            target_strain: Maximum strain for Mode 2 curves.
-            rate_step: Strain-rate grid spacing (/s).
-            T0: Initial temperature (K).
-            n_eval: Evaluation points per forward-solver curve.
-            grid_points: Interpolation grid size for Mode 1.
+        Parameters
+        ----------
+        output_dir : Path
+            Directory for CSV outputs.  Created if missing.
+        target_strain : float, default 2.0
+            Maximum strain for Mode 2 curves (sets ``t_end = ε / rate``).
+        rate_step : int, default 500
+            Strain-rate grid spacing (/s) for Mode 2 auto-detection.
+        T0 : float, default 293.0
+            Initial temperature in K for the Mode 2 forward solver.
+        n_eval : int, default 1000
+            Evaluation points per forward-solver curve.
+        grid_points : int, default 1000
+            Interpolation grid size for Mode 1's common strain axis.
 
-        Returns:
-            EnsemblePrediction with all results.
+        Returns
+        -------
+        EnsemblePrediction
+            Combined dataclass with JC params median + IQR, Mode 1
+            aggregate curve, Mode 2 rate-indexed curves, and the
+            median-seed index.
+
+        Raises
+        ------
+        RuntimeError
+            Propagated from :meth:`_load_models` when fewer than 2
+            checkpoints could be loaded — ensemble aggregation
+            requires at least 2 seeds.
         """
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -215,8 +267,17 @@ class EnsemblePredictor:
     # Model loading
     # ------------------------------------------------------------------
 
-    def _load_models(self):
-        """Load all checkpoints from disk."""
+    def _load_models(self) -> None:
+        """Load all checkpoints from disk.
+
+        Raises
+        ------
+        RuntimeError
+            If fewer than 2 checkpoints were successfully loaded.
+            Missing-file warnings are logged but not raised
+            individually so an ensemble of N can survive K < N
+            missing checkpoints as long as N − K ≥ 2.
+        """
         if self._models:
             return  # already loaded
 
@@ -243,7 +304,9 @@ class EnsemblePredictor:
     # JC parameter extraction
     # ------------------------------------------------------------------
 
-    def _extract_jc_params(self):
+    def _extract_jc_params(
+        self,
+    ) -> tuple[dict[str, float], dict[str, float], list[dict[str, float]], int]:
         """Extract JC params from all seeds, compute median + IQR + median-seed.
 
         Delegates aggregation to
@@ -303,10 +366,10 @@ class EnsemblePredictor:
                 with torch.no_grad():
                     s_nn = network(eps_t, edot_t, Ts_t).cpu().numpy()
 
-                # Elastic cap
-                if E_mpa is not None:
-                    elastic = E_mpa * np.maximum(eps, 0.0)
-                    s_nn = np.minimum(elastic, s_nn)
+                # Elastic cap via the shared helper (same rule used
+                # by forward.solver + assessment.surfaces /
+                # model_assessor — see ``_elastic.py``).
+                s_nn = elastic_cap_array(s_nn, eps, E_mpa)
 
                 f_nn = interp1d(
                     eps, s_nn, bounds_error=False, fill_value=np.nan,
@@ -403,7 +466,7 @@ class EnsemblePredictor:
                 stress_median=stress_median,
                 stress_iqr=stress_iqr,
                 T_star_median=Tstar_median,
-                rate=float(rate),
+                rate=rate,
             )
             logger.info(
                 "  Rate %d/s: max_strain=%.4f, max_T*=%.4f, "
@@ -418,7 +481,7 @@ class EnsemblePredictor:
     # CSV export
     # ------------------------------------------------------------------
 
-    def _export(self, result: EnsemblePrediction, output_dir: Path):
+    def _export(self, result: EnsemblePrediction, output_dir: Path) -> None:
         """Write all ensemble outputs as CSV files."""
         self._export_jc_params(result, output_dir)
         self._export_mode1(result, output_dir)
@@ -426,7 +489,7 @@ class EnsemblePredictor:
         logger.info("Ensemble predictions exported to %s", output_dir)
 
     @staticmethod
-    def _export_jc_params(result: EnsemblePrediction, output_dir: Path):
+    def _export_jc_params(result: EnsemblePrediction, output_dir: Path) -> None:
         """jc_params_ensemble.csv: param, median, iqr, per-seed values."""
         path = output_dir / "jc_params_ensemble.csv"
         param_names = ("A", "B", "n", "C", "m")
@@ -447,7 +510,7 @@ class EnsemblePredictor:
         logger.info("  JC params: %s", path)
 
     @staticmethod
-    def _export_mode1(result: EnsemblePrediction, output_dir: Path):
+    def _export_mode1(result: EnsemblePrediction, output_dir: Path) -> None:
         """mode1_aggregate.csv: strain, stress_median, stress_iqr."""
         path = output_dir / "mode1_aggregate.csv"
         with open(path, "w", newline="") as f:
@@ -466,7 +529,7 @@ class EnsemblePredictor:
         logger.info("  Mode 1 aggregate: %s", path)
 
     @staticmethod
-    def _export_mode2(result: EnsemblePrediction, output_dir: Path):
+    def _export_mode2(result: EnsemblePrediction, output_dir: Path) -> None:
         """MAT_224 table: per-rate CSVs and combined table."""
         mat224_dir = output_dir / "mat224"
         mat224_dir.mkdir(parents=True, exist_ok=True)

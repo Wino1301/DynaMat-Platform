@@ -33,7 +33,7 @@ Public API
 - :func:`aggregate_jc_params`
 """
 
-from typing import Sequence
+from collections.abc import Sequence
 
 import numpy as np
 

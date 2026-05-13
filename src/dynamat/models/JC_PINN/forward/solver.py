@@ -73,7 +73,7 @@ queries per call.  For the realistic SHPB workloads we run today
 this is acceptable (<10s per integration on CPU); flagged as a
 known optimisation opportunity, not a bug.
 
-The :func:`_apply_elastic_cap` + :func:`_equilibrium_decompose`
+The :func:`elastic_cap` + :func:`_equilibrium_decompose`
 helper extraction (C3 close-out) collapsed four near-identical NN-
 query call sites into two: one in :func:`shpb_predict`'s ODE RHS,
 one in its dense-output reconstruction loop.  Closing the perf
@@ -94,6 +94,7 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.interpolate import interp1d
 
+from .._elastic import elastic_cap
 from .inputs import (
     BarConfig, MaterialProperties, MeasuredPulse, StrikerPulse,
     SpecimenGeometry,
@@ -258,41 +259,6 @@ def _query_nn_no_grad(
         return network(eps_t, edot_t, Ts_t).item()
 
 
-def _apply_elastic_cap(
-    sigma_model: float, eps: float, E_mpa: float | None,
-) -> float:
-    """Apply the elastic-cap rule: ``σ = min(E·max(ε, 0), σ_model)``.
-
-    Pure-scalar helper — does **not** query the network.  Callers must
-    pass the already-queried ``sigma_model`` (MPa).  Returns
-    ``sigma_model`` unchanged when ``E_mpa`` is ``None`` (cap disabled).
-
-    Both Level-1 (:func:`constitutive_predict`) and Level-2
-    (:func:`shpb_predict`) use this helper after a single NN query
-    per step.  Previous in-line ``if E_mpa and E·ε < query(): cap
-    else: query()`` patterns queried the network twice per step on
-    the post-yield path; this helper makes the single-query pattern
-    the only call shape.
-
-    Parameters
-    ----------
-    sigma_model : float
-        Model-predicted stress in MPa (output of the network query).
-    eps : float
-        Current strain.
-    E_mpa : float or None
-        Specimen elastic modulus in MPa; ``None`` disables capping.
-
-    Returns
-    -------
-    float
-        Stress in MPa, capped at the elastic limit when applicable.
-    """
-    if E_mpa is None:
-        return sigma_model
-    return min(E_mpa * max(eps, 0.0), sigma_model)
-
-
 def _equilibrium_decompose(
     sigma_MPa: float,
     eps: float,
@@ -453,7 +419,7 @@ def constitutive_predict(
         sigma_model = _query_nn_no_grad(
             network, max(eps, 1e-10), abs(edot_val), Tstar, device,
         )
-        sigma_MPa = _apply_elastic_cap(sigma_model, eps, E_mpa)
+        sigma_MPa = elastic_cap(sigma_model, eps, E_mpa)
 
         sigma_Pa = sigma_MPa * MPa_to_Pa
         dTstar_dt = (
@@ -487,7 +453,7 @@ def constitutive_predict(
             network, max(eps_eval[i], 1e-10), abs(edot_eval[i]),
             Tstar_eval[i], device,
         )
-        stress_eval[i] = _apply_elastic_cap(sigma_model, eps_eval[i], E_mpa)
+        stress_eval[i] = elastic_cap(sigma_model, eps_eval[i], E_mpa)
 
     return ConstitutivePredictionResult(
         time=t_eval,
@@ -678,11 +644,11 @@ def shpb_predict(
         edot_for_query = abs(edot_prev[0]) if abs(edot_prev[0]) > 1.0 else 1.0
 
         # Single NN query + scalar elastic cap (was: two queries on
-        # the post-yield path — see _apply_elastic_cap docstring).
+        # the post-yield path — see elastic_cap docstring).
         sigma_model = _query_nn_no_grad(
             network, max(eps, 1e-10), edot_for_query, Tstar, device,
         )
-        sigma_MPa = _apply_elastic_cap(sigma_model, eps, E_mpa)
+        sigma_MPa = elastic_cap(sigma_model, eps, E_mpa)
 
         # Stress-equilibrium decomposition (shared with the
         # dense-output reconstruction below).
@@ -760,7 +726,7 @@ def shpb_predict(
         sigma_model = _query_nn_no_grad(
             network, max(eps, 1e-10), edot_query, Tstar, device,
         )
-        sigma_MPa = _apply_elastic_cap(sigma_model, eps, E_mpa)
+        sigma_MPa = elastic_cap(sigma_model, eps, E_mpa)
 
         # Equilibrium reconstruction — shared with the ODE RHS via
         # the _equilibrium_decompose helper, so both code paths apply

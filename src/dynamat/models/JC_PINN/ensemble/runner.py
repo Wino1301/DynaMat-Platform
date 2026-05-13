@@ -84,16 +84,34 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from ..core.config import TrainingConfig
 from ._aggregation import PARAM_NAMES, aggregate_jc_params
 
+if TYPE_CHECKING:
+    from dynamat.models.JC_PINN.assessment import (
+        AssessmentResult, UncertaintyResult,
+    )
+    from dynamat.models.JC_PINN.core.training import TrainingResult
+    from dynamat.ontology import OntologyManager
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationDataset,
+    )
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_SEEDS = [42, 123, 256, 512, 789]
+
+# Concordance threshold for "adequate" rho_r — used by
+# ``EnsembleRunner._compute_adequacy_concordance``.  A test's median
+# |rho_r| below this value is treated as JC-adequate (residual lag-1
+# autocorrelation small enough that the JC form captures the NN
+# surface well).  0.3 is the conventional cutoff used in the
+# calibration audit notes.
+ADEQUACY_RHO_R_THRESHOLD: float = 0.3
 
 
 # ------------------------------------------------------------------
@@ -137,17 +155,50 @@ class EnsembleConfig:
 
 @dataclass
 class SeedResult:
-    """Result from a single seed run."""
+    """Result from a single seed run.
+
+    Attributes
+    ----------
+    seed : int
+        Per-seed reproducibility seed (also passed to
+        ``JCPINNTrainer``).
+    seed_index : int
+        1-based index of this seed within the ensemble.
+    label : str
+        Human-readable run label (``"seed_01"`` style or per
+        ``EnsembleConfig.labels``).
+    training_result : TrainingResult
+        Output of :meth:`JCPINNTrainer.train` — trained network +
+        JC layer + convergence metadata.
+    assessment : AssessmentResult
+        Output of :meth:`ModelAssessor.assess` — per-test fit-quality
+        + JC adequacy + aggregate summary.
+    uncertainty : UncertaintyResult
+        Output of :meth:`HessianUncertainty.compute` — SE +
+        covariance/correlation matrices + identifiability flag.
+    output_dir : Path
+        Per-seed output directory; contains ``logs/``,
+        ``assessment/``, ``surfaces/`` plus the seed's TTL + JSON.
+    activity_id : str
+        Per-seed calibration-activity URI fragment
+        (``"CALIB_{material}_s{index}"``).
+    card_id : str
+        Per-seed parameter-card URI fragment
+        (``"PARAM_{material}_s{index}"``).
+    elapsed_seconds : float, default 0.0
+        Wall-clock seconds for this seed's full pipeline (train +
+        assess + uncertainty + surfaces + TTL/JSON).
+    """
 
     seed: int
-    seed_index: int           # 1-based
-    label: str                # human-readable run label
-    training_result: object   # TrainingResult
-    assessment: dict          # from ModelAssessor.assess()
-    uncertainty: dict         # from HessianUncertainty.compute()
+    seed_index: int                          # 1-based
+    label: str                               # human-readable run label
+    training_result: "TrainingResult"
+    assessment: "AssessmentResult"
+    uncertainty: "UncertaintyResult"
     output_dir: Path
-    activity_id: str          # "CALIB_{material}_s{index}"
-    card_id: str              # "PARAM_{material}_s{index}"
+    activity_id: str                         # "CALIB_{material}_s{index}"
+    card_id: str                             # "PARAM_{material}_s{index}"
     elapsed_seconds: float = 0.0
 
 
@@ -175,18 +226,48 @@ class EnsembleResult:
 class EnsembleRunner:
     """Orchestrates N-seed ensemble training and aggregation.
 
-    Args:
-        dataset: CalibrationDataset from the loader.
-        config: EnsembleConfig.
-        output_dir: Root output directory for ensemble.
-        ontology_manager: Optional OntologyManager for TTL writing.
-        device: Torch device string.
+    Parameters
+    ----------
+    dataset : CalibrationDataset
+        Output of :class:`CalibrationExperimentLoader`; consumed by
+        every per-seed pipeline stage (trainer / assessor /
+        uncertainty / surfaces) plus the ensemble aggregation.
+    config : EnsembleConfig
+        Ensemble configuration — seeds, training-config base, optional
+        sweep overrides, labels.
+    output_dir : Path or str
+        Root directory for the ensemble run; per-seed dirs land
+        under ``output_dir / <label>/`` and the ensemble-level
+        outputs under ``output_dir / ensemble_summary/``.
+    ontology_manager : OntologyManager or None, default None
+        Optional :class:`OntologyManager` for TTL writing.  Required
+        by the TTL writers (``CalibrationTTLWriter`` +
+        ``EnsembleTTLWriter``); if ``None``, TTL emission paths will
+        raise downstream.
+    device : str, default "cpu"
+        Torch device identifier passed through to every per-seed
+        trainer + assessor.
+    stop_event : threading.Event or None, default None
+        Optional cancellation hook.  Polled between seeds in
+        :meth:`_run_sequential` and propagated into each per-seed
+        :class:`JCPINNTrainer` for between-epoch cancellation.
+    on_seed_start : Callable[[int, int, Path], None] or None, default None
+        Optional GUI-progress callback invoked before each seed is
+        trained.  Receives ``(seed_index, n_seeds, csv_path)`` where
+        ``csv_path`` is the about-to-be-created
+        ``logs/epoch_metrics.csv`` for that seed's live CSV-watch.
     """
 
-    def __init__(self, dataset, config: EnsembleConfig, output_dir,
-                 ontology_manager=None, device="cpu",
-                 stop_event: threading.Event | None = None,
-                 on_seed_start: Callable[[int, int, Path], None] | None = None):
+    def __init__(
+        self,
+        dataset: "CalibrationDataset",
+        config: EnsembleConfig,
+        output_dir: Path | str,
+        ontology_manager: "OntologyManager | None" = None,
+        device: str = "cpu",
+        stop_event: threading.Event | None = None,
+        on_seed_start: Callable[[int, int, Path], None] | None = None,
+    ) -> None:
         self.dataset = dataset
         self.config = config
         self.output_dir = Path(output_dir)
@@ -206,11 +287,21 @@ class EnsembleRunner:
     def run(self) -> EnsembleResult:
         """Run all seeds sequentially and aggregate.
 
-        Returns:
-            EnsembleResult with consensus parameters and quality metrics.
+        Returns
+        -------
+        EnsembleResult
+            Consensus parameters + quality metrics (param_spread,
+            surface_uncertainty, adequacy_concordance) +
+            median-seed index.
 
-        Raises:
-            RuntimeError: If fewer than 3 seeds succeed.
+        Raises
+        ------
+        RuntimeError
+            If fewer than 3 seeds succeed.  The ensemble parameter
+            card's median ± IQR aggregation is statistically
+            meaningless below 3 surviving seeds — better to fail
+            loudly than to produce a misleading "ensemble" card from
+            1-2 results.
         """
         seed_results, failed_seeds = self._run_sequential()
 
@@ -220,11 +311,12 @@ class EnsembleRunner:
                 f"(minimum 3 required). Failed: {failed_seeds}"
             )
 
-        # Aggregate
-        ensemble_result = self._aggregate(seed_results)
+        # Aggregate (grid data flows through the return tuple rather
+        # than via instance state — see _aggregate docstring).
+        ensemble_result, surface_grid_data = self._aggregate(seed_results)
 
         # Write ensemble-level outputs
-        self._write_ensemble_outputs(ensemble_result)
+        self._write_ensemble_outputs(ensemble_result, surface_grid_data)
 
         logger.info(
             f"Ensemble complete: {len(seed_results)}/{len(self.config.seeds)} seeds, "
@@ -233,8 +325,18 @@ class EnsembleRunner:
         )
         return ensemble_result
 
-    def _run_sequential(self):
-        """Run all configurations one at a time."""
+    def _run_sequential(
+        self,
+    ) -> tuple[list[SeedResult], list[tuple[int, str]]]:
+        """Run all configurations one at a time.
+
+        Returns
+        -------
+        tuple[list[SeedResult], list[tuple[int, str]]]
+            ``(seed_results, failed_seeds)`` — successful runs and a
+            list of ``(seed, error_message)`` tuples for the seeds
+            that raised.
+        """
         from dataclasses import replace as dc_replace
 
         seed_results = []
@@ -286,9 +388,13 @@ class EnsembleRunner:
     # Single seed
     # ------------------------------------------------------------------
 
-    def _run_single_seed(self, seed: int, seed_index: int,
-                         training_config: TrainingConfig = None,
-                         label: str = None) -> SeedResult:
+    def _run_single_seed(
+        self,
+        seed: int,
+        seed_index: int,
+        training_config: TrainingConfig | None = None,
+        label: str | None = None,
+    ) -> SeedResult:
         """Train, assess, and write outputs for one run."""
         import torch
         from ..core.training import JCPINNTrainer
@@ -437,13 +543,25 @@ class EnsembleRunner:
     # Aggregation
     # ------------------------------------------------------------------
 
-    def _aggregate(self, seed_results: list[SeedResult]) -> EnsembleResult:
+    def _aggregate(
+        self, seed_results: list[SeedResult],
+    ) -> tuple[EnsembleResult, list[dict[str, float]]]:
         """Compute consensus parameters and quality metrics across seeds.
 
         Median + IQR + median-seed-index delegate to
         :func:`_aggregation.aggregate_jc_params`; the param-spread
         (max coefficient of variation), surface uncertainty, and
         adequacy concordance are computed locally.
+
+        Returns
+        -------
+        tuple[EnsembleResult, list[dict[str, float]]]
+            ``(ensemble_result, surface_grid_data)`` — the consensus
+            dataclass plus the per-point surface-uncertainty grid
+            data (consumed by :meth:`_write_surface_uncertainty_csv`).
+            The grid data is returned alongside rather than stashed
+            on ``self`` so the aggregation pipeline stays free of
+            hidden state.
         """
         # Per-parameter median + IQR + median-seed selection
         # (shared helper consumed by both runner and predictor)
@@ -462,8 +580,11 @@ class EnsembleRunner:
         # Consensus SE from median seed
         consensus_se = seed_results[median_seed_index].uncertainty["standard_errors"]
 
-        # Surface uncertainty
-        surface_uncertainty, self._surface_grid_data = self._compute_surface_uncertainty(seed_results)
+        # Surface uncertainty — grid data flows back through the
+        # return value rather than via ``self._surface_grid_data``
+        # (the previous hidden-state coupling between _aggregate and
+        # _write_surface_uncertainty_csv).
+        surface_uncertainty, surface_grid_data = self._compute_surface_uncertainty(seed_results)
 
         # Adequacy concordance
         adequacy_concordance = self._compute_adequacy_concordance(seed_results)
@@ -472,26 +593,46 @@ class EnsembleRunner:
         activity_id = f"ENSEMBLE_{self._mat_name}"
         card_id = f"EPARAMS_{self._mat_name}"
 
-        return EnsembleResult(
-            seed_results=seed_results,
-            consensus_params=consensus_params,
-            consensus_se=consensus_se,
-            param_iqr=param_iqr,
-            param_spread=param_spread,
-            surface_uncertainty=surface_uncertainty,
-            adequacy_concordance=adequacy_concordance,
-            median_seed_index=median_seed_index,
-            output_dir=self.output_dir,
-            activity_id=activity_id,
-            card_id=card_id,
+        return (
+            EnsembleResult(
+                seed_results=seed_results,
+                consensus_params=consensus_params,
+                consensus_se=consensus_se,
+                param_iqr=param_iqr,
+                param_spread=param_spread,
+                surface_uncertainty=surface_uncertainty,
+                adequacy_concordance=adequacy_concordance,
+                median_seed_index=median_seed_index,
+                output_dir=self.output_dir,
+                activity_id=activity_id,
+                card_id=card_id,
+            ),
+            surface_grid_data,
         )
 
-    def _compute_surface_uncertainty(self, seed_results: list[SeedResult]):
-        """Compute median IQR of sigma_hat across seeds on a 50x20 grid at T*=0.
+    def _compute_surface_uncertainty(
+        self, seed_results: list[SeedResult],
+    ) -> tuple[float, list[dict[str, float]]]:
+        """Compute median IQR of sigma_hat across seeds on a 50×20 grid at T*=0.
 
-        Returns:
-            Tuple of (median_iqr: float, grid_data: list of dicts) where
-            grid_data has keys eps, edot, sigma_median, sigma_iqr per point.
+        Returns
+        -------
+        tuple[float, list[dict[str, float]]]
+            ``(median_iqr, grid_data)`` — the scalar
+            ``SurfaceUncertainty`` DQV metric (median over the grid)
+            and the per-point grid data (one dict per
+            ``(ε, ε̇)`` point with keys ``eps``, ``edot``,
+            ``sigma_median``, ``sigma_iqr``).
+
+        Notes
+        -----
+        Overlaps :meth:`SurfaceGenerator.generate_residual_surface`'s
+        grid construction (Tier-C H, deferred — see
+        ``project_jcpinn_doc_pass_plan.md``'s parking lot).  The two
+        diagnostics differ in their aggregation semantics: this
+        method takes IQR across seeds at each grid point, while
+        :meth:`SurfaceGenerator.generate_residual_surface` takes
+        ``σ_NN − σ_JC`` within a single seed.
         """
         import torch
 
@@ -545,7 +686,13 @@ class EnsembleRunner:
 
     @staticmethod
     def _compute_adequacy_concordance(seed_results: list[SeedResult]) -> float:
-        """Fraction of seeds that agree on adequacy (median rho_r < 0.3)."""
+        """Fraction of seeds agreeing on adequacy.
+
+        A seed is "adequate" when its median per-test ``|rho_r|`` is
+        below :data:`ADEQUACY_RHO_R_THRESHOLD` (default 0.3).  Empty
+        ``per_test`` or missing ``rho_r`` values count as adequate so
+        a partial-data seed doesn't suppress concordance.
+        """
         n_adequate = 0
         for sr in seed_results:
             per_test = sr.assessment.get("per_test", [])
@@ -553,7 +700,7 @@ class EnsembleRunner:
                 rho_r_values = [t["rho_r"] for t in per_test if t.get("rho_r") is not None]
                 if rho_r_values:
                     median_rho_r = float(np.median(np.abs(rho_r_values)))
-                    if median_rho_r < 0.3:
+                    if median_rho_r < ADEQUACY_RHO_R_THRESHOLD:
                         n_adequate += 1
                 else:
                     n_adequate += 1  # no data = assume adequate
@@ -566,18 +713,22 @@ class EnsembleRunner:
     # Output writing
     # ------------------------------------------------------------------
 
-    def _write_ensemble_outputs(self, result: EnsembleResult):
+    def _write_ensemble_outputs(
+        self,
+        result: EnsembleResult,
+        surface_grid_data: list[dict[str, float]],
+    ) -> None:
         """Write ensemble-level CSV, TTL, and JSON outputs."""
         summary_dir = self.output_dir / "ensemble_summary"
         summary_dir.mkdir(parents=True, exist_ok=True)
 
         self._write_param_spread_csv(result, summary_dir)
-        self._write_surface_uncertainty_csv(result, summary_dir)
+        self._write_surface_uncertainty_csv(surface_grid_data, summary_dir)
         self._write_adequacy_concordance_csv(result, summary_dir)
         self._write_ensemble_ttl(result, summary_dir)
         self._write_ensemble_json(result)
 
-    def _write_param_spread_csv(self, result: EnsembleResult, summary_dir: Path):
+    def _write_param_spread_csv(self, result: EnsembleResult, summary_dir: Path) -> None:
         """param_spread.csv: param, median, iqr, cv, s1..sN."""
         path = summary_dir / "param_spread.csv"
 
@@ -602,17 +753,24 @@ class EnsembleRunner:
                 row.extend(vals)
                 writer.writerow(row)
 
-    def _write_surface_uncertainty_csv(self, result: EnsembleResult, summary_dir: Path):
-        """surface_uncertainty.csv: per-grid-point sigma median and IQR."""
+    @staticmethod
+    def _write_surface_uncertainty_csv(
+        surface_grid_data: list[dict[str, float]],
+        summary_dir: Path,
+    ) -> None:
+        """``surface_uncertainty.csv``: per-grid-point sigma median + IQR."""
         path = summary_dir / "surface_uncertainty.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["eps", "edot", "sigma_median", "sigma_iqr"])
-            for row in self._surface_grid_data:
+            for row in surface_grid_data:
                 writer.writerow([row["eps"], row["edot"], row["sigma_median"], row["sigma_iqr"]])
 
-    def _write_adequacy_concordance_csv(self, result: EnsembleResult, summary_dir: Path):
-        """adequacy_concordance.csv: seed, rho_r_median, adequate."""
+    @staticmethod
+    def _write_adequacy_concordance_csv(
+        result: EnsembleResult, summary_dir: Path,
+    ) -> None:
+        """``adequacy_concordance.csv``: seed, rho_r_median, adequate."""
         path = summary_dir / "adequacy_concordance.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
@@ -624,10 +782,10 @@ class EnsembleRunner:
                     median_rho_r = float(np.median(np.abs(rho_r_values)))
                 else:
                     median_rho_r = 0.0
-                adequate = median_rho_r < 0.3
+                adequate = median_rho_r < ADEQUACY_RHO_R_THRESHOLD
                 writer.writerow([sr.seed, median_rho_r, adequate])
 
-    def _write_ensemble_ttl(self, result: EnsembleResult, summary_dir: Path):
+    def _write_ensemble_ttl(self, result: EnsembleResult, summary_dir: Path) -> None:
         """Write ensemble activity + ensemble parameter card TTL."""
         from ..io.ensemble_writer import EnsembleTTLWriter
 
@@ -675,7 +833,7 @@ class EnsembleRunner:
             "applicability": self._build_applicability(),
         }, summary_dir / "ensemble_card.ttl")
 
-    def _write_ensemble_json(self, result: EnsembleResult):
+    def _write_ensemble_json(self, result: EnsembleResult) -> None:
         """Write ensemble-level training_card.json."""
         from ..io.json_writer import TrainingCardWriter
 
@@ -741,7 +899,7 @@ class EnsembleRunner:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def print_comparison(result: 'EnsembleResult'):
+    def print_comparison(result: 'EnsembleResult') -> None:
         """Print a comparison table of all runs (useful for sweep mode)."""
         if not result.seed_results:
             print("No results to compare.")

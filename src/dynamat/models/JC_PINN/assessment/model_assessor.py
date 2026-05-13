@@ -57,6 +57,8 @@ from typing import TYPE_CHECKING, TypedDict
 import numpy as np
 import torch
 
+from .._elastic import elastic_cap_array
+
 if TYPE_CHECKING:
     from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
     from dynamat.models.JC_PINN.core.network import SeparableNetwork
@@ -205,11 +207,10 @@ class ModelAssessor:
             sigma_nn = self.network(eps, edot, Ts).cpu().numpy()
             sigma_jc = self.jc_layer(eps, edot, Ts).cpu().numpy()
 
-            # Elastic cap: σ = min(E·ε, σ_model)
-            if self.E_mpa is not None:
-                elastic = self.E_mpa * np.maximum(test.strain, 0.0)
-                sigma_nn = np.minimum(elastic, sigma_nn)
-                sigma_jc = np.minimum(elastic, sigma_jc)
+            # Elastic cap via the shared helper (single source of
+            # truth for the σ = min(E·ε, σ_model) rule across JC-PINN).
+            sigma_nn = elastic_cap_array(sigma_nn, test.strain, self.E_mpa)
+            sigma_jc = elastic_cap_array(sigma_jc, test.strain, self.E_mpa)
 
             # Apply assessment window (science window from DQV, or loading window)
             a_start = getattr(test, "assessment_start", 0)

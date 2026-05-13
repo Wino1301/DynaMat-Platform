@@ -51,6 +51,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from .._elastic import elastic_cap, elastic_cap_array
+
 if TYPE_CHECKING:
     from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
     from dynamat.models.JC_PINN.core.network import SeparableNetwork
@@ -156,12 +158,6 @@ class SurfaceGenerator:
         if tests is not None:
             self.generate_trajectory_predictions(tests)
 
-    def _elastic_cap(self, eps: float, sigma_model: float) -> float:
-        """Apply elastic cap: ``σ = min(E·max(ε, 0), σ_model)``."""
-        if self.E_mpa is not None:
-            return min(self.E_mpa * max(eps, 0.0), sigma_model)
-        return sigma_model
-
     @torch.no_grad()
     def generate_sigma_vs_eps(
         self,
@@ -189,11 +185,9 @@ class SurfaceGenerator:
         sigma_nn_all = self.network(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
         sigma_jc_all = self.jc_layer(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
 
-        # Apply elastic cap
-        if self.E_mpa is not None:
-            elastic_limit = self.E_mpa * np.maximum(eps_grid, 0.0)
-            sigma_nn_all = np.minimum(elastic_limit, sigma_nn_all)
-            sigma_jc_all = np.minimum(elastic_limit, sigma_jc_all)
+        # Apply elastic cap via the shared helper.
+        sigma_nn_all = elastic_cap_array(sigma_nn_all, eps_grid, self.E_mpa)
+        sigma_jc_all = elastic_cap_array(sigma_jc_all, eps_grid, self.E_mpa)
 
         path = self.output_dir / "sigma_vs_eps.csv"
         with open(path, "w", newline="") as f:
@@ -231,12 +225,11 @@ class SurfaceGenerator:
         sigma_nn_all = self.network(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
         sigma_jc_all = self.jc_layer(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
 
-        # Elastic cap (broadcast across the rate axis — limit is
-        # ε-only, identical across the n_edot rows).
-        if self.E_mpa is not None:
-            elastic_limit = self.E_mpa * np.maximum(strain_grid, 0.0)
-            sigma_nn_all = np.minimum(elastic_limit, sigma_nn_all)
-            sigma_jc_all = np.minimum(elastic_limit, sigma_jc_all)
+        # Elastic cap via the shared helper.  Broadcast is along
+        # the rate axis — the cap is ε-only, identical across the
+        # n_edot rows.
+        sigma_nn_all = elastic_cap_array(sigma_nn_all, strain_grid, self.E_mpa)
+        sigma_jc_all = elastic_cap_array(sigma_jc_all, strain_grid, self.E_mpa)
 
         path = self.output_dir / "sigma_vs_edot.csv"
         with open(path, "w", newline="") as f:
@@ -276,14 +269,13 @@ class SurfaceGenerator:
         sigma_nn_flat = self.network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
         sigma_jc_flat = self.jc_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
 
-        # Elastic cap on both surfaces before the residual.  Without
-        # this, the residual at low ε would track ``E·ε − σ_JC`` (a
-        # purely elastic over-prediction artefact); capping gives a
-        # genuine post-yield NN-vs-JC disagreement signal.
-        if self.E_mpa is not None:
-            elastic_limit = self.E_mpa * np.maximum(eps_grid.ravel(), 0.0)
-            sigma_nn_flat = np.minimum(elastic_limit, sigma_nn_flat)
-            sigma_jc_flat = np.minimum(elastic_limit, sigma_jc_flat)
+        # Elastic cap on both surfaces before the residual (shared
+        # helper).  Without this, the residual at low ε would track
+        # ``E·ε − σ_JC`` (a purely elastic over-prediction artefact);
+        # capping gives a genuine post-yield NN-vs-JC disagreement
+        # signal.
+        sigma_nn_flat = elastic_cap_array(sigma_nn_flat, eps_grid.ravel(), self.E_mpa)
+        sigma_jc_flat = elastic_cap_array(sigma_jc_flat, eps_grid.ravel(), self.E_mpa)
 
         path = self.output_dir / "residual_surface.csv"
         with open(path, "w", newline="") as f:
@@ -406,8 +398,8 @@ class SurfaceGenerator:
                     writer.writerow([
                         test.test_id, e, test.strain_rate[j],
                         test.T_star[j], test.stress[j],
-                        self._elastic_cap(e, float(sigma_nn_raw[j])),
-                        self._elastic_cap(e, float(sigma_jc_raw[j])),
+                        elastic_cap(float(sigma_nn_raw[j]), e, self.E_mpa),
+                        elastic_cap(float(sigma_jc_raw[j]), e, self.E_mpa),
                         test.w_point[j],
                     ])
 
