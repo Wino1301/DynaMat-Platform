@@ -68,7 +68,7 @@ Related Modules
   :func:`create_quantity_value` for QV BNode creation.
 - :mod:`dynamat.ontology.core.namespace_manager` — namespace
   resolution + ``setup_graph_namespaces`` for prefix binding.
-- :mod:`dynamat.models.JC_PINN.io.ensemble_writer` — sister writer
+- :mod:`dynamat.models.calibration_io.ensemble_writer` — sister writer
   for the ensemble-level TTL artifacts; reuses
   :data:`JC_PARAM_MAP` and the ``_uri`` / ``_jc_param_qv`` patterns.
 - :mod:`dynamat.models.JC_PINN.ensemble.runner` — primary consumer

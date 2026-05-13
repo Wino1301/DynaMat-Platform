@@ -29,11 +29,11 @@ The `__init__.py` is a lazy-import facade matching the root JC-PINN pattern: `Tr
 
 ## Ontology Terms Used
 
-**None directly read or written by this package.**  All ontology coupling lives one layer up in `JC_PINN/io/`.
+**None directly read or written by this package.**  All ontology coupling lives in the sibling package [`models.calibration_io`](../../calibration_io/README.md), shared with `models.JC_fit`.
 
 Downstream serialization writes:
 
-- `dyn:PINNHyperparameterConfig` — every field of `TrainingConfig` is mapped to a property on a `dyn:PINNHyperparameterConfig` BNode by `io.ttl_writer`; the mapping is the ontology's `gui:hasFieldName` annotations, picked up at write time.
+- `dyn:PINNHyperparameterConfig` — every field of `TrainingConfig` is mapped to a property on a `dyn:PINNHyperparameterConfig` BNode by `calibration_io.ttl_writer`; the mapping is the ontology's `gui:hasFieldName` annotations, picked up at write time.
 - `dyn:JCParameter` family — final bounded θ values are emitted as `qudt:QuantityValue` BNodes (`dyn:hasParamA`, `dyn:hasParamB`, `dyn:hasParamN`, `dyn:hasParamC`, `dyn:hasParamM`).
 - `dyn:AnalysisFile` — the four CSV log files produced by `TrainingLogger` (`epoch_metrics.csv`, `gradient_norms.csv`, `per_layer_gradient_norms.csv`, `network_health.csv`) plus checkpoints from `training._save_checkpoint` are referenced via `dyn:hasFilePath` triples on `dyn:AnalysisFile` individuals.
 - `qudt:QuantityValue` — pattern used by every measurement output (parameter values, parameter uncertainties from `assessment.uncertainty`).
@@ -131,8 +131,8 @@ For multi-seed ensemble runs see `dynamat.models.JC_PINN.ensemble.runner.Ensembl
 - `dynamat.models.JC_PINN.forward.solver` — uses the loaded network inside the scipy ODE RHS.
 - `dynamat.models.JC_PINN.ensemble.runner` — instantiates `JCPINNTrainer` per seed; uses `TrainingConfig` + the `on_seed_start` callback for cancellation.
 - `dynamat.models.JC_PINN.ensemble.predictor` — uses `TrainingConfig` to materialise per-seed networks for pointwise-median forward prediction.
-- `dynamat.models.JC_PINN.io.ttl_writer` — serializes `TrainingConfig` + `TrainingResult.jc_params` to TTL.
-- `dynamat.models.JC_PINN.io.json_writer` — serializes the same data into the training-card JSON.
+- `dynamat.models.calibration_io.ttl_writer` — serializes `TrainingConfig` + `TrainingResult.jc_params` to TTL.
+- `dynamat.models.calibration_io.json_writer` — serializes the same data into the training-card JSON.
 - `dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker` — GUI worker driving the trainer with a `threading.Event` + `on_seed_start` callback.
 
 ## Notes / Gotchas
@@ -144,7 +144,7 @@ For multi-seed ensemble runs see `dynamat.models.JC_PINN.ensemble.runner.Ensembl
 - **`on_seed_start` callback (ensemble path).**  The ensemble runner injects an `on_seed_start(seed_idx)` hook before each per-seed trainer is constructed.  Replaces the previous `instrumented_run_seed` monkey-patch.  Internal to `EnsembleRunner.run`; trainer users never see it.
 - **`epoch_metrics.csv` carries every metric the trainer emits, including the Phase-2-onward off-trajectory and soft-wall columns.**  `lambda_phys_off`, `lambda_bound`, `EMA_phys_off`, `EMA_bound`, `L_phys_off_{raw,norm}`, `L_bound_{raw,norm}`, `RMSE_PHYS_OFF` are all present in `EPOCH_COLS` and reach disk every log epoch.  Phase 1 rows carry `0.0` for those columns (the trainer initialises the underlying loss tensors to zero before the lambda ramps activate); consumers should filter on `phase >= 2` rather than treating zero values as missing.
 - **Per-layer gradient norms use long format (`per_layer_gradient_norms.csv`).**  One row per `(epoch, sub_network, layer)` triple — schema scales to any `branch_dims` / `coupling_dims` shape without column drift.  `gradient_norms.csv` keeps the wide-format aggregate columns only (`grad_phi_total`, `grad_delta_total`, per-loss diagnostics).
-- **Adding a new `TrainingConfig` field requires two updates.**  The dataclass + the ontology TTL (declare the `dyn:has*` property under `dyn:PINNHyperparameterConfig` with `gui:hasFieldName "<TrainingConfig field>"` and an `rdfs:range` of the appropriate XSD type, plus the matching SHACL shape entry).  The writer reads both from the ontology at write time — no code edit unless the new field needs non-default value coercion, in which case add a `_CONVERTER_OVERRIDES` entry in `io.ttl_writer.py` keyed by ontology property local name.
+- **Adding a new `TrainingConfig` field requires two updates.**  The dataclass + the ontology TTL (declare the `dyn:has*` property under `dyn:PINNHyperparameterConfig` with `gui:hasFieldName "<TrainingConfig field>"` and an `rdfs:range` of the appropriate XSD type, plus the matching SHACL shape entry).  The writer reads both from the ontology at write time — no code edit unless the new field needs non-default value coercion, in which case add a `_CONVERTER_OVERRIDES` entry in `calibration_io.ttl_writer.py` keyed by ontology property local name.
 - **`sigmoid_corridor` is the single source of truth for "where δ should live."**  Same `(low, high)` tuple feeds both `compute_bound_penalty` (penalty activates outside the corridor) and `JCPINNTrainer._check_convergence` (convergence refused outside the corridor).  Default `(0.10, 0.90)`; widen toward `(0.05, 0.95)` if you want the optimiser to settle nearer physical bounds, narrow toward `(0.20, 0.80)` for a more aggressive midpoint bias.
 - **Three JC init modes** (selected at `JCParameterLayer.__init__` / `JCPINNTrainer.__init__`): midpoint (default — `δ=0`), random within bounds (`cfg.random_jc_init=True`, per-seed deterministic via the trainer's `torch.manual_seed`), or warm-start (`init_params={"A": ..., ...}` kwarg on `JCPINNTrainer`; partial dicts allowed, missing keys fall back to midpoint).  Random init + warm-start are mutually exclusive — passing both raises `ValueError`.  All three modes preserve the legacy default behaviour when neither opt-in is requested.
 - **`compute_bound_penalty(delta, ...)` takes a tensor, not the JC layer.**  Generic sigmoid-bounded parameter penalty — the trainer threads `self.jc_layer.delta` in, but the loss primitive doesn't depend on the layer class.  Symmetric with the other three loss primitives (all take plain tensors).
@@ -160,6 +160,6 @@ For multi-seed ensemble runs see `dynamat.models.JC_PINN.ensemble.runner.Ensembl
 - `src/dynamat/models/JC_PINN/assessment/` — consumes `TrainingResult` for residuals, Hessian SE, surface CSVs.
 - `src/dynamat/models/JC_PINN/forward/` — reconstructs trained models from checkpoints; runs the constitutive + SHPB ODEs.
 - `src/dynamat/models/JC_PINN/ensemble/` — multi-seed wrapper + pointwise-median predictor.
-- `src/dynamat/models/JC_PINN/io/` — TTL + JSON + ensemble TTL writers (the ontology-coupled layer above `core`).
+- `src/dynamat/models/calibration_io/` — TTL + JSON + ensemble TTL writers (the ontology-coupled layer above `core`).
 - `improvements/JC-PINN.md` — design doc; the curriculum, loss formulation, and architectural choices encoded here are derived from there.
 - `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the JC-PINN doc pass this README is part of.

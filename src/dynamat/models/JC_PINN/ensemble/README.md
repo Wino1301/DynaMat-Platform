@@ -36,7 +36,7 @@ Multi-seed training orchestration + prediction aggregation for JC-PINN — produ
 
 ## Ontology Terms Used
 
-**Direct writes** flow through `io.ttl_writer` / `io.ensemble_writer` (see those modules for the full inventory).  The ensemble subpackage assembles the input dicts for the writers; key URIs emitted by the pipeline:
+**Direct writes** flow through `calibration_io.ttl_writer` / `calibration_io.ensemble_writer` (see those modules for the full inventory).  The ensemble subpackage assembles the input dicts for the writers; key URIs emitted by the pipeline:
 
 - **`dyn:JCCalibrationActivity`** — one per seed; produced by `_run_single_seed` step 5.
 - **`dyn:EnsembleCalibrationActivity`** — one per ensemble; aggregates all seed activity URIs via `prov:hadMember`.
@@ -122,7 +122,7 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 - `dynamat.models.JC_PINN.core.training.JCPINNTrainer` — per-seed trainer (lazy import inside `_run_single_seed`).
 - `dynamat.models.JC_PINN.assessment.{ModelAssessor, HessianUncertainty, SurfaceGenerator}` — per-seed assessment + uncertainty + surfaces (lazy).
 - `dynamat.models.JC_PINN.forward.{load_constitutive_model, constitutive_predict, material_from_dataset}` — predictor inference path (lazy).
-- `dynamat.models.JC_PINN.io.{ttl_writer, ensemble_writer, json_writer}` — RDF + JSON output writers (lazy).
+- `dynamat.models.calibration_io.{ttl_writer, ensemble_writer, json_writer}` — RDF + JSON output writers (lazy).
 - `dynamat.ontology.OntologyManager` — type-only via `TYPE_CHECKING`; required at runtime when the runner's TTL-writing path fires.
 
 **Downstream** (imported by):
@@ -150,7 +150,7 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 - `src/dynamat/models/JC_PINN/core/` — supplies the trainer + per-seed `TrainingResult`.
 - `src/dynamat/models/JC_PINN/assessment/` — supplies the per-seed assessor + uncertainty + surface generators.
 - `src/dynamat/models/JC_PINN/forward/` — supplies the checkpoint loader + `constitutive_predict` (predictor's Mode 2 driver).
-- `src/dynamat/models/JC_PINN/io/` — RDF + JSON writers consumed by `EnsembleRunner._run_single_seed` + `_write_ensemble_outputs`.
+- `src/dynamat/models/calibration_io/` — RDF + JSON writers consumed by `EnsembleRunner._run_single_seed` + `_write_ensemble_outputs`.
 - `notebooks/JC-PINN/JC_PINN_Ensemble.ipynb` — training-mode walk-through.
 - `notebooks/JC-PINN/JC_PINN_Evaluation.ipynb` — inference-mode walk-through (via `EnsemblePredictor`).
 - `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the doc pass this README closes the ensemble leg of.

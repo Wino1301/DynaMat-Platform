@@ -30,7 +30,7 @@ None directly — outputs are CSV artifacts referenced as
 fit-quality metrics produced here populate
 :class:`dqv:QualityMeasurement` blank nodes attached to the
 :class:`dyn:JCParameterCard` by
-:mod:`dynamat.models.JC_PINN.io.ttl_writer`.
+:mod:`dynamat.models.calibration_io.ttl_writer`.
 
 Related Modules
 ---------------

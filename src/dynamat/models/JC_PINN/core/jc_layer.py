@@ -25,7 +25,7 @@ None directly — the bounds-individual URI lives upstream on
 :class:`CalibrationDataset.jc_bounds`; this layer only consumes the
 already-resolved ``(min, max)`` floats.  Trained δ values are
 serialized as :class:`qudt:QuantityValue` BNodes by
-:mod:`dynamat.models.JC_PINN.io.ttl_writer` after training.
+:mod:`dynamat.models.calibration_io.ttl_writer` after training.
 
 Related Modules
 ---------------

@@ -14,7 +14,8 @@ The package is organised into five subpackages plus one leaf helper:
 | **`assessment/`** | Post-training diagnostics: per-test fit + JC adequacy, Hessian-based parameter SE + identifiability, constitutive surface CSVs | [`assessment/README.md`](assessment/README.md) |
 | **`forward/`** | Forward prediction: checkpoint loading, Level 1 constitutive ODE, Level 2 SHPB ODE with incident/reflected/transmitted pulses | [`forward/README.md`](forward/README.md) |
 | **`ensemble/`** | Multi-seed orchestration (training-mode runner) + multi-checkpoint inference (aggregate trajectory + MAT_224 prediction) | [`ensemble/README.md`](ensemble/README.md) |
-| **`io/`** | RDF (TTL) + JSON persistence — per-seed and ensemble-level `dyn:JCCalibrationActivity` / `dyn:JCParameterCard` writers + JSON reproducibility-card sibling | [`io/README.md`](io/README.md) |
+
+RDF (TTL) + JSON persistence for per-seed and ensemble-level `dyn:JCCalibrationActivity` / `dyn:JCParameterCard` artefacts now lives in the sibling package [`models.calibration_io`](../calibration_io/README.md) (Decision 6 of the doc pass) so the schema is shared with `models.JC_fit` rather than owned by JC-PINN.  This package's root `__init__` still re-exports the calibration-side writers eagerly for caller convenience.
 
 Plus **`_elastic.py`** — a leaf helper module owning the `σ = min(E·max(ε, 0), σ_model)` elastic-cap rule.  Two pure-function helpers (scalar `elastic_cap` + vectorised `elastic_cap_array`); consumed by `forward.solver`, `assessment.model_assessor`, `assessment.surfaces`, and `ensemble.predictor`.  Torch-free, no imports back into JC-PINN — lift-able to `models/_elastic.py` if a future material-model subpackage (e.g. JC_fit) needs the same rule.
 
@@ -37,7 +38,7 @@ The package is consumed in two modes:
 
 ## Ontology Terms Used
 
-The package is the source of truth for the JC-PINN ontology coupling.  Direct writes happen through the `io.ttl_writer` / `io.ensemble_writer` modules; `core.config.TrainingConfig` shadows the field set serialised by those writers via the `gui:hasFieldName` annotation on each `dyn:PINNHyperparameterConfig` property (resolved at write time by `CalibrationTTLWriter._load_pinn_hyperparameter_schema`).
+The package is the source of truth for the JC-PINN ontology coupling.  Direct writes happen through the `calibration_io.ttl_writer` / `calibration_io.ensemble_writer` modules; `core.config.TrainingConfig` shadows the field set serialised by those writers via the `gui:hasFieldName` annotation on each `dyn:PINNHyperparameterConfig` property (resolved at write time by `CalibrationTTLWriter._load_pinn_hyperparameter_schema`).
 
 **Classes**:
 - `dyn:JCCalibrationActivity` — per-seed PROV-O activity.
@@ -192,12 +193,12 @@ See `gui.widgets.analysis.strength_model_calibration.workers.training_worker` fo
 - `rdflib` — TTL serialisation.
 - `dynamat.ontology.OntologyManager` — required by both TTL writers.
 - `dynamat.ontology.qudt.QUDTConverter` — MPa↔Pa boundary resolver in `forward.solver`.
-- `dynamat.gui.parsers.rdf_core.create_quantity_value` — canonical platform QV BNode builder consumed by `io.ttl_writer._jc_param_qv`.
+- `dynamat.gui.parsers.rdf_core.create_quantity_value` — canonical platform QV BNode builder consumed by `calibration_io.ttl_writer._jc_param_qv`.
 - `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — input dataclass.
 
 **Downstream** (imported by):
 - `dynamat.gui.widgets.analysis.strength_model_calibration` — calibration wizard pages + GUI worker.
-- `dynamat.models.JC_fit.writer` — sibling-package consumer of the TTL + JSON writers (Decision 6, deferred — JC_fit treats these writers as the shared calibration RDF schema).
+- `dynamat.models.JC_fit.writer` — sibling-package consumer of the TTL + JSON writers in `dynamat.models.calibration_io` (Decision 6, closed — `calibration_io` is the shared schema source of truth).
 - Notebooks under `notebooks/JC-PINN/` — `JC_PINN_Calibration.ipynb` (single-seed), `JC_PINN_Ensemble.ipynb` (multi-seed), `JC_PINN_Evaluation.ipynb` (multi-checkpoint inference).
 
 ## Notes / Gotchas
@@ -228,7 +229,7 @@ The doc-pass plan deliberately deferred these — they're not "wontfix" but scop
 - **Tier-C F3 / F4** (deeper `core.training.JCPINNTrainer` refactor): extract convergence + diagnostics (F3, ~250 LOC) or full split incl. data prep (F4, overkill).  Pickup signal: when `training.py` readability becomes a concrete maintainer blocker.
 - **Tier-C H** (surface-uncertainty grid overlap): `EnsembleRunner._compute_surface_uncertainty` builds a 50×20 `(ε, ε̇)` meshgrid that overlaps `SurfaceGenerator.generate_residual_surface`'s construction.  Different aggregation semantics (across-seed vs per-model); shared scaffolding deferred until a third grid diagnostic asks for the same shape.
 - ~~**Tier-C I**~~ (`_PINN_HYPERPARAMETER_MAP` → ontology-driven) — Closed 2026-05-13.  Each `dyn:PINNHyperparameterConfig` property now carries `gui:hasFieldName "<TrainingConfig field>"`; the writer's `CalibrationTTLWriter._load_pinn_hyperparameter_schema` SPARQL-queries them at write time and uses `rdfs:range` directly as the XSD datatype.  Code-side `_CONVERTER_OVERRIDES` retains the four irreducible non-trivial coercions (tuple-to-comma-string for `branch_dims`/`coupling_dims`, low/high extraction for `sigmoid_corridor`).  Picked up 2 previously-silently-omitted properties (`hasOnTrajectoryResampleInterval`, `hasOffTrajectoryResampleInterval`) — they're now serialised correctly.
-- **Decision 6** (JC_fit ↔ JC_PINN.io boundary): JC_fit imports JC_PINN's writers directly today; end state lifts them to `models/calibration_io/`.  Pickup signal: when the JC_fit doc pass starts.
+- ~~**Decision 6**~~ (JC_fit ↔ JC_PINN.io boundary) — Closed 2026-05-13.  Writers lifted to `models/calibration_io/`; `JC_PINN.io` deleted.  `JC_PINN/__init__` still re-exports the four eager symbols (`CalibrationTTLWriter`, `EnsembleTTLWriter`, `TrainingCardWriter`, `JC_PARAM_MAP`) so existing consumers don't break.  `JC_fit/writer.py` imports from `dynamat.models.calibration_io.*` directly.  Schema is now shared, not parent-owned.
 - **Decision 10** (`models/__init__.py` + `calibration_defaults.py`): out of scope this pass; touch when the JC_fit pass starts.
 
 ## See Also

@@ -20,14 +20,14 @@ Ontology Terms
 --------------
 None — the CSV files are downstream artifacts referenced by
 :class:`dyn:AnalysisFile` instances written by
-:mod:`dynamat.models.JC_PINN.io.ttl_writer` only by relative path.
+:mod:`dynamat.models.calibration_io.ttl_writer` only by relative path.
 
 Related Modules
 ---------------
 - :mod:`dynamat.models.JC_PINN.core.training` — sole consumer;
   instantiates one ``TrainingLogger`` per training run inside
   ``JCPINNTrainer.__init__``.
-- :mod:`dynamat.models.JC_PINN.io.ttl_writer` — references the produced
+- :mod:`dynamat.models.calibration_io.ttl_writer` — references the produced
   CSV files via ``dyn:hasFilePath`` triples on
   :class:`dyn:AnalysisFile` individuals.
 

@@ -52,7 +52,7 @@ Related Modules
 - :mod:`dynamat.models.JC_PINN.core.jc_layer` —
   :class:`JCParameterLayer`; the Hessian is computed against its
   ``delta`` parameter via :func:`torch.autograd.functional.jacobian`.
-- :mod:`dynamat.models.JC_PINN.io.ttl_writer` — consumes
+- :mod:`dynamat.models.calibration_io.ttl_writer` — consumes
   ``standard_errors`` and ``identifiability_flag_m`` for the
   parameter-card TTL.
 - :mod:`dynamat.models.JC_PINN.ensemble.runner` — calls this once per

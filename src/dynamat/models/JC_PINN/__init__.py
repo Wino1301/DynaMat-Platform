@@ -4,7 +4,7 @@ Role
 ----
 End-to-end calibration of the Johnson-Cook flow-stress model from
 SHPB compression test data via a Physics-Informed Neural Network.
-The package owns five subpackages plus a leaf helper module:
+The package owns four subpackages plus a leaf helper module:
 
 - :mod:`.core` — numerical + orchestration core: separable
   network, differentiable JC layer, loss primitives, EMA balancer,
@@ -18,13 +18,17 @@ The package owns five subpackages plus a leaf helper module:
 - :mod:`.ensemble` — multi-seed orchestration + inference:
   training runner (per-seed pipeline + aggregation) and predictor
   (multi-checkpoint loading + Mode 1 / Mode 2 averaged predictions).
-- :mod:`.io` — RDF (TTL) + JSON persistence: per-seed and
-  ensemble-level :class:`dyn:JCCalibrationActivity` /
-  :class:`dyn:JCParameterCard` writers + the pure-JSON
-  reproducibility-card sibling.
 - :mod:`._elastic` — leaf helper module (scalar + vectorised
   ``σ = min(E·ε, σ_model)`` rule shared across forward, assessment,
   and ensemble).
+
+RDF (TTL) + JSON persistence for per-seed and ensemble-level
+:class:`dyn:JCCalibrationActivity` / :class:`dyn:JCParameterCard`
+artefacts now lives in the sibling package
+:mod:`dynamat.models.calibration_io` so the schema is shared with
+:mod:`dynamat.models.JC_fit` rather than owned by this package
+(Decision 6).  JC-PINN re-exports the calibration-side writers
+eagerly via this ``__init__`` for callers' convenience.
 
 Torch-dependent modules are imported lazily via ``__getattr__`` so
 callers that only need :class:`TrainingConfig` / :class:`TrainingLogger`
@@ -35,10 +39,11 @@ installation.  All 5 eager symbols (:class:`TrainingConfig`,
 
 Ontology Terms
 --------------
-Direct ontology coupling lives in :mod:`.io` (TTL writers) and
+Direct ontology coupling lives in the shared
+:mod:`dynamat.models.calibration_io` (TTL writers) and
 :mod:`.core.config` (every ``TrainingConfig`` field shadows a
 ``dyn:PINNHyperparameterConfig`` property — coupling map in
-:meth:`io.ttl_writer.CalibrationTTLWriter._load_pinn_hyperparameter_schema`,
+:meth:`calibration_io.ttl_writer.CalibrationTTLWriter._load_pinn_hyperparameter_schema`,
 which reads :class:`dyn:PINNHyperparameterConfig` properties annotated
 with ``gui:hasFieldName`` directly from the ontology graph).  Key URIs
 emitted:
@@ -147,8 +152,8 @@ from typing import Any
 # trainer, and the GUI wizard's pre-training validation phase.
 from .core.config import TrainingConfig
 from .core.logger import TrainingLogger
-from .io.json_writer import TrainingCardWriter
-from .io.ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter
+from ..calibration_io.json_writer import TrainingCardWriter
+from ..calibration_io.ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter
 
 
 # Lazy-import table.  Every entry below resolves on first attribute
@@ -210,8 +215,8 @@ _LAZY = {
     # --- Ensemble aggregation primitive (.ensemble._aggregation) ---
     "aggregate_jc_params":           ".ensemble._aggregation",
 
-    # --- Ensemble TTL writer (.io.ensemble_writer) ---
-    "EnsembleTTLWriter":             ".io.ensemble_writer",
+    # --- Ensemble TTL writer (lives in the sibling calibration_io package) ---
+    "EnsembleTTLWriter":             "..calibration_io.ensemble_writer",
 }
 
 

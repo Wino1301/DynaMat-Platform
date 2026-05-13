@@ -46,8 +46,8 @@ path so the GUI can poll training progress.
 
 Ontology Terms
 --------------
-Outputs flow through :mod:`dynamat.models.JC_PINN.io.ttl_writer`
-and :mod:`dynamat.models.JC_PINN.io.ensemble_writer`; see those
+Outputs flow through :mod:`dynamat.models.calibration_io.ttl_writer`
+and :mod:`dynamat.models.calibration_io.ensemble_writer`; see those
 modules' docstrings for the URI inventory (``dyn:JCCalibrationActivity``,
 ``dyn:EnsembleCalibrationActivity``, ``dyn:JCParameterCard``,
 ``dyn:EnsembleParameterCard``, ``dyn:Metric_ParamSpread``,
@@ -60,9 +60,9 @@ Related Modules
 - :mod:`dynamat.models.JC_PINN.assessment.model_assessor`
 - :mod:`dynamat.models.JC_PINN.assessment.uncertainty`
 - :mod:`dynamat.models.JC_PINN.assessment.surfaces`
-- :mod:`dynamat.models.JC_PINN.io.ttl_writer` /
-  :mod:`dynamat.models.JC_PINN.io.ensemble_writer` /
-  :mod:`dynamat.models.JC_PINN.io.json_writer`
+- :mod:`dynamat.models.calibration_io.ttl_writer` /
+  :mod:`dynamat.models.calibration_io.ensemble_writer` /
+  :mod:`dynamat.models.calibration_io.json_writer`
 - :mod:`dynamat.models.JC_PINN.ensemble._aggregation` —
   :func:`aggregate_jc_params` shared helper.
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker`
@@ -469,8 +469,8 @@ class EnsembleRunner:
         from ..assessment.model_assessor import ModelAssessor
         from ..assessment.uncertainty import HessianUncertainty
         from ..assessment.surfaces import SurfaceGenerator
-        from ..io.ttl_writer import CalibrationTTLWriter
-        from ..io.json_writer import TrainingCardWriter
+        from ...calibration_io.ttl_writer import CalibrationTTLWriter
+        from ...calibration_io.json_writer import TrainingCardWriter
 
         cfg = training_config or self.config.training_config
         label = label or f"seed_{seed_index:02d}"
@@ -858,7 +858,7 @@ class EnsembleRunner:
 
     def _write_ensemble_ttl(self, result: EnsembleResult, summary_dir: Path) -> None:
         """Write ensemble activity + ensemble parameter card TTL."""
-        from ..io.ensemble_writer import EnsembleTTLWriter
+        from ...calibration_io.ensemble_writer import EnsembleTTLWriter
 
         timestamp = datetime.now().isoformat()
         ttl_writer = EnsembleTTLWriter(self.om)
@@ -906,7 +906,7 @@ class EnsembleRunner:
 
     def _write_ensemble_json(self, result: EnsembleResult) -> None:
         """Write ensemble-level training_card.json."""
-        from ..io.json_writer import TrainingCardWriter
+        from ...calibration_io.json_writer import TrainingCardWriter
 
         json_writer = TrainingCardWriter()
         json_writer.write({

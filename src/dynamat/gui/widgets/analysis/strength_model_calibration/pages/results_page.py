@@ -387,7 +387,7 @@ class ResultsPage(BaseWizardPage):
             return
 
         try:
-            from dynamat.models.JC_PINN.io.ttl_writer import CalibrationTTLWriter
+            from dynamat.models.calibration_io.ttl_writer import CalibrationTTLWriter
             writer = CalibrationTTLWriter(self.ontology_manager)
 
             output_path = Path(dir_path)

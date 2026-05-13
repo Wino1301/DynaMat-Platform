@@ -4,7 +4,7 @@ RDF (Turtle) + JSON persistence bridge — turns a calibration run's in-memory d
 
 ## Role in the Platform
 
-`models.JC_PINN.io` is where in-memory dicts from `ensemble.runner._run_single_seed` and `_aggregate` become persistent artefacts on disk.  Three writers, two output formats, one shared QV-BNode convention:
+`models.calibration_io` is where in-memory dicts from `ensemble.runner._run_single_seed` and `_aggregate` become persistent artefacts on disk.  Three writers, two output formats, one shared QV-BNode convention:
 
 1. **`ttl_writer.py`** — `CalibrationTTLWriter` produces the per-seed TTL pair:
    - `<seed_dir>/calibration_activity.ttl` (one `dyn:JCCalibrationActivity` with `dyn:CalibrationConfig` + `dyn:PINNHyperparameterConfig` BNodes + `dyn:AnalysisFile` references)
@@ -72,7 +72,7 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 ```python
 from pathlib import Path
 from dynamat.ontology import OntologyManager
-from dynamat.models.JC_PINN.io import (
+from dynamat.models.calibration_io import (
     CalibrationTTLWriter, EnsembleTTLWriter, TrainingCardWriter,
 )
 
@@ -152,7 +152,7 @@ The typical call sequence inside `EnsembleRunner._run_single_seed` is: `write_ac
 - **`_WEIGHTING_PROPS` module constant** maps the four flat-scalar calibration weighting properties (`hasScienceWindowLower` / `hasScienceWindowUpper` / `hasFBCSigmoidCenter` / `hasFBCSigmoidWidth`) to their `cfg` dict keys.  Lifted to module scope in C5 (was a local dict rebuilt on every `_write_calibration_config` call).
 - **`TrainingCardWriter` is stateless.**  Constructor takes no args; the class only exists to namespace `_sanitize` + `_json_default` + the `write` driver.  Two callers can share one instance or each construct their own — either works.
 - **JSON sanitisation handles common nesting only.**  `_sanitize` recurses through dicts + walks lists element-wise (with the same numpy → native coercions per element).  Deeper nesting (e.g. lists of lists of dicts) is caught at serialize time by `_json_default`.  Truly opaque types raise `TypeError` rather than silently producing garbage — fail-loud contract.
-- **JC_fit ↔ JC_PINN.io boundary (Decision 6, deferred).**  `JC_fit/writer.py` imports these writers directly today and treats `CalibrationTTLWriter` + `TrainingCardWriter` as the shared calibration RDF schema.  The end state lifts the writers to `models/calibration_io/` (or similar) so JC_PINN doesn't own the cross-method schema.  Pickup signal: when the JC_fit doc pass starts.
+- **Shared calibration RDF schema (Decision 6, closed 2026-05-13).**  This package is the cross-method source of truth — both `models.JC_PINN.ensemble.runner` and `models.JC_fit.writer` import the writers directly from here.  Adding a third calibration method (e.g. a Bayesian fit) means another consumer of these same writers, not a new RDF schema.  When the schema evolves (new parameter, new applicability condition, new DQV metric), update once here and both methods inherit it.
 
 ## See Also
 

@@ -27,7 +27,8 @@ Ontology Terms
 None directly read or written.  Outputs feed downstream RDF writers:
 
 - :class:`ModelAssessor` metrics → ``dqv:QualityMeasurement`` BNodes
-  on the :class:`dyn:JCParameterCard` (via :mod:`..io.ttl_writer`).
+  on the :class:`dyn:JCParameterCard` (via
+  :mod:`dynamat.models.calibration_io.ttl_writer`).
 - :class:`HessianUncertainty` SE values →
   ``qudt:standardUncertainty`` literals on each JC parameter
   :class:`qudt:QuantityValue` BNode; ``identifiability_flag_m`` →
@@ -43,7 +44,7 @@ Related Modules
   calls all three classes per seed and aggregates the
   :class:`HessianUncertainty` SE across seeds via the median-seed
   rule for the ensemble parameter card.
-- :mod:`dynamat.models.JC_PINN.io.ttl_writer` — consumes assessor
+- :mod:`dynamat.models.calibration_io.ttl_writer` — consumes assessor
   output (metrics dict, ``standard_errors`` dict,
   ``identifiability_flag_m``) for the calibration-activity +
   parameter-card TTL.

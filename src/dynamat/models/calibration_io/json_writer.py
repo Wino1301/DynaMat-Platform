@@ -26,7 +26,7 @@ None — pure-JSON output, no RDF.
 
 Related Modules
 ---------------
-- :mod:`dynamat.models.JC_PINN.io.ttl_writer` — RDF sibling that
+- :mod:`dynamat.models.calibration_io.ttl_writer` — RDF sibling that
   captures the same per-run information as queryable triples.
 - :mod:`dynamat.models.JC_PINN.ensemble.runner` — per-seed +
   ensemble-level consumer.

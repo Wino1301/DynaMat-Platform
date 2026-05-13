@@ -56,10 +56,10 @@ field of :class:`TrainingConfig` shadows an ontology property
 under ``dyn:PINNHyperparameterConfig``; the serialization is
 driven by the ontology's ``gui:hasFieldName`` annotations,
 resolved at write time by
-:meth:`dynamat.models.JC_PINN.io.ttl_writer.CalibrationTTLWriter._load_pinn_hyperparameter_schema`.
+:meth:`dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter._load_pinn_hyperparameter_schema`.
 Trained δ values and curriculum metadata are emitted as
 ``qudt:QuantityValue`` BNodes by the writers in
-:mod:`dynamat.models.JC_PINN.io`.
+:mod:`dynamat.models.calibration_io`.
 
 Related Modules
 ---------------
@@ -71,7 +71,7 @@ Related Modules
 - :mod:`dynamat.models.JC_PINN.ensemble` — wraps
   :class:`JCPINNTrainer` for multi-seed runs; aggregates per-seed
   :class:`TrainingResult` via ``ensemble._aggregation``.
-- :mod:`dynamat.models.JC_PINN.io` — serializes
+- :mod:`dynamat.models.calibration_io` — serializes
   :class:`TrainingConfig` + final JC parameters to TTL / JSON.
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` —
   upstream loader that produces the :class:`CalibrationDataset`

@@ -20,9 +20,9 @@ The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `com
 
 **None directly read or written by this package.**  Outputs feed three downstream consumers:
 
-- **`io.ttl_writer.CalibrationTTLWriter`** consumes `ModelAssessor.assess()` and `HessianUncertainty.compute()` results to populate the calibration activity + parameter card.  Per-parameter SE values become `qudt:standardUncertainty` literals on each JC `qudt:QuantityValue` BNode (5 parameters: A, B, n, C, m).  `identifiability_flag_m` becomes a `dyn:hasIdentifiabilityFlag_M` literal on the `dyn:JCParameterCard`.  Per-test fit metrics may become `dqv:QualityMeasurement` BNodes on the card (under future DQV expansion — `improvements/project_jcpinn_ontology_audit.md`).
-- **`io.json_writer.TrainingCardWriter`** serialises the same dicts to JSON for non-RDF tools.
-- **`io.ttl_writer` + `io.ensemble_writer`** register CSV outputs (`per_test_metrics.csv`, `material_summary.csv`, `surfaces/*.csv`, `assessment/residuals/*.csv`) as `dyn:AnalysisFile` individuals via `dyn:hasFilePath`.
+- **`calibration_io.ttl_writer.CalibrationTTLWriter`** consumes `ModelAssessor.assess()` and `HessianUncertainty.compute()` results to populate the calibration activity + parameter card.  Per-parameter SE values become `qudt:standardUncertainty` literals on each JC `qudt:QuantityValue` BNode (5 parameters: A, B, n, C, m).  `identifiability_flag_m` becomes a `dyn:hasIdentifiabilityFlag_M` literal on the `dyn:JCParameterCard`.  Per-test fit metrics may become `dqv:QualityMeasurement` BNodes on the card (under future DQV expansion — `improvements/project_jcpinn_ontology_audit.md`).
+- **`calibration_io.json_writer.TrainingCardWriter`** serialises the same dicts to JSON for non-RDF tools.
+- **`calibration_io.ttl_writer` + `calibration_io.ensemble_writer`** register CSV outputs (`per_test_metrics.csv`, `material_summary.csv`, `surfaces/*.csv`, `assessment/residuals/*.csv`) as `dyn:AnalysisFile` individuals via `dyn:hasFilePath`.
 
 ## Public API
 
@@ -97,8 +97,8 @@ For multi-seed runs the ensemble runner (`ensemble.runner.EnsembleRunner`) invok
 **Downstream** (imported by):
 - `dynamat.models.JC_PINN.__init__` — re-exports all three classes lazily.
 - `dynamat.models.JC_PINN.ensemble.runner` — per-seed orchestrator; passes `cfg.sigmoid_corridor` into `HessianUncertainty.compute` and `getattr(dataset, "elastic_modulus", None)` into both `ModelAssessor` and `SurfaceGenerator`.
-- `dynamat.models.JC_PINN.io.ttl_writer.CalibrationTTLWriter` — consumes `ModelAssessor.assess()` summary + `HessianUncertainty.compute()` SE for the parameter card.
-- `dynamat.models.JC_PINN.io.json_writer.TrainingCardWriter` — consumes the same dicts for JSON output.
+- `dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter` — consumes `ModelAssessor.assess()` summary + `HessianUncertainty.compute()` SE for the parameter card.
+- `dynamat.models.calibration_io.json_writer.TrainingCardWriter` — consumes the same dicts for JSON output.
 - `dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker` — GUI worker driving a single-seed calibration via the wizard.
 - Notebooks under `notebooks/JC-PINN/` — `JC_PINN_Calibration.ipynb`, `JC_PINN_Evaluation.ipynb`, `JC_PINN_Ensemble.ipynb` all read the CSV outputs for plotting + post-hoc analysis.
 
@@ -119,6 +119,6 @@ For multi-seed runs the ensemble runner (`ensemble.runner.EnsembleRunner`) invok
 
 - `src/dynamat/models/JC_PINN/core/` — supplies the trained models consumed by every class here.
 - `src/dynamat/models/JC_PINN/ensemble/runner.py` — per-seed orchestrator; consult for the canonical call sequence.
-- `src/dynamat/models/JC_PINN/io/ttl_writer.py` — consumes assessor + uncertainty dicts for the calibration / parameter-card TTL.
+- `src/dynamat/models/calibration_io/ttl_writer.py` — consumes assessor + uncertainty dicts for the calibration / parameter-card TTL.
 - `improvements/project_jcpinn_ontology_audit.md` — proposed DQV expansion for Hessian-rank / -condition-number / -min-eigenvalue metrics on `dyn:JCParameterCard`.
 - `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the doc pass this README closes the assessment leg of.

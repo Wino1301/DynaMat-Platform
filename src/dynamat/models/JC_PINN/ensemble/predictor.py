@@ -33,7 +33,7 @@ Ontology Terms
 None directly — outputs are CSV artifacts.  The MAT_224 table is the
 LS-DYNA solver-consumable form; downstream RDF emission of the
 ensemble parameter card is handled by :class:`EnsembleRunner` via
-:mod:`io.ensemble_writer`.
+:mod:`dynamat.models.calibration_io.ensemble_writer`.
 
 Related Modules
 ---------------

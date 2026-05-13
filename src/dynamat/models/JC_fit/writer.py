@@ -38,8 +38,8 @@ def write_outputs(
     Returns:
         Dict mapping file type to Path: 'activity_ttl', 'parameter_card_ttl', 'training_card_json'.
     """
-    from dynamat.models.JC_PINN.io.ttl_writer import CalibrationTTLWriter
-    from dynamat.models.JC_PINN.io.json_writer import TrainingCardWriter
+    from dynamat.models.calibration_io.ttl_writer import CalibrationTTLWriter
+    from dynamat.models.calibration_io.json_writer import TrainingCardWriter
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

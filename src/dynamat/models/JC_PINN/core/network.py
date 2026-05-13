@@ -24,7 +24,7 @@ Ontology Terms
 --------------
 None directly — the network's architecture parameters are serialized
 on the :class:`dyn:PINNHyperparameterConfig` blank node by
-:mod:`dynamat.models.JC_PINN.io.ttl_writer` after training, and
+:mod:`dynamat.models.calibration_io.ttl_writer` after training, and
 predictions feed assessment / surface CSVs via downstream consumers.
 
 Related Modules

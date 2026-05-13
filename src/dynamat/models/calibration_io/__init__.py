@@ -1,13 +1,18 @@
-"""JC-PINN RDF / JSON persistence bridge.
+"""Calibration RDF / JSON persistence — shared between JC-PINN and JC_fit.
 
 Role
 ----
-Three writers that turn a JC-PINN calibration run's in-memory dicts
-into on-disk artefacts.  Two RDF (Turtle / TTL) writers + one JSON
-writer; all stateless save for the ontology-manager handle the TTL
-writers cache:
+Three writers that turn a calibration run's in-memory dicts into
+on-disk artefacts under the shared
+:class:`dyn:JCCalibrationActivity` / :class:`dyn:JCParameterCard`
+ontology schema.  Two RDF (Turtle / TTL) writers + one JSON writer;
+all stateless save for the ontology-manager handle the TTL writers
+cache.  Consumed today by :mod:`dynamat.models.JC_PINN` (per-seed +
+ensemble training runs) and :mod:`dynamat.models.JC_fit` (simplified
+nonlinear-LS fit) — both treat this package as the source of truth
+for the calibration RDF schema (Decision 6 of the doc pass).
 
-- :mod:`.ttl_writer` — :class:`CalibrationTTLWriter` produces the
+- :mod:`dynamat.models.calibration_io.ttl_writer` — :class:`CalibrationTTLWriter` produces the
   per-seed :class:`dyn:JCCalibrationActivity` + :class:`dyn:JCParameterCard`
   TTL pair.  Owns the canonical :data:`JC_PARAM_MAP` table mapping
   the 5 JC parameter names to their ``dyn:has*`` ontology properties,
@@ -15,7 +20,7 @@ writers cache:
   ``dyn:PINNHyperparameterConfig`` schema (35 properties) is resolved
   at write time from the ontology via the ``gui:hasFieldName``
   annotation — see :meth:`CalibrationTTLWriter._load_pinn_hyperparameter_schema`.
-- :mod:`.ensemble_writer` — :class:`EnsembleTTLWriter` inherits from
+- :mod:`dynamat.models.calibration_io.ensemble_writer` — :class:`EnsembleTTLWriter` inherits from
   :class:`CalibrationTTLWriter` and adds two methods for the
   ensemble-level pair: :class:`dyn:EnsembleCalibrationActivity` +
   :class:`dyn:EnsembleParameterCard`.  Inheritance gives free access
@@ -23,7 +28,7 @@ writers cache:
   (``_jc_param_qv``), calibration-config + applicability-condition +
   DQV-measurement + analysis-files writers — so the only ensemble-
   specific code is the two ``write_ensemble_*`` driver methods.
-- :mod:`.json_writer` — :class:`TrainingCardWriter` produces the
+- :mod:`dynamat.models.calibration_io.json_writer` — :class:`TrainingCardWriter` produces the
   ``training_card.json`` reproducibility record.  Pure-JSON output
   with numpy-type sanitisation (recursive ``_sanitize`` over dicts
   + lists, ``_json_default`` fallback at serialize time).  No
@@ -45,8 +50,8 @@ loudly so callers can't fall back to a hardcoded namespace map.
 
 Ontology Terms
 --------------
-Writes the full per-seed + ensemble vocabulary; see :mod:`.ttl_writer`
-and :mod:`.ensemble_writer` module docstrings for the URI inventories.
+Writes the full per-seed + ensemble vocabulary; see :mod:`dynamat.models.calibration_io.ttl_writer`
+and :mod:`dynamat.models.calibration_io.ensemble_writer` module docstrings for the URI inventories.
 Key URIs:
 
 - ``dyn:JCCalibrationActivity`` / ``dyn:EnsembleCalibrationActivity``

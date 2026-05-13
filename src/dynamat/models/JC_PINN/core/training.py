@@ -32,7 +32,7 @@ Ontology Terms
 --------------
 None directly — outputs (CSV logs, .pt checkpoints) are referenced as
 :class:`dyn:AnalysisFile` by downstream RDF writers in
-:mod:`dynamat.models.JC_PINN.io.ttl_writer`.  The ``cfg`` dataclass
+:mod:`dynamat.models.calibration_io.ttl_writer`.  The ``cfg`` dataclass
 shadows :class:`dyn:PINNHyperparameterConfig` properties — see
 ``config.py`` for the binding.
 

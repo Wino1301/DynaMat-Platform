@@ -42,7 +42,7 @@ Ontology Terms
 Direct writes to the calibration RDF graph happen through the
 :mod:`io` writers; the ensemble subpackage assembles the dicts they
 consume.  Key URIs emitted by the runner's pipeline (full inventory
-in :mod:`io.ttl_writer` / :mod:`io.ensemble_writer`):
+in :mod:`calibration_io.ttl_writer` / :mod:`calibration_io.ensemble_writer`):
 
 - ``dyn:JCCalibrationActivity`` — one per seed.
 - ``dyn:EnsembleCalibrationActivity`` — one per ensemble.
@@ -72,7 +72,7 @@ Related Modules
 - :mod:`dynamat.models.JC_PINN.forward` — supplies
   :func:`load_constitutive_model` (consumed by :class:`EnsemblePredictor`)
   and :func:`constitutive_predict` (drives Mode 2 forward predictions).
-- :mod:`dynamat.models.JC_PINN.io` — writes per-seed + ensemble TTL +
+- :mod:`dynamat.models.calibration_io` — writes per-seed + ensemble TTL +
   JSON outputs from the dicts assembled by :class:`EnsembleRunner`.
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker`
   — GUI worker that drives :class:`EnsembleRunner` in a background
