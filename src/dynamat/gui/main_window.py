@@ -51,6 +51,7 @@ from .widgets.action_panel import ActionPanelWidget
 from .widgets.analysis.shpb import SHPBAnalysisWizard
 from .widgets.forms.individual_manager import IndividualManagerWidget
 from .widgets.forms.specimen_form import SpecimenFormWidget
+from .widgets.lattice import LatticeDesignFormWidget
 from .widgets.terminal_widget import TerminalWidget
 
 logger = logging.getLogger(__name__)
@@ -219,6 +220,7 @@ class MainWindow(QMainWindow):
         activities = [
             ("specimen", "Specimen", "Manage specimen metadata and properties"),
             ("individual", "Individual Manager", "Create and manage class individuals (Users, Materials, etc.)"),
+            ("lattice_designs", "Lattice Designs", "Create and manage LatticeDesign / MonolithicDesign instances"),
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
             ("calibration", "Calibration", "JC-PINN constitutive model calibration"),
             ("visualize", "Visualize", "View and analyze test data")
@@ -371,6 +373,8 @@ class MainWindow(QMainWindow):
                 self._show_specimen_activity()
             elif activity_id == "individual":
                 self._show_individual_activity()
+            elif activity_id == "lattice_designs":
+                self._show_lattice_designs_activity()
             elif activity_id == "mechanical":
                 self._show_mechanical_activity()
             elif activity_id == "calibration":
@@ -436,6 +440,31 @@ class MainWindow(QMainWindow):
                 self.activity_widgets["individual"] = error_label
 
         self.content_widget = self.activity_widgets["individual"]
+        self.content_widget.show()
+        self.content_layout.addWidget(self.content_widget)
+
+    def _show_lattice_designs_activity(self):
+        """Show the LatticeDesign / MonolithicDesign management widget."""
+        self.content_title.setText("Lattice Designs")
+
+        if "lattice_designs" not in self.activity_widgets:
+            try:
+                logger.info("Creating LatticeDesignFormWidget")
+                widget = LatticeDesignFormWidget(
+                    self.ontology_manager, main_window=self, parent=None,
+                )
+                self.activity_widgets["lattice_designs"] = widget
+                logger.info("LatticeDesignFormWidget created successfully")
+            except Exception as e:
+                logger.error(
+                    f"Failed to create LatticeDesignFormWidget: {e}", exc_info=True,
+                )
+                error_label = QLabel(f"Error loading Lattice Designs:\n{str(e)}")
+                error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                error_label.setStyleSheet("color: red; font-size: 12px;")
+                self.activity_widgets["lattice_designs"] = error_label
+
+        self.content_widget = self.activity_widgets["lattice_designs"]
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 

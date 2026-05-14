@@ -146,19 +146,99 @@ class GeometryDesignWriter:
         ))
 
         form = lattice_design_form_data(config, self.ontology.graph)
-        for prop, value in form.items():
+        return self._finalise_lattice_design(
+            graph=graph, design_ref=design_ref, phase_pair_ref=phase_pair_ref,
+            form_data=form, name=name, output_dir=output_dir,
+        )
+
+    def write_lattice_design_from_form_data(
+        self,
+        *,
+        form_data: dict,
+        name: str,
+        phase1_material_uri: str,
+        phase2_material_uri: str,
+        output_dir: Path,
+    ) -> Path:
+        """
+        GUI-friendly variant: write a lattice design from a form-data dict.
+
+        Identical output to :meth:`write_lattice_design` but accepts the
+        ``{property_uri: value}`` dict produced by
+        :class:`OntologyFormBuilder` directly instead of building it
+        from a :class:`LatticeConfig`. Use this from PyQt widgets that
+        render the design form ontologically.
+
+        Parameters
+        ----------
+        form_data : dict
+            Mapping of full property URI -> value (scalar /
+            QuantityValueDict / etc.) produced by
+            :meth:`OntologyFormBuilder.get_form_data`.
+        name, phase1_material_uri, phase2_material_uri, output_dir
+            See :meth:`write_lattice_design`.
+
+        Returns
+        -------
+        Path
+            Path to the written ttl file.
+        """
+        if phase1_material_uri == phase2_material_uri:
+            raise ValueError(
+                "Phase 1 and Phase 2 materials must differ in a PhasePair."
+            )
+
+        graph = Graph()
+        rdf_core.setup_namespaces(graph, self.ns_manager)
+
+        phase_pair_id = f"{name}_PhasePair"
+        phase_pair_ref = rdf_core.create_instance_uri(phase_pair_id, self.ns_manager)
+        graph.add((
+            phase_pair_ref,
+            rdf_core.resolve_uri("rdf:type", self.ns_manager),
+            rdf_core.resolve_uri("dyn:PhasePair", self.ns_manager),
+        ))
+        rdf_core.add_value_to_graph(
+            graph, phase_pair_ref, "dyn:hasPhase1Material",
+            phase1_material_uri, self.ontology.graph, self.ns_manager,
+        )
+        rdf_core.add_value_to_graph(
+            graph, phase_pair_ref, "dyn:hasPhase2Material",
+            phase2_material_uri, self.ontology.graph, self.ns_manager,
+        )
+
+        design_ref = rdf_core.create_instance_uri(name, self.ns_manager)
+        graph.add((
+            design_ref,
+            rdf_core.resolve_uri("rdf:type", self.ns_manager),
+            rdf_core.resolve_uri("dyn:LatticeDesign", self.ns_manager),
+        ))
+
+        return self._finalise_lattice_design(
+            graph=graph, design_ref=design_ref, phase_pair_ref=phase_pair_ref,
+            form_data=form_data, name=name, output_dir=output_dir,
+        )
+
+    def _finalise_lattice_design(
+        self, *, graph, design_ref, phase_pair_ref, form_data, name, output_dir,
+    ) -> Path:
+        """
+        Shared tail of the two lattice-design write entry points.
+
+        Adds the design properties to the graph, links the phase pair,
+        and saves.
+        """
+        for prop, value in form_data.items():
             rdf_core.add_value_to_graph(
                 graph, design_ref, prop, value,
                 self.ontology.graph, self.ns_manager,
             )
 
-        # Phase pair link
         rdf_core.add_value_to_graph(
             graph, design_ref, "dyn:hasPhasePair",
             str(phase_pair_ref), self.ontology.graph, self.ns_manager,
         )
 
-        # 3. Save.
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / f"{name}.ttl"
