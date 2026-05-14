@@ -71,10 +71,17 @@ Notes
 
 from .instance_writer import InstanceWriter
 from .individual_writer import IndividualWriter
+from .geometry_design_writer import GeometryDesignWriter
+from .model_writer import ManufacturingModelWriter, FEAModelWriter
 from . import rdf_core
+from . import lattice_writer_helpers
 
 __all__ = [
     'InstanceWriter',
     'IndividualWriter',
+    'GeometryDesignWriter',
+    'ManufacturingModelWriter',
+    'FEAModelWriter',
     'rdf_core',
+    'lattice_writer_helpers',
 ]

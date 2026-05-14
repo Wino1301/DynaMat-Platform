@@ -1,0 +1,217 @@
+"""
+Write reusable :class:`dyn:LatticeDesign` and :class:`dyn:MonolithicDesign` TTLs.
+
+Role
+----
+Persists a reusable geometry design — the pattern that one or more
+:class:`SpecimenModel` instances reference via ``dyn:usedDesign``.
+Designs live at ``user_data/lattice_designs/{name}.ttl`` and are
+referenced by URI from manufacturing and FEA instance ttls; the
+design itself is purely declarative (no run, no artifacts).
+
+For lattice designs the file carries two named individuals: the
+:class:`dyn:LatticeDesign` itself and a sibling :class:`dyn:PhasePair`
+that binds the two phase materials. Monolithic designs are
+single-individual — just the :class:`dyn:MonolithicDesign` with
+``dyn:hasDesignMaterial`` pointing at one :class:`dyn:Material`.
+
+Ontology Terms
+--------------
+- :class:`dyn:LatticeDesign`, :class:`dyn:MonolithicDesign` — written
+  classes
+- :class:`dyn:PhasePair` — companion for lattice designs
+- :class:`dyn:Material` — phase / monolithic material range
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.parsers.rdf_core` — RDF plumbing
+- :mod:`dynamat.gui.parsers.instance_writer` — pattern reference
+  (this writer does the same workflow with a smaller surface)
+- :mod:`dynamat.gui.parsers.lattice_writer_helpers` — form-data builders
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from rdflib import Graph
+
+from . import rdf_core
+from .lattice_writer_helpers import (
+    lattice_design_form_data,
+    monolithic_design_form_data,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class GeometryDesignWriter:
+    """
+    Write a reusable :class:`dyn:LatticeDesign` or :class:`dyn:MonolithicDesign` TTL.
+
+    Designs are written one-per-file under
+    ``user_data/lattice_designs/{name}.ttl``. The same file may be
+    referenced by many manufacturing / FEA instances via
+    ``dyn:usedDesign`` — the writer never embeds a design inside an
+    instance ttl.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology; provides the namespace registry and the
+        graph used for hasCodeName lookups.
+
+    See Also
+    --------
+    ManufacturingModelWriter : downstream consumer of design URIs.
+    FEAModelWriter : downstream consumer of design URIs.
+    """
+
+    def __init__(self, ontology_manager):
+        self.ontology = ontology_manager
+        self.ns_manager = ontology_manager.namespace_manager
+        logger.info("GeometryDesignWriter initialized")
+
+    def write_lattice_design(
+        self,
+        *,
+        config,
+        name: str,
+        phase1_material_uri: str,
+        phase2_material_uri: str,
+        output_dir: Path,
+    ) -> Path:
+        """
+        Write a :class:`dyn:LatticeDesign` + :class:`dyn:PhasePair` to a TTL file.
+
+        Parameters
+        ----------
+        config : LatticeConfig
+            Source config from which design fields are extracted.
+            Only the design-level subset is read; specimen size,
+            voxel pitch, porosity, ring features, etc. are ignored
+            (those live on the instance).
+        name : str
+            Filename stem (without extension). Also used as the
+            local-name of the design URI in the dyn: namespace.
+        phase1_material_uri : str
+            Prefixed or full URI of the Phase 1 :class:`dyn:Material`.
+        phase2_material_uri : str
+            Prefixed or full URI of the Phase 2 :class:`dyn:Material`.
+        output_dir : Path
+            Target directory. Created if missing.
+
+        Returns
+        -------
+        Path
+            Path to the written ttl file.
+
+        Raises
+        ------
+        ValueError
+            If the two phase materials are identical (a PhasePair
+            must bind distinct materials per SHACL).
+        """
+        if phase1_material_uri == phase2_material_uri:
+            raise ValueError(
+                "Phase 1 and Phase 2 materials must differ in a PhasePair."
+            )
+
+        graph = Graph()
+        rdf_core.setup_namespaces(graph, self.ns_manager)
+
+        # 1. Build the PhasePair first so we can link to it from the design.
+        phase_pair_id = f"{name}_PhasePair"
+        phase_pair_ref = rdf_core.create_instance_uri(phase_pair_id, self.ns_manager)
+        graph.add((
+            phase_pair_ref,
+            rdf_core.resolve_uri("rdf:type", self.ns_manager),
+            rdf_core.resolve_uri("dyn:PhasePair", self.ns_manager),
+        ))
+        rdf_core.add_value_to_graph(
+            graph, phase_pair_ref, "dyn:hasPhase1Material",
+            phase1_material_uri, self.ontology.graph, self.ns_manager,
+        )
+        rdf_core.add_value_to_graph(
+            graph, phase_pair_ref, "dyn:hasPhase2Material",
+            phase2_material_uri, self.ontology.graph, self.ns_manager,
+        )
+
+        # 2. Build the LatticeDesign and link it to the PhasePair.
+        design_ref = rdf_core.create_instance_uri(name, self.ns_manager)
+        graph.add((
+            design_ref,
+            rdf_core.resolve_uri("rdf:type", self.ns_manager),
+            rdf_core.resolve_uri("dyn:LatticeDesign", self.ns_manager),
+        ))
+
+        form = lattice_design_form_data(config, self.ontology.graph)
+        for prop, value in form.items():
+            rdf_core.add_value_to_graph(
+                graph, design_ref, prop, value,
+                self.ontology.graph, self.ns_manager,
+            )
+
+        # Phase pair link
+        rdf_core.add_value_to_graph(
+            graph, design_ref, "dyn:hasPhasePair",
+            str(phase_pair_ref), self.ontology.graph, self.ns_manager,
+        )
+
+        # 3. Save.
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_path = output_dir / f"{name}.ttl"
+        rdf_core.save_graph(graph, output_path)
+        logger.info("Wrote LatticeDesign to %s", output_path)
+        return output_path
+
+    def write_monolithic_design(
+        self,
+        *,
+        name: str,
+        material_uri: str,
+        output_dir: Path,
+    ) -> Path:
+        """
+        Write a :class:`dyn:MonolithicDesign` to a TTL file.
+
+        Parameters
+        ----------
+        name : str
+            Filename stem (without extension); also the design's
+            local URI name.
+        material_uri : str
+            Prefixed or full URI of the single design
+            :class:`dyn:Material`.
+        output_dir : Path
+            Target directory. Created if missing.
+
+        Returns
+        -------
+        Path
+            Path to the written ttl file.
+        """
+        graph = Graph()
+        rdf_core.setup_namespaces(graph, self.ns_manager)
+
+        design_ref = rdf_core.create_instance_uri(name, self.ns_manager)
+        graph.add((
+            design_ref,
+            rdf_core.resolve_uri("rdf:type", self.ns_manager),
+            rdf_core.resolve_uri("dyn:MonolithicDesign", self.ns_manager),
+        ))
+
+        form = monolithic_design_form_data(material_uri)
+        for prop, value in form.items():
+            rdf_core.add_value_to_graph(
+                graph, design_ref, prop, value,
+                self.ontology.graph, self.ns_manager,
+            )
+
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        output_path = output_dir / f"{name}.ttl"
+        rdf_core.save_graph(graph, output_path)
+        logger.info("Wrote MonolithicDesign to %s", output_path)
+        return output_path
