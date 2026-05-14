@@ -17,6 +17,17 @@ from typing import Optional, Sequence, Tuple
 
 import numpy as np
 
+#: Threshold below which an hkl-derived plane normal is treated as
+#: zero (degenerate input). Catches numerical noise from
+#: ``reciprocal_vectors`` for ill-conditioned hkl triples.
+_HKL_NORMAL_ZERO_TOLERANCE: float = 1e-12
+
+#: Threshold for the parallel / antiparallel branches of the rotation
+#: construction in :func:`orientation_rotation`. Avoids dividing by a
+#: vanishing ``sin(angle)`` when the plane normal is nearly aligned
+#: with Z.
+_ROTATION_DEGENERACY_TOLERANCE: float = 1e-10
+
 
 def crystal_basis_matrix(
     a: float,
@@ -55,16 +66,16 @@ def orientation_rotation(
     h, k, l = hkl
     n = h * G[:, 0] + k * G[:, 1] + l * G[:, 2]
     norm = np.linalg.norm(n)
-    if norm < 1e-12:
+    if norm < _HKL_NORMAL_ZERO_TOLERANCE:
         raise ValueError(f"hkl={hkl} produces a zero-length normal vector.")
     n_hat = n / norm
 
     z_hat = np.array([0.0, 0.0, 1.0])
     dot = np.dot(n_hat, z_hat)
 
-    if dot > 1.0 - 1e-10:
+    if dot > 1.0 - _ROTATION_DEGENERACY_TOLERANCE:
         return np.eye(3)
-    if dot < -1.0 + 1e-10:
+    if dot < -1.0 + _ROTATION_DEGENERACY_TOLERANCE:
         return np.diag([1.0, -1.0, -1.0])
 
     axis = np.cross(n_hat, z_hat)

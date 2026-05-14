@@ -12,11 +12,15 @@ when ``cell_lengths_mm`` are anisotropic.
 """
 
 from itertools import product as _product
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from dynamat.lattice_generation.topologies.base import TopologyBase
+from dynamat.lattice_generation.topologies.base import (
+    ResolutionLike,
+    TopologyBase,
+    _unpack_topology_config,
+)
 from dynamat.lattice_generation.topologies.transforms import (
     _as_res_tuple,
     build_total_transform,
@@ -24,6 +28,17 @@ from dynamat.lattice_generation.topologies.transforms import (
     compute_crop_slices,
     compute_n_build,
 )
+
+#: Squared-length threshold under which a strut segment is treated as
+#: degenerate (start ≈ end). Below this, SDF painters short-circuit
+#: instead of dividing by a vanishing length.
+_SEGMENT_LENGTH_TOLERANCE_SQ: float = 1e-12
+
+#: Fallback rod-thickness fraction used by ``StrutTopology.evaluate``
+#: when the caller does not pass an explicit ``rod_thickness`` kwarg
+#: and no ``config`` is available. Matches the live default on
+#: :class:`LatticeConfig.rod_thickness_fraction`.
+_DEFAULT_ROD_THICKNESS_FRACTION: float = 0.55
 
 
 # ---------------------------------------------------------------------------
@@ -183,9 +198,6 @@ UNIT_CELLS: Dict[str, Any] = {
 }
 
 
-ResolutionLike = Union[int, Tuple[int, int, int]]
-
-
 # ---------------------------------------------------------------------------
 # Transform-based voxelization
 # ---------------------------------------------------------------------------
@@ -298,7 +310,7 @@ def _paint_cylinder(
     dy = np.float32(ey - sy)
     dz = np.float32(ez - sz)
     seg_len_sq = float(dx * dx + dy * dy + dz * dz)
-    if seg_len_sq < 1e-12:
+    if seg_len_sq < _SEGMENT_LENGTH_TOLERANCE_SQ:
         return
 
     # Unclamped projection parameter — outside [0, 1] means the voxel
@@ -350,7 +362,7 @@ def _paint_capsule(
     dz = np.float32(ez - sz)
     seg_len_sq = float(dx * dx + dy * dy + dz * dz)
 
-    if seg_len_sq < 1e-12:
+    if seg_len_sq < _SEGMENT_LENGTH_TOLERANCE_SQ:
         dist_sq = (xi - sx) ** 2 + (yi - sy) ** 2 + (zi - sz) ** 2
     else:
         t = ((xi - sx) * dx + (yi - sy) * dy + (zi - sz) * dz) / seg_len_sq
@@ -364,7 +376,84 @@ def _paint_capsule(
     grid[x_min:x_max, y_min:y_max, z_min:z_max][mask] = 1
 
 
-def _voxelize_with_transform_cylinder(
+# ---------------------------------------------------------------------------
+# Painter strategy — every painter has the same float-coord signature so the
+# three rasterizers ("bresenham", "capsule_sdf", "cylinder_sdf") share one
+# voxelization body. Each rasterizer is identified by a (paint_node,
+# paint_strut) pair in _STRUT_PAINTERS below.
+# ---------------------------------------------------------------------------
+
+#: Painter signature for nodes. ``radius`` is in voxel units.
+PaintNode = Callable[
+    [np.ndarray, Tuple[float, float, float], float], None
+]
+#: Painter signature for struts. ``radius`` is half the rod thickness.
+PaintStrut = Callable[
+    [np.ndarray,
+     Tuple[float, float, float],
+     Tuple[float, float, float],
+     float],
+    None,
+]
+
+
+def _paint_node_bresenham(
+    grid: np.ndarray,
+    center: Tuple[float, float, float],
+    radius: float,
+) -> None:
+    """Bresenham-style node sphere — wraps :func:`_add_node_voxels` with
+    the float-coord painter signature."""
+    if radius <= 0.0:
+        return
+    ic = (int(round(center[0])), int(round(center[1])), int(round(center[2])))
+    for vx, vy, vz in _add_node_voxels(ic, int(radius), grid.shape):
+        grid[vx, vy, vz] = 1
+
+
+def _paint_strut_bresenham(
+    grid: np.ndarray,
+    start: Tuple[float, float, float],
+    end: Tuple[float, float, float],
+    radius: float,
+) -> None:
+    """Bresenham line + axis-aligned cubic dilation — wraps
+    :func:`_add_rod_voxels` with the float-coord painter signature.
+
+    Preserves the historical OOB-gate: paints if *either* endpoint lies
+    in-bounds (the SDF painters clip internally, so this gate is
+    bresenham-only).
+    """
+    if radius <= 0.0:
+        return
+    rod_thickness = max(1, int(round(2.0 * radius)))
+    istart = (
+        int(round(start[0])), int(round(start[1])), int(round(start[2])),
+    )
+    iend = (
+        int(round(end[0])), int(round(end[1])), int(round(end[2])),
+    )
+    shape = grid.shape
+    in_bounds = (
+        all(0 <= p < s for p, s in zip(istart, shape))
+        or all(0 <= p < s for p, s in zip(iend, shape))
+    )
+    if not in_bounds:
+        return
+    for vx, vy, vz in _add_rod_voxels(istart, iend, shape, rod_thickness):
+        grid[vx, vy, vz] = 1
+
+
+#: Rasterizer dispatch table: name -> (node painter, strut painter).
+#: Keys match ``LatticeConfig.strut_rasterizer`` valid values.
+_STRUT_PAINTERS: Dict[str, Tuple[PaintNode, PaintStrut]] = {
+    "bresenham":    (_paint_node_bresenham, _paint_strut_bresenham),
+    "capsule_sdf":  (_paint_sphere,         _paint_capsule),
+    "cylinder_sdf": (_paint_sphere,         _paint_cylinder),
+}
+
+
+def _voxelize_with_transform_generic(
     cell: Dict[str, Any],
     n_build: Tuple[int, int, int],
     resolution: Tuple[int, int, int],
@@ -373,11 +462,16 @@ def _voxelize_with_transform_cylinder(
     origin_offset: Tuple[float, float, float],
     rod_thickness: int,
     node_radius: int,
+    *,
+    paint_node: PaintNode,
+    paint_strut: PaintStrut,
 ) -> np.ndarray:
-    """SDF-based voxelization with float endpoints and flat-ended cylinders.
+    """Place unit cells via the crystal transform, painting with injected
+    node + strut primitives.
 
-    Struts terminate at node centers without hemispherical caps. Use
-    ``node_radius > 0`` to add explicit joint spheres.
+    Single voxelization body shared by all three rasterizers — dispatch
+    happens in :meth:`StrutTopology._voxelize` via the ``_STRUT_PAINTERS``
+    table.
     """
     grid = np.zeros(build_shape, dtype=np.int8)
     nodes_frac = cell["nodes"]
@@ -395,8 +489,9 @@ def _voxelize_with_transform_cylinder(
     rod_radius = 0.5 * float(rod_thickness)
     sphere_radius = float(node_radius)
 
-    for ix, iy, iz in _product(range(n_build[0]), range(n_build[1]),
-                                range(n_build[2])):
+    for ix, iy, iz in _product(
+        range(n_build[0]), range(n_build[1]), range(n_build[2]),
+    ):
         positions: List[Tuple[float, float, float]] = []
         for frac in nodes_frac:
             pos = _frac_to_voxel_coord(
@@ -405,107 +500,10 @@ def _voxelize_with_transform_cylinder(
             )
             positions.append(pos)
             if sphere_radius > 0.0:
-                _paint_sphere(grid, pos, sphere_radius)
+                paint_node(grid, pos, sphere_radius)
 
         for n1, n2 in connections:
-            _paint_cylinder(grid, positions[n1], positions[n2], rod_radius)
-
-    return grid
-
-
-def _voxelize_with_transform_sdf(
-    cell: Dict[str, Any],
-    n_build: Tuple[int, int, int],
-    resolution: Tuple[int, int, int],
-    M_total: np.ndarray,
-    build_shape: Tuple[int, int, int],
-    origin_offset: Tuple[float, float, float],
-    rod_thickness: int,
-    node_radius: int,
-) -> np.ndarray:
-    """SDF-based voxelization with float endpoints and capsule struts."""
-    grid = np.zeros(build_shape, dtype=np.int8)
-    nodes_frac = cell["nodes"]
-    connections = cell["connections"]
-
-    rx, ry, rz = resolution
-    extents = np.array(
-        [n_build[0] * rx, n_build[1] * ry, n_build[2] * rz],
-        dtype=float,
-    )
-    corners = np.array(list(_product(*[[0, e] for e in extents])))
-    transformed = (M_total @ corners.T).T
-    grid_offset = transformed.min(axis=0)
-
-    # Radius in voxel units (capsule = strut; rod_thickness is the diameter).
-    rod_radius = 0.5 * float(rod_thickness)
-    sphere_radius = float(node_radius)
-
-    for ix, iy, iz in _product(range(n_build[0]), range(n_build[1]),
-                                range(n_build[2])):
-        positions: List[Tuple[float, float, float]] = []
-        for frac in nodes_frac:
-            pos = _frac_to_voxel_coord(
-                frac, (ix, iy, iz), origin_offset,
-                resolution, M_total, grid_offset,
-            )
-            positions.append(pos)
-            if sphere_radius > 0.0:
-                _paint_sphere(grid, pos, sphere_radius)
-
-        for n1, n2 in connections:
-            _paint_capsule(grid, positions[n1], positions[n2], rod_radius)
-
-    return grid
-
-
-def _voxelize_with_transform(
-    cell: Dict[str, Any],
-    n_build: Tuple[int, int, int],
-    resolution: Tuple[int, int, int],
-    M_total: np.ndarray,
-    build_shape: Tuple[int, int, int],
-    origin_offset: Tuple[float, float, float],
-    rod_thickness: int,
-    node_radius: int,
-) -> np.ndarray:
-    """Place unit cells via the crystal transform into a voxel grid."""
-    grid = np.zeros(build_shape, dtype=np.int8)
-    nodes_frac = cell["nodes"]
-    connections = cell["connections"]
-    shape = grid.shape
-
-    rx, ry, rz = resolution
-    extents = np.array(
-        [n_build[0] * rx, n_build[1] * ry, n_build[2] * rz],
-        dtype=float,
-    )
-    corners = np.array(list(_product(*[[0, e] for e in extents])))
-    transformed = (M_total @ corners.T).T
-    grid_offset = transformed.min(axis=0)
-
-    for ix, iy, iz in _product(range(n_build[0]), range(n_build[1]),
-                                range(n_build[2])):
-        voxel_positions = []
-        for frac in nodes_frac:
-            pos = _frac_to_voxel(
-                frac, (ix, iy, iz), origin_offset,
-                resolution, M_total, grid_offset,
-            )
-            voxel_positions.append(pos)
-
-            if node_radius > 0:
-                for vx, vy, vz in _add_node_voxels(pos, node_radius, shape):
-                    grid[vx, vy, vz] = 1
-
-        for n1, n2 in connections:
-            pos1 = voxel_positions[n1]
-            pos2 = voxel_positions[n2]
-            if all(0 <= p < s for p, s in zip(pos1, shape)) or \
-               all(0 <= p < s for p, s in zip(pos2, shape)):
-                for vx, vy, vz in _add_rod_voxels(pos1, pos2, shape,
-                                                    rod_thickness):
-                    grid[vx, vy, vz] = 1
+            paint_strut(grid, positions[n1], positions[n2], rod_radius)
 
     return grid
 
@@ -556,18 +554,13 @@ class StrutTopology(TopologyBase):
         """Full voxelization with transform-based cell placement."""
         cell = self._get_cell()
 
-        if config is not None:
-            cell_lengths = config.cell_lengths_mm
-            beta_deg = config.beta_deg
-            orientation_hkl = config.orientation_hkl
-            origin_offset = config.origin_offset_frac
-            rasterizer = getattr(config, "strut_rasterizer", "bresenham")
-        else:
-            cell_lengths = (1.0, 1.0, 1.0)
-            beta_deg = 90.0
-            orientation_hkl = None
-            origin_offset = (0.0, 0.0, 0.0)
-            rasterizer = "bresenham"
+        cell_lengths, beta_deg, orientation_hkl, origin_offset = (
+            _unpack_topology_config(config)
+        )
+        rasterizer = (
+            getattr(config, "strut_rasterizer", "bresenham")
+            if config is not None else "bresenham"
+        )
 
         res = _as_res_tuple(resolution)
 
@@ -583,15 +576,16 @@ class StrutTopology(TopologyBase):
             round(n_cells[2] * res[2]),
         )
 
-        if rasterizer == "capsule_sdf":
-            voxelizer = _voxelize_with_transform_sdf
-        elif rasterizer == "cylinder_sdf":
-            voxelizer = _voxelize_with_transform_cylinder
-        else:
-            voxelizer = _voxelize_with_transform
-        grid = voxelizer(
+        # Painter selection — unknown rasterizers fall back to bresenham
+        # (matches the pre-DRY behaviour where the else-branch caught
+        # anything not matching "capsule_sdf" / "cylinder_sdf").
+        paint_node, paint_strut = _STRUT_PAINTERS.get(
+            rasterizer, _STRUT_PAINTERS["bresenham"],
+        )
+        grid = _voxelize_with_transform_generic(
             cell, n_build, res, M_total, build_shape,
             origin_offset, rod_thickness, node_radius,
+            paint_node=paint_node, paint_strut=paint_strut,
         )
 
         slices = compute_crop_slices(build_shape, target_shape)
@@ -605,9 +599,9 @@ class StrutTopology(TopologyBase):
     ) -> np.ndarray:
         """Generate the binary voxel grid (1=solid, 0=void)."""
         res = _as_res_tuple(resolution)
-        # Default rod thickness: 0.55 * min resolution for an isotropic
-        # strut thickness in physical mm.
-        default_rod = max(1, int(min(res) * 0.55))
+        # Fallback only when neither kwargs nor config supplied a value;
+        # the fraction mirrors LatticeConfig.rod_thickness_fraction.
+        default_rod = max(1, int(min(res) * _DEFAULT_ROD_THICKNESS_FRACTION))
         rod_thickness = kwargs.get("rod_thickness", default_rod)
         node_radius = kwargs.get("node_radius", 0)
         config = kwargs.get("config")

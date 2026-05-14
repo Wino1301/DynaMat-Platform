@@ -11,11 +11,15 @@ normalized to ``(rx, ry, rz)`` so voxels stay isotropic in physical mm
 when ``cell_lengths_mm`` are anisotropic.
 """
 
-from typing import Callable, Dict, Tuple, Union
+from typing import Callable, Dict, Tuple
 
 import numpy as np
 
-from dynamat.lattice_generation.topologies.base import TopologyBase
+from dynamat.lattice_generation.topologies.base import (
+    ResolutionLike,
+    TopologyBase,
+    _unpack_topology_config,
+)
 from dynamat.lattice_generation.topologies.transforms import (
     _as_res_tuple,
     build_total_transform,
@@ -58,9 +62,6 @@ SURFACES: Dict[str, Callable] = {
 }
 
 
-ResolutionLike = Union[int, Tuple[int, int, int]]
-
-
 class TPMSTopology(TopologyBase):
     """TPMS topology parameterized by an implicit surface function.
 
@@ -87,18 +88,9 @@ class TPMSTopology(TopologyBase):
         **kwargs,
     ) -> np.ndarray:
         """Evaluate the implicit function via inverse-transform mapping."""
-        config = kwargs.get("config")
-
-        if config is not None:
-            cell_lengths = config.cell_lengths_mm
-            beta_deg = config.beta_deg
-            orientation_hkl = config.orientation_hkl
-            origin_offset = config.origin_offset_frac
-        else:
-            cell_lengths = (1.0, 1.0, 1.0)
-            beta_deg = 90.0
-            orientation_hkl = None
-            origin_offset = (0.0, 0.0, 0.0)
+        cell_lengths, beta_deg, orientation_hkl, origin_offset = (
+            _unpack_topology_config(kwargs.get("config"))
+        )
 
         rx, ry, rz = _as_res_tuple(resolution)
 
