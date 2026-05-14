@@ -1,27 +1,48 @@
-"""MeshExporter: voxel grid -> per-phase STL/OBJ via marching cubes.
-
-Uses ``skimage.measure.marching_cubes`` directly (rather than
-``trimesh.voxel.VoxelGrid``) so the marching-cubes stride is a tunable
-knob, and layers optional quadric-error-metric (QEM) simplification on
-top via ``trimesh.Trimesh.simplify_quadric_decimation``.
-
-Face-count reduction has two orthogonal knobs:
-
-- ``step_size``  : MC stride. ``1`` = full resolution. ``s`` = every
-  ``s``-th voxel along each axis, giving ``~1/s²`` face count. Cheap,
-  lossy (blockier surface at higher strides).
-- ``simplify``   : QEM target fraction. ``None`` = off. ``0.3`` keeps
-  30% of faces, collapsing coplanar regions first (flat areas → few
-  triangles; curved areas preserved). Requires ``fast-simplification``
-  or ``open3d`` installed.
-
-The two knobs stack: ``step_size=2, simplify=0.3`` gives roughly
-``1/4 × 0.3 = 7.5%`` of the raw face count.
 """
+``MeshExporter`` — per-phase STL / OBJ surface meshes via marching cubes.
+
+Role
+----
+Extracts a triangulated surface mesh per material phase using
+``skimage.measure.marching_cubes`` and writes one file per phase via
+``trimesh``. Uses ``skimage`` directly (rather than
+``trimesh.voxel.VoxelGrid``) so the marching-cubes stride is a
+tunable knob; optionally layers quadric-error-metric (QEM)
+simplification on top via ``trimesh.Trimesh.simplify_quadric_decimation``.
+
+Face-count reduction has two orthogonal knobs that compose:
+
+- ``step_size`` — marching-cubes stride. ``1`` = full resolution. A
+  stride of ``s`` samples every ``s``-th voxel along each axis,
+  giving roughly ``1/s²`` faces. Cheap but lossy — surfaces become
+  blockier at higher strides.
+- ``simplify`` — QEM target fraction in ``(0, 1)``. ``None`` = off.
+  ``0.3`` keeps 30% of faces, collapsing coplanar regions first so
+  flat areas reduce to few triangles while curved areas are
+  preserved. Requires ``fast-simplification`` or ``open3d`` installed
+  (the underlying ``trimesh`` simplify backend).
+
+The two stack: ``step_size=2, simplify=0.3`` gives roughly
+``(1/4) × 0.3 = 7.5%`` of the raw face count.
+
+Ontology Terms
+--------------
+None — pure file-format serialiser. STL / OBJ outputs are consumed
+by external CAD / mesh tools, not by the DynaMat ontology layer.
+
+Related Modules
+---------------
+- :mod:`dynamat.lattice_generation.voxelization.result` — input type
+- :mod:`dynamat.lattice_generation.generator` —
+  :meth:`LatticeGenerator._export` invokes this exporter when
+  ``"stl"`` or ``"obj"`` is in ``ExportConfig.formats``
+- :mod:`dynamat.lattice_generation.config.export` — provides the
+  ``mesh_step_size`` and ``mesh_simplify`` knobs
+"""
+from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -48,22 +69,28 @@ def _simplify_mesh(mesh, keep_fraction: float):
 
 
 class MeshExporter:
-    """Export per-phase surface meshes (STL or OBJ) from a voxel grid.
+    """
+    Per-phase STL / OBJ surface mesh exporter.
 
-    Requires ``trimesh`` and ``scikit-image``. ``fast-simplification`` or
+    Requires ``trimesh`` and ``scikit-image`` at export time (imported
+    lazily inside :meth:`export`). ``fast-simplification`` or
     ``open3d`` is required only when ``simplify`` is set.
 
-    Usage
-    -----
+    See Also
+    --------
+    KFileExporter, AleKFileExporter : LS-DYNA hex-mesh siblings.
+
+    Examples
+    --------
     >>> exporter = MeshExporter()
     >>> paths = exporter.export(voxel_result, Path("mesh.stl"), fmt="stl")
 
-    Aggressive decimation example::
+    Aggressive decimation:
 
-        paths = exporter.export(
-            voxel_result, Path("mesh.stl"), fmt="stl",
-            step_size=2, simplify=0.3,
-        )
+    >>> paths = exporter.export(
+    ...     voxel_result, Path("mesh.stl"), fmt="stl",
+    ...     step_size=2, simplify=0.3,
+    ... )
     """
 
     def export(
@@ -71,35 +98,58 @@ class MeshExporter:
         voxel_result,
         path,
         fmt: str = "stl",
-        phase_names: Tuple[str, str] = ("Phase1", "Phase2"),
+        phase_names: tuple[str, str] = ("Phase1", "Phase2"),
         step_size: int = 1,
-        simplify: Optional[float] = None,
-    ) -> List[Path]:
-        """Export per-phase meshes via marching cubes + optional simplification.
+        simplify: float | None = None,
+    ) -> list[Path]:
+        """
+        Export per-phase surface meshes via marching cubes + optional QEM.
 
         Parameters
         ----------
         voxel_result : VoxelResult
             The voxel grid to export.
         path : str or Path
-            Output directory or base path (files named ``{base}_{phase}.{fmt}``).
-        fmt : str
-            Output format: ``"stl"`` or ``"obj"``.
-        phase_names : tuple of str
-            Names for the two material phases (used in filenames).
-        step_size : int
-            Marching-cubes stride. 1 = full resolution; 2 = every other voxel
-            (~4x fewer faces, blockier); 3 = ~9x fewer. Applied at the MC
-            stage — cheaper than post-MC decimation but lossy.
-        simplify : float or None
-            QEM target fraction in (0, 1). None = off. 0.3 = keep 30% of
-            faces. Preserves sharp features; collapses coplanar regions
-            first. Requires a fast-simplification / open3d backend.
+            Output directory or base path. If ``path`` has a suffix
+            the parent directory is used and the suffix is stripped
+            to build a base name; otherwise ``path`` itself is the
+            output directory and ``"lattice"`` is the base name.
+            Files land at ``{output_dir}/{base}_{phase_name}.{fmt}``.
+        fmt : str, optional
+            Output format — ``"stl"`` or ``"obj"``. Default ``"stl"``.
+        phase_names : tuple[str, str], optional
+            Filename suffix per material phase. Default
+            ``("Phase1", "Phase2")``.
+        step_size : int, optional
+            Marching-cubes stride. ``1`` = full resolution (default);
+            ``2`` = every other voxel (~4× fewer faces, blockier);
+            ``3`` = ~9× fewer. Applied at the marching-cubes stage —
+            cheaper than post-MC decimation but lossy.
+        simplify : float or None, optional
+            QEM target fraction in ``(0, 1)``. ``None`` = off
+            (default). ``0.3`` = keep 30% of faces. Preserves sharp
+            features; collapses coplanar regions first. Requires a
+            fast-simplification or open3d backend; falls back to the
+            unsimplified mesh with a warning if neither is available.
 
         Returns
         -------
-        list of Path
-            Paths to the written mesh files.
+        list[Path]
+            Paths to the written mesh files. Phases with zero voxels
+            are skipped silently (logged at WARNING level).
+
+        Raises
+        ------
+        ValueError
+            If ``step_size < 1`` or ``simplify`` is not in ``(0, 1)``
+            and not ``None``.
+
+        Notes
+        -----
+        The boundary voxels are padded by one cell of zeros before
+        marching cubes runs so the iso-surface closes cleanly at the
+        grid edge; the resulting vertices are shifted back by one
+        voxel in physical units to undo the pad offset.
         """
         import trimesh
         from skimage.measure import marching_cubes
@@ -122,7 +172,7 @@ class MeshExporter:
 
         scale = voxel_result.voxel_to_mm
         phases = voxel_result.phases
-        paths: List[Path] = []
+        paths: list[Path] = []
 
         for phase_id, phase_name in zip([1, 2], phase_names):
             mask = phases == phase_id

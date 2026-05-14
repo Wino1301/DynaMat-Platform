@@ -1,58 +1,94 @@
-"""AleKFileExporter: voxel grid -> LS-DYNA MMALE keyword file.
+"""
+``AleKFileExporter`` — multi-material ALE LS-DYNA keyword file.
 
-Writes a conforming hex mesh spanning the full voxel bounding box. Every
-voxel becomes one hex element (``ELFORM=11``, 1-point ALE multi-
-material). Elements are distributed across **three PARTs by phase**, so
-the phase regions are individually selectable / colorable in LS-PrePost;
-all three PARTs share the same ``*SECTION_SOLID`` and one AMMG per PART
-keeps the MMALE advection behaviour identical to a single-part mesh.
+Role
+----
+Writes a conforming hex mesh spanning the full voxel bounding box for
+multi-material ALE (MMALE) workflows. Every voxel becomes one hex
+element with ``ELFORM=11`` (1-point ALE multi-material). Elements are
+distributed across three PARTs by phase so each region is individually
+selectable / colourable in LS-PrePost; all three PARTs share the same
+``*SECTION_SOLID`` and one ``*ALE_MULTI-MATERIAL_GROUP`` declaration
+per PART keeps the MMALE advection behaviour identical to a
+single-part mesh.
 
-Phase -> PID / AMMG / MID mapping:
-    phase 0 (void)   -> PID 3, AMMG 3, MID 3 (low-density air)
-    phase 1 (solid1) -> PID 1, AMMG 1, MID 1
-    phase 2 (solid2) -> PID 2, AMMG 2, MID 2
+Phase → PID / AMMG / MID mapping:
+
+- phase 0 (void)    → PID 3, AMMG 3, MID 3 (low-density air)
+- phase 1 (solid 1) → PID 1, AMMG 1, MID 1
+- phase 2 (solid 2) → PID 2, AMMG 2, MID 2
 
 Structure written:
-    *PART            Phase1  (PID 1, MID 1) -- elements where phases == 1
-    *PART            Phase2  (PID 2, MID 2) -- elements where phases == 2
-    *PART            Air     (PID 3, MID 3) -- elements where phases == 0
-    *SECTION_SOLID   (SID 1, ELFORM=11)
-    *ALE_MULTI-MATERIAL_GROUP  (3 groups, idtype=1 -> PID)
-    *NODE            (structured (nx+1)(ny+1)(nz+1) grid)
-    *ELEMENT_SOLID   (nx*ny*nz hexes; PID per element matches its phase)
-    *INITIAL_VOLUME_FRACTION  (one card per element, 100% single AMMG)
 
-Empty PARTs are legal: if a phase is absent from the grid, that PART
-contains no elements and acts as an AMMG reference slot.
+- ``*PART`` × 3 (Phase1 / Phase2 / Air) — same SECID, different MID.
+- ``*SECTION_SOLID`` (SID 1, ELFORM=11).
+- ``*ALE_MULTI-MATERIAL_GROUP`` (3 groups, ``idtype=1`` → PID).
+- ``*NODE`` (structured ``(nx+1)(ny+1)(nz+1)`` grid, Fortran order so
+  ``nid = 1 + i + j*nxp1 + k*nxp1*nyp1``).
+- ``*ELEMENT_SOLID`` (``nx*ny*nz`` hexes; PID per element matches its
+  phase).
+- ``*INITIAL_VOLUME_FRACTION`` (one card per element, 100 % single
+  AMMG).
 
-Material and EOS cards are NOT written. The user ``*INCLUDE`` s a
-companion file providing ``*MAT_*`` / ``*EOS_*`` cards with MIDs 1, 2, 3,
-plus ``*CONTROL_*``, ``*DATABASE_*``, flyer geometry, and coupling cards.
+Empty PARTs are legal — if a phase is absent from the grid, that
+PART contains no elements and acts as an AMMG reference slot.
+
+Material and EOS cards are **not** written. The user ``*INCLUDE``s a
+companion keyword file providing ``*MAT_*`` / ``*EOS_*`` cards with
+MIDs 1, 2, 3, plus ``*CONTROL_*``, ``*DATABASE_*``, flyer geometry,
+and coupling cards.
 
 Fixed-format fields (``I8`` / ``F16``) are used so line lengths stay
-predictable on large meshes; the 8-digit ID limit caps usable grids at
-~99.9 M nodes / elements.
+predictable on large meshes; the 8-digit ID limit caps usable grids
+at ~99.9 M nodes / elements.
+
+For Lagrangian (per-voxel-as-solid-hex) workflows, see the sibling
+:class:`KFileExporter` (no AMMG, no INITIAL_VOLUME_FRACTION, void
+voxels skipped).
+
+Ontology Terms
+--------------
+None — pure file-format serialiser. LS-DYNA MMALE concepts (AMMG,
+ELFORM, INITIAL_VOLUME_FRACTION) live outside the DynaMat ontology.
+
+Related Modules
+---------------
+- :mod:`dynamat.lattice_generation.io.kfile` — Lagrangian sibling
+- :mod:`dynamat.lattice_generation.voxelization.result` — input type
 """
+from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Tuple
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
-_ID_LIMIT = 99_999_999  # 8-digit fixed-format maximum
+#: 8-digit fixed-format maximum for node / element IDs.
+_ID_LIMIT: int = 99_999_999
 
-# phase value in VoxelResult -> AMMG id (also MID, by construction).
-_PHASE_TO_AMMG: dict = {0: 3, 1: 1, 2: 2}
+#: Phase value in :class:`VoxelResult` → AMMG id (and MID, by
+#: construction). Void voxels become AMMG 3 (low-density air);
+#: phase 1 / phase 2 keep their natural numbering.
+_PHASE_TO_AMMG: dict[int, int] = {0: 3, 1: 1, 2: 2}
 
 
 class AleKFileExporter:
-    """Export a voxel grid as an LS-DYNA MMALE keyword (.k) file.
+    """
+    MMALE LS-DYNA keyword exporter.
 
-    Usage
-    -----
+    Builds a full-bounding-box structured hex mesh from the voxel
+    grid. Every voxel becomes one element regardless of phase; void
+    cells become AMMG 3 (low-density air) so the MMALE advection
+    fields are well-defined everywhere.
+
+    See Also
+    --------
+    KFileExporter : Lagrangian sibling (no AMMG, void voxels skipped).
+
+    Examples
+    --------
     >>> exporter = AleKFileExporter()
     >>> path = exporter.export(voxel_result, Path("lattice_ale.k"))
     """
@@ -61,27 +97,37 @@ class AleKFileExporter:
         self,
         voxel_result,
         path,
-        phase_titles: Tuple[str, str] = ("Phase1", "Phase2"),
+        phase_titles: tuple[str, str] = ("Phase1", "Phase2"),
         air_title: str = "Air",
     ) -> Path:
-        """Write LS-DYNA MMALE keyword file from a voxel grid.
+        """
+        Write an LS-DYNA MMALE keyword file from a voxel grid.
 
         Parameters
         ----------
         voxel_result : VoxelResult
-            Voxel grid. All cells are meshed; void cells (phase 0) become
-            AMMG 3 (air).
+            Voxel grid. All cells are meshed regardless of phase;
+            void cells (phase 0) become AMMG 3 (air).
         path : str or Path
-            Output file path.
-        phase_titles : tuple of str
-            Titles for PART 1 (phase 1 solid) and PART 2 (phase 2 solid).
-        air_title : str
-            Title for PART 3 (void / low-density air).
+            Output file path. Parent directory is created if missing.
+        phase_titles : tuple[str, str], optional
+            ``*PART`` titles for PART 1 (phase 1 solid) and PART 2
+            (phase 2 solid). Default ``("Phase1", "Phase2")``.
+        air_title : str, optional
+            ``*PART`` title for PART 3 (void / low-density air).
+            Default ``"Air"``.
 
         Returns
         -------
         Path
             The written file path.
+
+        Raises
+        ------
+        ValueError
+            If realised node / element count exceeds
+            :data:`_ID_LIMIT` (8-digit fixed-format limit), or if the
+            voxel grid contains phase labels outside ``{0, 1, 2}``.
         """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)

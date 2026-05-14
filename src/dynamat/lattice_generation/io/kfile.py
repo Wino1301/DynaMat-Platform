@@ -1,40 +1,92 @@
-"""KFileExporter: voxel grid -> LS-DYNA keyword file.
-
-Writes a fixed-format ``.k`` file so line lengths stay predictable at any
-mesh size (free-format lines grow with ID width and can exceed the
-80-column limit, truncating node IDs on large meshes):
-
-- ``*NODE``          : ``nid(8) x(16) y(16) z(16)``            = 56 chars
-- ``*ELEMENT_SOLID`` : ``eid(8) pid(8) n1..n8 (8 each)``       = 80 chars
-
-Emits ``*PART`` / ``*SECTION_SOLID`` / ``*MAT_ELASTIC`` placeholder cards
-so the file is runnable as-is; material values are expected to be
-overridden before a production solve.
 """
+``KFileExporter`` — solid-element LS-DYNA keyword file from a voxel grid.
+
+Role
+----
+Emits a runnable LS-DYNA ``.k`` file where each non-void voxel becomes
+a single 8-node solid hex element. Two PARTs (one per material phase)
+share interface nodes via a ``grid_to_node`` lookup so the mesh is
+**conforming** at the phase boundary — neighbouring elements with
+different ``part_id`` reference the same node IDs at their shared
+corners.
+
+The file is written in **fixed format** (``I8``, ``F16``) so line
+lengths stay predictable at any mesh size — free-format lines grow
+with ID digit count and can exceed the 80-column limit on very large
+meshes, silently truncating node IDs:
+
+- ``*NODE``          : ``nid(8) x(16) y(16) z(16)``      = 56 chars
+- ``*ELEMENT_SOLID`` : ``eid(8) pid(8) n1..n8 (8 each)`` = 80 chars
+
+Placeholder ``*PART`` / ``*SECTION_SOLID`` / ``*MAT_ELASTIC`` cards
+are emitted so the file is runnable as-is. Production solves should
+override the materials via the ``materials=`` parameter or by
+``*INCLUDE`` of a companion keyword file.
+
+For multi-material ALE/Eulerian workflows, see the sibling
+:class:`AleKFileExporter` (MMALE, ``ELFORM=11``).
+
+Ontology Terms
+--------------
+None — pure file-format serialiser. The downstream FEA solve binds
+LS-DYNA-specific concepts that live outside the DynaMat ontology.
+
+Related Modules
+---------------
+- :mod:`dynamat.lattice_generation.io.ale_kfile` — MMALE sibling for
+  FSI workflows
+- :mod:`dynamat.lattice_generation.voxelization.result` — input type
+- :mod:`dynamat.lattice_generation.generator` —
+  :meth:`LatticeGenerator._export` invokes this exporter when
+  ``"kfile"`` is in ``ExportConfig.formats``
+"""
+from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Sequence
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
 
-# mm-tonne-s-MPa placeholders: steel-ish (phase 1), aluminium-ish (phase 2).
-# Override via the ``materials`` parameter of ``export()``.
-_DEFAULT_MATERIALS: Tuple[Tuple[float, float, float], ...] = (
+#: Default ``*MAT_ELASTIC`` cards used when the ``materials`` parameter
+#: of :meth:`KFileExporter.export` is omitted. Values are placeholders
+#: in mm-tonne-s-MPa units: steel-ish for phase 1, aluminium-ish for
+#: phase 2. Override before any production solve.
+_DEFAULT_MATERIALS: tuple[tuple[float, float, float], ...] = (
     (7.8e-9, 2.0e5, 0.30),
     (2.7e-9, 7.0e4, 0.33),
 )
 
-_ID_LIMIT = 99_999_999  # 8-digit fixed-format maximum
+#: 8-digit fixed-format maximum for ``*NODE`` IDs and
+#: ``*ELEMENT_SOLID`` IDs. Meshes that exceed this limit raise
+#: ``ValueError`` rather than silently truncating.
+_ID_LIMIT: int = 99_999_999
 
 
 class KFileExporter:
-    """Export a voxel grid as an LS-DYNA keyword (.k) file.
+    """
+    Solid-element LS-DYNA keyword exporter.
 
-    Usage
-    -----
+    Builds a conforming hex mesh from the non-void voxels in a
+    :class:`VoxelResult`. Each voxel becomes one
+    ``*ELEMENT_SOLID`` with ``part_id`` matching its phase; phase
+    boundaries share corner nodes via a coordinate→node-id lookup so
+    no duplicate nodes appear at the interface.
+
+    Attributes
+    ----------
+    _HEX_OFFSETS : np.ndarray
+        Per-voxel corner offsets (8 × 3) used to construct hex
+        element connectivity from voxel indices.
+
+    See Also
+    --------
+    AleKFileExporter : MMALE sibling for multi-material ALE workflows.
+
+    Examples
+    --------
     >>> exporter = KFileExporter()
     >>> path = exporter.export(voxel_result, Path("mesh.k"))
     """
@@ -48,27 +100,39 @@ class KFileExporter:
         self,
         voxel_result,
         path,
-        phase_names: Tuple[str, str] = ("Phase1", "Phase2"),
-        materials: Optional[Sequence[Tuple[float, float, float]]] = None,
+        phase_names: tuple[str, str] = ("Phase1", "Phase2"),
+        materials: Sequence[tuple[float, float, float]] | None = None,
     ) -> Path:
-        """Write LS-DYNA keyword file from voxel grid.
+        """
+        Write an LS-DYNA solid-element keyword file from a voxel grid.
 
         Parameters
         ----------
         voxel_result : VoxelResult
-            The voxel grid to export.
+            The voxel grid to export. Void voxels (phase 0) are
+            skipped — no elements are emitted for them.
         path : str or Path
-            Output file path.
-        phase_names : tuple of str
-            Part titles for phase 1 and phase 2 (used in ``*PART`` blocks).
+            Output file path. Parent directory is created if missing.
+        phase_names : tuple[str, str], optional
+            ``*PART`` block titles for phase 1 and phase 2. Default
+            ``("Phase1", "Phase2")``.
         materials : sequence of (ro, e, pr), optional
-            One ``*MAT_ELASTIC`` card per phase. Defaults to steel/Al
-            placeholders in mm-tonne-s-MPa units.
+            One ``*MAT_ELASTIC`` card per phase. Defaults to steel /
+            aluminium placeholders in mm-tonne-s-MPa units. Must
+            provide at least two entries; extras beyond two are
+            ignored.
 
         Returns
         -------
         Path
             The written file path.
+
+        Raises
+        ------
+        ValueError
+            If ``materials`` provides fewer than two entries, or if
+            the realised node / element ID exceeds the 8-digit
+            fixed-format limit (:data:`_ID_LIMIT` = 99,999,999).
         """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,9 +149,9 @@ class KFileExporter:
         phase2_voxels = np.argwhere(phases == 2)
 
         # Build a conforming mesh: phases share interface nodes via grid_to_node.
-        node_dict: Dict[int, Tuple[float, float, float]] = {}
-        elements: List[Dict] = []
-        grid_to_node: Dict[Tuple[int, int, int], int] = {}
+        node_dict: dict[int, tuple[float, float, float]] = {}
+        elements: list[dict] = []
+        grid_to_node: dict[tuple[int, int, int], int] = {}
         node_id = 1
         element_id = 1
 
