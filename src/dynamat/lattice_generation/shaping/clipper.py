@@ -4,13 +4,23 @@ All geometry operates in physical millimeters — voxel indices are
 converted to mm via per-axis ``voxel_to_mm`` before distance checks, so
 clipping is correct even when voxels are not perfectly isotropic.
 """
+from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from dynamat.lattice_generation.config import LatticeConfig
 from dynamat.lattice_generation.voxelization import VoxelResult
+
+if TYPE_CHECKING:
+    # Annotation-only import. A runtime import would close a cycle:
+    # shaping/__init__.py → clipper.py → config/__init__.py →
+    # config/export.py → shaping.symmetry (which lives under
+    # shaping/__init__.py, mid-load). All accesses on ``LatticeConfig``
+    # inside this module are attribute reads — duck-typed at runtime —
+    # so the class only needs to be visible to static type checkers.
+    from dynamat.lattice_generation.config import LatticeConfig
 
 logger = logging.getLogger(__name__)
 

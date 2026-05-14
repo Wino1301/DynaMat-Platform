@@ -10,7 +10,12 @@ from dynamat.lattice_generation.voxelization import VoxelResult
 
 logger = logging.getLogger(__name__)
 
-_SYMMETRY_MODES = ("full", "half_x", "half_y", "half_z", "quarter_xy", "octant")
+#: Canonical tuple of valid symmetry-crop mode names. Public — also
+#: read by ``ExportConfig`` validation (via the submodule path, to
+#: avoid an import cycle through ``shaping/__init__.py``).
+VALID_SYMMETRY_MODES: tuple[str, ...] = (
+    "full", "half_x", "half_y", "half_z", "quarter_xy", "octant",
+)
 
 
 class SymmetryCropper:
@@ -32,9 +37,9 @@ class SymmetryCropper:
     """
 
     def __init__(self, mode: str = "full"):
-        if mode not in _SYMMETRY_MODES:
+        if mode not in VALID_SYMMETRY_MODES:
             raise ValueError(
-                f"symmetry mode must be one of {_SYMMETRY_MODES}, got {mode!r}"
+                f"symmetry mode must be one of {VALID_SYMMETRY_MODES}, got {mode!r}"
             )
         self.mode = mode
 

@@ -4,14 +4,19 @@ Produced by ``VoxelGridBuilder.build()`` and threaded through every
 downstream pipeline stage (porosity, shaping, export). Treat as
 immutable — use ``.replaced(...)`` to derive a modified copy.
 """
+from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Tuple
+from typing import TYPE_CHECKING, Tuple
 
 import numpy as np
 
-from dynamat.lattice_generation.config import LatticeConfig
+if TYPE_CHECKING:
+    # Field annotation only — runtime usage is attribute access. Avoids
+    # a cycle when result.py is transitively loaded from config/export.py
+    # through shaping → voxelization.
+    from dynamat.lattice_generation.config import LatticeConfig
 
 logger = logging.getLogger(__name__)
 

@@ -8,13 +8,20 @@ to the physical ``lattice_region_mm`` (``specimen_size_mm`` minus ring
 extension in Z). Ring extension is added later in SpecimenClipper so
 the final grid matches ``config.target_shape_voxels``.
 """
+from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
-from dynamat.lattice_generation.config import LatticeConfig
 from dynamat.lattice_generation.topologies import TopologyBase, get_topology
 from dynamat.lattice_generation.topologies.transforms import compute_crop_slices
 from dynamat.lattice_generation.voxelization.result import VoxelResult
+
+if TYPE_CHECKING:
+    # Annotation-only — runtime usage of LatticeConfig in this module is
+    # attribute access only. Avoids a cycle through shaping/clipper.py
+    # when imported transitively from config/export.py.
+    from dynamat.lattice_generation.config import LatticeConfig
 
 logger = logging.getLogger(__name__)
 
