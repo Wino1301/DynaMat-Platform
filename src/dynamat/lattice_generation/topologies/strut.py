@@ -87,7 +87,8 @@ _DEFAULT_ROD_THICKNESS_FRACTION: float = 0.55
 
 
 # ---------------------------------------------------------------------------
-# Voxel-level primitives (from svl_functions.py)
+# Voxel-level primitives — integer-grid rasterisers consumed by the
+# bresenham painter wrappers (_paint_node_bresenham / _paint_strut_bresenham).
 # ---------------------------------------------------------------------------
 
 def _bresenham3d(
