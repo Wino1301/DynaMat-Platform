@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -505,6 +506,254 @@ def monolithic_instance_form_data(
         form["dyn:hasSeed"] = int(config.seed)
 
     return form
+
+
+# ----------------------------------------------------------------------
+# Design-loading helpers — read a LatticeDesign / MonolithicDesign ttl
+# back into a dict of LatticeConfig / MonolithicConfig fields.
+# ----------------------------------------------------------------------
+
+def uri_to_code_name(uri: str, ontology_graph) -> str | None:
+    """
+    Inverse of :func:`code_name_to_uri` — return the ``dyn:hasCodeName``
+    literal for an individual, or ``None`` when no annotation exists.
+    """
+    pred = URIRef(_DYN_NS + "hasCodeName")
+    for _, _, lit in ontology_graph.triples((URIRef(uri), pred, None)):
+        return str(lit)
+    return None
+
+
+def _read_qv_numeric(subject: URIRef, predicate: URIRef, graph) -> float | None:
+    """Read a ``qudt:numericValue`` off a QV BNode hanging from ``subject``."""
+    num_pred = URIRef("http://qudt.org/schema/qudt/numericValue")
+    for _, _, qv_node in graph.triples((subject, predicate, None)):
+        for _, _, lit in graph.triples((qv_node, num_pred, None)):
+            return float(lit)
+    return None
+
+
+def _read_scalar(subject: URIRef, predicate: URIRef, graph) -> Any:
+    """Return the first triple object for ``subject predicate`` as Python."""
+    for _, _, obj in graph.triples((subject, predicate, None)):
+        if hasattr(obj, "toPython"):
+            return obj.toPython()
+        return str(obj)
+    return None
+
+
+@dataclass
+class DesignFileInfo:
+    """Metadata about a design ttl file under ``user_data/lattice_designs/``."""
+    path: Path
+    design_uri: str
+    name: str
+    class_uri: str  # full URI of LatticeDesign or MonolithicDesign
+
+
+def scan_design_files(designs_dir: Path) -> list[DesignFileInfo]:
+    """
+    Scan a directory for design ttl files and return their metadata.
+
+    Each ``.ttl`` is parsed into a temporary graph; the first
+    individual typed as :class:`dyn:LatticeDesign` or
+    :class:`dyn:MonolithicDesign` is returned. Files without a
+    recognised design class are skipped silently.
+
+    Parameters
+    ----------
+    designs_dir : Path
+        Folder to scan; missing or empty folders return ``[]``.
+
+    Returns
+    -------
+    list[DesignFileInfo]
+        One entry per recognised design file.
+    """
+    from rdflib import Graph as _Graph
+
+    designs_dir = Path(designs_dir)
+    if not designs_dir.exists():
+        return []
+
+    lattice_class = URIRef(_DYN_NS + "LatticeDesign")
+    monolithic_class = URIRef(_DYN_NS + "MonolithicDesign")
+    results: list[DesignFileInfo] = []
+
+    for path in sorted(designs_dir.glob("*.ttl")):
+        try:
+            g = _Graph()
+            g.parse(path, format="turtle")
+        except Exception as exc:
+            logger.warning("Skipping unparsable design ttl %s: %s", path, exc)
+            continue
+
+        from rdflib.namespace import RDF as _RDF
+        for cls in (lattice_class, monolithic_class):
+            inds = list(g.subjects(_RDF.type, cls))
+            if inds:
+                uri = str(inds[0])
+                name = uri.rsplit("#", 1)[-1] if "#" in uri else uri.rsplit("/", 1)[-1]
+                results.append(DesignFileInfo(
+                    path=path, design_uri=uri, name=name, class_uri=str(cls),
+                ))
+                break
+
+    return results
+
+
+def load_lattice_design_fields(
+    design_path: Path, ontology_graph,
+) -> dict[str, Any]:
+    """
+    Read a :class:`dyn:LatticeDesign` ttl and extract LatticeConfig fields.
+
+    Returns a dict ready to splat into ``LatticeConfig(**fields)``. Only
+    fields present in the design ttl are returned — the caller supplies
+    defaults / runtime overrides for the rest.
+
+    Parameters
+    ----------
+    design_path : Path
+        Path to the design ttl file.
+    ontology_graph : rdflib.Graph
+        Used only to resolve ``dyn:LatticeType`` and
+        ``dyn:StrutRasterizer`` URIs back to their code names via
+        :func:`uri_to_code_name`.
+
+    Returns
+    -------
+    dict
+        Fields like ``topology_type``, ``cell_lengths_mm``, ``beta_deg``,
+        ``orientation_hkl``, ``thickness`` (TPMS), strut params, etc.
+    """
+    from rdflib import Graph as _Graph
+    from rdflib.namespace import RDF as _RDF
+
+    g = _Graph()
+    g.parse(design_path, format="turtle")
+
+    # Find the LatticeDesign individual
+    design_uri = next(
+        iter(g.subjects(_RDF.type, URIRef(_DYN_NS + "LatticeDesign"))),
+        None,
+    )
+    if design_uri is None:
+        raise ValueError(f"No dyn:LatticeDesign found in {design_path}")
+
+    def P(local: str) -> URIRef:
+        return URIRef(_DYN_NS + local)
+
+    fields: dict[str, Any] = {}
+
+    # Topology: URI -> code name
+    topo_uri = next(g.objects(design_uri, P("hasLatticeType")), None)
+    if topo_uri is not None:
+        # The ontology graph (passed in) has the hasCodeName annotation,
+        # not the design ttl. Combine the two for the lookup.
+        combined = _Graph()
+        combined += g
+        combined += ontology_graph
+        code = uri_to_code_name(str(topo_uri), combined)
+        if code:
+            fields["topology_type"] = code
+
+    # Cell lengths (3 QVs)
+    ca = _read_qv_numeric(design_uri, P("hasCellLengthA"), g)
+    cb = _read_qv_numeric(design_uri, P("hasCellLengthB"), g)
+    cc = _read_qv_numeric(design_uri, P("hasCellLengthC"), g)
+    if ca is not None and cb is not None and cc is not None:
+        fields["cell_lengths_mm"] = (ca, cb, cc)
+
+    # Monoclinic angle
+    beta = _read_qv_numeric(design_uri, P("hasMonoclinicAngle"), g)
+    if beta is not None:
+        fields["beta_deg"] = beta
+
+    # Orientation hkl
+    h = _read_scalar(design_uri, P("hasOrientationH"), g)
+    k = _read_scalar(design_uri, P("hasOrientationK"), g)
+    l = _read_scalar(design_uri, P("hasOrientationL"), g)
+    if all(v is not None for v in (h, k, l)):
+        fields["orientation_hkl"] = (int(h), int(k), int(l))
+
+    # Origin offset (default 0,0,0)
+    ox = _read_scalar(design_uri, P("hasOriginOffsetFracX"), g) or 0.0
+    oy = _read_scalar(design_uri, P("hasOriginOffsetFracY"), g) or 0.0
+    oz = _read_scalar(design_uri, P("hasOriginOffsetFracZ"), g) or 0.0
+    if (ox, oy, oz) != (0.0, 0.0, 0.0):
+        fields["origin_offset_frac"] = (float(ox), float(oy), float(oz))
+
+    # TPMS iso offset
+    iso = _read_scalar(design_uri, P("hasTPMSIsoOffset"), g)
+    if iso is not None:
+        fields["thickness"] = float(iso)
+
+    # Strut params
+    rod = _read_scalar(design_uri, P("hasStrutThicknessFraction"), g)
+    if rod is not None:
+        fields["rod_thickness_fraction"] = float(rod)
+    node = _read_scalar(design_uri, P("hasNodeRadiusFraction"), g)
+    if node is not None:
+        fields["node_radius_fraction"] = float(node)
+    rast_uri = next(g.objects(design_uri, P("hasStrutRasterizer")), None)
+    if rast_uri is not None:
+        combined = _Graph()
+        combined += g
+        combined += ontology_graph
+        code = uri_to_code_name(str(rast_uri), combined)
+        if code:
+            fields["strut_rasterizer"] = code
+
+    # Interface shell depth
+    interface = _read_qv_numeric(design_uri, P("hasInterfaceShellDepth"), g)
+    if interface is not None:
+        fields["interface_depth_mm"] = interface
+
+    return fields
+
+
+def load_monolithic_design_material(
+    design_path: Path,
+) -> tuple[str, str]:
+    """
+    Read a :class:`dyn:MonolithicDesign` ttl and return ``(design_uri, material_uri)``.
+
+    Returns
+    -------
+    tuple[str, str]
+        ``(design_uri, material_uri)`` for use by
+        :class:`ManufacturingModelWriter.write_monolithic_model`.
+        ``material_uri`` is the full URI; the writer / runtime config
+        derives the human-readable material name from its local part.
+
+    Raises
+    ------
+    ValueError
+        If no :class:`dyn:MonolithicDesign` individual is found in
+        the file.
+    """
+    from rdflib import Graph as _Graph
+    from rdflib.namespace import RDF as _RDF
+
+    g = _Graph()
+    g.parse(design_path, format="turtle")
+
+    design_uri = next(
+        iter(g.subjects(_RDF.type, URIRef(_DYN_NS + "MonolithicDesign"))),
+        None,
+    )
+    if design_uri is None:
+        raise ValueError(f"No dyn:MonolithicDesign found in {design_path}")
+
+    mat_uri = next(
+        g.objects(design_uri, URIRef(_DYN_NS + "hasDesignMaterial")),
+        None,
+    )
+    if mat_uri is None:
+        raise ValueError(f"MonolithicDesign in {design_path} has no hasDesignMaterial")
+
+    return str(design_uri), str(mat_uri)
 
 
 def artifact_form_data(

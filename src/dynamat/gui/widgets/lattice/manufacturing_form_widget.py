@@ -1,0 +1,541 @@
+"""
+``ManufacturingFormWidget`` — orchestrates manufacturing-model generation.
+
+Role
+----
+GUI surface for running the manufacturing pipeline:
+
+1. User picks an existing :class:`dyn:LatticeDesign` or
+   :class:`dyn:MonolithicDesign` from
+   ``user_data/lattice_designs/``.
+2. User picks an existing :class:`dyn:SpecimenBatchID` from the
+   ontology graph (catalog individuals + any user_data batches).
+3. User configures runtime parameters (specimen size, shape,
+   voxel pitch, ring features, symmetry, output formats) via
+   :class:`OntologyFormBuilder` for the relevant
+   :class:`dyn:LatticeManufacturingInstance` /
+   :class:`dyn:MonolithicManufacturingInstance` class.
+4. User hits "Run Generation"; the widget loads the design fields
+   from the chosen ttl, merges with the runtime form, builds the
+   appropriate config dataclass, and fires
+   :class:`ManufacturingModelWriter` synchronously.
+
+Lives alongside :class:`LatticeDesignFormWidget`; registered as a
+separate "Lattice Manufacturing" activity in the main window.
+
+Ontology Terms
+--------------
+- :class:`dyn:LatticeManufacturingInstance`,
+  :class:`dyn:MonolithicManufacturingInstance` — runtime forms
+- :class:`dyn:LatticeDesign`, :class:`dyn:MonolithicDesign` —
+  loaded via :func:`scan_design_files`
+- :class:`dyn:SpecimenBatchID` — batch picker source
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.parsers.model_writer` —
+  :class:`ManufacturingModelWriter` does the heavy lifting
+- :mod:`dynamat.gui.parsers.lattice_writer_helpers` — design
+  loading + config-field extraction helpers
+- :mod:`dynamat.gui.widgets.lattice.design_form_widget` — sibling
+  widget that creates the designs this widget consumes
+
+Notes
+-----
+Phase 7B ships with synchronous generation — clicking Run blocks the
+UI until the pipeline returns. Worker-thread / progress-streaming
+support will land separately when generation times warrant it
+(production lattice runs can take minutes; smoke configs are
+near-instant).
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import replace as dc_replace
+from pathlib import Path
+from typing import Any
+
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QAction
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QFormLayout,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QTabWidget,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ....config import config as app_config
+from ....lattice_generation import ExportConfig, LatticeConfig
+from ....lattice_generation.monolithic import MonolithicConfig
+from ....ontology import OntologyManager
+from ...builders import OntologyFormBuilder
+from ...parsers import ManufacturingModelWriter
+from ...parsers.lattice_writer_helpers import (
+    DesignFileInfo,
+    load_lattice_design_fields,
+    load_monolithic_design_material,
+    scan_design_files,
+    shape_uri_to_pipeline,
+)
+
+logger = logging.getLogger(__name__)
+
+
+_LATTICE_INSTANCE_CLASS_URI = "https://dynamat.utep.edu/ontology#LatticeManufacturingInstance"
+_MONOLITHIC_INSTANCE_CLASS_URI = "https://dynamat.utep.edu/ontology#MonolithicManufacturingInstance"
+_LATTICE_DESIGN_CLASS_URI = "https://dynamat.utep.edu/ontology#LatticeDesign"
+_MONOLITHIC_DESIGN_CLASS_URI = "https://dynamat.utep.edu/ontology#MonolithicDesign"
+_BATCH_CLASS_URI = "https://dynamat.utep.edu/ontology#SpecimenBatchID"
+
+_DYN_NS = "https://dynamat.utep.edu/ontology#"
+
+
+def _form_value(form_data: dict[str, Any], local_name: str) -> Any:
+    """Return form_data value for a ``dyn:`` property identified by local name."""
+    return form_data.get(_DYN_NS + local_name)
+
+
+def _qv_value(form_data: dict[str, Any], local_name: str) -> float | None:
+    """Extract the numeric value from a QuantityValueDict in form_data."""
+    raw = _form_value(form_data, local_name)
+    if isinstance(raw, dict) and "value" in raw:
+        return float(raw["value"])
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+class _ManufacturingSubForm(QWidget):
+    """
+    Manufacturing sub-form for one design family (Lattice or Monolithic).
+
+    Composes a design-picker + batch-picker + runtime form +
+    Run button. Encapsulates the per-family flow so the parent
+    widget's tab widget is just a thin host.
+
+    Parameters
+    ----------
+    instance_class_uri : str
+        Full URI of the manufacturing instance class
+        (``LatticeManufacturingInstance`` /
+        ``MonolithicManufacturingInstance``); drives form
+        rendering.
+    design_class_uri : str
+        Full URI of the matching design class; used to filter the
+        design-picker combo.
+    family : str
+        Either ``"lattice"`` or ``"monolithic"`` — switches the
+        Run-button branch.
+    ontology_manager : OntologyManager
+        Loaded ontology singleton.
+    """
+
+    run_completed = pyqtSignal(dict)  # emits the writer's artifact dict
+
+    def __init__(
+        self,
+        *,
+        instance_class_uri: str,
+        design_class_uri: str,
+        family: str,
+        ontology_manager: OntologyManager,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.instance_class_uri = instance_class_uri
+        self.design_class_uri = design_class_uri
+        self.family = family
+        self.ontology_manager = ontology_manager
+        self.writer = ManufacturingModelWriter(ontology_manager)
+
+        self.form_builder = OntologyFormBuilder(ontology_manager)
+        self.design_combo: QComboBox | None = None
+        self.batch_combo: QComboBox | None = None
+        self.form_widget: QWidget | None = None
+        self.run_btn: QPushButton | None = None
+        self.status_label: QLabel | None = None
+        self._design_files: list[DesignFileInfo] = []
+
+        self._build_ui()
+        self._populate_design_combo()
+        self._populate_batch_combo()
+
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(10)
+
+        # Top auxiliary panel: design + batch + operator
+        layout.addWidget(self._build_aux_panel())
+
+        # Ontology-driven form for the runtime fields
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        try:
+            self.form_widget = self.form_builder.build_form(
+                self.instance_class_uri, scroll,
+            )
+            scroll.setWidget(self.form_widget)
+        except Exception as exc:
+            logger.error(
+                "Failed to build %s form: %s",
+                self.instance_class_uri, exc, exc_info=True,
+            )
+            err = QLabel(f"Failed to build form for {self.instance_class_uri}:\n{exc}")
+            err.setStyleSheet("color: red; padding: 12px;")
+            err.setWordWrap(True)
+            scroll.setWidget(err)
+        layout.addWidget(scroll, stretch=1)
+
+        # Bottom: Run button + status
+        bottom = QHBoxLayout()
+        self.run_btn = QPushButton("Run Generation")
+        self.run_btn.setToolTip(
+            "Run the manufacturing pipeline with the chosen design + "
+            "runtime parameters; writes artifacts to the selected batch folder."
+        )
+        self.run_btn.clicked.connect(self._on_run)
+        bottom.addWidget(self.run_btn)
+
+        self.status_label = QLabel("Ready")
+        self.status_label.setStyleSheet("padding-left: 16px;")
+        bottom.addWidget(self.status_label, stretch=1)
+        layout.addLayout(bottom)
+
+    def _build_aux_panel(self) -> QGroupBox:
+        box = QGroupBox("Run Configuration")
+        form = QFormLayout(box)
+
+        self.design_combo = QComboBox()
+        self.design_combo.setToolTip(
+            f"Pick a {self.family} design from user_data/lattice_designs/. "
+            "Refreshed every time the widget is shown."
+        )
+        form.addRow("Design:", self.design_combo)
+
+        self.batch_combo = QComboBox()
+        self.batch_combo.setToolTip(
+            "Pick the SpecimenBatchID this manufacturing run is for. "
+            "Catalog batches plus any user-defined batches in the ontology graph."
+        )
+        form.addRow("Batch:", self.batch_combo)
+
+        return box
+
+    def _populate_design_combo(self) -> None:
+        """Scan user_data/lattice_designs/ and populate the combo."""
+        if self.design_combo is None:
+            return
+        self.design_combo.clear()
+        self.design_combo.addItem("Select Design...", None)
+
+        designs_dir = app_config.USER_DATA_DIR / "lattice_designs"
+        try:
+            all_designs = scan_design_files(designs_dir)
+        except Exception as exc:
+            logger.warning("Failed to scan designs dir: %s", exc)
+            all_designs = []
+
+        self._design_files = [
+            d for d in all_designs if d.class_uri == self.design_class_uri
+        ]
+        for d in self._design_files:
+            self.design_combo.addItem(d.name, d.design_uri)
+
+        if not self._design_files:
+            self.design_combo.addItem(
+                f"(no {self.family} designs found in {designs_dir})", None,
+            )
+
+    def _populate_batch_combo(self) -> None:
+        """Populate the batch combo from `domain_queries.get_instances_of_class`."""
+        if self.batch_combo is None:
+            return
+        self.batch_combo.clear()
+        self.batch_combo.addItem("Select Batch...", None)
+        try:
+            batches = self.ontology_manager.domain_queries.get_instances_of_class(
+                _BATCH_CLASS_URI
+            )
+            for b in batches or ():
+                uri = b["uri"]
+                label = b.get("name", b.get("label", uri.split("#")[-1]))
+                self.batch_combo.addItem(label, uri)
+        except Exception as exc:
+            logger.warning("Failed to populate batch combo: %s", exc)
+
+    # ------------------------------------------------------------------
+    # Public refresh
+    # ------------------------------------------------------------------
+
+    def refresh(self) -> None:
+        """Refresh design + batch combos. Call on activity re-entry."""
+        self._populate_design_combo()
+        self._populate_batch_combo()
+
+    # ------------------------------------------------------------------
+    # Run handler
+    # ------------------------------------------------------------------
+
+    def _selected_design_info(self) -> DesignFileInfo | None:
+        """Return the currently-selected design's metadata, or None."""
+        if self.design_combo is None:
+            return None
+        idx = self.design_combo.currentIndex()
+        if idx <= 0 or idx - 1 >= len(self._design_files):
+            return None
+        return self._design_files[idx - 1]
+
+    def _on_run(self) -> None:
+        """Validate inputs, build config, dispatch to the writer."""
+        try:
+            design_info = self._selected_design_info()
+            if design_info is None:
+                QMessageBox.warning(self, "No Design", "Please pick a design.")
+                return
+            batch_uri = self.batch_combo.currentData() if self.batch_combo else None
+            if not batch_uri:
+                QMessageBox.warning(self, "No Batch", "Please pick a batch.")
+                return
+
+            form_data = self.form_builder.get_form_data(self.form_widget) if self.form_widget else {}
+
+            if self.family == "lattice":
+                self._run_lattice(design_info, batch_uri, form_data)
+            else:
+                self._run_monolithic(design_info, batch_uri, form_data)
+
+        except Exception as exc:
+            logger.error("Run failed: %s", exc, exc_info=True)
+            QMessageBox.critical(self, "Run Failed", str(exc))
+            if self.status_label:
+                self.status_label.setText(f"Failed: {exc}")
+
+    def _runtime_kwargs(self, form_data: dict[str, Any]) -> dict[str, Any]:
+        """Common runtime kwargs from the form (specimen size, shape, voxel)."""
+        kwargs: dict[str, Any] = {}
+        sx = _qv_value(form_data, "hasInstanceSpecimenSizeX")
+        sy = _qv_value(form_data, "hasInstanceSpecimenSizeY")
+        sz = _qv_value(form_data, "hasInstanceSpecimenSizeZ")
+        if sx is None or sy is None or sz is None:
+            raise ValueError("Specimen size X / Y / Z are all required.")
+        kwargs["specimen_size_mm"] = (sx, sy, sz)
+
+        shape_val = _form_value(form_data, "hasInstanceShape")
+        if shape_val:
+            kwargs["specimen_shape"] = shape_uri_to_pipeline(str(shape_val))
+        else:
+            kwargs["specimen_shape"] = "block"
+
+        radius = _qv_value(form_data, "hasInstanceCylinderRadius")
+        if radius is not None:
+            kwargs["cylinder_radius_mm"] = radius
+
+        voxel = _qv_value(form_data, "hasVoxelSize")
+        if voxel is None:
+            raise ValueError("Voxel size is required.")
+        kwargs["voxel_size_mm"] = voxel
+
+        return kwargs
+
+    def _ring_kwargs(self, form_data: dict[str, Any]) -> dict[str, Any]:
+        """Lattice manufacturing ring features from the form."""
+        kwargs: dict[str, Any] = {}
+        outer = _form_value(form_data, "hasOuterRing")
+        if outer is True or str(outer).lower() == "true":
+            kwargs["add_outer_ring"] = True
+            thick = _qv_value(form_data, "hasLatticeRingThickness")
+            if thick is not None:
+                kwargs["outer_ring_thickness_mm"] = thick
+        ext = _form_value(form_data, "hasRingExtension")
+        if ext is True or str(ext).lower() == "true":
+            kwargs["add_ring_extension"] = True
+            depth = _qv_value(form_data, "hasRingExtensionDepth")
+            if depth is not None:
+                kwargs["ring_extension_mm"] = depth
+        return kwargs
+
+    def _batch_folder_for(self, batch_uri: str) -> tuple[Path, str]:
+        """Resolve the batch folder + local id from a batch URI."""
+        batch_id = batch_uri.rsplit("#", 1)[-1] if "#" in batch_uri else batch_uri.rsplit("/", 1)[-1]
+        folder = app_config.USER_DATA_DIR / "batches" / batch_id
+        return folder, batch_id
+
+    def _run_lattice(
+        self, design_info: DesignFileInfo, batch_uri: str, form_data: dict[str, Any],
+    ) -> None:
+        """Load lattice design + merge runtime + fire the writer."""
+        design_fields = load_lattice_design_fields(
+            design_info.path, self.ontology_manager.graph,
+        )
+        runtime_kwargs = self._runtime_kwargs(form_data)
+        ring_kwargs = self._ring_kwargs(form_data)
+
+        config_kwargs = {**design_fields, **runtime_kwargs, **ring_kwargs}
+        config = LatticeConfig(**config_kwargs)
+
+        batch_folder, batch_id = self._batch_folder_for(batch_uri)
+        export_cfg = ExportConfig(formats=("kfile", "stl", "npz"), symmetry="full")
+
+        self.status_label.setText("Generating...")
+        try:
+            self.run_btn.setEnabled(False)
+            artifacts = self.writer.write_lattice_model(
+                config=config,
+                design_uri=design_info.design_uri,
+                batch_id=batch_id,
+                batch_uri=batch_uri,
+                export_config=export_cfg,
+                batch_folder=batch_folder,
+            )
+        finally:
+            self.run_btn.setEnabled(True)
+
+        self.status_label.setText(f"Saved: {artifacts['ttl'].name}")
+        self.run_completed.emit(artifacts)
+        QMessageBox.information(
+            self, "Done",
+            f"Manufacturing model written:\n{artifacts['ttl']}\n\n"
+            + "\n".join(f"{fmt}: {p}" for fmt, p in artifacts.items() if fmt != "ttl"),
+        )
+
+    def _run_monolithic(
+        self, design_info: DesignFileInfo, batch_uri: str, form_data: dict[str, Any],
+    ) -> None:
+        """Load monolithic design + merge runtime + fire the writer."""
+        design_uri, mat_uri = load_monolithic_design_material(design_info.path)
+        material_name = mat_uri.rsplit("#", 1)[-1] if "#" in mat_uri else mat_uri.rsplit("/", 1)[-1]
+
+        runtime_kwargs = self._runtime_kwargs(form_data)
+        config = MonolithicConfig(
+            material_name=material_name,
+            **runtime_kwargs,
+        )
+
+        batch_folder, batch_id = self._batch_folder_for(batch_uri)
+        export_cfg = ExportConfig(formats=("kfile", "npz"), symmetry="full")
+
+        self.status_label.setText("Generating...")
+        try:
+            self.run_btn.setEnabled(False)
+            artifacts = self.writer.write_monolithic_model(
+                config=config,
+                design_uri=design_uri,
+                batch_id=batch_id,
+                batch_uri=batch_uri,
+                export_config=export_cfg,
+                batch_folder=batch_folder,
+            )
+        finally:
+            self.run_btn.setEnabled(True)
+
+        self.status_label.setText(f"Saved: {artifacts['ttl'].name}")
+        self.run_completed.emit(artifacts)
+        QMessageBox.information(
+            self, "Done",
+            f"Manufacturing model written:\n{artifacts['ttl']}\n\n"
+            + "\n".join(f"{fmt}: {p}" for fmt, p in artifacts.items() if fmt != "ttl"),
+        )
+
+
+class ManufacturingFormWidget(QWidget):
+    """
+    Top-level "Lattice Manufacturing" activity widget.
+
+    Hosts a :class:`QTabWidget` with two tabs — Lattice and Monolithic
+    — each owning a :class:`_ManufacturingSubForm` for its design
+    family. The toolbar has a single Refresh action that re-scans the
+    designs folder + reloads the batch combo on the active sub-form
+    (useful after the user just created a new design or batch).
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Loaded ontology singleton.
+    main_window : QMainWindow, optional
+        Parent main window. Currently unused; kept for parity.
+
+    Signals
+    -------
+    run_completed : pyqtSignal[dict]
+        Forwarded from the active sub-form when generation succeeds;
+        carries the writer's artifact dict (``{"ttl": Path, ...}``).
+    """
+
+    run_completed = pyqtSignal(dict)
+
+    def __init__(
+        self,
+        ontology_manager: OntologyManager,
+        main_window=None,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.ontology_manager = ontology_manager
+        self.main_window = main_window
+        self.logger = logging.getLogger(__name__)
+
+        self.lattice_form: _ManufacturingSubForm | None = None
+        self.monolithic_form: _ManufacturingSubForm | None = None
+        self.tabs: QTabWidget | None = None
+
+        self._build_ui()
+        self.logger.info("ManufacturingFormWidget initialized")
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        toolbar = QToolBar()
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        refresh_action = QAction("Refresh Designs / Batches", self)
+        refresh_action.setShortcut("F5")
+        refresh_action.triggered.connect(self._refresh_active)
+        toolbar.addAction(refresh_action)
+        layout.addWidget(toolbar)
+
+        self.tabs = QTabWidget()
+        self.lattice_form = _ManufacturingSubForm(
+            instance_class_uri=_LATTICE_INSTANCE_CLASS_URI,
+            design_class_uri=_LATTICE_DESIGN_CLASS_URI,
+            family="lattice",
+            ontology_manager=self.ontology_manager,
+            parent=self,
+        )
+        self.monolithic_form = _ManufacturingSubForm(
+            instance_class_uri=_MONOLITHIC_INSTANCE_CLASS_URI,
+            design_class_uri=_MONOLITHIC_DESIGN_CLASS_URI,
+            family="monolithic",
+            ontology_manager=self.ontology_manager,
+            parent=self,
+        )
+        self.lattice_form.run_completed.connect(self.run_completed)
+        self.monolithic_form.run_completed.connect(self.run_completed)
+        self.tabs.addTab(self.lattice_form, "Lattice Manufacturing")
+        self.tabs.addTab(self.monolithic_form, "Monolithic Manufacturing")
+        layout.addWidget(self.tabs, stretch=1)
+
+    def _refresh_active(self) -> None:
+        """Refresh the currently active sub-form's design + batch combos."""
+        if self.tabs is None:
+            return
+        sub = self.lattice_form if self.tabs.currentIndex() == 0 else self.monolithic_form
+        if sub is not None:
+            sub.refresh()

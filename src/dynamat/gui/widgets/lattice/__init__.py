@@ -34,5 +34,6 @@ Related Modules
 from __future__ import annotations
 
 from .design_form_widget import LatticeDesignFormWidget
+from .manufacturing_form_widget import ManufacturingFormWidget
 
-__all__ = ["LatticeDesignFormWidget"]
+__all__ = ["LatticeDesignFormWidget", "ManufacturingFormWidget"]

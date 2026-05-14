@@ -51,7 +51,7 @@ from .widgets.action_panel import ActionPanelWidget
 from .widgets.analysis.shpb import SHPBAnalysisWizard
 from .widgets.forms.individual_manager import IndividualManagerWidget
 from .widgets.forms.specimen_form import SpecimenFormWidget
-from .widgets.lattice import LatticeDesignFormWidget
+from .widgets.lattice import LatticeDesignFormWidget, ManufacturingFormWidget
 from .widgets.terminal_widget import TerminalWidget
 
 logger = logging.getLogger(__name__)
@@ -221,6 +221,7 @@ class MainWindow(QMainWindow):
             ("specimen", "Specimen", "Manage specimen metadata and properties"),
             ("individual", "Individual Manager", "Create and manage class individuals (Users, Materials, etc.)"),
             ("lattice_designs", "Lattice Designs", "Create and manage LatticeDesign / MonolithicDesign instances"),
+            ("lattice_manufacturing", "Lattice Manufacturing", "Run manufacturing pipeline for a chosen design + batch"),
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
             ("calibration", "Calibration", "JC-PINN constitutive model calibration"),
             ("visualize", "Visualize", "View and analyze test data")
@@ -375,6 +376,8 @@ class MainWindow(QMainWindow):
                 self._show_individual_activity()
             elif activity_id == "lattice_designs":
                 self._show_lattice_designs_activity()
+            elif activity_id == "lattice_manufacturing":
+                self._show_lattice_manufacturing_activity()
             elif activity_id == "mechanical":
                 self._show_mechanical_activity()
             elif activity_id == "calibration":
@@ -465,6 +468,40 @@ class MainWindow(QMainWindow):
                 self.activity_widgets["lattice_designs"] = error_label
 
         self.content_widget = self.activity_widgets["lattice_designs"]
+        self.content_widget.show()
+        self.content_layout.addWidget(self.content_widget)
+
+    def _show_lattice_manufacturing_activity(self):
+        """Show the manufacturing pipeline runner widget."""
+        self.content_title.setText("Lattice Manufacturing")
+
+        if "lattice_manufacturing" not in self.activity_widgets:
+            try:
+                logger.info("Creating ManufacturingFormWidget")
+                widget = ManufacturingFormWidget(
+                    self.ontology_manager, main_window=self, parent=None,
+                )
+                self.activity_widgets["lattice_manufacturing"] = widget
+                logger.info("ManufacturingFormWidget created successfully")
+            except Exception as e:
+                logger.error(
+                    f"Failed to create ManufacturingFormWidget: {e}", exc_info=True,
+                )
+                error_label = QLabel(f"Error loading Lattice Manufacturing:\n{str(e)}")
+                error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                error_label.setStyleSheet("color: red; font-size: 12px;")
+                self.activity_widgets["lattice_manufacturing"] = error_label
+        else:
+            # Refresh the design / batch combos on re-entry so newly-created
+            # designs / batches show up without restarting the app.
+            widget = self.activity_widgets["lattice_manufacturing"]
+            if hasattr(widget, "_refresh_active"):
+                try:
+                    widget._refresh_active()
+                except Exception as e:
+                    logger.warning(f"Failed to refresh manufacturing widget: {e}")
+
+        self.content_widget = self.activity_widgets["lattice_manufacturing"]
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
