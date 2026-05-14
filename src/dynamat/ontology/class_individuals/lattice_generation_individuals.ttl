@@ -1,0 +1,167 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# LATTICE GENERATION INDIVIDUALS
+# Enum-style individuals consumed by the lattice-generation pipeline writers
+# and the Design / Instance GUI forms.
+#
+# Contents:
+#   1. dyn:hasCodeName annotation property (string literal for round-trip
+#      with the Python pipeline)
+#   2. 5 missing LatticeType individuals (SchwarzP, BCC, FCC, MonoclinicP,
+#      MonoclinicC) -- GyroidLattice and SimpleCubicLattice already defined
+#      in specimen_individuals.ttl, extended here with hasCodeName
+#   3. 3 StrutRasterizer individuals
+#   4. 6 SymmetryMode individuals
+#   5. 4 LatticeExportFormat individuals
+# =============================================================================
+
+#################################################################
+#    Annotation property — dyn:hasCodeName
+#    Canonical short code used by Python code paths to identify an
+#    individual. Distinct from dyn:hasName (human-readable display label)
+#    and rdfs:label (sentence-case label). Writers round-trip enum
+#    individuals via this string.
+#################################################################
+
+dyn:hasCodeName rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Entity ;
+    rdfs:range xsd:string ;
+    rdfs:label "Code Name"@en ;
+    rdfs:comment "Canonical short code used by Python code paths to identify an enum individual. Distinct from dyn:hasName (display label). Writers map enum-individual <-> Python string literal via this property."@en .
+
+#################################################################
+#    LatticeType individuals — 5 additions
+#    Existing in specimen_individuals.ttl: dyn:GyroidLattice,
+#    dyn:SimpleCubicLattice. Code names added here so all 7 round-trip.
+#################################################################
+
+dyn:GyroidLattice dyn:hasCodeName "gyroid" .
+dyn:SimpleCubicLattice dyn:hasCodeName "simple_cubic" .
+
+dyn:SchwarzPLattice rdf:type owl:NamedIndividual, dyn:LatticeType ;
+    rdfs:label "Schwarz P Lattice"@en ;
+    dyn:hasName "Schwarz P"@en ;
+    dyn:hasCodeName "schwarz_p" ;
+    dyn:hasDescription "Triply periodic minimal surface (TPMS) lattice based on the Schwarz P primitive surface — orthogonal symmetry, open-cell, simple analytic form."@en .
+
+dyn:BCCLattice rdf:type owl:NamedIndividual, dyn:LatticeType ;
+    rdfs:label "BCC Lattice"@en ;
+    dyn:hasName "BCC (TPMS)"@en ;
+    dyn:hasCodeName "bcc" ;
+    dyn:hasDescription "TPMS lattice with body-centered cubic symmetry, parametrised via the BCC trigonometric primitive."@en .
+
+dyn:FCCLattice rdf:type owl:NamedIndividual, dyn:LatticeType ;
+    rdfs:label "FCC Lattice"@en ;
+    dyn:hasName "FCC (TPMS)"@en ;
+    dyn:hasCodeName "fcc" ;
+    dyn:hasDescription "TPMS lattice with face-centered cubic symmetry, parametrised via the FCC trigonometric primitive."@en .
+
+dyn:MonoclinicPLattice rdf:type owl:NamedIndividual, dyn:LatticeType ;
+    rdfs:label "Monoclinic P Lattice"@en ;
+    dyn:hasName "Monoclinic P (Strut)"@en ;
+    dyn:hasCodeName "monoclinic_p" ;
+    dyn:hasDescription "Strut-based monoclinic primitive lattice. Six struts per unit cell aligned with the a / b / c axes; uses the beta angle on the LatticeDesign to shear the a-c plane."@en .
+
+dyn:MonoclinicCLattice rdf:type owl:NamedIndividual, dyn:LatticeType ;
+    rdfs:label "Monoclinic C Lattice"@en ;
+    dyn:hasName "Monoclinic C (Strut)"@en ;
+    dyn:hasCodeName "monoclinic_c" ;
+    dyn:hasDescription "Strut-based monoclinic C-centered lattice. Adds the body-diagonal strut to the monoclinic P primitive."@en .
+
+#################################################################
+#    StrutRasterizer individuals — 3
+#################################################################
+
+dyn:Bresenham rdf:type owl:NamedIndividual, dyn:StrutRasterizer ;
+    rdfs:label "Bresenham Strut Rasterizer"@en ;
+    dyn:hasName "Bresenham"@en ;
+    dyn:hasCodeName "bresenham" ;
+    dyn:hasDescription "Integer-line strut rasterizer with cube dilation. Fast; produces stair-stepped surfaces. Good default for prototyping or coarse meshes."@en .
+
+dyn:CapsuleSDF rdf:type owl:NamedIndividual, dyn:StrutRasterizer ;
+    rdfs:label "Capsule SDF Strut Rasterizer"@en ;
+    dyn:hasName "Capsule SDF"@en ;
+    dyn:hasCodeName "capsule_sdf" ;
+    dyn:hasDescription "Smooth distance-field rasterizer with hemispherical endcaps. Joints appear as beads — bonus rounding at strut nodes without explicit node spheres."@en .
+
+dyn:CylinderSDF rdf:type owl:NamedIndividual, dyn:StrutRasterizer ;
+    rdfs:label "Cylinder SDF Strut Rasterizer"@en ;
+    dyn:hasName "Cylinder SDF"@en ;
+    dyn:hasCodeName "cylinder_sdf" ;
+    dyn:hasDescription "Smooth distance-field rasterizer with flat strut ends. Pair with hasNodeRadiusFraction > 0 to add explicit joint spheres at strut nodes."@en .
+
+#################################################################
+#    SymmetryMode individuals — 6
+#    Voxel grid crop applied before export. Kept octant is always the
+#    positive end of each cropped axis (symmetry planes on the min face).
+#################################################################
+
+dyn:SymmetryFull rdf:type owl:NamedIndividual, dyn:SymmetryMode ;
+    rdfs:label "Full Symmetry"@en ;
+    dyn:hasName "Full"@en ;
+    dyn:hasCodeName "full" ;
+    dyn:hasDescription "No symmetry crop applied. Export the full voxel grid."@en .
+
+dyn:SymmetryHalfX rdf:type owl:NamedIndividual, dyn:SymmetryMode ;
+    rdfs:label "Half Symmetry (X)"@en ;
+    dyn:hasName "Half X"@en ;
+    dyn:hasCodeName "half_x" ;
+    dyn:hasDescription "Crop to the positive-X half of the voxel grid. Symmetry plane at x=0."@en .
+
+dyn:SymmetryHalfY rdf:type owl:NamedIndividual, dyn:SymmetryMode ;
+    rdfs:label "Half Symmetry (Y)"@en ;
+    dyn:hasName "Half Y"@en ;
+    dyn:hasCodeName "half_y" ;
+    dyn:hasDescription "Crop to the positive-Y half of the voxel grid. Symmetry plane at y=0."@en .
+
+dyn:SymmetryHalfZ rdf:type owl:NamedIndividual, dyn:SymmetryMode ;
+    rdfs:label "Half Symmetry (Z)"@en ;
+    dyn:hasName "Half Z"@en ;
+    dyn:hasCodeName "half_z" ;
+    dyn:hasDescription "Crop to the positive-Z half of the voxel grid. Symmetry plane at z=0."@en .
+
+dyn:SymmetryQuarterXY rdf:type owl:NamedIndividual, dyn:SymmetryMode ;
+    rdfs:label "Quarter Symmetry (XY)"@en ;
+    dyn:hasName "Quarter XY"@en ;
+    dyn:hasCodeName "quarter_xy" ;
+    dyn:hasDescription "Crop to the +X +Y quadrant. Symmetry planes at x=0 and y=0."@en .
+
+dyn:SymmetryOctant rdf:type owl:NamedIndividual, dyn:SymmetryMode ;
+    rdfs:label "Octant Symmetry"@en ;
+    dyn:hasName "Octant"@en ;
+    dyn:hasCodeName "octant" ;
+    dyn:hasDescription "Crop to the +X +Y +Z octant. Symmetry planes at x=0, y=0, and z=0."@en .
+
+#################################################################
+#    LatticeExportFormat individuals — 4
+#################################################################
+
+dyn:KFileFormat rdf:type owl:NamedIndividual, dyn:LatticeExportFormat ;
+    rdfs:label "K-File Format"@en ;
+    dyn:hasName "LS-DYNA K-File"@en ;
+    dyn:hasCodeName "kfile" ;
+    dyn:hasDescription "LS-DYNA solid-element keyword file (.k). Carries one *ELEMENT_SOLID block per material phase plus part definitions."@en .
+
+dyn:STLFormat rdf:type owl:NamedIndividual, dyn:LatticeExportFormat ;
+    rdfs:label "STL Mesh Format"@en ;
+    dyn:hasName "STL"@en ;
+    dyn:hasCodeName "stl" ;
+    dyn:hasDescription "Stereolithography mesh format. Marching-cubes surface per material phase. Produces one file per phase."@en .
+
+dyn:OBJFormat rdf:type owl:NamedIndividual, dyn:LatticeExportFormat ;
+    rdfs:label "OBJ Mesh Format"@en ;
+    dyn:hasName "OBJ"@en ;
+    dyn:hasCodeName "obj" ;
+    dyn:hasDescription "Wavefront OBJ mesh format. Marching-cubes surface per material phase. Produces one file per phase."@en .
+
+dyn:NPZFormat rdf:type owl:NamedIndividual, dyn:LatticeExportFormat ;
+    rdfs:label "NPZ Voxel Format"@en ;
+    dyn:hasName "NumPy NPZ"@en ;
+    dyn:hasCodeName "npz" ;
+    dyn:hasDescription "Compressed voxel round-trip. Carries the phase grid plus metadata for reload-without-regeneration. Single file."@en .

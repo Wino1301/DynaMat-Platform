@@ -1,0 +1,167 @@
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix dc: <http://purl.org/dc/elements/1.1/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+#################################################################
+# GEOMETRY DESIGN + SPECIMEN MODEL FORM CONSTRAINTS
+# Conditional visibility rules for the lattice-generation GUI flow:
+#   - LatticeDesign form: TPMS vs strut parameter visibility by topology
+#   - SpecimenModel instance forms: ring features and cylinder radius
+#     visibility by class and field values
+#
+# Form-level forbid rules (Manufacturing must not carry porosity; FEA must
+# not carry ring features) are enforced by SHACL, not duplicated here — the
+# instance forms only show their own class's fields by construction.
+#################################################################
+
+#================================================================
+# 1.0 LatticeDesign — TPMS vs Strut topology family visibility
+#================================================================
+
+gui:design_c001 a gui:Constraint ;
+    rdfs:label "TPMS topology: show TPMS thickness, hide strut params" ;
+    rdfs:comment "When the topology is a TPMS family (Gyroid, Schwarz P, BCC, FCC), show the TPMS iso-offset and hide the strut thickness/node-radius/rasterizer fields. The interface shell depth applies to both families and stays visible." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:LatticeDesign ;
+    gui:triggers dyn:hasLatticeType ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue (dyn:GyroidLattice
+                   dyn:SchwarzPLattice
+                   dyn:BCCLattice
+                   dyn:FCCLattice) ;
+    gui:showFields (dyn:hasTPMSIsoOffset) ;
+    gui:hideFields (dyn:hasStrutThicknessFraction
+                    dyn:hasNodeRadiusFraction
+                    dyn:hasStrutRasterizer) ;
+    gui:priority 1 .
+
+gui:design_c002 a gui:Constraint ;
+    rdfs:label "Strut topology: show strut params, hide TPMS thickness" ;
+    rdfs:comment "When the topology is a strut family (Simple Cubic, Monoclinic P, Monoclinic C), show the strut thickness fraction, node radius fraction, and rasterizer; hide the TPMS iso-offset." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:LatticeDesign ;
+    gui:triggers dyn:hasLatticeType ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue (dyn:SimpleCubicLattice
+                   dyn:MonoclinicPLattice
+                   dyn:MonoclinicCLattice) ;
+    gui:showFields (dyn:hasStrutThicknessFraction
+                    dyn:hasNodeRadiusFraction
+                    dyn:hasStrutRasterizer) ;
+    gui:hideFields (dyn:hasTPMSIsoOffset) ;
+    gui:priority 2 .
+
+#================================================================
+# 2.0 LatticeDesign — Monoclinic-only beta angle visibility
+#================================================================
+
+gui:design_c003 a gui:Constraint ;
+    rdfs:label "Monoclinic topology: show beta angle" ;
+    rdfs:comment "Beta (the monoclinic angle between the a and c axes) only meaningfully applies to monoclinic-family topologies. For orthorhombic topologies (all others) beta defaults to 90 degrees and need not be shown." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:LatticeDesign ;
+    gui:triggers dyn:hasLatticeType ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue (dyn:MonoclinicPLattice
+                   dyn:MonoclinicCLattice) ;
+    gui:showFields (dyn:hasMonoclinicAngle) ;
+    gui:hideFields () ;
+    gui:priority 3 .
+
+gui:design_c004 a gui:Constraint ;
+    rdfs:label "Non-monoclinic topology: hide beta angle" ;
+    rdfs:comment "For non-monoclinic topologies, hide the beta angle field. Beta defaults to 90 degrees server-side when omitted." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:LatticeDesign ;
+    gui:triggers dyn:hasLatticeType ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue (dyn:GyroidLattice
+                   dyn:SchwarzPLattice
+                   dyn:BCCLattice
+                   dyn:FCCLattice
+                   dyn:SimpleCubicLattice) ;
+    gui:showFields () ;
+    gui:hideFields (dyn:hasMonoclinicAngle) ;
+    gui:priority 4 .
+
+#================================================================
+# 3.0 SpecimenModel — Cylinder radius visibility (shared across subclasses)
+#================================================================
+
+gui:instance_c001 a gui:Constraint ;
+    rdfs:label "Cylindrical instance: show cylinder radius" ;
+    rdfs:comment "When the instance shape is dyn:CylindricalShape, show the cylinder radius field. Otherwise hide it (block / dogbone shapes do not need a radius)." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:SpecimenModel ;
+    gui:triggers dyn:hasInstanceShape ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue dyn:CylindricalShape ;
+    gui:showFields (dyn:hasInstanceCylinderRadius) ;
+    gui:hideFields () ;
+    gui:priority 10 .
+
+gui:instance_c002 a gui:Constraint ;
+    rdfs:label "Non-cylindrical instance: hide cylinder radius" ;
+    rdfs:comment "Hide the cylinder radius field for non-cylindrical instance shapes." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:SpecimenModel ;
+    gui:triggers dyn:hasInstanceShape ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue (dyn:CubicShape dyn:DogboneShape) ;
+    gui:showFields () ;
+    gui:hideFields (dyn:hasInstanceCylinderRadius) ;
+    gui:priority 11 .
+
+#================================================================
+# 4.0 LatticeManufacturingInstance — Ring feature visibility
+#================================================================
+
+gui:instance_c003 a gui:Constraint ;
+    rdfs:label "Outer ring enabled: show ring thickness" ;
+    rdfs:comment "When hasOuterRing is true, show the outer ring thickness field. Otherwise hide it. Manufacturing-instance-only rule." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:LatticeManufacturingInstance ;
+    gui:triggers dyn:hasOuterRing ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue "true"^^xsd:boolean ;
+    gui:showFields (dyn:hasLatticeRingThickness) ;
+    gui:hideFields () ;
+    gui:priority 20 .
+
+gui:instance_c004 a gui:Constraint ;
+    rdfs:label "Outer ring disabled: hide ring thickness" ;
+    rdfs:comment "When hasOuterRing is false, hide the outer ring thickness field." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:LatticeManufacturingInstance ;
+    gui:triggers dyn:hasOuterRing ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue "false"^^xsd:boolean ;
+    gui:showFields () ;
+    gui:hideFields (dyn:hasLatticeRingThickness) ;
+    gui:priority 21 .
+
+gui:instance_c005 a gui:Constraint ;
+    rdfs:label "Ring extension enabled: show extension depth" ;
+    rdfs:comment "When hasRingExtension is true, show the ring extension depth field. Otherwise hide it." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:LatticeManufacturingInstance ;
+    gui:triggers dyn:hasRingExtension ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue "true"^^xsd:boolean ;
+    gui:showFields (dyn:hasRingExtensionDepth) ;
+    gui:hideFields () ;
+    gui:priority 22 .
+
+gui:instance_c006 a gui:Constraint ;
+    rdfs:label "Ring extension disabled: hide extension depth" ;
+    rdfs:comment "When hasRingExtension is false, hide the ring extension depth field." ;
+    dc:created "2026-05-14"^^xsd:date ;
+    gui:forClass dyn:LatticeManufacturingInstance ;
+    gui:triggers dyn:hasRingExtension ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue "false"^^xsd:boolean ;
+    gui:showFields () ;
+    gui:hideFields (dyn:hasRingExtensionDepth) ;
+    gui:priority 23 .

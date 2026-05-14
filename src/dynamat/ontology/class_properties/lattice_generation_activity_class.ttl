@@ -1,0 +1,133 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+
+# =============================================================================
+# LATTICE GENERATION ACTIVITY CLASS PROPERTIES
+# Run record + on-disk artifact bundle for one execution of the
+# lattice_generation Python pipeline.
+#
+# Architecture:
+#   Activity (prov:Activity) — wall-clock run, operator, generation duration,
+#     prov:used a SpecimenModel instance, prov:generated a RunArtifact
+#   RunArtifact — paths produced (k-file / stl / obj / npz)
+#   LatticeExportFormat (enum) — multi-valued tag on the artifact
+#
+# Reused PROV-O predicates:
+#   prov:used (Activity -> SpecimenModel)
+#   prov:generated (Activity -> RunArtifact)
+#   prov:startedAtTime / prov:endedAtTime
+# Reused dyn predicates:
+#   dyn:hasOperator (existing, used across activity classes)
+# =============================================================================
+
+#################################################################
+#    Classes
+#################################################################
+
+dyn:LatticeGenerationActivity rdf:type owl:Class ;
+    rdfs:subClassOf dyn:Activity ;
+    rdfs:label "Lattice Generation Activity"@en ;
+    rdfs:comment "One execution of the lattice_generation Python pipeline producing a SpecimenModel instance + on-disk artifacts (k-file, mesh files, npz). prov:used the SpecimenModel; prov:generated a LatticeRunArtifact. Carries wall-clock duration, operator, and runtime knobs (max workers)."@en .
+
+dyn:LatticeRunArtifact rdf:type owl:Class ;
+    rdfs:subClassOf dyn:InformationObject ;
+    rdfs:label "Lattice Run Artifact"@en ;
+    rdfs:comment "On-disk output bundle from a LatticeGenerationActivity. Carries one or more file-format-specific paths (kfile, stl per phase, obj per phase, npz). Format set declared via hasExportFormat (multi-valued)."@en .
+
+dyn:LatticeExportFormat rdf:type owl:Class ;
+    rdfs:subClassOf dyn:Entity ;
+    rdfs:label "Lattice Export Format"@en ;
+    rdfs:comment "Output format produced by the lattice-generation pipeline. Individuals: dyn:KFileFormat (LS-DYNA solid keyword), dyn:STLFormat (per-phase surface mesh), dyn:OBJFormat (per-phase surface mesh), dyn:NPZFormat (compressed voxel round-trip). See Phase 2 A-Box."@en .
+
+#################################################################
+#    Properties — LatticeGenerationActivity
+#################################################################
+
+dyn:hasGenerationDuration rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeGenerationActivity ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Time ;
+    rdfs:label "Generation Duration"@en ;
+    gui:hasDisplayName "Run Duration" ;
+    gui:hasFormGroup "Runtime" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    gui:isReadOnly true ;
+    dyn:hasUnit "unit:SEC" ;
+    rdfs:comment "Wall-clock duration of the generation run, captured at write-time. Read-only; populated by the writer."@en .
+
+dyn:hasMaxWorkers rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeGenerationActivity ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Max Workers"@en ;
+    gui:hasDisplayName "Parallel Worker Count" ;
+    gui:hasFormGroup "Runtime" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Worker thread / process count used for parallelizable topology evaluation. Runtime concern only — does not affect the resulting model."@en .
+
+#################################################################
+#    Properties — LatticeRunArtifact
+#################################################################
+
+dyn:hasExportFormat rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:LatticeRunArtifact ;
+    rdfs:range dyn:LatticeExportFormat ;
+    rdfs:label "Export Format"@en ;
+    gui:hasDisplayName "Output Formats" ;
+    gui:hasFormGroup "Output" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Multi-valued: the set of formats this artifact carries. Each format has one or more file-path properties (hasKFilePath, hasSTLPath, ...) populated."@en .
+
+dyn:hasKFilePath rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeRunArtifact ;
+    rdfs:range xsd:anyURI ;
+    rdfs:label "K-File Path"@en ;
+    gui:hasDisplayName "LS-DYNA K-File" ;
+    gui:hasFormGroup "Output" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
+    gui:isReadOnly true ;
+    rdfs:comment "Filesystem path to the LS-DYNA k-file (.k) produced by the run. Single-valued — only one k-file per artifact."@en .
+
+dyn:hasSTLPath rdf:type owl:DatatypeProperty ;
+    rdfs:domain dyn:LatticeRunArtifact ;
+    rdfs:range xsd:anyURI ;
+    rdfs:label "STL Path"@en ;
+    gui:hasDisplayName "STL Mesh Files" ;
+    gui:hasFormGroup "Output" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 3 ;
+    gui:isReadOnly true ;
+    rdfs:comment "Filesystem path to an STL mesh file. Multi-valued — one per material phase for lattice runs."@en .
+
+dyn:hasOBJPath rdf:type owl:DatatypeProperty ;
+    rdfs:domain dyn:LatticeRunArtifact ;
+    rdfs:range xsd:anyURI ;
+    rdfs:label "OBJ Path"@en ;
+    gui:hasDisplayName "OBJ Mesh Files" ;
+    gui:hasFormGroup "Output" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 4 ;
+    gui:isReadOnly true ;
+    rdfs:comment "Filesystem path to an OBJ mesh file. Multi-valued — one per material phase for lattice runs."@en .
+
+dyn:hasNPZPath rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeRunArtifact ;
+    rdfs:range xsd:anyURI ;
+    rdfs:label "NPZ Path"@en ;
+    gui:hasDisplayName "Voxel NPZ Bundle" ;
+    gui:hasFormGroup "Output" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 5 ;
+    gui:isReadOnly true ;
+    rdfs:comment "Filesystem path to the compressed voxel round-trip (.npz) — phase grid + metadata for reload without re-generation."@en .

@@ -579,14 +579,13 @@ dyn:hasStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Structural configuration of the specimen"@en .
 
 dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
     rdfs:range dyn:LatticeType ;
     rdfs:label "Lattice Type"@en ;
     gui:hasDisplayName "Lattice Type" ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Type of lattice structure (gyroid, simple cubic, etc.)"@en .
+    gui:hasFormGroup "Topology" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Type of lattice topology (gyroid, simple cubic, etc.). Domain-free as of the lattice-ontology-pass (2026-05-14): used on dyn:LatticeDesign for new lattice runs; legacy usage on dyn:Specimen remains valid via deferred migration. SHACL enforces per-class."@en .
 
 dyn:hasLatticeCellsX rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
@@ -619,16 +618,15 @@ dyn:hasLatticeCellsZ rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:comment "Number of unit cells in Z direction"@en .
 
 dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Voxel Size"@en ;
-    gui:hasDisplayName "Voxel Size " ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 6 ;
+    gui:hasDisplayName "Voxel Pitch" ;
+    gui:hasFormGroup "Discretization" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 1 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Physical size of each voxel/unit cell"@en .
+    rdfs:comment "Per-axis voxel pitch (mm) used to discretise the lattice / monolithic grid. Domain-free as of the lattice-ontology-pass (2026-05-14): used on dyn:SpecimenModel subclasses for new runs; legacy usage on dyn:Specimen remains valid via deferred migration. SHACL enforces per-class."@en .
 
 dyn:hasLatticeNodeRadius rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
@@ -747,13 +745,12 @@ dyn:hasLatticeNz rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:comment "Number of resolution points in Z direction"@en .
 
 dyn:hasLatticeRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Lattice Ring Thickness"@en ;
-    gui:hasDisplayName "Lattice Ring Thickness " ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 17 ;
+    gui:hasDisplayName "Outer Ring Thickness" ;
+    gui:hasFormGroup "RingFeatures" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Thickness of outer ring that encapsulates the lattice structure"@en .
+    rdfs:comment "Outer-ring lateral band thickness (mm). Reused on dyn:LatticeManufacturingInstance for the structural ring around the lattice region. Domain-free as of the lattice-ontology-pass (2026-05-14); legacy usage on dyn:Specimen remains valid via deferred migration."@en .

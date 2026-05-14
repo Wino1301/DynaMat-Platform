@@ -1,0 +1,75 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+
+# =============================================================================
+# LATTICE GENERATION ACTIVITY SHACL SHAPES
+# Validates LatticeGenerationActivity + LatticeRunArtifact instances.
+# =============================================================================
+
+#################################################################
+#    1. LatticeGenerationActivityShape
+#################################################################
+
+dyn:LatticeGenerationActivityShape a sh:NodeShape ;
+    sh:targetClass dyn:LatticeGenerationActivity ;
+    rdfs:comment "Validates a lattice generation activity. Must prov:used a SpecimenModel and prov:generated at least one LatticeRunArtifact." ;
+
+    sh:property [
+        sh:path prov:used ;
+        sh:class dyn:SpecimenModel ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Specimen Model" ;
+    ] ;
+    sh:property [
+        sh:path prov:generated ;
+        sh:class dyn:LatticeRunArtifact ;
+        sh:minCount 1 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasGenerationDuration ;
+        sh:node dyn:QuantityValueShape ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasMaxWorkers ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 1 ;
+    ] .
+
+#################################################################
+#    2. LatticeRunArtifactShape
+#################################################################
+
+dyn:LatticeRunArtifactShape a sh:NodeShape ;
+    sh:targetClass dyn:LatticeRunArtifact ;
+    rdfs:comment "Validates a lattice run artifact. At least one export format is declared; each format's path properties are bounded." ;
+
+    sh:property [
+        sh:path dyn:hasExportFormat ;
+        sh:class dyn:LatticeExportFormat ;
+        sh:minCount 1 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasKFilePath ;
+        sh:datatype xsd:anyURI ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasNPZPath ;
+        sh:datatype xsd:anyURI ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasSTLPath ;
+        sh:datatype xsd:anyURI ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasOBJPath ;
+        sh:datatype xsd:anyURI ;
+    ] .

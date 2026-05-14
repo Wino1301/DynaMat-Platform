@@ -1,0 +1,281 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+
+# =============================================================================
+# GEOMETRY DESIGN CLASS PROPERTIES
+# Reusable design patterns for the lattice-generation pipeline.
+#
+# Architecture: Design / Instance split. A GeometryDesign carries the reusable
+# pattern (topology + cells + struts + phases for lattices; single material for
+# monolithic). One or more SpecimenModel instances (defined in
+# specimen_model_class.ttl) reference a Design via prov:used.
+#
+# Classes:
+#   GeometryDesign (abstract), LatticeDesign, MonolithicDesign, PhasePair,
+#   StrutRasterizer (enum)
+#
+# Reused from elsewhere:
+#   dyn:LatticeType (topology enum class — defined in DynaMat_core.ttl,
+#     extended with 5 missing individuals in Phase 2)
+#   dyn:Material (range of phase / monolithic material links)
+#   dyn:hasLatticeType, dyn:hasVoxelSize, dyn:hasLatticeRingThickness
+#     (promoted to domain-free in specimen_class.ttl)
+# =============================================================================
+
+#################################################################
+#    Classes
+#################################################################
+
+dyn:GeometryDesign rdf:type owl:Class ;
+    rdfs:subClassOf dyn:InformationObject ;
+    rdfs:label "Geometry Design"@en ;
+    rdfs:comment "Abstract reusable pattern for specimen geometry. Carries pattern-level fields (topology, cell geometry, phase pair OR single material) that are independent of any specific realisation. Concrete subclasses: LatticeDesign, MonolithicDesign."@en .
+
+dyn:LatticeDesign rdf:type owl:Class ;
+    rdfs:subClassOf dyn:GeometryDesign ;
+    rdfs:label "Lattice Design"@en ;
+    rdfs:comment "Reusable lattice pattern. Drives both manufacturing (batch-level) and FEA (per-specimen) instances via prov:used. Same design produces all instances; only per-realisation parameters (size, voxel pitch, porosity, seed, ring features) vary across instances."@en .
+
+dyn:MonolithicDesign rdf:type owl:Class ;
+    rdfs:subClassOf dyn:GeometryDesign ;
+    rdfs:label "Monolithic Design"@en ;
+    rdfs:comment "Reusable single-material design (no topology, no phase pair). Used for cast or AM specimens where the lattice pipeline still produces the voxel grid + k-file + meshes for FEA, but the grid is a uniform fill of one material."@en .
+
+dyn:PhasePair rdf:type owl:Class ;
+    rdfs:subClassOf dyn:Entity ;
+    rdfs:label "Phase Pair"@en ;
+    rdfs:comment "Binds the two material phases of a lattice design (Phase1 / Phase2) to dyn:Material individuals. Attached to LatticeDesign via dyn:hasPhasePair. Observed-porosity measurements on the manufacturing batch can target one of these phases via dyn:appliesToPhase."@en .
+
+dyn:StrutRasterizer rdf:type owl:Class ;
+    rdfs:subClassOf dyn:Entity ;
+    rdfs:label "Strut Rasterizer"@en ;
+    rdfs:comment "Algorithm used to voxelize struts in strut-based lattice topologies (simple_cubic, monoclinic_p, monoclinic_c). Individuals: dyn:Bresenham, dyn:CapsuleSDF, dyn:CylinderSDF — see Phase 2 A-Box."@en .
+
+#################################################################
+#    Properties — LatticeDesign
+#################################################################
+
+# Topology selector — reuses promoted-domain-free dyn:hasLatticeType.
+# Domain restriction enforced via SHACL (LatticeDesign requires hasLatticeType).
+# GUI annotations on the existing property in specimen_class.ttl (kept there
+# until the Specimen-side GUI form is cleared in Phase 4+).
+
+dyn:hasCellLengthA rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Cell Length A"@en ;
+    gui:hasDisplayName "Cell Length a" ;
+    gui:hasFormGroup "CellGeometry" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 1 ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Unit-cell period along the a axis (mm). Together with hasCellLengthB / hasCellLengthC defines the topology's spatial frequency."@en .
+
+dyn:hasCellLengthB rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Cell Length B"@en ;
+    gui:hasDisplayName "Cell Length b" ;
+    gui:hasFormGroup "CellGeometry" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 2 ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Unit-cell period along the b axis (mm)."@en .
+
+dyn:hasCellLengthC rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Cell Length C"@en ;
+    gui:hasDisplayName "Cell Length c" ;
+    gui:hasFormGroup "CellGeometry" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 3 ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Unit-cell period along the c axis (mm)."@en .
+
+dyn:hasMonoclinicAngle rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Angle ;
+    rdfs:label "Monoclinic Angle Beta"@en ;
+    gui:hasDisplayName "Beta (degrees)" ;
+    gui:hasFormGroup "Topology" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
+    dyn:hasUnit "unit:DEG" ;
+    rdfs:comment "Monoclinic angle between the a and c axes. 90 degrees gives an orthorhombic cell; other values shear the lattice."@en .
+
+dyn:hasOrientationH rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Orientation Miller h"@en ;
+    gui:hasDisplayName "h" ;
+    gui:hasFormGroup "Topology" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Miller index h of the plane normal aligned to the build-Z axis. Together with k and l, drives the orientation rotation. All three left unset (or zero) skips the rotation."@en .
+
+dyn:hasOrientationK rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Orientation Miller k"@en ;
+    gui:hasDisplayName "k" ;
+    gui:hasFormGroup "Topology" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Miller index k. See hasOrientationH."@en .
+
+dyn:hasOrientationL rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Orientation Miller l"@en ;
+    gui:hasDisplayName "l" ;
+    gui:hasFormGroup "Topology" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Miller index l. See hasOrientationH."@en .
+
+dyn:hasOriginOffsetFracX rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:double ;
+    rdfs:label "Origin Offset X (cell fraction)"@en ;
+    gui:hasDisplayName "Origin Offset X (cell fractions)" ;
+    gui:hasFormGroup "Topology" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 6 ;
+    rdfs:comment "Fractional-cell shift of the lattice origin along X, in [0, 1). Only the fractional part is meaningful (lattice is cell-periodic)."@en .
+
+dyn:hasOriginOffsetFracY rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:double ;
+    rdfs:label "Origin Offset Y (cell fraction)"@en ;
+    gui:hasDisplayName "Origin Offset Y (cell fractions)" ;
+    gui:hasFormGroup "Topology" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 7 ;
+    rdfs:comment "Fractional-cell shift of the lattice origin along Y."@en .
+
+dyn:hasOriginOffsetFracZ rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:double ;
+    rdfs:label "Origin Offset Z (cell fraction)"@en ;
+    gui:hasDisplayName "Origin Offset Z (cell fractions)" ;
+    gui:hasFormGroup "Topology" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 8 ;
+    rdfs:comment "Fractional-cell shift of the lattice origin along Z."@en .
+
+#################################################################
+#    Properties — LatticeDesign topology parameters
+#    (visibility conditional on topology family — see Phase 4 rules)
+#################################################################
+
+dyn:hasTPMSIsoOffset rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:double ;
+    rdfs:label "TPMS Iso-Surface Offset"@en ;
+    gui:hasDisplayName "TPMS Thickness Offset" ;
+    gui:hasFormGroup "TopologyParameters" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Iso-surface offset for TPMS topologies (gyroid, schwarz_p, bcc, fcc). Controls effective wall thickness; ignored for strut topologies."@en .
+
+dyn:hasStrutThicknessFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:double ;
+    rdfs:label "Strut Thickness Fraction"@en ;
+    gui:hasDisplayName "Strut Thickness (fraction of cell)" ;
+    gui:hasFormGroup "TopologyParameters" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Strut diameter as a fraction of cell length, in (0, 1). Used by strut topologies (simple_cubic, monoclinic_p, monoclinic_c); ignored for TPMS topologies."@en .
+
+dyn:hasNodeRadiusFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:double ;
+    rdfs:label "Node Radius Fraction"@en ;
+    gui:hasDisplayName "Node Radius (fraction of cell)" ;
+    gui:hasFormGroup "TopologyParameters" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Strut-joint sphere radius as a fraction of cell length. Set > 0 to add explicit joint spheres at strut nodes (pair with cylinder_sdf rasterizer for flat-ended struts)."@en .
+
+dyn:hasStrutRasterizer rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range dyn:StrutRasterizer ;
+    rdfs:label "Strut Rasterizer"@en ;
+    gui:hasDisplayName "Strut Voxelization Method" ;
+    gui:hasFormGroup "TopologyParameters" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Voxelization algorithm for strut topologies. Bresenham = fast integer-line + cube dilation (stair-stepped); CapsuleSDF = smooth distance field with hemispherical endcaps; CylinderSDF = flat-ended cylinders (use with hasNodeRadiusFraction > 0)."@en .
+
+dyn:hasInterfaceShellDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Interface Shell Depth"@en ;
+    gui:hasDisplayName "Interface Shell Depth" ;
+    gui:hasFormGroup "InterfaceShell" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 1 ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Depth of the per-phase interface shell at the Phase1/Phase2 boundary (mm). 0 disables the shell. Used by FEA-instance porosity injection to target the interface region."@en .
+
+#################################################################
+#    Properties — LatticeDesign phase binding
+#################################################################
+
+dyn:hasPhasePair rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range dyn:PhasePair ;
+    rdfs:label "Phase Pair"@en ;
+    gui:hasDisplayName "Phase Pair" ;
+    gui:hasFormGroup "Phases" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Binds the two material phases of this lattice design. Always exactly one PhasePair per LatticeDesign."@en .
+
+dyn:hasPhase1Material rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PhasePair ;
+    rdfs:range dyn:Material ;
+    rdfs:label "Phase 1 Material"@en ;
+    gui:hasDisplayName "Phase 1 Material" ;
+    gui:hasFormGroup "Phases" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Material individual bound to phase 1 (typically the structural / continuous phase) of the lattice."@en .
+
+dyn:hasPhase2Material rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PhasePair ;
+    rdfs:range dyn:Material ;
+    rdfs:label "Phase 2 Material"@en ;
+    gui:hasDisplayName "Phase 2 Material" ;
+    gui:hasFormGroup "Phases" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Material individual bound to phase 2 (typically the dispersed / inclusion phase) of the lattice."@en .
+
+#################################################################
+#    Properties — MonolithicDesign
+#################################################################
+
+dyn:hasDesignMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:MonolithicDesign ;
+    rdfs:range dyn:Material ;
+    rdfs:label "Design Material"@en ;
+    gui:hasDisplayName "Material" ;
+    gui:hasFormGroup "Material" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Single material that fills the monolithic specimen volume. MonolithicDesign has no topology / phase pair / strut parameters — just material + size."@en .

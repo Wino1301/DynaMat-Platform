@@ -1,0 +1,139 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+
+# =============================================================================
+# GEOMETRY DESIGN SHACL SHAPES
+# Validates LatticeDesign, MonolithicDesign, and PhasePair instances.
+#
+# Depends on dyn:QuantityValueShape (qudt_shapes.ttl).
+# =============================================================================
+
+#################################################################
+#    1. LatticeDesignShape
+#################################################################
+
+dyn:LatticeDesignShape a sh:NodeShape ;
+    sh:targetClass dyn:LatticeDesign ;
+    rdfs:comment "Validates lattice geometry design — topology + cell geometry + phase pair are required; topology-specific parameters (TPMS iso-offset vs strut thickness) are optional at the schema level and enforced at the form level via GUI rules." ;
+
+    # Topology selection — required
+    sh:property [
+        sh:path dyn:hasLatticeType ;
+        sh:class dyn:LatticeType ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Topology" ;
+    ] ;
+
+    # Cell geometry — all three required QVs
+    sh:property [
+        sh:path dyn:hasCellLengthA ;
+        sh:node dyn:QuantityValueShape ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasCellLengthB ;
+        sh:node dyn:QuantityValueShape ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasCellLengthC ;
+        sh:node dyn:QuantityValueShape ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+
+    # Phase pair — required
+    sh:property [
+        sh:path dyn:hasPhasePair ;
+        sh:class dyn:PhasePair ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+
+    # Optional fields — at most one each
+    sh:property [ sh:path dyn:hasMonoclinicAngle ;     sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasOrientationH ;        sh:datatype xsd:integer ;        sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasOrientationK ;        sh:datatype xsd:integer ;        sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasOrientationL ;        sh:datatype xsd:integer ;        sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasOriginOffsetFracX ;   sh:datatype xsd:double ;         sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxExclusive 1 ; ] ;
+    sh:property [ sh:path dyn:hasOriginOffsetFracY ;   sh:datatype xsd:double ;         sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxExclusive 1 ; ] ;
+    sh:property [ sh:path dyn:hasOriginOffsetFracZ ;   sh:datatype xsd:double ;         sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxExclusive 1 ; ] ;
+    sh:property [ sh:path dyn:hasTPMSIsoOffset ;       sh:datatype xsd:double ;         sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasStrutThicknessFraction ; sh:datatype xsd:double ;      sh:maxCount 1 ; sh:minExclusive 0 ; sh:maxExclusive 1 ; ] ;
+    sh:property [ sh:path dyn:hasNodeRadiusFraction ;  sh:datatype xsd:double ;         sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxExclusive 1 ; ] ;
+    sh:property [ sh:path dyn:hasStrutRasterizer ;     sh:class dyn:StrutRasterizer ;   sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasInterfaceShellDepth ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+
+    # Forbid monolithic-only fields
+    sh:property [ sh:path dyn:hasDesignMaterial ; sh:maxCount 0 ; ] .
+
+#################################################################
+#    2. MonolithicDesignShape
+#################################################################
+
+dyn:MonolithicDesignShape a sh:NodeShape ;
+    sh:targetClass dyn:MonolithicDesign ;
+    rdfs:comment "Validates monolithic geometry design — single material is required; lattice-specific fields are forbidden." ;
+
+    sh:property [
+        sh:path dyn:hasDesignMaterial ;
+        sh:class dyn:Material ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Design Material" ;
+    ] ;
+
+    # Forbid every lattice-specific design field
+    sh:property [ sh:path dyn:hasLatticeType ;            sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasCellLengthA ;            sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasCellLengthB ;            sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasCellLengthC ;            sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasMonoclinicAngle ;        sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasTPMSIsoOffset ;          sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasStrutThicknessFraction ; sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasNodeRadiusFraction ;     sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasStrutRasterizer ;        sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasInterfaceShellDepth ;    sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasPhasePair ;              sh:maxCount 0 ; ] .
+
+#################################################################
+#    3. PhasePairShape
+#################################################################
+
+dyn:PhasePairShape a sh:NodeShape ;
+    sh:targetClass dyn:PhasePair ;
+    rdfs:comment "Validates a PhasePair — both phase materials required and must differ." ;
+
+    sh:property [
+        sh:path dyn:hasPhase1Material ;
+        sh:class dyn:Material ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasPhase2Material ;
+        sh:class dyn:Material ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "PhasePair: phase 1 and phase 2 materials must differ" ;
+        sh:prefixes [
+            sh:declare [ sh:prefix "dyn" ; sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this dyn:hasPhase1Material ?m .
+                ?this dyn:hasPhase2Material ?m .
+            }
+        """ ;
+    ] .

@@ -1,0 +1,91 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix dqv: <http://www.w3.org/ns/dqv#> .
+
+# =============================================================================
+# SPECIMEN BATCH EXTENSIONS
+# Extends the existing dyn:SpecimenBatchID class (defined in DynaMat_core.ttl)
+# with lattice-generation-pass additions:
+#   - dyn:hasModel: SpecimenBatchID -> ManufacturingInstance (one per batch)
+#   - dyn:hasObservedPorosity: SpecimenBatchID -> ObservedPorosityMeasurement
+#     (multi-valued; per-phase observed cast/AM porosity)
+#   - dyn:ObservedPorosityMeasurement: DQV measurement carrying the observed
+#     void fraction + which PhasePair phase (or single MonolithicDesign
+#     material) it applies to
+#
+# The existing batch class already owns: hasBatchID, hasMaterial,
+# hasManufacturingMethod, hasManufacturedDate, hasBuildOrientation,
+# hasLayerThickness, hasMachiningTolerance, hasMoltenMetalTemperature,
+# hasMoldTemperature, hasCastCoolingDuration. We do not redefine those.
+# =============================================================================
+
+#################################################################
+#    Classes
+#################################################################
+
+dyn:ObservedPorosityMeasurement rdf:type owl:Class ;
+    rdfs:subClassOf dqv:QualityMeasurement ;
+    rdfs:label "Observed Porosity Measurement"@en ;
+    rdfs:comment "Measured void fraction on a manufactured batch, captured from imaging (CT, SEM) or destructive analysis. Targets a specific material phase via dyn:appliesToPhase (Phase1 / Phase2 for lattice batches; the MonolithicDesign material for monolithic batches). Drives the porosity targets on FEA instances via prov:wasInformedBy."@en .
+
+#################################################################
+#    Properties — SpecimenBatchID extensions
+#################################################################
+
+# dyn:hasModel domain is left open (defined in specimen_model_class.ttl).
+# Used here on dyn:SpecimenBatchID for the single-manufacturing-model-per-batch
+# link; the same predicate is multi-valued on dyn:Specimen for FEA sensitivity
+# sweeps. SHACL enforces per-class cardinality.
+
+dyn:hasObservedPorosity rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:SpecimenBatchID ;
+    rdfs:range dyn:ObservedPorosityMeasurement ;
+    rdfs:label "Observed Porosity"@en ;
+    gui:hasDisplayName "Observed Porosity" ;
+    gui:hasFormGroup "PorosityAnalysis" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Multi-valued: per-phase observed porosity measurements on this manufacturing batch. Each measurement targets one PhasePair phase (or the MonolithicDesign material). FEA instances read these via prov:wasInformedBy when populating their porosity targets."@en .
+
+#################################################################
+#    Properties — ObservedPorosityMeasurement
+#################################################################
+
+dyn:appliesToPhase rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ObservedPorosityMeasurement ;
+    rdfs:range dyn:Material ;
+    rdfs:label "Applies To Phase"@en ;
+    gui:hasDisplayName "Phase / Material" ;
+    gui:hasFormGroup "PorosityAnalysis" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "Material this porosity measurement targets. For lattice batches: equals the LatticeDesign's PhasePair.phase1 or .phase2. For monolithic batches: equals the MonolithicDesign.hasDesignMaterial. Range is dyn:Material rather than dyn:PhasePair so monolithic batches can carry observed porosity without a phase-pair indirection."@en .
+
+dyn:hasObservedVoidFraction rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ObservedPorosityMeasurement ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    rdfs:label "Observed Void Fraction"@en ;
+    gui:hasDisplayName "Void Fraction" ;
+    gui:hasFormGroup "PorosityAnalysis" ;
+    gui:hasGroupOrder 5 ;
+    gui:hasDisplayOrder 3 ;
+    dyn:hasUnit "unit:UNITLESS" ;
+    rdfs:comment "Measured volume fraction of voids in this phase, in [0, 1]. Carries qudt:standardUncertainty for measurement error. FEA writers use this as the target for hasBulkFractionPhase1 / hasBulkFractionPhase2 on the FEA instance."@en .
+
+#################################################################
+#    Specimen-side link to batch
+#    Existing dyn:hasSpecimenBatchID predicate (in specimen_class.ttl) is the
+#    canonical Specimen -> SpecimenBatchID link; we do not introduce a parallel
+#    dyn:isMemberOfBatch. The predicate name in the existing schema is
+#    counter-intuitive (it sounds like an identifier string) but it already
+#    points at the class, so we keep it for backward compatibility with the
+#    five existing batch individuals.
+#################################################################
