@@ -1,18 +1,63 @@
-"""Strut-based lattice topology (voxelized node-edge graphs).
-
-Refactored from ref/scripts/sc_structure_gen.py and ref/scripts/svl_functions.py.
-The 3-lattice interface trick is encapsulated inside get_interface_mask().
-
-Supports non-cubic cells, monoclinic shear, crystal orientation, and
-origin offsets via transform-based cell placement.
-
-Per-axis resolution: ``resolution`` may be an int or a 3-tuple; internally
-normalized to ``(rx, ry, rz)`` so voxels stay isotropic in physical mm
-when ``cell_lengths_mm`` are anisotropic.
 """
+Strut-based lattice topology (voxelised node-edge graphs).
+
+Role
+----
+Concrete :class:`TopologyBase` implementation that builds a unit cell
+as an explicit set of nodes (fractional coordinates) + connections
+(node-pair indices), tiles the cell through a build region, and
+rasterises every strut + optional joint sphere into a binary voxel
+grid. Three rasterisers are supported via the painter-strategy
+dispatch in :data:`_STRUT_PAINTERS`:
+
+- ``bresenham`` — integer line + axis-aligned cubic dilation (fast,
+  stair-steps off-axis).
+- ``capsule_sdf`` — float endpoints + distance-to-segment with
+  hemispherical endcaps (smooth, but joint spheres read as "beads").
+- ``cylinder_sdf`` — float endpoints + flat-ended cylinders (no
+  endcap sphere); pair with ``node_radius_fraction > 0`` for an
+  explicit joint sphere.
+
+Per-axis resolution
+-------------------
+``resolution`` may be an ``int`` or a 3-tuple; internally normalised
+to ``(rx, ry, rz)`` so voxels stay isotropic in physical mm when
+``cell_lengths_mm`` are anisotropic.
+
+Ontology Terms
+--------------
+pending — module-level ontology-schema pass scheduled. Strut cell
+names (``simple_cubic``, ``monoclinic_p``, ``monoclinic_c``) will
+likely become ``dyn:LatticeTopology`` individuals; rasterizer choices
+will be ``dyn:StrutRasterizer`` (or similar) individuals.
+
+Related Modules
+---------------
+- :mod:`dynamat.lattice_generation.topologies.base` — owns
+  :class:`TopologyBase`, :data:`ResolutionLike`,
+  :func:`_unpack_topology_config`
+- :mod:`dynamat.lattice_generation.topologies.transforms` — crystal
+  basis + crop helpers consumed in :meth:`StrutTopology._voxelize`
+- :mod:`dynamat.lattice_generation.config.lattice` —
+  ``strut_rasterizer``, ``rod_thickness_fraction``,
+  ``node_radius_fraction``, ``interface_depth_mm`` source
+
+Notes
+-----
+The "3-lattice interface trick" referenced by
+:meth:`StrutTopology.get_interface_mask` works by rasterising the
+strut cell at three thicknesses — the configured ``rod_thickness``,
+``rod_thickness + interface_depth`` (outer), and
+``rod_thickness - interface_depth`` (inner) — and returning the
+boolean difference ``outer AND NOT inner``. This produces a shell of
+interface voxels exactly ``interface_depth`` thick centred on the
+strut surface, which :class:`PorosityInjector` then uses to carve
+interface porosity without touching the core of the strut.
+"""
+from __future__ import annotations
 
 from itertools import product as _product
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable
 
 import numpy as np
 
@@ -48,9 +93,9 @@ _DEFAULT_ROD_THICKNESS_FRACTION: float = 0.55
 def _bresenham3d(
     x0: int, y0: int, z0: int,
     x1: int, y1: int, z1: int,
-) -> List[Tuple[int, int, int]]:
+) -> list[tuple[int, int, int]]:
     """3D Bresenham line algorithm returning voxel coordinates."""
-    voxels: List[Tuple[int, int, int]] = []
+    voxels: list[tuple[int, int, int]] = []
     dx, dy, dz = abs(x1 - x0), abs(y1 - y0), abs(z1 - z0)
     xs = 1 if x1 > x0 else -1
     ys = 1 if y1 > y0 else -1
@@ -101,10 +146,10 @@ def _bresenham3d(
 
 
 def _add_node_voxels(
-    center: Tuple[int, int, int],
+    center: tuple[int, int, int],
     radius: int,
-    grid_shape: Tuple[int, int, int],
-) -> List[Tuple[int, int, int]]:
+    grid_shape: tuple[int, int, int],
+) -> list[tuple[int, int, int]]:
     """Return voxel indices for a sphere at *center* with *radius*."""
     if radius <= 0:
         return []
@@ -124,15 +169,15 @@ def _add_node_voxels(
 
 
 def _add_rod_voxels(
-    start: Tuple[int, int, int],
-    end: Tuple[int, int, int],
-    grid_shape: Tuple[int, int, int],
+    start: tuple[int, int, int],
+    end: tuple[int, int, int],
+    grid_shape: tuple[int, int, int],
     rod_thickness: int,
-) -> List[Tuple[int, int, int]]:
+) -> list[tuple[int, int, int]]:
     """Return voxel indices for a rod between *start* and *end*."""
     nx, ny, nz = grid_shape
     voxels = _bresenham3d(*start, *end)
-    result: List[Tuple[int, int, int]] = []
+    result: list[tuple[int, int, int]] = []
     half = rod_thickness // 2
     for xi, yi, zi in voxels:
         for vx in range(max(xi - half, 0), min(xi + half + 1, nx)):
@@ -146,7 +191,7 @@ def _add_rod_voxels(
 # Unit cell definitions (fractional coordinates, resolution-independent)
 # ---------------------------------------------------------------------------
 
-def _simple_cubic_cell() -> Dict[str, Any]:
+def _simple_cubic_cell() -> dict[str, Any]:
     return {
         "nodes": [
             (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
@@ -164,11 +209,22 @@ def _simple_cubic_cell() -> Dict[str, Any]:
     }
 
 
-def _monoclinic_p_cell() -> Dict[str, Any]:
+def _monoclinic_p_cell() -> dict[str, Any]:
+    """Placeholder for the primitive monoclinic strut cell.
+
+    Currently delegates to :func:`_simple_cubic_cell` — the
+    distinguishing feature of a monoclinic-primitive lattice is the
+    shear handled at the transform layer (``beta_deg`` /
+    ``orientation_hkl``), not the node-edge graph itself, so the same
+    8-node 12-edge topology is reused. Kept as a separate registry
+    entry so :func:`get_topology` accepts ``"monoclinic_p"`` and so a
+    future variant with distinct internal connections can land without
+    breaking the public API.
+    """
     return _simple_cubic_cell()
 
 
-def _monoclinic_c_cell() -> Dict[str, Any]:
+def _monoclinic_c_cell() -> dict[str, Any]:
     return {
         "nodes": [
             (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
@@ -191,7 +247,7 @@ def _monoclinic_c_cell() -> Dict[str, Any]:
     }
 
 
-UNIT_CELLS: Dict[str, Any] = {
+UNIT_CELLS: dict[str, Any] = {
     "simple_cubic": _simple_cubic_cell,
     "monoclinic_p": _monoclinic_p_cell,
     "monoclinic_c": _monoclinic_c_cell,
@@ -203,13 +259,13 @@ UNIT_CELLS: Dict[str, Any] = {
 # ---------------------------------------------------------------------------
 
 def _frac_to_voxel_coord(
-    frac: Tuple[float, float, float],
-    cell_index: Tuple[int, int, int],
-    origin_offset: Tuple[float, float, float],
-    resolution: Tuple[int, int, int],
+    frac: tuple[float, float, float],
+    cell_index: tuple[int, int, int],
+    origin_offset: tuple[float, float, float],
+    resolution: tuple[int, int, int],
     M_total: np.ndarray,
     grid_offset: np.ndarray,
-) -> Tuple[float, float, float]:
+) -> tuple[float, float, float]:
     """Map a fractional node position to a float voxel coordinate."""
     fx, fy, fz = frac
     ix, iy, iz = cell_index
@@ -225,13 +281,13 @@ def _frac_to_voxel_coord(
 
 
 def _frac_to_voxel(
-    frac: Tuple[float, float, float],
-    cell_index: Tuple[int, int, int],
-    origin_offset: Tuple[float, float, float],
-    resolution: Tuple[int, int, int],
+    frac: tuple[float, float, float],
+    cell_index: tuple[int, int, int],
+    origin_offset: tuple[float, float, float],
+    resolution: tuple[int, int, int],
     M_total: np.ndarray,
     grid_offset: np.ndarray,
-) -> Tuple[int, int, int]:
+) -> tuple[int, int, int]:
     """Map a fractional node position to an integer voxel coordinate."""
     x, y, z = _frac_to_voxel_coord(
         frac, cell_index, origin_offset, resolution, M_total, grid_offset,
@@ -245,7 +301,7 @@ def _frac_to_voxel(
 
 def _paint_sphere(
     grid: np.ndarray,
-    center: Tuple[float, float, float],
+    center: tuple[float, float, float],
     radius: float,
 ) -> None:
     """Paint a sphere into *grid* at a float center by SDF test."""
@@ -275,8 +331,8 @@ def _paint_sphere(
 
 def _paint_cylinder(
     grid: np.ndarray,
-    start: Tuple[float, float, float],
-    end: Tuple[float, float, float],
+    start: tuple[float, float, float],
+    end: tuple[float, float, float],
     radius: float,
 ) -> None:
     """Paint a flat-ended cylinder into *grid* via SDF (no endcaps).
@@ -327,8 +383,8 @@ def _paint_cylinder(
 
 def _paint_capsule(
     grid: np.ndarray,
-    start: Tuple[float, float, float],
-    end: Tuple[float, float, float],
+    start: tuple[float, float, float],
+    end: tuple[float, float, float],
     radius: float,
 ) -> None:
     """Paint a capsule (cylinder + hemispherical caps) into *grid* via SDF.
@@ -385,13 +441,13 @@ def _paint_capsule(
 
 #: Painter signature for nodes. ``radius`` is in voxel units.
 PaintNode = Callable[
-    [np.ndarray, Tuple[float, float, float], float], None
+    [np.ndarray, tuple[float, float, float], float], None
 ]
 #: Painter signature for struts. ``radius`` is half the rod thickness.
 PaintStrut = Callable[
     [np.ndarray,
-     Tuple[float, float, float],
-     Tuple[float, float, float],
+     tuple[float, float, float],
+     tuple[float, float, float],
      float],
     None,
 ]
@@ -399,7 +455,7 @@ PaintStrut = Callable[
 
 def _paint_node_bresenham(
     grid: np.ndarray,
-    center: Tuple[float, float, float],
+    center: tuple[float, float, float],
     radius: float,
 ) -> None:
     """Bresenham-style node sphere — wraps :func:`_add_node_voxels` with
@@ -413,8 +469,8 @@ def _paint_node_bresenham(
 
 def _paint_strut_bresenham(
     grid: np.ndarray,
-    start: Tuple[float, float, float],
-    end: Tuple[float, float, float],
+    start: tuple[float, float, float],
+    end: tuple[float, float, float],
     radius: float,
 ) -> None:
     """Bresenham line + axis-aligned cubic dilation — wraps
@@ -446,7 +502,7 @@ def _paint_strut_bresenham(
 
 #: Rasterizer dispatch table: name -> (node painter, strut painter).
 #: Keys match ``LatticeConfig.strut_rasterizer`` valid values.
-_STRUT_PAINTERS: Dict[str, Tuple[PaintNode, PaintStrut]] = {
+_STRUT_PAINTERS: dict[str, tuple[PaintNode, PaintStrut]] = {
     "bresenham":    (_paint_node_bresenham, _paint_strut_bresenham),
     "capsule_sdf":  (_paint_sphere,         _paint_capsule),
     "cylinder_sdf": (_paint_sphere,         _paint_cylinder),
@@ -454,12 +510,12 @@ _STRUT_PAINTERS: Dict[str, Tuple[PaintNode, PaintStrut]] = {
 
 
 def _voxelize_with_transform_generic(
-    cell: Dict[str, Any],
-    n_build: Tuple[int, int, int],
-    resolution: Tuple[int, int, int],
+    cell: dict[str, Any],
+    n_build: tuple[int, int, int],
+    resolution: tuple[int, int, int],
     M_total: np.ndarray,
-    build_shape: Tuple[int, int, int],
-    origin_offset: Tuple[float, float, float],
+    build_shape: tuple[int, int, int],
+    origin_offset: tuple[float, float, float],
     rod_thickness: int,
     node_radius: int,
     *,
@@ -492,7 +548,7 @@ def _voxelize_with_transform_generic(
     for ix, iy, iz in _product(
         range(n_build[0]), range(n_build[1]), range(n_build[2]),
     ):
-        positions: List[Tuple[float, float, float]] = []
+        positions: list[tuple[float, float, float]] = []
         for frac in nodes_frac:
             pos = _frac_to_voxel_coord(
                 frac, (ix, iy, iz), origin_offset,
@@ -513,12 +569,50 @@ def _voxelize_with_transform_generic(
 # ---------------------------------------------------------------------------
 
 class StrutTopology(TopologyBase):
-    """Strut-based lattice topology (voxelized node-edge graph)."""
+    """
+    Strut-based lattice topology built from explicit node-edge graphs.
+
+    A unit cell is a dict with two keys: ``"nodes"`` (list of fractional
+    cell-coordinate tuples) and ``"connections"`` (list of node-pair
+    indices). The cell is tiled through the transformed build region;
+    each tile rasterises nodes (optionally as spheres of radius
+    ``node_radius``) and struts (as voxel-space primitives selected by
+    the rasterizer setting) into the binary voxel grid.
+
+    Three rasterizers are dispatched via :data:`_STRUT_PAINTERS`
+    based on ``config.strut_rasterizer``; see the module docstring for
+    the trade-offs.
+
+    Parameters
+    ----------
+    cell_name : str, optional
+        Registered cell key from :data:`UNIT_CELLS`. Default
+        ``"simple_cubic"``.
+    custom_cell : dict or None, optional
+        Override providing ``{"nodes": [...], "connections": [...]}``
+        directly. When supplied, ``cell_name`` is ignored and
+        :attr:`name` reports ``"custom"``.
+
+    Attributes
+    ----------
+    name : str
+        Read-only echo of the active cell name.
+
+    Raises
+    ------
+    ValueError
+        If ``cell_name`` is not in :data:`UNIT_CELLS` and no
+        ``custom_cell`` override is supplied.
+
+    See Also
+    --------
+    TPMSTopology : implicit-surface alternative.
+    """
 
     def __init__(
         self,
         cell_name: str = "simple_cubic",
-        custom_cell: Optional[Dict[str, Any]] = None,
+        custom_cell: dict[str, Any] | None = None,
     ):
         if custom_cell is not None:
             self._cell_factory = None
@@ -538,7 +632,8 @@ class StrutTopology(TopologyBase):
     def name(self) -> str:
         return self._cell_name
 
-    def _get_cell(self) -> Dict[str, Any]:
+    def _get_cell(self) -> dict[str, Any]:
+        """Resolve the active cell dict (custom override or registry factory)."""
         if self._custom_cell is not None:
             return self._custom_cell
         return self._cell_factory()
@@ -546,12 +641,20 @@ class StrutTopology(TopologyBase):
     def _voxelize(
         self,
         resolution: ResolutionLike,
-        n_cells: Tuple[float, float, float],
+        n_cells: tuple[float, float, float],
         rod_thickness: int,
         node_radius: int,
         config=None,
     ) -> np.ndarray:
-        """Full voxelization with transform-based cell placement."""
+        """
+        Internal: drive the transform + tile-and-paint voxelization.
+
+        Builds the total transform, sizes the build region, dispatches
+        to the rasterizer's (paint_node, paint_strut) pair via
+        :data:`_STRUT_PAINTERS`, runs the shared
+        :func:`_voxelize_with_transform_generic` body, and
+        center-crops to the target voxel shape.
+        """
         cell = self._get_cell()
 
         cell_lengths, beta_deg, orientation_hkl, origin_offset = (
@@ -594,10 +697,34 @@ class StrutTopology(TopologyBase):
     def evaluate(
         self,
         resolution: ResolutionLike,
-        n_cells: Tuple[float, float, float],
+        n_cells: tuple[float, float, float],
         **kwargs,
     ) -> np.ndarray:
-        """Generate the binary voxel grid (1=solid, 0=void)."""
+        """
+        Generate the binary voxel grid (``1 = solid``, ``0 = void``).
+
+        Parameters
+        ----------
+        resolution : int or tuple[int, int, int]
+            Voxels per unit cell edge (scalar broadcasts to all axes).
+        n_cells : tuple[float, float, float]
+            Cell tile count along each axis.
+        **kwargs
+            Recognised keys: ``config`` (a ``LatticeConfig`` or
+            ``None``), ``rod_thickness`` (voxel-space integer
+            diameter), ``node_radius`` (voxel-space integer joint
+            radius). Unrecognised keys are ignored.
+
+            When ``rod_thickness`` is absent it defaults to
+            ``min(resolution) * _DEFAULT_ROD_THICKNESS_FRACTION``,
+            matching the live default on
+            :class:`LatticeConfig.rod_thickness_fraction`.
+
+        Returns
+        -------
+        np.ndarray of dtype int8
+            Binary voxel grid shaped to the target voxel region.
+        """
         res = _as_res_tuple(resolution)
         # Fallback only when neither kwargs nor config supplied a value;
         # the fraction mirrors LatticeConfig.rod_thickness_fraction.
@@ -611,7 +738,25 @@ class StrutTopology(TopologyBase):
         )
 
     def assign_phases(self, field: np.ndarray, config) -> np.ndarray:
-        """Strut voxels -> Phase 1, background -> Phase 2."""
+        """
+        Map the binary strut field to a two-phase grid.
+
+        Parameters
+        ----------
+        field : np.ndarray
+            Binary grid from :meth:`evaluate` (``1`` = solid, ``0`` =
+            void).
+        config : LatticeConfig
+            Unused — kept for interface compatibility with the abstract
+            base method.
+
+        Returns
+        -------
+        np.ndarray of dtype uint8
+            ``1`` for strut voxels, ``2`` for the surrounding
+            background (void cell-interior). The ``0`` phase is not
+            produced — strut topologies have no third-state region.
+        """
         grid = np.zeros(field.shape, dtype=np.uint8)
         grid[field == 1] = 1
         grid[field == 0] = 2
@@ -623,7 +768,34 @@ class StrutTopology(TopologyBase):
         config,
         interface_width_pct: float = 0.05,
     ) -> np.ndarray:
-        """Compute the interface shell between thicker and thinner struts."""
+        """
+        Compute the interface shell between thicker and thinner struts.
+
+        Uses the **3-lattice trick** (see module Notes): re-voxelises
+        the cell at ``rod_thickness ± interface_depth`` and returns the
+        boolean difference. The result is a shell exactly
+        ``interface_depth`` thick centred on the strut surface,
+        suitable for :class:`PorosityInjector` to carve interface
+        porosity without touching the strut core.
+
+        Parameters
+        ----------
+        field : np.ndarray
+            Unused — the mask is derived from re-voxelizations rather
+            than from the field itself. Kept for interface
+            compatibility with the abstract base method.
+        config : LatticeConfig
+            Reads ``rod_thickness_voxels``, ``interface_depth_voxels``,
+            ``node_radius_voxels``, ``n_cells``, ``resolution_per_axis``.
+        interface_width_pct : float, optional
+            Unused — kept for interface compatibility. Strut interface
+            width is controlled by ``config.interface_depth_mm``.
+
+        Returns
+        -------
+        np.ndarray of dtype bool
+            ``True`` for interface voxels.
+        """
         rod_t = config.rod_thickness_voxels
         depth = config.interface_depth_voxels
         outer_t = rod_t + depth
