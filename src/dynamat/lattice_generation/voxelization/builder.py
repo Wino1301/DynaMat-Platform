@@ -1,12 +1,41 @@
-"""VoxelGridBuilder: topology + config -> phase-assigned voxel grid.
+"""
+``VoxelGridBuilder`` — pipeline stage 1, topology + config → phase grid.
 
-Follows the configure-once, compute-many pattern from SHPB core.
+Role
+----
+First behaviour-bearing stage in the lattice-generation pipeline.
+Resolves the topology selector on a :class:`LatticeConfig` to a
+concrete :class:`TopologyBase` subclass at construction, then in
+:meth:`VoxelGridBuilder.build` evaluates the topology field over the
+oversized build region, assigns phases, and center-crops to
+``config.lattice_region_voxels`` (the exact voxel count corresponding
+to the physical ``lattice_region_mm`` — ``specimen_size_mm`` minus
+ring extension in Z). Ring extension and outer ring are added later
+in :class:`SpecimenClipper`; this stage produces the lattice region
+only.
 
-After topology evaluation, the oversized grid is center-cropped to
-``config.lattice_region_voxels`` — the exact voxel count corresponding
-to the physical ``lattice_region_mm`` (``specimen_size_mm`` minus ring
-extension in Z). Ring extension is added later in SpecimenClipper so
-the final grid matches ``config.target_shape_voxels``.
+Follows the configure-once, compute-many pattern from SHPB core —
+:meth:`build` is idempotent and the same builder instance can be
+reused across runs.
+
+Ontology Terms
+--------------
+pending — module-level ontology-schema pass scheduled. The
+configuration fields ``topology_type``, ``cell_lengths_mm``,
+``voxel_size_mm``, ``specimen_size_mm``, ``beta_deg``,
+``orientation_hkl``, ``origin_offset_frac`` are all candidate
+``dyn:hasLattice*`` properties consumed here.
+
+Related Modules
+---------------
+- :mod:`dynamat.lattice_generation.topologies` — :func:`get_topology`
+  factory + :class:`TopologyBase` subclasses
+- :mod:`dynamat.lattice_generation.topologies.transforms` — provides
+  :func:`compute_crop_slices`
+- :mod:`dynamat.lattice_generation.voxelization.result` — sibling
+  ``VoxelResult`` producer / consumer
+- :mod:`dynamat.lattice_generation.config.lattice` —
+  ``LatticeConfig`` (annotation-only here)
 """
 from __future__ import annotations
 
@@ -27,16 +56,38 @@ logger = logging.getLogger(__name__)
 
 
 class VoxelGridBuilder:
-    """Build a phase-assigned voxel grid from a topology and config.
+    """
+    Configure-once, compute-many builder for the lattice region voxel grid.
 
-    Build steps:
-      1. Evaluate the topology field over the full ``n_cells`` super-cell.
-      2. Assign phases from the field.
-      3. Center-crop to ``config.lattice_region_voxels`` so the output
-         matches the requested physical ``lattice_region_mm`` exactly.
+    Resolves the topology at construction (so a config mistake on the
+    topology name raises early) and re-runs the three-step build on
+    every :meth:`build` call: evaluate field → assign phases →
+    center-crop to the target lattice region.
 
-    Usage
+    Parameters
+    ----------
+    config : LatticeConfig
+        Lattice configuration. Read at construction for
+        ``topology_type`` (resolved via :func:`get_topology`) and on
+        every :meth:`build` call for the geometry inputs.
+
+    Attributes
+    ----------
+    config : LatticeConfig
+        The provided configuration (held by reference; mutate at your
+        own risk).
+    topology : TopologyBase
+        Concrete topology instance resolved at construction.
+
+    Notes
     -----
+    The topology resolution is one-shot — changing
+    ``config.topology_type`` after construction has no effect on
+    :attr:`topology`. Build a fresh ``VoxelGridBuilder`` for a
+    different topology.
+
+    Examples
+    --------
     >>> builder = VoxelGridBuilder(config)
     >>> result = builder.build()
     >>> print(result.summary())
@@ -47,7 +98,23 @@ class VoxelGridBuilder:
         self.topology: TopologyBase = get_topology(config.topology_type)
 
     def build(self) -> VoxelResult:
-        """Execute topology evaluation, phase assignment, and crop to target."""
+        """
+        Run the three-step build: evaluate field → assign phases → crop.
+
+        Returns
+        -------
+        VoxelResult
+            Phase-assigned voxel grid bundled with the originating
+            ``config`` and the actual ``voxel_to_mm`` pitch.
+
+        Notes
+        -----
+        ``config.max_workers`` is passed through to the topology's
+        ``evaluate`` for future parallelisation hooks; the live
+        topologies currently ignore the kwarg (silent drop, no error).
+        Workers-aware topologies will land alongside the planned
+        workflow refactor.
+        """
         cfg = self.config
         scale = cfg.voxel_to_mm
         resolution = cfg.resolution_per_axis
