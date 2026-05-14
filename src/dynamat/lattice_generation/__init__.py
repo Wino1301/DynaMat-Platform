@@ -19,6 +19,11 @@ Subpackages mirror the pipeline stages:
 - :mod:`.shaping`       — :class:`SpecimenClipper`, :class:`SymmetryCropper`
 - :mod:`.io`            — :class:`KFileExporter`, :class:`MeshExporter`,
   :func:`save_voxels`, :func:`load_voxels`
+- :mod:`.monolithic`    — :class:`MonolithicConfig`,
+  :class:`MonolithicPorosityConfig`, :class:`MonolithicGenerator`,
+  :class:`MonolithicResult` (single-material cast / AM sibling
+  pipeline; same per-stage method shape, no topology / no rings,
+  bulk-phase-1 porosity only)
 
 The top-level :class:`LatticeGenerator` orchestrator is the canonical
 entry point — each pipeline stage is exposed as its own method
@@ -65,6 +70,15 @@ from dynamat.lattice_generation.io import (
     load_voxels,
     save_voxels,
 )
+from dynamat.lattice_generation.monolithic import (
+    MonolithicClipper,
+    MonolithicConfig,
+    MonolithicGenerator,
+    MonolithicPorosityConfig,
+    MonolithicPorosityInjector,
+    MonolithicResult,
+    MonolithicVoxelBuilder,
+)
 from dynamat.lattice_generation.porosity import PorosityInjector
 from dynamat.lattice_generation.shaping import SpecimenClipper, SymmetryCropper
 from dynamat.lattice_generation.topologies import (
@@ -101,4 +115,12 @@ __all__ = [
     "MeshExporter",
     "load_voxels",
     "save_voxels",
+    # Monolithic sibling pipeline
+    "MonolithicConfig",
+    "MonolithicPorosityConfig",
+    "MonolithicVoxelBuilder",
+    "MonolithicPorosityInjector",
+    "MonolithicClipper",
+    "MonolithicGenerator",
+    "MonolithicResult",
 ]
