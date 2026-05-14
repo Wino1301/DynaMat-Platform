@@ -17,8 +17,8 @@ from dynamat.lattice_generation.config import (
     LatticeConfig,
     PorosityConfig,
 )
-from dynamat.lattice_generation.postprocessing import SpecimenClipper, SymmetryCropper
-from dynamat.lattice_generation.voxelizer import VoxelGridBuilder, VoxelResult
+from dynamat.lattice_generation.shaping import SpecimenClipper, SymmetryCropper
+from dynamat.lattice_generation.voxelization import VoxelGridBuilder, VoxelResult
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +122,7 @@ class LatticeGenerator:
 
         for fmt in cfg.formats:
             if fmt == "kfile":
-                from dynamat.lattice_generation.exporters.kfile import KFileExporter
+                from dynamat.lattice_generation.io import KFileExporter
 
                 p = KFileExporter().export(
                     voxels,
@@ -132,7 +132,7 @@ class LatticeGenerator:
                 paths["kfile"] = [p]
 
             elif fmt in ("stl", "obj"):
-                from dynamat.lattice_generation.exporters.mesh import MeshExporter
+                from dynamat.lattice_generation.io import MeshExporter
 
                 ps = MeshExporter().export(
                     voxels,
@@ -145,7 +145,7 @@ class LatticeGenerator:
                 paths[fmt] = ps
 
             elif fmt == "npz":
-                from dynamat.lattice_generation.exporters.voxel_io import save_voxels
+                from dynamat.lattice_generation.io import save_voxels
 
                 p = save_voxels(voxels, output_dir / f"{base}.npz")
                 paths["npz"] = [p]

@@ -16,7 +16,7 @@ from typing import Callable, Dict, Tuple, Union
 import numpy as np
 
 from dynamat.lattice_generation.topologies.base import TopologyBase
-from dynamat.lattice_generation.transforms import (
+from dynamat.lattice_generation.topologies.transforms import (
     _as_res_tuple,
     build_total_transform,
     compute_build_shape,

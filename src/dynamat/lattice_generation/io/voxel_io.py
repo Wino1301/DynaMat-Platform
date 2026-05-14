@@ -43,7 +43,7 @@ def load_voxels(path) -> "VoxelResult":
     are inferred from the stored grid and voxel_to_mm).
     """
     from dynamat.lattice_generation.config import LatticeConfig
-    from dynamat.lattice_generation.voxelizer import VoxelResult
+    from dynamat.lattice_generation.voxelization import VoxelResult
 
     path = Path(path)
     data = np.load(path, allow_pickle=False)

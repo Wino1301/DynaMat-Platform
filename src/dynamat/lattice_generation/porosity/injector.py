@@ -12,7 +12,7 @@ from scipy.ndimage import gaussian_filter
 
 from dynamat.lattice_generation.config import LatticeConfig, PorosityConfig
 from dynamat.lattice_generation.topologies.base import TopologyBase
-from dynamat.lattice_generation.voxelizer import VoxelResult
+from dynamat.lattice_generation.voxelization import VoxelResult
 
 logger = logging.getLogger(__name__)
 

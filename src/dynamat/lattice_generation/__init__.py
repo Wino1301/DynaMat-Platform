@@ -1,55 +1,69 @@
 """Lattice generation module for DynaMat Platform.
 
-Provides reusable classes for generating TPMS and strut-based lattice
-structures with optional porosity injection, specimen clipping, and
-multi-format export (LS-DYNA K-file, STL, OBJ, NPZ).
+Reusable pipeline for TPMS- and strut-based lattice structures with
+optional porosity injection, specimen clipping, symmetry cropping, and
+multi-format export (LS-DYNA ``.k``, STL/OBJ, NPZ).
 
-Config classes are always available. Heavy-dependency classes (numpy,
-scipy, trimesh) are lazily imported on first access.
+Subpackages mirror the pipeline stages:
+
+- :mod:`.config`        — `LatticeConfig`, `PorosityConfig`, `ExportConfig`
+- :mod:`.topologies`    — `TPMSTopology`, `StrutTopology`, `get_topology`
+- :mod:`.voxelization`  — `VoxelGridBuilder`, `VoxelResult`
+- :mod:`.porosity`      — `PorosityInjector`
+- :mod:`.shaping`       — `SpecimenClipper`, `SymmetryCropper`
+- :mod:`.io`            — `KFileExporter`, `MeshExporter`, `save_voxels`,
+  `load_voxels`
+
+The top-level :class:`LatticeGenerator` orchestrator runs the full
+pipeline end-to-end; individual stages can also be invoked directly.
 """
 
-# Eager imports (no heavy deps)
 from dynamat.lattice_generation.config import (
     ExportConfig,
     LatticeConfig,
     PorosityConfig,
 )
+from dynamat.lattice_generation.generator import LatticeGenerator, LatticeResult
+from dynamat.lattice_generation.io import (
+    KFileExporter,
+    MeshExporter,
+    load_voxels,
+    save_voxels,
+)
+from dynamat.lattice_generation.porosity import PorosityInjector
+from dynamat.lattice_generation.shaping import SpecimenClipper, SymmetryCropper
+from dynamat.lattice_generation.topologies import (
+    StrutTopology,
+    TopologyBase,
+    TPMSTopology,
+    get_topology,
+)
+from dynamat.lattice_generation.voxelization import VoxelGridBuilder, VoxelResult
 
-
-def __getattr__(name):
-    """Lazy import for numpy/scipy/trimesh-dependent classes."""
-    _lazy = {
-        # Topologies
-        "TopologyBase": ".topologies.base",
-        "TPMSTopology": ".topologies.tpms",
-        "StrutTopology": ".topologies.strut",
-        "get_topology": ".topologies",
-        # Transforms
-        "crystal_basis_matrix": ".transforms",
-        "build_total_transform": ".transforms",
-        "orientation_rotation": ".transforms",
-        "compute_n_build": ".transforms",
-        "compute_build_shape": ".transforms",
-        "compute_crop_slices": ".transforms",
-        # Voxelizer
-        "VoxelGridBuilder": ".voxelizer",
-        "VoxelResult": ".voxelizer",
-        # Porosity
-        "PorosityInjector": ".porosity",
-        # Post-processing
-        "SpecimenClipper": ".postprocessing",
-        "SymmetryCropper": ".postprocessing",
-        # Exporters
-        "KFileExporter": ".exporters.kfile",
-        "MeshExporter": ".exporters.mesh",
-        "save_voxels": ".exporters.voxel_io",
-        "load_voxels": ".exporters.voxel_io",
-        # Orchestrator
-        "LatticeGenerator": ".generator",
-        "LatticeResult": ".generator",
-    }
-    if name in _lazy:
-        import importlib
-        mod = importlib.import_module(_lazy[name], __package__)
-        return getattr(mod, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__all__ = [
+    # Config
+    "ExportConfig",
+    "LatticeConfig",
+    "PorosityConfig",
+    # Orchestrator
+    "LatticeGenerator",
+    "LatticeResult",
+    # Topologies
+    "StrutTopology",
+    "TopologyBase",
+    "TPMSTopology",
+    "get_topology",
+    # Voxelization
+    "VoxelGridBuilder",
+    "VoxelResult",
+    # Porosity
+    "PorosityInjector",
+    # Shaping
+    "SpecimenClipper",
+    "SymmetryCropper",
+    # I/O
+    "KFileExporter",
+    "MeshExporter",
+    "load_voxels",
+    "save_voxels",
+]
