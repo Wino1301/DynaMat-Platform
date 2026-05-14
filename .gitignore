@@ -2,6 +2,10 @@
 # Lattice generation reference code (unrefactored notebooks/scripts)
 src/dynamat/lattice_generation/ref/
 
+# Claude Code local configuration (agents, skills, preferences, worktrees, settings, dev guide)
+.claude/
+CLAUDE.md
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
