@@ -1403,21 +1403,24 @@ class CalibrationExperimentLoader:
 
         SPARQL Bindings
         ---------------
-        Structural interpolations:
-        - ``prop_uri`` — predicate from :attr:`_BOUNDS_PROPS` (a
-          platform-constant prefixed form like ``dyn:hasYieldStrength``);
-          kept interpolated as prefixed text.
-
         Value bindings (via ``initBindings``, re-minted per parameter):
         - ``bounds_uri`` → ``URIRef`` in subject position.
+        - ``prop_uri`` → ``URIRef`` in predicate position; values come
+          from the :attr:`_BOUNDS_PROPS` platform-constant map (e.g.
+          ``"dyn:hasYieldStrength"``) and are resolved to full URIs
+          via :meth:`NamespaceManager.resolve_prefixed_uri` before
+          binding.
         """
         param_bounds = {}
         for param_name, prop_uri in self._BOUNDS_PROPS.items():
             bindings: dict = {}
             bounds_ref = bind_uri(bindings, bounds_uri)
+            prop_ref = bind_uri(
+                bindings, str(self.ns.resolve_prefixed_uri(prop_uri))
+            )
             query = f"""
             SELECT ?lower ?upper WHERE {{
-                {bounds_ref} {prop_uri} ?bnode .
+                {bounds_ref} {prop_ref} ?bnode .
                 ?bnode qudt:lowerBound ?lower .
                 ?bnode qudt:upperBound ?upper .
             }}

@@ -86,6 +86,12 @@ ALL_HELPER_FUNCS = BIND_HELPER_FUNCS | CLAUSE_HELPER_FUNCS | {"finalize"}
 # Names whose interpolation into a SPARQL string is structural and
 # treated as SAFE without further analysis.  These are common across
 # migrated files.
+#
+# Entries here should be limited to truly structural variables — clause
+# lists, namespace constants, normalised URIs that were just resolved
+# via NamespaceManager.  Do NOT add caller-arg names (e.g. ``class_uri``,
+# ``prop_uri``) — those belong in ``bind_uri(...)`` calls; the lint
+# should fail when they appear bare in a SPARQL string.
 STRUCTURAL_NAMES_ALLOWLIST = {
     "filter_clause",
     "filter_clauses",
@@ -99,13 +105,6 @@ STRUCTURAL_NAMES_ALLOWLIST = {
     "normalized_class",
     "normalized_rel",
     "normalized_prop",
-    "individual_uri",  # bare interpolation of the resolved individual URI
-                       # is sometimes used in legacy queries that were
-                       # already URI-validated by NamespaceManager; we
-                       # allow it but the migrated form prefers bind_uri.
-    "class_uri",       # same as above, occasionally still bare in
-                       # platform-controlled contexts.
-    "prop_uri",        # same
 }
 
 SPARQL_KEYWORD_RE = re.compile(
