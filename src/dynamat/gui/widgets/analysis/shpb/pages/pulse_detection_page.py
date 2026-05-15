@@ -30,6 +30,20 @@ Related Modules
   the per-class form builder
 - :mod:`dynamat.gui.parsers.rdf_core` — graph helpers for the
   page-level cumulative SHACL validation
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by the polarity / metric lookup helpers
+
+SPARQL Bindings
+---------------
+Four small lookup helpers (:meth:`_get_polarity_value`,
+:meth:`_get_metric_value`, :meth:`_find_polarity_uri`,
+:meth:`_find_metric_uri`) route their caller-supplied URI / string
+arguments through :mod:`dynamat.ontology.query.binding_helpers`
+(``bind_uri`` for URIs, ``bind_literal`` for the polarity / metric
+string values).  ``hasPolarityValue`` and ``hasMetricValue`` are
+stored as **plain** literals in the catalog (verified via
+``g.triples`` inspection), so string bindings use the
+default-no-datatype path.
 """
 
 import logging
@@ -47,6 +61,11 @@ from rdflib.namespace import RDF
 from .base_page import BaseSHPBPage
 from ...shared.components import SignalSpec, multi_signal_specs
 from ......mechanical.shpb.core.pulse_windows import PulseDetector
+from ......ontology.query.binding_helpers import (
+    bind_literal,
+    bind_uri,
+    finalize,
+)
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from .....parsers import rdf_core
 
@@ -302,68 +321,111 @@ class PulseDetectionPage(BaseSHPBPage):
             return (6000.0, 4000.0, 2000.0)
 
     def _get_polarity_value(self, polarity_uri: Optional[str]) -> str:
-        """Get polarity string value from individual URI."""
+        """Get polarity string value from individual URI.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``polarity_uri`` → ``URIRef`` in subject position.
+        """
         if not polarity_uri:
             return "compressive"
 
         try:
+            bindings: dict = {}
+            subj_ref = bind_uri(bindings, polarity_uri)
             query = f"""
             PREFIX dyn: <https://dynamat.utep.edu/ontology#>
             SELECT ?value WHERE {{
-                <{polarity_uri}> dyn:hasPolarityValue ?value .
+                {subj_ref} dyn:hasPolarityValue ?value .
             }}
             """
-            results = self.ontology_manager.sparql_executor.execute_query(query)
+            results = self.ontology_manager.sparql_executor.execute_query(
+                query, bindings=finalize(bindings)
+            )
             return str(results[0]['value']) if results else "compressive"
         except Exception as e:
             logger.warning(f"Failed to get polarity value: {e}")
             return "compressive"
 
     def _get_metric_value(self, metric_uri: Optional[str]) -> str:
-        """Get metric string value from individual URI."""
+        """Get metric string value from individual URI.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``metric_uri`` → ``URIRef`` in subject position.
+        """
         if not metric_uri:
             return "median"
 
         try:
+            bindings: dict = {}
+            subj_ref = bind_uri(bindings, metric_uri)
             query = f"""
             PREFIX dyn: <https://dynamat.utep.edu/ontology#>
             SELECT ?value WHERE {{
-                <{metric_uri}> dyn:hasMetricValue ?value .
+                {subj_ref} dyn:hasMetricValue ?value .
             }}
             """
-            results = self.ontology_manager.sparql_executor.execute_query(query)
+            results = self.ontology_manager.sparql_executor.execute_query(
+                query, bindings=finalize(bindings)
+            )
             return str(results[0]['value']) if results else "median"
         except Exception as e:
             logger.warning(f"Failed to get metric value: {e}")
             return "median"
 
     def _find_polarity_uri(self, polarity_str: str) -> Optional[str]:
-        """Find PolarityType individual URI by string value."""
+        """Find PolarityType individual URI by string value.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``polarity_str`` → plain ``Literal`` in
+          ``dyn:hasPolarityValue`` object position (catalog storage
+          is plain, no datatype).
+        """
         try:
+            bindings: dict = {}
+            val_ref = bind_literal(bindings, polarity_str)
             query = f"""
             PREFIX dyn: <https://dynamat.utep.edu/ontology#>
             SELECT ?individual WHERE {{
                 ?individual a dyn:PolarityType ;
-                            dyn:hasPolarityValue "{polarity_str}" .
+                            dyn:hasPolarityValue {val_ref} .
             }}
             """
-            results = self.ontology_manager.sparql_executor.execute_query(query)
+            results = self.ontology_manager.sparql_executor.execute_query(
+                query, bindings=finalize(bindings)
+            )
             return str(results[0]['individual']) if results else None
         except Exception as e:
             logger.warning(f"Failed to find polarity URI: {e}")
             return None
 
     def _find_metric_uri(self, metric_str: str) -> Optional[str]:
-        """Find DetectionMetric individual URI by string value."""
+        """Find DetectionMetric individual URI by string value.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``metric_str`` → plain ``Literal`` in ``dyn:hasMetricValue``
+          object position (catalog storage is plain, no datatype).
+        """
         try:
+            bindings: dict = {}
+            val_ref = bind_literal(bindings, metric_str)
             query = f"""
             PREFIX dyn: <https://dynamat.utep.edu/ontology#>
             SELECT ?individual WHERE {{
                 ?individual a dyn:DetectionMetric ;
-                            dyn:hasMetricValue "{metric_str}" .
+                            dyn:hasMetricValue {val_ref} .
             }}
             """
-            results = self.ontology_manager.sparql_executor.execute_query(query)
+            results = self.ontology_manager.sparql_executor.execute_query(
+                query, bindings=finalize(bindings)
+            )
             return str(results[0]['individual']) if results else None
         except Exception as e:
             logger.warning(f"Failed to find metric URI: {e}")
