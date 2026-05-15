@@ -58,6 +58,7 @@ from typing import Any
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -172,6 +173,8 @@ class _ManufacturingSubForm(QWidget):
         self.progress_bar: QProgressBar | None = None
         self._design_files: list[DesignFileInfo] = []
         self._worker: GenerationWorker | None = None
+        # Export-format checkboxes (kfile / stl / obj / npz).
+        self.format_checkboxes: dict[str, QCheckBox] = {}
 
         self._build_ui()
         self._populate_design_combo()
@@ -188,6 +191,9 @@ class _ManufacturingSubForm(QWidget):
 
         # Top auxiliary panel: design + batch + operator
         layout.addWidget(self._build_aux_panel())
+
+        # Export-format checkboxes
+        layout.addWidget(self._build_formats_box())
 
         # Ontology-driven form for the runtime fields
         scroll = QScrollArea()
@@ -248,6 +254,33 @@ class _ManufacturingSubForm(QWidget):
         form.addRow("Batch:", self.batch_combo)
 
         return box
+
+    def _build_formats_box(self) -> QGroupBox:
+        """Build a small QGroupBox of export-format checkboxes.
+
+        Defaults preserve the prior hardcoded behaviour:
+        ``("kfile", "stl", "npz")`` for lattice manufacturing,
+        ``("kfile", "npz")`` for monolithic (no surface mesh for
+        single-material casts by default).
+        """
+        box = QGroupBox("Export Formats")
+        row = QHBoxLayout(box)
+        if self.family == "lattice":
+            defaults = {"kfile": True, "stl": True, "obj": False, "npz": True}
+        else:
+            defaults = {"kfile": True, "stl": False, "obj": False, "npz": True}
+        for fmt, on in defaults.items():
+            cb = QCheckBox(fmt)
+            cb.setChecked(on)
+            row.addWidget(cb)
+            self.format_checkboxes[fmt] = cb
+        row.addStretch(1)
+        return box
+
+    def selected_formats(self) -> tuple[str, ...]:
+        """Return the user's selected export formats; falls back to k-file only when empty."""
+        chosen = tuple(fmt for fmt, cb in self.format_checkboxes.items() if cb.isChecked())
+        return chosen or ("kfile",)
 
     def _populate_design_combo(self) -> None:
         """Scan user_data/lattice_designs/ and populate the combo."""
@@ -475,7 +508,7 @@ class _ManufacturingSubForm(QWidget):
         config = LatticeConfig(**config_kwargs)
 
         batch_folder, batch_id = self._batch_folder_for(batch_uri)
-        export_cfg = ExportConfig(formats=("kfile", "stl", "npz"), symmetry="full")
+        export_cfg = ExportConfig(formats=self.selected_formats(), symmetry="full")
 
         kwargs = dict(
             config=config,
@@ -501,7 +534,7 @@ class _ManufacturingSubForm(QWidget):
         )
 
         batch_folder, batch_id = self._batch_folder_for(batch_uri)
-        export_cfg = ExportConfig(formats=("kfile", "npz"), symmetry="full")
+        export_cfg = ExportConfig(formats=self.selected_formats(), symmetry="full")
 
         kwargs = dict(
             config=config,

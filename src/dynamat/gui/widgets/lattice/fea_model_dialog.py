@@ -147,6 +147,11 @@ class _FEASubForm(QWidget):
         self.mono_bulk: QDoubleSpinBox | None = None
         self.mono_cluster: QDoubleSpinBox | None = None
 
+        # Export-format checkboxes (kfile/stl/obj/npz). Defaults preserve
+        # the prior hardcoded behaviour: kfile + npz for FEA, plus stl
+        # opt-in for users who want a printable surface mesh.
+        self.format_checkboxes: dict[str, QCheckBox] = {}
+
         self._build_ui()
         self._populate_design_combo()
         self._populate_batch_combo()
@@ -163,6 +168,7 @@ class _FEASubForm(QWidget):
         layout.addWidget(self._build_design_box())
         layout.addWidget(self._build_runtime_box())
         layout.addWidget(self._build_porosity_box())
+        layout.addWidget(self._build_formats_box())
         layout.addStretch(1)
 
     def _build_design_box(self) -> QGroupBox:
@@ -212,8 +218,12 @@ class _FEASubForm(QWidget):
             self.interface_fraction = self._frac_spin()
             form.addRow("Interface fraction:", self.interface_fraction)
 
+            # PorosityConfig rejects interface_width_pct <= 0 unconditionally,
+            # so the minimum stays at 0.001 — but when interface_fraction is
+            # 0 the width and cluster fields are inert, so disable them
+            # visually to make that clear to the user.
             self.interface_width_pct = self._frac_spin(default=0.05)
-            self.interface_width_pct.setMinimum(0.001)  # PorosityConfig rejects 0
+            self.interface_width_pct.setMinimum(0.001)
             form.addRow("Interface width (frac):", self.interface_width_pct)
 
             self.interface_cluster = self._cluster_spin()
@@ -227,6 +237,13 @@ class _FEASubForm(QWidget):
 
             self.bulk_cluster = self._cluster_spin()
             form.addRow("Bulk cluster σ:", self.bulk_cluster)
+
+            # Wire dependent-field gating.
+            self.interface_fraction.valueChanged.connect(self._sync_interface_gates)
+            self.bulk_phase1.valueChanged.connect(self._sync_bulk_gates)
+            self.bulk_phase2.valueChanged.connect(self._sync_bulk_gates)
+            self._sync_interface_gates()
+            self._sync_bulk_gates()
         else:
             self.mono_bulk = self._frac_spin()
             form.addRow("Bulk fraction:", self.mono_bulk)
@@ -234,7 +251,58 @@ class _FEASubForm(QWidget):
             self.mono_cluster = self._cluster_spin()
             form.addRow("Bulk cluster σ:", self.mono_cluster)
 
+            self.mono_bulk.valueChanged.connect(self._sync_mono_bulk_gates)
+            self._sync_mono_bulk_gates()
+
         return box
+
+    # ------------------------------------------------------------------
+    # Dependent-field gating
+    # ------------------------------------------------------------------
+
+    def _sync_interface_gates(self, *_args) -> None:
+        """Enable interface width + cluster spinboxes only when fraction > 0."""
+        active = bool(self.interface_fraction and self.interface_fraction.value() > 0)
+        for w in (self.interface_width_pct, self.interface_cluster):
+            if w is not None:
+                w.setEnabled(active)
+
+    def _sync_bulk_gates(self, *_args) -> None:
+        """Enable lattice bulk cluster spinbox only when at least one phase fraction > 0."""
+        p1 = self.bulk_phase1.value() if self.bulk_phase1 else 0.0
+        p2 = self.bulk_phase2.value() if self.bulk_phase2 else 0.0
+        if self.bulk_cluster is not None:
+            self.bulk_cluster.setEnabled(p1 > 0 or p2 > 0)
+
+    # ------------------------------------------------------------------
+    # Export formats
+    # ------------------------------------------------------------------
+
+    def _build_formats_box(self) -> QGroupBox:
+        """Build a small QGroupBox of export-format checkboxes."""
+        box = QGroupBox("Export Formats")
+        row = QHBoxLayout(box)
+        # FEA default: kfile + npz. STL / OBJ opt-in for users who want
+        # a printable surface mesh alongside the simulation-ready k-file.
+        defaults = {"kfile": True, "stl": False, "obj": False, "npz": True}
+        for fmt, on in defaults.items():
+            cb = QCheckBox(fmt)
+            cb.setChecked(on)
+            row.addWidget(cb)
+            self.format_checkboxes[fmt] = cb
+        row.addStretch(1)
+        return box
+
+    def selected_formats(self) -> tuple[str, ...]:
+        """Return the user's selected export formats; falls back to k-file only when empty."""
+        chosen = tuple(fmt for fmt, cb in self.format_checkboxes.items() if cb.isChecked())
+        return chosen or ("kfile",)
+
+    def _sync_mono_bulk_gates(self, *_args) -> None:
+        """Enable monolithic bulk cluster spinbox only when bulk fraction > 0."""
+        active = bool(self.mono_bulk and self.mono_bulk.value() > 0)
+        if self.mono_cluster is not None:
+            self.mono_cluster.setEnabled(active)
 
     @staticmethod
     def _frac_spin(default: float = 0.0) -> QDoubleSpinBox:
@@ -572,7 +640,7 @@ class FEAModelDialog(QDialog):
             **design_fields,
         )
         porosity_config = sub.build_lattice_porosity()
-        export_cfg = ExportConfig(formats=("kfile", "npz"), symmetry="full")
+        export_cfg = ExportConfig(formats=sub.selected_formats(), symmetry="full")
 
         kwargs = dict(
             specimen_uri=self.specimen_uri,
@@ -597,7 +665,7 @@ class FEAModelDialog(QDialog):
             seed=sub.seed(),
         )
         porosity_config = sub.build_monolithic_porosity()
-        export_cfg = ExportConfig(formats=("kfile", "npz"), symmetry="full")
+        export_cfg = ExportConfig(formats=sub.selected_formats(), symmetry="full")
 
         kwargs = dict(
             specimen_uri=self.specimen_uri,

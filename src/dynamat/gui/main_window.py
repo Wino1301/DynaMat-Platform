@@ -456,6 +456,10 @@ class MainWindow(QMainWindow):
                 widget = LatticeDesignFormWidget(
                     self.ontology_manager, main_window=self, parent=None,
                 )
+                # When a new design is saved, refresh the manufacturing
+                # widget's design combo (if it exists) so the user does
+                # not need to F5 it manually.
+                widget.design_saved.connect(self._on_design_saved)
                 self.activity_widgets["lattice_designs"] = widget
                 logger.info("LatticeDesignFormWidget created successfully")
             except Exception as e:
@@ -504,6 +508,17 @@ class MainWindow(QMainWindow):
         self.content_widget = self.activity_widgets["lattice_manufacturing"]
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
+
+    def _on_design_saved(self, name: str) -> None:
+        """Refresh the manufacturing widget's design combo after a new design save."""
+        mfg = self.activity_widgets.get("lattice_manufacturing")
+        if mfg is None or not hasattr(mfg, "_refresh_active"):
+            return
+        try:
+            mfg._refresh_active()
+            logger.debug("Refreshed manufacturing widget after design save: %s", name)
+        except Exception as exc:
+            logger.warning("Failed to refresh manufacturing widget: %s", exc)
 
     def _show_mechanical_activity(self):
         """Show mechanical test interface - SHPB Analysis Wizard"""
