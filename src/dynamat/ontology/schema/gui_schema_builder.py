@@ -41,13 +41,25 @@ Related Modules
   expansion
 - :mod:`dynamat.gui.builders` — primary consumer that feeds
   :class:`ClassMetadata` into the widget factory
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by every SPARQL-building method
+
+SPARQL Bindings
+---------------
+All six SPARQL-string-building methods on :class:`GUISchemaBuilder`
+(:meth:`_get_basic_class_info`, :meth:`_get_class_properties_for_class`,
+:meth:`_get_valid_values_for_property`, :meth:`_is_functional_property`,
+:meth:`get_selector_roles`, :meth:`get_display_properties`) route the
+caller-supplied ``class_uri`` / ``property_uri`` through
+:mod:`dynamat.ontology.query.binding_helpers` and hand the resulting
+dict to :meth:`SPARQLExecutor.execute_query` (or
+:meth:`execute_ask_query`) as the ``bindings`` keyword — which
+forwards to :func:`rdflib.plugins.sparql.prepareQuery` ``initBindings``.
+Per-method ``SPARQL Bindings`` sections enumerate the bindings.
 
 Notes
 -----
-Extracted from ``ontology.manager`` for separation of concerns. SPARQL
-queries here interpolate ``class_uri`` / ``property_uri`` via f-strings;
-tracked in the ``project_sparql_fstring_hardening`` memo — deferred to a
-dedicated pass.
+Extracted from ``ontology.manager`` for separation of concerns.
 """
 
 import logging
@@ -57,6 +69,7 @@ from typing import Any, Dict, List, TypedDict
 from ..cache import MetadataCache
 from ..core import NamespaceManager
 from ..query import SPARQLExecutor
+from ..query.binding_helpers import bind_uri, finalize
 from ..qudt import QUDTManager
 from .metadata import ClassMetadata, PropertyMetadata, UnitInfo
 
@@ -314,18 +327,29 @@ class GUISchemaBuilder:
         return metadata
     
     def _get_basic_class_info(self, class_uri: str) -> BasicClassInfo:
-        """Query ``rdfs:label``, ``rdfs:comment``, and parent chain for a class."""
-        query = """
+        """
+        Query ``rdfs:label``, ``rdfs:comment``, and parent chain for a class.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``class_uri`` → ``URIRef``, reused in 4 positions (3 OPTIONAL
+          subject positions + 1 inside ``STRAFTER(STR(...))``).
+          Bound once; ``initBindings`` substitutes every occurrence.
+        """
+        bindings: dict = {}
+        class_ref = bind_uri(bindings, class_uri)
+        query = f"""
         SELECT ?name ?label ?description ?parent
         WHERE {{
-            OPTIONAL {{ <{class_uri}> rdfs:label ?label . }}
-            OPTIONAL {{ <{class_uri}> rdfs:comment ?description . }}
-            OPTIONAL {{ <{class_uri}> rdfs:subClassOf ?parent . }}
-            BIND(STRAFTER(STR(<{class_uri}>), "#") AS ?name)
+            OPTIONAL {{ {class_ref} rdfs:label ?label . }}
+            OPTIONAL {{ {class_ref} rdfs:comment ?description . }}
+            OPTIONAL {{ {class_ref} rdfs:subClassOf ?parent . }}
+            BIND(STRAFTER(STR({class_ref}), "#") AS ?name)
         }}
-        """.format(class_uri=class_uri)
+        """
 
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
         if not results:
             # Fallback: extract name from URI
@@ -347,28 +371,40 @@ class GUISchemaBuilder:
         )
     
     def _get_class_properties_for_class(self, class_uri: str) -> List[PropertyMetadata]:
-        """Discover all properties in a class's domain and wrap each as :class:`PropertyMetadata`."""
+        """
+        Discover all properties in a class's domain and wrap each as :class:`PropertyMetadata`.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``class_uri`` → ``URIRef``, reused in 2 positions (direct
+          domain match + subclass-traversal subject in the UNION).
+          Bound once; ``initBindings`` substitutes both.
+        """
 
         # Make sure class_uri is a proper URI
         if not class_uri.startswith("http"):
             # Remove namespace prefix if present (e.g., "dyn:Specimen" -> "Specimen")
             class_uri = class_uri.split(":")[-1]
             class_uri = f"{self.ns.DYN}{class_uri}"
-        
+
+        bindings: dict = {}
+        class_ref = bind_uri(bindings, class_uri)
+
         # SPARQL QUERY - Extracts all class properties
-        query = """
+        query = f"""
         SELECT DISTINCT ?property ?propertyName ?label ?displayName ?description
                         ?formGroup ?range ?displayOrder ?groupOrder ?required ?isReadOnly
                         ?defaultUnit ?quantityKind ?minValue ?maxValue ?widgetType ?defaultValue WHERE {{
             {{
-                ?property rdfs:domain <{class_uri}> .
+                ?property rdfs:domain {class_ref} .
             }}
             UNION
             {{
                 ?property rdfs:domain ?parentClass .
-                <{class_uri}> rdfs:subClassOf* ?parentClass .
+                {class_ref} rdfs:subClassOf* ?parentClass .
             }}
-            
+
             OPTIONAL {{ ?property rdfs:label ?label . }}
             OPTIONAL {{ ?property rdfs:comment ?description . }}
             OPTIONAL {{ ?property rdfs:range ?range . }}
@@ -391,12 +427,12 @@ class GUISchemaBuilder:
 
             # Default values
             OPTIONAL {{ ?property gui:hasDefaultValue ?defaultValue . }}
-            
+
         }}
         ORDER BY ?groupOrder ?displayOrder ?propertyName
-        """.format(class_uri=class_uri)
-        
-        results = self.sparql.execute_query(query)
+        """
+
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
         properties = []
         for result in results:
@@ -513,21 +549,31 @@ class GUISchemaBuilder:
         return 'string'
 
     def _get_valid_values_for_property(self, property_uri: str) -> List[str]:
-        """List the labels of individuals whose type matches the property's range."""
-        
+        """
+        List the labels of individuals whose type matches the property's range.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``property_uri`` → ``URIRef`` in the ``rdfs:range`` subject
+          position.
+        """
+        bindings: dict = {}
+        prop_ref = bind_uri(bindings, property_uri)
+
         # Query for individuals of the range class for object properties
-        query = """
+        query = f"""
         SELECT DISTINCT ?individual ?label
         WHERE {{
-            <{property_uri}> rdfs:range ?rangeClass .
+            {prop_ref} rdfs:range ?rangeClass .
             ?individual rdf:type ?rangeClass .
             OPTIONAL {{ ?individual rdfs:label ?label . }}
         }}
         ORDER BY ?label
-        """.format(property_uri=property_uri)
-        
+        """
+
         try:
-            results = self.sparql.execute_query(query)
+            results = self.sparql.execute_query(query, bindings=finalize(bindings))
             values = []
             for result in results:
                 label = result.get('label') or self._extract_name_from_uri(result['individual'])
@@ -538,15 +584,25 @@ class GUISchemaBuilder:
             return []
 
     def _is_functional_property(self, property_uri: str) -> bool:
-        """Return ``True`` if the property is typed as ``owl:FunctionalProperty``."""
-        query = """
+        """
+        Return ``True`` if the property is typed as ``owl:FunctionalProperty``.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``, forwarded by
+        :meth:`SPARQLExecutor.execute_ask_query`):
+        - ``property_uri`` → ``URIRef`` in subject position.
+        """
+        bindings: dict = {}
+        prop_ref = bind_uri(bindings, property_uri)
+        query = f"""
         ASK {{
-            <{property_uri}> rdf:type owl:FunctionalProperty .
+            {prop_ref} rdf:type owl:FunctionalProperty .
         }}
-        """.format(property_uri=property_uri)
+        """
 
         try:
-            return self.sparql.execute_ask_query(query)
+            return self.sparql.execute_ask_query(query, bindings=finalize(bindings))
         except Exception as exc:
             logger.debug(f"Functional-property ASK failed for {property_uri}: {exc}")
             return False
@@ -662,9 +718,14 @@ class GUISchemaBuilder:
         """
         # Prefixes (gui:, rdfs:) are prepended by SPARQLExecutor from the
         # NamespaceManager registry — no manual PREFIX block needed.
+        #
+        # SPARQL Bindings (local):
+        #   - class_uri → URIRef in rdfs:domain object position.
+        bindings: dict = {}
+        class_ref = bind_uri(bindings, class_uri)
         query = f"""
         SELECT ?property ?role ?displayName ?displayOrder WHERE {{
-            ?property rdfs:domain <{class_uri}> ;
+            ?property rdfs:domain {class_ref} ;
                       gui:hasSelectorRole ?role .
             OPTIONAL {{ ?property gui:hasDisplayName ?displayName }}
             OPTIONAL {{ ?property gui:hasDisplayOrder ?displayOrder }}
@@ -673,7 +734,7 @@ class GUISchemaBuilder:
         """
 
         try:
-            results = self.sparql.execute_query(query)
+            results = self.sparql.execute_query(query, bindings=finalize(bindings))
         except Exception as e:
             logger.warning(f"Failed to query selector roles for {class_uri}: {e}")
             return {}
@@ -721,9 +782,14 @@ class GUISchemaBuilder:
         """
         # Prefixes (gui:, rdfs:) are prepended by SPARQLExecutor from the
         # NamespaceManager registry — no manual PREFIX block needed.
+        #
+        # SPARQL Bindings (local):
+        #   - class_uri → URIRef in rdfs:domain object position.
+        bindings: dict = {}
+        class_ref = bind_uri(bindings, class_uri)
         query = f"""
         SELECT ?property ?displayName ?displayOrder WHERE {{
-            ?property rdfs:domain <{class_uri}> ;
+            ?property rdfs:domain {class_ref} ;
                       gui:hasDisplayName ?displayName .
             OPTIONAL {{ ?property gui:hasDisplayOrder ?displayOrder }}
         }}
@@ -731,7 +797,7 @@ class GUISchemaBuilder:
         """
 
         try:
-            results = self.sparql.execute_query(query)
+            results = self.sparql.execute_query(query, bindings=finalize(bindings))
         except Exception as e:
             logger.warning(f"Failed to query display properties for {class_uri}: {e}")
             return []
