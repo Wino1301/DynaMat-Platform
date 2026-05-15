@@ -104,20 +104,27 @@ def extract_numeric_value(value: Any) -> Optional[float]:
 
 def extract_uncertainty_value(value: Any) -> Optional[float]:
     """
-    Return the positive standard uncertainty from a ``QuantityValue`` dict.
+    Return the positive standard uncertainty value.
 
-    Only inspects dicts.  Non-dict inputs, missing ``'uncertainty'``
-    keys, non-numeric uncertainty values, and non-positive uncertainty
-    values all return ``None`` — positive uncertainty is a precondition
-    for weighted aggregation (see
+    Accepts the two shapes a caller might hand in:
+
+    - a ``QuantityValue`` dict — reads the ``'uncertainty'`` key.
+    - a scalar (``int`` / ``float`` / numeric string / rdflib
+      ``Literal``) — used directly as the uncertainty value.
+
+    In both cases the result is filtered to strictly positive — zero,
+    negative, missing, and non-numeric inputs all return ``None``.
+    Positive uncertainty is a precondition for weighted aggregation
+    (see
     :func:`dynamat.ontology.consensus.aggregation.inverse_variance_weighted_mean`).
 
     Parameters
     ----------
     value : Any
-        A ``QuantityValue`` dict
-        (``{'value': 6.35, 'uncertainty': 0.01, ...}``) or any other
-        type.
+        Either a ``QuantityValue`` dict
+        (``{'value': 6.35, 'uncertainty': 0.01, ...}``) or a scalar
+        already extracted from one (e.g. via SPARQL
+        ``?qv qudt:standardUncertainty ?unc``).
 
     Returns
     -------
@@ -128,17 +135,24 @@ def extract_uncertainty_value(value: Any) -> Optional[float]:
     --------
     >>> extract_uncertainty_value({'value': 6.35, 'uncertainty': 0.01})
     0.01
+    >>> extract_uncertainty_value(0.05)
+    0.05
     >>> extract_uncertainty_value({'value': 6.35}) is None
     True
-    >>> extract_uncertainty_value(6.35) is None
+    >>> extract_uncertainty_value(0.0) is None
+    True
+    >>> extract_uncertainty_value(-0.01) is None
     True
     """
     if isinstance(value, dict):
         unc = value.get('uncertainty')
-        if unc is not None:
-            try:
-                f = float(unc)
-                return f if f > 0 else None
-            except (TypeError, ValueError):
-                return None
-    return None
+        if unc is None:
+            return None
+        candidate: Any = unc
+    else:
+        candidate = value
+
+    f = extract_numeric_value(candidate)
+    if f is None or f <= 0:
+        return None
+    return f
