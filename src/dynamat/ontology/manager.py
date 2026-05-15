@@ -25,12 +25,28 @@ Ontology Terms
   :meth:`get_individual_property_values` from ``qudt:QuantityValue``
   blank nodes
 
+SPARQL Bindings
+---------------
+The two SPARQL-string-building methods on :class:`OntologyManager`
+(:meth:`get_classes_with_individuals`,
+:meth:`get_individual_property_values`) route caller-supplied URIs
+through :mod:`dynamat.ontology.query.binding_helpers` and hand the
+resulting dict to :meth:`SPARQLExecutor.execute_query` as the
+``bindings`` keyword (which forwards to
+:func:`rdflib.plugins.sparql.prepareQuery` ``initBindings``).
+Per-method ``SPARQL Bindings`` sections enumerate the structural
+interpolations vs the value bindings.  Hardening rationale and the
+docstring schema live in
+``memory/project_sparql_fstring_hardening.md``.
+
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.core` — :class:`OntologyLoader` and
   :class:`NamespaceManager`
 - :mod:`dynamat.ontology.query` — :class:`SPARQLExecutor` and
   :class:`DomainQueries`
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by the two SPARQL-building methods
 - :mod:`dynamat.ontology.cache` — :class:`MetadataCache`
 - :mod:`dynamat.ontology.schema` — :class:`GUISchemaBuilder` and the
   :class:`ClassMetadata` payload
@@ -45,6 +61,7 @@ from typing import Any, Dict, List
 # Import specialized components
 from .core import NamespaceManager, OntologyLoader
 from .query import DomainQueries, SHPBDomainQueries, SPARQLExecutor
+from .query.binding_helpers import bind_literal, bind_uri, finalize
 from .cache import MetadataCache
 from .schema import (
     ClassMetadata,
@@ -256,8 +273,20 @@ class OntologyManager:
         list of dict
             Each dict carries ``uri`` (prefixed form), ``label``
             (``rdfs:label`` text), and ``full_uri`` (absolute URI).
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``dyn_namespace`` → plain ``Literal`` consumed by the
+          ``STRSTARTS(STR(?class), ...)`` predicate to restrict
+          results to the ``dyn:`` namespace.  Platform-controlled
+          (read from :attr:`NamespaceManager.DYN`) but routed through
+          the binding helper for consistency.
         """
         dyn_namespace = str(self.namespace_manager.DYN)
+        bindings: dict = {}
+        ns_ref = bind_literal(bindings, dyn_namespace)
+
         query = f"""
             SELECT DISTINCT ?class ?label
             WHERE {{
@@ -266,12 +295,12 @@ class OntologyManager:
                 ?class rdfs:label ?label ;
                        gui:allowsUserCreation true .
                 FILTER(?class != owl:NamedIndividual)
-                FILTER(STRSTARTS(STR(?class), "{dyn_namespace}"))
+                FILTER(STRSTARTS(STR(?class), {ns_ref}))
             }}
             ORDER BY ?label
         """
 
-        results = self.sparql_executor.execute_query(query)
+        results = self.sparql_executor.execute_query(query, bindings=finalize(bindings))
 
         # Convert to list of dicts with uri and label
         classes = []
@@ -372,6 +401,14 @@ class OntologyManager:
               (``'quantity_value'``), plus optional ``uncertainty``
               (float) and ``quantity_kind`` (str).
             - Multi-valued property: list of strings.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``, re-minted per property
+        iteration since each query is independent):
+
+        - ``individual_uri`` → ``URIRef`` in subject position.
+        - ``prop_uri`` → ``URIRef`` in predicate position.
         """
         # Build SPARQL query to get all requested properties
         property_values = {}
@@ -380,10 +417,13 @@ class OntologyManager:
             # Extract full QuantityValue data (value, unit, uncertainty)
             # when the property points to a QV BNode, otherwise return
             # the raw literal/URI as a string.
+            bindings: dict = {}
+            subj_ref = bind_uri(bindings, individual_uri)
+            prop_ref = bind_uri(bindings, prop_uri)
             query = f"""
             PREFIX qudt: <http://qudt.org/schema/qudt/>
             SELECT ?value ?unit ?uncertainty ?quantityKind WHERE {{
-                <{individual_uri}> <{prop_uri}> ?raw .
+                {subj_ref} {prop_ref} ?raw .
                 OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
                 OPTIONAL {{ ?raw qudt:unit ?unit }}
                 OPTIONAL {{ ?raw qudt:standardUncertainty ?uncertainty }}
@@ -392,7 +432,7 @@ class OntologyManager:
             }}
             """
 
-            results = self.sparql_executor.execute_query(query)
+            results = self.sparql_executor.execute_query(query, bindings=finalize(bindings))
 
             if results:
                 # Check if property has multiple values
