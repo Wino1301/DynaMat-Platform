@@ -41,10 +41,26 @@ Properties:
 - ``gui:hasDisplayName``, ``rdfs:label``, ``rdfs:comment``,
   ``rdfs:subClassOf``, ``rdf:type``, ``owl:Class``
 
+SPARQL Bindings
+---------------
+Every method below that builds a SPARQL string with caller-supplied
+values routes those values through
+:mod:`dynamat.ontology.query.binding_helpers` and hands the resulting
+dict to :meth:`SPARQLExecutor.execute_query` as the ``bindings``
+keyword (which forwards to :func:`rdflib.plugins.sparql.prepareQuery`
+``initBindings``).  Per-method ``SPARQL Bindings`` sections enumerate
+which interpolations are *structural* (decide which clauses appear; no
+injection surface) and which are *value bindings*.  This satisfies the
+hardening contract described in
+``memory/project_sparql_fstring_hardening.md``.
+
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.query.sparql_executor` — runs the actual
   SPARQL strings against the loaded graph.
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders used by every method that takes caller-supplied filter
+  values.
 - :mod:`dynamat.ontology.core` — supplies
   :class:`NamespaceManager` for URI resolution.
 - :mod:`dynamat.ontology.qudt` — supplies :class:`QUDTManager` for
@@ -67,6 +83,14 @@ from rdflib.namespace import RDF
 from ..core import NamespaceManager
 from ..qudt import PropertyUnitResolver, QUDTConverter, QUDTManager
 from ..types import InstanceResult
+from .binding_helpers import (
+    bind_uri,
+    filter_contains,
+    filter_date,
+    filter_literal,
+    filter_literal_path,
+    finalize,
+)
 from .sparql_executor import SPARQLExecutor
 
 logger = logging.getLogger(__name__)
@@ -419,14 +443,16 @@ class DomainQueries:
         if root_class is None:
             root_class = str(self.ns.DYN.Entity)
 
-        query = """
+        bindings: dict = {}
+        root_ref = bind_uri(bindings, root_class)
+        query = f"""
         SELECT ?class ?subclass WHERE {{
-            ?subclass rdfs:subClassOf* <{root_class}> .
+            ?subclass rdfs:subClassOf* {root_ref} .
             ?subclass rdfs:subClassOf ?class .
         }}
-        """.format(root_class=root_class)
+        """
 
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
         hierarchy = {}
         for result in results:
@@ -460,12 +486,24 @@ class DomainQueries:
             Canonical shape defined in :class:`dynamat.ontology.types.InstanceResult`
             — each element has ``uri`` / ``name`` / ``label`` keys.
             Returns an empty list on SPARQL error.
+
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``class_ref`` — bound URI reference; appears once in either
+          branch of the ``include_subclasses`` switch.
+
+        Value bindings (via ``initBindings``):
+        - ``class_uri`` → ``URIRef`` in the ``rdfs:subClassOf*`` / ``rdf:type``
+          object position.
         """
+        bindings: dict = {}
+        class_ref = bind_uri(bindings, class_uri)
         if include_subclasses:
-            query = """
+            query = f"""
             SELECT DISTINCT ?individual ?label ?name WHERE {{
                 ?individual rdf:type ?instanceClass .
-                ?instanceClass rdfs:subClassOf* <{class_uri}> .
+                ?instanceClass rdfs:subClassOf* {class_ref} .
 
                 OPTIONAL {{ ?individual rdfs:label ?label }}
                 OPTIONAL {{ ?individual dyn:hasName ?name }}
@@ -473,11 +511,11 @@ class DomainQueries:
                 OPTIONAL {{ ?individual dyn:hasSpecimenID ?name }}
             }}
             ORDER BY ?label ?name ?individual
-            """.format(class_uri=class_uri)
+            """
         else:
-            query = """
+            query = f"""
             SELECT DISTINCT ?individual ?label ?name WHERE {{
-                ?individual rdf:type <{class_uri}> .
+                ?individual rdf:type {class_ref} .
 
                 OPTIONAL {{ ?individual rdfs:label ?label }}
                 OPTIONAL {{ ?individual dyn:hasName ?name }}
@@ -485,10 +523,10 @@ class DomainQueries:
                 OPTIONAL {{ ?individual dyn:hasSpecimenID ?name }}
             }}
             ORDER BY ?label ?name ?individual
-            """.format(class_uri=class_uri)
+            """
 
         try:
-            results = self.sparql.execute_query(query)
+            results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
             instances: List[InstanceResult] = []
             for result in results:
@@ -574,16 +612,34 @@ class DomainQueries:
         list of dict
             Raw SPARQL rows with ``specimen``, ``specimenId``,
             ``material``, ``shape``, ``batchId``, ``date``.
-        """
-        filters = []
-        if material_name:
-            filters.append(f'?specimen dyn:hasMaterial/dyn:hasMaterialName "{material_name}"')
-        if shape:
-            filters.append(f'?specimen dyn:hasShape "{shape}"')
-        if batch_id:
-            filters.append(f'?specimen dyn:hasSpecimenBatchID "{batch_id}"')
 
-        filter_clause = " . ".join(filters) if filters else ""
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``filter_clause`` — list of triple patterns whose presence
+          depends on which kwargs were supplied.
+
+        Value bindings (via ``initBindings``):
+        - ``material_name`` → plain ``Literal`` in
+          ``dyn:hasMaterial/dyn:hasMaterialName`` object position.
+        - ``shape`` → plain ``Literal`` in ``dyn:hasShape``
+          object position.
+        - ``batch_id`` → plain ``Literal`` in
+          ``dyn:hasSpecimenBatchID`` object position.
+        """
+        clauses: list = []
+        bindings: dict = {}
+        if material_name:
+            filter_literal_path(
+                clauses, bindings, "?specimen",
+                "dyn:hasMaterial/dyn:hasMaterialName", material_name,
+            )
+        if shape:
+            filter_literal(clauses, bindings, "?specimen", "dyn:hasShape", shape)
+        if batch_id:
+            filter_literal(clauses, bindings, "?specimen", "dyn:hasSpecimenBatchID", batch_id)
+
+        filter_clause = " . ".join(clauses) if clauses else ""
 
         query = f"""
         SELECT ?specimen ?specimenId ?material ?shape ?batchId ?date WHERE {{
@@ -600,7 +656,7 @@ class DomainQueries:
         ORDER BY DESC(?date)
         """
 
-        return self.sparql.execute_query(query)
+        return self.sparql.execute_query(query, bindings=finalize(bindings))
 
     # ============================================================================
     # TEST QUERIES
@@ -634,23 +690,46 @@ class DomainQueries:
         list of dict
             Raw SPARQL rows with ``test``, ``testType``, ``specimen``,
             ``material``, ``date``, ``operator``.
+
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``filter_clause`` — list of triple patterns and FILTERs whose
+          presence depends on which kwargs were supplied.
+
+        Value bindings (via ``initBindings``):
+        - ``specimen_id`` → plain ``Literal``.
+        - ``material_name`` → plain ``Literal``.
+        - ``test_type`` → resolved to a full class URI via
+          :meth:`NamespaceManager.resolve_prefixed_uri` then bound as
+          ``URIRef`` in the ``rdf:type`` object position.
+        - ``date_from`` / ``date_to`` → ``Literal(xsd:date)`` in
+          range FILTERs sharing the free variable ``?filterDate``.
         """
-        filters = []
+        clauses: list = []
+        bindings: dict = {}
 
         if specimen_id:
-            filters.append(f'?test dyn:hasSpecimen/dyn:hasSpecimenID "{specimen_id}"')
+            filter_literal_path(
+                clauses, bindings, "?test",
+                "dyn:hasSpecimen/dyn:hasSpecimenID", specimen_id,
+            )
         if material_name:
-            filters.append(f'?test dyn:hasSpecimen/dyn:hasMaterial/dyn:hasMaterialName "{material_name}"')
+            filter_literal_path(
+                clauses, bindings, "?test",
+                "dyn:hasSpecimen/dyn:hasMaterial/dyn:hasMaterialName",
+                material_name,
+            )
         if test_type:
-            filters.append(f'?test rdf:type dyn:{test_type}')
+            class_uri = str(self.ns.resolve_prefixed_uri(f"dyn:{test_type}"))
+            type_ref = bind_uri(bindings, class_uri)
+            clauses.append(f"?test a {type_ref}")
         if date_from:
-            date_str = date_from.isoformat() if hasattr(date_from, 'isoformat') else str(date_from)
-            filters.append(f'?test dyn:hasDate ?filterDate . FILTER(?filterDate >= "{date_str}"^^xsd:date)')
+            filter_date(clauses, bindings, "?test", "dyn:hasDate", date_from, op=">=")
         if date_to:
-            date_str = date_to.isoformat() if hasattr(date_to, 'isoformat') else str(date_to)
-            filters.append(f'?test dyn:hasDate ?filterDate . FILTER(?filterDate <= "{date_str}"^^xsd:date)')
+            filter_date(clauses, bindings, "?test", "dyn:hasDate", date_to, op="<=")
 
-        filter_clause = " . ".join(filters) if filters else ""
+        filter_clause = " . ".join(clauses) if clauses else ""
 
         query = f"""
         SELECT ?test ?testType ?specimen ?material ?date ?operator WHERE {{
@@ -667,7 +746,7 @@ class DomainQueries:
         ORDER BY DESC(?date)
         """
 
-        return self.sparql.execute_query(query)
+        return self.sparql.execute_query(query, bindings=finalize(bindings))
 
     # ============================================================================
     # SERIES TYPE QUERIES (CSV-to-RDF Metadata)
@@ -693,10 +772,22 @@ class DomainQueries:
         Derivation chains (e.g. ``SHPB_DERIVATION_MAP``) are handled by
         module-specific mappings, not stored in the ontology, because
         derivations depend on the analysis method (1-wave vs 3-wave).
+
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``filter_clause`` — empty string when no ``column_filter`` is
+          supplied, otherwise a single ``FILTER(CONTAINS(...))`` line.
+
+        Value bindings (via ``initBindings``):
+        - ``column_filter`` → plain ``Literal`` inside
+          ``CONTAINS(STR(?columnName), ...)``.
         """
-        filter_clause = ""
+        clauses: list = []
+        bindings: dict = {}
         if column_filter:
-            filter_clause = f'FILTER(CONTAINS(STR(?columnName), "{column_filter}"))'
+            filter_contains(clauses, bindings, "?columnName", column_filter)
+        filter_clause = " . ".join(clauses) if clauses else ""
 
         query = f"""
         SELECT ?seriesType ?columnName ?quantityKind ?unit ?legendTemplate
@@ -715,7 +806,7 @@ class DomainQueries:
         ORDER BY ?seriesType
         """
 
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
         # Process results into a dict keyed by column name
         metadata = {}
@@ -835,14 +926,27 @@ class DomainQueries:
             Dicts with keys ``series_type_uri``, ``label``,
             ``default_column_name``, ``quantity_kind``, ``unit``.
             Returns an empty list on SPARQL error.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``class_uri`` → ``URIRef`` in subject position.
+        - ``relationship`` → ``URIRef`` in predicate position.
+
+        Both URIs are first normalised via
+        :meth:`NamespaceManager.resolve_prefixed_uri`, then bound.
         """
         normalized_class = str(self.ns.resolve_prefixed_uri(class_uri))
         normalized_rel = str(self.ns.resolve_prefixed_uri(relationship))
 
+        bindings: dict = {}
+        subj_ref = bind_uri(bindings, normalized_class)
+        pred_ref = bind_uri(bindings, normalized_rel)
+
         query = f"""
         SELECT ?seriesType ?label ?columnName ?quantityKind ?unit
         WHERE {{
-            <{normalized_class}> <{normalized_rel}> ?seriesType .
+            {subj_ref} {pred_ref} ?seriesType .
             ?seriesType rdfs:label ?label .
             OPTIONAL {{ ?seriesType dyn:hasDefaultColumnName ?columnName }}
             OPTIONAL {{ ?seriesType qudt:hasQuantityKind ?quantityKind }}
@@ -852,7 +956,7 @@ class DomainQueries:
         """
 
         try:
-            results = self.sparql.execute_query(query)
+            results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
             series_list = []
             for result in results:
@@ -1001,26 +1105,44 @@ class DomainQueries:
         individual_uri: str,
         property_uris: List[str],
     ) -> Dict[str, Dict[str, Any]]:
-        """Run the label/unit SPARQL per property and assemble the display dict."""
+        """
+        Run the label/unit SPARQL per property and assemble the display dict.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``), re-minted per property
+        iteration:
+        - ``individual_uri`` → ``URIRef`` in subject position (one
+          occurrence).
+        - ``normalized_prop`` → ``URIRef``; appears four times in the
+          query (predicate of the main triple plus three
+          ``gui:hasDisplayName`` / ``rdfs:label`` / ``dyn:hasUnit``
+          OPTIONAL annotations).  Bound once; ``initBindings``
+          substitutes every occurrence.
+        """
         result = {}
 
         for prop_uri in property_uris:
             # Normalize property URI via NamespaceManager
             normalized_prop = str(self.ns.resolve_prefixed_uri(prop_uri))
 
+            bindings: dict = {}
+            subj_ref = bind_uri(bindings, individual_uri)
+            prop_ref = bind_uri(bindings, normalized_prop)
+
             # Query for value, label, unit — handles both plain literals and
             # qudt:QuantityValue blank nodes via COALESCE.
             query = f"""
             SELECT ?value ?displayName ?label ?unit ?unitSymbol ?valueLabel ?valuePlotLabel WHERE {{
-                <{individual_uri}> <{normalized_prop}> ?raw .
+                {subj_ref} {prop_ref} ?raw .
 
                 OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
                 OPTIONAL {{ ?raw qudt:unit ?qvUnit }}
                 BIND(COALESCE(?qvValue, ?raw) AS ?value)
 
-                OPTIONAL {{ <{normalized_prop}> gui:hasDisplayName ?displayName }}
-                OPTIONAL {{ <{normalized_prop}> rdfs:label ?label }}
-                OPTIONAL {{ <{normalized_prop}> dyn:hasUnit ?annotUnit }}
+                OPTIONAL {{ {prop_ref} gui:hasDisplayName ?displayName }}
+                OPTIONAL {{ {prop_ref} rdfs:label ?label }}
+                OPTIONAL {{ {prop_ref} dyn:hasUnit ?annotUnit }}
                 BIND(COALESCE(?qvUnit, ?annotUnit) AS ?unit)
                 OPTIONAL {{ ?unit qudt:symbol ?unitSymbol }}
 
@@ -1032,7 +1154,7 @@ class DomainQueries:
             """
 
             try:
-                results = self.sparql.execute_query(query)
+                results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
                 if results:
                     row = results[0]
@@ -1090,16 +1212,28 @@ class DomainQueries:
         return result
 
     def _get_linked_individual(self, individual_uri: str, link_property_uri: str) -> Optional[str]:
-        """Return the linked-individual URI via *link_property_uri*, or ``None``."""
+        """
+        Return the linked-individual URI via *link_property_uri*, or ``None``.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``individual_uri`` → ``URIRef`` in subject position.
+        - ``link_property_uri`` → ``URIRef`` in predicate position.
+        """
+        bindings: dict = {}
+        subj_ref = bind_uri(bindings, individual_uri)
+        pred_ref = bind_uri(bindings, link_property_uri)
+
         query = f"""
         SELECT ?linked WHERE {{
-            <{individual_uri}> <{link_property_uri}> ?linked .
+            {subj_ref} {pred_ref} ?linked .
         }}
         LIMIT 1
         """
 
         try:
-            results = self.sparql.execute_query(query)
+            results = self.sparql.execute_query(query, bindings=finalize(bindings))
             if results:
                 return str(results[0]['linked'])
         except Exception as e:
