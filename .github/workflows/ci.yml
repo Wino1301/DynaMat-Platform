@@ -35,6 +35,16 @@ jobs:
         # Ensure pyshacl is installed for validation tests
         pip install pyshacl
         
+    - name: SPARQL binding hardening lint
+      # Walks every f-string SPARQL query under src/dynamat and fails
+      # the build when an interpolation is not bound via
+      # dynamat.ontology.query.binding_helpers (or otherwise classified
+      # SAFE).  See tools/kg/extractors/sparql_binding.py for the
+      # classification rules and memory/project_sparql_fstring_hardening
+      # for the migration history.
+      run: |
+        PYTHONUTF8=1 python tools/kg/extractors/sparql_binding.py
+
     - name: Run Tests
       run: |
         # Run ontology tests specifically, then all tests
