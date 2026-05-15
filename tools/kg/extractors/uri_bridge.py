@@ -2,8 +2,8 @@
 URI bridge scanner.
 
 Regex-scans Python source files for ontology URI references (dyn:, qudt:,
-gui:, qkdv:, unit:, sh:) and emits bridge_edges.json linking code locations
-to ontology URIs.
+gui:, qkdv:, unit:, sh:, dqv:) and emits bridge_edges.json linking code
+locations to ontology URIs.
 
 Usage:
     python tools/kg/extractors/uri_bridge.py
@@ -30,10 +30,11 @@ PREFIX_TO_NS = {
     "unit": "http://qudt.org/vocab/unit/",
     "qkdv": "http://qudt.org/vocab/quantitykind/",
     "sh": "http://www.w3.org/ns/shacl#",
+    "dqv": "http://www.w3.org/ns/dqv#",
 }
 
 PREFIXED_URI_RE = re.compile(
-    r"""\b(dyn|gui|qudt|unit|qkdv|sh):([A-Za-z_][A-Za-z0-9_]*)""",
+    r"""\b(dyn|gui|qudt|unit|qkdv|sh|dqv):([A-Za-z_][A-Za-z0-9_]*)""",
 )
 
 FULL_DYN_URI_RE = re.compile(
@@ -42,6 +43,10 @@ FULL_DYN_URI_RE = re.compile(
 
 FULL_QUDT_URI_RE = re.compile(
     r"""http://qudt\.org/(?:schema/qudt|vocab/unit|vocab/quantitykind)/([A-Za-z_][A-Za-z0-9_]*)""",
+)
+
+FULL_DQV_URI_RE = re.compile(
+    r"""http://www\.w3\.org/ns/dqv#([A-Za-z_][A-Za-z0-9_]*)""",
 )
 
 EXCLUDE_DIRS = {"__pycache__", ".git", "graphify-out"}
@@ -121,6 +126,22 @@ def scan_file(filepath: Path, src_root: Path) -> List[Dict[str, Any]]:
                     "confidence": "EXTRACTED",
                     "source_file": rel_path,
                     "source_location": f"L{line_num}",
+                })
+
+        for match in FULL_DQV_URI_RE.finditer(line):
+            local = match.group(1)
+            full_uri = PREFIX_TO_NS["dqv"] + local
+            key = (line_num, full_uri)
+            if key not in seen_per_line:
+                seen_per_line.add(key)
+                edges.append({
+                    "source": f"{rel_path}:{line_num}",
+                    "target": full_uri,
+                    "relation": "references_ontology_term",
+                    "confidence": "EXTRACTED",
+                    "source_file": rel_path,
+                    "source_location": f"L{line_num}",
+                    "prefixed": f"dqv:{local}",
                 })
 
     return edges
