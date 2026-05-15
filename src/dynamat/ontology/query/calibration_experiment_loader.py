@@ -43,23 +43,32 @@ Properties:
   ``dqv:hasQualityAnnotation``
 - ``oa:hasBody`` (quality-annotation target)
 
+SPARQL Bindings
+---------------
+Every private query method routes caller-supplied URIs through
+:mod:`dynamat.ontology.query.binding_helpers` and hands the resulting
+dict to :meth:`SPARQLExecutor.execute_query` as the ``bindings``
+keyword (which forwards to :func:`rdflib.plugins.sparql.prepareQuery`
+``initBindings``).  Per-method ``SPARQL Bindings`` sections enumerate
+the *structural* interpolations (predicates from platform-constant
+maps such as :attr:`_BOUNDS_PROPS`, fixed FILTER substrings) and the
+*value bindings* (every URI derived from caller input).  Batch URIs
+in :meth:`_discover_tests` use a ``FILTER(?batch IN (?_b0, ?_b1, …))``
+pattern rather than ``VALUES`` because rdflib's ``initBindings`` does
+not substitute into ``VALUES`` blocks.
+
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.manager` — supplies the graph, SPARQL
   executor, namespace manager, and QUDT manager.
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by every query method.
 - :mod:`dynamat.ontology.query.quantity_helpers` — canonical
   coercion via :func:`extract_numeric_value`.
 - :mod:`dynamat.ontology.qudt.qudt_converter` — SI conversions for
   density, temperature, time, and stress units.
 - :mod:`dynamat.models.JC_PINN` — downstream consumer of the returned
   :class:`CalibrationDataset`.
-
-Notes
------
-SPARQL queries in this module interpolate URIs and literals via
-f-strings.  Migration to :func:`prepareQuery` + ``initBindings`` is
-tracked in ``memory/project_sparql_fstring_hardening.md`` and is
-deferred from the documentation pass.
 """
 
 import logging
@@ -70,6 +79,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from dynamat.config import config
+from .binding_helpers import bind_uri, finalize
 from .quantity_helpers import extract_numeric_value
 from dynamat.ontology.qudt import QUDTConverter
 
@@ -751,17 +761,34 @@ class CalibrationExperimentLoader:
         list of dict
             Rows with keys ``specimen_uri``, ``specimen_id``,
             ``test_uri``, ``test_id``.
+
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``batch_clause`` — present only when *batch_uris* is supplied;
+          uses ``FILTER(?batch IN (?_bN, …))`` rather than ``VALUES``
+          because rdflib's ``initBindings`` does not substitute into
+          ``VALUES`` blocks.
+
+        Value bindings (via ``initBindings``):
+        - ``material_uri`` → ``URIRef``.
+        - each *batch_uris* entry → ``URIRef`` inside the
+          ``FILTER(... IN (...))`` list.
         """
+        bindings: dict = {}
+        material_ref = bind_uri(bindings, material_uri)
+
         batch_clause = ""
         if batch_uris:
-            values = " ".join(f"<{u}>" for u in batch_uris)
+            batch_refs = [bind_uri(bindings, u) for u in batch_uris]
             batch_clause = (
-                f"?specimen dyn:hasSpecimenBatchID ?batch .\n"
-                f"            VALUES ?batch {{ {values} }}"
+                "?specimen dyn:hasSpecimenBatchID ?batch . "
+                f"FILTER(?batch IN ({', '.join(batch_refs)}))"
             )
+
         query = f"""
         SELECT ?specimen ?specimenId ?test ?testId WHERE {{
-            ?specimen dyn:hasMaterial <{material_uri}> .
+            ?specimen dyn:hasMaterial {material_ref} .
             ?specimen dyn:hasSHPBCompressionTest ?test .
             {batch_clause}
             OPTIONAL {{ ?specimen dyn:hasSpecimenID ?specimenId }}
@@ -769,7 +796,7 @@ class CalibrationExperimentLoader:
         }}
         ORDER BY ?specimenId
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         rows = []
         for r in results:
             rows.append({
@@ -804,31 +831,40 @@ class CalibrationExperimentLoader:
         ------
         ValueError
             When no results are returned for *material_uri*.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``material_uri`` → ``URIRef``, reused in 4 subject positions
+          (one per material property block).
         """
+        bindings: dict = {}
+        material_ref = bind_uri(bindings, material_uri)
+
         query = f"""
         SELECT ?name ?density ?cp ?tmelt ?emod WHERE {{
-            <{material_uri}> dyn:hasMaterialName ?name .
+            {material_ref} dyn:hasMaterialName ?name .
 
-            <{material_uri}> dyn:hasDensity ?dRaw .
+            {material_ref} dyn:hasDensity ?dRaw .
             OPTIONAL {{ ?dRaw qudt:numericValue ?dQV }}
             BIND(COALESCE(?dQV, ?dRaw) AS ?density)
 
-            <{material_uri}> dyn:hasSpecificHeat ?cpRaw .
+            {material_ref} dyn:hasSpecificHeat ?cpRaw .
             OPTIONAL {{ ?cpRaw qudt:numericValue ?cpQV }}
             BIND(COALESCE(?cpQV, ?cpRaw) AS ?cp)
 
-            <{material_uri}> dyn:hasMeltingPoint ?tmRaw .
+            {material_ref} dyn:hasMeltingPoint ?tmRaw .
             OPTIONAL {{ ?tmRaw qudt:numericValue ?tmQV }}
             BIND(COALESCE(?tmQV, ?tmRaw) AS ?tmelt)
 
             OPTIONAL {{
-                <{material_uri}> dyn:hasElasticModulus ?emRaw .
+                {material_ref} dyn:hasElasticModulus ?emRaw .
                 OPTIONAL {{ ?emRaw qudt:numericValue ?emQV }}
                 BIND(COALESCE(?emQV, ?emRaw) AS ?emod)
             }}
         }}
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         if not results:
             raise ValueError(f"Material properties not found for {material_uri}")
         r = results[0]
@@ -857,16 +893,24 @@ class CalibrationExperimentLoader:
             Metric URI → float.  Metric URIs are normalised to the
             short ``dyn:`` prefix form.  Empty dict if no trust card
             exists.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``test_uri`` → ``URIRef`` in subject position.
         """
+        bindings: dict = {}
+        test_ref = bind_uri(bindings, test_uri)
+
         query = f"""
         SELECT ?metric ?value WHERE {{
-            <{test_uri}> dyn:hasScienceTrustCard ?card .
+            {test_ref} dyn:hasScienceTrustCard ?card .
             ?card dqv:hasQualityMeasurement ?m .
             ?m dqv:isMeasurementOf ?metric .
             ?m dqv:value ?value .
         }}
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         metrics: Dict[str, float] = {}
         dyn_ns = str(self.ns.DYN)
         for r in results:
@@ -891,15 +935,23 @@ class CalibrationExperimentLoader:
         set of str
             Annotation body URIs (normalised to short ``dyn:`` form).
             Empty set if no trust card exists.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``test_uri`` → ``URIRef`` in subject position.
         """
+        bindings: dict = {}
+        test_ref = bind_uri(bindings, test_uri)
+
         query = f"""
         SELECT ?body WHERE {{
-            <{test_uri}> dyn:hasScienceTrustCard ?card .
+            {test_ref} dyn:hasScienceTrustCard ?card .
             ?card dqv:hasQualityAnnotation ?ann .
             ?ann oa:hasBody ?body .
         }}
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         dyn_ns = str(self.ns.DYN)
         annotations = set()
         for r in results:
@@ -1092,15 +1144,23 @@ class CalibrationExperimentLoader:
         tuple of (int, int) or None
             ``(start_idx, end_idx)`` if both predicates are present,
             otherwise ``None``.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``test_uri`` → ``URIRef`` in subject position.
         """
+        bindings: dict = {}
+        test_ref = bind_uri(bindings, test_uri)
+
         query = f"""
         SELECT ?sw_start ?sw_end WHERE {{
-            <{test_uri}> dyn:hasScienceTrustCard ?card .
+            {test_ref} dyn:hasScienceTrustCard ?card .
             ?card dyn:hasScienceWindowStart ?sw_start .
             ?card dyn:hasScienceWindowEnd ?sw_end .
         }}
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         if results:
             try:
                 return (int(results[0]["sw_start"]), int(results[0]["sw_end"]))
@@ -1133,17 +1193,27 @@ class CalibrationExperimentLoader:
             Path to the processed CSV, or ``None`` if neither source
             yields a file.
         """
-        # Try SPARQL first: look for AnalysisFile with hasFilePath
+        # Try SPARQL first: look for AnalysisFile with hasFilePath.
+        #
+        # SPARQL Bindings (local — not in the method docstring because this
+        # method's behaviour spans SPARQL + fallback glob, and the SPARQL
+        # block is a small slice):
+        #   - test_uri → URIRef in subject position.
+        # The "csv"^^xsd:string literal and the "processed" CONTAINS
+        # substring are platform constants, kept interpolated.
+        bindings: dict = {}
+        test_ref = bind_uri(bindings, test_uri)
+
         query = f"""
         SELECT ?filePath WHERE {{
-            <{test_uri}> dyn:hasAnalysisFile ?file .
+            {test_ref} dyn:hasAnalysisFile ?file .
             ?file a dyn:AnalysisFile .
             ?file dyn:hasFilePath ?filePath .
             ?file dyn:hasFileFormat "csv"^^xsd:string .
             FILTER(CONTAINS(STR(?filePath), "processed"))
         }}
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         if results:
             rel_path = str(results[0]["filePath"])
             # Normalize path separators
@@ -1195,19 +1265,28 @@ class CalibrationExperimentLoader:
         float or None
             Cylinder volume in m³, or ``None`` if either dimension is
             missing.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``specimen_uri`` → ``URIRef``, reused in 2 subject positions
+          (height + diameter property blocks).
         """
+        bindings: dict = {}
+        specimen_ref = bind_uri(bindings, specimen_uri)
+
         query = f"""
         SELECT ?height ?diameter WHERE {{
-            <{specimen_uri}> dyn:hasOriginalHeight ?hRaw .
+            {specimen_ref} dyn:hasOriginalHeight ?hRaw .
             OPTIONAL {{ ?hRaw qudt:numericValue ?hQV }}
             BIND(COALESCE(?hQV, ?hRaw) AS ?height)
 
-            <{specimen_uri}> dyn:hasOriginalDiameter ?dRaw .
+            {specimen_ref} dyn:hasOriginalDiameter ?dRaw .
             OPTIONAL {{ ?dRaw qudt:numericValue ?dQV }}
             BIND(COALESCE(?dQV, ?dRaw) AS ?diameter)
         }}
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         if not results:
             return None
         h_mm = extract_numeric_value(results[0].get("height"))
@@ -1244,15 +1323,29 @@ class CalibrationExperimentLoader:
         ------
         ValueError
             If no bounds card can be resolved at any level.
+
+        SPARQL Bindings
+        ---------------
+        Three queries (Level 2 → class → Level 1), each with its own
+        bindings dict:
+
+        - L2 query — ``material_uri`` → ``URIRef`` in the
+          ``dyn:hasTargetMaterial`` object position.
+        - class query — ``material_uri`` → ``URIRef`` in subject
+          position.
+        - L1 query (per class candidate) — ``mat_class`` → ``URIRef``
+          in the ``dyn:hasMaterialClass`` object position.
         """
         # Level 2: exact material match
+        l2_bindings: dict = {}
+        material_ref = bind_uri(l2_bindings, material_uri)
         query_l2 = f"""
         SELECT ?bounds WHERE {{
             ?bounds a dyn:JCParameterBounds .
-            ?bounds dyn:hasTargetMaterial <{material_uri}> .
+            ?bounds dyn:hasTargetMaterial {material_ref} .
         }}
         """
-        results = self.sparql.execute_query(query_l2)
+        results = self.sparql.execute_query(query_l2, bindings=finalize(l2_bindings))
         if results:
             bounds_uri = str(results[0]["bounds"])
             bounds = self._extract_bounds(bounds_uri)
@@ -1263,24 +1356,28 @@ class CalibrationExperimentLoader:
                 return bounds
 
         # Level 1: class fallback — find material's class, then matching bounds
+        class_bindings: dict = {}
+        material_ref = bind_uri(class_bindings, material_uri)
         query_class = f"""
         SELECT ?matClass WHERE {{
-            <{material_uri}> a ?matClass .
+            {material_ref} a ?matClass .
             ?matClass rdfs:subClassOf* dyn:Material .
             FILTER(?matClass != owl:NamedIndividual)
         }}
         """
-        class_results = self.sparql.execute_query(query_class)
+        class_results = self.sparql.execute_query(query_class, bindings=finalize(class_bindings))
         for cr in class_results:
             mat_class = str(cr["matClass"])
+            l1_bindings: dict = {}
+            class_ref = bind_uri(l1_bindings, mat_class)
             query_l1 = f"""
             SELECT ?bounds WHERE {{
                 ?bounds a dyn:JCParameterBounds .
-                ?bounds dyn:hasMaterialClass <{mat_class}> .
+                ?bounds dyn:hasMaterialClass {class_ref} .
                 FILTER NOT EXISTS {{ ?bounds dyn:hasTargetMaterial ?any }}
             }}
             """
-            l1_results = self.sparql.execute_query(query_l1)
+            l1_results = self.sparql.execute_query(query_l1, bindings=finalize(l1_bindings))
             if l1_results:
                 bounds_uri = str(l1_results[0]["bounds"])
                 bounds = self._extract_bounds(bounds_uri)
@@ -1302,17 +1399,30 @@ class CalibrationExperimentLoader:
         raise ValueError(f"Could not resolve JC bounds for {material_uri}")
 
     def _extract_bounds(self, bounds_uri: str) -> Optional[JCBounds]:
-        """Read ``(lower, upper)`` for each JC parameter from a bounds card."""
+        """Read ``(lower, upper)`` for each JC parameter from a bounds card.
+
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``prop_uri`` — predicate from :attr:`_BOUNDS_PROPS` (a
+          platform-constant prefixed form like ``dyn:hasYieldStrength``);
+          kept interpolated as prefixed text.
+
+        Value bindings (via ``initBindings``, re-minted per parameter):
+        - ``bounds_uri`` → ``URIRef`` in subject position.
+        """
         param_bounds = {}
         for param_name, prop_uri in self._BOUNDS_PROPS.items():
+            bindings: dict = {}
+            bounds_ref = bind_uri(bindings, bounds_uri)
             query = f"""
             SELECT ?lower ?upper WHERE {{
-                <{bounds_uri}> {prop_uri} ?bnode .
+                {bounds_ref} {prop_uri} ?bnode .
                 ?bnode qudt:lowerBound ?lower .
                 ?bnode qudt:upperBound ?upper .
             }}
             """
-            results = self.sparql.execute_query(query)
+            results = self.sparql.execute_query(query, bindings=finalize(bindings))
             if not results:
                 logger.warning(f"Missing bounds for {param_name} on {bounds_uri}")
                 return None
