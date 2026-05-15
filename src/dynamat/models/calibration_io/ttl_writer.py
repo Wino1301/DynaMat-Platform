@@ -109,8 +109,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rdflib import OWL, RDF, RDFS, XSD, BNode, Graph, Literal, URIRef
+from rdflib.plugins.sparql import prepareQuery
 
 from dynamat.gui.parsers.rdf_core import create_quantity_value
+from dynamat.ontology.query.binding_helpers import bind_uri, finalize
 
 if TYPE_CHECKING:
     from dynamat.models.JC_PINN.core.config import TrainingConfig
@@ -557,18 +559,27 @@ class CalibrationTTLWriter:
         if cached is not None:
             return cached
 
+        # SPARQL Bindings (local):
+        #   - spec.class_local_name → resolved to a full dyn: URI via
+        #     self._ns.DYN[...] and bound as URIRef in rdfs:domain
+        #     object position.  Direct-graph call uses prepareQuery +
+        #     initBindings since this bypasses SPARQLExecutor.
+        bindings: dict = {}
+        class_ref = bind_uri(bindings, self._ns.DYN[spec.class_local_name])
+
         q = f"""
-        PREFIX dyn: <https://dynamat.utep.edu/ontology#>
         PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
         SELECT ?prop ?field ?range WHERE {{
-            ?prop rdfs:domain dyn:{spec.class_local_name} ;
+            ?prop rdfs:domain {class_ref} ;
                   gui:hasFieldName ?field ;
                   rdfs:range ?range .
         }}
         """
         rows: list[tuple[str, str, URIRef]] = []
-        for prop_uri, field_lit, range_uri in self.om.graph.query(q):
+        for prop_uri, field_lit, range_uri in self.om.graph.query(
+            prepareQuery(q), initBindings=finalize(bindings)
+        ):
             local = self._ns.extract_local_name(str(prop_uri))
             rows.append((local, str(field_lit), URIRef(str(range_uri))))
 
