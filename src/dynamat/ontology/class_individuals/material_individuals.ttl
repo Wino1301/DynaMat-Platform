@@ -313,7 +313,7 @@ dyn:SS316 rdf:type owl:NamedIndividual, dyn:SteelAlloy ;
 dyn:C350_Maraging rdf:type owl:NamedIndividual, dyn:SteelAlloy ;
     rdfs:label "C350 Maraging Steel"@en ;
     dyn:hasName "C350 Maraging Steel"@en ;
-    dyn:hasMaterialName "C530"@en ;
+    dyn:hasMaterialName "C350"@en ;
     dyn:hasMaterialCode "SC350"@en ;
     dyn:hasAlloyDesignation "C350"@en ;
     dyn:hasTemper "Aged"@en ;
