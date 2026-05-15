@@ -61,11 +61,21 @@ def _save_manifest(manifest: Dict[str, Any]):
 
 
 def _layer_stats(data: Dict[str, Any]) -> Dict[str, Any]:
+    # Most layers expose graph-shaped ``nodes`` / ``edges`` lists; a few
+    # (sparql_binding) are lint-shaped and expose ``queries`` /
+    # ``violations`` instead.  Fall back to those when present so the
+    # manifest reports something meaningful for both shapes.
+    node_count = len(data.get("nodes", []))
+    edge_count = len(data.get("edges", []))
+    if node_count == 0 and edge_count == 0:
+        node_count = len(data.get("queries", []))
+        edge_count = len(data.get("violations", []))
+
     return {
         "built_at": data.get("built_at", ""),
         "git_sha": data.get("git_sha", ""),
-        "node_count": len(data.get("nodes", [])),
-        "edge_count": len(data.get("edges", [])),
+        "node_count": node_count,
+        "edge_count": edge_count,
         "source_files_scanned": data.get("source_files_scanned", 0),
         "extractor": data.get("extractor", ""),
     }
