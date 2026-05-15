@@ -88,7 +88,7 @@ from .binding_helpers import (
     filter_contains,
     filter_date,
     filter_literal,
-    filter_literal_path,
+    filter_literal_path_str,
     finalize,
 )
 from .sparql_executor import SPARQLExecutor
@@ -620,8 +620,11 @@ class DomainQueries:
           depends on which kwargs were supplied.
 
         Value bindings (via ``initBindings``):
-        - ``material_name`` → plain ``Literal`` in
-          ``dyn:hasMaterial/dyn:hasMaterialName`` object position.
+        - ``material_name`` → plain ``Literal``, matched via
+          :func:`binding_helpers.filter_literal_path_str` (SPARQL
+          ``STR(...)`` coercion) because catalog
+          ``dyn:hasMaterialName`` is stored as a language-tagged
+          literal (``"A356"@en``).
         - ``shape`` → plain ``Literal`` in ``dyn:hasShape``
           object position.
         - ``batch_id`` → plain ``Literal`` in
@@ -630,7 +633,7 @@ class DomainQueries:
         clauses: list = []
         bindings: dict = {}
         if material_name:
-            filter_literal_path(
+            filter_literal_path_str(
                 clauses, bindings, "?specimen",
                 "dyn:hasMaterial/dyn:hasMaterialName", material_name,
             )
@@ -698,8 +701,15 @@ class DomainQueries:
           presence depends on which kwargs were supplied.
 
         Value bindings (via ``initBindings``):
-        - ``specimen_id`` → plain ``Literal``.
-        - ``material_name`` → plain ``Literal``.
+        - ``specimen_id`` → plain ``Literal``, matched via
+          :func:`binding_helpers.filter_literal_path_str` (SPARQL
+          ``STR(...)`` coercion) because catalog
+          ``dyn:hasSpecimenID`` is stored as an ``xsd:string``-typed
+          literal — plain-bound literals would not match under SPARQL
+          term equality.
+        - ``material_name`` → plain ``Literal``, same STR-coercion
+          path (catalog ``dyn:hasMaterialName`` is stored as a
+          language-tagged literal, ``"A356"@en``).
         - ``test_type`` → resolved to a full class URI via
           :meth:`NamespaceManager.resolve_prefixed_uri` then bound as
           ``URIRef`` in the ``rdf:type`` object position.
@@ -710,12 +720,12 @@ class DomainQueries:
         bindings: dict = {}
 
         if specimen_id:
-            filter_literal_path(
+            filter_literal_path_str(
                 clauses, bindings, "?test",
                 "dyn:hasSpecimen/dyn:hasSpecimenID", specimen_id,
             )
         if material_name:
-            filter_literal_path(
+            filter_literal_path_str(
                 clauses, bindings, "?test",
                 "dyn:hasSpecimen/dyn:hasMaterial/dyn:hasMaterialName",
                 material_name,

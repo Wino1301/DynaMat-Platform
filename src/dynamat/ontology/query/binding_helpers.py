@@ -71,6 +71,7 @@ __all__ = [
     "filter_uri",
     "filter_literal",
     "filter_literal_path",
+    "filter_literal_path_str",
     "filter_date",
     "filter_contains",
     "finalize",
@@ -215,6 +216,47 @@ def filter_literal_path(
     """
     ref = bind_literal(bindings, value, datatype=datatype)
     clauses.append(f"{subj} {path} {ref}")
+
+
+def filter_literal_path_str(
+    clauses: list,
+    bindings: dict,
+    subj: str,
+    path: str,
+    value: Any,
+) -> None:
+    """
+    Append a property-path triple plus a ``STR(...)``-coerced equality
+    FILTER — for matching the lexical form of a literal regardless of
+    how the stored literal is tagged.
+
+    Use when the stored object is (or might be) a *language-tagged*
+    literal (``"A356"@en``) or *typed-string* literal
+    (``"A356"^^xsd:string``) and the caller only knows the plain
+    form.  ``STR(?l)`` returns the lexical form of any literal
+    (stripping both datatype and language tag), so the FILTER matches
+    regardless of how the data is stored.  Bound value is a plain
+    ``Literal``.
+
+    Produces a clause of the shape::
+
+        {subj} {path} ?_bN . FILTER(STR(?_bN) = ?_bM)
+
+    where ``?_bN`` is a fresh free variable used to bind the
+    property's actual literal and ``?_bM`` is the
+    ``initBindings``-substituted plain literal.
+
+    Parameters
+    ----------
+    path : str
+        Property path expression (e.g.
+        ``"dyn:hasMaterial/dyn:hasMaterialName"``).  Emitted verbatim.
+    """
+    free_var = _next_var(bindings)  # bumps counter, no binding registered
+    ref = bind_literal(bindings, value)
+    clauses.append(
+        f"{subj} {path} ?{free_var} . FILTER(STR(?{free_var}) = {ref})"
+    )
 
 
 def filter_date(

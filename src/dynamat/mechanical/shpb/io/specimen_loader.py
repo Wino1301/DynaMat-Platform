@@ -84,7 +84,7 @@ from typing import Any, Dict, List, Optional
 
 from dynamat.ontology.query.binding_helpers import (
     bind_uri,
-    filter_literal_path,
+    filter_literal_path_str,
     filter_uri,
     finalize,
 )
@@ -239,8 +239,10 @@ class SpecimenLoader:
           via :func:`binding_helpers.filter_uri` in
           ``dyn:hasMaterial`` object position) or plain ``Literal``
           (plain alloy name, via
-          :func:`binding_helpers.filter_literal_path` in
-          ``dyn:hasMaterial/dyn:hasMaterialName`` object position).
+          :func:`binding_helpers.filter_literal_path_str` — uses
+          SPARQL ``STR(...)`` coercion to match language-tagged or
+          typed-string storage forms of
+          ``dyn:hasMaterial/dyn:hasMaterialName``).
         - ``shape`` → ``URIRef`` after ``self.ns.resolve_prefixed_uri``
           normalisation.
         - ``structure`` → ``URIRef`` after normalisation.
@@ -250,12 +252,17 @@ class SpecimenLoader:
 
         # material_name accepts a third form (plain alloy name) which
         # routes through dyn:hasMaterialName instead of dyn:hasMaterial.
+        # The plain-name path uses STR(...) coercion in the FILTER
+        # because catalog dyn:hasMaterialName is stored as language-
+        # tagged literals ("A356"@en) — plain Literal("A356") binding
+        # is non-equal under SPARQL term equality, but STR() strips
+        # both datatype and language tag.
         if material_name:
             if material_name.startswith(('http', 'dyn:')):
                 uri = str(self.ns.resolve_prefixed_uri(material_name))
                 filter_uri(clauses, bindings, '?specimen', 'dyn:hasMaterial', uri)
             else:
-                filter_literal_path(
+                filter_literal_path_str(
                     clauses, bindings, '?specimen',
                     'dyn:hasMaterial/dyn:hasMaterialName', material_name,
                 )
