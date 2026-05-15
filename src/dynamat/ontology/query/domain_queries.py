@@ -87,8 +87,8 @@ from .binding_helpers import (
     bind_uri,
     filter_contains,
     filter_date,
-    filter_literal,
     filter_literal_path_str,
+    filter_uri,
     finalize,
 )
 from .sparql_executor import SPARQLExecutor
@@ -625,10 +625,13 @@ class DomainQueries:
           ``STR(...)`` coercion) because catalog
           ``dyn:hasMaterialName`` is stored as a language-tagged
           literal (``"A356"@en``).
-        - ``shape`` → plain ``Literal`` in ``dyn:hasShape``
-          object position.
-        - ``batch_id`` → plain ``Literal`` in
-          ``dyn:hasSpecimenBatchID`` object position.
+        - ``shape`` → ``URIRef`` in ``dyn:hasShape`` object position;
+          resolved via :meth:`NamespaceManager.resolve_prefixed_uri`,
+          so both prefixed (``"dyn:CylindricalShape"``) and full URIs
+          work.  Bare local names also resolve via the namespace
+          manager's default ``dyn:`` namespace.
+        - ``batch_id`` → ``URIRef`` in ``dyn:hasSpecimenBatchID``
+          object position; same resolution rules as ``shape``.
         """
         clauses: list = []
         bindings: dict = {}
@@ -638,9 +641,14 @@ class DomainQueries:
                 "dyn:hasMaterial/dyn:hasMaterialName", material_name,
             )
         if shape:
-            filter_literal(clauses, bindings, "?specimen", "dyn:hasShape", shape)
+            shape_uri = str(self.ns.resolve_prefixed_uri(shape))
+            filter_uri(clauses, bindings, "?specimen", "dyn:hasShape", shape_uri)
         if batch_id:
-            filter_literal(clauses, bindings, "?specimen", "dyn:hasSpecimenBatchID", batch_id)
+            batch_uri = str(self.ns.resolve_prefixed_uri(batch_id))
+            filter_uri(
+                clauses, bindings, "?specimen",
+                "dyn:hasSpecimenBatchID", batch_uri,
+            )
 
         filter_clause = " . ".join(clauses) if clauses else ""
 
@@ -679,14 +687,15 @@ class DomainQueries:
         Parameters
         ----------
         specimen_id : str, optional
-            Filter by ``dyn:hasSpecimen/dyn:hasSpecimenID``.
+            Filter by ``dyn:performedOn/dyn:hasSpecimenID``.
         material_name : str, optional
-            Filter by ``dyn:hasSpecimen/dyn:hasMaterial/dyn:hasMaterialName``.
+            Filter by ``dyn:performedOn/dyn:hasMaterial/dyn:hasMaterialName``.
         test_type : str, optional
             Short class name under ``dyn:`` (e.g. ``"SHPBCompression"``).
         date_from, date_to : str or datetime.date, optional
-            Inclusive range against ``dyn:hasDate``.  Strings are used
-            verbatim; date objects are stringified via ``.isoformat()``.
+            Inclusive range against ``dyn:hasTestDate``.  Strings are
+            used verbatim; date objects are stringified via
+            ``.isoformat()``.
 
         Returns
         -------
@@ -722,12 +731,12 @@ class DomainQueries:
         if specimen_id:
             filter_literal_path_str(
                 clauses, bindings, "?test",
-                "dyn:hasSpecimen/dyn:hasSpecimenID", specimen_id,
+                "dyn:performedOn/dyn:hasSpecimenID", specimen_id,
             )
         if material_name:
             filter_literal_path_str(
                 clauses, bindings, "?test",
-                "dyn:hasSpecimen/dyn:hasMaterial/dyn:hasMaterialName",
+                "dyn:performedOn/dyn:hasMaterial/dyn:hasMaterialName",
                 material_name,
             )
         if test_type:
@@ -735,9 +744,9 @@ class DomainQueries:
             type_ref = bind_uri(bindings, class_uri)
             clauses.append(f"?test a {type_ref}")
         if date_from:
-            filter_date(clauses, bindings, "?test", "dyn:hasDate", date_from, op=">=")
+            filter_date(clauses, bindings, "?test", "dyn:hasTestDate", date_from, op=">=")
         if date_to:
-            filter_date(clauses, bindings, "?test", "dyn:hasDate", date_to, op="<=")
+            filter_date(clauses, bindings, "?test", "dyn:hasTestDate", date_to, op="<=")
 
         filter_clause = " . ".join(clauses) if clauses else ""
 
@@ -746,10 +755,10 @@ class DomainQueries:
             ?test rdf:type ?testType .
             ?testType rdfs:subClassOf* dyn:MechanicalTest .
 
-            OPTIONAL {{ ?test dyn:hasSpecimen ?specimen }}
-            OPTIONAL {{ ?test dyn:hasSpecimen/dyn:hasMaterial ?material }}
-            OPTIONAL {{ ?test dyn:hasDate ?date }}
-            OPTIONAL {{ ?test dyn:hasOperator ?operator }}
+            OPTIONAL {{ ?test dyn:performedOn ?specimen }}
+            OPTIONAL {{ ?test dyn:performedOn/dyn:hasMaterial ?material }}
+            OPTIONAL {{ ?test dyn:hasTestDate ?date }}
+            OPTIONAL {{ ?test dyn:hasUser ?operator }}
 
             {filter_clause}
         }}
