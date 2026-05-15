@@ -24,6 +24,17 @@ Related Modules
   operation)
 - :mod:`dynamat.gui.builders.customizable_form_builder` — supplies
   the per-class form builder
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by :meth:`_resolve_polarity`
+
+SPARQL Bindings
+---------------
+:meth:`_resolve_polarity` binds the caller-supplied ``polarity_uri``
+as ``URIRef`` via :func:`binding_helpers.bind_uri` and passes the
+result to :meth:`SPARQLExecutor.execute_query` as the ``bindings``
+keyword (forwarded to :func:`rdflib.plugins.sparql.prepareQuery`
+``initBindings``).  Mirrors the pattern in
+:meth:`PulseDetectionPage._get_polarity_value`.
 """
 
 import logging
@@ -37,6 +48,7 @@ from rdflib import Graph
 from .base_page import BaseSHPBPage
 from ...shared.components import SignalSpec, multi_signal_specs
 from ......mechanical.shpb.core.pulse_windows import PulseDetector
+from ......ontology.query.binding_helpers import bind_uri, finalize
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 
 logger = logging.getLogger(__name__)
@@ -312,17 +324,27 @@ class SegmentationPage(BaseSHPBPage):
                 self.shift_labels[pulse_type].setText("--")
 
     def _resolve_polarity(self, polarity_uri: Optional[str]) -> str:
-        """Resolve a PolarityType individual URI to its string value."""
+        """Resolve a PolarityType individual URI to its string value.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``polarity_uri`` → ``URIRef`` in subject position.
+        """
         if not polarity_uri:
             return "compressive"
         try:
+            bindings: dict = {}
+            subj_ref = bind_uri(bindings, polarity_uri)
             query = f"""
             PREFIX dyn: <https://dynamat.utep.edu/ontology#>
             SELECT ?value WHERE {{
-                <{polarity_uri}> dyn:hasPolarityValue ?value .
+                {subj_ref} dyn:hasPolarityValue ?value .
             }}
             """
-            results = self.ontology_manager.sparql_executor.execute_query(query)
+            results = self.ontology_manager.sparql_executor.execute_query(
+                query, bindings=finalize(bindings)
+            )
             return str(results[0]['value']) if results else "compressive"
         except Exception as e:
             logger.warning(f"Failed to resolve polarity URI: {e}")
