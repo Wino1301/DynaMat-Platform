@@ -45,6 +45,22 @@ from .lattice_writer_helpers import (
 logger = logging.getLogger(__name__)
 
 
+def _raise_on_blocking(validation_result, *, context: str) -> None:
+    """
+    Raise ``ValueError`` when *validation_result* carries blocking issues.
+
+    Shared error-handling helper for the lattice writers — keeps the
+    ``ValidationResult`` opaque to the writer surface (the GUI dialog
+    handles surfacing via its existing try/except → critical message
+    box flow) while still attaching a human-readable summary.
+    """
+    if validation_result.has_blocking_issues():
+        raise ValueError(
+            f"SHACL validation blocked save of {context}: "
+            f"{validation_result.get_summary()}"
+        )
+
+
 class GeometryDesignWriter:
     """
     Write a reusable :class:`dyn:LatticeDesign` or :class:`dyn:MonolithicDesign` TTL.
@@ -80,6 +96,7 @@ class GeometryDesignWriter:
         phase1_material_uri: str,
         phase2_material_uri: str,
         output_dir: Path,
+        skip_validation: bool = False,
     ) -> Path:
         """
         Write a :class:`dyn:LatticeDesign` + :class:`dyn:PhasePair` to a TTL file.
@@ -149,6 +166,7 @@ class GeometryDesignWriter:
         return self._finalise_lattice_design(
             graph=graph, design_ref=design_ref, phase_pair_ref=phase_pair_ref,
             form_data=form, name=name, output_dir=output_dir,
+            skip_validation=skip_validation,
         )
 
     def write_lattice_design_from_form_data(
@@ -159,6 +177,7 @@ class GeometryDesignWriter:
         phase1_material_uri: str,
         phase2_material_uri: str,
         output_dir: Path,
+        skip_validation: bool = False,
     ) -> Path:
         """
         GUI-friendly variant: write a lattice design from a form-data dict.
@@ -217,10 +236,12 @@ class GeometryDesignWriter:
         return self._finalise_lattice_design(
             graph=graph, design_ref=design_ref, phase_pair_ref=phase_pair_ref,
             form_data=form_data, name=name, output_dir=output_dir,
+            skip_validation=skip_validation,
         )
 
     def _finalise_lattice_design(
         self, *, graph, design_ref, phase_pair_ref, form_data, name, output_dir,
+        skip_validation: bool = False,
     ) -> Path:
         """
         Shared tail of the two lattice-design write entry points.
@@ -239,6 +260,13 @@ class GeometryDesignWriter:
             str(phase_pair_ref), self.ontology.graph, self.ns_manager,
         )
 
+        _raise_on_blocking(
+            rdf_core.validate_graph(
+                graph, self.ontology, skip_validation=skip_validation,
+            ),
+            context=f"LatticeDesign {name!r}",
+        )
+
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / f"{name}.ttl"
@@ -252,6 +280,7 @@ class GeometryDesignWriter:
         name: str,
         material_uri: str,
         output_dir: Path,
+        skip_validation: bool = False,
     ) -> Path:
         """
         Write a :class:`dyn:MonolithicDesign` to a TTL file.
@@ -288,6 +317,13 @@ class GeometryDesignWriter:
                 graph, design_ref, prop, value,
                 self.ontology.graph, self.ns_manager,
             )
+
+        _raise_on_blocking(
+            rdf_core.validate_graph(
+                graph, self.ontology, skip_validation=skip_validation,
+            ),
+            context=f"MonolithicDesign {name!r}",
+        )
 
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)

@@ -34,7 +34,7 @@ dyn:LatticeManufacturingInstanceShape a sh:NodeShape ;
     rdfs:comment "Validates a batch-level lattice manufacturing instance. Geometry is user-input; ring features are allowed; porosity and specimen-derivation are forbidden." ;
 
     # Shared per-realisation geometry — all required
-    sh:property [ sh:path dyn:usedDesign ;              sh:class dyn:LatticeDesign ;     sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:usedDesign ; sh:nodeKind sh:IRI ;     sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
@@ -72,7 +72,7 @@ dyn:LatticeFEAInstanceShape a sh:NodeShape ;
     rdfs:comment "Validates a per-specimen lattice FEA instance. Geometry is derived from the linked Specimen; porosity (interface + bulk per phase) is allowed; ring features are forbidden." ;
 
     # Shared per-realisation geometry — all required (derived from Specimen, but persisted on the instance for self-describing artifacts)
-    sh:property [ sh:path dyn:usedDesign ;              sh:class dyn:LatticeDesign ;     sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:usedDesign ; sh:nodeKind sh:IRI ;     sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
@@ -84,7 +84,7 @@ dyn:LatticeFEAInstanceShape a sh:NodeShape ;
     # Derivation link — required
     sh:property [
         sh:path dyn:wasDerivedFromSpecimen ;
-        sh:class dyn:Specimen ;
+        sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Source Specimen" ;
@@ -116,7 +116,7 @@ dyn:MonolithicManufacturingInstanceShape a sh:NodeShape ;
     sh:targetClass dyn:MonolithicManufacturingInstance ;
     rdfs:comment "Validates a batch-level monolithic manufacturing instance. Single-material specimen; no topology, no porosity, no ring features, no specimen-derivation." ;
 
-    sh:property [ sh:path dyn:usedDesign ;              sh:class dyn:MonolithicDesign ;  sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:usedDesign ; sh:nodeKind sh:IRI ;  sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
@@ -150,7 +150,7 @@ dyn:MonolithicFEAInstanceShape a sh:NodeShape ;
     sh:targetClass dyn:MonolithicFEAInstance ;
     rdfs:comment "Validates a per-specimen monolithic FEA instance. Geometry derived from the linked Specimen; only phase-1 bulk porosity is allowed (single material). Interface porosity, phase-2 porosity, and ring features are forbidden." ;
 
-    sh:property [ sh:path dyn:usedDesign ;              sh:class dyn:MonolithicDesign ;  sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:usedDesign ; sh:nodeKind sh:IRI ;  sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInstanceSpecimenSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
@@ -161,7 +161,7 @@ dyn:MonolithicFEAInstanceShape a sh:NodeShape ;
 
     sh:property [
         sh:path dyn:wasDerivedFromSpecimen ;
-        sh:class dyn:Specimen ;
+        sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
     ] ;
@@ -196,7 +196,7 @@ dyn:ObservedPorosityMeasurementShape a sh:NodeShape ;
 
     sh:property [
         sh:path dyn:appliesToPhase ;
-        sh:class dyn:Material ;
+        sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
     ] ;
@@ -217,14 +217,14 @@ dyn:SpecimenHasModelShape a sh:NodeShape ;
     sh:targetClass dyn:Specimen ;
     sh:property [
         sh:path dyn:hasModel ;
-        sh:class dyn:SpecimenModel ;
+        sh:nodeKind sh:IRI ;
     ] .
 
 dyn:SpecimenBatchIDHasModelShape a sh:NodeShape ;
     sh:targetClass dyn:SpecimenBatchID ;
     sh:property [
         sh:path dyn:hasModel ;
-        sh:class dyn:SpecimenModel ;
+        sh:nodeKind sh:IRI ;
         sh:maxCount 1 ;
     ] ;
     sh:property [

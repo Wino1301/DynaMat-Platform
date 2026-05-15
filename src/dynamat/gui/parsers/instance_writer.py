@@ -118,26 +118,13 @@ class InstanceWriter:
     ) -> ValidationResult:
         """Run SHACL validation against *graph*; return the result.
 
-        When *skip_validation* is ``True`` a conforming stub result is
-        returned without invoking SHACL — intended for reanalysis
-        overlays where pre-existing user-data violations should not
-        block a legitimate save.
+        Thin wrapper around :func:`rdf_core.validate_graph` that keeps
+        the writer's own ``self.validator`` for ad-hoc validate-only
+        flows (notebooks, the validation-results dialog).
         """
-        if skip_validation:
-            logger.debug("SHACL validation skipped")
-            return ValidationResult(conforms=True, raw_report="Validation skipped")
-
-        validation_graph = rdf_core.build_validation_graph(graph, self.ontology.graph)
-
-        logger.info("Running SHACL validation on instance graph...")
-        result = self.validator.validate(validation_graph)
-
-        if result.conforms:
-            logger.info("SHACL validation passed")
-        else:
-            logger.warning(f"SHACL validation found issues: {result.get_summary()}")
-
-        return result
+        return rdf_core.validate_graph(
+            graph, self.ontology, skip_validation=skip_validation,
+        )
 
     # ── Instance building ─────────────────────────────────────
 

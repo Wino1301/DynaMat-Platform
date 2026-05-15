@@ -20,7 +20,7 @@ dyn:LatticeGenerationActivityShape a sh:NodeShape ;
 
     sh:property [
         sh:path prov:used ;
-        sh:class dyn:SpecimenModel ;
+        sh:nodeKind sh:IRI ;  # IRI rather than sh:class — the referent is a SpecimenModel subclass (LatticeManufacturingInstance etc.) and pyshacl's sh:class check does not infer subclass closure without ont_graph. Matches the precedent in specimen_shapes.ttl (hasMaterial) for the same reason.
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Specimen Model" ;
@@ -55,21 +55,27 @@ dyn:LatticeRunArtifactShape a sh:NodeShape ;
         sh:class dyn:LatticeExportFormat ;
         sh:minCount 1 ;
     ] ;
+    # NOTE: the path properties are typed ``xsd:anyURI`` in the T-Box but
+    # the GUI writers emit ``xsd:string`` literals via the unified value
+    # dispatcher. Relaxing the SHACL datatype here keeps validation in
+    # line with the writer surface; tightening it back would require a
+    # platform-wide pass through ``rdf_core.add_value_to_graph`` to
+    # consult ``rdfs:range`` for datatype promotion.
     sh:property [
         sh:path dyn:hasKFilePath ;
-        sh:datatype xsd:anyURI ;
+        sh:nodeKind sh:Literal ;
         sh:maxCount 1 ;
     ] ;
     sh:property [
         sh:path dyn:hasNPZPath ;
-        sh:datatype xsd:anyURI ;
+        sh:nodeKind sh:Literal ;
         sh:maxCount 1 ;
     ] ;
     sh:property [
         sh:path dyn:hasSTLPath ;
-        sh:datatype xsd:anyURI ;
+        sh:nodeKind sh:Literal ;
     ] ;
     sh:property [
         sh:path dyn:hasOBJPath ;
-        sh:datatype xsd:anyURI ;
+        sh:nodeKind sh:Literal ;
     ] .

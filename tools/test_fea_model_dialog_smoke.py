@@ -189,6 +189,22 @@ def main() -> int:
                 print(f"FAIL — model ttl missing: {ttl_path}")
                 return False
 
+            # Independent SHACL pass: reparse the written ttl and
+            # validate. Asserts the writer's in-line validation isn't
+            # silently skipping shapes; also catches the case where a
+            # ttl on disk somehow drifts from the graph we validated.
+            from dynamat.gui.parsers import rdf_core
+            disk_graph = Graph()
+            disk_graph.parse(ttl_path, format="turtle")
+            disk_res = rdf_core.validate_graph(disk_graph, om)
+            if disk_res.has_blocking_issues():
+                print(
+                    f"FAIL — disk-replay SHACL flagged {family} model ttl:\n"
+                    + disk_res.raw_report
+                )
+                return False
+            print(f"OK — disk-replay SHACL conforms ({family}).")
+
             model_uri = _model_uri_from_ttl_path(ttl_path)
 
             # Verify the model bundle has the right type triple

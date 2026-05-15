@@ -734,11 +734,20 @@ class SpecimenFormWidget(QWidget):
                     f"- SHACL validation passed"
                 )
 
-            # Update form state
+            # Update form state. Use the same hyphen → underscore
+            # normalisation that rdf_core.create_instance_uri applies so
+            # current_specimen_uri matches the actual TTL subject; the
+            # FEA model dialog reads this URI back as the specimen
+            # reference for hasModel.
+            from ...parsers import rdf_core
             self.specimen_saved.emit(data)
             self.is_modified = False
             self.original_data = data.copy()
-            self.current_specimen_uri = f"https://dynamat.utep.edu/ontology#{specimen_id}"
+            self.current_specimen_uri = str(
+                rdf_core.create_instance_uri(
+                    specimen_id, self.ontology_manager.namespace_manager,
+                )
+            )
 
             self.logger.info(f"Specimen {specimen_id} saved successfully to {saved_path}")
 
@@ -803,8 +812,13 @@ class SpecimenFormWidget(QWidget):
             )
             return
 
-        specimen_uri = self.current_specimen_uri or (
-            f"https://dynamat.utep.edu/ontology#{specimen_id.replace(' ', '-').replace('_', '-')}"
+        # Match the actual TTL subject the writer minted — same hyphen
+        # → underscore normalisation rule as rdf_core.create_instance_uri.
+        from ...parsers import rdf_core
+        specimen_uri = self.current_specimen_uri or str(
+            rdf_core.create_instance_uri(
+                specimen_id, self.ontology_manager.namespace_manager,
+            )
         )
 
         dialog = FEAModelDialog(
@@ -836,9 +850,13 @@ class SpecimenFormWidget(QWidget):
         Append a ``dyn:hasModel`` triple onto the specimen ttl.
 
         Loads the existing specimen ttl, adds the single triple
-        ``(specimen_uri, dyn:hasModel, model_uri)``, and re-serialises
-        through :func:`rdf_core.save_graph`. Duplicate triples are
-        no-ops for rdflib so re-attaching the same model is safe.
+        ``(specimen_uri, dyn:hasModel, model_uri)``, runs SHACL over
+        the resulting graph (catches violations against
+        :class:`SpecimenHasModelShape` and the multi-value cardinality
+        constraint), and re-serialises through
+        :func:`rdf_core.save_graph` only when no blocking issues are
+        reported. Duplicate triples are no-ops for rdflib so
+        re-attaching the same model is safe.
         """
         from rdflib import Graph
 
@@ -855,6 +873,20 @@ class SpecimenFormWidget(QWidget):
             predicate = rdf_core.resolve_uri("dyn:hasModel", ns_manager)
             obj = rdf_core.resolve_uri(model_uri, ns_manager)
             graph.add((subject, predicate, obj))
+
+            validation_result = rdf_core.validate_graph(
+                graph, self.ontology_manager,
+            )
+            if validation_result.has_blocking_issues():
+                QMessageBox.warning(
+                    self, "Validation Failed",
+                    "SHACL validation blocked the dyn:hasModel append:\n\n"
+                    f"{validation_result.get_summary()}\n\n"
+                    "The model bundle was written but the link onto the "
+                    "specimen TTL was not saved.",
+                )
+                self.status_label.setText("Model link blocked by validation")
+                return
 
             rdf_core.save_graph(graph, specimen_ttl)
             self.logger.info(

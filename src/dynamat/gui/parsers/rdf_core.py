@@ -830,6 +830,67 @@ def build_validation_graph(
     return val_graph
 
 
+def validate_graph(
+    data_graph: Graph,
+    ontology_manager,
+    *,
+    skip_validation: bool = False,
+):
+    """
+    Run SHACL validation against *data_graph* using the platform shapes.
+
+    Shared validation helper used by :class:`InstanceWriter` and by the
+    lattice-generation writers (:class:`GeometryDesignWriter`,
+    :class:`ManufacturingModelWriter`, :class:`FEAModelWriter`) so a
+    single code path enforces the platform's SHACL constraints at
+    write time.
+
+    The data graph is augmented via :func:`build_validation_graph`
+    before validation so :class:`sh:NodeShape` `sh:class` constraints
+    against object URIs resolve correctly.
+
+    Parameters
+    ----------
+    data_graph : rdflib.Graph
+        Graph containing the instance triples to validate.
+    ontology_manager : OntologyManager
+        Loaded ontology; supplies the SHACL shapes graph and the
+        type-injection source graph.
+    skip_validation : bool, optional
+        When ``True``, returns a conforming stub result without
+        invoking pyshacl. Default ``False``.
+
+    Returns
+    -------
+    ValidationResult
+        Outcome with severity-bucketed violations.
+
+    Notes
+    -----
+    Imports :class:`SHACLValidator` lazily to avoid a hard import
+    cycle on ``gui.core`` (which itself depends on
+    :mod:`gui.parsers.rdf_core` for several helpers).
+    """
+    from ..core import SHACLValidator, ValidationResult  # lazy: cycle break
+
+    if skip_validation:
+        logger.debug("SHACL validation skipped")
+        return ValidationResult(conforms=True, raw_report="Validation skipped")
+
+    validation_graph = build_validation_graph(data_graph, ontology_manager.graph)
+
+    validator = SHACLValidator(ontology_manager)
+    logger.info("Running SHACL validation on instance graph...")
+    result = validator.validate(validation_graph)
+
+    if result.conforms:
+        logger.info("SHACL validation passed")
+    else:
+        logger.warning("SHACL validation found issues: %s", result.get_summary())
+
+    return result
+
+
 # ──────────────────── Unified Value Dispatch ──────────────────
 
 def add_value_to_graph(

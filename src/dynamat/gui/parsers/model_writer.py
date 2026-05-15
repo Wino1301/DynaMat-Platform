@@ -73,6 +73,23 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------
 
 
+def _raise_on_blocking(validation_result, *, context: str) -> None:
+    """
+    Raise ``ValueError`` when *validation_result* carries blocking issues.
+
+    Mirrors the helper in :mod:`geometry_design_writer`. Kept duplicated
+    here rather than imported across writer modules — each writer
+    module surfaces its own ``context`` strings and the helper has
+    zero dependencies, so the duplication is cheaper than the import
+    coupling.
+    """
+    if validation_result.has_blocking_issues():
+        raise ValueError(
+            f"SHACL validation blocked save of {context}: "
+            f"{validation_result.get_summary()}"
+        )
+
+
 def _write_model_bundle(
     *,
     ontology_manager,
@@ -83,6 +100,7 @@ def _write_model_bundle(
     artifact_form_data_dict: dict[str, Any],
     extra_predicates: list[tuple] | None,
     output_ttl_path: Path,
+    skip_validation: bool = False,
 ) -> Path:
     """
     Write the Instance + Activity + Artifact triple-bundle to a single TTL.
@@ -178,6 +196,13 @@ def _write_model_bundle(
         for s, p, o in extra_predicates:
             graph.add((s, p, o))
 
+    _raise_on_blocking(
+        rdf_core.validate_graph(
+            graph, ontology_manager, skip_validation=skip_validation,
+        ),
+        context=f"{instance_class_uri} {instance_id!r}",
+    )
+
     output_ttl_path = Path(output_ttl_path)
     output_ttl_path.parent.mkdir(parents=True, exist_ok=True)
     rdf_core.save_graph(graph, output_ttl_path)
@@ -249,6 +274,7 @@ class ManufacturingModelWriter:
         batch_folder: Path,
         operator_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
+        skip_validation: bool = False,
     ) -> dict[str, Path]:
         """
         Generate and persist a :class:`dyn:LatticeManufacturingInstance`.
@@ -337,6 +363,7 @@ class ManufacturingModelWriter:
             artifact_form_data_dict=artifact_form,
             extra_predicates=None,
             output_ttl_path=output_ttl,
+            skip_validation=skip_validation,
         )
 
         artifacts: dict[str, Path] = {"ttl": output_ttl}
@@ -356,6 +383,7 @@ class ManufacturingModelWriter:
         batch_folder: Path,
         operator_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
+        skip_validation: bool = False,
     ) -> dict[str, Path]:
         """
         Generate and persist a :class:`dyn:MonolithicManufacturingInstance`.
@@ -408,6 +436,7 @@ class ManufacturingModelWriter:
             artifact_form_data_dict=artifact_form,
             extra_predicates=None,
             output_ttl_path=output_ttl,
+            skip_validation=skip_validation,
         )
 
         artifacts: dict[str, Path] = {"ttl": output_ttl}
@@ -604,6 +633,7 @@ class FEAModelWriter:
         operator_uri: str | None = None,
         wasinformedby_batch_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
+        skip_validation: bool = False,
     ) -> dict[str, Path]:
         """
         Derive geometry from the specimen, run a lattice FEA generation, write the bundle.
@@ -718,6 +748,7 @@ class FEAModelWriter:
             artifact_form_data_dict=artifact_form,
             extra_predicates=extra_predicates,
             output_ttl_path=output_ttl,
+            skip_validation=skip_validation,
         )
 
         artifacts: dict[str, Path] = {"ttl": output_ttl}
@@ -741,6 +772,7 @@ class FEAModelWriter:
         operator_uri: str | None = None,
         wasinformedby_batch_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
+        skip_validation: bool = False,
     ) -> dict[str, Path]:
         """
         Derive geometry from the specimen, run a monolithic FEA generation, write the bundle.
@@ -816,6 +848,7 @@ class FEAModelWriter:
             artifact_form_data_dict=artifact_form,
             extra_predicates=extra_predicates,
             output_ttl_path=output_ttl,
+            skip_validation=skip_validation,
         )
 
         artifacts: dict[str, Path] = {"ttl": output_ttl}

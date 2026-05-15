@@ -84,7 +84,7 @@ dyn:MonolithicDesignShape a sh:NodeShape ;
 
     sh:property [
         sh:path dyn:hasDesignMaterial ;
-        sh:class dyn:Material ;
+        sh:nodeKind sh:IRI ;  # IRI rather than sh:class — Material has subclasses (Aluminium, Metal, …) and pyshacl's sh:class check does not infer subclass closure without ont_graph, which would also re-validate the catalog itself.
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Design Material" ;
@@ -113,13 +113,13 @@ dyn:PhasePairShape a sh:NodeShape ;
 
     sh:property [
         sh:path dyn:hasPhase1Material ;
-        sh:class dyn:Material ;
+        sh:nodeKind sh:IRI ;  # IRI rather than sh:class — see comment on MonolithicDesignShape/hasDesignMaterial.
         sh:minCount 1 ;
         sh:maxCount 1 ;
     ] ;
     sh:property [
         sh:path dyn:hasPhase2Material ;
-        sh:class dyn:Material ;
+        sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
     ] ;

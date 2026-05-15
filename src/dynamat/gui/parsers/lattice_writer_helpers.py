@@ -144,20 +144,64 @@ def export_format_to_uri(fmt: str, ontology_graph) -> URIRef:
     return code_name_to_uri(fmt, _DYN_NS + "LatticeExportFormat", ontology_graph)
 
 
-def shape_uri_to_pipeline(shape_uri: str) -> str:
+def shape_uri_to_pipeline(shape_uri: str, ns_manager=None) -> str:
     """
     Map a :class:`dyn:Shape` URI to the lattice pipeline's specimen-shape string.
 
-    See :data:`SHAPE_URI_TO_PIPELINE`. Raises if the URI isn't
-    supported by the lattice / monolithic pipelines.
+    Accepts both full and prefixed URI forms. When *ns_manager* is
+    supplied, prefixed inputs (``"dyn:CubicShape"``) are resolved
+    through it before lookup; otherwise the input is checked directly
+    against the full-URI table and falls back to a textual ``dyn:``
+    prefix expansion so callers without an ``ns_manager`` keep working.
+
+    Parameters
+    ----------
+    shape_uri : str
+        Full URI (``"https://dynamat.utep.edu/ontology#CubicShape"``)
+        or prefixed form (``"dyn:CubicShape"``).
+    ns_manager : NamespaceManager, optional
+        Platform namespace registry; when present, used to expand the
+        prefixed form.
+
+    Returns
+    -------
+    str
+        Pipeline-side specimen shape (``"block"`` or ``"cylinder"``).
+
+    Raises
+    ------
+    ValueError
+        When *shape_uri* (after resolution) is not in the supported
+        mapping. Defaults to flagging ``DogboneShape`` and any
+        unrecognised URI.
     """
-    try:
+    # Try the table directly first — handles full-URI inputs.
+    if shape_uri in SHAPE_URI_TO_PIPELINE:
         return SHAPE_URI_TO_PIPELINE[shape_uri]
-    except KeyError:
-        raise ValueError(
-            f"Shape URI {shape_uri!r} is not supported by the lattice pipeline. "
-            f"Supported: {sorted(SHAPE_URI_TO_PIPELINE)}"
-        )
+
+    # Resolve via the namespace registry when available.
+    if ns_manager is not None:
+        try:
+            resolved = ns_manager.resolve_prefixed_uri(shape_uri)
+        except Exception:
+            resolved = shape_uri
+    elif ":" in shape_uri and not shape_uri.startswith(("http://", "https://")):
+        # Fallback for the common dyn: prefix when no ns_manager was
+        # supplied; keeps callers in the lattice writers working.
+        prefix, _, local = shape_uri.partition(":")
+        if prefix == "dyn":
+            resolved = _DYN_NS + local
+        else:
+            resolved = shape_uri
+    else:
+        resolved = shape_uri
+
+    if resolved in SHAPE_URI_TO_PIPELINE:
+        return SHAPE_URI_TO_PIPELINE[resolved]
+    raise ValueError(
+        f"Shape URI {shape_uri!r} is not supported by the lattice pipeline. "
+        f"Supported: {sorted(SHAPE_URI_TO_PIPELINE)}"
+    )
 
 
 def pipeline_to_shape_uri(pipeline_shape: str) -> str:
