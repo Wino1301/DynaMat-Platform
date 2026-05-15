@@ -58,20 +58,36 @@ Related Modules
   consumer (specimen geometry + material density / specific heat)
 - :mod:`dynamat.mechanical.shpb.metrics.bridge` — secondary consumer
   (bar / specimen lookups during metrics evaluation)
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by every SPARQL-building method
 
-Notes
------
-:meth:`find_specimens` interpolates ``material_name`` / ``shape`` /
-``structure`` directly into the SPARQL string.  Inputs must be
-trusted (controlled by the GUI / wizard); SPARQL injection
-hardening is queued under the project-wide f-string-parameterisation
-pass.
+SPARQL Bindings
+---------------
+The three SPARQL-building methods (:meth:`find_specimens`,
+:meth:`get_specimen_data`, and its nested material follow-up) route
+caller-supplied URIs and literals through
+:mod:`dynamat.ontology.query.binding_helpers` and hand the resulting
+dict to :meth:`SPARQLExecutor.execute_query` as the ``bindings``
+keyword (forwarded to :func:`rdflib.plugins.sparql.prepareQuery`
+``initBindings``).  Per-method ``SPARQL Bindings`` sections enumerate
+which interpolations are structural vs value bindings.
+:meth:`find_specimens` dispatches the *material_name* argument on
+shape: URI forms bind as ``URIRef`` in ``dyn:hasMaterial`` object
+position, plain alloy names bind as plain ``Literal`` in
+``dyn:hasMaterial/dyn:hasMaterialName`` object position.
 """
 
 import logging
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from dynamat.ontology.query.binding_helpers import (
+    bind_uri,
+    filter_literal_path,
+    filter_uri,
+    finalize,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -212,35 +228,47 @@ class SpecimenLoader:
             ``manufactured_date``.  Missing properties yield empty
             strings or ``'N/A'``.
 
-        Notes
-        -----
-        Filter values are interpolated directly into the SPARQL
-        string.  Callers must pass trusted input (typically driven
-        by GUI selectors).  Hardening to ``initBindings`` is queued
-        under the project-wide f-string parameterisation pass.
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``filter_clause`` — list of triple patterns whose presence
+          depends on which kwargs were supplied.
+
+        Value bindings (via ``initBindings``):
+        - ``material_name`` → either ``URIRef`` (URI / prefixed form,
+          via :func:`binding_helpers.filter_uri` in
+          ``dyn:hasMaterial`` object position) or plain ``Literal``
+          (plain alloy name, via
+          :func:`binding_helpers.filter_literal_path` in
+          ``dyn:hasMaterial/dyn:hasMaterialName`` object position).
+        - ``shape`` → ``URIRef`` after ``self.ns.resolve_prefixed_uri``
+          normalisation.
+        - ``structure`` → ``URIRef`` after normalisation.
         """
-        filters = []
+        clauses: list = []
+        bindings: dict = {}
 
         # material_name accepts a third form (plain alloy name) which
         # routes through dyn:hasMaterialName instead of dyn:hasMaterial.
         if material_name:
             if material_name.startswith(('http', 'dyn:')):
-                uri = self.ns.resolve_prefixed_uri(material_name)
-                filters.append(f'?specimen dyn:hasMaterial <{uri}>')
+                uri = str(self.ns.resolve_prefixed_uri(material_name))
+                filter_uri(clauses, bindings, '?specimen', 'dyn:hasMaterial', uri)
             else:
-                filters.append(
-                    f'?specimen dyn:hasMaterial/dyn:hasMaterialName "{material_name}"'
+                filter_literal_path(
+                    clauses, bindings, '?specimen',
+                    'dyn:hasMaterial/dyn:hasMaterialName', material_name,
                 )
 
         if shape:
-            uri = self.ns.resolve_prefixed_uri(shape)
-            filters.append(f'?specimen dyn:hasShape <{uri}>')
+            uri = str(self.ns.resolve_prefixed_uri(shape))
+            filter_uri(clauses, bindings, '?specimen', 'dyn:hasShape', uri)
 
         if structure:
-            uri = self.ns.resolve_prefixed_uri(structure)
-            filters.append(f'?specimen dyn:hasStructure <{uri}>')
+            uri = str(self.ns.resolve_prefixed_uri(structure))
+            filter_uri(clauses, bindings, '?specimen', 'dyn:hasStructure', uri)
 
-        filter_clause = " . ".join(filters) if filters else ""
+        filter_clause = " . ".join(clauses) if clauses else ""
 
         query = f"""
         SELECT ?specimen ?specimenId ?material ?materialName ?shape ?structure ?batchId ?date WHERE {{
@@ -259,7 +287,7 @@ class SpecimenLoader:
         ORDER BY DESC(?date) ?specimenId
         """
 
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
         # Format results into clean dictionaries
         specimens = []
@@ -314,20 +342,32 @@ class SpecimenLoader:
 
             Numeric values pass through ``Decimal``→``float`` and
             ``int``→``float`` coercion for downstream consistency.
+
+        SPARQL Bindings
+        ---------------
+        Two queries.  The main property-walk query has:
+        - ``specimen_uri`` → ``URIRef`` in subject position.
+
+        The material follow-up (fired only when ``hasMaterial`` was
+        seen on this specimen) has:
+        - ``material_uri`` → ``URIRef``, reused in 3 subject positions
+          (name + code + alloy designation reads).
         """
         # Query handles both direct literal values and QuantityValue BNodes.
         # For BNodes, OPTIONAL patterns extract the numeric value via COALESCE.
+        bindings: dict = {}
+        spec_ref = bind_uri(bindings, specimen_uri)
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
 
         SELECT ?property ?value WHERE {{
-            <{specimen_uri}> ?property ?raw .
+            {spec_ref} ?property ?raw .
             OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
             BIND(COALESCE(?qvValue, ?raw) AS ?value)
         }}
         """
 
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
 
         # Organize properties into categories
         specimen_data = {
@@ -393,14 +433,18 @@ class SpecimenLoader:
         # If material URI is available, get material details
         if 'hasMaterial' in specimen_data['material']:
             material_uri = specimen_data['material']['hasMaterial']
+            mat_bindings: dict = {}
+            mat_ref = bind_uri(mat_bindings, material_uri)
             material_query = f"""
             SELECT ?materialName ?materialCode ?alloyDesignation WHERE {{
-                <{material_uri}> dyn:hasMaterialName ?materialName .
-                OPTIONAL {{ <{material_uri}> dyn:hasMaterialCode ?materialCode }}
-                OPTIONAL {{ <{material_uri}> dyn:hasAlloyDesignation ?alloyDesignation }}
+                {mat_ref} dyn:hasMaterialName ?materialName .
+                OPTIONAL {{ {mat_ref} dyn:hasMaterialCode ?materialCode }}
+                OPTIONAL {{ {mat_ref} dyn:hasAlloyDesignation ?alloyDesignation }}
             }}
             """
-            material_results = self.sparql.execute_query(material_query)
+            material_results = self.sparql.execute_query(
+                material_query, bindings=finalize(mat_bindings)
+            )
             if material_results:
                 specimen_data['material']['materialName'] = str(material_results[0].get('materialName', ''))
                 specimen_data['material']['materialCode'] = str(material_results[0].get('materialCode', ''))
