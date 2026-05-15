@@ -438,10 +438,28 @@ class FEAModelWriter:
     # ── Specimen geometry extraction ──────────────────────────
 
     def _extract_specimen_geometry(
-        self, specimen_uri: str,
+        self,
+        specimen_uri: str,
+        specimen_ttl: Path | None = None,
     ) -> dict[str, Any]:
         """
         Read ``dyn:hasOriginalLength`` / ``Width`` / ``Height`` + ``hasShape``.
+
+        The specimen's triples live in
+        ``user_data/specimens/{SpecimenID}/{SpecimenID}_specimen.ttl``
+        rather than the core ontology graph, so when a path is
+        supplied the writer parses it into a union graph that includes
+        the core ontology (for unit / shape individual lookup) plus
+        the specimen ttl (for the per-instance measurements).
+
+        Parameters
+        ----------
+        specimen_uri : str
+            Prefixed or full URI of the specimen.
+        specimen_ttl : Path or None
+            Specimen ttl file path. When ``None``, only the core
+            ontology graph is consulted — useful for tests / specimens
+            that have been merged into the manager's graph already.
 
         Returns
         -------
@@ -456,14 +474,27 @@ class FEAModelWriter:
             When required size / shape triples are missing on the
             specimen.
         """
-        from rdflib import URIRef
+        from rdflib import Graph, URIRef
         from rdflib.namespace import RDF
 
         ns_manager = self.ontology.namespace_manager
-        g = self.ontology.graph
+        g: Graph
+        if specimen_ttl is not None and Path(specimen_ttl).exists():
+            g = Graph()
+            g += self.ontology.graph
+            try:
+                g.parse(Path(specimen_ttl), format="turtle")
+            except Exception as exc:
+                logger.warning(
+                    "Could not parse specimen ttl %s: %s — falling back to "
+                    "ontology graph only.", specimen_ttl, exc,
+                )
+                g = self.ontology.graph
+        else:
+            g = self.ontology.graph
         spec_ref = URIRef(ns_manager.resolve_prefixed_uri(specimen_uri))
 
-        def _read_qv(prop_local: str) -> float:
+        def _read_qv(prop_local: str) -> float | None:
             prop = ns_manager.resolve_prefixed_uri(f"dyn:{prop_local}")
             for _, _, qv_node in g.triples((spec_ref, prop, None)):
                 # QV BNode → numericValue
@@ -472,13 +503,15 @@ class FEAModelWriter:
                     return float(lit)
                 # Scalar literal fallback (legacy)
                 return float(qv_node)
-            raise ValueError(
-                f"Specimen {specimen_uri} missing dyn:{prop_local}"
-            )
+            return None
 
-        size_x = _read_qv("hasOriginalLength")
-        size_y = _read_qv("hasOriginalWidth")
-        size_z = _read_qv("hasOriginalHeight")
+        def _require_qv(prop_local: str) -> float:
+            value = _read_qv(prop_local)
+            if value is None:
+                raise ValueError(
+                    f"Specimen {specimen_uri} missing dyn:{prop_local}"
+                )
+            return value
 
         shape_pred = ns_manager.resolve_prefixed_uri("dyn:hasShape")
         shape_uri = None
@@ -490,14 +523,46 @@ class FEAModelWriter:
 
         pipeline_shape = shape_uri_to_pipeline(shape_uri)
 
+        size_z = _require_qv("hasOriginalHeight")
+
+        # For cylindrical specimens, X/Y bbox comes from the diameter when
+        # length/width aren't recorded separately — the writer is happy as
+        # long as the bbox encloses the cylinder for clipping.
+        diameter = _read_qv("hasOriginalDiameter")
+        size_x = _read_qv("hasOriginalLength")
+        size_y = _read_qv("hasOriginalWidth")
+        if pipeline_shape == "cylinder":
+            if size_x is None:
+                if diameter is None:
+                    raise ValueError(
+                        f"Cylindrical specimen {specimen_uri} missing both "
+                        f"dyn:hasOriginalLength and dyn:hasOriginalDiameter"
+                    )
+                size_x = diameter
+            if size_y is None:
+                if diameter is None:
+                    raise ValueError(
+                        f"Cylindrical specimen {specimen_uri} missing both "
+                        f"dyn:hasOriginalWidth and dyn:hasOriginalDiameter"
+                    )
+                size_y = diameter
+        else:
+            if size_x is None:
+                raise ValueError(
+                    f"Specimen {specimen_uri} missing dyn:hasOriginalLength"
+                )
+            if size_y is None:
+                raise ValueError(
+                    f"Specimen {specimen_uri} missing dyn:hasOriginalWidth"
+                )
+
         cylinder_radius: float | None = None
         if pipeline_shape == "cylinder":
-            try:
-                diameter = _read_qv("hasOriginalDiameter")
+            if diameter is not None:
                 cylinder_radius = diameter / 2.0
-            except ValueError:
-                # Specimen with cylindrical shape but no diameter — fall back
-                # to half of the smaller XY extent and warn.
+            else:
+                # Cylindrical shape but no diameter — fall back to half the
+                # smaller XY extent and warn.
                 cylinder_radius = min(size_x, size_y) / 2.0
                 logger.warning(
                     "Specimen %s has CylindricalShape but no dyn:hasOriginalDiameter; "
@@ -574,8 +639,11 @@ class FEAModelWriter:
         n = next_model_number(specimen_folder, specimen_id)
         model_id = f"{specimen_id}_model_{n:03d}"
 
-        # Derive runtime config from the specimen
-        geom = self._extract_specimen_geometry(specimen_uri)
+        # Derive runtime config from the specimen — the per-specimen
+        # measurements live in the ttl, not in the core ontology graph,
+        # so hand the file path to the extractor so it can union-graph.
+        specimen_ttl_path = specimen_folder / f"{specimen_id}_specimen.ttl"
+        geom = self._extract_specimen_geometry(specimen_uri, specimen_ttl_path)
         runtime_kwargs: dict[str, Any] = {
             "specimen_size_mm": geom["size"],
             "specimen_shape": geom["shape"],
@@ -671,7 +739,8 @@ class FEAModelWriter:
         n = next_model_number(specimen_folder, specimen_id)
         model_id = f"{specimen_id}_model_{n:03d}"
 
-        geom = self._extract_specimen_geometry(specimen_uri)
+        specimen_ttl_path = specimen_folder / f"{specimen_id}_specimen.ttl"
+        geom = self._extract_specimen_geometry(specimen_uri, specimen_ttl_path)
         runtime_kwargs: dict[str, Any] = {
             "specimen_size_mm": geom["size"],
             "specimen_shape": geom["shape"],

@@ -243,7 +243,18 @@ class SpecimenFormWidget(QWidget):
         save_action.setShortcut("Ctrl+S")
         save_action.triggered.connect(self.save_specimen)
         toolbar.addAction(save_action)
-        
+
+        toolbar.addSeparator()
+
+        # Add FEA Model action (Phase 7C)
+        add_model_action = QAction("Add FEA Model", self)
+        add_model_action.setToolTip(
+            "Generate a Lattice/Monolithic FEA model bundle and link it "
+            "onto this specimen via dyn:hasModel. Requires a saved specimen."
+        )
+        add_model_action.triggered.connect(self.add_fea_model)
+        toolbar.addAction(add_model_action)
+
         parent_layout.addWidget(toolbar)
     
     def _create_status_bar(self, parent_layout):
@@ -753,6 +764,115 @@ class SpecimenFormWidget(QWidget):
                 f"See log for details."
             )
     
+    def add_fea_model(self):
+        """
+        Open the :class:`FEAModelDialog` and link the produced model onto this specimen.
+
+        Requires a saved specimen — the dialog needs an existing
+        ``{SpecimenID}_specimen.ttl`` for the writer to read geometry
+        from and for the ``dyn:hasModel`` triple to be appended onto.
+        On successful generation the dialog emits
+        ``model_created(model_uri, model_ttl_path)``; this handler
+        appends the triple via :meth:`_append_model_link`.
+        """
+        # Lazy import to keep the lattice dependency out of cold-load paths.
+        from ..lattice.fea_model_dialog import FEAModelDialog
+
+        try:
+            data = self.form_builder.get_form_data(self.form_widget)
+        except Exception as exc:
+            self.logger.error("Could not read form data: %s", exc, exc_info=True)
+            QMessageBox.critical(self, "Error", f"Could not read form data: {exc}")
+            return
+
+        specimen_id = self._extract_specimen_id(data)
+        if not specimen_id:
+            QMessageBox.warning(
+                self, "Save First",
+                "Please enter a Specimen ID and save the specimen "
+                "before attaching an FEA model.",
+            )
+            return
+
+        output_path = self._compute_specimen_output_path(data)
+        if output_path is None or not output_path.exists():
+            QMessageBox.warning(
+                self, "Save First",
+                "The specimen has not been saved yet. Save it first "
+                "(Ctrl+S) so the FEA writer can read its geometry.",
+            )
+            return
+
+        specimen_uri = self.current_specimen_uri or (
+            f"https://dynamat.utep.edu/ontology#{specimen_id.replace(' ', '-').replace('_', '-')}"
+        )
+
+        dialog = FEAModelDialog(
+            specimen_uri=specimen_uri,
+            specimen_id=specimen_id.replace(" ", "-").replace("_", "-"),
+            specimen_folder=output_path.parent,
+            ontology_manager=self.ontology_manager,
+            parent=self,
+        )
+        dialog.model_created.connect(
+            lambda model_uri, model_ttl: self._append_model_link(
+                specimen_ttl=output_path,
+                specimen_uri=specimen_uri,
+                model_uri=model_uri,
+                model_ttl=model_ttl,
+            )
+        )
+        dialog.exec()
+
+    def _append_model_link(
+        self,
+        *,
+        specimen_ttl: Path,
+        specimen_uri: str,
+        model_uri: str,
+        model_ttl: str,
+    ) -> None:
+        """
+        Append a ``dyn:hasModel`` triple onto the specimen ttl.
+
+        Loads the existing specimen ttl, adds the single triple
+        ``(specimen_uri, dyn:hasModel, model_uri)``, and re-serialises
+        through :func:`rdf_core.save_graph`. Duplicate triples are
+        no-ops for rdflib so re-attaching the same model is safe.
+        """
+        from rdflib import Graph
+
+        from ...parsers import rdf_core
+
+        try:
+            graph = Graph()
+            graph.parse(specimen_ttl, format="turtle")
+
+            ns_manager = self.ontology_manager.namespace_manager
+            rdf_core.setup_namespaces(graph, ns_manager)
+
+            subject = rdf_core.resolve_uri(specimen_uri, ns_manager)
+            predicate = rdf_core.resolve_uri("dyn:hasModel", ns_manager)
+            obj = rdf_core.resolve_uri(model_uri, ns_manager)
+            graph.add((subject, predicate, obj))
+
+            rdf_core.save_graph(graph, specimen_ttl)
+            self.logger.info(
+                "Appended dyn:hasModel %s onto specimen %s",
+                model_uri, specimen_uri,
+            )
+            self.status_label.setText(f"Linked FEA model: {Path(model_ttl).name}")
+        except Exception as exc:
+            self.logger.error(
+                "Failed to append hasModel triple: %s", exc, exc_info=True,
+            )
+            QMessageBox.warning(
+                self, "Link Failed",
+                "Model was generated, but linking onto the specimen ttl "
+                f"failed:\n\n{exc}\n\nYou can add the dyn:hasModel triple "
+                "manually if needed.",
+            )
+
     def load_specimen_data(self, data: Dict[str, Any]):
         """Load specimen data into form"""
         try:
