@@ -25,6 +25,16 @@ Related Modules
   — primary embedder; handles the panel's signals
 - :mod:`dynamat.ontology.query.domain_queries` — supplies
   :meth:`get_instances_of_class` used to populate dropdowns
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by :meth:`_get_individual_label`
+
+SPARQL Bindings
+---------------
+:meth:`_get_individual_label` binds the caller-supplied individual
+URI as ``URIRef`` via :func:`binding_helpers.bind_uri` and passes
+the result to :meth:`SPARQLExecutor.execute_query` as the
+``bindings`` keyword (forwarded to
+:func:`rdflib.plugins.sparql.prepareQuery` ``initBindings``).
 """
 
 import logging
@@ -40,6 +50,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .....ontology.query.binding_helpers import bind_uri, finalize
 from .entity_selector_config import EntitySelectorConfig
 
 logger = logging.getLogger(__name__)
@@ -280,14 +291,21 @@ class FilterPanel(QWidget):
         # Try to get label from ontology
         if self.ontology_manager:
             try:
-                # Query for rdfs:label
+                # Query for rdfs:label.
+                #
+                # SPARQL Bindings (local):
+                #   - uri → URIRef in subject position.
+                bindings: dict = {}
+                subj_ref = bind_uri(bindings, uri)
                 query = f"""
                     SELECT ?label WHERE {{
-                        <{uri}> rdfs:label ?label .
+                        {subj_ref} rdfs:label ?label .
                     }}
                     LIMIT 1
                 """
-                results = self.ontology_manager.sparql_executor.execute_query(query)
+                results = self.ontology_manager.sparql_executor.execute_query(
+                    query, bindings=finalize(bindings)
+                )
                 for row in results:
                     return str(row['label'])
             except Exception as e:
