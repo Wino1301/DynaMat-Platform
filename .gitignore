@@ -91,7 +91,7 @@ user_data/
 !examples/**/*.csv
 !tests/fixtures/*.csv
 *.log
-/dynamat/ontology/qudt/cache
+src/dynamat/ontology/qudt/cache/
 .claude/settings.local.json
 .claude/settings.json
 
