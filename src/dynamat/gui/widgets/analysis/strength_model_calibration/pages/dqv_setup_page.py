@@ -30,6 +30,7 @@ from PyQt6.QtCore import Qt
 
 from ....base.base_wizard_page import BaseWizardPage
 from .....builders.customizable_form_builder import CustomizableFormBuilder
+from ......ontology.query.binding_helpers import bind_uri, finalize
 from ...shared.gates import AssessmentGateWidget, MetricGateWidget
 from ..constants import CALIBRATION_CONFIG_URI, MATERIAL_URI
 
@@ -241,14 +242,22 @@ class DQVSetupPage(BaseWizardPage):
         Returns list of dicts: ``{uri, label, methods: [{uri, label}]}``.
         Results are cached on the page instance so repeated material
         switching avoids re-issuing the SPARQL query.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``material_uri`` → ``URIRef`` in ``dyn:hasMaterial`` object
+          position.
         """
         if material_uri in self._batch_cache:
             return self._batch_cache[material_uri]
 
+        bindings: dict = {}
+        material_ref = bind_uri(bindings, material_uri)
         query = f"""
         SELECT ?batch ?batchLabel ?method ?methodLabel WHERE {{
             ?batch a dyn:SpecimenBatchID .
-            ?batch dyn:hasMaterial <{material_uri}> .
+            ?batch dyn:hasMaterial {material_ref} .
             ?batch dyn:hasManufacturingMethod ?method .
             OPTIONAL {{ ?batch rdfs:label ?batchLabel }}
             OPTIONAL {{ ?method rdfs:label ?methodLabel }}
@@ -256,7 +265,9 @@ class DQVSetupPage(BaseWizardPage):
         ORDER BY ?batchLabel ?methodLabel
         """
         try:
-            rows = self.ontology_manager.sparql_executor.execute_query(query)
+            rows = self.ontology_manager.sparql_executor.execute_query(
+                query, bindings=finalize(bindings)
+            )
         except Exception as e:
             logger.error("Failed to query batches: %s", e)
             self._batch_cache[material_uri] = []
