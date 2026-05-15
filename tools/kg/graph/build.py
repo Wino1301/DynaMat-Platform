@@ -7,6 +7,7 @@ per-layer metadata.
 Usage:
     python tools/kg/graph/build.py ontology
     python tools/kg/graph/build.py bridge
+    python tools/kg/graph/build.py sparql_binding
     python tools/kg/graph/build.py all
 """
 
@@ -104,14 +105,21 @@ def build_docs() -> Dict[str, Any]:
     return extractor.finalize()
 
 
+def build_sparql_binding() -> Dict[str, Any]:
+    logger.info("Building SPARQL binding lint layer...")
+    from tools.kg.extractors.sparql_binding import extract_sparql_bindings
+    return extract_sparql_bindings(KG_OUT)
+
+
 LAYER_BUILDERS = {
     "ontology": build_ontology,
     "code": build_code,
     "bridge": build_bridge,
     "docs": build_docs,
+    "sparql_binding": build_sparql_binding,
 }
 
-LAYER_ORDER = ["ontology", "code", "bridge", "docs"]
+LAYER_ORDER = ["ontology", "code", "bridge", "docs", "sparql_binding"]
 
 
 def build(layers: List[str]):
