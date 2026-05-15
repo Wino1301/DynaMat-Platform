@@ -47,10 +47,26 @@ Properties:
 - ``qudt:numericValue``, ``qudt:standardUncertainty`` — QV BNode
   values unwrapped via SPARQL ``COALESCE``
 
+SPARQL Bindings
+---------------
+Every query method routes caller-supplied URIs (individual + property)
+through :mod:`dynamat.ontology.query.binding_helpers` and hands the
+resulting dict to :meth:`SPARQLExecutor.execute_query` as the
+``bindings`` keyword (which forwards to
+:func:`rdflib.plugins.sparql.prepareQuery` ``initBindings``).  All
+URI inputs first pass through :meth:`NamespaceManager.resolve_prefixed_uri`
+to normalise prefixed / bare shapes to full URIs, then bind as
+``URIRef``.  Per-method ``SPARQL Bindings`` sections enumerate the
+*structural* interpolations (predicate prefixes, internal namespace
+constants — no injection surface) and *value bindings* (the
+caller-supplied URIs).
+
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.query.sparql_executor` — runs the SPARQL
   strings against the loaded graph
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by every query method
 - :mod:`dynamat.ontology.query.quantity_helpers` — supplies
   :func:`extract_numeric_value` and :func:`extract_uncertainty_value`
   for value coercion
@@ -70,6 +86,7 @@ from __future__ import annotations
 import logging
 from typing import Any, TYPE_CHECKING
 
+from .binding_helpers import bind_uri, finalize
 from .quantity_helpers import extract_numeric_value, extract_uncertainty_value
 from .sparql_executor import SPARQLExecutor
 from ..core import NamespaceManager
@@ -202,20 +219,30 @@ class SHPBDomainQueries:
         Any
             Float for numeric values, str for URI / string values, or
             ``None`` when the triple is missing.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``individual_uri`` → ``URIRef`` in subject position.
+        - ``property_name`` → ``URIRef`` in predicate position.
         """
         ind = self.ns.resolve_prefixed_uri(individual_uri)
         prop = self.ns.resolve_prefixed_uri(property_name)
 
+        bindings: dict = {}
+        ind_ref = bind_uri(bindings, ind)
+        prop_ref = bind_uri(bindings, prop)
+
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
         SELECT ?value WHERE {{
-            <{ind}> <{prop}> ?raw .
+            {ind_ref} {prop_ref} ?raw .
             OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
             BIND(COALESCE(?qvValue, ?raw) AS ?value)
         }}
         LIMIT 1
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         if not results:
             return None
 
@@ -255,26 +282,43 @@ class SHPBDomainQueries:
             'quantity_kind': local-name str or None,
             'raw_value': original RDF term}`` — or ``None`` when
             the property is absent.
+
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``<{self.ns.DYN}hasUnit>`` — platform-controlled namespace
+          constant for the T-Box ``dyn:hasUnit`` annotation lookup.
+
+        Value bindings (via ``initBindings``):
+        - ``individual_uri`` → ``URIRef`` in subject position (1×).
+        - ``property_name`` → ``URIRef`` reused in 3 positions: the
+          main triple's predicate and the two T-Box annotation
+          subjects (``dyn:hasUnit`` / ``qudt:hasQuantityKind``).
+          Bound once; ``initBindings`` substitutes every occurrence.
         """
         ind = self.ns.resolve_prefixed_uri(individual_uri)
         prop = self.ns.resolve_prefixed_uri(property_name)
 
+        bindings: dict = {}
+        ind_ref = bind_uri(bindings, ind)
+        prop_ref = bind_uri(bindings, prop)
+
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
         SELECT ?value ?unit ?quantityKind WHERE {{
-            <{ind}> <{prop}> ?raw .
+            {ind_ref} {prop_ref} ?raw .
             OPTIONAL {{ ?raw qudt:numericValue ?qvValue }}
             OPTIONAL {{ ?raw qudt:unit ?qvUnit }}
             OPTIONAL {{ ?raw qudt:hasQuantityKind ?qvQK }}
             BIND(COALESCE(?qvValue, ?raw) AS ?value)
-            OPTIONAL {{ <{prop}> <{self.ns.DYN}hasUnit> ?annotUnit }}
-            OPTIONAL {{ <{prop}> qudt:hasQuantityKind ?annotQK }}
+            OPTIONAL {{ {prop_ref} <{self.ns.DYN}hasUnit> ?annotUnit }}
+            OPTIONAL {{ {prop_ref} qudt:hasQuantityKind ?annotQK }}
             BIND(COALESCE(?qvUnit, ?annotUnit) AS ?unit)
             BIND(COALESCE(?qvQK, ?annotQK) AS ?quantityKind)
         }}
         LIMIT 1
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         if not results:
             return None
 
@@ -318,19 +362,29 @@ class SHPBDomainQueries:
         float or None
             The positive uncertainty value, or ``None`` when missing
             or non-positive.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``individual_uri`` → ``URIRef`` in subject position.
+        - ``property_name`` → ``URIRef`` in predicate position.
         """
         ind = self.ns.resolve_prefixed_uri(individual_uri)
         prop = self.ns.resolve_prefixed_uri(property_name)
 
+        bindings: dict = {}
+        ind_ref = bind_uri(bindings, ind)
+        prop_ref = bind_uri(bindings, prop)
+
         query = f"""
         PREFIX qudt: <http://qudt.org/schema/qudt/>
         SELECT ?unc WHERE {{
-            <{ind}> <{prop}> ?qv .
+            {ind_ref} {prop_ref} ?qv .
             ?qv qudt:standardUncertainty ?unc .
         }}
         LIMIT 1
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         if not results:
             return None
         return extract_uncertainty_value(results[0].get("unc"))
@@ -516,24 +570,38 @@ class SHPBDomainQueries:
             Always returns the six keys
             (:attr:`_TEST_EQUIPMENT_KEYS`); missing links yield
             ``None``.
+
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``dyn_ns`` — platform-controlled namespace URI, declared as
+          a ``PREFIX dyn:`` so the OPTIONAL predicates resolve.
+
+        Value bindings (via ``initBindings``):
+        - ``test_uri`` → ``URIRef`` reused in 6 OPTIONAL clauses (one
+          per equipment link).  Bound once; ``initBindings``
+          substitutes every occurrence.
         """
         ind = self.ns.resolve_prefixed_uri(test_uri)
         dyn_ns = str(self.ns.DYN)
+
+        bindings: dict = {}
+        ind_ref = bind_uri(bindings, ind)
 
         query = f"""
         PREFIX dyn: <{dyn_ns}>
         SELECT ?strikerBar ?incidentBar ?transmissionBar
                ?incGauge ?trsGauge ?specimen WHERE {{
-            OPTIONAL {{ <{ind}> dyn:hasStrikerBar ?strikerBar }}
-            OPTIONAL {{ <{ind}> dyn:hasIncidentBar ?incidentBar }}
-            OPTIONAL {{ <{ind}> dyn:hasTransmissionBar ?transmissionBar }}
-            OPTIONAL {{ <{ind}> dyn:hasIncidentStrainGauge ?incGauge }}
-            OPTIONAL {{ <{ind}> dyn:hasTransmissionStrainGauge ?trsGauge }}
-            OPTIONAL {{ <{ind}> dyn:performedOn ?specimen }}
+            OPTIONAL {{ {ind_ref} dyn:hasStrikerBar ?strikerBar }}
+            OPTIONAL {{ {ind_ref} dyn:hasIncidentBar ?incidentBar }}
+            OPTIONAL {{ {ind_ref} dyn:hasTransmissionBar ?transmissionBar }}
+            OPTIONAL {{ {ind_ref} dyn:hasIncidentStrainGauge ?incGauge }}
+            OPTIONAL {{ {ind_ref} dyn:hasTransmissionStrainGauge ?trsGauge }}
+            OPTIONAL {{ {ind_ref} dyn:performedOn ?specimen }}
         }}
         LIMIT 1
         """
-        results = self.sparql.execute_query(query)
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
         if not results:
             return {key: None for key in self._TEST_EQUIPMENT_KEYS}
 
