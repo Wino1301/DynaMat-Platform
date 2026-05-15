@@ -151,13 +151,60 @@ def _joined_str_text(node: ast.JoinedStr) -> str:
     return "".join(parts)
 
 
+def _binop_text(node: ast.AST) -> str:
+    """Concatenate Constant string operands across a ``BinOp(Add)`` tree."""
+    parts: List[str] = []
+
+    def walk(n: ast.AST) -> None:
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            parts.append(n.value)
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+            walk(n.left)
+            walk(n.right)
+
+    walk(node)
+    return "".join(parts)
+
+
 def _is_sparql_string(node: ast.AST) -> bool:
     """Return True if *node* looks like an embedded SPARQL query string."""
     if isinstance(node, ast.JoinedStr):
         return bool(SPARQL_KEYWORD_RE.search(_joined_str_text(node)))
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return bool(SPARQL_KEYWORD_RE.search(node.value))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return bool(SPARQL_KEYWORD_RE.search(_binop_text(node)))
     return False
+
+
+def _extract_interpolations(node: ast.AST) -> List[Tuple[ast.AST, int]]:
+    """
+    Return ``[(expr_node, line), ...]`` for each interpolation inside a
+    SPARQL string expression.
+
+    - ``JoinedStr`` → every ``FormattedValue``.
+    - ``BinOp(Add)`` → every non-Constant operand in the flattened tree
+      (``"prefix " + var + " suffix"`` produces one interpolation for
+      ``var``).
+    - ``Constant`` → no interpolations.
+    """
+    interps: List[Tuple[ast.AST, int]] = []
+    if isinstance(node, ast.JoinedStr):
+        for piece in node.values:
+            if isinstance(piece, ast.FormattedValue):
+                interps.append((piece.value, piece.lineno))
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        def walk(n: ast.AST) -> None:
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+                walk(n.left)
+                walk(n.right)
+            elif isinstance(n, ast.Constant):
+                pass
+            else:
+                interps.append((n, n.lineno))
+
+        walk(node)
+    return interps
 
 
 def _collect_helper_assignments(func: ast.AST) -> Dict[str, str]:
@@ -351,6 +398,24 @@ def _function_qualname(file_root: ast.Module, func: ast.AST) -> str:
     return target_name
 
 
+def _build_interpolation_records(
+    interps: List[Tuple[ast.AST, int]],
+    helper_vars: Dict[str, str],
+    join_vars: Set[str],
+) -> List[Dict[str, Any]]:
+    """Apply :func:`_classify_interpolation` to each ``(expr, line)`` pair."""
+    out: List[Dict[str, Any]] = []
+    for expr_node, line in interps:
+        cls, reason = _classify_interpolation(expr_node, helper_vars, join_vars)
+        out.append({
+            "expr": _expr_text(expr_node),
+            "classification": cls,
+            "reason": reason,
+            "line": line,
+        })
+    return out
+
+
 def _scan_function(
     file_path: Path,
     file_root: ast.Module,
@@ -359,20 +424,33 @@ def _scan_function(
     """
     Inspect a single function for SPARQL queries; return query records.
 
+    Two discovery passes:
+
+    1. **Assigned form** — ``query = f"..."``, ``query = "..."``, or
+       ``query = "..." + var + "..."``.  The target Name is the
+       ``query_var``; the consuming call is looked up via
+       :func:`_find_execute_call`.
+    2. **Inline form** — the SPARQL expression appears directly as the
+       first positional arg of an ``execute_query`` /
+       ``execute_ask_query`` / ``.query(...)`` call, without an
+       intermediate assignment.  Records use ``"<inline>"`` as the
+       query var; the consuming call is the call itself.
+
     Each record carries the file path, function qualname, the SPARQL
-    query line, the list of interpolations (classified), and a summary
-    of the matching execute_query call (if any).
+    query line, the list of classified interpolations, and a summary
+    of the matching execute call (if any).
     """
     qualname = _function_qualname(file_root, func)
     helper_vars = _collect_helper_assignments(func)
     join_vars = _collect_join_assignments(func)
     uses_helpers = _function_uses_helpers(func)
+    file_rel = str(file_path.relative_to(PROJECT_ROOT)).replace("\\", "/")
 
     records: List[Dict[str, Any]] = []
+    assigned_query_vars: Set[str] = set()
 
+    # Pass 1: assigned-form queries.
     for stmt in ast.walk(func):
-        # Single-target assignment to a Name whose value is a SPARQL-y
-        # string.  Covers JoinedStr (f-string) and Constant (plain str).
         if not isinstance(stmt, ast.Assign):
             continue
         if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
@@ -382,23 +460,12 @@ def _scan_function(
             continue
 
         query_var = stmt.targets[0].id
+        assigned_query_vars.add(query_var)
 
-        # Interpolations: only meaningful for f-strings.
-        interpolations: List[Dict[str, Any]] = []
-        if isinstance(value, ast.JoinedStr):
-            for piece in value.values:
-                if isinstance(piece, ast.FormattedValue):
-                    cls, reason = _classify_interpolation(
-                        piece.value, helper_vars, join_vars
-                    )
-                    interpolations.append({
-                        "expr": _expr_text(piece.value),
-                        "classification": cls,
-                        "reason": reason,
-                        "line": piece.lineno,
-                    })
+        interpolations = _build_interpolation_records(
+            _extract_interpolations(value), helper_vars, join_vars,
+        )
 
-        # Matching execute_query / execute_ask_query call.
         exec_info: Optional[Dict[str, Any]] = None
         match = _find_execute_call(func, query_var)
         if match is not None:
@@ -410,10 +477,57 @@ def _scan_function(
             }
 
         records.append({
-            "file": str(file_path.relative_to(PROJECT_ROOT)).replace("\\", "/"),
+            "file": file_rel,
             "function": qualname,
             "query_var": query_var,
             "query_line": stmt.lineno,
+            "uses_binding_helpers": uses_helpers,
+            "interpolations": interpolations,
+            "execute_call": exec_info,
+        })
+
+    # Pass 2: inline-form queries — SPARQL string as first positional
+    # arg of an execute/.query() call, with no intermediate assignment.
+    for call in ast.walk(func):
+        if not isinstance(call, ast.Call) or not call.args:
+            continue
+        method = _called_name(call.func)
+        if method not in EXECUTE_METHODS and method not in DIRECT_QUERY_METHODS:
+            continue
+
+        first = call.args[0]
+
+        # Skip when the first arg references a query var already handled
+        # by Pass 1 (directly or wrapped in prepareQuery(...)).
+        if isinstance(first, ast.Name) and first.id in assigned_query_vars:
+            continue
+        if isinstance(first, ast.Call):
+            for inner in first.args:
+                if isinstance(inner, ast.Name) and inner.id in assigned_query_vars:
+                    break
+            else:
+                inner = None
+            if inner is not None:
+                continue
+
+        if not _is_sparql_string(first):
+            continue
+
+        interpolations = _build_interpolation_records(
+            _extract_interpolations(first), helper_vars, join_vars,
+        )
+
+        exec_info = {
+            "method": method,
+            "line": call.lineno,
+            "has_bindings_kwarg": _has_bindings_kwarg(call),
+        }
+
+        records.append({
+            "file": file_rel,
+            "function": qualname,
+            "query_var": "<inline>",
+            "query_line": call.lineno,
             "uses_binding_helpers": uses_helpers,
             "interpolations": interpolations,
             "execute_call": exec_info,
