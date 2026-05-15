@@ -32,21 +32,32 @@ Ontology Terms
 - ``prov:wasGeneratedBy`` — PROV-O traceability link from a measured
   value to the test activity that produced it.
 
+SPARQL Bindings
+---------------
+Every query method below routes caller-supplied URIs and literal
+values through :mod:`dynamat.ontology.query.binding_helpers` and hands
+the resulting dict to :func:`rdflib.plugins.sparql.prepareQuery` via
+``initBindings``.  Per-method ``SPARQL Bindings`` sections enumerate
+which interpolations are *structural* (decide which clauses appear; no
+injection surface) and which are *value bindings*.  Platform-controlled
+internal predicates (``self.FILE_PATH``, ``self.LAST_INDEXED``) stay
+interpolated as text because they are construction-time constants from
+the platform namespace, not caller-supplied.  Storage convention from
+:meth:`_add_to_index` matters: strings are stored as plain
+``rdflib.Literal`` (no datatype) — string-valued filter bindings must
+match that, so they go through :func:`binding_helpers.bind_literal`
+with no datatype (rdflib treats plain literals and ``xsd:string``
+literals as non-equal under SPARQL term equality).
+
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.types` — defines :class:`QuantityValueDict`,
   the shape produced by :meth:`_extract_quantity_value`.
 - :mod:`dynamat.ontology.core` — supplies
   :class:`NamespaceManager` when an ontology manager is injected.
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by every query method.
 - :mod:`dynamat.ontology.manager` — primary owner of this builder.
-
-Notes
------
-Query strings in :meth:`filter_instances` currently interpolate filter
-values via f-strings.  This is a latent SPARQL-injection vector; the
-fix lives in the queued parameterisation-hardening pass (see
-``memory/project_sparql_fstring_hardening.md``) and is intentionally
-deferred from the documentation pass.
 """
 
 import logging
@@ -56,6 +67,9 @@ from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
 from rdflib import BNode, Graph, Literal, Namespace, RDF, URIRef
 from rdflib.namespace import XSD
+from rdflib.plugins.sparql import prepareQuery
+
+from .binding_helpers import bind_literal, bind_uri, finalize
 
 if TYPE_CHECKING:
     from ..manager import OntologyManager
@@ -346,8 +360,26 @@ class InstanceQueryBuilder:
         list of dict
             One dict per instance with at least ``uri`` and
             ``file_path`` keys.  Returns an empty list on error.
+
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``prop_vars`` / ``optional_clauses`` — list of ``?propN``
+          projections and matching ``OPTIONAL`` clauses; one per
+          element of *display_properties*.
+        - ``self.FILE_PATH`` — platform-controlled internal predicate
+          URI, interpolated as ``<uri>``.
+
+        Value bindings (via ``initBindings``):
+        - ``class_uri`` → ``URIRef`` in the ``rdf:type`` object
+          position.
+        - each entry of ``display_properties`` → ``URIRef`` in the
+          predicate position of its matching ``OPTIONAL`` clause.
         """
         try:
+            bindings: dict = {}
+            class_ref = bind_uri(bindings, class_uri)
+
             # Build SPARQL query
             if display_properties:
                 # Include specific properties
@@ -357,12 +389,13 @@ class InstanceQueryBuilder:
                 for i, prop_uri in enumerate(display_properties):
                     var_name = f"prop{i}"
                     prop_vars.append(f"?{var_name}")
-                    optional_clauses.append(f"OPTIONAL {{ ?instance <{prop_uri}> ?{var_name} }}")
+                    prop_ref = bind_uri(bindings, prop_uri)
+                    optional_clauses.append(f"OPTIONAL {{ ?instance {prop_ref} ?{var_name} }}")
 
                 query = f"""
                     SELECT ?instance ?filePath {' '.join(prop_vars)}
                     WHERE {{
-                        ?instance a <{class_uri}> .
+                        ?instance a {class_ref} .
                         ?instance <{self.FILE_PATH}> ?filePath .
                         {' '.join(optional_clauses)}
                     }}
@@ -373,7 +406,7 @@ class InstanceQueryBuilder:
                 query = f"""
                     SELECT ?instance ?filePath ?property ?value
                     WHERE {{
-                        ?instance a <{class_uri}> .
+                        ?instance a {class_ref} .
                         ?instance <{self.FILE_PATH}> ?filePath .
                         OPTIONAL {{ ?instance ?property ?value }}
                     }}
@@ -381,7 +414,9 @@ class InstanceQueryBuilder:
                 """
 
             # Execute query
-            results = self.index_graph.query(query)
+            results = self.index_graph.query(
+                prepareQuery(query), initBindings=finalize(bindings)
+            )
 
             # Process results
             if display_properties:
@@ -437,10 +472,20 @@ class InstanceQueryBuilder:
             Full URI of the target class.
         filters : dict
             Property URI (prefixed or full) → value.  Value type
-            decides the SPARQL binding form: ``URIRef`` / URI string →
-            ``<uri>``; ``bool`` → ``"true"^^xsd:boolean`` /
-            ``"false"^^xsd:boolean``; ``int`` / ``float`` → numeric
-            literal; other strings → ``"s"^^xsd:string``.
+            decides the binding form:
+
+            - ``URIRef`` or HTTP(S) string → ``URIRef`` binding.
+            - ``bool`` → ``Literal(value, datatype=xsd:boolean)``.
+            - ``int`` (not bool) → ``Literal(value, datatype=xsd:integer)``.
+            - ``float`` → ``Literal(value, datatype=xsd:double)`` —
+              matches the storage convention in :meth:`_add_to_index`.
+            - other ``str`` → **plain** ``Literal(value)`` (no
+              datatype) — also matches storage; binding as
+              ``xsd:string`` would silently miss every row because
+              rdflib treats the two as non-equal terms.
+
+            Bare property names (no ``http`` prefix) are prepended with
+            the platform ``dyn:`` namespace before binding.
 
         Returns
         -------
@@ -448,43 +493,65 @@ class InstanceQueryBuilder:
             Matching instances with every indexed property.  Empty on
             error.
 
-        Notes
-        -----
-        String values are interpolated directly into the SPARQL text
-        (``"{value}"^^xsd:string``) — this is a latent injection vector
-        if callers ever pass untrusted input.  The fix is tracked in
-        ``memory/project_sparql_fstring_hardening.md`` and will move
-        the whole path to :func:`prepareQuery` + ``initBindings``.
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``filter_clause`` — concatenated triple patterns, one per
+          entry of *filters*.
+        - ``self.FILE_PATH`` — platform-controlled internal predicate.
+
+        Value bindings (via ``initBindings``):
+        - ``class_uri`` → ``URIRef``.
+        - each *filters* key → ``URIRef`` (after ``dyn:`` prepend if
+          bare) in the predicate position.
+        - each *filters* value → ``URIRef`` or ``Literal`` per the
+          type-dispatch table above.
         """
         try:
-            # Build filter clauses
-            filter_clauses = []
+            clauses: list = []
+            bindings: dict = {}
+            class_ref = bind_uri(bindings, class_uri)
+
             for prop_uri, value in filters.items():
                 # Handle short property names
                 if not prop_uri.startswith('http'):
                     prop_uri = f"{self.DYN}{prop_uri}"
 
-                # Build filter based on value type
-                # IMPORTANT: Check for URI strings BEFORE generic strings
-                # since URIs are also strings
-                if isinstance(value, URIRef):
-                    filter_clauses.append(f'?instance <{prop_uri}> <{value}>')
-                elif isinstance(value, str) and (value.startswith('http://') or value.startswith('https://')):
-                    # String that looks like a URI - treat as URI reference
-                    filter_clauses.append(f'?instance <{prop_uri}> <{value}>')
+                pred_ref = bind_uri(bindings, prop_uri)
+
+                # IMPORTANT: bool before int (bool is an int subclass);
+                # URI-shaped strings before generic strings (URIs are strings).
+                if isinstance(value, URIRef) or (
+                    isinstance(value, str) and value.startswith(('http://', 'https://'))
+                ):
+                    val_ref = bind_uri(bindings, value)
                 elif isinstance(value, bool):
-                    filter_clauses.append(f'?instance <{prop_uri}> "{str(value).lower()}"^^xsd:boolean')
-                elif isinstance(value, (int, float)):
-                    filter_clauses.append(f'?instance <{prop_uri}> {value}')
+                    val_ref = bind_literal(bindings, value, datatype=XSD.boolean)
+                elif isinstance(value, int):
+                    val_ref = bind_literal(bindings, value, datatype=XSD.integer)
+                elif isinstance(value, float):
+                    val_ref = bind_literal(bindings, value, datatype=XSD.double)
                 elif isinstance(value, str):
-                    # Regular string literal
-                    filter_clauses.append(f'?instance <{prop_uri}> "{value}"^^xsd:string')
+                    # Plain literal — matches the storage convention in
+                    # _add_to_index, which writes Literal(str(value)) with
+                    # no datatype.
+                    val_ref = bind_literal(bindings, value)
+                else:
+                    self.logger.debug(
+                        f"Unsupported filter value type {type(value).__name__} for {prop_uri}; skipping"
+                    )
+                    continue
+
+                clauses.append(f"?instance {pred_ref} {val_ref}")
+
+            filter_clause = ' . '.join(clauses)
+            sep = ' . ' if filter_clause else ''
 
             query = f"""
                 SELECT ?instance ?filePath ?property ?value
                 WHERE {{
-                    ?instance a <{class_uri}> .
-                    {' . '.join(filter_clauses)} .
+                    ?instance a {class_ref} .
+                    {filter_clause}{sep}
                     ?instance <{self.FILE_PATH}> ?filePath .
                     OPTIONAL {{ ?instance ?property ?value }}
                 }}
@@ -492,7 +559,9 @@ class InstanceQueryBuilder:
             """
 
             self.logger.debug(f"Filter query: {query}")
-            results = self.index_graph.query(query)
+            results = self.index_graph.query(
+                prepareQuery(query), initBindings=finalize(bindings)
+            )
 
             # Group by instance
             instances_dict: Dict[str, Dict[str, Any]] = {}
@@ -535,16 +604,28 @@ class InstanceQueryBuilder:
         pathlib.Path or None
             Path to the TTL file, or ``None`` if the instance is not
             indexed or on query error.
+
+        SPARQL Bindings
+        ---------------
+        Structural interpolations:
+        - ``self.FILE_PATH`` — platform-controlled internal predicate.
+
+        Value bindings (via ``initBindings``):
+        - ``instance_uri`` → ``URIRef`` in subject position.
         """
         try:
+            bindings: dict = {}
+            subj_ref = bind_uri(bindings, instance_uri)
             query = f"""
                 SELECT ?filePath
                 WHERE {{
-                    <{instance_uri}> <{self.FILE_PATH}> ?filePath
+                    {subj_ref} <{self.FILE_PATH}> ?filePath
                 }}
             """
 
-            results = self.index_graph.query(query)
+            results = self.index_graph.query(
+                prepareQuery(query), initBindings=finalize(bindings)
+            )
 
             for row in results:
                 return Path(str(row.filePath))
