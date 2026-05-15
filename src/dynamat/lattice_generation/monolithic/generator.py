@@ -54,6 +54,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -297,9 +298,20 @@ class MonolithicGenerator:
     # Composition
     # ------------------------------------------------------------------
 
-    def generate(self) -> MonolithicResult:
+    def generate(
+        self,
+        *,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> MonolithicResult:
         """
         Run the full pipeline by composing the per-stage methods.
+
+        Parameters
+        ----------
+        progress_callback : callable, optional
+            Invoked with a short human-readable label as each pipeline
+            stage starts; see
+            :meth:`LatticeGenerator.generate` for the contract.
 
         Returns
         -------
@@ -307,14 +319,26 @@ class MonolithicGenerator:
             Bundles the final :class:`VoxelResult`, every written
             artefact path, and the originating configs.
         """
+        def _emit(msg: str) -> None:
+            if progress_callback is not None:
+                try:
+                    progress_callback(msg)
+                except Exception:
+                    logger.warning("progress_callback raised; ignoring.", exc_info=True)
+
+        _emit("Building voxels...")
         voxels = self.build_voxels()
         if self.porosity_config is not None:
+            _emit("Injecting porosity...")
             voxels = self.inject_porosity(voxels)
+        _emit("Shaping specimen...")
         voxels = self.shape_specimen(voxels)
 
         paths: dict[str, list[Path]] = {}
         if self.export_config is not None:
+            _emit("Cropping symmetry...")
             voxels = self.apply_symmetry(voxels)
+            _emit(f"Exporting ({', '.join(self.export_config.formats)})...")
             paths = self.export(voxels)
 
         result = MonolithicResult(

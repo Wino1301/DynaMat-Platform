@@ -25,6 +25,7 @@ import os
 import shutil
 import sys
 import tempfile
+from typing import Any
 from pathlib import Path
 
 os.environ.setdefault("PYTHONUTF8", "1")
@@ -142,9 +143,39 @@ def main() -> int:
                 return False
 
             if family == "lattice":
-                artifacts = dialog._run_lattice(sub, design_info)
+                target, kwargs = dialog._build_lattice_call(sub, design_info)
             else:
-                artifacts = dialog._run_monolithic(sub, design_info)
+                target, kwargs = dialog._build_monolithic_call(sub, design_info)
+
+            # Dispatch via the worker + wait synchronously. Verifies the
+            # whole worker → progress_callback → writer path including
+            # cross-thread signal delivery.
+            from dynamat.gui.widgets.lattice import GenerationWorker
+            from PyQt6.QtCore import QEventLoop
+
+            progress_events: list[str] = []
+            result_box: dict[str, Any] = {}
+            worker = GenerationWorker(target=target, kwargs=kwargs)
+            loop = QEventLoop()
+            worker.progress.connect(lambda m: progress_events.append(m))
+            worker.succeeded.connect(lambda r: result_box.update({"ok": r}))
+            worker.failed.connect(lambda m: result_box.update({"err": m}))
+            worker.finished.connect(loop.quit)
+            worker.start()
+            loop.exec()
+
+            if "err" in result_box:
+                print(f"FAIL — worker failed ({family}): {result_box['err']}")
+                return False
+            artifacts = result_box.get("ok")
+            if not isinstance(artifacts, dict):
+                print(f"FAIL — worker returned non-dict ({family}): {artifacts!r}")
+                return False
+            if not progress_events:
+                print(f"FAIL — no progress events fired ({family})")
+                return False
+            print(f"[{family}] progress events ({len(progress_events)}): "
+                  + " | ".join(progress_events))
 
             print(f"[{family}] Artifacts: {{")
             for k, v in artifacts.items():

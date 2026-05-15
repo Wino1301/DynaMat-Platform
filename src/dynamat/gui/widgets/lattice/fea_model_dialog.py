@@ -58,6 +58,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QTabWidget,
@@ -83,6 +84,7 @@ from ...parsers.lattice_writer_helpers import (
     load_monolithic_design_material,
     scan_design_files,
 )
+from .generation_worker import GenerationWorker
 
 logger = logging.getLogger(__name__)
 
@@ -399,6 +401,8 @@ class FEAModelDialog(QDialog):
         self.monolithic_form: _FEASubForm | None = None
         self.status_label: QLabel | None = None
         self.run_btn: QPushButton | None = None
+        self.progress_bar: QProgressBar | None = None
+        self._worker: GenerationWorker | None = None
 
         self._build_ui()
 
@@ -433,8 +437,15 @@ class FEAModelDialog(QDialog):
         self.tabs.addTab(self.monolithic_form, "Monolithic")
         layout.addWidget(self.tabs, stretch=1)
 
+        status_row = QHBoxLayout()
         self.status_label = QLabel("Ready")
-        layout.addWidget(self.status_label)
+        status_row.addWidget(self.status_label, stretch=1)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setVisible(False)
+        self.progress_bar.setMaximumWidth(180)
+        status_row.addWidget(self.progress_bar)
+        layout.addLayout(status_row)
 
         buttons = QDialogButtonBox()
         self.run_btn = buttons.addButton(
@@ -454,6 +465,12 @@ class FEAModelDialog(QDialog):
         return self.lattice_form if idx == 0 else self.monolithic_form
 
     def _on_run(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            QMessageBox.information(
+                self, "Already Running",
+                "A generation is already in progress; wait for it to finish.",
+            )
+            return
         sub = self._active_form()
         if sub is None:
             return
@@ -463,41 +480,84 @@ class FEAModelDialog(QDialog):
                 QMessageBox.warning(self, "No Design", "Please pick a design.")
                 return
 
-            if self.status_label:
-                self.status_label.setText("Generating...")
-            self.run_btn.setEnabled(False)
-            try:
-                if sub.family == "lattice":
-                    artifacts = self._run_lattice(sub, design_info)
-                else:
-                    artifacts = self._run_monolithic(sub, design_info)
-            finally:
-                self.run_btn.setEnabled(True)
-
-            ttl_path = artifacts["ttl"]
-            model_uri = _model_uri_from_ttl_path(ttl_path)
-            if self.status_label:
-                self.status_label.setText(f"Saved: {ttl_path.name}")
-            self.model_created.emit(model_uri, str(ttl_path))
-            QMessageBox.information(
-                self, "Done",
-                f"FEA model written:\n{ttl_path}\n\n"
-                + "\n".join(
-                    f"{fmt}: {p}"
-                    for fmt, p in artifacts.items() if fmt != "ttl"
-                ),
-            )
-            self.accept()
-
+            if sub.family == "lattice":
+                target, kwargs = self._build_lattice_call(sub, design_info)
+            else:
+                target, kwargs = self._build_monolithic_call(sub, design_info)
         except Exception as exc:
-            logger.error("FEA run failed: %s", exc, exc_info=True)
+            logger.error("FEA run setup failed: %s", exc, exc_info=True)
             QMessageBox.critical(self, "Run Failed", str(exc))
             if self.status_label:
                 self.status_label.setText(f"Failed: {exc}")
+            return
 
-    def _run_lattice(
+        self._dispatch_worker(target, kwargs)
+
+    # ------------------------------------------------------------------
+    # Worker dispatch
+    # ------------------------------------------------------------------
+
+    def _dispatch_worker(self, target, kwargs: dict[str, Any]) -> None:
+        self._worker = GenerationWorker(target=target, kwargs=kwargs)
+        self._worker.progress.connect(self._on_progress)
+        self._worker.succeeded.connect(self._on_success)
+        self._worker.failed.connect(self._on_failure)
+        self._worker.finished.connect(self._on_worker_finished)
+
+        if self.run_btn:
+            self.run_btn.setEnabled(False)
+        if self.progress_bar:
+            self.progress_bar.setVisible(True)
+        if self.status_label:
+            self.status_label.setText("Starting...")
+        self._worker.start()
+
+    def _on_progress(self, msg: str) -> None:
+        if self.status_label:
+            self.status_label.setText(msg)
+
+    def _on_success(self, artifacts: object) -> None:
+        if not isinstance(artifacts, dict):
+            return
+        ttl_path = artifacts.get("ttl")
+        if ttl_path is None:
+            return
+        ttl_path = Path(str(ttl_path))
+        model_uri = _model_uri_from_ttl_path(ttl_path)
+        if self.status_label:
+            self.status_label.setText(f"Saved: {ttl_path.name}")
+        self.model_created.emit(model_uri, str(ttl_path))
+        QMessageBox.information(
+            self, "Done",
+            f"FEA model written:\n{ttl_path}\n\n"
+            + "\n".join(
+                f"{fmt}: {p}"
+                for fmt, p in artifacts.items() if fmt != "ttl"
+            ),
+        )
+        self.accept()
+
+    def _on_failure(self, msg: str) -> None:
+        if self.status_label:
+            self.status_label.setText(f"Failed: {msg}")
+        QMessageBox.critical(self, "Run Failed", msg)
+
+    def _on_worker_finished(self) -> None:
+        if self.run_btn:
+            self.run_btn.setEnabled(True)
+        if self.progress_bar:
+            self.progress_bar.setVisible(False)
+        if self._worker is not None:
+            self._worker.deleteLater()
+            self._worker = None
+
+    # ------------------------------------------------------------------
+    # Call-builders (no I/O — return (target, kwargs) for the worker)
+    # ------------------------------------------------------------------
+
+    def _build_lattice_call(
         self, sub: _FEASubForm, design_info: DesignFileInfo,
-    ) -> dict[str, Path]:
+    ) -> tuple[Any, dict[str, Any]]:
         design_fields = load_lattice_design_fields(
             design_info.path, self.ontology_manager.graph,
         )
@@ -511,7 +571,7 @@ class FEAModelDialog(QDialog):
         porosity_config = sub.build_lattice_porosity()
         export_cfg = ExportConfig(formats=("kfile", "npz"), symmetry="full")
 
-        return self.writer.write_lattice_fea_model(
+        kwargs = dict(
             specimen_uri=self.specimen_uri,
             specimen_id=self.specimen_id,
             specimen_folder=self.specimen_folder,
@@ -521,10 +581,11 @@ class FEAModelDialog(QDialog):
             export_config=export_cfg,
             wasinformedby_batch_uri=sub.selected_batch_uri(),
         )
+        return self.writer.write_lattice_fea_model, kwargs
 
-    def _run_monolithic(
+    def _build_monolithic_call(
         self, sub: _FEASubForm, design_info: DesignFileInfo,
-    ) -> dict[str, Path]:
+    ) -> tuple[Any, dict[str, Any]]:
         design_uri, mat_uri = load_monolithic_design_material(design_info.path)
         material_name = (
             mat_uri.rsplit("#", 1)[-1] if "#" in mat_uri
@@ -538,7 +599,7 @@ class FEAModelDialog(QDialog):
         porosity_config = sub.build_monolithic_porosity()
         export_cfg = ExportConfig(formats=("kfile", "npz"), symmetry="full")
 
-        return self.writer.write_monolithic_fea_model(
+        kwargs = dict(
             specimen_uri=self.specimen_uri,
             specimen_id=self.specimen_id,
             specimen_folder=self.specimen_folder,
@@ -548,6 +609,7 @@ class FEAModelDialog(QDialog):
             export_config=export_cfg,
             wasinformedby_batch_uri=sub.selected_batch_uri(),
         )
+        return self.writer.write_monolithic_fea_model, kwargs
 
 
 def _model_uri_from_ttl_path(ttl_path: Path) -> str:

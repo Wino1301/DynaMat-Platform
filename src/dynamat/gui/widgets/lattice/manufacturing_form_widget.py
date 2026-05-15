@@ -65,6 +65,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QTabWidget,
@@ -86,6 +87,7 @@ from ...parsers.lattice_writer_helpers import (
     scan_design_files,
     shape_uri_to_pipeline,
 )
+from .generation_worker import GenerationWorker
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +168,9 @@ class _ManufacturingSubForm(QWidget):
         self.form_widget: QWidget | None = None
         self.run_btn: QPushButton | None = None
         self.status_label: QLabel | None = None
+        self.progress_bar: QProgressBar | None = None
         self._design_files: list[DesignFileInfo] = []
+        self._worker: GenerationWorker | None = None
 
         self._build_ui()
         self._populate_design_combo()
@@ -203,7 +207,7 @@ class _ManufacturingSubForm(QWidget):
             scroll.setWidget(err)
         layout.addWidget(scroll, stretch=1)
 
-        # Bottom: Run button + status
+        # Bottom: Run button + status + progress bar
         bottom = QHBoxLayout()
         self.run_btn = QPushButton("Run Generation")
         self.run_btn.setToolTip(
@@ -216,6 +220,12 @@ class _ManufacturingSubForm(QWidget):
         self.status_label = QLabel("Ready")
         self.status_label.setStyleSheet("padding-left: 16px;")
         bottom.addWidget(self.status_label, stretch=1)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 0)  # Indeterminate
+        self.progress_bar.setVisible(False)
+        self.progress_bar.setMaximumWidth(180)
+        bottom.addWidget(self.progress_bar)
         layout.addLayout(bottom)
 
     def _build_aux_panel(self) -> QGroupBox:
@@ -303,7 +313,13 @@ class _ManufacturingSubForm(QWidget):
         return self._design_files[idx - 1]
 
     def _on_run(self) -> None:
-        """Validate inputs, build config, dispatch to the writer."""
+        """Validate inputs, build kwargs, dispatch to the worker."""
+        if self._worker is not None and self._worker.isRunning():
+            QMessageBox.information(
+                self, "Already Running",
+                "A generation is already in progress; wait for it to finish.",
+            )
+            return
         try:
             design_info = self._selected_design_info()
             if design_info is None:
@@ -317,15 +333,80 @@ class _ManufacturingSubForm(QWidget):
             form_data = self.form_builder.get_form_data(self.form_widget) if self.form_widget else {}
 
             if self.family == "lattice":
-                self._run_lattice(design_info, batch_uri, form_data)
+                target, kwargs = self._build_lattice_call(
+                    design_info, batch_uri, form_data,
+                )
             else:
-                self._run_monolithic(design_info, batch_uri, form_data)
+                target, kwargs = self._build_monolithic_call(
+                    design_info, batch_uri, form_data,
+                )
 
         except Exception as exc:
-            logger.error("Run failed: %s", exc, exc_info=True)
+            logger.error("Run setup failed: %s", exc, exc_info=True)
             QMessageBox.critical(self, "Run Failed", str(exc))
             if self.status_label:
                 self.status_label.setText(f"Failed: {exc}")
+            return
+
+        self._dispatch_worker(target, kwargs)
+
+    # ------------------------------------------------------------------
+    # Worker dispatch
+    # ------------------------------------------------------------------
+
+    def _dispatch_worker(
+        self,
+        target: Any,
+        kwargs: dict[str, Any],
+    ) -> None:
+        """Spin up a :class:`GenerationWorker` and wire its signals."""
+        self._worker = GenerationWorker(target=target, kwargs=kwargs)
+        self._worker.progress.connect(self._on_progress)
+        self._worker.succeeded.connect(self._on_success)
+        self._worker.failed.connect(self._on_failure)
+        self._worker.finished.connect(self._on_worker_finished)
+
+        if self.run_btn:
+            self.run_btn.setEnabled(False)
+        if self.progress_bar:
+            self.progress_bar.setVisible(True)
+        if self.status_label:
+            self.status_label.setText("Starting...")
+        self._worker.start()
+
+    def _on_progress(self, msg: str) -> None:
+        if self.status_label:
+            self.status_label.setText(msg)
+
+    def _on_success(self, artifacts: object) -> None:
+        if not isinstance(artifacts, dict):
+            return
+        ttl = artifacts.get("ttl")
+        if self.status_label and ttl is not None:
+            self.status_label.setText(f"Saved: {Path(str(ttl)).name}")
+        self.run_completed.emit(artifacts)
+        QMessageBox.information(
+            self, "Done",
+            f"Manufacturing model written:\n{ttl}\n\n"
+            + "\n".join(
+                f"{fmt}: {p}" for fmt, p in artifacts.items() if fmt != "ttl"
+            ),
+        )
+
+    def _on_failure(self, msg: str) -> None:
+        if self.status_label:
+            self.status_label.setText(f"Failed: {msg}")
+        QMessageBox.critical(self, "Run Failed", msg)
+
+    def _on_worker_finished(self) -> None:
+        """Re-enable controls regardless of success / failure."""
+        if self.run_btn:
+            self.run_btn.setEnabled(True)
+        if self.progress_bar:
+            self.progress_bar.setVisible(False)
+        if self._worker is not None:
+            self._worker.deleteLater()
+            self._worker = None
 
     def _runtime_kwargs(self, form_data: dict[str, Any]) -> dict[str, Any]:
         """Common runtime kwargs from the form (specimen size, shape, voxel)."""
@@ -377,10 +458,10 @@ class _ManufacturingSubForm(QWidget):
         folder = app_config.USER_DATA_DIR / "batches" / batch_id
         return folder, batch_id
 
-    def _run_lattice(
+    def _build_lattice_call(
         self, design_info: DesignFileInfo, batch_uri: str, form_data: dict[str, Any],
-    ) -> None:
-        """Load lattice design + merge runtime + fire the writer."""
+    ) -> tuple[Any, dict[str, Any]]:
+        """Return ``(target, kwargs)`` for a lattice manufacturing run."""
         design_fields = load_lattice_design_fields(
             design_info.path, self.ontology_manager.graph,
         )
@@ -393,34 +474,25 @@ class _ManufacturingSubForm(QWidget):
         batch_folder, batch_id = self._batch_folder_for(batch_uri)
         export_cfg = ExportConfig(formats=("kfile", "stl", "npz"), symmetry="full")
 
-        self.status_label.setText("Generating...")
-        try:
-            self.run_btn.setEnabled(False)
-            artifacts = self.writer.write_lattice_model(
-                config=config,
-                design_uri=design_info.design_uri,
-                batch_id=batch_id,
-                batch_uri=batch_uri,
-                export_config=export_cfg,
-                batch_folder=batch_folder,
-            )
-        finally:
-            self.run_btn.setEnabled(True)
-
-        self.status_label.setText(f"Saved: {artifacts['ttl'].name}")
-        self.run_completed.emit(artifacts)
-        QMessageBox.information(
-            self, "Done",
-            f"Manufacturing model written:\n{artifacts['ttl']}\n\n"
-            + "\n".join(f"{fmt}: {p}" for fmt, p in artifacts.items() if fmt != "ttl"),
+        kwargs = dict(
+            config=config,
+            design_uri=design_info.design_uri,
+            batch_id=batch_id,
+            batch_uri=batch_uri,
+            export_config=export_cfg,
+            batch_folder=batch_folder,
         )
+        return self.writer.write_lattice_model, kwargs
 
-    def _run_monolithic(
+    def _build_monolithic_call(
         self, design_info: DesignFileInfo, batch_uri: str, form_data: dict[str, Any],
-    ) -> None:
-        """Load monolithic design + merge runtime + fire the writer."""
+    ) -> tuple[Any, dict[str, Any]]:
+        """Return ``(target, kwargs)`` for a monolithic manufacturing run."""
         design_uri, mat_uri = load_monolithic_design_material(design_info.path)
-        material_name = mat_uri.rsplit("#", 1)[-1] if "#" in mat_uri else mat_uri.rsplit("/", 1)[-1]
+        material_name = (
+            mat_uri.rsplit("#", 1)[-1] if "#" in mat_uri
+            else mat_uri.rsplit("/", 1)[-1]
+        )
 
         runtime_kwargs = self._runtime_kwargs(form_data)
         config = MonolithicConfig(
@@ -431,27 +503,15 @@ class _ManufacturingSubForm(QWidget):
         batch_folder, batch_id = self._batch_folder_for(batch_uri)
         export_cfg = ExportConfig(formats=("kfile", "npz"), symmetry="full")
 
-        self.status_label.setText("Generating...")
-        try:
-            self.run_btn.setEnabled(False)
-            artifacts = self.writer.write_monolithic_model(
-                config=config,
-                design_uri=design_uri,
-                batch_id=batch_id,
-                batch_uri=batch_uri,
-                export_config=export_cfg,
-                batch_folder=batch_folder,
-            )
-        finally:
-            self.run_btn.setEnabled(True)
-
-        self.status_label.setText(f"Saved: {artifacts['ttl'].name}")
-        self.run_completed.emit(artifacts)
-        QMessageBox.information(
-            self, "Done",
-            f"Manufacturing model written:\n{artifacts['ttl']}\n\n"
-            + "\n".join(f"{fmt}: {p}" for fmt, p in artifacts.items() if fmt != "ttl"),
+        kwargs = dict(
+            config=config,
+            design_uri=design_uri,
+            batch_id=batch_id,
+            batch_uri=batch_uri,
+            export_config=export_cfg,
+            batch_folder=batch_folder,
         )
+        return self.writer.write_monolithic_model, kwargs
 
 
 class ManufacturingFormWidget(QWidget):

@@ -49,7 +49,7 @@ import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
@@ -248,6 +248,7 @@ class ManufacturingModelWriter:
         export_config,
         batch_folder: Path,
         operator_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
     ) -> dict[str, Path]:
         """
         Generate and persist a :class:`dyn:LatticeManufacturingInstance`.
@@ -301,8 +302,13 @@ class ManufacturingModelWriter:
 
         # Run the pipeline.
         start = datetime.now(timezone.utc)
-        result = LatticeGenerator(config, export=runtime_export).generate()
+        result = LatticeGenerator(config, export=runtime_export).generate(
+            progress_callback=progress_callback,
+        )
         end = datetime.now(timezone.utc)
+
+        if progress_callback is not None:
+            progress_callback("Writing TTL bundle...")
 
         # Build form-data dicts.
         instance_form = lattice_instance_form_data(
@@ -349,6 +355,7 @@ class ManufacturingModelWriter:
         export_config,
         batch_folder: Path,
         operator_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
     ) -> dict[str, Path]:
         """
         Generate and persist a :class:`dyn:MonolithicManufacturingInstance`.
@@ -371,8 +378,13 @@ class ManufacturingModelWriter:
         )
 
         start = datetime.now(timezone.utc)
-        result = MonolithicGenerator(config, export=runtime_export).generate()
+        result = MonolithicGenerator(config, export=runtime_export).generate(
+            progress_callback=progress_callback,
+        )
         end = datetime.now(timezone.utc)
+
+        if progress_callback is not None:
+            progress_callback("Writing TTL bundle...")
 
         instance_form = monolithic_instance_form_data(
             config,
@@ -591,6 +603,7 @@ class FEAModelWriter:
         export_config,
         operator_uri: str | None = None,
         wasinformedby_batch_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
     ) -> dict[str, Path]:
         """
         Derive geometry from the specimen, run a lattice FEA generation, write the bundle.
@@ -663,8 +676,11 @@ class FEAModelWriter:
         start = datetime.now(timezone.utc)
         result = LatticeGenerator(
             runtime_config, porosity=porosity_config, export=runtime_export,
-        ).generate()
+        ).generate(progress_callback=progress_callback)
         end = datetime.now(timezone.utc)
+
+        if progress_callback is not None:
+            progress_callback("Writing TTL bundle...")
 
         # Form-data + bundle write
         instance_form = lattice_instance_form_data(
@@ -724,6 +740,7 @@ class FEAModelWriter:
         export_config,
         operator_uri: str | None = None,
         wasinformedby_batch_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
     ) -> dict[str, Path]:
         """
         Derive geometry from the specimen, run a monolithic FEA generation, write the bundle.
@@ -759,8 +776,11 @@ class FEAModelWriter:
         start = datetime.now(timezone.utc)
         result = MonolithicGenerator(
             runtime_config, porosity=porosity_config, export=runtime_export,
-        ).generate()
+        ).generate(progress_callback=progress_callback)
         end = datetime.now(timezone.utc)
+
+        if progress_callback is not None:
+            progress_callback("Writing TTL bundle...")
 
         instance_form = monolithic_instance_form_data(
             runtime_config,

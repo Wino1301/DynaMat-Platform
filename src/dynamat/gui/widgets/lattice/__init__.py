@@ -35,10 +35,12 @@ from __future__ import annotations
 
 from .design_form_widget import LatticeDesignFormWidget
 from .fea_model_dialog import FEAModelDialog
+from .generation_worker import GenerationWorker
 from .manufacturing_form_widget import ManufacturingFormWidget
 
 __all__ = [
     "FEAModelDialog",
+    "GenerationWorker",
     "LatticeDesignFormWidget",
     "ManufacturingFormWidget",
 ]
