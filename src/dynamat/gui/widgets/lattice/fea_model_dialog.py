@@ -77,6 +77,7 @@ from ....lattice_generation.monolithic import (
     MonolithicPorosityConfig,
 )
 from ....ontology import OntologyManager
+from ....ontology.core.namespace_manager import NamespaceManager
 from ...parsers import FEAModelWriter
 from ...parsers.lattice_writer_helpers import (
     DesignFileInfo,
@@ -293,7 +294,9 @@ class _FEASubForm(QWidget):
             )
             for b in batches or ():
                 uri = b["uri"]
-                label = b.get("name", b.get("label", uri.split("#")[-1]))
+                label = b.get(
+                    "name", b.get("label", NamespaceManager.extract_local_name(uri))
+                )
                 self.batch_combo.addItem(label, uri)
         except Exception as exc:
             logger.warning("Failed to populate batch combo: %s", exc)
@@ -587,10 +590,7 @@ class FEAModelDialog(QDialog):
         self, sub: _FEASubForm, design_info: DesignFileInfo,
     ) -> tuple[Any, dict[str, Any]]:
         design_uri, mat_uri = load_monolithic_design_material(design_info.path)
-        material_name = (
-            mat_uri.rsplit("#", 1)[-1] if "#" in mat_uri
-            else mat_uri.rsplit("/", 1)[-1]
-        )
+        material_name = NamespaceManager.extract_local_name(mat_uri)
         base_config = MonolithicConfig(
             voxel_size_mm=sub.voxel_size_mm(),
             material_name=material_name,
@@ -616,9 +616,10 @@ def _model_uri_from_ttl_path(ttl_path: Path) -> str:
     """
     Reverse the ``{id}_model_{NNN}.ttl`` filename → ``dyn:`` URI mapping.
 
-    Mirrors :func:`rdf_core.create_instance_uri`'s hyphen → underscore
-    normalisation so the URI matches the subject the writer emitted.
+    Delegates to :func:`rdf_core.create_instance_uri` so the
+    hyphen → underscore normalisation rule lives in exactly one place.
+    Adding any normalisation step there (Unicode, etc.) propagates
+    here automatically.
     """
-    stem = Path(ttl_path).stem  # e.g. DYNML-A356-0001_model_001
-    clean = stem.replace(" ", "_").replace("-", "_")
-    return _DYN_NS + clean
+    from ...parsers import rdf_core
+    return str(rdf_core.create_instance_uri(Path(ttl_path).stem))

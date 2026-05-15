@@ -78,6 +78,7 @@ from ....config import config as app_config
 from ....lattice_generation import ExportConfig, LatticeConfig
 from ....lattice_generation.monolithic import MonolithicConfig
 from ....ontology import OntologyManager
+from ....ontology.core.namespace_manager import NamespaceManager
 from ...builders import OntologyFormBuilder
 from ...parsers import ManufacturingModelWriter
 from ...parsers.lattice_writer_helpers import (
@@ -285,7 +286,9 @@ class _ManufacturingSubForm(QWidget):
             )
             for b in batches or ():
                 uri = b["uri"]
-                label = b.get("name", b.get("label", uri.split("#")[-1]))
+                label = b.get(
+                    "name", b.get("label", NamespaceManager.extract_local_name(uri))
+                )
                 self.batch_combo.addItem(label, uri)
         except Exception as exc:
             logger.warning("Failed to populate batch combo: %s", exc)
@@ -454,7 +457,7 @@ class _ManufacturingSubForm(QWidget):
 
     def _batch_folder_for(self, batch_uri: str) -> tuple[Path, str]:
         """Resolve the batch folder + local id from a batch URI."""
-        batch_id = batch_uri.rsplit("#", 1)[-1] if "#" in batch_uri else batch_uri.rsplit("/", 1)[-1]
+        batch_id = NamespaceManager.extract_local_name(batch_uri)
         folder = app_config.USER_DATA_DIR / "batches" / batch_id
         return folder, batch_id
 
@@ -489,10 +492,7 @@ class _ManufacturingSubForm(QWidget):
     ) -> tuple[Any, dict[str, Any]]:
         """Return ``(target, kwargs)`` for a monolithic manufacturing run."""
         design_uri, mat_uri = load_monolithic_design_material(design_info.path)
-        material_name = (
-            mat_uri.rsplit("#", 1)[-1] if "#" in mat_uri
-            else mat_uri.rsplit("/", 1)[-1]
-        )
+        material_name = NamespaceManager.extract_local_name(mat_uri)
 
         runtime_kwargs = self._runtime_kwargs(form_data)
         config = MonolithicConfig(

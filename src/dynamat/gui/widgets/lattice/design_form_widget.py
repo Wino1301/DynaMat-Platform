@@ -5,14 +5,15 @@ Role
 ----
 Top-level widget for creating and editing reusable :class:`dyn:LatticeDesign`
 and :class:`dyn:MonolithicDesign` instances. Mirrors the pattern of
-:class:`SpecimenFormWidget`: a toolbar (New / Save / Validate) drives an
+:class:`SpecimenFormWidget`: a toolbar (New / Save) drives an
 :class:`OntologyFormBuilder`-rendered form for the chosen class, plus an
 auxiliary panel for the design-name field and (for lattice designs) the
 two phase materials that live on the sibling :class:`PhasePair` instance.
 
 Save routes through :class:`GeometryDesignWriter`, which writes a TTL to
 ``user_data/lattice_designs/{name}.ttl`` containing the design + (for
-lattice) its PhasePair.
+lattice) its PhasePair. The writer runs SHACL against the platform shapes
+before saving and raises on blocking violations.
 
 The widget composes a :class:`QTabWidget` with one tab per design class
 (Lattice / Monolithic) so the user picks the family by selecting the tab
@@ -32,16 +33,18 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.parsers.geometry_design_writer` — backing writer
 - :mod:`dynamat.gui.builders.ontology_form_builder` — form rendering
-- :mod:`dynamat.gui.widgets.base.entity_selector` — material picker
+- :mod:`dynamat.gui.widgets.lattice.manufacturing_form_widget` —
+  downstream consumer (designs saved here are picked up by the
+  manufacturing widget's design combo on F5 / re-entry)
+- :mod:`dynamat.gui.widgets.lattice.fea_model_dialog` — second
+  downstream consumer (FEA dialog scans the same folder)
 - :mod:`dynamat.gui.widgets.forms.specimen_form` — pattern reference
 
 Notes
 -----
-This is the Phase 7A foundation. Phase 7B will add a manufacturing
-runner widget (pick a design, configure runtime params + porosity,
-fire :class:`ManufacturingModelWriter`) and Phase 7C integrates the
-FEA writer into the specimen form toolbar. Both deferred until this
-foundation is interactively tested.
+"Load Existing" is not yet wired — needs an :class:`InstanceQueryBuilder`
+index over ``user_data/lattice_designs/`` similar to the specimens
+index. Tracked as a follow-up in the lattice-ontology audit.
 """
 from __future__ import annotations
 
@@ -70,6 +73,7 @@ from PyQt6.QtWidgets import (
 
 from ....config import config as app_config
 from ....ontology import OntologyManager
+from ....ontology.core.namespace_manager import NamespaceManager
 from ...builders import OntologyFormBuilder
 from ...parsers import GeometryDesignWriter
 
@@ -191,7 +195,10 @@ class _DesignSubForm(QWidget):
             )
             for mat in materials or ():
                 mat_uri = mat["uri"]
-                mat_label = mat.get("name", mat.get("label", mat_uri.split("#")[-1]))
+                mat_label = mat.get(
+                    "name",
+                    mat.get("label", NamespaceManager.extract_local_name(mat_uri)),
+                )
                 combo.addItem(mat_label, mat_uri)
         except Exception as exc:
             logger.warning("Failed to populate material combo: %s", exc)
@@ -382,6 +389,22 @@ class LatticeDesignFormWidget(QWidget):
 
             output_dir = app_config.USER_DATA_DIR / "lattice_designs"
             output_dir.mkdir(parents=True, exist_ok=True)
+
+            # Confirm overwrite of an existing design so an accidental
+            # name clash doesn't silently clobber prior work.
+            target_path = output_dir / f"{name}.ttl"
+            if target_path.exists():
+                reply = QMessageBox.question(
+                    self, "Overwrite Design?",
+                    f"A design named '{name}.ttl' already exists at:\n\n"
+                    f"{target_path}\n\nOverwrite it?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    if self.status_label is not None:
+                        self.status_label.setText("Save cancelled — would overwrite existing design")
+                    return
 
             if sub is self.lattice_form:
                 self._save_lattice(sub, name, output_dir)

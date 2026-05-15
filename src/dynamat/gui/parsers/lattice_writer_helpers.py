@@ -637,7 +637,8 @@ def scan_design_files(designs_dir: Path) -> list[DesignFileInfo]:
             inds = list(g.subjects(_RDF.type, cls))
             if inds:
                 uri = str(inds[0])
-                name = uri.rsplit("#", 1)[-1] if "#" in uri else uri.rsplit("/", 1)[-1]
+                from dynamat.ontology.core.namespace_manager import NamespaceManager
+                name = NamespaceManager.extract_local_name(uri)
                 results.append(DesignFileInfo(
                     path=path, design_uri=uri, name=name, class_uri=str(cls),
                 ))

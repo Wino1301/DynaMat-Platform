@@ -25,6 +25,12 @@ Signals
 - :attr:`failed` (str) — emitted with the exception message when
   the writer raises.
 
+Ontology Terms
+--------------
+None — pure threading infrastructure. The writers this worker wraps
+(:class:`ManufacturingModelWriter`, :class:`FEAModelWriter`) own every
+ontology touch; the worker is fully ontology-agnostic.
+
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.lattice.fea_model_dialog` — primary
