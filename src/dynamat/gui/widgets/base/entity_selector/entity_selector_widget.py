@@ -23,6 +23,17 @@ Related Modules
   — modal wrapper
 - :mod:`dynamat.ontology.query.instance_query` — supplies the
   :class:`InstanceQueryBuilder` consumed for filter / load operations
+- :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
+  builders consumed by :meth:`_get_label_for_uri`
+
+SPARQL Bindings
+---------------
+:meth:`_get_label_for_uri` binds the caller-supplied URI as
+``URIRef`` via :func:`binding_helpers.bind_uri` and passes the
+result to :meth:`SPARQLExecutor.execute_query` as the ``bindings``
+keyword (forwarded to :func:`rdflib.plugins.sparql.prepareQuery`
+``initBindings``).  Mirrors the pattern in
+:meth:`FilterPanel._get_individual_label`.
 """
 
 import logging
@@ -41,6 +52,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .....ontology.query.binding_helpers import bind_uri, finalize
 from .details_panel import DetailsPanel
 from .entity_selector_config import EntitySelectorConfig, SelectionMode
 from .filter_panel import FilterPanel
@@ -454,14 +466,21 @@ class EntitySelectorWidget(QWidget):
             return None
 
         try:
-            # Query for rdfs:label
+            # Query for rdfs:label.
+            #
+            # SPARQL Bindings (local):
+            #   - uri → URIRef in subject position.
+            bindings: dict = {}
+            subj_ref = bind_uri(bindings, uri)
             query = f"""
                 SELECT ?label WHERE {{
-                    <{uri}> rdfs:label ?label .
+                    {subj_ref} rdfs:label ?label .
                 }}
                 LIMIT 1
             """
-            results = self.ontology_manager.sparql_executor.execute_query(query)
+            results = self.ontology_manager.sparql_executor.execute_query(
+                query, bindings=finalize(bindings)
+            )
             for row in results:
                 return str(row['label'])
         except Exception as e:
