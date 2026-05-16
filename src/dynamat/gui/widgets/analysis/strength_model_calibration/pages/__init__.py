@@ -39,6 +39,13 @@ rather than reshuffle so page IDs stay stable.
   plasma), σ vs ε̇ (strain-coded, viridis, log-x), and the NN − JC
   residual heatmap (pcolormesh).  Mirrors notebook cells ``20`` /
   ``22`` / ``24``.
+- :mod:`.forward_predictions_page` — Page 10: synthetic-rate forward
+  predictions across the dataset rate envelope plus MAT_224 export.
+  Mirrors notebook cells ``28`` / ``29``.
+- :mod:`.forward_validation_page` — Page 11: per-test forward-solver
+  predictions along each test's measured strain-rate profile; row
+  click runs the solver and refreshes σ-ε + T* tabs.  Mirrors
+  notebook cell ``31``.
 
 Public API
 ----------
@@ -51,6 +58,8 @@ Public API
 - :class:`ModelBrowserPage`
 - :class:`SurfacesPage`
 - :class:`OODSurfacesPage`
+- :class:`ForwardPredictionsPage`
+- :class:`ForwardValidationPage`
 """
 
 from .dqv_setup_page import DQVSetupPage
@@ -62,6 +71,8 @@ from .residual_overlay_page import ResidualOverlayPage
 from .model_browser_page import ModelBrowserPage
 from .surfaces_page import SurfacesPage
 from .ood_surfaces_page import OODSurfacesPage
+from .forward_predictions_page import ForwardPredictionsPage
+from .forward_validation_page import ForwardValidationPage
 
 __all__ = [
     "DQVSetupPage",
@@ -73,4 +84,6 @@ __all__ = [
     "ModelBrowserPage",
     "SurfacesPage",
     "OODSurfacesPage",
+    "ForwardPredictionsPage",
+    "ForwardValidationPage",
 ]
