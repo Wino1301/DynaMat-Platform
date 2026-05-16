@@ -118,12 +118,15 @@ class ConsensusRunner:
         self, individual_uri: str, property_name: str,
     ) -> int:
         """
-        Count tests contributing measurements for a property.
+        Count tests contributing aggregable measurements for a property.
 
         Discovery-only helper — scans the same TTL files
         :meth:`run` would aggregate, but does not touch the catalog.
         Useful for UI gating (e.g. showing "N tests available" before
-        offering a consensus button).
+        offering a consensus button) and for the export-page trigger
+        threshold ``n >= MIN_CONSENSUS_TESTS and n % CONSENSUS_TRIGGER_INTERVAL
+        == 0`` — both rely on this count matching what
+        :func:`inverse_variance_weighted_mean` would consume.
 
         Parameters
         ----------
@@ -135,7 +138,12 @@ class ConsensusRunner:
         Returns
         -------
         int
-            Number of tests with a valid measured value for the property.
+            Number of tests with an aggregable measured value for the
+            property. A measurement is aggregable when its
+            ``qudt:standardUncertainty`` is present and > 0 — non-positive
+            uncertainties are filtered upstream in
+            :meth:`_collect_measurements` so the count matches what the
+            aggregator would actually consume.
         """
         measurements = self._collect_measurements(individual_uri, property_name)
         return len(measurements)
@@ -215,7 +223,15 @@ class ConsensusRunner:
     def _collect_measurements(
         self, individual_uri: str, property_name: str,
     ) -> List[Tuple[float, float, str]]:
-        """Scan test TTL files and extract measured QV values.
+        """Scan test TTL files and return aggregable measured QV values.
+
+        ``_extract_from_file`` extracts every QV BNode tied to the target
+        individual; this method then drops any measurement with
+        non-positive uncertainty so the returned list is exactly what
+        :func:`inverse_variance_weighted_mean` will keep. Filtering here
+        — at the integration boundary both :meth:`count_tests` and
+        :meth:`run` share — guarantees that ``count_tests`` matches the
+        aggregable count, not the raw extracted count.
 
         Returns list of (value, uncertainty, test_uri) tuples.
         """
@@ -249,7 +265,10 @@ class ConsensusRunner:
                     )
                     measurements.extend(results)
 
-        return measurements
+        # Drop non-aggregable measurements (uncertainty <= 0). Matches the
+        # filter inside ``inverse_variance_weighted_mean``; pre-filtering
+        # here lets ``count_tests`` report the count that ``run`` will act on.
+        return [m for m in measurements if m[1] > 0]
 
     def _extract_from_file(
         self,

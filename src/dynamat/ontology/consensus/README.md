@@ -67,7 +67,7 @@ wrote = runner.run(material_uri, "hasWaveSpeed")
 - Only BNodes with `dc:source "Consensus"` are replaced on update; `"Literature"` BNodes are never touched.
 - Wave-speed test matching walks `test → dyn:hasIncidentBar → dyn:hasMaterial`, and the `dyn:hasMaterial` triple may live in the ontology graph rather than in the test file — the runner falls back to `ontology_manager.graph` when the test file doesn't have it.
 - `aggregation.py` exports `ConsensusResult` and `inverse_variance_weighted_mean`, but these are **not** re-exported from `__init__.py` — importers should go through `ConsensusRunner`.
-- Measurements with `uncertainty <= 0` are silently skipped before weighting.
+- Measurements with `uncertainty <= 0` are silently dropped at extraction time inside `_collect_measurements`, so both `count_tests` and `run` see the same aggregable measurement set.  `inverse_variance_weighted_mean` keeps its own `u > 0` filter as defense-in-depth, but in the consensus-runner pipeline the upstream filter has already removed those rows.  Important for `gui/widgets/shpb/pages/export_page.py`, whose trigger uses `n % CONSENSUS_TRIGGER_INTERVAL == 0` on the `count_tests` return — a count that includes non-aggregable rows would fire the trigger at the wrong threshold and `run()` would silently no-op.
 - `_PROPERTY_CONFIG` in `consensus_runner.py` hard-codes the two supported properties; adding a new consensus property requires an entry there plus a branch in `_test_matches`.
 
 ## See Also
