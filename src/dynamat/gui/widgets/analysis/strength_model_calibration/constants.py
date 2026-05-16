@@ -36,6 +36,7 @@ Public API
 - :data:`PAGE_DATASET_EXPLORATION`
 - :data:`PAGE_TRAINING_CONFIG`
 - :data:`PAGE_EVALUATION`
+- :data:`PAGE_MODEL_ASSESSOR`
 """
 
 DYN_NS = "https://dynamat.utep.edu/ontology#"
@@ -51,8 +52,13 @@ MATERIAL_URI = f"{DYN_NS}Material"
 METHOD_PINN = f"{DYN_NS}PINN"
 METHOD_SIMPLIFIED_FIT = f"{DYN_NS}SimplifiedFit"
 
-# Page IDs (4-page wizard: DQV setup → dataset exploration → training → evaluation)
+# Page IDs.  The wizard is expanding past its original 4 pages into a
+# longer evaluation workflow that mirrors
+# ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``; new page IDs append
+# rather than reshuffle to keep the integer values stable for any
+# external consumer that hardcoded them.
 PAGE_DQV_SETUP = 0
 PAGE_DATASET_EXPLORATION = 1
 PAGE_TRAINING_CONFIG = 2
 PAGE_EVALUATION = 3
+PAGE_MODEL_ASSESSOR = 4

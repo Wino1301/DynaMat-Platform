@@ -1,6 +1,9 @@
 """JC-PINN Calibration Wizard — Main container for constitutive model calibration.
 
-A 4-page QWizard following the SHPB Analysis Wizard pattern:
+A QWizard following the SHPB Analysis Wizard pattern.  Pages are
+appended over time as the evaluation workflow expands toward parity
+with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
+
   1. DQV Setup — material, manufacturing filter, DQV gates, JC bounds preview,
      CalibrationConfig form (loader data-window knobs).
   2. Dataset Exploration — split layout (Load + manifest on the left,
@@ -8,7 +11,8 @@ A 4-page QWizard following the SHPB Analysis Wizard pattern:
      Adiabatic Heating, Loading Windows).
   3. Training Configuration — method (PINN or SimplifiedFit), hyperparameters,
      ensemble toggle, live progress.
-  4. Evaluation — parameter card, per-test metrics, visualizations, export.
+  4. Evaluation — parameter card, training diagnostics, export.
+  5. Model Assessor — per-test metrics table + three fit-quality figures.
 """
 
 import logging
@@ -21,24 +25,29 @@ from .....ontology import OntologyManager
 from .....ontology.qudt import QUDTManager
 from .state.calibration_state import CalibrationState
 from .constants import (
-    PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG, PAGE_EVALUATION,
+    PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
+    PAGE_EVALUATION, PAGE_MODEL_ASSESSOR,
 )
 from .pages import (
-    DQVSetupPage, DatasetExplorationPage, TrainingConfigPage, EvaluationPage,
+    DQVSetupPage, DatasetExplorationPage, TrainingConfigPage,
+    EvaluationPage, ModelAssessorPage,
 )
 
 logger = logging.getLogger(__name__)
 
 
 class CalibrationWizard(QWizard):
-    """4-page wizard for JC-PINN constitutive model calibration.
+    """JC-PINN constitutive model calibration wizard.
 
-    Workflow:
+    Workflow (pages append as the evaluation pipeline expands toward
+    parity with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``):
+
     1. DQV Setup: choose material, set DQV gates, fill CalibrationConfig form
     2. Dataset Exploration: load tests, inspect manifest, preview three rate-coded tabs
        (stress-strain, adiabatic heating, loading windows)
     3. Training Configuration: select method, set hyperparameters, run training
-    4. Evaluation: view fitted parameters, assessment metrics, export TTL/JSON
+    4. Evaluation: parameter card + training diagnostics + export
+    5. Model Assessor: per-test metrics + fit-quality figures
 
     Signals:
         calibration_completed: Emitted with output Path when results are saved.
@@ -99,7 +108,13 @@ class CalibrationWizard(QWizard):
         self.setButtonText(QWizard.WizardButton.CancelButton, "Cancel")
 
     def _create_pages(self) -> None:
-        """Create and register the 4 wizard pages."""
+        """Create and register the wizard pages.
+
+        Adds pages in the order they appear in the workflow.  New
+        downstream pages append here as the evaluation pipeline grows;
+        existing page IDs stay stable so external consumers that
+        navigated by integer ID don't break.
+        """
         self.dqv_page = DQVSetupPage(
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
@@ -119,6 +134,11 @@ class CalibrationWizard(QWizard):
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
         self.setPage(PAGE_EVALUATION, self.evaluation_page)
+
+        self.model_assessor_page = ModelAssessorPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_MODEL_ASSESSOR, self.model_assessor_page)
 
         self.logger.info("Created %d wizard pages", len(self.pageIds()))
 
@@ -147,6 +167,7 @@ class CalibrationWizard(QWizard):
             PAGE_DATASET_EXPLORATION: "Dataset Exploration",
             PAGE_TRAINING_CONFIG: "Training Configuration",
             PAGE_EVALUATION: "Evaluation",
+            PAGE_MODEL_ASSESSOR: "Model Assessor",
         }
         self.logger.info("Navigated to page: %s", page_names.get(page_id, page_id))
 

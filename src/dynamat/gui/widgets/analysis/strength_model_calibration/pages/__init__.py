@@ -1,8 +1,11 @@
-"""Wizard pages for the JC-PINN Calibration Wizard (4-page workflow).
+"""Wizard pages for the JC-PINN Calibration Wizard.
 
 Role
 ----
-One page per wizard stage:
+One page per wizard stage.  The wizard is mid-expansion from its
+original 4-page core to a longer evaluation workflow mirroring
+``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``; new pages append
+rather than reshuffle so page IDs stay stable.
 
 - :mod:`.dqv_setup_page` — Page 1: material + manufacturing filter,
   DQV gates, JC bounds preview, CalibrationConfig form.
@@ -13,9 +16,13 @@ One page per wizard stage:
 - :mod:`.training_config_page` — Page 3: method selector,
   hyperparameter form (PINN or SimplifiedFit), ensemble toggle,
   live training progress.
-- :mod:`.evaluation_page` — Page 4: parameter card, per-test
-  metrics, visualizations, export through the unified writer
-  helper.
+- :mod:`.evaluation_page` — Page 4: parameter card + Assessment
+  Summary medians + four training-diagnostic figures (Loss curves,
+  JC trajectories, RMSE tracking, Parameter position) + Save button.
+- :mod:`.model_assessor_page` — Page 5: per-test metrics table +
+  three fit-quality figures (RMSE vs rate, CCC vs rate, adequacy
+  distribution).  Owns the per-test data downstream pages will
+  reuse.
 
 Public API
 ----------
@@ -23,16 +30,19 @@ Public API
 - :class:`DatasetExplorationPage`
 - :class:`TrainingConfigPage`
 - :class:`EvaluationPage`
+- :class:`ModelAssessorPage`
 """
 
 from .dqv_setup_page import DQVSetupPage
 from .dataset_exploration_page import DatasetExplorationPage
 from .training_config_page import TrainingConfigPage
 from .evaluation_page import EvaluationPage
+from .model_assessor_page import ModelAssessorPage
 
 __all__ = [
     "DQVSetupPage",
     "DatasetExplorationPage",
     "TrainingConfigPage",
     "EvaluationPage",
+    "ModelAssessorPage",
 ]

@@ -1,13 +1,40 @@
-"""Evaluation Page — Parameter card, assessment metrics, visualizations, export.
+"""Evaluation Page — Parameter card, training diagnostics, export.
 
-Page 4 (final) of the JC-PINN Calibration Wizard. Displays fitted JC
-parameters, quality metrics, and visualization tabs. Exports results
-through the shared :mod:`dynamat.models.calibration_io` writers.
+Role
+----
+Page 4 of the JC-PINN Calibration Wizard.  Surfaces the headline JC
+parameter values and the four training-diagnostic plots that come
+directly out of ``epoch_metrics.csv`` (loss curves, JC trajectories,
+RMSE tracking, parameter position in bounds).  Mirrors the
+convergence figure block of
+``notebooks/JC-PINN/JC_PINN_Calibration.ipynb`` (cell ``32bd5925``).
 
-Renamed from ``results_page.py`` in the 4-page split (Commit A of the
-strength-model calibration refactor); the bespoke TTL emission in
-:meth:`EvaluationPage._on_save_card` is replaced by a unified-writer
-call in the next commit (Commit B — export rewrite).
+The per-test metrics table + assessor scatter plots used to live
+here; they moved to :class:`ModelAssessorPage` (Page 5) so this page
+stays focused on "did training converge?" while Page 5 owns "how does
+the fit look per test?".  The Assessment Summary header is kept on
+both pages — same numbers, deliberate redundancy so the user has the
+medians visible while reviewing either view.
+
+Ontology Terms
+--------------
+None directly read or written by this page UI code.  Parameter card
+labels come from the :class:`TrainingResult` / :class:`EnsembleResult`
+dataclasses; the export delegates ontology emission to
+:func:`dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer.export_calibration_session`.
+
+Related Modules
+---------------
+- :mod:`.model_assessor_page` — Page 5; owns the per-test metrics
+  table and feeds its scatter / histogram plots from the same
+  ``state.assessment`` (or ensemble median-seed fallback) this page's
+  summary labels read.
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer`
+  — :func:`export_calibration_session` invoked by ``_on_save_card``.
+
+Public API
+----------
+- :class:`EvaluationPage`
 """
 
 import csv
@@ -18,7 +45,7 @@ from typing import Any
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QGroupBox, QGridLayout, QTableWidget, QTableWidgetItem,
-    QTabWidget, QWidget, QHeaderView, QAbstractItemView,
+    QTabWidget, QWidget, QHeaderView, QAbstractItemView, QSplitter,
 )
 from PyQt6.QtCore import Qt
 
@@ -50,7 +77,6 @@ class EvaluationPage(BaseWizardPage):
         self._param_table: QTableWidget | None = None
         self._ident_label: QLabel | None = None
         self._summary_labels: dict[str, QLabel] = {}
-        self._assessment_table: QTableWidget | None = None
         self._viz_tabs: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
         self._save_btn: QPushButton | None = None
@@ -58,36 +84,62 @@ class EvaluationPage(BaseWizardPage):
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
 
-        # ── Parameter Card ──
+        # Horizontal split: parameter card + assessment tables + action
+        # buttons on the left, visualization tabs on the right.  Same
+        # pattern as the dataset-exploration page (Page 2) so the plots
+        # get full vertical real estate instead of being clamped under
+        # the tables.
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        layout.addWidget(splitter, stretch=1)
+
+        # ── Left pane: parameter card + summary + per-test table + buttons ──
+        left_pane = QWidget()
+        lp = QVBoxLayout(left_pane)
+        lp.setContentsMargins(0, 0, 0, 0)
+
         param_group = self._create_group_box("JC Parameter Card")
         param_layout = QVBoxLayout(param_group)
         self._build_param_card(param_layout)
-        layout.addWidget(param_group)
+        lp.addWidget(param_group)
 
-        # ── Assessment Summary ──
         summary_group = self._create_group_box("Assessment Summary")
         summary_layout = QGridLayout(summary_group)
         self._build_summary(summary_layout)
-        layout.addWidget(summary_group)
+        lp.addWidget(summary_group)
 
-        # ── Per-test Assessment Table ──
-        table_group = self._create_group_box("Per-Test Metrics")
-        table_layout = QVBoxLayout(table_group)
-        self._build_assessment_table(table_layout)
-        layout.addWidget(table_group)
+        # Vertical stretch fills the space the per-test table used to
+        # occupy — the table moved to Page 5 (ModelAssessorPage) along
+        # with the Compute Metrics button.
+        lp.addStretch(1)
 
-        # ── Visualization Tabs ──
-        self._viz_tabs = QTabWidget()
-        self._build_viz_tabs()
-        layout.addWidget(self._viz_tabs, stretch=1)
-
-        # ── Export Button ──
-        export_layout = QHBoxLayout()
-        export_layout.addStretch()
+        # Action buttons — Save writes TTL + JSON and promotes to
+        # user_data/calibration/.  A dedicated Export page is on the
+        # roadmap; until it lands the Save lives here.
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
         self._save_btn = QPushButton("Save Parameter Card")
         self._save_btn.clicked.connect(self._on_save_card)
-        export_layout.addWidget(self._save_btn)
-        layout.addLayout(export_layout)
+        btn_layout.addWidget(self._save_btn)
+        lp.addLayout(btn_layout)
+
+        splitter.addWidget(left_pane)
+
+        # ── Right pane: visualization tabs ──
+        right_pane = QWidget()
+        rp = QVBoxLayout(right_pane)
+        rp.setContentsMargins(0, 0, 0, 0)
+
+        self._viz_tabs = QTabWidget()
+        self._build_viz_tabs()
+        rp.addWidget(self._viz_tabs, stretch=1)
+
+        splitter.addWidget(right_pane)
+
+        # Default split: 40 % info / 60 % plots; user can drag.  Same
+        # ratio as Page 2 so the wizard reads consistently.
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([400, 600])
 
         self._add_status_area()
 
@@ -125,48 +177,48 @@ class EvaluationPage(BaseWizardPage):
             self._summary_labels[key] = value_label
             layout.addWidget(value_label, 0, col * 2 + 1)
 
-    def _build_assessment_table(self, layout: QVBoxLayout) -> None:
-        """Build per-test assessment table."""
-        cols = ["Test ID", "RMSE", "NRMSE", "CCC", "Mean Bias", "rho_e", "Adequacy"]
-        self._assessment_table = QTableWidget(0, len(cols))
-        self._assessment_table.setHorizontalHeaderLabels(cols)
-        self._assessment_table.horizontalHeader().setStretchLastSection(True)
-        self._assessment_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._assessment_table.setSortingEnabled(True)
-        self._assessment_table.setMaximumHeight(200)
-        layout.addWidget(self._assessment_table)
-
     def _build_viz_tabs(self) -> None:
-        """Build visualization tabs."""
-        # Tab 1: Stress-strain
-        self._plots["stress_strain"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="Stress-Strain",
-        )
+        """Build the four training-diagnostic visualization tabs.
 
-        # Tab 2: Surfaces (heatmap)
-        self._plots["surfaces"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="Surfaces",
+        Mirrors the convergence-figure block of
+        ``notebooks/JC-PINN/JC_PINN_Calibration.ipynb`` (cell
+        ``32bd5925``): all four panels read the same
+        ``epoch_metrics.csv`` and provide complementary views on the
+        same training run.  Per-test metrics + stress/residual/surface
+        plots have moved (or will move) to dedicated downstream pages
+        in the evaluation workflow.
+        """
+        self._plots["losses"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="Loss Curves",
         )
-
-        # Tab 3: Residuals
-        self._plots["residuals"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="Residuals",
+        self._plots["jc_trajectories"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="JC Trajectories",
         )
-
-        # Tab 4: Convergence (loss curves)
-        self._plots["convergence"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="Convergence",
+        self._plots["rmse_tracking"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="RMSE Tracking",
+        )
+        self._plots["param_position"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="Parameter Position",
         )
 
     def _on_page_ready(self) -> None:
-        """Populate all displays from training results."""
+        """Populate the parameter card, summary header, and four diagnostic plots.
+
+        Read-only auto-population — no buttons to click.  The
+        per-test metrics table that used to live on this page
+        (button-driven) moved to :class:`ModelAssessorPage`; only the
+        summary header (RMSE / CCC / Adequacy medians) is kept here as
+        a quick reference while reviewing the training diagnostics.
+        """
         if not self.state.has_training_result():
             return
 
         self._populate_param_card()
         self._populate_assessment()
-        self._plot_convergence()
-        self._plot_stress_strain()
+        self._plot_losses()
+        self._plot_jc_trajectories()
+        self._plot_rmse_tracking()
+        self._plot_parameter_position()
 
     def _populate_param_card(self) -> None:
         """Fill parameter card table."""
@@ -214,15 +266,23 @@ class EvaluationPage(BaseWizardPage):
                 self._param_table.setItem(row, 4, QTableWidgetItem(f"{iqr_val:.4g}"))
 
     def _populate_assessment(self) -> None:
-        """Fill assessment tables from state."""
+        """Fill the Assessment Summary header from state.
+
+        Sets the three median labels (RMSE, CCC, Adequacy) from
+        ``state.assessment`` for single-seed runs, falling back to the
+        ensemble's median seed via :meth:`_ensemble_assessment_fallback`
+        when the worker left ``state.assessment`` empty (ensemble runs
+        keep per-seed assessments on each :class:`SeedResult`).  The
+        per-test table that used to be populated alongside has moved
+        to :class:`ModelAssessorPage`; the same fallback runs there.
+        """
         assessment = self.state.assessment
+        if not assessment:
+            assessment = self._ensemble_assessment_fallback()
         if not assessment:
             return
 
-        per_test = assessment.get("per_test", [])
         summary = assessment.get("summary", {})
-
-        # Summary labels
         self._summary_labels["rmse"].setText(
             f"{summary.get('RMSE_median', 0):.2f} ± {summary.get('RMSE_iqr', 0):.2f}"
         )
@@ -233,143 +293,380 @@ class EvaluationPage(BaseWizardPage):
             f"{summary.get('adequacy_ratio_median', 0):.3f}"
         )
 
-        # Per-test table
-        self._assessment_table.setRowCount(0)
-        for test_metrics in per_test:
-            row = self._assessment_table.rowCount()
-            self._assessment_table.insertRow(row)
-            self._assessment_table.setItem(row, 0, QTableWidgetItem(test_metrics.get("test_id", "")))
-            self._assessment_table.setItem(row, 1, QTableWidgetItem(f"{test_metrics.get('RMSE', 0):.2f}"))
-            self._assessment_table.setItem(row, 2, QTableWidgetItem(f"{test_metrics.get('NRMSE', 0):.4f}"))
-            self._assessment_table.setItem(row, 3, QTableWidgetItem(f"{test_metrics.get('CCC', 0):.4f}"))
-            self._assessment_table.setItem(row, 4, QTableWidgetItem(f"{test_metrics.get('mean_bias', 0):.2f}"))
-            self._assessment_table.setItem(row, 5, QTableWidgetItem(f"{test_metrics.get('rho_e', 0):.3f}"))
-            self._assessment_table.setItem(row, 6, QTableWidgetItem(f"{test_metrics.get('adequacy_ratio', 0):.3f}"))
+    def _ensemble_assessment_fallback(self) -> dict | None:
+        """Pick the median seed's assessment for ensemble runs.
 
-        self._assessment_table.resizeColumnsToContents()
+        Returns the same dict shape ``state.assessment`` would carry
+        (``{"per_test": [...], "summary": {...}}``), or ``None`` when
+        the training result isn't an ensemble or the median seed isn't
+        resolvable.  Used to populate the per-test table for ensemble
+        runs — the actual median consensus parameters land on the
+        parameter card separately via :meth:`_populate_param_card`.
+        """
+        result = self.state.training_result
+        if not (
+            hasattr(result, "median_seed_index")
+            and hasattr(result, "seed_results")
+        ):
+            return None
+        try:
+            median_sr = result.seed_results[result.median_seed_index]
+        except (IndexError, AttributeError):
+            return None
+        return getattr(median_sr, "assessment", None)
 
-    def _plot_convergence(self) -> None:
-        """Plot loss curves from epoch_metrics.csv."""
-        plot = self._plots.get("convergence")
-        if not plot or not self.state.output_dir:
+    def _resolve_artefact_dir(self) -> Path | None:
+        """Pick the right directory under which trainer/assessor artefacts live.
+
+        Single-seed runs write directly into ``state.output_dir``;
+        ensemble runs write per-seed CSVs under
+        ``state.output_dir / <seed_label>`` and the most representative
+        single view is the median-seed directory.  Returns ``None`` when
+        no usable directory is found so callers can no-op cleanly.
+        """
+        if not self.state.output_dir:
+            return None
+        root = self.state.output_dir
+        # Heuristic: if a single-seed artefact exists at the root,
+        # we're in single-seed mode.  Otherwise fall back to the
+        # median seed directory exposed on the EnsembleResult.
+        if (root / "logs" / "epoch_metrics.csv").exists():
+            return root
+        result = self.state.training_result
+        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
+            try:
+                return result.seed_results[result.median_seed_index].output_dir
+            except (IndexError, AttributeError):
+                return None
+        return None
+
+    def _read_epoch_metrics(self) -> dict | None:
+        """Read every column of ``epoch_metrics.csv`` into numpy arrays.
+
+        Returns
+        -------
+        dict or None
+            ``{column_name: np.ndarray}`` covering every numeric
+            column in the CSV, or ``None`` when the file isn't
+            present (no training yet, or
+            :meth:`_resolve_artefact_dir` couldn't find a usable
+            directory).  All four diagnostic-plot methods share this
+            reader so the file is parsed once per page render rather
+            than four times.
+        """
+        artefact_dir = self._resolve_artefact_dir()
+        if artefact_dir is None:
+            return None
+        csv_path = artefact_dir / "logs" / "epoch_metrics.csv"
+        if not csv_path.exists():
+            return None
+        try:
+            import numpy as np
+
+            columns: dict[str, list] = {}
+            with open(csv_path, "r", newline="") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    for k, v in row.items():
+                        if k is None:
+                            continue
+                        try:
+                            value: float | int = float(v)
+                        except (TypeError, ValueError):
+                            continue
+                        columns.setdefault(k, []).append(value)
+            return {k: np.asarray(v) for k, v in columns.items()}
+        except Exception as e:
+            logger.warning("Failed to read epoch_metrics.csv: %s", e)
+            return None
+
+    def _phase_boundary_epochs(self) -> tuple[int | None, int | None]:
+        """Return ``(phase1_epochs, phase3_start)`` from the live config.
+
+        These get drawn as dashed vertical lines on every diagnostic
+        plot so the user can see when each curriculum phase took over.
+        Returns ``(None, None)`` for non-PINN configs (the
+        SimplifiedFit dataclass doesn't carry these fields).
+        """
+        cfg = self.state.training_config
+        if cfg is None:
+            return None, None
+        return (
+            getattr(cfg, "phase1_epochs", None),
+            getattr(cfg, "phase3_start", None),
+        )
+
+    def _add_phase_reference_lines(self, plot) -> None:
+        """Overlay phase-1/2 and phase-2/3 vertical guides on a plot.
+
+        No-ops cleanly when the boundaries aren't resolvable (e.g.
+        SimplifiedFit run) or when the plot backend doesn't expose
+        :meth:`add_reference_line` — the diagnostic stays readable
+        without them, they're just visual aids.
+        """
+        if not hasattr(plot, "add_reference_line"):
             return
+        p1, p3 = self._phase_boundary_epochs()
+        if p1 is not None:
+            try:
+                plot.add_reference_line(
+                    "v", p1, color="gray", linestyle="--",
+                    alpha=0.5, label="P1/P2",
+                )
+            except Exception:
+                pass
+        if p3 is not None:
+            try:
+                plot.add_reference_line(
+                    "v", p3, color="gray", linestyle=":",
+                    alpha=0.5, label="P2/P3",
+                )
+            except Exception:
+                pass
 
+    def _plot_losses(self) -> None:
+        """Loss curves on a log y-axis: L_data, L_phys, L_jc_direct, L_energy.
+
+        Mirrors the top-left panel of the notebook's convergence
+        figure (cell ``32bd5925``).  Reads the raw (un-normalised)
+        loss columns from ``epoch_metrics.csv`` so the absolute
+        magnitudes are comparable across runs; only positive values
+        are plotted because the log scale otherwise drops them.
+        Phase boundaries are overlaid as vertical reference lines.
+        """
+        plot = self._plots.get("losses")
+        if not plot:
+            return
         plot.clear()
 
-        # Find the CSV — single seed or ensemble median
-        csv_path = self.state.output_dir / "logs" / "epoch_metrics.csv"
-        if not csv_path.exists():
-            # Try ensemble median seed directory
-            result = self.state.training_result
-            if hasattr(result, 'median_seed_index') and hasattr(result, 'seed_results'):
-                median_sr = result.seed_results[result.median_seed_index]
-                csv_path = median_sr.output_dir / "logs" / "epoch_metrics.csv"
-
-        if not csv_path.exists():
+        cols = self._read_epoch_metrics()
+        if cols is None or "epoch" not in cols:
             return
+        epochs = cols["epoch"]
 
         try:
             import numpy as np
-            epochs, l_data, l_phys, l_total = [], [], [], []
-            with open(csv_path, "r", newline="") as f:
-                for row in csv.DictReader(f):
-                    epochs.append(int(row["epoch"]))
-                    l_data.append(float(row["L_data_raw"]))
-                    l_phys.append(float(row["L_phys_raw"]))
-                    l_total.append(float(row["L_total"]))
 
-            epochs_arr = np.asarray(epochs)
-            signals = [
-                SignalSpec(label="L_data", y=np.asarray(l_data), color="#1f77b4"),
-                SignalSpec(label="L_phys", y=np.asarray(l_phys), color="#ff7f0e"),
-                SignalSpec(label="L_total", y=np.asarray(l_total), color="#2ca02c"),
+            loss_specs = [
+                ("L_data_raw",      "L_data (NN)",          "#1f77b4"),
+                ("L_phys_raw",      "L_phys (NN↔JC)",       "#d62728"),
+                ("L_jc_direct_raw", "L_jc_direct (JC→data)", "#ff7f0e"),
+                ("L_phys_off_raw",  "L_phys_off (off-traj)", "#9467bd"),
+                ("L_bound_raw",     "L_bound (soft-wall)",   "#2ca02c"),
             ]
-            plot.plot_traces(multi_signal_specs(signals, default_x=epochs_arr))
-            # Epoch / Loss are not ontology series — set the labels
-            # explicitly after plot_traces.
+            signals: list[SignalSpec] = []
+            for col, label, color in loss_specs:
+                arr = cols.get(col)
+                if arr is None:
+                    continue
+                # Log scale drops zero / negative values silently —
+                # filter to positives so the trace doesn't render as
+                # phantom flatlines along the bottom.
+                mask = arr > 0
+                if not mask.any():
+                    continue
+                signals.append(SignalSpec(
+                    label=label,
+                    x=epochs[mask], y=arr[mask],
+                    color=color, linewidth=0.9,
+                ))
+
+            if not signals:
+                return
+            plot.plot_traces(multi_signal_specs(signals))
+            if hasattr(plot, "set_yscale"):
+                try:
+                    plot.set_yscale("log")
+                except Exception:
+                    pass
+            self._add_phase_reference_lines(plot)
             plot.set_xlabel("Epoch")
-            plot.set_ylabel("Loss")
+            plot.set_ylabel("Loss (log scale)")
+            plot.enable_grid()
             plot.refresh()
         except Exception as e:
-            logger.warning("Failed to plot convergence: %s", e)
+            logger.warning("Failed to plot loss curves: %s", e)
 
-    def _plot_stress_strain(self) -> None:
-        """Plot stress-strain: observed vs NN vs JC per test."""
-        plot = self._plots.get("stress_strain")
-        if not plot or not self.state.output_dir:
+    def _plot_jc_trajectories(self) -> None:
+        """JC parameter trajectories vs epoch — A, B, n, C, m.
+
+        Mirrors the top-right panel of the notebook figure.  The
+        notebook uses a twin-axis layout because A/B (MPa, 100s) and
+        n/C/m (dimensionless, <1) have wildly different scales; the
+        platform plot widgets don't expose a portable twinx API, so
+        we normalise each parameter by its midpoint range — every
+        trace ends up on a comparable y-scale showing relative
+        motion rather than absolute value.  The parameter card up
+        top carries the absolute values for users who need them.
+        """
+        plot = self._plots.get("jc_trajectories")
+        if not plot:
             return
-
         plot.clear()
 
-        # Try to read trajectory predictions
-        traj_path = self.state.output_dir / "surfaces" / "trajectory_predictions.csv"
-        if not traj_path.exists():
-            # Ensemble: try median seed
-            result = self.state.training_result
-            if hasattr(result, 'median_seed_index') and hasattr(result, 'seed_results'):
-                median_sr = result.seed_results[result.median_seed_index]
-                traj_path = median_sr.output_dir / "surfaces" / "trajectory_predictions.csv"
-
-        import numpy as np
-
-        if not traj_path.exists():
-            # Fallback: plot raw data from dataset
-            signals: list[SignalSpec] = []
-            if self.state.dataset:
-                colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd']
-                for i, test in enumerate(self.state.dataset.tests):
-                    signals.append(SignalSpec(
-                        label=test.test_id,
-                        x=np.asarray(test.strain), y=np.asarray(test.stress),
-                        color=colors[i % len(colors)],
-                    ))
-            plot.plot_traces(multi_signal_specs(signals))
-            # True Strain / True Stress (MPa) are not yet ontology
-            # series in the calibration pathway — labels set manually.
-            plot.set_xlabel("True Strain")
-            plot.set_ylabel("True Stress (MPa)")
-            plot.refresh()
+        cols = self._read_epoch_metrics()
+        if cols is None or "epoch" not in cols:
             return
+        epochs = cols["epoch"]
 
         try:
-            # Parse trajectory CSV — grouped by test_id
-            tests_data: dict[str, dict[str, list]] = {}
-            with open(traj_path, "r", newline="") as f:
-                for row in csv.DictReader(f):
-                    tid = row.get("test_id", "unknown")
-                    if tid not in tests_data:
-                        tests_data[tid] = {
-                            "strain": [], "sigma_obs": [], "sigma_nn": [], "sigma_jc": [],
-                        }
-                    tests_data[tid]["strain"].append(float(row["strain"]))
-                    tests_data[tid]["sigma_obs"].append(float(row["sigma_obs"]))
-                    tests_data[tid]["sigma_nn"].append(float(row["sigma_nn"]))
-                    tests_data[tid]["sigma_jc"].append(float(row["sigma_jc"]))
+            import numpy as np
 
-            colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd']
-            signals = []
-            for i, (tid, data) in enumerate(tests_data.items()):
-                color = colors[i % len(colors)]
-                strain = np.asarray(data["strain"])
+            param_colors = {
+                "A": "#1f77b4", "B": "#d62728", "n": "#2ca02c",
+                "C": "#9467bd", "m": "#000000",
+            }
+            signals: list[SignalSpec] = []
+            for name, color in param_colors.items():
+                arr = cols.get(name)
+                if arr is None or len(arr) == 0:
+                    continue
+                # Normalise so all five fit on one axis; mean ≈ 1.
+                mid = np.median(np.abs(arr)) or 1.0
                 signals.append(SignalSpec(
-                    label=f"{tid} (obs)", x=strain,
-                    y=np.asarray(data["sigma_obs"]), color=color, linestyle="-",
-                ))
-                signals.append(SignalSpec(
-                    label=f"{tid} (NN)", x=strain,
-                    y=np.asarray(data["sigma_nn"]), color=color, linestyle="--",
-                ))
-                signals.append(SignalSpec(
-                    label=f"{tid} (JC)", x=strain,
-                    y=np.asarray(data["sigma_jc"]), color=color, linestyle=":",
+                    label=name,
+                    x=epochs, y=arr / mid,
+                    color=color, linewidth=0.9,
                 ))
 
+            if not signals:
+                return
             plot.plot_traces(multi_signal_specs(signals))
-            plot.set_xlabel("True Strain")
-            plot.set_ylabel("True Stress (MPa)")
+            self._add_phase_reference_lines(plot)
+            plot.set_xlabel("Epoch")
+            plot.set_ylabel("Parameter / median (normalised)")
+            plot.enable_grid()
             plot.refresh()
         except Exception as e:
-            logger.warning("Failed to plot stress-strain: %s", e)
+            logger.warning("Failed to plot JC trajectories: %s", e)
+
+    def _plot_rmse_tracking(self) -> None:
+        """RMSE tracking for all four stress-domain losses.
+
+        Mirrors the bottom-left panel of the notebook figure.  Shows
+        RMSE_NN (data fit), RMSE_JC (JC-only fit), RMSE_PHYS
+        (on-trajectory physics), and RMSE_PHYS_OFF (off-trajectory
+        physics) on a linear y-axis in MPa.  Zero-valued curves
+        (typical for off-trajectory loss in phase 1) are dropped so
+        the y-axis isn't crushed by the eventual large values.
+        """
+        plot = self._plots.get("rmse_tracking")
+        if not plot:
+            return
+        plot.clear()
+
+        cols = self._read_epoch_metrics()
+        if cols is None or "epoch" not in cols:
+            return
+        epochs = cols["epoch"]
+
+        try:
+            import numpy as np
+
+            rmse_specs = [
+                ("RMSE_NN",       "RMSE_NN",   "#1f77b4"),
+                ("RMSE_JC",       "RMSE_JC",   "#ff7f0e"),
+                ("RMSE_PHYS",     "RMSE_PHYS", "#d62728"),
+                ("RMSE_PHYS_OFF", "RMSE_OFF",  "#9467bd"),
+            ]
+            signals: list[SignalSpec] = []
+            for col, label, color in rmse_specs:
+                arr = cols.get(col)
+                if arr is None:
+                    continue
+                mask = arr > 0
+                if not mask.any():
+                    continue
+                signals.append(SignalSpec(
+                    label=label,
+                    x=epochs[mask], y=arr[mask],
+                    color=color, linewidth=0.9,
+                ))
+
+            if not signals:
+                return
+            plot.plot_traces(multi_signal_specs(signals))
+            self._add_phase_reference_lines(plot)
+            plot.set_xlabel("Epoch")
+            plot.set_ylabel("RMSE (MPa)")
+            plot.enable_grid()
+            plot.refresh()
+        except Exception as e:
+            logger.warning("Failed to plot RMSE tracking: %s", e)
+
+    def _plot_parameter_position(self) -> None:
+        """Parameter position in their sigmoid bounds, with the soft-wall corridor.
+
+        Mirrors the bottom-right panel of the notebook figure.  Each
+        JC parameter is constrained between fixed bounds by a sigmoid
+        over the raw ``delta_i`` value; this plot shows
+        ``sigmoid(delta_i) ∈ [0, 1]`` against epoch so the user can
+        see whether any parameter is saturating against its bound.
+        The two horizontal dashed lines mark the configured
+        sigmoid-corridor — values outside the band trigger the
+        prior-dominated identifiability flag.
+        """
+        plot = self._plots.get("param_position")
+        if not plot:
+            return
+        plot.clear()
+
+        cols = self._read_epoch_metrics()
+        if cols is None or "epoch" not in cols:
+            return
+        epochs = cols["epoch"]
+
+        try:
+            import numpy as np
+
+            param_specs = [
+                ("delta_0", "A", "#1f77b4"),
+                ("delta_1", "B", "#d62728"),
+                ("delta_2", "n", "#2ca02c"),
+                ("delta_3", "C", "#9467bd"),
+                ("delta_4", "m", "#000000"),
+            ]
+            signals: list[SignalSpec] = []
+            for col, label, color in param_specs:
+                arr = cols.get(col)
+                if arr is None:
+                    continue
+                # σ(δ) = 1 / (1 + e^{-δ}); maps the unconstrained
+                # raw parameter to the [0, 1] bound fraction the
+                # trainer's soft-wall penalty acts on.
+                sig = 1.0 / (1.0 + np.exp(-arr))
+                signals.append(SignalSpec(
+                    label=label,
+                    x=epochs, y=sig,
+                    color=color, linewidth=0.9,
+                ))
+
+            if not signals:
+                return
+            plot.plot_traces(multi_signal_specs(signals))
+
+            cfg = self.state.training_config
+            corridor = getattr(cfg, "sigmoid_corridor", None) if cfg else None
+            if corridor and hasattr(plot, "add_reference_line"):
+                lo, hi = corridor
+                try:
+                    plot.add_reference_line(
+                        "h", lo, color="orange", linestyle="--",
+                        alpha=0.6, label=f"Corridor [{lo:.2f}, {hi:.2f}]",
+                    )
+                    plot.add_reference_line(
+                        "h", hi, color="orange", linestyle="--", alpha=0.6,
+                    )
+                except Exception:
+                    pass
+
+            self._add_phase_reference_lines(plot)
+            plot.set_xlabel("Epoch")
+            plot.set_ylabel("σ(δ) — bound fraction")
+            plot.enable_grid()
+            plot.refresh()
+        except Exception as e:
+            logger.warning("Failed to plot parameter position: %s", e)
 
     def _on_save_card(self) -> None:
         """Promote the staged training output to ``user_data/calibration/``.
@@ -409,7 +706,14 @@ class EvaluationPage(BaseWizardPage):
         return True
 
     def _clear_display(self) -> None:
-        """Reset all displays."""
+        """Reset all displays.
+
+        Per-test table reset no longer happens here — it lives on
+        :class:`ModelAssessorPage`.  Param card, summary labels,
+        identifiability marker, and the four diagnostic plots all
+        clear in lockstep so a stale view doesn't linger when the
+        page reopens after a new training run.
+        """
         if self._param_table:
             for row in range(5):
                 for col in range(1, self._param_table.columnCount()):
@@ -418,8 +722,6 @@ class EvaluationPage(BaseWizardPage):
             self._ident_label.setText("")
         for label in self._summary_labels.values():
             label.setText("—")
-        if self._assessment_table:
-            self._assessment_table.setRowCount(0)
         for plot in self._plots.values():
             if plot:
                 plot.clear()
