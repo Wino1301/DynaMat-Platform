@@ -67,6 +67,7 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 - `dynamat.gui.widgets.base.base_wizard_page.BaseWizardPage` — page scaffolding (layout helpers, plot factory, status bar, lifecycle template).
 - `dynamat.gui.widgets.builders.customizable_form_builder.CustomizableFormBuilder` — auto-builds the three ontology-driven forms (CalibrationConfig + PINNHyperparameterConfig + SimplifiedFitHyperparameterConfig).
 - `dynamat.gui.widgets.analysis.shared.gates.{MetricGateWidget, AssessmentGateWidget}` — DQV gate widgets used on Page 1.
+- `dynamat.gui.widgets.plotting.ColormapLegend` — rate-coded colormap strip stacked under each of Page 2's three preview tabs (no portable colorbar API across the matplotlib/plotly backends, so the encoding lives in a Qt-native sibling widget).
 
 **Downstream consumers**:
 - `dynamat.gui.main_window._show_calibration_activity` — instantiates the wizard when the user clicks the toolbar's Calibration action.

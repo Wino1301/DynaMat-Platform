@@ -34,6 +34,7 @@ Side primitives:
 - `PlotSettingsDialog` — runtime editor for `PlottingConfig`
 - `SeriesMetadataResolver` — `dyn:`SeriesType`` URI → axis label / legend / unit symbol
 - `DataSeriesWidget` — URI-keyed numpy storage container (no UI)
+- `ColormapLegend` — horizontal matplotlib-colormap strip widget with min/max value labels; companion to plots whose traces are rate-coded by a scalar quantity (backend-agnostic — the underlying plot widgets have no portable colorbar API across matplotlib/plotly)
 
 Re-exported through `dynamat.gui.widgets.plotting` directly (the parent `widgets/__init__.py` exposes the `plotting` submodule). The legacy `widgets.base` no longer re-exports plotting symbols — that surface is the post-Phase-3 clean-slate location.
 
@@ -145,6 +146,24 @@ plot.apply_config(cfg.replace(line_width=2.5))
 
 # Or open the runtime editor dialog
 plot.open_settings_dialog()
+```
+
+Companion colormap legend (stack under a rate-coded plot when the
+backend's native colorbar is unavailable or you want a Qt-native
+strip):
+
+```python
+from dynamat.gui.widgets.plotting import ColormapLegend
+
+legend = ColormapLegend(
+    cmap_name="plasma",
+    quantity_label="Strain rate (/s)",
+    value_format="{:.0f}",
+    caption="Gray = excluded · Color = used",    # optional leading text
+)
+container_layout.addWidget(plot)
+container_layout.addWidget(legend)
+legend.set_range(50.0, 8000.0)   # called once data lands
 ```
 
 Backend probing:

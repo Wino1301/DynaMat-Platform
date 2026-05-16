@@ -9,7 +9,7 @@ Each page corresponds to one stage of the user-facing workflow. The four-page sp
 | Page | File | Stage |
 |---|---|---|
 | 1 — DQV Setup | `dqv_setup_page.py` | Material + manufacturing filter, DQV metric gates, assessment label gates, JC bounds preview, CalibrationConfig form. **No data loading yet.** |
-| 2 — Dataset Exploration | `dataset_exploration_page.py` | Load Data button using Page 1's gates, manifest table, stress-strain overlay. Back navigation preserves Page 1's gate config. |
+| 2 — Dataset Exploration | `dataset_exploration_page.py` | Horizontal split: Load Data button + manifest table on the left (scrollable both axes), three preview tabs on the right — Stress-Strain by Strain Rate, Adiabatic Heating Coverage, Loading Windows (excluded segments greyed). Each tab carries a `ColormapLegend` so the rate-encoding is shown as a labelled gradient strip rather than crammed into the plot title. Back navigation preserves Page 1's gate config. |
 | 3 — Training Configuration | `training_config_page.py` | Method selector (PINN / SimplifiedFit), hyperparameter form auto-built from the ontology, ensemble toggle, live progress via CSV poll. |
 | 4 — Evaluation | `evaluation_page.py` | Parameter card (values + SE + identifiability), per-test metrics table, visualization tabs, Save button delegating to the unified writer helper. |
 

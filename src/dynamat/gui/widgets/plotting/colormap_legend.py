@@ -1,0 +1,144 @@
+"""Reusable colormap-legend widget for rate-coded plots.
+
+Role
+----
+Renders a horizontal matplotlib-colormap gradient strip flanked by
+minimum / maximum value labels and a quantity label.  Intended as the
+companion to a plot whose traces are coloured by a scalar quantity
+(strain rate, temperature, peak stress, …) — the legend communicates
+the colormap encoding without occupying space inside the plot itself
+and without depending on backend-specific colorbar support.
+
+The widget is consumed by the dataset-exploration page of the
+strength-model calibration wizard today; the SHPB analysis pages and
+future preview screens can reuse it as soon as they introduce
+rate-coded overlays.
+
+Public API
+----------
+- :class:`ColormapLegend`
+"""
+
+from __future__ import annotations
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QImage, QPixmap
+from PyQt6.QtWidgets import (
+    QHBoxLayout, QLabel, QSizePolicy, QWidget,
+)
+
+
+class ColormapLegend(QWidget):
+    """Horizontal colormap strip with min/max value labels.
+
+    Parameters
+    ----------
+    cmap_name : str, default ``"plasma"``
+        Name of a matplotlib colormap (anything resolvable through
+        :mod:`matplotlib.colormaps`).  Used to pre-render the gradient
+        pixmap at construction time.
+    quantity_label : str, default ``"Value"``
+        Short noun + unit shown to the left of the strip, e.g.
+        ``"Strain rate (/s)"`` or ``"Temperature (K)"``.  Set to an
+        empty string to suppress the label.
+    value_format : str, default ``"{:.0f}"``
+        Python format string applied to the min / max endpoint values
+        in :meth:`set_range`.  Override when the quantity needs
+        decimals (``"{:.2f}"``) or scientific notation (``"{:.2e}"``).
+    caption : str or None, optional
+        Optional leading caption rendered before the quantity label
+        (typeset gray + italic).  Useful when the colormap is part of a
+        larger encoding story, e.g.
+        ``"Gray = excluded · Color = used for training"``.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    GRADIENT_WIDTH : int
+        Source-pixmap width in pixels (the strip itself stretches with
+        the parent layout via ``setScaledContents``).
+    GRADIENT_HEIGHT : int
+        Source-pixmap height in pixels.
+
+    Examples
+    --------
+    >>> legend = ColormapLegend(                                # doctest: +SKIP
+    ...     cmap_name="plasma",
+    ...     quantity_label="Strain rate (/s)",
+    ... )
+    >>> layout.addWidget(legend)                                # doctest: +SKIP
+    >>> legend.set_range(50.0, 8000.0)                          # doctest: +SKIP
+    """
+
+    GRADIENT_WIDTH = 200
+    GRADIENT_HEIGHT = 14
+
+    def __init__(
+        self,
+        cmap_name: str = "plasma",
+        quantity_label: str = "Value",
+        value_format: str = "{:.0f}",
+        caption: str | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._value_format = value_format
+
+        self._min_label = QLabel("—")
+        self._max_label = QLabel("—")
+        self._strip = QLabel()
+        self._strip.setFixedHeight(self.GRADIENT_HEIGHT)
+        self._strip.setMinimumWidth(120)
+        self._strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._strip.setPixmap(self._make_gradient_pixmap(cmap_name))
+        self._strip.setScaledContents(True)
+        self._strip.setStyleSheet("border: 1px solid #999;")
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(6)
+        if caption:
+            cap = QLabel(caption)
+            cap.setStyleSheet("color: gray; font-style: italic;")
+            layout.addWidget(cap)
+        if quantity_label:
+            layout.addWidget(QLabel(f"{quantity_label}:"))
+        layout.addWidget(self._min_label)
+        layout.addWidget(self._strip, stretch=1)
+        layout.addWidget(self._max_label)
+
+    @classmethod
+    def _make_gradient_pixmap(cls, cmap_name: str) -> QPixmap:
+        """Build a horizontal gradient pixmap from a matplotlib colormap.
+
+        Sampled at integer pixel positions across the source width;
+        ``setScaledContents`` on the host label stretches the result to
+        fit the available width.  Called once per instance — caching
+        per colormap-name is not implemented because the build cost is
+        negligible (a few hundred ``setPixel`` calls).
+        """
+        from matplotlib import colormaps
+
+        cmap = colormaps[cmap_name]
+        w, h = cls.GRADIENT_WIDTH, cls.GRADIENT_HEIGHT
+        img = QImage(w, h, QImage.Format.Format_RGB32)
+        for x in range(w):
+            t = x / max(w - 1, 1)
+            r, g, b, _ = cmap(t)
+            rgb = QColor.fromRgbF(r, g, b).rgb()
+            for y in range(h):
+                img.setPixel(x, y, rgb)
+        return QPixmap.fromImage(img)
+
+    def set_range(self, v_min: float, v_max: float) -> None:
+        """Update the labelled colormap endpoints.
+
+        Both endpoints are formatted through ``value_format`` from the
+        constructor.  Equal endpoints render the same value twice
+        rather than collapsing the strip — callers handle the
+        "all-equal" colormap case (typically by mapping every trace to
+        the colormap's midpoint).
+        """
+        self._min_label.setText(self._value_format.format(v_min))
+        self._max_label.setText(self._value_format.format(v_max))

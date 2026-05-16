@@ -6,8 +6,10 @@ One page per wizard stage:
 
 - :mod:`.dqv_setup_page` — Page 1: material + manufacturing filter,
   DQV gates, JC bounds preview, CalibrationConfig form.
-- :mod:`.dataset_exploration_page` — Page 2: load tests under the
-  gates, manifest preview, stress-strain overlay.
+- :mod:`.dataset_exploration_page` — Page 2: split layout — Load Data
+  + manifest table on the left, three preview tabs on the right
+  (Stress-Strain by Strain Rate, Adiabatic Heating Coverage, Loading
+  Windows), each accompanied by a colormap-legend strip.
 - :mod:`.training_config_page` — Page 3: method selector,
   hyperparameter form (PINN or SimplifiedFit), ensemble toggle,
   live training progress.

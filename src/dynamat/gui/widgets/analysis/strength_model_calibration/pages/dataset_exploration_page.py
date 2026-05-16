@@ -3,9 +3,13 @@
 Page 2 of the JC-PINN Calibration Wizard.  Consumes the filter +
 gate state populated by :class:`DQVSetupPage`, calls the data-loader
 worker, and renders the loaded :class:`CalibrationDataset` as a
-manifest table + stress-strain overlay.  Going Back to Page 1
-preserves all gate / filter selections; clicking Load Data re-runs
-the loader with whatever Page 1 currently holds.
+horizontal split: Load Data + manifest table on the left, three
+preview tabs on the right (Stress-Strain by Strain Rate, Adiabatic
+Heating Coverage, Loading Windows).  Each preview tab carries a
+:class:`~dynamat.gui.widgets.plotting.ColormapLegend` strip so the
+rate-encoding is visible without inflating the plot title.  Going
+Back to Page 1 preserves all gate / filter selections; clicking Load
+Data re-runs the loader with whatever Page 1 currently holds.
 
 Reads from :class:`CalibrationState`:
 
@@ -24,11 +28,12 @@ import logging
 from PyQt6.QtWidgets import (
     QVBoxLayout, QLabel, QPushButton,
     QTableWidget, QTableWidgetItem,
-    QAbstractItemView,
+    QAbstractItemView, QSplitter, QWidget, QTabWidget,
 )
 from PyQt6.QtCore import Qt
 
 from ....base.base_wizard_page import BaseWizardPage
+from ....plotting import ColormapLegend
 from ..constants import DYN_NS
 from ..workers.data_loader_worker import DataLoaderWorker
 
@@ -56,24 +61,41 @@ class DatasetExplorationPage(BaseWizardPage):
         self._manifest_table: QTableWidget | None = None
         self._summary_label: QLabel | None = None
         self._gate_summary_label: QLabel | None = None
-        self._plot = None
+        # Three preview plots keyed by purpose; populated by
+        # :meth:`_render_plots` once a dataset loads.
+        self._plots: dict = {}
+        # Companion :class:`ColormapLegend` for each rate-coded plot —
+        # keyed by the same name as ``self._plots``.
+        self._legends: dict = {}
         self._worker: DataLoaderWorker | None = None
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
+
+        # Horizontal split: data controls + manifest on the left,
+        # stress-strain plot on the right.  The plot benefits from the
+        # wider half of the pane; the manifest scrolls in both axes once
+        # populated.  User can drag the splitter to rebalance.
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        layout.addWidget(splitter, stretch=1)
+
+        # ── Left pane: gate summary + load button + manifest table ──
+        left_pane = QWidget()
+        lp = QVBoxLayout(left_pane)
+        lp.setContentsMargins(0, 0, 0, 0)
 
         # Gate summary header (read-only echo of Page 1's settings so
         # the user can see what's about to be applied before clicking Load)
         self._gate_summary_label = QLabel("No gates configured yet")
         self._gate_summary_label.setStyleSheet("color: gray; font-style: italic;")
         self._gate_summary_label.setWordWrap(True)
-        layout.addWidget(self._gate_summary_label)
+        lp.addWidget(self._gate_summary_label)
 
         # Load button
         self._load_btn = QPushButton("Load Data")
         self._load_btn.setToolTip("Load tests matching the gates from the previous page.")
         self._load_btn.clicked.connect(self._on_load_data)
-        layout.addWidget(self._load_btn)
+        lp.addWidget(self._load_btn)
 
         # Test manifest
         table_group = self._create_group_box("Discovered Tests")
@@ -83,21 +105,62 @@ class DatasetExplorationPage(BaseWizardPage):
         self._manifest_table.setHorizontalHeaderLabels([
             "Test ID", "Specimen", "Strain Rate", "FBC", "Included", "Reason",
         ])
-        self._manifest_table.horizontalHeader().setStretchLastSection(True)
+        # Let columns keep their natural width so the horizontal
+        # scrollbar appears when the total exceeds the pane width —
+        # otherwise the last column stretches to fill and long IDs get
+        # truncated rather than scrollable.
+        self._manifest_table.horizontalHeader().setStretchLastSection(False)
+        self._manifest_table.setHorizontalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self._manifest_table.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self._manifest_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._manifest_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._manifest_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._manifest_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        tg.addWidget(self._manifest_table)
+        tg.addWidget(self._manifest_table, stretch=1)
 
         self._summary_label = QLabel("No data loaded")
         self._summary_label.setStyleSheet("color: gray;")
         tg.addWidget(self._summary_label)
-        layout.addWidget(table_group)
+        lp.addWidget(table_group, stretch=1)
 
-        # Stress-strain preview
-        plot_group = self._create_group_box("Stress-Strain Preview")
-        pg = QVBoxLayout(plot_group)
-        self._plot = self._create_plot(layout=pg, label="Stress-Strain")
-        layout.addWidget(plot_group)
+        splitter.addWidget(left_pane)
+
+        # ── Right pane: three preview plots in a tab widget ──
+        right_pane = QWidget()
+        rp = QVBoxLayout(right_pane)
+        rp.setContentsMargins(0, 0, 0, 0)
+
+        plot_tabs = QTabWidget()
+        # Each tab is a QWidget that stacks the plot on top of a
+        # :class:`ColormapLegend` (or a captioned one for tab 3 that
+        # also explains the gray/coloured encoding).  Putting the
+        # colormap in a legend widget — instead of in the plot title —
+        # keeps the titles short and gives the user a visible colour
+        # reference.
+        self._plots["stress_strain"], self._legends["stress_strain"] = self._add_plot_tab(
+            plot_tabs, "Stress-Strain (rate)",
+        )
+        self._plots["adiabatic"], self._legends["adiabatic"] = self._add_plot_tab(
+            plot_tabs, "Adiabatic Heating",
+        )
+        self._plots["loading_windows"], self._legends["loading_windows"] = self._add_plot_tab(
+            plot_tabs, "Loading Windows",
+            caption="Gray = excluded · Color = used for training",
+        )
+        rp.addWidget(plot_tabs, stretch=1)
+
+        splitter.addWidget(right_pane)
+
+        # Default split: roughly 40 % manifest / 60 % plot.  setSizes
+        # is the initial geometry; setStretchFactor governs how extra
+        # space is distributed when the parent grows.
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([400, 600])
 
         self._add_status_area()
 
@@ -204,29 +267,159 @@ class DatasetExplorationPage(BaseWizardPage):
         )
         self._summary_label.setStyleSheet("color: green;" if n_included > 0 else "color: red;")
 
-        self._plot_stress_strain(dataset)
+        self._render_plots(dataset)
 
-    def _plot_stress_strain(self, dataset) -> None:
-        """Plot stress-strain curves for all included tests."""
-        if not self._plot:
+    def _add_plot_tab(
+        self,
+        tabs: QTabWidget,
+        name: str,
+        caption: str | None = None,
+    ) -> tuple:
+        """Build a tab containing a plot stacked on top of a colormap legend.
+
+        Parameters
+        ----------
+        tabs : QTabWidget
+            Parent tab widget the new tab is added to.
+        name : str
+            Tab label.
+        caption : str or None, optional
+            Optional leading caption rendered to the left of the
+            strain-rate colormap strip (used on the Loading Windows
+            tab to label the gray/colored encoding).
+
+        Returns
+        -------
+        tuple
+            ``(plot_widget, legend_widget)`` — both stored on
+            :attr:`_plots` and :attr:`_legends` by the caller.
+        """
+        container = QWidget()
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(2, 2, 2, 2)
+        container_layout.setSpacing(4)
+        plot = self._create_plot(layout=container_layout, label=name)
+        legend = ColormapLegend(
+            cmap_name="plasma",
+            quantity_label="Strain rate (/s)",
+            value_format="{:.0f}",
+            caption=caption,
+            parent=container,
+        )
+        container_layout.addWidget(legend)
+        tabs.addTab(container, name)
+        return plot, legend
+
+    @staticmethod
+    def _rate_colors(rates: list[float]) -> list[str]:
+        """Map a list of strain rates to plasma-colormap hex colours.
+
+        Uses ``matplotlib.colormaps['plasma']`` (matplotlib is already a
+        hard dependency for the GUI).  When all rates are equal the
+        helper returns the colormap's midpoint for every test rather
+        than dividing by zero.
+        """
+        import numpy as np
+        from matplotlib import colormaps
+        from matplotlib.colors import to_hex
+
+        if not rates:
+            return []
+        cmap = colormaps['plasma']
+        r_min, r_max = float(min(rates)), float(max(rates))
+        span = r_max - r_min
+        if span < 1e-10:
+            return [to_hex(cmap(0.5))] * len(rates)
+        return [to_hex(cmap((float(r) - r_min) / span)) for r in rates]
+
+    def _render_plots(self, dataset) -> None:
+        """Populate the three preview tabs from a loaded dataset."""
+        import numpy as np
+
+        tests = dataset.tests
+        for plot in self._plots.values():
+            if plot:
+                plot.clear()
+        if not tests:
             return
 
-        self._plot.clear()
-        colors = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
-                  '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf']
+        mean_rates = [float(np.mean(np.abs(t.strain_rate))) for t in tests]
+        colors = self._rate_colors(mean_rates)
+        r_min, r_max = min(mean_rates), max(mean_rates)
 
-        for i, test in enumerate(dataset.tests):
-            color = colors[i % len(colors)]
-            self._plot.add_trace(
-                test.strain, test.stress,
-                label=test.test_id,
-                color=color,
-            )
+        # Update colormap legend endpoints — all three tabs use the
+        # same strain-rate encoding so the same range applies.
+        for legend in self._legends.values():
+            if legend is not None:
+                legend.set_range(r_min, r_max)
 
-        self._plot.set_xlabel("True Strain")
-        self._plot.set_ylabel("True Stress (MPa)")
-        self._plot.enable_grid()
-        self._plot.refresh()
+        # 1. Stress-Strain by Strain Rate
+        p1 = self._plots.get("stress_strain")
+        if p1:
+            for test, c in zip(tests, colors):
+                p1.add_trace(
+                    test.strain, test.stress,
+                    label=test.test_id, color=c,
+                    linewidth=1.2, alpha=0.85,
+                )
+            p1.set_xlabel("True Strain")
+            p1.set_ylabel("True Stress (MPa)")
+            p1.set_title("Stress-Strain by Strain Rate")
+            p1.enable_grid()
+            p1.refresh()
+
+        # 2. Adiabatic Heating Coverage (T* vs strain)
+        p2 = self._plots.get("adiabatic")
+        if p2:
+            for test, c in zip(tests, colors):
+                if getattr(test, "T_star", None) is None:
+                    continue
+                p2.add_trace(
+                    test.strain, test.T_star,
+                    label=test.test_id, color=c,
+                    linewidth=1.0, alpha=0.85,
+                )
+            p2.set_xlabel("True Strain")
+            p2.set_ylabel("T* (homologous temperature)")
+            p2.set_title("Adiabatic Heating Coverage")
+            p2.enable_grid()
+            p2.refresh()
+
+        # 3. Loading Windows — gray/coloured legend lives in the
+        # :class:`ColormapLegend` caption beneath the plot.
+        p3 = self._plots.get("loading_windows")
+        if p3:
+            for test, c in zip(tests, colors):
+                strain = test.strain
+                stress = test.stress
+                n = len(stress)
+                i_s = max(int(getattr(test, "loading_start", 0)), 0)
+                i_e = min(int(getattr(test, "loading_end", n - 1)), n - 1)
+
+                # Excluded preamble + tail in gray (drawn first so the
+                # loading window slice paints on top)
+                if i_s > 0:
+                    p3.add_trace(
+                        strain[: i_s + 1], stress[: i_s + 1],
+                        color="lightgrey", linewidth=0.8, alpha=0.6,
+                    )
+                if i_e < n - 1:
+                    p3.add_trace(
+                        strain[i_e:], stress[i_e:],
+                        color="lightgrey", linewidth=0.8, alpha=0.6,
+                    )
+
+                # Loading-window slice in the rate-mapped colour
+                p3.add_trace(
+                    strain[i_s : i_e + 1], stress[i_s : i_e + 1],
+                    label=test.test_id, color=c,
+                    linewidth=1.3, alpha=0.9,
+                )
+            p3.set_xlabel("True Strain")
+            p3.set_ylabel("True Stress (MPa)")
+            p3.set_title("Loading Windows")
+            p3.enable_grid()
+            p3.refresh()
 
     def _clear_display(self) -> None:
         """Reset display when the wizard restarts."""
@@ -235,8 +428,9 @@ class DatasetExplorationPage(BaseWizardPage):
         if self._summary_label:
             self._summary_label.setText("No data loaded")
             self._summary_label.setStyleSheet("color: gray;")
-        if self._plot:
-            self._plot.clear()
+        for plot in self._plots.values():
+            if plot:
+                plot.clear()
 
     def validatePage(self) -> bool:
         """Require dataset loaded + at least one included test before advancing."""

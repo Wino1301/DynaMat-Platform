@@ -50,6 +50,7 @@ Related Modules
 """
 
 from .base_plot_widget import BasePlotWidget
+from .colormap_legend import ColormapLegend
 from .data_series_widget import DataSeriesWidget
 from .matplotlib_plot_widget import DataSeriesPlotWidget, MatplotlibPlotWidget
 from .plot_settings_dialog import PlotSettingsDialog
@@ -83,4 +84,5 @@ __all__ = [
     "SeriesMetadataResolver",
     "DataSeriesWidget",
     "TraceSpec",
+    "ColormapLegend",
 ]

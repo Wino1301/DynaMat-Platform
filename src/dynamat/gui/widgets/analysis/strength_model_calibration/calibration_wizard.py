@@ -3,8 +3,9 @@
 A 4-page QWizard following the SHPB Analysis Wizard pattern:
   1. DQV Setup — material, manufacturing filter, DQV gates, JC bounds preview,
      CalibrationConfig form (loader data-window knobs).
-  2. Dataset Exploration — load tests under the gates, manifest preview,
-     stress-strain overlay.
+  2. Dataset Exploration — split layout (Load + manifest on the left,
+     three rate-coded preview tabs on the right: Stress-Strain,
+     Adiabatic Heating, Loading Windows).
   3. Training Configuration — method (PINN or SimplifiedFit), hyperparameters,
      ensemble toggle, live progress.
   4. Evaluation — parameter card, per-test metrics, visualizations, export.
@@ -34,7 +35,8 @@ class CalibrationWizard(QWizard):
 
     Workflow:
     1. DQV Setup: choose material, set DQV gates, fill CalibrationConfig form
-    2. Dataset Exploration: load tests, inspect manifest, preview stress-strain
+    2. Dataset Exploration: load tests, inspect manifest, preview three rate-coded tabs
+       (stress-strain, adiabatic heating, loading windows)
     3. Training Configuration: select method, set hyperparameters, run training
     4. Evaluation: view fitted parameters, assessment metrics, export TTL/JSON
 
