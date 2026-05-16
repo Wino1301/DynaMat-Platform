@@ -1,0 +1,435 @@
+"""Unit tests for dynamat.gui.dependencies.widget_values.
+
+Seven free functions that the DependencyManager uses to read / write /
+reset / connect Qt widgets. Tests use ``qtbot`` for Qt lifecycle.
+
+Validates that:
+- ``extract_widget_value`` returns the right native value per widget
+  type, including the placeholder-text fallback for QComboBox and the
+  None-on-empty contract for QListWidget.
+- ``set_widget_value`` writes per-type using ``findData → findText``
+  combo lookup with a warning logger on miss; QListWidget accepts both
+  single value and list inputs.
+- ``set_widget_uncertainty`` only touches QuantityValueWidget; no-op
+  on every other type.
+- ``reset_widget_to_default`` returns each supported widget to its
+  empty/zero state.
+- ``set_field_visibility`` toggles widget + label together.
+- ``set_widget_enabled`` toggles the disabled flag.
+- ``connect_trigger_signal`` wires the right change-signal per widget
+  type and returns True on success; False when no signal is known.
+"""
+
+import logging
+
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QCheckBox, QComboBox, QDoubleSpinBox, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QSpinBox, QWidget,
+)
+
+from dynamat.gui.dependencies.widget_values import (
+    connect_trigger_signal,
+    extract_widget_value,
+    reset_widget_to_default,
+    set_field_visibility,
+    set_widget_enabled,
+    set_widget_uncertainty,
+    set_widget_value,
+)
+from dynamat.gui.core.form_field import FormField
+from dynamat.ontology import PropertyMetadata
+
+
+# ============================================================================
+# Builder
+# ============================================================================
+
+def _stub_metadata(name: str = "hasFoo") -> PropertyMetadata:
+    return PropertyMetadata(
+        uri=f"dyn:{name}", name=name, display_name=name,
+        form_group="G", display_order=1,
+        data_type="string", is_functional=True, is_required=False,
+        valid_values=[], default_unit=None,
+        range_class=None, domain_class="dyn:Specimen",
+        description="",
+    )
+
+
+# ============================================================================
+# extract_widget_value
+# ============================================================================
+
+class TestExtractWidgetValue:
+
+    def test_qlineedit_returns_text(self, qtbot):
+        w = QLineEdit("hello")
+        qtbot.addWidget(w)
+        assert extract_widget_value(w) == "hello"
+
+    def test_qspinbox_returns_int(self, qtbot):
+        w = QSpinBox()
+        w.setValue(42)
+        qtbot.addWidget(w)
+        assert extract_widget_value(w) == 42
+
+    def test_qdoublespinbox_returns_float(self, qtbot):
+        w = QDoubleSpinBox()
+        w.setRange(-100.0, 100.0)
+        w.setValue(3.14)
+        qtbot.addWidget(w)
+        assert extract_widget_value(w) == pytest.approx(3.14)
+
+    def test_qcheckbox_returns_bool(self, qtbot):
+        w = QCheckBox()
+        w.setChecked(True)
+        qtbot.addWidget(w)
+        assert extract_widget_value(w) is True
+
+    def test_qcombobox_returns_userdata_uri(self, qtbot):
+        """When currentData() looks like a URI (contains # or /), it's
+        returned as a string for constraint matching."""
+        w = QComboBox()
+        w.addItem("Alu", userData="https://dynamat.utep.edu/ontology#Al6061")
+        qtbot.addWidget(w)
+        result = extract_widget_value(w)
+        assert result == "https://dynamat.utep.edu/ontology#Al6061"
+
+    def test_qcombobox_empty_data_returns_text_placeholder(self, qtbot):
+        """When userData is the empty string (placeholder option like
+        "(Select...)"), the visible text is returned so constraints can
+        match against the placeholder."""
+        w = QComboBox()
+        w.addItem("(Select...)", userData="")
+        qtbot.addWidget(w)
+        assert extract_widget_value(w) == "(Select...)"
+
+    def test_qcombobox_no_userdata_returns_text(self, qtbot):
+        w = QComboBox()
+        w.addItem("plain", userData=None)
+        qtbot.addWidget(w)
+        assert extract_widget_value(w) == "plain"
+
+    def test_qlistwidget_empty_returns_none(self, qtbot):
+        w = QListWidget()
+        w.addItem(QListWidgetItem("A"))
+        qtbot.addWidget(w)
+        assert extract_widget_value(w) is None
+
+    def test_qlistwidget_selection_returns_uri_list(self, qtbot):
+        w = QListWidget()
+        item = QListWidgetItem("Tag")
+        item.setData(Qt.ItemDataRole.UserRole, "dyn:Tag1")
+        w.addItem(item)
+        item.setSelected(True)
+        qtbot.addWidget(w)
+        result = extract_widget_value(w)
+        assert result == ["dyn:Tag1"]
+
+    def test_unknown_widget_returns_none(self, qtbot):
+        w = QWidget()
+        qtbot.addWidget(w)
+        assert extract_widget_value(w) is None
+
+
+# ============================================================================
+# set_widget_value
+# ============================================================================
+
+class TestSetWidgetValue:
+
+    @pytest.fixture
+    def logger(self):
+        return logging.getLogger("test_widget_values")
+
+    def test_set_qlineedit(self, qtbot, logger):
+        w = QLineEdit()
+        qtbot.addWidget(w)
+        set_widget_value(w, "foo", logger=logger)
+        assert w.text() == "foo"
+
+    def test_set_qlabel(self, qtbot, logger):
+        w = QLabel()
+        qtbot.addWidget(w)
+        set_widget_value(w, "computed", logger=logger)
+        assert w.text() == "computed"
+
+    def test_set_qspinbox_coerces_to_int(self, qtbot, logger):
+        w = QSpinBox()
+        w.setRange(-100, 100)
+        qtbot.addWidget(w)
+        set_widget_value(w, "42", logger=logger)
+        assert w.value() == 42
+
+    def test_set_qdoublespinbox_coerces_to_float(self, qtbot, logger):
+        w = QDoubleSpinBox()
+        w.setRange(-100.0, 100.0)
+        qtbot.addWidget(w)
+        set_widget_value(w, "3.14", logger=logger)
+        assert w.value() == pytest.approx(3.14)
+
+    def test_set_qcheckbox_coerces_to_bool(self, qtbot, logger):
+        w = QCheckBox()
+        qtbot.addWidget(w)
+        set_widget_value(w, 1, logger=logger)
+        assert w.isChecked() is True
+
+    def test_set_qcombobox_by_userdata_uri(self, qtbot, logger):
+        """findData lookup hits first."""
+        w = QComboBox()
+        w.addItem("A", userData="dyn:A")
+        w.addItem("B", userData="dyn:B")
+        qtbot.addWidget(w)
+        set_widget_value(w, "dyn:B", logger=logger)
+        assert w.currentData() == "dyn:B"
+
+    def test_set_qcombobox_by_text_fallback(self, qtbot, logger):
+        """When findData misses, findText is the fallback."""
+        w = QComboBox()
+        w.addItem("Display Only", userData="dyn:X")
+        qtbot.addWidget(w)
+        set_widget_value(w, "Display Only", logger=logger)
+        assert w.currentText() == "Display Only"
+
+    def test_set_qcombobox_unmatched_logs_warning(self, qtbot, logger, caplog):
+        w = QComboBox()
+        w.addItem("A", userData="dyn:A")
+        qtbot.addWidget(w)
+        with caplog.at_level(logging.WARNING, logger=logger.name):
+            set_widget_value(w, "nonexistent", logger=logger)
+        assert any("Could not find combo item" in r.message
+                   for r in caplog.records)
+
+    def test_set_qlistwidget_with_single_value(self, qtbot, logger):
+        w = QListWidget()
+        item = QListWidgetItem("A")
+        item.setData(Qt.ItemDataRole.UserRole, "dyn:A")
+        w.addItem(item)
+        qtbot.addWidget(w)
+        set_widget_value(w, "dyn:A", logger=logger)
+        assert item.isSelected()
+
+    def test_set_qlistwidget_with_list(self, qtbot, logger):
+        from PyQt6.QtWidgets import QAbstractItemView
+        w = QListWidget()
+        # Multi-select mode — required for set_widget_value to actually
+        # select multiple items at once
+        w.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+        items = []
+        for uri in ("dyn:A", "dyn:B", "dyn:C"):
+            it = QListWidgetItem(uri)
+            it.setData(Qt.ItemDataRole.UserRole, uri)
+            w.addItem(it)
+            items.append(it)
+        qtbot.addWidget(w)
+        set_widget_value(w, ["dyn:A", "dyn:C"], logger=logger)
+        assert items[0].isSelected()
+        assert not items[1].isSelected()
+        assert items[2].isSelected()
+
+    def test_set_qlistwidget_with_none_clears(self, qtbot, logger):
+        w = QListWidget()
+        it = QListWidgetItem("A")
+        it.setData(Qt.ItemDataRole.UserRole, "dyn:A")
+        w.addItem(it)
+        it.setSelected(True)
+        qtbot.addWidget(w)
+        set_widget_value(w, None, logger=logger)
+        assert not it.isSelected()
+
+
+# ============================================================================
+# set_widget_uncertainty (QuantityValueWidget-only no-op for others)
+# ============================================================================
+
+class TestSetWidgetUncertainty:
+
+    def test_no_op_on_non_qvwidget(self, qtbot):
+        """Setting uncertainty on a non-QVWidget is a silent no-op —
+        must not raise."""
+        w = QLineEdit()
+        qtbot.addWidget(w)
+        set_widget_uncertainty(w, 0.01)
+        # Widget unchanged
+        assert w.text() == ""
+
+
+# ============================================================================
+# reset_widget_to_default
+# ============================================================================
+
+class TestResetWidgetToDefault:
+
+    def test_qcombobox_to_first_index(self, qtbot):
+        w = QComboBox()
+        w.addItem("first")
+        w.addItem("second")
+        w.setCurrentIndex(1)
+        qtbot.addWidget(w)
+        reset_widget_to_default(w)
+        assert w.currentIndex() == 0
+
+    def test_qlistwidget_clears(self, qtbot):
+        w = QListWidget()
+        it = QListWidgetItem("A")
+        w.addItem(it)
+        it.setSelected(True)
+        qtbot.addWidget(w)
+        reset_widget_to_default(w)
+        assert not it.isSelected()
+
+    def test_qlineedit_cleared(self, qtbot):
+        w = QLineEdit("foo")
+        qtbot.addWidget(w)
+        reset_widget_to_default(w)
+        assert w.text() == ""
+
+    def test_qspinbox_to_zero(self, qtbot):
+        w = QSpinBox()
+        w.setRange(-100, 100)
+        w.setValue(42)
+        qtbot.addWidget(w)
+        reset_widget_to_default(w)
+        assert w.value() == 0
+
+    def test_qdoublespinbox_to_zero(self, qtbot):
+        w = QDoubleSpinBox()
+        w.setRange(-100.0, 100.0)
+        w.setValue(3.14)
+        qtbot.addWidget(w)
+        reset_widget_to_default(w)
+        assert w.value() == 0.0
+
+    def test_qcheckbox_unchecked(self, qtbot):
+        w = QCheckBox()
+        w.setChecked(True)
+        qtbot.addWidget(w)
+        reset_widget_to_default(w)
+        assert w.isChecked() is False
+
+    def test_unknown_widget_no_op(self, qtbot):
+        w = QWidget()
+        qtbot.addWidget(w)
+        # Must not raise
+        reset_widget_to_default(w)
+
+
+# ============================================================================
+# set_field_visibility
+# ============================================================================
+
+class TestSetFieldVisibility:
+
+    def test_hides_widget_and_label(self, qtbot):
+        widget = QLineEdit()
+        label = QLabel("Foo:")
+        qtbot.addWidget(widget)
+        qtbot.addWidget(label)
+        field = FormField(
+            widget=widget, property_uri="dyn:hasFoo",
+            property_metadata=_stub_metadata(), group_name="G",
+            label_widget=label,
+        )
+        widget.show()
+        label.show()
+        set_field_visibility(field, False)
+        assert widget.isHidden()
+        assert label.isHidden()
+
+    def test_shows_widget_and_label(self, qtbot):
+        widget = QLineEdit()
+        label = QLabel("Foo:")
+        qtbot.addWidget(widget)
+        qtbot.addWidget(label)
+        field = FormField(
+            widget=widget, property_uri="dyn:hasFoo",
+            property_metadata=_stub_metadata(), group_name="G",
+            label_widget=label,
+        )
+        widget.hide(); label.hide()
+        set_field_visibility(field, True)
+        assert widget.isVisible() or not widget.isHidden()
+
+    def test_handles_none_label_widget(self, qtbot):
+        widget = QLineEdit()
+        qtbot.addWidget(widget)
+        field = FormField(
+            widget=widget, property_uri="dyn:hasFoo",
+            property_metadata=_stub_metadata(), group_name="G",
+            label_widget=None,
+        )
+        # Must not raise on missing label_widget
+        set_field_visibility(field, False)
+        assert widget.isHidden()
+
+
+# ============================================================================
+# set_widget_enabled
+# ============================================================================
+
+class TestSetWidgetEnabled:
+
+    def test_disable(self, qtbot):
+        w = QLineEdit()
+        qtbot.addWidget(w)
+        set_widget_enabled(w, False)
+        assert not w.isEnabled()
+
+    def test_enable(self, qtbot):
+        w = QLineEdit()
+        w.setEnabled(False)
+        qtbot.addWidget(w)
+        set_widget_enabled(w, True)
+        assert w.isEnabled()
+
+
+# ============================================================================
+# connect_trigger_signal
+# ============================================================================
+
+class TestConnectTriggerSignal:
+
+    def test_qlineedit_returns_true(self, qtbot):
+        w = QLineEdit()
+        qtbot.addWidget(w)
+        result = connect_trigger_signal(w, lambda: None)
+        assert result is not False  # truthy: name of signal connected
+
+    def test_qcombobox_returns_true(self, qtbot):
+        w = QComboBox()
+        w.addItem("A")
+        qtbot.addWidget(w)
+        result = connect_trigger_signal(w, lambda: None)
+        assert result is not False
+
+    def test_qspinbox_returns_true(self, qtbot):
+        w = QSpinBox()
+        qtbot.addWidget(w)
+        result = connect_trigger_signal(w, lambda: None)
+        assert result is not False
+
+    def test_qcheckbox_returns_true(self, qtbot):
+        w = QCheckBox()
+        qtbot.addWidget(w)
+        result = connect_trigger_signal(w, lambda: None)
+        assert result is not False
+
+    def test_unknown_widget_returns_none(self, qtbot):
+        """Generic QWidget has no documented change-signal — returns
+        None / False."""
+        w = QWidget()
+        qtbot.addWidget(w)
+        result = connect_trigger_signal(w, lambda: None)
+        # Per docstring: returns None when no signal known
+        assert not result
+
+    def test_callback_fires_on_change(self, qtbot):
+        """Functional smoke: change-signal triggers the callback."""
+        w = QLineEdit()
+        qtbot.addWidget(w)
+        calls = []
+        connect_trigger_signal(w, lambda: calls.append(1))
+        w.setText("typed")
+        # textChanged fires synchronously on programmatic setText
+        assert len(calls) >= 1

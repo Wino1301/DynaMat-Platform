@@ -1,0 +1,292 @@
+"""Unit tests for dynamat.gui.dependencies.constraint_manager.
+
+ConstraintManager loads constraint TTL files from
+``Config.ONTOLOGY_DIR/constraints/`` and parses each ``gui:Constraint``
+instance into a ``Constraint`` dataclass. Tests cover both the
+dataclass contract (has_* helpers, default fields) and the live
+loading path against the platform's real constraint files.
+
+Validates that:
+- ``TriggerLogic`` enum has the three documented values.
+- ``Constraint`` defaults are per-instance and all the optional-op
+  fields default to None / False / no list.
+- ``has_visibility_ops`` / ``has_calculation_op`` / ``has_generation_op``
+  / ``has_population_op`` / ``has_filter_op`` follow the documented
+  truthiness contracts (``apply_to_fields`` alone doesn't count as a
+  filter op).
+- ``ConstraintManager`` loads the platform's constraint files and
+  populates the by-uri + by-class caches.
+- ``get_constraints_for_class`` sorts by priority descending.
+- ``get_constraint`` looks up by URI; returns None on miss.
+- ``reload`` clears caches and re-parses without raising.
+- ``get_statistics`` returns the four-section TypedDict shape with
+  populated operation counts and priority/trigger distributions.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from dynamat.gui.dependencies.constraint_manager import (
+    Constraint,
+    ConstraintManager,
+    TriggerLogic,
+)
+
+
+# ============================================================================
+# TriggerLogic enum
+# ============================================================================
+
+class TestTriggerLogic:
+
+    def test_three_values_total(self):
+        assert {t.value for t in TriggerLogic} == {"ANY", "ALL", "XOR"}
+
+
+# ============================================================================
+# Constraint dataclass contract
+# ============================================================================
+
+def _make_constraint(**overrides) -> Constraint:
+    defaults = dict(
+        uri="gui:test_c001", label="Test", comment="Test constraint",
+        for_class="dyn:Specimen",
+        triggers=["dyn:hasFoo"],
+        trigger_logic=None,
+        when_values=["X"],
+        priority=100,
+    )
+    defaults.update(overrides)
+    return Constraint(**defaults)
+
+
+class TestConstraintDefaults:
+
+    def test_required_fields(self):
+        c = _make_constraint()
+        assert c.uri == "gui:test_c001"
+        assert c.for_class == "dyn:Specimen"
+        assert c.triggers == ["dyn:hasFoo"]
+        assert c.priority == 100
+
+    def test_optional_op_fields_default_to_none_or_empty(self):
+        c = _make_constraint()
+        assert c.show_fields is None
+        assert c.hide_fields is None
+        assert c.calculation_function is None
+        assert c.calculation_target is None
+        assert c.calculation_inputs is None
+        assert c.generation_template is None
+        assert c.generation_inputs is None
+        assert c.populate_fields is None
+        assert c.make_read_only is False
+        assert c.target_widget is None
+        assert c.apply_to_fields is None
+        assert c.exclude_classes is None
+        assert c.filter_by_classes is None
+
+
+# ============================================================================
+# Constraint.has_*_ops helpers
+# ============================================================================
+
+class TestHasVisibilityOps:
+
+    def test_with_show_fields(self):
+        c = _make_constraint(show_fields=["dyn:hasBar"])
+        assert c.has_visibility_ops() is True
+
+    def test_with_hide_fields(self):
+        c = _make_constraint(hide_fields=["dyn:hasBar"])
+        assert c.has_visibility_ops() is True
+
+    def test_both_present(self):
+        c = _make_constraint(show_fields=["a"], hide_fields=["b"])
+        assert c.has_visibility_ops() is True
+
+    def test_neither_present(self):
+        c = _make_constraint()
+        assert c.has_visibility_ops() is False
+
+    def test_empty_list_is_falsy(self):
+        c = _make_constraint(show_fields=[], hide_fields=[])
+        assert c.has_visibility_ops() is False
+
+
+class TestHasCalculationOp:
+
+    def test_both_function_and_target(self):
+        c = _make_constraint(
+            calculation_function="circular_area_from_diameter",
+            calculation_target="dyn:hasArea",
+        )
+        assert c.has_calculation_op() is True
+
+    def test_function_only_returns_false(self):
+        c = _make_constraint(calculation_function="circular_area")
+        assert c.has_calculation_op() is False
+
+    def test_target_only_returns_false(self):
+        c = _make_constraint(calculation_target="dyn:hasArea")
+        assert c.has_calculation_op() is False
+
+
+class TestHasGenerationOp:
+
+    def test_both_template_and_target(self):
+        c = _make_constraint(
+            generation_template="DYNML-{materialCode}",
+            generation_target="dyn:hasSpecimenID",
+        )
+        assert c.has_generation_op() is True
+
+    def test_template_only(self):
+        c = _make_constraint(generation_template="DYNML-{x}")
+        assert c.has_generation_op() is False
+
+
+class TestHasPopulationOp:
+
+    def test_with_populate_fields(self):
+        c = _make_constraint(populate_fields=[("dyn:hasDensity", "Density")])
+        assert c.has_population_op() is True
+
+    def test_empty_populate_fields_falsy(self):
+        c = _make_constraint(populate_fields=[])
+        assert c.has_population_op() is False
+
+
+class TestHasFilterOp:
+    """Filter op requires a criterion — apply_to_fields alone doesn't count."""
+
+    def test_apply_to_fields_alone_is_false(self):
+        c = _make_constraint(apply_to_fields=["dyn:hasBar"])
+        assert c.has_filter_op() is False
+
+    def test_exclude_classes_triggers_filter_op(self):
+        c = _make_constraint(exclude_classes=["dyn:DeprecatedClass"])
+        assert c.has_filter_op() is True
+
+    def test_filter_by_classes_triggers_filter_op(self):
+        c = _make_constraint(filter_by_classes=["dyn:Material"])
+        assert c.has_filter_op() is True
+
+    def test_both_criteria_set(self):
+        c = _make_constraint(
+            filter_by_classes=["dyn:Material"],
+            exclude_classes=["dyn:Deprecated"],
+        )
+        assert c.has_filter_op() is True
+
+
+# ============================================================================
+# ConstraintManager — live loading
+# ============================================================================
+
+@pytest.fixture(scope="module")
+def manager() -> ConstraintManager:
+    """Real ConstraintManager loaded against the platform's constraint
+    files. Module-scoped because TTL parsing is non-trivial."""
+    return ConstraintManager()
+
+
+class TestConstraintManagerLoading:
+
+    def test_loads_constraints_from_default_dir(self, manager):
+        """Default constraint dir (Config.ONTOLOGY_DIR / "constraints")
+        contains real rule files — the manager loads at least one."""
+        assert len(manager.constraints_by_uri) > 0
+
+    def test_constraints_indexed_by_uri(self, manager):
+        for uri, constraint in manager.constraints_by_uri.items():
+            assert constraint.uri == uri
+
+    def test_constraints_indexed_by_class(self, manager):
+        """Every constraint appears under its for_class bucket."""
+        for constraint in manager.constraints_by_uri.values():
+            class_constraints = manager.constraints_by_class.get(
+                constraint.for_class, [],
+            )
+            assert constraint in class_constraints
+
+
+class TestGetConstraintsForClass:
+
+    def test_returns_sorted_by_priority_desc(self, manager):
+        """High priority runs first; sorted descending."""
+        # Pick a class with constraints
+        for class_uri, constraints in manager.constraints_by_class.items():
+            if len(constraints) >= 2:
+                result = manager.get_constraints_for_class(class_uri)
+                priorities = [c.priority for c in result]
+                assert priorities == sorted(priorities, reverse=True)
+                return
+        pytest.skip("No class with multiple constraints in fixture data")
+
+    def test_unknown_class_returns_empty_list(self, manager):
+        assert manager.get_constraints_for_class("dyn:NonexistentClass") == []
+
+
+class TestGetConstraint:
+
+    def test_returns_constraint_for_known_uri(self, manager):
+        any_uri = next(iter(manager.constraints_by_uri))
+        result = manager.get_constraint(any_uri)
+        assert result is not None
+        assert result.uri == any_uri
+
+    def test_unknown_uri_returns_none(self, manager):
+        assert manager.get_constraint("gui:does_not_exist") is None
+
+
+# ============================================================================
+# reload + get_statistics
+# ============================================================================
+
+class TestReload:
+
+    def test_reload_repopulates_caches(self, manager):
+        """After reload, the constraint count is non-zero."""
+        before_count = len(manager.constraints_by_uri)
+        manager.reload()
+        after_count = len(manager.constraints_by_uri)
+        assert after_count == before_count
+
+
+class TestGetStatistics:
+
+    def test_top_level_keys(self, manager):
+        stats = manager.get_statistics()
+        assert set(stats) == {"configuration", "execution", "health", "content"}
+
+    def test_configuration_carries_directory_and_counts(self, manager):
+        cfg = manager.get_statistics()["configuration"]
+        assert "constraint_directory" in cfg
+        assert cfg["total_constraints"] == len(manager.constraints_by_uri)
+        assert cfg["classes_with_constraints"] == len(manager.constraints_by_class)
+
+    def test_health_reports_graph_populated(self, manager):
+        h = manager.get_statistics()["health"]
+        assert h["constraint_dir_exists"] is True
+        assert h["graph_populated"] is True
+        assert h["graph_triple_count"] > 0
+
+    def test_content_operations_dict_shape(self, manager):
+        ops = manager.get_statistics()["content"]["operations"]
+        assert set(ops) == {
+            "visibility", "calculation", "generation", "population",
+            "filtering", "multi_operation",
+        }
+        for v in ops.values():
+            assert isinstance(v, int) and v >= 0
+
+    def test_content_priority_distribution_keys(self, manager):
+        dist = manager.get_statistics()["content"]["priority_distribution"]
+        assert set(dist) == {"low (1-100)", "medium (101-500)", "high (501+)"}
+
+    def test_content_trigger_complexity_keys(self, manager):
+        tc = manager.get_statistics()["content"]["trigger_complexity"]
+        assert "single_trigger" in tc
+        assert "multi_trigger" in tc
+        assert "average_triggers_per_constraint" in tc
