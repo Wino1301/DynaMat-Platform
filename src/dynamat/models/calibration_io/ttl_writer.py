@@ -109,7 +109,7 @@ from rdflib import OWL, RDF, RDFS, XSD, BNode, Graph, Literal, URIRef
 from rdflib.plugins.sparql import prepareQuery
 
 from dynamat.gui.parsers.rdf_core import create_quantity_value
-from dynamat.ontology.query.binding_helpers import bind_uri, finalize
+from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
 
 if TYPE_CHECKING:
     from dynamat.models.JC_PINN.core.config import TrainingConfig
@@ -488,6 +488,26 @@ class CalibrationTTLWriter:
             value = getattr(training_config, field_name, None)
             if value is None:
                 continue
+            # Enumerated-choice properties (range is a class outside the
+            # XSD namespace, e.g. dyn:ActivationFunction) — the
+            # dataclass holds the torch-name string ("silu", "sgd"); we
+            # look up the matching individual URI via dyn:hasTorchName
+            # and emit a URI ref so the activity graph carries
+            # ``prov:used dyn:Activation_SiLU`` rather than an opaque
+            # literal.
+            if range_uri not in _XSD_DEFAULT_PY:
+                ind_uri = self._resolve_choice_individual(
+                    range_uri, str(value),
+                )
+                if ind_uri is None:
+                    logger.warning(
+                        "No individual of class %s with dyn:hasTorchName=%r; "
+                        "skipping %s on the hyperparameter BNode.",
+                        range_uri, value, prop_local,
+                    )
+                    continue
+                graph.add((hp_bnode, DYN[prop_local], ind_uri))
+                continue
             converter = _CONVERTER_OVERRIDES.get(prop_local) \
                         or _XSD_DEFAULT_PY.get(range_uri)
             if converter is None:
@@ -498,6 +518,44 @@ class CalibrationTTLWriter:
                 continue
             graph.add((hp_bnode, DYN[prop_local],
                        Literal(converter(value), datatype=range_uri)))
+
+    def _resolve_choice_individual(
+        self,
+        range_class_uri: URIRef,
+        torch_name: str,
+    ) -> URIRef | None:
+        """Find the individual of class ``range_class_uri`` whose
+        ``dyn:hasTorchName`` literal matches ``torch_name``.
+
+        Used by :meth:`_write_hyperparameter_config` to translate the
+        ``TrainingConfig`` dataclass's string fields (``"silu"`` etc.)
+        back into URI references on emission — keeping the ontology
+        as the single source of truth for the URI ↔ torch-name
+        mapping.
+
+        Returns
+        -------
+        URIRef or None
+            The matching individual URI, or ``None`` when no
+            individual satisfies the query.  Callers should warn +
+            skip rather than raise to keep TTL emission robust
+            against a future torch-name addition without an ontology
+            update.
+        """
+        bindings: dict = {}
+        cls_ref = bind_uri(bindings, range_class_uri)
+        name_ref = bind_literal(bindings, torch_name)
+        q = f"""
+        SELECT ?ind WHERE {{
+            ?ind a {cls_ref} ;
+                 <{self._ns.DYN.hasTorchName}> ?name .
+            FILTER (STR(?name) = STR({name_ref}))
+        }} LIMIT 1
+        """
+        rows = self.om.sparql_executor.execute_query(q, bindings=finalize(bindings))
+        for row in rows:
+            return URIRef(str(row["ind"]))
+        return None
 
     def _load_hyperparameter_schema(
         self,

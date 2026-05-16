@@ -26,6 +26,7 @@ Each page touches a different slice of the ontology:
 - **Page 3 (Training Configuration)** —
   - `dyn:PINNHyperparameterConfig` / `dyn:SimplifiedFitHyperparameterConfig` — auto-built forms.
   - `dyn:PINN` / `dyn:SimplifiedFit` method individuals — method combo data.
+  - `dyn:ActivationFunction` / `dyn:OutputActivation` / `dyn:Optimizer` — enumerated choice classes whose individuals back the activation / output-activation / JC-optimizer dropdowns on the PINN form. Each individual carries `dyn:hasTorchName` so the form returns a URI and `_build_pinn_training_config` translates it to the trainer's string identifier.
 - **Page 4 (Evaluation)** — none directly; reads metrics from state, delegates export to `state.calibration_writer`.
 
 ## Public API

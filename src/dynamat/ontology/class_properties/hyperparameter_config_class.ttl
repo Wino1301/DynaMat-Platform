@@ -37,6 +37,32 @@ dyn:SimplifiedFitHyperparameterConfig rdf:type owl:Class ;
     rdfs:label "Simplified Fit Hyperparameter Config"@en ;
     rdfs:comment "Optimizer settings for standard nonlinear least-squares calibration via scipy trust-region-reflective."@en .
 
+# Enumerated choice classes — individuals live in
+# class_individuals/jc_calibration_individuals.ttl.  Each individual
+# carries a ``dyn:hasTorchName`` literal that the training pipeline
+# dispatches on (so the URI is queryable and self-describing while the
+# trainer still receives a plain string).
+dyn:ActivationFunction rdf:type owl:Class ;
+    rdfs:label "Activation Function"@en ;
+    rdfs:comment "Hidden-layer activation choice for the PINN.  Individuals: dyn:Activation_Tanh / Activation_ReLU / Activation_SiLU."@en .
+
+dyn:OutputActivation rdf:type owl:Class ;
+    rdfs:label "Output Activation"@en ;
+    rdfs:comment "Final-layer activation choice for the PINN — typically positivity-enforcing.  Individuals: dyn:OutputActivation_Softplus / OutputActivation_ReLU."@en .
+
+dyn:Optimizer rdf:type owl:Class ;
+    rdfs:label "Optimizer"@en ;
+    rdfs:comment "Gradient-based optimizer choice.  Individuals: dyn:Optimizer_SGD / Optimizer_Adam.  Used today for the JC parameter layer; the NN side is hardcoded to Adam in the trainer."@en .
+
+#################################################################
+#    Shared annotation property — PyTorch dispatch name
+#################################################################
+
+dyn:hasTorchName rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:range xsd:string ;
+    rdfs:label "Torch Name"@en ;
+    rdfs:comment "PyTorch / torch.optim string identifier for an enumerated choice individual (e.g. \"silu\", \"sgd\").  Read at training-time so the GUI passes a string to the trainer while the activity TTL records the URI."@en .
+
 #################################################################
 #    PINNHyperparameterConfig — Architecture (groupOrder 1)
 #################################################################
@@ -65,31 +91,29 @@ dyn:hasCouplingDims rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue "16,16" ;
     rdfs:comment "Comma-separated hidden dimensions for the coupling network (e.g., '16,16')."@en .
 
-dyn:hasActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasActivation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
-    rdfs:range xsd:string ;
+    rdfs:range dyn:ActivationFunction ;
     gui:hasFieldName "activation" ;
     rdfs:label "Activation"@en ;
     gui:hasDisplayName "Activation Function" ;
     gui:hasFormGroup "Architecture" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
-    gui:hasValidValues "tanh,relu,silu" ;
-    gui:hasDefaultValue "silu" ;
-    rdfs:comment "Hidden layer activation function."@en .
+    gui:hasDefaultValue "dyn:Activation_SiLU" ;
+    rdfs:comment "Hidden layer activation function.  Dropdown sourced from dyn:ActivationFunction individuals (Tanh / ReLU / SiLU); each individual carries dyn:hasTorchName for trainer dispatch."@en .
 
-dyn:hasOutputActivation rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasOutputActivation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
-    rdfs:range xsd:string ;
+    rdfs:range dyn:OutputActivation ;
     gui:hasFieldName "output_activation" ;
     rdfs:label "Output Activation"@en ;
     gui:hasDisplayName "Output Activation" ;
     gui:hasFormGroup "Architecture" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 4 ;
-    gui:hasValidValues "softplus,relu" ;
-    gui:hasDefaultValue "softplus" ;
-    rdfs:comment "Output layer activation function. Softplus enforces strictly positive stress predictions."@en .
+    gui:hasDefaultValue "dyn:OutputActivation_Softplus" ;
+    rdfs:comment "Output layer activation function. Softplus enforces strictly positive stress predictions.  Dropdown sourced from dyn:OutputActivation individuals."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Curriculum (groupOrder 2)
@@ -175,18 +199,17 @@ dyn:hasLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 #    PINNHyperparameterConfig — JC Optimizer (groupOrder 4)
 #################################################################
 
-dyn:hasJCOptimizer rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasJCOptimizer rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
-    rdfs:range xsd:string ;
+    rdfs:range dyn:Optimizer ;
     gui:hasFieldName "jc_optimizer" ;
     rdfs:label "JC Optimizer"@en ;
     gui:hasDisplayName "JC Optimizer" ;
     gui:hasFormGroup "JCOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 1 ;
-    gui:hasValidValues "sgd,adam" ;
-    gui:hasDefaultValue "sgd" ;
-    rdfs:comment "Optimizer for JC parameter layer: 'sgd' (recommended, avoids oscillation) or 'adam'."@en .
+    gui:hasDefaultValue "dyn:Optimizer_SGD" ;
+    rdfs:comment "Optimizer for JC parameter layer.  Dropdown sourced from dyn:Optimizer individuals (SGD recommended — avoids oscillation; Adam available for investigation)."@en .
 
 dyn:hasJCLearningRate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;

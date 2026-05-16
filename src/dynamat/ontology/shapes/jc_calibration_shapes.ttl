@@ -549,26 +549,26 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
 
     sh:property [
         sh:path dyn:hasActivation ;
-        sh:datatype xsd:string ;
+        sh:class dyn:ActivationFunction ;
+        sh:nodeKind sh:IRI ;
         sh:maxCount 1 ;
-        sh:in ("tanh" "relu" "silu") ;
         sh:name "Activation Function" ;
     ] ;
 
     sh:property [
         sh:path dyn:hasOutputActivation ;
-        sh:datatype xsd:string ;
+        sh:class dyn:OutputActivation ;
+        sh:nodeKind sh:IRI ;
         sh:maxCount 1 ;
-        sh:in ("softplus" "relu") ;
         sh:name "Output Activation" ;
     ] ;
 
     # JC Optimizer
     sh:property [
         sh:path dyn:hasJCOptimizer ;
-        sh:datatype xsd:string ;
+        sh:class dyn:Optimizer ;
+        sh:nodeKind sh:IRI ;
         sh:maxCount 1 ;
-        sh:in ("sgd" "adam") ;
         sh:name "JC Optimizer" ;
     ] ;
 

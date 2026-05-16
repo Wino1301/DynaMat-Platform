@@ -443,18 +443,62 @@ class TrainingConfigPage(BaseWizardPage):
             except (ValueError, TypeError):
                 return default
 
+        def _resolve_choice(prop_name, default_torch_name):
+            """Translate a dropdown URI → its ``dyn:hasTorchName`` literal.
+
+            The form populates ``hasActivation`` / ``hasOutputActivation`` /
+            ``hasJCOptimizer`` with the URI of a ``dyn:ActivationFunction``
+            / ``dyn:OutputActivation`` / ``dyn:Optimizer`` individual.  The
+            trainer / network want the PyTorch string identifier (``"silu"``,
+            ``"softplus"``, ``"sgd"``), so we look up ``dyn:hasTorchName`` on
+            the URI before constructing the config.
+
+            Falls back to ``default_torch_name`` when the form value is
+            missing, when the URI doesn't resolve, or when the SPARQL lookup
+            raises — keeps training startup robust against an out-of-sync
+            ontology.
+            """
+            raw = _get_str(prop_name, "")
+            if not raw:
+                return default_torch_name
+            # Non-URI values (legacy form payloads from before the
+            # datatype→object switch) pass through verbatim.
+            if "://" not in raw and ":" not in raw:
+                return raw
+            try:
+                ns = self.ontology_manager.namespace_manager
+                uri = ns.resolve_prefixed_uri(raw)
+                from dynamat.ontology.query.binding_helpers import bind_uri, finalize
+                bindings: dict = {}
+                ref = bind_uri(bindings, uri)
+                rows = self.ontology_manager.sparql_executor.execute_query(
+                    f"SELECT ?name WHERE {{ {ref} dyn:hasTorchName ?name }} LIMIT 1",
+                    bindings=finalize(bindings),
+                )
+                for row in rows:
+                    name = str(row["name"]).strip()
+                    if name:
+                        return name
+            except Exception as e:
+                logger.warning(
+                    "Failed to resolve torch name for %s=%r: %s; "
+                    "falling back to %r",
+                    prop_name, raw, e, default_torch_name,
+                )
+            return default_torch_name
+
         return TrainingConfig(
             branch_dims=_get_tuple("hasBranchDims", (16, 16)),
             coupling_dims=_get_tuple("hasCouplingDims", (16, 16)),
-            activation=_get_str("hasActivation", "silu"),
-            output_activation=_get_str("hasOutputActivation", "softplus"),
+            activation=_resolve_choice("hasActivation", "silu"),
+            output_activation=_resolve_choice("hasOutputActivation", "softplus"),
             phase1_epochs=_get("hasPhase1Epochs", 500, int),
             phase2_start=_get("hasPhase2Start", 500, int),
             phase3_start=_get("hasPhase3Start", 2000, int),
             max_epochs=_get("hasMaxEpochs", 5000, int),
             lr_initial=_get("hasLearningRateInitial", 1e-3),
             lr_final=_get("hasLearningRateFinal", 1e-5),
-            jc_optimizer=_get_str("hasJCOptimizer", "sgd"),
+            jc_optimizer=_resolve_choice("hasJCOptimizer", "sgd"),
             jc_lr=_get("hasJCLearningRate", 1e-1),
             jc_lr_final=_get("hasJCLearningRateFinal", 1e-4),
             jc_momentum=_get("hasJCMomentum", 0.0),

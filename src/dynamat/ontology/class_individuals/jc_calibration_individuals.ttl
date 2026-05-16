@@ -319,3 +319,59 @@ dyn:SS316_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
         qudt:lowerBound "0.9"^^xsd:double ;
         qudt:upperBound "1.2"^^xsd:double
     ] .
+
+#################################################################
+#    ActivationFunction Individuals (3) — hidden-layer choices
+#################################################################
+#
+# Each carries dyn:hasTorchName, the literal the trainer passes to
+# torch.nn (see _ACT_MAP in models/JC_PINN/core/network.py).  Adding
+# a new activation = drop in another individual here and a matching
+# entry in _ACT_MAP; the GUI form picks it up automatically.
+
+dyn:Activation_SiLU rdf:type owl:NamedIndividual, dyn:ActivationFunction ;
+    rdfs:label "SiLU (Swish)"@en ;
+    rdfs:comment "Sigmoid-Linear-Unit activation.  Smooth gradients across the entire input range; the recommended default for PINN training."@en ;
+    dyn:hasTorchName "silu" .
+
+dyn:Activation_Tanh rdf:type owl:NamedIndividual, dyn:ActivationFunction ;
+    rdfs:label "Tanh"@en ;
+    rdfs:comment "Hyperbolic-tangent activation.  Bounded output [-1, 1]; vanishing gradients at saturation.  Useful when input scaling is uncertain."@en ;
+    dyn:hasTorchName "tanh" .
+
+dyn:Activation_ReLU rdf:type owl:NamedIndividual, dyn:ActivationFunction ;
+    rdfs:label "ReLU"@en ;
+    rdfs:comment "Rectified-Linear-Unit activation.  Sparse, piecewise linear; can produce dead units when inputs are negative.  Provided for comparison rather than recommended."@en ;
+    dyn:hasTorchName "relu" .
+
+#################################################################
+#    OutputActivation Individuals (2) — final-layer choices
+#################################################################
+
+dyn:OutputActivation_Softplus rdf:type owl:NamedIndividual, dyn:OutputActivation ;
+    rdfs:label "Softplus"@en ;
+    rdfs:comment "Smooth positivity-enforcing activation, f(x) = log(1 + exp(x)).  The recommended default — stress predictions stay strictly positive without the gradient discontinuity of ReLU."@en ;
+    dyn:hasTorchName "softplus" .
+
+dyn:OutputActivation_ReLU rdf:type owl:NamedIndividual, dyn:OutputActivation ;
+    rdfs:label "ReLU"@en ;
+    rdfs:comment "Hard positivity activation, f(x) = max(0, x).  Can clamp gradients to zero on negative inputs; use only when softplus's smoothness is unwanted."@en ;
+    dyn:hasTorchName "relu" .
+
+#################################################################
+#    Optimizer Individuals (2) — gradient-based optimizer choices
+#################################################################
+#
+# Used today for the JC parameter layer (see training.py:310).  NN
+# weights are hardcoded to Adam — adding an NN-side dropdown later
+# would reuse this class.
+
+dyn:Optimizer_SGD rdf:type owl:NamedIndividual, dyn:Optimizer ;
+    rdfs:label "SGD"@en ;
+    rdfs:comment "Stochastic Gradient Descent (no momentum by default).  Recommended for JC parameter optimization — noisy collocation gradients would explode Adam's moment buffers; SGD's plain step is the safe production default."@en ;
+    dyn:hasTorchName "sgd" .
+
+dyn:Optimizer_Adam rdf:type owl:NamedIndividual, dyn:Optimizer ;
+    rdfs:label "Adam"@en ;
+    rdfs:comment "Adaptive moment estimation.  Use only when investigating JC optimizer behaviour; production runs should stay on SGD per the calibration audit notes."@en ;
+    dyn:hasTorchName "adam" .
