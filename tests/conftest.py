@@ -24,6 +24,14 @@ def assert_ttl_isomorphic(actual: Graph, expected_path: Path) -> None:
 
     On mismatch, prints the symmetric difference (in_actual / in_expected)
     so the failure is debuggable.
+
+    Notes
+    -----
+    Also exposed as a pytest fixture (``assert_ttl_isomorphic_fixture``)
+    so tests can request it as a parameter instead of importing from
+    ``tests.conftest`` — the absolute-package import is brittle on CI
+    when ``tests/`` isn't a real package (no ``__init__.py`` by
+    convention). The fixture is the recommended access path.
     """
     expected = Graph()
     expected.parse(str(expected_path), format="turtle")
@@ -42,6 +50,17 @@ def assert_ttl_isomorphic(actual: Graph, expected_path: Path) -> None:
     for s, p, o in sorted(in_expected, key=str)[:20]:
         msg_lines.append(f"    - {s} {p} {o}")
     raise AssertionError("\n".join(msg_lines))
+
+
+@pytest.fixture(scope="session")
+def assert_ttl_isomorphic_fixture():
+    """Yield the ``assert_ttl_isomorphic`` helper as a fixture.
+
+    Pytest-native access path — preferred over ``from tests.conftest
+    import assert_ttl_isomorphic`` which depends on ``tests/`` being
+    importable as a package (not always the case on CI without an
+    ``__init__.py``)."""
+    return assert_ttl_isomorphic
 
 
 @pytest.fixture(scope="session")

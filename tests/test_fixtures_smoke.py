@@ -9,9 +9,8 @@ fixture wiring before authoring real tests.
 """
 
 import pandas as pd
+import pytest
 from rdflib import Graph
-
-from tests.conftest import assert_ttl_isomorphic
 
 
 class TestFixtureFiles:
@@ -45,15 +44,21 @@ class TestFixtureFiles:
 
 
 class TestAssertTtlIsomorphicHelper:
+    """Helper exposed via the ``assert_ttl_isomorphic_fixture`` fixture
+    (preferred over absolute-package import — see conftest note)."""
 
-    def test_identical_graphs_pass(self, ss316_0040_specimen_ttl):
+    def test_identical_graphs_pass(
+        self, assert_ttl_isomorphic_fixture, ss316_0040_specimen_ttl,
+    ):
         g = Graph()
         g.parse(str(ss316_0040_specimen_ttl), format="turtle")
-        assert_ttl_isomorphic(g, ss316_0040_specimen_ttl)
+        assert_ttl_isomorphic_fixture(g, ss316_0040_specimen_ttl)
 
-    def test_different_graphs_fail(self, ss316_0040_specimen_ttl, ss316_0040_test_ttl):
+    def test_different_graphs_fail(
+        self, assert_ttl_isomorphic_fixture,
+        ss316_0040_specimen_ttl, ss316_0040_test_ttl,
+    ):
         g = Graph()
         g.parse(str(ss316_0040_specimen_ttl), format="turtle")
-        import pytest
         with pytest.raises(AssertionError, match="Graph mismatch"):
-            assert_ttl_isomorphic(g, ss316_0040_test_ttl)
+            assert_ttl_isomorphic_fixture(g, ss316_0040_test_ttl)

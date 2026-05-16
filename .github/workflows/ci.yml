@@ -15,7 +15,13 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-    
+      with:
+        # Pull LFS-tracked binary fixtures under tests/fixtures/ (golden
+        # parquet + CSV). Without lfs:true the runner only sees pointer
+        # stubs and pandas read_parquet / read_csv fails on the smoke
+        # tests.
+        lfs: true
+
     - name: Set up Python ${{ matrix.python-version }}
       uses: actions/setup-python@v5
       with:
@@ -26,14 +32,16 @@ jobs:
       run: |
         sudo apt-get update
         sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-xinput0 libxcb-xfixes0 libxcb-shape0 xvfb
-    
+
     - name: Install Dependencies
       run: |
         python -m pip install --upgrade pip
         # Install in editable mode with test dependencies
         pip install -e .[test]
-        # Ensure pyshacl is installed for validation tests
-        pip install pyshacl
+        # Ensure pyshacl + pyarrow (parquet reader) are installed; pyarrow
+        # is required by tests/test_fixtures_smoke.py::TestFixtureFiles
+        # for the golden parquet read.
+        pip install pyshacl pyarrow
         
     - name: SPARQL binding hardening lint
       # Walks every f-string SPARQL query under src/dynamat and fails
