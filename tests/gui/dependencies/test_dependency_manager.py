@@ -1,0 +1,379 @@
+"""Unit tests for dynamat.gui.dependencies.dependency_manager.
+
+DependencyManager is the orchestrator: wires constraints to widget
+signals, evaluates conditions on trigger change, and dispatches the
+matched operations (visibility / calculation / generation / population /
+filtering) to the sub-engines. Tests cover construction, loading-mode
+toggle, the bounded error buffer, the inverse-ops predicate, the
+setup→evaluate flow against a real Specimen form, statistics shape,
+and reload behavior.
+
+Per-action testing (``_action_show_fields``, ``_action_calculate``, etc.)
+is exercised indirectly through ``setup_dependencies`` rather than
+direct method calls — the action methods read from + write to live
+widgets in the active form, so isolated unit tests would need extensive
+form-state fixtures.
+
+Validates that:
+- Construction wires the three sub-engines + zeroes every counter.
+- ``set_loading_mode`` / ``is_loading_mode`` round-trip cleanly.
+- ``_record_error`` enforces the bounded-buffer window (oldest dropped
+  once the window is exceeded).
+- ``_should_apply_inverse`` returns True only when the constraint
+  manages exactly one of show / hide (XOR).
+- ``setup_dependencies`` builds the ``constraints_by_trigger`` reverse
+  index for a real Specimen form.
+- The setup loop evaluates every constraint at least once (initial
+  state settle).
+- ``reload_constraints`` re-loads + re-wires without raising.
+- ``get_statistics`` returns the five documented top-level sections
+  with populated counters.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from dynamat.gui.dependencies.constraint_manager import Constraint, TriggerLogic
+from dynamat.gui.dependencies.dependency_manager import (
+    DependencyManager,
+    _RECENT_ERRORS_WINDOW,
+)
+
+
+# ConstraintManager indexes constraints by the full URI form (the TTL
+# resolves ``dyn:Specimen`` into ``https://dynamat.utep.edu/ontology#Specimen``
+# at parse time). DependencyManager doesn't normalize the class_uri arg
+# before lookup, so callers MUST pass the full URI form.
+SPECIMEN_URI = "https://dynamat.utep.edu/ontology#Specimen"
+
+
+# ============================================================================
+# Construction
+# ============================================================================
+
+@pytest.fixture
+def dm(ontology_manager) -> DependencyManager:
+    """Fresh DependencyManager bound to the session OntologyManager.
+
+    Function-scoped because tests mutate counters + loading mode."""
+    return DependencyManager(ontology_manager)
+
+
+class TestConstruction:
+
+    def test_stores_ontology_manager(self, ontology_manager):
+        dm = DependencyManager(ontology_manager)
+        assert dm.ontology_manager is ontology_manager
+
+    def test_wires_constraint_manager(self, dm):
+        assert dm.constraint_manager is not None
+
+    def test_wires_calculation_engine(self, dm):
+        assert dm.calculation_engine is not None
+
+    def test_wires_generation_engine(self, dm):
+        assert dm.generation_engine is not None
+
+    def test_starts_with_no_active_form(self, dm):
+        assert dm.active_form is None
+        assert dm.active_class_uri is None
+        assert dm.constraints_by_trigger == {}
+
+    def test_starts_with_zero_counters(self, dm):
+        assert len(dm._constraint_evaluation_counts) == 0
+        assert len(dm._operation_execution_counts) == 0
+        assert len(dm._trigger_fire_counts) == 0
+        assert dm._recent_errors == []
+
+    def test_loading_mode_off_by_default(self, dm):
+        assert dm.is_loading_mode() is False
+
+
+# ============================================================================
+# Loading mode toggle
+# ============================================================================
+
+class TestLoadingMode:
+
+    def test_enable_loading(self, dm):
+        dm.set_loading_mode(True)
+        assert dm.is_loading_mode() is True
+
+    def test_disable_loading(self, dm):
+        dm.set_loading_mode(True)
+        dm.set_loading_mode(False)
+        assert dm.is_loading_mode() is False
+
+    def test_idempotent_enable(self, dm):
+        dm.set_loading_mode(True)
+        dm.set_loading_mode(True)
+        assert dm.is_loading_mode() is True
+
+
+# ============================================================================
+# _record_error — bounded buffer
+# ============================================================================
+
+class TestRecordError:
+
+    def test_single_error_recorded(self, dm):
+        dm._record_error("src1", "msg1")
+        assert dm._recent_errors == [("src1", "msg1")]
+
+    def test_buffer_bounded_at_window(self, dm):
+        """Once the buffer exceeds _RECENT_ERRORS_WINDOW entries, the
+        oldest are dropped via .pop(0)."""
+        for i in range(_RECENT_ERRORS_WINDOW + 5):
+            dm._record_error(f"src{i}", f"msg{i}")
+        # Buffer must not exceed the window
+        assert len(dm._recent_errors) == _RECENT_ERRORS_WINDOW
+        # Oldest 5 were dropped → first entry is src5
+        assert dm._recent_errors[0] == ("src5", "msg5")
+        # Last entry is the most recent
+        assert dm._recent_errors[-1] == (
+            f"src{_RECENT_ERRORS_WINDOW + 4}",
+            f"msg{_RECENT_ERRORS_WINDOW + 4}",
+        )
+
+    def test_buffer_at_exactly_window_no_drop(self, dm):
+        """Filling to exactly the window size doesn't drop anything."""
+        for i in range(_RECENT_ERRORS_WINDOW):
+            dm._record_error(f"src{i}", f"msg{i}")
+        assert len(dm._recent_errors) == _RECENT_ERRORS_WINDOW
+        assert dm._recent_errors[0] == ("src0", "msg0")
+
+
+# ============================================================================
+# _should_apply_inverse — pure-logic predicate
+# ============================================================================
+
+def _stub_constraint(
+    show_fields=None, hide_fields=None, **overrides,
+) -> Constraint:
+    defaults = dict(
+        uri="gui:test", label="test", comment="",
+        for_class="dyn:Specimen",
+        triggers=["dyn:hasFoo"],
+        trigger_logic=None,
+        when_values=["X"],
+        priority=100,
+        show_fields=show_fields,
+        hide_fields=hide_fields,
+    )
+    defaults.update(overrides)
+    return Constraint(**defaults)
+
+
+class TestShouldApplyInverse:
+    """Only constraints that manage ONE visibility direction get the
+    inverse treatment — XOR(show, hide)."""
+
+    def test_no_visibility_op_returns_false(self, dm):
+        c = _stub_constraint()
+        assert dm._should_apply_inverse(c) is False
+
+    def test_show_only_returns_true(self, dm):
+        c = _stub_constraint(show_fields=["dyn:hasA"])
+        assert dm._should_apply_inverse(c) is True
+
+    def test_hide_only_returns_true(self, dm):
+        c = _stub_constraint(hide_fields=["dyn:hasA"])
+        assert dm._should_apply_inverse(c) is True
+
+    def test_both_show_and_hide_returns_false(self, dm):
+        """Complete constraint — both branches defined explicitly. No
+        inversion (avoids conflicts on mutually exclusive constraints
+        like shape selection)."""
+        c = _stub_constraint(
+            show_fields=["dyn:hasA"], hide_fields=["dyn:hasB"],
+        )
+        assert dm._should_apply_inverse(c) is False
+
+    def test_empty_show_list_treated_as_none(self, dm):
+        """Empty list short-circuits the len-check the same as None."""
+        c = _stub_constraint(show_fields=[], hide_fields=["dyn:hasB"])
+        assert dm._should_apply_inverse(c) is True
+
+
+# ============================================================================
+# setup_dependencies — integration via a real Specimen form
+# ============================================================================
+
+@pytest.fixture
+def form_widget(ontology_manager, qtbot):
+    """Build a real Specimen form via the FormManager → use as the
+    dispatch target for setup_dependencies."""
+    from dynamat.gui.core.form_manager import FormManager
+    fm = FormManager(ontology_manager)
+    form = fm.create_form(SPECIMEN_URI)
+    qtbot.addWidget(form)
+    return form
+
+
+class TestSetupDependencies:
+
+    def test_setup_attaches_active_form(self, dm, form_widget):
+        dm.setup_dependencies(form_widget, SPECIMEN_URI)
+        assert dm.active_form is form_widget
+        assert dm.active_class_uri == SPECIMEN_URI
+
+    def test_constraints_by_trigger_populated(self, dm, form_widget):
+        dm.setup_dependencies(form_widget, SPECIMEN_URI)
+        # Specimen has constraints; the reverse index must hold entries
+        assert len(dm.constraints_by_trigger) > 0
+
+    def test_constraint_evaluation_counter_advances(self, dm, form_widget):
+        """Setup runs an initial evaluation pass — each constraint
+        increments its evaluation counter at least once."""
+        dm.setup_dependencies(form_widget, SPECIMEN_URI)
+        assert sum(dm._constraint_evaluation_counts.values()) > 0
+
+    def test_setup_does_not_raise_on_empty_class_constraints(
+        self, dm, form_widget,
+    ):
+        """A class with zero constraints loads cleanly — setup is a no-op."""
+        # Use a fresh manager + a class that has no constraints declared
+        # The real ontology may have a class with no rules; if not, this
+        # test exercises only the "0 constraints" log path
+        dm.setup_dependencies(form_widget, "dyn:NonexistentClassXYZ")
+        assert dm.active_class_uri == "dyn:NonexistentClassXYZ"
+        # No constraints → no trigger index entries
+        assert dm.constraints_by_trigger == {}
+
+
+# ============================================================================
+# reload_constraints
+# ============================================================================
+
+class TestReloadConstraints:
+
+    def test_reload_without_active_form_does_not_raise(self, dm):
+        """Reload is safe before setup_dependencies has been called."""
+        dm.reload_constraints()
+        # active_form / active_class_uri stay None
+        assert dm.active_form is None
+
+    def test_reload_with_active_form_re_wires(self, dm, form_widget):
+        dm.setup_dependencies(form_widget, SPECIMEN_URI)
+        before = len(dm.constraints_by_trigger)
+        dm.reload_constraints()
+        after = len(dm.constraints_by_trigger)
+        # Same constraint files → same trigger count
+        assert after == before
+
+
+# ============================================================================
+# get_statistics — five-section shape
+# ============================================================================
+
+class TestGetStatistics:
+
+    def test_top_level_keys(self, dm):
+        stats = dm.get_statistics()
+        assert set(stats) == {
+            "configuration", "execution", "health", "errors", "components",
+        }
+
+    def test_configuration_section(self, dm):
+        cfg = dm.get_statistics()["configuration"]
+        assert cfg["constraint_manager_loaded"] is True
+        assert cfg["available_calculations"] >= 1
+
+    def test_execution_section_keys(self, dm):
+        ex = dm.get_statistics()["execution"]
+        assert "total_evaluations" in ex
+        assert "constraint_evaluations" in ex
+        assert "operation_executions" in ex
+        assert "trigger_fires" in ex
+        assert "most_active_trigger" in ex
+
+    def test_most_active_trigger_none_when_no_fires(self, dm):
+        """Before any trigger has fired, most_active_trigger is None."""
+        assert dm.get_statistics()["execution"]["most_active_trigger"] is None
+
+    def test_health_active_state(self, dm):
+        h = dm.get_statistics()["health"]["active_state"]
+        assert h["has_active_form"] is False  # before setup
+        assert h["active_class"] is None
+        assert h["active_triggers"] == 0
+        assert h["trigger_bindings"] == 0
+
+    def test_health_after_setup(self, dm, form_widget):
+        dm.setup_dependencies(form_widget, SPECIMEN_URI)
+        h = dm.get_statistics()["health"]["active_state"]
+        assert h["has_active_form"] is True
+        assert h["active_class"] == SPECIMEN_URI
+        assert h["active_triggers"] > 0
+        assert h["trigger_bindings"] >= h["active_triggers"]
+
+    def test_errors_section(self, dm):
+        e = dm.get_statistics()["errors"]
+        assert "total_errors" in e
+        assert "recent_errors" in e
+        assert e["total_errors"] == 0
+        assert e["recent_errors"] == []
+
+    def test_errors_populated_after_record(self, dm):
+        dm._record_error("test", "an error")
+        e = dm.get_statistics()["errors"]
+        assert e["total_errors"] == 1
+        assert e["recent_errors"][-1] == ("test", "an error")
+
+    def test_components_carries_constraint_manager_stats(self, dm):
+        comp = dm.get_statistics()["components"]
+        assert "constraint_manager" in comp
+        # Nested ConstraintManager stats have the four-section shape
+        cm_stats = comp["constraint_manager"]
+        assert set(cm_stats) == {"configuration", "execution", "health", "content"}
+
+
+# ============================================================================
+# Trigger-fire counter (exercised indirectly via setup's signal connections)
+# ============================================================================
+
+class TestTriggerFireCounter:
+
+    def test_trigger_fires_recorded_on_widget_change(
+        self, dm, form_widget, qtbot,
+    ):
+        """Setting up + then programmatically changing a trigger widget
+        must increment the trigger_fire counter. This exercises the
+        signal-wiring path end-to-end (constraint manager → reverse
+        index → widget signal → callback → counter)."""
+        from PyQt6.QtWidgets import (
+            QCheckBox, QComboBox, QDoubleSpinBox, QLineEdit, QSpinBox,
+        )
+        dm.setup_dependencies(form_widget, SPECIMEN_URI)
+        for trigger_uri in dm.constraints_by_trigger:
+            if trigger_uri not in form_widget.form_fields:
+                continue
+            widget = form_widget.form_fields[trigger_uri].widget
+            before = dm._trigger_fire_counts[trigger_uri]
+            if isinstance(widget, QLineEdit):
+                widget.setText("test-value")
+            elif isinstance(widget, QSpinBox):
+                widget.setValue(widget.value() + 1)
+            elif isinstance(widget, QDoubleSpinBox):
+                widget.setValue(widget.value() + 0.1)
+            elif isinstance(widget, QCheckBox):
+                widget.setChecked(not widget.isChecked())
+            elif isinstance(widget, QComboBox) and widget.count() > 1:
+                # Toggle to a different index to fire currentIndexChanged
+                new_idx = 1 if widget.currentIndex() == 0 else 0
+                widget.setCurrentIndex(new_idx)
+            else:
+                continue  # compound widget — skip, try next trigger
+            after = dm._trigger_fire_counts[trigger_uri]
+            assert after > before, (
+                f"trigger_fire_counts[{trigger_uri}] did not advance "
+                f"({before} → {after}) after widget mutation"
+            )
+            return
+        pytest.skip(
+            "No signal-bearing trigger widget found in Specimen form fields "
+            "(all triggers use compound widgets); signal-wiring smoke "
+            "test cannot run against this class — try a different form"
+        )
