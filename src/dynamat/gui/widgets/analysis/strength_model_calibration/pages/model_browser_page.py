@@ -1,44 +1,49 @@
-"""Model Browser Page — per-model summary table linked to fit-quality plots.
+"""Model Browser Page — per-model table linked to checkpoint progression plots.
 
 Role
 ----
-Page 7 of the JC-PINN Calibration Wizard.  Unifies single-run and
-ensemble calibration outputs behind one table-plot view: the table
-lists one row per trained model (1 row for a single-run
-:class:`TrainingResult`, N rows for an
-:class:`EnsembleResult.seed_results`) carrying the same headline
-metrics surfaced piecewise on Pages 3 and 4 — the five JC parameters
-and the three assessment-summary medians.  Selecting a row drives the
-three fit-quality plots on the right (RMSE vs rate, CCC vs rate,
-Adequacy distribution) to redraw scoped to that model's per-test
-assessment.
+Page 7 of the JC-PINN Calibration Wizard.  Acts as the gateway into
+per-model analysis: the left pane lists one row per trained model
+(1 row for a single-run :class:`TrainingResult`, N rows for an
+:class:`EnsembleResult.seed_results`) carrying model label + the five
+JC parameters + the three assessment-summary medians.  Selecting a row
+scopes the right pane — a test selector, a JC-params-by-checkpoint
+strip, and four tabbed σ_obs / σ_NN / σ_JC overlays — to that
+specific model's training artefacts.
 
-Where Pages 5 and 6 collapse ensembles to the median seed for their
-plots, this page makes every seed reachable so the user can spot a
-hot or cold seed without leaving the wizard.  For single runs the
-table degenerates to one row and behaves identically to a fixed
-cohort view — same plots, no selection cost.
+For now the workflow is tuned for single runs; ensembles use the same
+table (one row per seed) but the cross-model fit-quality view that
+used to live on this page has been deferred to a future multi-model
+analysis page.  Top / bottom CCC seeds remain tinted green / red so
+the user can still pick a "best" or "worst" seed to drill into.
+
+The four checkpoint overlay tabs mirror notebook cell ``10`` of
+``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb`` and reuse
+:func:`dynamat.gui.widgets.plotting.plot_residual_overlay_arrays` —
+the same primitive Page 6 uses for the CSV-driven single-test view,
+here driven by arrays produced at plot time from each loaded
+checkpoint.
 
 Ontology Terms
 --------------
-None directly read or written.  All values come from in-memory
-dataclasses: :class:`TrainingResult.jc_params`,
-:class:`SeedResult.training_result.jc_params`, and the per-model
-:class:`AssessmentResult` summary + per-test list.
+None directly read or written.  Inputs come from in-memory
+dataclasses (:class:`TrainingResult` / :class:`SeedResult`) plus the
+four ``.pt`` checkpoints written alongside each run's metric CSVs.
 
 Related Modules
 ---------------
-- :mod:`.model_assessor_page` — Page 5; same three fit-quality plots
-  drawn cohort-wide (or median-seed for ensembles).  This page is
-  the per-model peer.
-- :mod:`.residual_overlay_page` — Page 6; reuses the same
-  table-plot pattern with single-row selection.
+- :mod:`.model_assessor_page` — Page 5; cohort-wide / median-seed
+  view of the three fit-quality plots this page used to embed.
+- :mod:`.residual_overlay_page` — Page 6; same table-plot pattern,
+  per-test instead of per-model.
+- :mod:`dynamat.models.JC_PINN.forward.checkpoint` —
+  :func:`load_constitutive_model` reconstructs each checkpoint's
+  :class:`SeparableNetwork` + :class:`JCParameterLayer`.
 - :mod:`dynamat.models.JC_PINN.ensemble.runner` —
   :class:`EnsembleResult` + :class:`SeedResult` carry the per-seed
   data the table iterates.
-- :mod:`dynamat.models.JC_PINN.core.training` —
-  :class:`TrainingResult` carries the single-run data the table
-  collapses to one row.
+- :mod:`dynamat.gui.widgets.plotting.residual_overlay` — shared
+  rendering primitive for the four checkpoint overlays.
 
 Public API
 ----------
@@ -48,17 +53,19 @@ Public API
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QSplitter,
-    QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QComboBox, QFormLayout, QHBoxLayout, QLabel,
+    QPushButton, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
-from ....plotting import TraceSpec
+from ....plotting import plot_residual_overlay_arrays
 
 logger = logging.getLogger(__name__)
 
@@ -80,35 +87,54 @@ TABLE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("Adequacy med.",  "summary.adequacy_ratio_median"),
 )
 
+#: (display label, checkpoint filename) for the four progression
+#: panels.  Order matters — left-to-right tab order reflects training
+#: progression.  Match the notebook cell ``10`` definition exactly so
+#: the GUI and notebook stay visually comparable.
+CHECKPOINT_STAGES: tuple[tuple[str, str], ...] = (
+    ("Phase 1 End (data only)",      "checkpoint_phase1_end.pt"),
+    ("Phase 2 Mid (ramp 50%)",       "checkpoint_phase2_mid.pt"),
+    ("Phase 3 Start (full weight)",  "checkpoint_phase3_start.pt"),
+    ("Final (LR annealed)",          "checkpoint_final.pt"),
+)
+
 
 class ModelBrowserPage(BaseWizardPage):
-    """Per-model table linked to three fit-quality plots.
+    """Per-model table linked to a four-checkpoint progression view.
 
     Parameters
     ----------
     state : CalibrationState
         Shared wizard state.  Reads ``state.training_result`` to
         enumerate models (single-run → one model, ensemble → one per
-        seed) and the per-model ``AssessmentResult`` for both table
-        metrics and plot data.
+        seed), ``state.dataset.tests`` for the test combobox, and
+        ``state.dataset.elastic_modulus`` for the σ = min(E·ε,
+        σ_model) elastic cap applied to predictions.
     ontology_manager, qudt_manager, parent
         Plumbing forwarded to :class:`BaseWizardPage`.
 
     Attributes
     ----------
     _table : QTableWidget
-        Model table.  Single-row selection drives the plot pane.
-    _refresh_btn : QPushButton
-        Explicit re-populate trigger.  Auto-runs once on first
-        ``initializePage`` but the user may want to re-pull after
-        navigating back to earlier pages and forward again.
-    _viz_tabs : QTabWidget
-        Three tabs — RMSE vs Rate, CCC vs Rate, Adequacy Distribution.
+        Model table.  Single-row selection scopes the right pane.
+    _test_combo : QComboBox
+        Test selector — populated from ``state.dataset.tests``.
+    _compute_btn : QPushButton
+        Explicit trigger for the load + predict + render cascade.
+        Required because loading four ``.pt`` checkpoints isn't
+        instant and the cost shouldn't be eaten silently on every
+        row click.
+    _tab_widget : QTabWidget
+        Four tabs — one per :data:`CHECKPOINT_STAGES` entry.
     _plots : dict[str, BasePlotWidget]
-        Keyed by plot id for the per-tab refresh path.
+        Keyed by checkpoint filename so the render handler can look
+        up the right plot per stage.
+    _param_labels : dict[str, QLabel]
+        Per-stage label showing ``A / B / n / C / m`` for that
+        checkpoint — populated alongside the plots.
     _model_cache : list[dict]
         Parallel to table rows.  Each dict carries ``label`` /
-        ``jc_params`` / ``summary`` / ``per_test`` so the selection
+        ``jc_params`` / ``summary`` / ``output_dir`` so the row
         handler doesn't need to walk the result objects again.
     """
 
@@ -117,14 +143,17 @@ class ModelBrowserPage(BaseWizardPage):
 
         self.setTitle("Model Browser")
         self.setSubTitle(
-            "Per-model summary — pick a row to scope the three "
-            "fit-quality plots to that specific model."
+            "Per-model summary + checkpoint progression — pick a "
+            "model, then a test, then Compute Predictions to render "
+            "the four training-stage overlays."
         )
 
         self._table: QTableWidget | None = None
-        self._refresh_btn: QPushButton | None = None
-        self._viz_tabs: QTabWidget | None = None
+        self._test_combo: QComboBox | None = None
+        self._compute_btn: QPushButton | None = None
+        self._tab_widget: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
+        self._param_labels: dict[str, QLabel] = {}
         self._model_cache: list[dict] = []
 
     # ------------------------------------------------------------------
@@ -137,7 +166,7 @@ class ModelBrowserPage(BaseWizardPage):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter, stretch=1)
 
-        # ── Left pane: model table + refresh button ──
+        # ── Left pane: model table ──
         left_pane = QWidget()
         lp = QVBoxLayout(left_pane)
         lp.setContentsMargins(0, 0, 0, 0)
@@ -147,53 +176,68 @@ class ModelBrowserPage(BaseWizardPage):
         self._build_table(tg)
         lp.addWidget(table_group, stretch=1)
 
-        btn_layout = QHBoxLayout()
-        self._refresh_btn = QPushButton("Refresh Models")
-        self._refresh_btn.setToolTip(
-            "Re-pull the model list from state.  Useful after "
-            "navigating back to an earlier page and forward again "
-            "with new training results."
-        )
-        self._refresh_btn.clicked.connect(self._on_refresh)
-        btn_layout.addWidget(self._refresh_btn)
-        btn_layout.addStretch()
-        lp.addLayout(btn_layout)
-
         splitter.addWidget(left_pane)
 
-        # ── Right pane: three fit-quality figures ──
+        # ── Right pane: test selector + compute button + JC strip + tabs ──
         right_pane = QWidget()
         rp = QVBoxLayout(right_pane)
         rp.setContentsMargins(0, 0, 0, 0)
 
-        self._viz_tabs = QTabWidget()
-        self._plots["rmse_vs_rate"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="RMSE vs Rate",
+        selector_group = self._create_group_box("Test Selection")
+        sg = QFormLayout(selector_group)
+        self._test_combo = QComboBox()
+        self._test_combo.setToolTip(
+            "Pick which dataset test to visualise across all four "
+            "training checkpoints.  Re-click Compute Predictions "
+            "after switching tests to re-load and re-render."
         )
-        self._plots["ccc_vs_rate"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="CCC vs Rate",
+        sg.addRow("Test:", self._test_combo)
+        rp.addWidget(selector_group)
+
+        btn_layout = QHBoxLayout()
+        self._compute_btn = QPushButton("Compute Predictions")
+        self._compute_btn.setToolTip(
+            "Load the four training checkpoints for the selected "
+            "model, run the network + JC layer on the selected test, "
+            "and render each progression panel."
         )
-        self._plots["adequacy_dist"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="Adequacy Distribution",
-        )
-        rp.addWidget(self._viz_tabs, stretch=1)
+        self._compute_btn.clicked.connect(self._on_compute_predictions)
+        btn_layout.addWidget(self._compute_btn)
+        btn_layout.addStretch()
+        rp.addLayout(btn_layout)
+
+        param_group = self._create_group_box("JC Parameters by Checkpoint")
+        pg = QFormLayout(param_group)
+        for label, filename in CHECKPOINT_STAGES:
+            value_label = QLabel("—")
+            value_label.setStyleSheet("font-family: monospace;")
+            self._param_labels[filename] = value_label
+            pg.addRow(f"{label}:", value_label)
+        rp.addWidget(param_group)
+
+        self._tab_widget = QTabWidget()
+        for label, filename in CHECKPOINT_STAGES:
+            self._plots[filename] = self._create_plot(
+                tab_widget=self._tab_widget, tab_name=label,
+            )
+        rp.addWidget(self._tab_widget, stretch=1)
 
         splitter.addWidget(right_pane)
 
-        # Wider left pane than Pages 5/6 — the table carries 9
-        # columns and benefits from breathing room; the plots still
-        # get the majority share.
-        splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 6)
-        splitter.setSizes([450, 650])
+        # 35 / 65 split — the model table is informational and
+        # benefits from breathing room when ensembles arrive, but
+        # the checkpoint plots carry the analysis story.
+        splitter.setStretchFactor(0, 35)
+        splitter.setStretchFactor(1, 65)
+        splitter.setSizes([400, 700])
 
         self._add_status_area()
 
     def _build_table(self, layout: QVBoxLayout) -> None:
-        """Build the per-model table — single-row selection drives plots.
+        """Build the per-model table — single-row selection scopes the right pane.
 
         Sorting is *off by default* and toggled around the populate
-        loop in :meth:`_populate` to dodge Qt's only-1-row-survives
+        loop in :meth:`_fill_table` to dodge Qt's only-1-row-survives
         bug when ``insertRow`` triggers a resort mid-insert.  Once
         rows are in, sorting flips back on so the user can sort
         interactively.
@@ -206,8 +250,8 @@ class ModelBrowserPage(BaseWizardPage):
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._table.setSortingEnabled(False)
-        # currentCellChanged also fires for column moves; we filter to
-        # row changes in the handler.
+        # currentCellChanged fires for row *and* column moves; the
+        # handler filters to row changes only.
         self._table.currentCellChanged.connect(self._on_row_changed)
         layout.addWidget(self._table)
 
@@ -216,28 +260,35 @@ class ModelBrowserPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _on_page_ready(self) -> None:
-        """Populate the table on every entry and auto-select row 0.
+        """Populate table + test combobox on every entry.
 
-        The user reaches this page after training has completed, so
-        ``state.training_result`` is guaranteed populated by Page 3's
-        gating.  Auto-selecting the first row gives the plot pane
-        something useful on arrival without an extra click.
+        The user may navigate back to earlier pages and return with a
+        fresh dataset / training run, so the table is repopulated
+        unconditionally.  Row 0 is auto-selected to give the user
+        something useful (a JC-params strip filled in for at least
+        one model) without an extra click; the four overlay plots
+        stay empty until Compute Predictions is clicked.
         """
         if not self.state.has_training_result():
             return
         self._populate_from_state()
+        self._populate_test_combo()
         if self._table.rowCount() > 0:
             self._table.setCurrentCell(0, 0)
 
-    def _on_refresh(self) -> None:
-        """Re-pull the model list from state and re-render."""
-        if not self.state.has_training_result():
-            self.show_warning("No Results", "No training results in state yet.")
+    def _populate_test_combo(self) -> None:
+        """Refresh the test combobox while preserving the previous selection."""
+        if not self.state.dataset:
             return
-        self._populate_from_state()
-        if self._table.rowCount() > 0:
-            self._table.setCurrentCell(0, 0)
-        self.set_status(f"Loaded {self._table.rowCount()} model(s)")
+        prev = self._test_combo.currentText() if self._test_combo else ""
+        self._test_combo.blockSignals(True)
+        self._test_combo.clear()
+        for test in self.state.dataset.tests:
+            self._test_combo.addItem(test.test_id)
+        idx = self._test_combo.findText(prev)
+        if idx >= 0:
+            self._test_combo.setCurrentIndex(idx)
+        self._test_combo.blockSignals(False)
 
     # ------------------------------------------------------------------
     # Population
@@ -247,9 +298,10 @@ class ModelBrowserPage(BaseWizardPage):
         """Build the model list from state and fill the table.
 
         Single-run paths emit one entry; ensemble paths emit one entry
-        per surviving seed.  The fallback "no models discoverable"
-        case clears the table rather than raising — early-aborted
-        ensembles or partial states are valid intermediate views.
+        per surviving seed.  Each model record carries the
+        ``output_dir`` so the checkpoint loader knows where to look —
+        for single runs that's ``state.output_dir``; for ensembles
+        each :class:`SeedResult` has its own ``output_dir``.
         """
         result = self.state.training_result
         models: list[dict] = []
@@ -262,18 +314,18 @@ class ModelBrowserPage(BaseWizardPage):
                     "label": getattr(sr, "label", f"seed_{sr.seed_index}"),
                     "jc_params": getattr(tr, "jc_params", {}) or {},
                     "summary": (getattr(sr, "assessment", {}) or {}).get("summary", {}),
-                    "per_test": (getattr(sr, "assessment", {}) or {}).get("per_test", []),
+                    "output_dir": Path(sr.output_dir) if getattr(sr, "output_dir", None) else None,
                 })
         elif result is not None:
-            # Single TrainingResult — collapse to one row.  Use the
-            # cohort-wide assessment off state since that's where the
-            # single-run pipeline stashes it.
+            # Single TrainingResult — collapse to one row.  The
+            # cohort-wide assessment lives on state for single-run
+            # pipelines; output_dir lives on state too.
             assessment = self.state.assessment or {}
             models.append({
                 "label": "single_run",
                 "jc_params": getattr(result, "jc_params", {}) or {},
                 "summary": assessment.get("summary", {}),
-                "per_test": assessment.get("per_test", []),
+                "output_dir": Path(self.state.output_dir) if self.state.output_dir else None,
             })
 
         self._model_cache = models
@@ -307,8 +359,9 @@ class ModelBrowserPage(BaseWizardPage):
         Skipped entirely when only one model is in play (single-run
         view, or an early-aborted ensemble) since highlighting a
         single row carries no comparative information.  For larger
-        ensembles ``k = max(1, N // 4)`` rows are tinted on each end —
-        a 12-seed run gets 3 green + 3 red, a 4-seed run gets 1 each.
+        ensembles ``k = max(1, min(3, N // 4))`` rows are tinted on
+        each end — a 12-seed run gets 3 green + 3 red, a 4-seed run
+        gets 1 each.
         """
         n = len(models)
         if n < 2:
@@ -367,9 +420,6 @@ class ModelBrowserPage(BaseWizardPage):
         if isinstance(value, str):
             return value
         try:
-            # Pick precision based on the magnitude of the typical
-            # metric — JC C is O(1e-3), CCC is O(1) with 4 decimals
-            # of interest, RMSE / A / B are integers in MPa terms.
             if key in ("jc_params.A", "jc_params.B", "summary.RMSE_median"):
                 return f"{value:.1f}"
             if key in ("jc_params.n", "jc_params.m", "summary.adequacy_ratio_median"):
@@ -383,7 +433,7 @@ class ModelBrowserPage(BaseWizardPage):
             return str(value)
 
     # ------------------------------------------------------------------
-    # Selection → plots
+    # Row selection → reset the right pane to "needs compute"
     # ------------------------------------------------------------------
 
     def _on_row_changed(
@@ -393,183 +443,162 @@ class ModelBrowserPage(BaseWizardPage):
         previous_row: int,
         previous_col: int,
     ) -> None:
-        """Re-render the three plots when the active row changes.
+        """Wipe the four plots + JC strip when the user picks a new model.
 
-        ``currentCellChanged`` fires for both row *and* column moves;
-        ignore column-only moves to avoid wasted refreshes when the
-        user header-clicks or arrow-keys sideways.
+        ``currentCellChanged`` fires for row *and* column moves;
+        ignore column-only moves.  Wiping (rather than auto-running
+        ``_on_compute_predictions``) keeps the heavy checkpoint-load
+        step behind an explicit click.
         """
         if current_row == previous_row:
             return
         if current_row < 0 or current_row >= len(self._model_cache):
             return
-        model = self._model_cache[current_row]
-        self._render_plots(model.get("per_test", []), model.get("label", "?"))
-
-    def _render_plots(self, per_test: list[dict], label: str) -> None:
-        """Refresh all three figures for the active model."""
-        self._plot_rmse_vs_rate(per_test, label)
-        self._plot_ccc_vs_rate(per_test, label)
-        self._plot_adequacy_distribution(per_test, label)
-
-    def _plot_rmse_vs_rate(self, per_test: list[dict], label: str) -> None:
-        """Scatter of RMSE (MPa) against mean |ε̇|, with median reference.
-
-        Mirrors :meth:`ModelAssessorPage._plot_rmse_vs_rate` but the
-        title carries the model label so the user always knows which
-        row's data is on screen.
-        """
-        plot = self._plots.get("rmse_vs_rate")
-        if plot is None:
-            return
-        plot.clear()
-        if not per_test:
-            plot.refresh()
-            return
-
-        import numpy as np
-
-        try:
-            rates = np.asarray([
-                float(t.get("strain_rate_mean", 0.0)) for t in per_test
-            ])
-            rmses = np.asarray([float(t.get("RMSE", 0.0)) for t in per_test])
-            median_rmse = float(np.median(rmses))
-
-            specs = [
-                TraceSpec(
-                    x=rates, y=rmses,
-                    label="Per-test",
-                    style={
-                        "color": "#4682b4",
-                        "marker": "o",
-                        "linestyle": "None",
-                    },
-                ),
-            ]
-            plot.plot_traces(specs)
-            if hasattr(plot, "add_reference_line"):
-                try:
-                    plot.add_reference_line(
-                        "h", median_rmse, color="red", linestyle="--",
-                        alpha=0.7, label=f"median = {median_rmse:.2f}",
-                    )
-                except Exception:
-                    pass
-            plot.set_title(f"{label} — RMSE vs Rate")
-            plot.set_xlabel("Mean |Strain Rate| (/s)")
-            plot.set_ylabel("RMSE (MPa)")
-            plot.enable_grid()
-            plot.refresh()
-        except Exception as e:
-            logger.warning("Failed to plot RMSE vs rate for %s: %s", label, e)
-
-    def _plot_ccc_vs_rate(self, per_test: list[dict], label: str) -> None:
-        """Scatter of CCC against mean |ε̇|, with the 0.95 reference line."""
-        plot = self._plots.get("ccc_vs_rate")
-        if plot is None:
-            return
-        plot.clear()
-        if not per_test:
-            plot.refresh()
-            return
-
-        import numpy as np
-
-        try:
-            rates = np.asarray([
-                float(t.get("strain_rate_mean", 0.0)) for t in per_test
-            ])
-            cccs = np.asarray([float(t.get("CCC", 0.0)) for t in per_test])
-
-            specs = [
-                TraceSpec(
-                    x=rates, y=cccs,
-                    label="Per-test",
-                    style={
-                        "color": "#4682b4",
-                        "marker": "o",
-                        "linestyle": "None",
-                    },
-                ),
-            ]
-            plot.plot_traces(specs)
-            if hasattr(plot, "add_reference_line"):
-                try:
-                    plot.add_reference_line(
-                        "h", 0.95, color="red", linestyle="--",
-                        alpha=0.7, label="CCC = 0.95",
-                    )
-                except Exception:
-                    pass
-            plot.set_title(f"{label} — CCC vs Rate")
-            plot.set_xlabel("Mean |Strain Rate| (/s)")
-            plot.set_ylabel("CCC")
-            plot.enable_grid()
-            plot.refresh()
-        except Exception as e:
-            logger.warning("Failed to plot CCC vs rate for %s: %s", label, e)
-
-    def _plot_adequacy_distribution(self, per_test: list[dict], label: str) -> None:
-        """Histogram of the JC adequacy ratio ``RMSE_r / RMSE``.
-
-        Real ``ax.hist`` via ``get_axes`` — mirrors the Page 5 fix.
-        Non-matplotlib backends get a marker-line fallback on bin
-        centres.
-        """
-        plot = self._plots.get("adequacy_dist")
-        if plot is None:
-            return
-        plot.clear()
-        if not per_test:
-            plot.refresh()
-            return
-
-        import numpy as np
-
-        try:
-            values = np.asarray([
-                float(t.get("adequacy_ratio", 0.0)) for t in per_test
-            ])
-            if len(values) == 0:
+        for plot in self._plots.values():
+            if plot:
+                plot.clear()
                 plot.refresh()
-                return
-            n_bins = max(5, len(values) // 2)
+        for label in self._param_labels.values():
+            label.setText("—")
+        self.set_status(
+            f"Selected {self._model_cache[current_row].get('label', '?')} — "
+            "click Compute Predictions to render"
+        )
 
-            if hasattr(plot, "get_axes"):
-                ax = plot.get_axes()
-                ax.hist(
-                    values, bins=n_bins,
-                    color="#4682b4", edgecolor="#1f4e79", alpha=0.85,
-                )
-                ax.set_xlabel("Adequacy Ratio (RMSE_r / RMSE)")
-                ax.set_ylabel("Count")
-                ax.grid(True, alpha=0.3)
-                ax.set_title(f"{label} — Adequacy Distribution")
-            else:
-                counts, edges = np.histogram(values, bins=n_bins)
-                centres = 0.5 * (edges[:-1] + edges[1:])
-                specs = [
-                    TraceSpec(
-                        x=centres, y=counts.astype(float),
-                        label="Adequacy ratio",
-                        style={
-                            "color": "#4682b4",
-                            "linestyle": "-",
-                            "marker": "o",
-                        },
-                    ),
-                ]
-                plot.plot_traces(specs)
-                plot.set_xlabel("Adequacy Ratio (RMSE_r / RMSE)")
-                plot.set_ylabel("Count")
-                plot.enable_grid()
-                plot.set_title(f"{label} — Adequacy Distribution")
-            plot.refresh()
-        except Exception as e:
-            logger.warning(
-                "Failed to plot adequacy distribution for %s: %s", label, e,
+    # ------------------------------------------------------------------
+    # Compute / render
+    # ------------------------------------------------------------------
+
+    def _on_compute_predictions(self) -> None:
+        """Load checkpoints + predict + render — one call per checkpoint.
+
+        Walks :data:`CHECKPOINT_STAGES` in order, loading each
+        checkpoint from the active model's ``output_dir`` and
+        rendering the resulting σ_obs / σ_NN / σ_JC overlay into the
+        matching tab.  Missing checkpoint files surface as a "not
+        found" title on the corresponding tab; load / predict errors
+        log a warning and leave the cleared canvas.
+        """
+        if not self.state.has_training_result():
+            self.show_warning("No Results", "No training results in state yet.")
+            return
+        if not self.state.dataset:
+            self.show_warning("No Dataset", "Dataset not loaded.")
+            return
+
+        row = self._table.currentRow() if self._table else -1
+        if row < 0 or row >= len(self._model_cache):
+            self.show_warning(
+                "No Model Selected", "Select a row in the model table first.",
             )
+            return
+        model = self._model_cache[row]
+        artefact_dir = model.get("output_dir")
+        if artefact_dir is None or not Path(artefact_dir).exists():
+            self.show_warning(
+                "No Artefacts",
+                f"Could not locate the artefact directory for "
+                f"{model.get('label', '?')}.",
+            )
+            return
+
+        test_id = self._test_combo.currentText() if self._test_combo else ""
+        test = self._find_test(test_id)
+        if test is None:
+            self.show_warning("Test Missing", f"Test {test_id} not found in dataset.")
+            return
+
+        # Import torch lazily — the page module itself should import
+        # cheaply (the wizard constructs all pages on init).  Same
+        # rationale as the training_worker's lazy torch import.
+        try:
+            import torch
+            from dynamat.models.JC_PINN.forward.checkpoint import load_constitutive_model
+            from dynamat.models.JC_PINN._elastic import elastic_cap_array
+        except ImportError as e:
+            self.show_warning(
+                "PyTorch Missing",
+                f"Could not import PyTorch / JC-PINN modules: {e}",
+            )
+            return
+
+        device = "cpu"
+        device_t = torch.device(device)
+        eps_t = torch.tensor(test.strain,      dtype=torch.float32, device=device_t)
+        edot_t = torch.tensor(test.strain_rate, dtype=torch.float32, device=device_t)
+        Ts_t = torch.tensor(test.T_star,        dtype=torch.float32, device=device_t)
+        E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
+
+        rendered = 0
+        for label, filename in CHECKPOINT_STAGES:
+            plot = self._plots.get(filename)
+            if plot is None:
+                continue
+            ckpt_path = artefact_dir / filename
+            if not ckpt_path.exists():
+                plot.clear()
+                plot.set_title(f"{label} — not found")
+                plot.refresh()
+                self._param_labels[filename].setText("(not found)")
+                continue
+
+            try:
+                net, jc = load_constitutive_model(ckpt_path, device=device)
+                with torch.no_grad():
+                    sigma_nn = net(eps_t, edot_t, Ts_t).cpu().numpy()
+                    sigma_jc = jc(eps_t, edot_t, Ts_t).cpu().numpy()
+                sigma_nn = elastic_cap_array(sigma_nn, test.strain, E_mpa)
+                sigma_jc = elastic_cap_array(sigma_jc, test.strain, E_mpa)
+
+                ckpt = torch.load(
+                    ckpt_path, map_location=device, weights_only=False,
+                )
+                jc_p = ckpt.get("jc_params", {}) or {}
+                self._param_labels[filename].setText(self._format_jc_params(jc_p))
+
+                plot_residual_overlay_arrays(
+                    plot,
+                    strain=test.strain,
+                    sigma_obs=test.stress,
+                    sigma_nn=sigma_nn,
+                    sigma_jc=sigma_jc,
+                    in_window=test.w_point if hasattr(test, "w_point") else None,
+                    title=f"{label} — {test.test_id}",
+                )
+                rendered += 1
+            except Exception as e:
+                logger.warning(
+                    "Failed to render checkpoint %s for %s on %s: %s",
+                    filename, model.get("label", "?"), test.test_id, e,
+                )
+                plot.clear()
+                plot.set_title(f"{label} — error: {e}")
+                plot.refresh()
+                self._param_labels[filename].setText("(error)")
+
+        self.set_status(
+            f"{model.get('label', '?')} · {test.test_id}: "
+            f"rendered {rendered} / {len(CHECKPOINT_STAGES)} checkpoints"
+        )
+
+    def _format_jc_params(self, jc_p: dict) -> str:
+        """One-line A/B/n/C/m summary for the JC-params strip."""
+        try:
+            return (
+                f"A={jc_p['A']:.0f}  B={jc_p['B']:.0f}  "
+                f"n={jc_p['n']:.3f}  C={jc_p['C']:.4f}  m={jc_p['m']:.3f}"
+            )
+        except (KeyError, TypeError):
+            return "(unavailable)"
+
+    def _find_test(self, test_id: str):
+        """Locate a test in ``state.dataset.tests`` by id, ``None`` on miss."""
+        if not self.state.dataset:
+            return None
+        for test in self.state.dataset.tests:
+            if test.test_id == test_id:
+                return test
+        return None
 
     # ------------------------------------------------------------------
     # BaseWizardPage hooks
@@ -580,10 +609,14 @@ class ModelBrowserPage(BaseWizardPage):
         return True
 
     def _clear_display(self) -> None:
-        """Reset the table, the plots, and the model cache after a restart."""
+        """Reset every widget so a stale view doesn't linger after restart."""
         if self._table:
             self._table.setRowCount(0)
+        if self._test_combo:
+            self._test_combo.clear()
         for plot in self._plots.values():
             if plot:
                 plot.clear()
+        for label in self._param_labels.values():
+            label.setText("—")
         self._model_cache = []
