@@ -456,7 +456,10 @@ class OntologyFormBuilder:
         """
         Report whether current form values differ from a reference dict.
 
-        Delegates to :meth:`FormManager.is_form_modified`.
+        Compares the form's extracted data (with visibility filtering)
+        against *original_data*; equal-dict means "not modified". The
+        comparison uses ``dict ==`` semantics so any key added, removed,
+        or with a different value counts as modified.
 
         Parameters
         ----------
@@ -471,8 +474,22 @@ class OntologyFormBuilder:
         -------
         bool
             ``True`` if any field differs from the reference dict.
+
+        Notes
+        -----
+        Implemented inline rather than delegating to ``FormManager``;
+        the previous docstring claimed a ``FormManager.is_form_modified``
+        delegation but no such method ever existed — calling this method
+        used to raise ``AttributeError`` unconditionally. Fixed once a
+        test surfaced the broken delegation (gui/builders test pass,
+        2026-05).
         """
-        return self.form_manager.is_form_modified(form_widget, original_data)
+        try:
+            current = self.get_form_data(form_widget)
+            return current != original_data
+        except Exception as exc:
+            logger.error(f"Error comparing form data: {exc}")
+            return False
 
     # ============================================================================
     # UTILITY METHODS
