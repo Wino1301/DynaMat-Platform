@@ -8,7 +8,7 @@ Single-function driver that assembles the calibration artefact trio and delegate
 
 Three files land in `output_dir/`:
 
-- **`calibration_activity.ttl`** — `dyn:JCCalibrationActivity` with `dyn:hasMethod "SimplifiedFit"`, PROV-O timestamps + `used` test links + `generated` card link, `dyn:hasCalibrationConfig` BNode (DQV gates + science-window scalars), three `dyn:AnalysisFile` references for the trio.
+- **`calibration_activity.ttl`** — `dyn:JCCalibrationActivity` with `dyn:hasMethod "SimplifiedFit"`, PROV-O timestamps + `used` test links + `generated` card link, `dyn:hasCalibrationConfig` BNode (DQV gates + loader data-window knobs), three `dyn:AnalysisFile` references for the trio.
 - **`parameter_card.ttl`** — `dyn:JCParameterCard` with five JC parameter `qudt:QuantityValue` BNodes (each carrying `qudt:standardUncertainty`), `dyn:hasApplicability` bounds, six `dqv:QualityMeasurement` BNodes, `dyn:hasIdentifiabilityFlag_M`.
 - **`training_card.json`** — pure-JSON reproducibility record carrying everything the TTL captures plus the full covariance + correlation matrices and the scipy optimiser diagnostics.
 
@@ -42,9 +42,10 @@ paths = write_outputs(
     output_dir="./output/A356_simplified",
     ontology_manager=om,
     config={
-        "science_window_lower": 0.85,
-        "science_window_upper": 0.95,
-        # ... thresholds etc.
+        "stress_drop_fraction": 0.80,
+        "min_stress_threshold": 10.0,
+        "min_strain_threshold": 0.005,
+        "quality_measurement_criteria": {"dyn:Metric_FBC_Plateau": (">=", 0.8)},
     },
 )
 print(paths["activity_ttl"])    # → output/A356_simplified/calibration_activity.ttl

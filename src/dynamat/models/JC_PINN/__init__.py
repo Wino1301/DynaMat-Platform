@@ -52,8 +52,8 @@ emitted:
 - ``dyn:JCParameterCard`` / ``dyn:EnsembleParameterCard``
 - ``dyn:PINNHyperparameterConfig`` (BNode carrying 35 hyperparameter
   properties — 34 domain-bound + ``dyn:hasSeed``)
-- ``dyn:CalibrationConfig`` (BNode carrying DQV gating + science-window
-  weighting)
+- ``dyn:CalibrationConfig`` (BNode carrying DQV gating + loader
+  data-window knobs)
 - ``dyn:Metric_ParamSpread`` / ``dyn:Metric_SurfaceUncertainty`` /
   ``dyn:Metric_AdequacyConcordance`` (ensemble DQV)
 - ``dyn:hasEnsembleIQR`` on each ensemble-card JC parameter QV BNode

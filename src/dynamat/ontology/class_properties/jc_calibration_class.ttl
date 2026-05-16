@@ -166,100 +166,15 @@ dyn:supersedes rdf:type owl:ObjectProperty ;
 #################################################################
 #    Properties — CalibrationConfig
 #################################################################
-
-# ── Exclusion Thresholds (hard gates) ──
-
-dyn:hasFBCThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
-    rdfs:range xsd:double ;
-    rdfs:label "FBC Threshold"@en ;
-    gui:hasDisplayName "FBC Threshold" ;
-    gui:hasFormGroup "ExclusionThresholds" ;
-    gui:hasGroupOrder 1 ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Force Balance Criterion threshold (0-1). Tests below this are excluded from training."@en .
-
-dyn:hasCCCThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
-    rdfs:range xsd:double ;
-    rdfs:label "CCC Threshold"@en ;
-    gui:hasDisplayName "CCC Threshold" ;
-    gui:hasFormGroup "ExclusionThresholds" ;
-    gui:hasGroupOrder 1 ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Concordance Correlation Coefficient threshold (0-1). Minimum acceptable fit quality."@en .
-
-dyn:hasBIThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
-    rdfs:range xsd:double ;
-    rdfs:label "BI Threshold"@en ;
-    gui:hasDisplayName "BI Threshold" ;
-    gui:hasFormGroup "ExclusionThresholds" ;
-    gui:hasGroupOrder 1 ;
-    gui:hasDisplayOrder 3 ;
-    rdfs:comment "Barreling Index threshold. Maximum acceptable value."@en .
-
-dyn:hasKEIThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
-    rdfs:range xsd:double ;
-    rdfs:label "KEI Threshold"@en ;
-    gui:hasDisplayName "KEI Threshold" ;
-    gui:hasFormGroup "ExclusionThresholds" ;
-    gui:hasGroupOrder 1 ;
-    gui:hasDisplayOrder 4 ;
-    rdfs:comment "Kinetic Energy Index threshold (0-1). Maximum acceptable kinetic energy ratio."@en .
-
-dyn:hasISCThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
-    rdfs:range xsd:double ;
-    rdfs:label "ISC Threshold"@en ;
-    gui:hasDisplayName "ISC Threshold" ;
-    gui:hasFormGroup "ExclusionThresholds" ;
-    gui:hasGroupOrder 1 ;
-    gui:hasDisplayOrder 5 ;
-    rdfs:comment "Inertia Stress Correction threshold (0-1). Maximum acceptable stress correction magnitude."@en .
-
-# ── Weighting Parameters (soft, per-point) ──
-
-dyn:hasScienceWindowLower rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
-    rdfs:range xsd:double ;
-    rdfs:label "Science Window Lower"@en ;
-    gui:hasDisplayName "Science Window Lower" ;
-    gui:hasFormGroup "WeightingParameters" ;
-    gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Lower bound of the science window as fraction of peak stress."@en .
-
-dyn:hasScienceWindowUpper rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
-    rdfs:range xsd:double ;
-    rdfs:label "Science Window Upper"@en ;
-    gui:hasDisplayName "Science Window Upper" ;
-    gui:hasFormGroup "WeightingParameters" ;
-    gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Upper bound of the science window as fraction of peak stress."@en .
-
-dyn:hasFBCSigmoidCenter rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
-    rdfs:range xsd:double ;
-    rdfs:label "FBC Sigmoid Center"@en ;
-    gui:hasDisplayName "FBC Sigmoid Center" ;
-    gui:hasFormGroup "WeightingParameters" ;
-    gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 3 ;
-    rdfs:comment "Center point of the sigmoid weighting function applied to FBC scores."@en .
-
-dyn:hasFBCSigmoidWidth rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:CalibrationConfig ;
-    rdfs:range xsd:double ;
-    rdfs:label "FBC Sigmoid Width"@en ;
-    gui:hasDisplayName "FBC Sigmoid Width" ;
-    gui:hasFormGroup "WeightingParameters" ;
-    gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 4 ;
-    rdfs:comment "Width of the sigmoid weighting function applied to FBC scores. Must be positive."@en .
+#
+# Note: per-metric exclusion thresholds (FBC/CCC/BI/KEI/ISC) used to
+# live here as ExclusionThresholds and a per-point sigmoid weighting
+# scheme used to live here as WeightingParameters.  Both were design
+# artifacts that never wired into the loader or trainer; the canonical
+# workflow expresses metric gating through ``dqv:Metric`` individuals +
+# ``MetricGateWidget`` (any metric, any operator) instead.  The
+# CalibrationConfig now carries only the DataWindow group, which is
+# the set of knobs the loader actually consumes.
 
 # ── Data Window Parameters (shared across all calibration methods) ──
 

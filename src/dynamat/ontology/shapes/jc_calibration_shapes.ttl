@@ -238,102 +238,7 @@ dyn:JCCalibrationActivityShape a sh:NodeShape ;
 
 dyn:CalibrationConfigShape a sh:NodeShape ;
     sh:targetClass dyn:CalibrationConfig ;
-    rdfs:comment "Validates calibration threshold and weighting configuration" ;
-
-    sh:property [
-        sh:path dyn:hasFBCThreshold ;
-        sh:datatype xsd:double ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:maxInclusive 1 ;
-        sh:name "FBC Threshold" ;
-        sh:description "Force Balance Criterion threshold (0-1)" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasCCCThreshold ;
-        sh:datatype xsd:double ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:maxInclusive 1 ;
-        sh:name "CCC Threshold" ;
-        sh:description "Concordance Correlation Coefficient threshold (0-1)" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasBIThreshold ;
-        sh:datatype xsd:double ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:name "BI Threshold" ;
-        sh:description "Bias Index threshold (non-negative)" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasKEIThreshold ;
-        sh:datatype xsd:double ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:maxInclusive 1 ;
-        sh:name "KEI Threshold" ;
-        sh:description "Kinetic Energy Index threshold (0-1)" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasISCThreshold ;
-        sh:datatype xsd:double ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:maxInclusive 1 ;
-        sh:name "ISC Threshold" ;
-        sh:description "Integral of Stress Comparison threshold (0-1)" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasScienceWindowLower ;
-        sh:datatype xsd:double ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:name "Science Window Lower" ;
-        sh:description "Lower bound of valid strain range (non-negative)" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasScienceWindowUpper ;
-        sh:datatype xsd:double ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:name "Science Window Upper" ;
-        sh:description "Upper bound of valid strain range (must exceed lower)" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasFBCSigmoidCenter ;
-        sh:datatype xsd:double ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:minInclusive 0 ;
-        sh:maxInclusive 1 ;
-        sh:name "FBC Sigmoid Center" ;
-        sh:description "Center of FBC sigmoid weighting function (0-1)" ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasFBCSigmoidWidth ;
-        sh:datatype xsd:double ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:minExclusive 0 ;
-        sh:name "FBC Sigmoid Width" ;
-        sh:description "Width of FBC sigmoid weighting function (must be positive)" ;
-    ] ;
+    rdfs:comment "Validates calibration data-window configuration" ;
 
     # ── Data Window Properties (optional, validated when present) ──
 
@@ -363,25 +268,6 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         sh:maxInclusive 1 ;
         sh:name "Stress Drop Fraction" ;
         sh:description "Loading window drop fraction (0, 1]" ;
-    ] ;
-
-    # Cross-field constraint: upper > lower
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "hasScienceWindowUpper must be greater than hasScienceWindowLower" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            SELECT $this WHERE {
-                $this dyn:hasScienceWindowLower ?lower .
-                $this dyn:hasScienceWindowUpper ?upper .
-                FILTER (?upper <= ?lower)
-            }
-        """ ;
     ] .
 
 

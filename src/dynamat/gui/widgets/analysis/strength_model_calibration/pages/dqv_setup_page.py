@@ -4,8 +4,8 @@ Page 1 of the JC-PINN Calibration Wizard.  The user picks a material,
 optionally filters by manufacturing method, configures DQV gates
 (metric + assessment-label), reviews the JC parameter bounds the
 ontology will resolve at fit time, and fills in the
-``dyn:CalibrationConfig`` form (science-window bounds + FBC sigmoid
-scalars).  No data is loaded here — that happens on Page 2.
+``dyn:CalibrationConfig`` form (DataWindow knobs the loader consumes).
+No data is loaded here — that happens on Page 2.
 
 Outputs persisted to :class:`CalibrationState` for the
 :class:`DatasetExplorationPage` to consume on Next:
@@ -151,10 +151,12 @@ class DQVSetupPage(BaseWizardPage):
     def _build_calibration_config_group(self, parent_layout: QVBoxLayout) -> None:
         """CalibrationConfig form auto-built from the ontology.
 
-        The ``dyn:CalibrationConfig`` class declares 4 properties
-        (science-window bounds + FBC sigmoid scalars).  The form's
-        field set is whatever the ontology declares — adding a new
-        property + ``gui:hasFormGroup`` annotation extends this form
+        The ``dyn:CalibrationConfig`` class declares 3 DataWindow
+        properties (``hasStressDropFraction`` +
+        ``hasMinStressThreshold`` + ``hasMinStrainThreshold``) — the
+        knobs the loader consumes.  The form's field set is whatever
+        the ontology declares — adding a new property +
+        ``gui:hasFormGroup`` annotation extends this form
         automatically (no GUI edit needed).
         """
         group = self._create_group_box("Calibration Config")
@@ -162,8 +164,12 @@ class DQVSetupPage(BaseWizardPage):
 
         self._calib_config_builder = CustomizableFormBuilder(self.ontology_manager)
         try:
+            # use_scroll_area=False — the page already provides one
+            # outer scroll area (see _setup_ui); nesting another inside
+            # collapses the form to a small viewport and hides fields
+            # under the inner scrollbar.
             self._calib_config_form = self._calib_config_builder.build_form(
-                CALIBRATION_CONFIG_URI, parent=self,
+                CALIBRATION_CONFIG_URI, parent=self, use_scroll_area=False,
             )
             gl.addWidget(self._calib_config_form)
         except Exception as e:

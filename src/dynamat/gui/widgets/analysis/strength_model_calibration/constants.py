@@ -9,7 +9,8 @@ register and navigate between pages.
 Ontology Terms
 --------------
 - :class:`dyn:CalibrationConfig` — auto-built form on Page 1
-  (science-window + FBC sigmoid).
+  (DataWindow knobs consumed by the loader: stress-drop fraction +
+  minimum stress / strain thresholds).
 - :class:`dyn:PINNHyperparameterConfig` /
   :class:`dyn:SimplifiedFitHyperparameterConfig` — per-method
   hyperparameter forms on Page 3.

@@ -10,7 +10,7 @@ calibration artefact trio:
   :class:`dyn:JCCalibrationActivity` carrying ``dyn:hasMethod
   "SimplifiedFit"``, PROV-O timestamps + ``used`` test links +
   ``generated`` card link, ``dyn:hasCalibrationConfig`` BNode
-  (DQV gates + science-window scalars), and ``dyn:AnalysisFile``
+  (DQV gates + loader data-window knobs), and ``dyn:AnalysisFile``
   references for the three output files.
 - ``<output_dir>/parameter_card.ttl`` —
   :class:`dyn:JCParameterCard` with five ``qudt:QuantityValue``
@@ -120,7 +120,7 @@ def write_outputs(
         Required by :class:`CalibrationTTLWriter` for namespace
         resolution + graph prefix binding.
     config : dict[str, Any], optional
-        Calibration-config dict (DQV gating + science-window scalars)
+        Calibration-config dict (DQV gating + loader data-window knobs)
         threaded into the activity TTL's ``dyn:CalibrationConfig``
         BNode.  ``None`` → empty dict (no gates emitted).
     fit_config : JCFitConfig, optional

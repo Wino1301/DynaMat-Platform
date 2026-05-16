@@ -46,7 +46,7 @@ The package is the source of truth for the JC-PINN ontology coupling.  Direct wr
 - `dyn:JCParameterCard` — per-seed fitted-parameters output (`is_active=False`).
 - `dyn:EnsembleParameterCard` — consensus card (`is_active=True`) with `prov:hadMember` to seed cards.
 - `dyn:PINNHyperparameterConfig` — BNode carrying 33 training hyperparameter properties.
-- `dyn:CalibrationConfig` — BNode carrying DQV gating + science-window weighting.
+- `dyn:CalibrationConfig` — BNode carrying DQV gating + loader data-window knobs.
 - `dyn:AnalysisFile` — referenced CSV outputs with `dyn:hasFilePath`.
 - `qudt:QuantityValue` — every measurement (parameter values, applicability bounds, uncertainty).
 

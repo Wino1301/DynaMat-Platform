@@ -41,9 +41,6 @@ Writes:
   / ``dyn:hasAssessmentCriterion`` / ``dyn:hasMetric`` /
   ``dyn:hasOperator`` / ``dyn:hasThreshold`` /
   ``dyn:hasAnnotation`` / ``dyn:hasRequired``.
-- ``dyn:hasScienceWindowLower`` / ``dyn:hasScienceWindowUpper`` /
-  ``dyn:hasFBCSigmoidCenter`` / ``dyn:hasFBCSigmoidWidth``
-  (calibration weighting scalars).
 - ``dyn:hasYieldStrength`` / ``dyn:hasHardeningConstant`` /
   ``dyn:hasHardeningExponent`` / ``dyn:hasStrainRateCoefficient``
   / ``dyn:hasThermalSofteningCoefficient`` (the 5 JC parameter
@@ -119,22 +116,6 @@ if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
 
 logger = logging.getLogger(__name__)
-
-
-# ----------------------------------------------------------------------
-# Calibration-config helper constants
-# ----------------------------------------------------------------------
-
-# Mapping from ontology property local-name to ``cfg`` dict key for
-# the four flat-scalar calibration weighting parameters.  Module-level
-# so the dict isn't rebuilt on every ``_write_calibration_config``
-# call.  Order is the canonical insertion order for the TTL output.
-_WEIGHTING_PROPS: dict[str, str] = {
-    "hasScienceWindowLower": "science_window_lower",
-    "hasScienceWindowUpper": "science_window_upper",
-    "hasFBCSigmoidCenter": "fbc_sigmoid_center",
-    "hasFBCSigmoidWidth": "fbc_sigmoid_width",
-}
 
 
 @dataclass(frozen=True)
@@ -463,13 +444,6 @@ class CalibrationTTLWriter:
             graph.add((crit_bnode, DYN.hasAnnotation, self._uri(ann_uri)))
             graph.add((crit_bnode, DYN.hasRequired,
                        Literal(bool(required), datatype=XSD.boolean)))
-
-        # Weighting parameters (flat scalars).  Mapping at module
-        # scope: :data:`_WEIGHTING_PROPS`.
-        for ont_prop, cfg_key in _WEIGHTING_PROPS.items():
-            if cfg_key in cfg:
-                graph.add((config_bnode, DYN[ont_prop],
-                           Literal(float(cfg[cfg_key]), datatype=XSD.double)))
 
     def _write_hyperparameter_config(
         self,

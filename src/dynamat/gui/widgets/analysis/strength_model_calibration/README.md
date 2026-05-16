@@ -23,7 +23,7 @@ Plus:
 
 **None directly read or written by the page UI code.** The wizard drives ontology coupling through three downstream layers:
 
-- **`dyn:CalibrationConfig`** — auto-built form on Page 1 via `CustomizableFormBuilder` (4 properties: science-window bounds + FBC sigmoid scalars). Serialised by the writer's `_write_calibration_config` at export.
+- **`dyn:CalibrationConfig`** — auto-built form on Page 1 via `CustomizableFormBuilder` (3 DataWindow properties: `hasStressDropFraction`, `hasMinStressThreshold`, `hasMinStrainThreshold` — the knobs the loader actually consumes). Serialised by the writer's `_write_calibration_config` at export.
 - **`dyn:PINNHyperparameterConfig`** / **`dyn:SimplifiedFitHyperparameterConfig`** — auto-built forms on Page 3 driven by the same builder. Serialised by the writer's method-aware `_write_hyperparameter_config` dispatch (the Tier-C E mechanism from `bf6c4f9`).
 - **`dyn:JCCalibrationActivity`** / **`dyn:JCParameterCard`** — emitted at export time by the unified writer pipeline (`state/calibration_writer.py`).
 - **DQV gates** — `MetricGateWidget` and `AssessmentGateWidget` (from `analysis/shared/gates/`) build the dicts the loader consumes.

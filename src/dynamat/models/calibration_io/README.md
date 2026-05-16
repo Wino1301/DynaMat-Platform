@@ -38,7 +38,7 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 - `qudt:QuantityValue` — every measurement (parameter values, applicability bounds).
 
 **Properties** (per-seed activity):
-- `dyn:hasMethod`, `dyn:hasSeed`, `dyn:usedJCBounds`, `dyn:hasCalibrationConfig`, `dyn:hasHyperparameterConfig`, `dyn:hasMeasurementCriterion`, `dyn:hasAssessmentCriterion`, `dyn:hasMetric`, `dyn:hasOperator`, `dyn:hasThreshold`, `dyn:hasAnnotation`, `dyn:hasRequired`, `dyn:hasScienceWindowLower`, `dyn:hasScienceWindowUpper`, `dyn:hasFBCSigmoidCenter`, `dyn:hasFBCSigmoidWidth`.
+- `dyn:hasMethod`, `dyn:hasSeed`, `dyn:usedJCBounds`, `dyn:hasCalibrationConfig`, `dyn:hasHyperparameterConfig`, `dyn:hasMeasurementCriterion`, `dyn:hasAssessmentCriterion`, `dyn:hasMetric`, `dyn:hasOperator`, `dyn:hasThreshold`, `dyn:hasAnnotation`, `dyn:hasRequired`, `dyn:hasMinStressThreshold`, `dyn:hasMinStrainThreshold`, `dyn:hasStressDropFraction`.
 
 **Properties** (parameter card):
 - `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient`.
@@ -90,8 +90,9 @@ writer.write_activity({
     "training_config": cfg,           # TrainingConfig instance
     "config": {                       # calibration config dict
         "quality_measurement_criteria": {"dyn:Metric_FBC_Plateau": (">=", 0.8)},
-        "science_window_lower": 0.02,
-        "science_window_upper": 0.20,
+        "stress_drop_fraction": 0.80,
+        "min_stress_threshold": 10.0,
+        "min_strain_threshold": 0.005,
     },
     "analysis_files": [
         {"uri": "CALIB_A356_s1_epoch_metrics",
@@ -149,7 +150,6 @@ The typical call sequence inside `EnsembleRunner._run_single_seed` is: `write_ac
 - **QV BNode creation routes through `rdf_core.create_quantity_value` (Decision 7).**  `_jc_param_qv` is a thin wrapper that filters NaN uncertainties and forwards the rest to the shared helper.  Direct `rdflib`-level QV construction is **not** used here — keeps the QV shape consistent with the platform-wide convention.
 - **`JC_PARAM_MAP` is the single source of truth for the JC-parameter → ontology mapping.**  Module-scope dict at `ttl_writer.py`; consumed by both `CalibrationTTLWriter.write_parameter_card` and `EnsembleTTLWriter.write_ensemble_parameter_card`.  Adding a new bounded calibration parameter to JC-PINN requires updating this table + the ontology property definitions + the SHACL shape; today the mapping is hand-maintained.
 - **Hyperparameter schemas are driven by the ontology (Tier-C I + E, closed 2026-05-13).**  Both `dyn:PINNHyperparameterConfig` (35 properties) and `dyn:SimplifiedFitHyperparameterConfig` (5 properties) carry `gui:hasFieldName "<dataclass field>"` on each property.  `CalibrationTTLWriter._load_hyperparameter_schema(spec)` SPARQL-queries them at write time using each property's `rdfs:range` as the literal datatype; `_write_hyperparameter_config` dispatches by `data["method"]` against the module-level `_SCHEMA_SPECS` registry.  Code-side adjuncts: `_CONVERTER_OVERRIDES` for the four PINN fields needing non-trivial value coercion (`branch_dims`/`coupling_dims` tuple-to-comma-string + `sigmoid_corridor` low/high extraction); per-spec `domain_free_fields` tuple for properties reused across classes (`dyn:hasSeed` only today).  Adding a new hyperparameter to either method requires the dataclass field + the ontology property — no writer edit unless non-default coercion is needed.  Adding a third calibration method is a new ontology subclass + a new `_SCHEMA_SPECS` entry; writer code stays put.
-- **`_WEIGHTING_PROPS` module constant** maps the four flat-scalar calibration weighting properties (`hasScienceWindowLower` / `hasScienceWindowUpper` / `hasFBCSigmoidCenter` / `hasFBCSigmoidWidth`) to their `cfg` dict keys.  Lifted to module scope in C5 (was a local dict rebuilt on every `_write_calibration_config` call).
 - **`TrainingCardWriter` is stateless.**  Constructor takes no args; the class only exists to namespace `_sanitize` + `_json_default` + the `write` driver.  Two callers can share one instance or each construct their own — either works.
 - **JSON sanitisation handles common nesting only.**  `_sanitize` recurses through dicts + walks lists element-wise (with the same numpy → native coercions per element).  Deeper nesting (e.g. lists of lists of dicts) is caught at serialize time by `_json_default`.  Truly opaque types raise `TypeError` rather than silently producing garbage — fail-loud contract.
 - **Shared calibration RDF schema (Decision 6, closed 2026-05-13).**  This package is the cross-method source of truth — both `models.JC_PINN.ensemble.runner` and `models.JC_fit.io.writer` import the writers directly from here.  Adding a third calibration method (e.g. a Bayesian fit) means another consumer of these same writers, not a new RDF schema.  When the schema evolves (new parameter, new applicability condition, new DQV metric), update once here and both methods inherit it.

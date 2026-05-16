@@ -2,7 +2,7 @@
 
 A 4-page QWizard following the SHPB Analysis Wizard pattern:
   1. DQV Setup — material, manufacturing filter, DQV gates, JC bounds preview,
-     CalibrationConfig form (science-window + FBC sigmoid).
+     CalibrationConfig form (loader data-window knobs).
   2. Dataset Exploration — load tests under the gates, manifest preview,
      stress-strain overlay.
   3. Training Configuration — method (PINN or SimplifiedFit), hyperparameters,

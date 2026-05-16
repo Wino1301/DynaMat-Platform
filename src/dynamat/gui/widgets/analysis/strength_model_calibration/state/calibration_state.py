@@ -18,8 +18,8 @@ Ontology Terms
 - :class:`dyn:CalibrationMethod` individuals — ``method_uri``
   carries either ``dyn:PINN`` or ``dyn:SimplifiedFit``.
 - :class:`dyn:CalibrationConfig` — form data dict keyed by
-  ``dyn:has*`` property URIs (science-window bounds + FBC
-  sigmoid scalars).
+  ``dyn:has*`` property URIs (DataWindow knobs: stress-drop
+  fraction + minimum stress / strain thresholds).
 - :class:`dyn:PINNHyperparameterConfig` /
   :class:`dyn:SimplifiedFitHyperparameterConfig` — per-method
   hyperparameter form data dicts.
@@ -157,7 +157,7 @@ class CalibrationState:
         Parameters
         ----------
         property_name : str
-            Local name without namespace, e.g. ``"hasFBCThreshold"``.
+            Local name without namespace, e.g. ``"hasStressDropFraction"``.
 
         Returns
         -------
