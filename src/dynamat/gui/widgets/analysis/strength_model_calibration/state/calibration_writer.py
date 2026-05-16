@@ -4,13 +4,20 @@ Role
 ----
 Single :func:`export_calibration_session` entry that takes the wizard's
 in-memory :class:`CalibrationState`, an :class:`OntologyManager`, and a
-user-chosen destination directory; assembles the activity / parameter-
-card / training-card input dicts in the shape the
+destination directory; assembles the activity / parameter-card /
+training-card input dicts in the shape the
 :mod:`dynamat.models.calibration_io` writers expect; emits the TTL +
 JSON via those writers; and copies the full training output tree
 (``state.output_dir``) into the destination so the user gets every
 artefact (CSVs, checkpoints, surfaces) alongside the freshly-written
 TTL.
+
+Destinations are resolved by :func:`resolve_calibration_destination`,
+which lays runs out under :attr:`Config.CALIBRATION_DIR` as
+``<material_slug>/{JCPINN|JCFIT}_<YYYY-MM-DD>_<NNN>/``.  The wizard
+trains into a tempdir (``state.output_dir``) and promotes that tree to
+the resolver-computed path on save — single-seed and ensemble runs use
+the same destination shape.
 
 Mirrors :mod:`dynamat.models.JC_fit.io.writer.write_outputs` and the
 TTL emission in
@@ -59,6 +66,7 @@ Public API
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -70,6 +78,107 @@ if TYPE_CHECKING:
     from .calibration_state import CalibrationState
 
 logger = logging.getLogger(__name__)
+
+# Folder-name prefixes by training method.  Mirrors the established
+# module naming (``dynamat.models.JC_PINN`` → JCPINN,
+# ``dynamat.models.JC_fit`` → JCFIT).  Used in the canonical run-folder
+# name ``{prefix}_{YYYY-MM-DD}_{NNN}``.
+_METHOD_FOLDER_PREFIX = {
+    "PINN": "JCPINN",
+    "SimplifiedFit": "JCFIT",
+}
+
+_RUN_NAME_RE = re.compile(r"^(?P<prefix>[A-Z]+)_(?P<date>\d{4}-\d{2}-\d{2})_(?P<seq>\d{3})$")
+
+
+def resolve_calibration_destination(
+    state: "CalibrationState",
+    base_dir: Path | str | None = None,
+) -> Path:
+    """Compute the canonical destination path for a finished calibration.
+
+    Yields ``<base>/<material_slug>/<METHOD>_<YYYY-MM-DD>_<NNN>`` where
+    the sequence number is the smallest 3-digit integer ``NNN`` such
+    that the path does not already exist.  Single-seed and ensemble
+    runs share the same naming pattern — the directory's internal
+    layout (``seed_xx/`` subfolders vs flat) is what distinguishes
+    them.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Wizard state.  ``material_name`` drives the material-slug
+        component; ``method_uri`` selects the prefix
+        (``JCPINN`` / ``JCFIT``).
+    base_dir : pathlib.Path or str or None, default None
+        Override for the calibration root.  When ``None``, defaults to
+        :attr:`dynamat.config.Config.CALIBRATION_DIR`
+        (``user_data/calibration/``).
+
+    Returns
+    -------
+    pathlib.Path
+        Resolved leaf path; the directory does **not** yet exist —
+        :func:`export_calibration_session` creates it during promotion.
+    """
+    from dynamat.config import Config
+
+    if base_dir is None:
+        base = Path(Config.CALIBRATION_DIR)
+    else:
+        base = Path(base_dir)
+
+    material_slug = _material_slug(state.material_name)
+    prefix = _method_prefix(state)
+    date_part = datetime.now().strftime("%Y-%m-%d")
+
+    material_dir = base / material_slug
+    seq = _next_run_sequence(material_dir, prefix, date_part)
+    return material_dir / f"{prefix}_{date_part}_{seq:03d}"
+
+
+def _material_slug(name: str | None) -> str:
+    """Slugify a material name for use as a directory component.
+
+    Keeps alphanumerics, dashes, and underscores; collapses runs of
+    whitespace to a single underscore; drops everything else.  Empty
+    or ``None`` input yields ``"unknown"``.
+    """
+    if not name:
+        return "unknown"
+    cleaned = re.sub(r"\s+", "_", name.strip())
+    cleaned = re.sub(r"[^A-Za-z0-9_\-]", "", cleaned)
+    return cleaned or "unknown"
+
+
+def _method_prefix(state: "CalibrationState") -> str:
+    """Folder prefix from the state's calibration method."""
+    label = _resolve_method_label(state)
+    return _METHOD_FOLDER_PREFIX.get(label, "JCPINN")
+
+
+def _next_run_sequence(material_dir: Path, prefix: str, date_part: str) -> int:
+    """Smallest 3-digit sequence not yet used for this prefix+date.
+
+    Scans ``material_dir`` for entries matching
+    ``{prefix}_{date_part}_NNN`` and returns ``max(NNN) + 1``; returns
+    ``1`` when the directory doesn't exist or has no matching entries.
+    The 999-run ceiling is intentional — the format reserves three
+    digits so the directory listing stays aligned.
+    """
+    if not material_dir.exists():
+        return 1
+    used: set[int] = set()
+    for entry in material_dir.iterdir():
+        if not entry.is_dir():
+            continue
+        m = _RUN_NAME_RE.match(entry.name)
+        if m is None:
+            continue
+        if m.group("prefix") != prefix or m.group("date") != date_part:
+            continue
+        used.add(int(m.group("seq")))
+    return (max(used) + 1) if used else 1
 
 
 def export_calibration_session(

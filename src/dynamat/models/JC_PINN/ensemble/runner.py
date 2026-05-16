@@ -31,8 +31,10 @@ Ensemble-level outputs after all seeds complete:
 - ``ensemble_summary/param_spread.csv``
 - ``ensemble_summary/surface_uncertainty.csv``
 - ``ensemble_summary/adequacy_concordance.csv``
-- ``calibration_activity.ttl`` (ensemble activity)
-- ``ensemble_summary/ensemble_card.ttl`` (ensemble parameter card)
+- ``calibration_activity.ttl`` (ensemble activity, root)
+- ``parameter_card.ttl`` (ensemble parameter card, root — symmetric
+  with the single-seed layout so the same loader path
+  ``<dir>/parameter_card.ttl`` works for both flavours)
 - ``training_card.json`` (ensemble JSON summary)
 
 Cancellation / progress: :class:`EnsembleRunner` accepts a
@@ -902,7 +904,7 @@ class EnsembleRunner:
             ],
             "identifiability_flag_m": median_sr.uncertainty.get("identifiability_flag_m", "unknown"),
             "applicability": self._build_applicability(),
-        }, summary_dir / "ensemble_card.ttl")
+        }, self.output_dir / "parameter_card.ttl")
 
     def _write_ensemble_json(self, result: EnsembleResult) -> None:
         """Write ensemble-level training_card.json."""

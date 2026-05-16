@@ -65,9 +65,10 @@ class Config:
     USER_DATA_ROOT, USER_DATA_DIR : Path
         Per-user OS-appropriate data location resolved via
         :mod:`platformdirs`. Contents survive across upgrades.
-    SPECIMENS_DIR, ELASTIC_DIR, USER_INDIVIDUALS_DIR : Path
+    SPECIMENS_DIR, ELASTIC_DIR, USER_INDIVIDUALS_DIR, CALIBRATION_DIR : Path
         Subdirectories under ``USER_DATA_DIR`` holding specimen TTLs,
-        elastic-test artefacts, and user-defined catalog individuals.
+        elastic-test artefacts, user-defined catalog individuals, and
+        promoted strength-model calibration activities.
     MIN_CONSENSUS_TESTS : int
         Minimum measured tests before the consensus aggregator will
         replace a Consensus QV BNode (see
@@ -108,6 +109,7 @@ class Config:
     SPECIMENS_DIR: Path = USER_DATA_DIR / "specimens"
     ELASTIC_DIR: Path = USER_DATA_DIR / "shpb_elastic"
     USER_INDIVIDUALS_DIR: Path = USER_DATA_DIR / "individuals"
+    CALIBRATION_DIR: Path = USER_DATA_DIR / "calibration"
 
     # Consensus aggregator settings
     MIN_CONSENSUS_TESTS: int = 3
@@ -137,6 +139,7 @@ class Config:
         cls.SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
         cls.ELASTIC_DIR.mkdir(parents=True, exist_ok=True)
         cls.USER_INDIVIDUALS_DIR.mkdir(parents=True, exist_ok=True)
+        cls.CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
 
 
 config = Config()

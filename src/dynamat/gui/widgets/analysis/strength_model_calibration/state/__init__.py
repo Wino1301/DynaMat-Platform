@@ -11,15 +11,24 @@ Two modules:
 - :mod:`.calibration_writer` — :func:`export_calibration_session`
   helper that mirrors :mod:`dynamat.models.JC_fit.io.writer` for
   the single-seed write path + copies the output directory tree
-  to the user-chosen destination.
+  to the resolved destination under :attr:`Config.CALIBRATION_DIR`.
+  :func:`resolve_calibration_destination` computes that destination.
 
 Public API
 ----------
 - :class:`CalibrationState`
 - :func:`export_calibration_session`
+- :func:`resolve_calibration_destination`
 """
 
 from .calibration_state import CalibrationState
-from .calibration_writer import export_calibration_session
+from .calibration_writer import (
+    export_calibration_session,
+    resolve_calibration_destination,
+)
 
-__all__ = ["CalibrationState", "export_calibration_session"]
+__all__ = [
+    "CalibrationState",
+    "export_calibration_session",
+    "resolve_calibration_destination",
+]

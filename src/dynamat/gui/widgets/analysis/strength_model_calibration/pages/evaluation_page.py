@@ -19,7 +19,6 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QGroupBox, QGridLayout, QTableWidget, QTableWidgetItem,
     QTabWidget, QWidget, QHeaderView, QAbstractItemView,
-    QFileDialog,
 )
 from PyQt6.QtCore import Qt
 
@@ -373,30 +372,31 @@ class EvaluationPage(BaseWizardPage):
             logger.warning("Failed to plot stress-strain: %s", e)
 
     def _on_save_card(self) -> None:
-        """Export the full calibration session to the user-chosen directory.
+        """Promote the staged training output to ``user_data/calibration/``.
 
-        Delegates to :func:`export_calibration_session` (in the shared
-        state helper) which writes TTL + JSON via the
-        :mod:`dynamat.models.calibration_io` writers and copies the
-        training output tree.  The helper handles single-seed vs
-        ensemble (the runner already wrote ensemble TTLs during
-        training; helper just copies in that case).
+        Resolves the canonical destination via
+        :func:`resolve_calibration_destination`
+        (``<CALIBRATION_DIR>/<material>/{JCPINN|JCFIT}_<date>_<NNN>/``)
+        and delegates the actual write + tree copy to
+        :func:`export_calibration_session`.  Single-seed runs get their
+        TTL + JSON written fresh; ensemble runs were already written by
+        the runner during training and only need the tree copy.  No
+        folder dialog — the destination is config-driven so artefacts
+        always land in the same FAIR-shaped location.
         """
         if not self.state.has_training_result():
             self.show_warning("No Results", "No training results to save.")
             return
 
-        dir_path = QFileDialog.getExistingDirectory(
-            self, "Select output directory for calibration artefacts",
-        )
-        if not dir_path:
-            return
-
         try:
-            from ..state.calibration_writer import export_calibration_session
+            from ..state.calibration_writer import (
+                export_calibration_session,
+                resolve_calibration_destination,
+            )
 
+            destination = resolve_calibration_destination(self.state)
             output_path = export_calibration_session(
-                self.state, self.ontology_manager, Path(dir_path),
+                self.state, self.ontology_manager, destination,
             )
             self.set_status(f"Saved to {output_path}")
             logger.info("Calibration session exported to %s", output_path)
