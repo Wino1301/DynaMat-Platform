@@ -144,25 +144,29 @@ class NamespaceManager:
         graph : rdflib.Graph
             The graph to bind prefixes onto.
         """
-        # Bind custom namespaces
-        graph.bind("dyn", self.DYN)
-        graph.bind("gui", self.GUI)
-        graph.bind("qudt", self.QUDT)
-        graph.bind("unit", self.UNIT)
-        graph.bind("qkdv", self.QKDV)
-        graph.bind("sh", self.SH)
-        graph.bind("dc", self.DC)
-        graph.bind("prov", self.PROV)
-        graph.bind("dce", self.DC_ELEMENTS)
-        graph.bind("dqv", self.DQV)
-        graph.bind("oa", self.OA)
-        graph.bind("skos", self.SKOS)
+        # Bind custom namespaces. ``override=True, replace=True`` forces our
+        # canonical bindings to win against rdflib's auto-bound defaults
+        # (which include e.g. ``dc → dcelements``); without these flags rdflib
+        # silently renames our binding to ``dc1`` and downstream serializers
+        # emit ``dc1:source`` instead of ``dc:source``.
+        graph.bind("dyn", self.DYN, override=True, replace=True)
+        graph.bind("gui", self.GUI, override=True, replace=True)
+        graph.bind("qudt", self.QUDT, override=True, replace=True)
+        graph.bind("unit", self.UNIT, override=True, replace=True)
+        graph.bind("qkdv", self.QKDV, override=True, replace=True)
+        graph.bind("sh", self.SH, override=True, replace=True)
+        graph.bind("dc", self.DC, override=True, replace=True)
+        graph.bind("prov", self.PROV, override=True, replace=True)
+        graph.bind("dce", self.DC_ELEMENTS, override=True, replace=True)
+        graph.bind("dqv", self.DQV, override=True, replace=True)
+        graph.bind("oa", self.OA, override=True, replace=True)
+        graph.bind("skos", self.SKOS, override=True, replace=True)
 
         # Bind standard namespaces
-        graph.bind("rdf", RDF)
-        graph.bind("rdfs", RDFS)
-        graph.bind("owl", OWL)
-        graph.bind("xsd", XSD)
+        graph.bind("rdf", RDF, override=True, replace=True)
+        graph.bind("rdfs", RDFS, override=True, replace=True)
+        graph.bind("owl", OWL, override=True, replace=True)
+        graph.bind("xsd", XSD, override=True, replace=True)
 
         logger.debug("All namespaces bound to graph")
 
@@ -202,8 +206,11 @@ class NamespaceManager:
         dict[str, rdflib.Namespace]
             Prefix → Namespace mapping.
         """
-        if self.graph:
-            # Get namespaces from the actual ontology graph
+        if self.graph is not None:
+            # Get namespaces from the actual ontology graph. Explicit ``is not
+            # None`` check — ``rdflib.Graph.__bool__`` returns False on empty
+            # graphs, so ``if self.graph:`` would silently skip the merge for
+            # any graph supplied before its first triple was added.
             graph_namespaces = dict(self.graph.namespaces())
             # Combine with manually registered ones
             all_namespaces = {**self.namespaces, **graph_namespaces}
