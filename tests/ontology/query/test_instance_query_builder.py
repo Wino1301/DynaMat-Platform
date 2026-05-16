@@ -1,74 +1,448 @@
-import pytest
+"""Unit tests for dynamat.ontology.query.instance_query_builder.
+
+InstanceQueryBuilder maintains a SPARQL-queryable index over per-instance
+TTL files plus a lazy full-graph loader. Tests build small TTL fixture
+trees under ``tmp_path``, exercise scan / find / filter / load round-trips,
+and pin the QV BNode + bounds BNode decoders.
+
+Validates that:
+- ``scan_and_index`` walks the directory tree, indexes matching TTLs,
+  and returns the count.
+- ``find_all_instances`` returns indexed rows with the documented
+  ``uri`` + ``file_path`` shape, both with and without ``display_properties``.
+- ``filter_instances`` dispatches per value type (URI / bool / int /
+  float / str) and returns matching rows.
+- ``get_instance_file_path`` resolves the synthetic ``dyn:hasFilePath``
+  predicate; returns ``None`` for unknown instances.
+- ``load_full_instance_data`` re-parses the source TTL and exposes
+  every property, including ``qudt:QuantityValue`` BNodes as
+  ``QuantityValueDict`` and bounds BNodes as their ``bounds_quantity_value``
+  dict form.
+"""
+
+from __future__ import annotations
+
 from pathlib import Path
+from textwrap import dedent
+
+import pytest
+from rdflib import URIRef
+
 from dynamat.ontology import InstanceQueryBuilder
 
-class TestInstanceQueryBuilder:
-    """Tests for InstanceQueryBuilder indexing and searching."""
 
-    @pytest.fixture
-    def query_builder(self, ontology_manager):
-        return InstanceQueryBuilder(ontology_manager)
+# ============================================================================
+# TTL fixture builders
+# ============================================================================
 
-    @pytest.fixture
-    def sample_data_dir(self, tmp_path):
-        """Create a temporary directory with sample TTL files."""
-        # Create a specimen directory
-        specimen_dir = tmp_path / "specimens" / "SPN-TEST-001"
-        specimen_dir.mkdir(parents=True)
-        
-        # Create a dummy specimen TTL
-        ttl_content = """
+SPECIMEN_CLASS = "https://dynamat.utep.edu/ontology#Specimen"
+
+
+def write_basic_specimen(
+    folder: Path, specimen_id: str, diameter: float = 10.0,
+) -> Path:
+    """Write a minimal Specimen TTL with the common properties."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{specimen_id}_specimen.ttl"
+    ttl = dedent(f"""\
         @prefix dyn: <https://dynamat.utep.edu/ontology#> .
         @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
         @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
-        dyn:SPN-TEST-001 rdf:type dyn:Specimen ;
-            dyn:hasSpecimenID "SPN-TEST-001" ;
+        dyn:{specimen_id} rdf:type dyn:Specimen ;
+            dyn:hasSpecimenID "{specimen_id}" ;
             dyn:hasMaterialName "Test Material" ;
-            dyn:hasOriginalDiameter "10.0"^^xsd:double .
-        """
-        (specimen_dir / "specimen.ttl").write_text(ttl_content)
-        
-        return tmp_path / "specimens"
+            dyn:hasOriginalDiameter "{diameter}"^^xsd:double .
+        """)
+    path.write_text(ttl)
+    return path
 
-    def test_scan_and_index(self, query_builder, sample_data_dir):
-        """Test scanning a directory and indexing instances."""
-        count = query_builder.scan_and_index(
-            sample_data_dir, 
-            "https://dynamat.utep.edu/ontology#Specimen"
-        )
+
+def write_specimen_with_qv(folder: Path, specimen_id: str) -> Path:
+    """Write a specimen with a QuantityValue BNode for hasOriginalLength."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{specimen_id}_specimen.ttl"
+    ttl = dedent(f"""\
+        @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        @prefix qudt: <http://qudt.org/schema/qudt/> .
+        @prefix unit: <http://qudt.org/vocab/unit/> .
+        @prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        @prefix dc: <http://purl.org/dc/elements/1.1/> .
+
+        dyn:{specimen_id} rdf:type dyn:Specimen ;
+            dyn:hasSpecimenID "{specimen_id}" ;
+            dyn:hasOriginalLength [
+                rdf:type qudt:QuantityValue ;
+                qudt:numericValue "6.35"^^xsd:double ;
+                qudt:standardUncertainty "0.01"^^xsd:double ;
+                qudt:unit unit:MilliM ;
+                qudt:hasQuantityKind qkdv:Length ;
+                dc:source "Measurement"
+            ] .
+        """)
+    path.write_text(ttl)
+    return path
+
+
+def write_specimen_with_bounds(folder: Path, specimen_id: str) -> Path:
+    """Write a specimen with a bounds BNode (qudt:lowerBound / upperBound)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{specimen_id}_specimen.ttl"
+    ttl = dedent(f"""\
+        @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+        @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+        @prefix qudt: <http://qudt.org/schema/qudt/> .
+        @prefix unit: <http://qudt.org/vocab/unit/> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+        dyn:{specimen_id} rdf:type dyn:Specimen ;
+            dyn:hasSpecimenID "{specimen_id}" ;
+            dyn:hasMassRange [
+                qudt:lowerBound "1.0"^^xsd:double ;
+                qudt:upperBound "5.0"^^xsd:double ;
+                qudt:unit unit:KiloGM
+            ] .
+        """)
+    path.write_text(ttl)
+    return path
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture
+def query_builder(ontology_manager) -> InstanceQueryBuilder:
+    return InstanceQueryBuilder(ontology_manager)
+
+
+@pytest.fixture
+def single_specimen_dir(tmp_path) -> Path:
+    """One specimen folder under tmp_path/specimens/."""
+    spec_root = tmp_path / "specimens"
+    folder = spec_root / "SPN-001"
+    write_basic_specimen(folder, "SPN-001", diameter=10.0)
+    return spec_root
+
+
+@pytest.fixture
+def multi_specimen_dir(tmp_path) -> Path:
+    """Three specimen folders with different diameters."""
+    spec_root = tmp_path / "specimens"
+    write_basic_specimen(spec_root / "SPN-001", "SPN-001", diameter=10.0)
+    write_basic_specimen(spec_root / "SPN-002", "SPN-002", diameter=20.0)
+    write_basic_specimen(spec_root / "SPN-003", "SPN-003", diameter=30.0)
+    return spec_root
+
+
+# ============================================================================
+# Construction
+# ============================================================================
+
+class TestConstruction:
+
+    def test_stores_ontology_manager(self, ontology_manager):
+        builder = InstanceQueryBuilder(ontology_manager)
+        assert builder.ontology_manager is ontology_manager
+
+    def test_index_graph_starts_empty(self, query_builder):
+        assert len(query_builder.index_graph) == 0
+
+    def test_indexed_classes_starts_empty(self, query_builder):
+        assert query_builder.indexed_classes == {}
+
+    def test_works_without_ontology_manager(self):
+        """Constructor accepts ``None`` — supports lightweight tests
+        without a fully loaded ontology."""
+        builder = InstanceQueryBuilder(None)
+        assert builder.ontology_manager is None
+        # Hardcoded namespaces are used as the fallback
+        assert str(builder.DYN) == "https://dynamat.utep.edu/ontology#"
+        assert str(builder.GUI).startswith("https://dynamat.utep.edu/ontology/gui#")
+
+    def test_file_path_predicate_is_dyn_namespaced(self, query_builder):
+        assert str(query_builder.FILE_PATH).endswith("hasFilePath")
+        assert str(query_builder.LAST_INDEXED).endswith("hasLastIndexed")
+
+
+# ============================================================================
+# scan_and_index
+# ============================================================================
+
+class TestScanAndIndex:
+
+    def test_returns_count_single_file(self, query_builder, single_specimen_dir):
+        count = query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
         assert count == 1
 
-    def test_find_instances(self, query_builder, sample_data_dir):
-        """Test finding indexed instances."""
-        query_builder.scan_and_index(
-            sample_data_dir, 
-            "https://dynamat.utep.edu/ontology#Specimen"
-        )
-        
-        instances = query_builder.find_all_instances(
-            "https://dynamat.utep.edu/ontology#Specimen",
-            display_properties=["https://dynamat.utep.edu/ontology#hasSpecimenID"]
-        )
-        
-        assert len(instances) == 1
-        assert instances[0]["https://dynamat.utep.edu/ontology#hasSpecimenID"] == "SPN-TEST-001"
+    def test_returns_count_multiple_files(self, query_builder, multi_specimen_dir):
+        count = query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        assert count == 3
 
-    def test_lazy_loading(self, query_builder, sample_data_dir):
-        """Test lazy loading of full instance data."""
-        query_builder.scan_and_index(
-            sample_data_dir, 
-            "https://dynamat.utep.edu/ontology#Specimen"
+    def test_empty_directory_returns_zero(self, query_builder, tmp_path):
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        count = query_builder.scan_and_index(empty, SPECIMEN_CLASS)
+        assert count == 0
+
+    def test_index_graph_populated_after_scan(self, query_builder, multi_specimen_dir):
+        before = len(query_builder.index_graph)
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        assert len(query_builder.index_graph) > before
+
+    def test_indexed_classes_records_scan(self, query_builder, single_specimen_dir):
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        assert SPECIMEN_CLASS in query_builder.indexed_classes
+        entry = query_builder.indexed_classes[SPECIMEN_CLASS]
+        assert "dir" in entry
+        assert "count" in entry
+        assert "last_scan" in entry
+        assert entry["count"] == 1
+
+    def test_re_scan_replaces_previous_index(
+        self, query_builder, multi_specimen_dir, tmp_path,
+    ):
+        """Re-scanning the same class with a different directory updates
+        the index (old entries should be cleared)."""
+        # First scan: 3 specimens
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        assert query_builder.indexed_classes[SPECIMEN_CLASS]["count"] == 3
+        # Second scan: 1 specimen in a different dir
+        new_root = tmp_path / "specimens_new"
+        write_basic_specimen(new_root / "SPN-NEW", "SPN-NEW", diameter=99.0)
+        count = query_builder.scan_and_index(new_root, SPECIMEN_CLASS)
+        assert count == 1
+
+
+# ============================================================================
+# find_all_instances
+# ============================================================================
+
+class TestFindAllInstances:
+
+    def test_returns_list_with_uri_and_filepath_keys(
+        self, query_builder, single_specimen_dir,
+    ):
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        instances = query_builder.find_all_instances(SPECIMEN_CLASS)
+        assert len(instances) == 1
+        assert "uri" in instances[0]
+        assert "file_path" in instances[0]
+
+    def test_with_display_properties_returns_only_listed(
+        self, query_builder, single_specimen_dir,
+    ):
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        instances = query_builder.find_all_instances(
+            SPECIMEN_CLASS,
+            display_properties=["https://dynamat.utep.edu/ontology#hasSpecimenID"],
         )
-        
-        # Find URI
-        instances = query_builder.find_all_instances("https://dynamat.utep.edu/ontology#Specimen")
-        uri = instances[0]["uri"]
-        
-        # Load full data
-        data = query_builder.load_full_instance_data(uri)
-        
-        # Check property not in index but in file
-        has_diameter_prop = "https://dynamat.utep.edu/ontology#hasOriginalDiameter"
-        assert has_diameter_prop in data
-        assert float(data[has_diameter_prop]) == 10.0
+        assert len(instances) == 1
+        # The requested property is present
+        assert (
+            instances[0]["https://dynamat.utep.edu/ontology#hasSpecimenID"]
+            == "SPN-001"
+        )
+
+    def test_without_display_properties_returns_all(
+        self, query_builder, single_specimen_dir,
+    ):
+        """Default branch (display_properties=None) returns every indexed
+        property on each instance."""
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        instances = query_builder.find_all_instances(SPECIMEN_CLASS)
+        # hasSpecimenID and hasMaterialName both indexed
+        keys = set(instances[0].keys())
+        assert "https://dynamat.utep.edu/ontology#hasSpecimenID" in keys
+
+    def test_unknown_class_returns_empty(self, query_builder, single_specimen_dir):
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        instances = query_builder.find_all_instances(
+            "https://dynamat.utep.edu/ontology#NonexistentClass"
+        )
+        assert instances == []
+
+    def test_internal_predicates_filtered_from_default_results(
+        self, query_builder, single_specimen_dir,
+    ):
+        """`dyn:hasFilePath` and `dyn:hasLastIndexed` are stamped on every
+        indexed instance but must NOT appear as property keys in the
+        default-mode find_all_instances result (they have dedicated
+        ``file_path`` keys instead)."""
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        instances = query_builder.find_all_instances(SPECIMEN_CLASS)
+        keys = set(instances[0].keys())
+        # FILE_PATH and LAST_INDEXED stamps must not leak as property URIs
+        assert str(query_builder.FILE_PATH) not in keys
+        assert str(query_builder.LAST_INDEXED) not in keys
+
+    def test_multiple_instances_returned(self, query_builder, multi_specimen_dir):
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        instances = query_builder.find_all_instances(SPECIMEN_CLASS)
+        assert len(instances) == 3
+        uris = {i["uri"] for i in instances}
+        assert len(uris) == 3  # all unique
+
+
+# ============================================================================
+# filter_instances — per-type value dispatch
+# ============================================================================
+
+class TestFilterInstances:
+
+    def test_filter_by_string_value(self, query_builder, multi_specimen_dir):
+        """Plain str → bound as plain Literal (no datatype) per the
+        storage convention."""
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        results = query_builder.filter_instances(
+            SPECIMEN_CLASS,
+            {"https://dynamat.utep.edu/ontology#hasSpecimenID": "SPN-002"},
+        )
+        assert len(results) == 1
+        assert results[0]["uri"].endswith("SPN-002")
+
+    def test_filter_by_float_value(self, query_builder, multi_specimen_dir):
+        """Float → bound as xsd:double Literal, matching storage."""
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        results = query_builder.filter_instances(
+            SPECIMEN_CLASS,
+            {"https://dynamat.utep.edu/ontology#hasOriginalDiameter": 20.0},
+        )
+        assert len(results) == 1
+        assert results[0]["uri"].endswith("SPN-002")
+
+    def test_filter_no_match_returns_empty(self, query_builder, multi_specimen_dir):
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        results = query_builder.filter_instances(
+            SPECIMEN_CLASS,
+            {"https://dynamat.utep.edu/ontology#hasSpecimenID": "NONEXISTENT"},
+        )
+        assert results == []
+
+    def test_filter_with_bare_property_name_prepends_dyn(
+        self, query_builder, multi_specimen_dir,
+    ):
+        """Bare property names (no http prefix) get ``dyn:`` prepended."""
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        results = query_builder.filter_instances(
+            SPECIMEN_CLASS, {"hasSpecimenID": "SPN-001"},
+        )
+        assert len(results) == 1
+        assert results[0]["uri"].endswith("SPN-001")
+
+    def test_filter_returns_dicts_with_file_path(
+        self, query_builder, multi_specimen_dir,
+    ):
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        results = query_builder.filter_instances(
+            SPECIMEN_CLASS,
+            {"hasSpecimenID": "SPN-001"},
+        )
+        assert "file_path" in results[0]
+        assert "uri" in results[0]
+
+    def test_empty_filters_returns_all(self, query_builder, multi_specimen_dir):
+        """No filter clauses → SPARQL pattern collapses to just the type
+        constraint → all three specimens."""
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        results = query_builder.filter_instances(SPECIMEN_CLASS, {})
+        assert len(results) == 3
+
+
+# ============================================================================
+# get_instance_file_path
+# ============================================================================
+
+class TestGetInstanceFilePath:
+
+    def test_returns_path_for_indexed_instance(
+        self, query_builder, single_specimen_dir,
+    ):
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        path = query_builder.get_instance_file_path(
+            "https://dynamat.utep.edu/ontology#SPN-001"
+        )
+        assert path is not None
+        assert isinstance(path, Path)
+        assert path.name == "SPN-001_specimen.ttl"
+
+    def test_returns_none_for_unknown_instance(
+        self, query_builder, single_specimen_dir,
+    ):
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        path = query_builder.get_instance_file_path(
+            "https://dynamat.utep.edu/ontology#NotIndexed"
+        )
+        assert path is None
+
+    def test_returns_none_when_nothing_indexed(self, query_builder):
+        path = query_builder.get_instance_file_path(
+            "https://dynamat.utep.edu/ontology#Anything"
+        )
+        assert path is None
+
+
+# ============================================================================
+# load_full_instance_data
+# ============================================================================
+
+class TestLoadFullInstanceData:
+
+    def test_loads_all_properties_from_file(
+        self, query_builder, single_specimen_dir,
+    ):
+        """The index stores only a projection; full load must surface
+        every property in the source TTL."""
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        data = query_builder.load_full_instance_data(
+            "https://dynamat.utep.edu/ontology#SPN-001"
+        )
+        # hasOriginalDiameter is in the source file
+        diameter_uri = "https://dynamat.utep.edu/ontology#hasOriginalDiameter"
+        assert diameter_uri in data
+        assert float(data[diameter_uri]) == 10.0
+
+    def test_returns_empty_dict_for_unknown_instance(self, query_builder):
+        """Instance not in index → no file path → empty dict (not raise)."""
+        data = query_builder.load_full_instance_data(
+            "https://dynamat.utep.edu/ontology#NotIndexed"
+        )
+        assert data == {}
+
+    def test_quantity_value_bnode_decoded_to_dict(
+        self, query_builder, tmp_path,
+    ):
+        spec_root = tmp_path / "specimens"
+        write_specimen_with_qv(spec_root / "SPN-QV", "SPN-QV")
+        query_builder.scan_and_index(spec_root, SPECIMEN_CLASS)
+        data = query_builder.load_full_instance_data(
+            "https://dynamat.utep.edu/ontology#SPN-QV"
+        )
+        length_uri = "https://dynamat.utep.edu/ontology#hasOriginalLength"
+        assert length_uri in data
+        qv = data[length_uri]
+        assert isinstance(qv, dict)
+        assert qv["pattern"] == "quantity_value"
+        assert qv["value"] == pytest.approx(6.35)
+        assert qv["uncertainty"] == pytest.approx(0.01)
+        assert "MilliM" in qv["unit"]
+        assert "Length" in qv["quantity_kind"]
+        assert qv["source"] == "Measurement"
+
+    def test_bounds_bnode_decoded_to_dict(self, query_builder, tmp_path):
+        spec_root = tmp_path / "specimens"
+        write_specimen_with_bounds(spec_root / "SPN-B", "SPN-B")
+        query_builder.scan_and_index(spec_root, SPECIMEN_CLASS)
+        data = query_builder.load_full_instance_data(
+            "https://dynamat.utep.edu/ontology#SPN-B"
+        )
+        range_uri = "https://dynamat.utep.edu/ontology#hasMassRange"
+        assert range_uri in data
+        bounds = data[range_uri]
+        assert isinstance(bounds, dict)
+        assert bounds["pattern"] == "bounds_quantity_value"
+        assert bounds["lower_bound"] == pytest.approx(1.0)
+        assert bounds["upper_bound"] == pytest.approx(5.0)
+        assert "KiloGM" in bounds["unit"]

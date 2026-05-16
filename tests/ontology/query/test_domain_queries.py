@@ -1,53 +1,452 @@
+"""Unit tests for dynamat.ontology.query.domain_queries.
+
+DomainQueries wraps SPARQLExecutor with high-level queries in domain
+terms (materials, specimens, tests, series types) plus a unit-conversion
+façade backed by ``PropertyUnitResolver``. Tests use the real
+session-scoped ``ontology_manager`` fixture so the queries run against
+the actual platform ontology graph.
+
+Validates that:
+- Unit-conversion façade resolves ``dyn:hasUnit`` per property,
+  converts scalars and numpy arrays to/from SI, and emits a one-shot
+  warning per property that lacks the annotation.
+- ``get_all_classes``, ``get_all_individuals``, and
+  ``get_class_hierarchy`` return the expected base shapes against the
+  loaded ontology.
+- ``get_instances_of_class`` returns the canonical ``InstanceResult``
+  TypedDict shape, with inheritance respected when
+  ``include_subclasses=True``.
+- ``get_available_materials`` includes the known A356 / Al6061-T6
+  entries.
+- ``find_specimens`` and ``find_tests`` return lists; filter-application
+  paths execute without raising.
+- Series-metadata methods return the documented dict shape for the
+  SHPB pipeline (raw + windowed entries with unit / quantity_kind
+  pointers).
+- ``get_individual_properties_with_labels`` returns labelled property
+  entries for known catalog individuals.
+"""
+
+import logging
+
+import numpy as np
 import pytest
-from datetime import date
 
-class TestDomainQueries:
-    """Tests for the high-level DomainQueries API."""
+from dynamat.ontology.types import InstanceResult
 
-    def test_get_available_materials(self, ontology_manager):
-        """Test retrieving available materials."""
+
+# ============================================================================
+# Unit conversion façade — the load-bearing SHPB interface
+# ============================================================================
+
+class TestUnitConversionFacade:
+    """``DomainQueries.convert_property_*`` is the only correct
+    boundary for property-bound unit conversion. Pinned because it's
+    referenced from MEMORY.md as the canonical pattern."""
+
+    def test_get_property_unit_known_property(self, ontology_manager):
+        unit = ontology_manager.domain_queries.get_property_unit(
+            "dyn:hasOriginalLength"
+        )
+        assert unit is not None
+        assert "MilliM" in unit
+
+    def test_get_property_unit_missing_annotation_returns_none(
+        self, ontology_manager,
+    ):
+        """A property that doesn't carry dyn:hasUnit → None + one-shot warning."""
+        # hasSpecimenID is a string property; no dyn:hasUnit
+        unit = ontology_manager.domain_queries.get_property_unit(
+            "dyn:hasSpecimenID"
+        )
+        assert unit is None
+
+    def test_convert_scalar_to_si_length(self, ontology_manager):
+        """hasOriginalLength stored in mm; 10.0 mm → 0.01 m in SI."""
+        result = ontology_manager.domain_queries.convert_property_to_si(
+            10.0, "dyn:hasOriginalLength"
+        )
+        assert result == pytest.approx(0.01)
+
+    def test_convert_scalar_from_si_length(self, ontology_manager):
+        """Round-trip: 0.01 m → 10 mm."""
+        result = ontology_manager.domain_queries.convert_property_from_si(
+            0.01, "dyn:hasOriginalLength"
+        )
+        assert result == pytest.approx(10.0)
+
+    def test_convert_scalar_round_trip(self, ontology_manager):
+        """to_si + from_si should be identity."""
+        original = 42.0
+        si = ontology_manager.domain_queries.convert_property_to_si(
+            original, "dyn:hasOriginalLength"
+        )
+        back = ontology_manager.domain_queries.convert_property_from_si(
+            si, "dyn:hasOriginalLength"
+        )
+        assert back == pytest.approx(original)
+
+    def test_convert_array_to_si_length(self, ontology_manager):
+        """numpy array conversion mirrors scalar conversion element-wise."""
+        arr = np.array([1.0, 10.0, 100.0])
+        si = ontology_manager.domain_queries.convert_property_array_to_si(
+            arr, "dyn:hasOriginalLength"
+        )
+        assert si == pytest.approx(np.array([0.001, 0.01, 0.1]))
+
+    def test_convert_array_from_si_length(self, ontology_manager):
+        si = np.array([0.001, 0.01, 0.1])
+        result = ontology_manager.domain_queries.convert_property_array_from_si(
+            si, "dyn:hasOriginalLength"
+        )
+        assert result == pytest.approx(np.array([1.0, 10.0, 100.0]))
+
+    def test_convert_missing_unit_passthrough_scalar(self, ontology_manager):
+        """When the property has no dyn:hasUnit, conversion returns the
+        value unchanged (with a one-shot logged warning)."""
+        value = 12.34
+        result = ontology_manager.domain_queries.convert_property_to_si(
+            value, "dyn:hasSpecimenID"
+        )
+        assert result == value
+
+    def test_convert_missing_unit_passthrough_array(self, ontology_manager):
+        arr = np.array([1.0, 2.0, 3.0])
+        result = ontology_manager.domain_queries.convert_property_array_to_si(
+            arr, "dyn:hasSpecimenID"
+        )
+        assert result is arr  # passthrough — same object
+
+    def test_missing_unit_warning_is_one_shot(
+        self, ontology_manager, caplog,
+    ):
+        """A property without dyn:hasUnit warns once per session, not on
+        every call. Pins the ``_warned_missing_units`` guard."""
+        # Clear the per-property guard set so this test is deterministic
+        ontology_manager.domain_queries._warned_missing_units.discard(
+            "dyn:hasSpecimenID"
+        )
+        with caplog.at_level(logging.WARNING):
+            # First call: warning fires
+            ontology_manager.domain_queries.get_property_unit("dyn:hasSpecimenID")
+            warnings_after_first = sum(
+                1 for r in caplog.records if "hasSpecimenID" in r.message
+            )
+            # Second call: no new warning
+            ontology_manager.domain_queries.get_property_unit("dyn:hasSpecimenID")
+            warnings_after_second = sum(
+                1 for r in caplog.records if "hasSpecimenID" in r.message
+            )
+        assert warnings_after_first >= 1
+        assert warnings_after_first == warnings_after_second
+
+
+# ============================================================================
+# Ontology exploration
+# ============================================================================
+
+class TestOntologyExploration:
+
+    def test_get_all_classes_returns_nonempty_list(self, ontology_manager):
+        classes = ontology_manager.domain_queries.get_all_classes()
+        assert isinstance(classes, list)
+        assert len(classes) > 0
+
+    def test_get_all_classes_sorted_and_unique(self, ontology_manager):
+        classes = ontology_manager.domain_queries.get_all_classes()
+        assert classes == sorted(set(classes))
+
+    def test_get_all_classes_includes_known(self, ontology_manager):
+        classes = ontology_manager.domain_queries.get_all_classes()
+        assert any("Specimen" in c for c in classes)
+        assert any("Material" in c for c in classes)
+        assert any("MechanicalTest" in c for c in classes)
+
+    def test_get_all_individuals_returns_list(self, ontology_manager):
+        individuals = ontology_manager.domain_queries.get_all_individuals()
+        assert isinstance(individuals, list)
+        assert len(individuals) > 0
+
+    def test_get_class_hierarchy_default_root(self, ontology_manager):
+        """No root_class → defaults to dyn:Entity."""
+        hierarchy = ontology_manager.domain_queries.get_class_hierarchy()
+        assert isinstance(hierarchy, dict)
+        # Every value is a list of child URIs
+        for parent, children in hierarchy.items():
+            assert isinstance(children, list)
+
+    def test_get_class_hierarchy_explicit_root(self, ontology_manager):
+        """Explicit root → only that subtree."""
+        hierarchy = ontology_manager.domain_queries.get_class_hierarchy(
+            root_class=str(ontology_manager.DYN.MechanicalTest),
+        )
+        assert isinstance(hierarchy, dict)
+
+
+class TestGetInstancesOfClass:
+
+    def test_returns_instance_result_shape(self, ontology_manager):
+        """Each entry has the canonical InstanceResult TypedDict shape."""
+        class_uri = str(ontology_manager.DYN.Material)
+        instances = ontology_manager.domain_queries.get_instances_of_class(class_uri)
+        assert len(instances) > 0
+        for inst in instances:
+            assert "uri" in inst
+            assert "name" in inst
+            assert "label" in inst
+            assert isinstance(inst["uri"], str)
+            assert isinstance(inst["name"], str)
+
+    def test_include_subclasses_true_yields_more(self, ontology_manager):
+        """With subclasses → more instances than without (when subclasses exist
+        and have instances)."""
+        class_uri = str(ontology_manager.DYN.Material)
+        with_sub = ontology_manager.domain_queries.get_instances_of_class(
+            class_uri, include_subclasses=True,
+        )
+        without_sub = ontology_manager.domain_queries.get_instances_of_class(
+            class_uri, include_subclasses=False,
+        )
+        # With subclasses ≥ without subclasses (Material has subclasses w/ instances)
+        assert len(with_sub) >= len(without_sub)
+
+    def test_unknown_class_returns_empty(self, ontology_manager):
+        instances = ontology_manager.domain_queries.get_instances_of_class(
+            "https://dynamat.utep.edu/ontology#NoSuchClass"
+        )
+        assert instances == []
+
+
+# ============================================================================
+# Materials
+# ============================================================================
+
+class TestGetAvailableMaterials:
+
+    def test_returns_nonempty_list(self, ontology_manager):
         materials = ontology_manager.domain_queries.get_available_materials()
+        assert isinstance(materials, list)
         assert len(materials) > 0
-        
-        # Check for a known material (Al6061-T6)
-        al6061 = next((m for m in materials if "Al6061" in str(m.get('materialName', ''))), None)
+
+    def test_includes_known_material_al6061(self, ontology_manager):
+        materials = ontology_manager.domain_queries.get_available_materials()
+        al6061 = next(
+            (m for m in materials if "Al6061" in str(m.get("materialName", ""))),
+            None,
+        )
         assert al6061 is not None
         assert "materialCode" in al6061
 
-    def test_find_specimens_empty(self, ontology_manager):
-        """Test specimen search with no filters (should return all)."""
-        # Note: This depends on test data being loaded. 
-        # If no user data, it might return 0, which is valid but weak test.
-        # We assume the ontology might have some individuals or we just check type.
-        specimens = ontology_manager.domain_queries.find_specimens()
-        assert isinstance(specimens, list)
+    def test_rows_have_material_uri_key(self, ontology_manager):
+        materials = ontology_manager.domain_queries.get_available_materials()
+        for m in materials:
+            assert "material" in m
+            assert m["material"].startswith("http")
 
-    def test_get_series_metadata_for_shpb(self, ontology_manager):
-        """Test extraction of SHPB series metadata for CSV parsing."""
+
+# ============================================================================
+# Specimen + test queries
+# ============================================================================
+
+class TestFindSpecimens:
+
+    def test_no_filters_returns_list(self, ontology_manager):
+        result = ontology_manager.domain_queries.find_specimens()
+        assert isinstance(result, list)
+
+    def test_with_material_filter_returns_list(self, ontology_manager):
+        """Filter execution path (literal-path STR coercion) must not raise."""
+        result = ontology_manager.domain_queries.find_specimens(
+            material_name="Al6061-T6"
+        )
+        assert isinstance(result, list)
+
+    def test_with_shape_filter_returns_list(self, ontology_manager):
+        """Filter execution path (URI resolution + binding) must not raise."""
+        result = ontology_manager.domain_queries.find_specimens(
+            shape="dyn:Cylindrical"
+        )
+        assert isinstance(result, list)
+
+
+class TestFindTests:
+
+    def test_no_filters_returns_list(self, ontology_manager):
+        result = ontology_manager.domain_queries.find_tests()
+        assert isinstance(result, list)
+
+    def test_with_test_type_filter_returns_list(self, ontology_manager):
+        """Test-type filter resolves dyn:SHPBCompression via NM and binds
+        it as URIRef."""
+        result = ontology_manager.domain_queries.find_tests(
+            test_type="SHPBCompression"
+        )
+        assert isinstance(result, list)
+
+    def test_with_date_range_returns_list(self, ontology_manager):
+        from datetime import date
+        result = ontology_manager.domain_queries.find_tests(
+            date_from=date(2020, 1, 1),
+            date_to=date(2030, 1, 1),
+        )
+        assert isinstance(result, list)
+
+
+# ============================================================================
+# Series-type metadata (SHPB pipeline contract)
+# ============================================================================
+
+class TestGetSeriesTypeMetadata:
+
+    def test_returns_dict_keyed_by_column(self, ontology_manager):
+        metadata = ontology_manager.domain_queries.get_series_type_metadata()
+        assert isinstance(metadata, dict)
+        assert len(metadata) > 0
+
+    def test_entries_have_expected_keys(self, ontology_manager):
+        metadata = ontology_manager.domain_queries.get_series_type_metadata()
+        sample = next(iter(metadata.values()))
+        expected = {
+            "series_type", "quantity_kind", "unit", "legend_template",
+            "class_uri", "requires_gauge",
+        }
+        # Required-keys subset; the dict may have additional metadata too
+        assert expected.issubset(set(sample.keys()))
+
+    def test_column_filter_narrows_results(self, ontology_manager):
+        """``column_filter="_windowed"`` should return only entries whose
+        column name contains that substring."""
+        all_metadata = ontology_manager.domain_queries.get_series_type_metadata()
+        windowed = ontology_manager.domain_queries.get_series_type_metadata(
+            column_filter="_windowed",
+        )
+        assert len(windowed) <= len(all_metadata)
+        for column_name in windowed:
+            assert "_windowed" in column_name
+
+
+class TestGetSeriesMetadataForShpb:
+
+    def test_returns_dict_with_known_columns(self, ontology_manager):
         metadata = ontology_manager.domain_queries.get_series_metadata_for_shpb()
-        
-        # Check for key columns
         assert "time" in metadata
         assert "incident" in metadata
+        # Method-suffixed entries from {analysis_method} expansion
         assert "stress" in metadata or "stress_1w" in metadata
-        
-        # Check metadata content
-        time_meta = metadata["time"]
-        assert "unit" in time_meta
-        assert "quantity_kind" in time_meta
-        assert "class_uri" in time_meta
 
-    def test_get_individual_properties(self, ontology_manager):
-        """Test fetching properties with labels for GUI display."""
-        # Use a known individual from class_individuals/material_individuals.ttl
+    def test_entries_have_required_keys(self, ontology_manager):
+        metadata = ontology_manager.domain_queries.get_series_metadata_for_shpb()
+        sample = metadata["time"]
+        assert "unit" in sample
+        assert "quantity_kind" in sample
+        assert "class_uri" in sample
+        assert "legend_name" in sample
+
+    def test_analysis_method_expansion_produces_1w_and_3w(self, ontology_manager):
+        """When the legend template contains ``{analysis_method}``, the
+        entry is expanded into ``_1w`` + ``_3w`` siblings."""
+        metadata = ontology_manager.domain_queries.get_series_metadata_for_shpb()
+        # stress is a method-specific quantity
+        has_1w = any(k.endswith("_1w") for k in metadata)
+        has_3w = any(k.endswith("_3w") for k in metadata)
+        assert has_1w
+        assert has_3w
+
+
+class TestGetWindowedSeriesMetadata:
+
+    def test_returns_only_windowed(self, ontology_manager):
+        metadata = ontology_manager.domain_queries.get_windowed_series_metadata()
+        for column_name in metadata:
+            assert "_windowed" in column_name
+
+    def test_raw_source_mapping(self, ontology_manager):
+        """``time_windowed → time``, ``incident_windowed → incident``, etc.
+        Pins the hardcoded raw_source_mapping in the source."""
+        metadata = ontology_manager.domain_queries.get_windowed_series_metadata()
+        if "time_windowed" in metadata:
+            assert metadata["time_windowed"]["raw_source"] == "time"
+        if "incident_windowed" in metadata:
+            assert metadata["incident_windowed"]["raw_source"] == "incident"
+        if "reflected_windowed" in metadata:
+            # Reflected pulse is measured on the incident bar
+            assert metadata["reflected_windowed"]["raw_source"] == "incident"
+
+
+class TestGetSeriesForClass:
+
+    def test_returns_list_for_known_class(self, ontology_manager):
+        """SHPBCompression has hasRawSeries links to time/incident/transmitted
+        per the platform ontology."""
+        series = ontology_manager.domain_queries.get_series_for_class(
+            "dyn:SHPBCompression", "dyn:hasRawSeries",
+        )
+        assert isinstance(series, list)
+
+    def test_entries_have_required_keys(self, ontology_manager):
+        series = ontology_manager.domain_queries.get_series_for_class(
+            "dyn:SHPBCompression", "dyn:hasRawSeries",
+        )
+        if series:  # only assert shape if there are entries
+            for s in series:
+                assert "series_type_uri" in s
+                assert "label" in s
+                assert "default_column_name" in s
+
+    def test_unknown_class_returns_empty(self, ontology_manager):
+        series = ontology_manager.domain_queries.get_series_for_class(
+            "dyn:NonexistentClass", "dyn:hasRawSeries",
+        )
+        assert series == []
+
+
+class TestGetRawSeriesForClass:
+    """Thin wrapper over get_series_for_class with hardcoded relationship."""
+
+    def test_delegates_to_get_series_for_class(self, ontology_manager):
+        raw = ontology_manager.domain_queries.get_raw_series_for_class(
+            "dyn:SHPBCompression"
+        )
+        via_general = ontology_manager.domain_queries.get_series_for_class(
+            "dyn:SHPBCompression", "dyn:hasRawSeries",
+        )
+        # Same query → same results
+        assert len(raw) == len(via_general)
+
+
+# ============================================================================
+# Individual property queries
+# ============================================================================
+
+class TestGetIndividualPropertiesWithLabels:
+
+    def test_returns_dict_keyed_by_property_uri(self, ontology_manager):
         material_uri = str(ontology_manager.DYN.Al6061_T6)
-        
         props = ontology_manager.domain_queries.get_individual_properties_with_labels(
             material_uri,
-            ["dyn:hasDensity", "dyn:hasElasticModulus"]
+            ["dyn:hasDensity", "dyn:hasElasticModulus"],
         )
-        
+        assert isinstance(props, dict)
         assert "dyn:hasDensity" in props
+
+    def test_property_entry_has_label_and_unit_symbol(self, ontology_manager):
+        material_uri = str(ontology_manager.DYN.Al6061_T6)
+        props = ontology_manager.domain_queries.get_individual_properties_with_labels(
+            material_uri,
+            ["dyn:hasDensity"],
+        )
         density = props["dyn:hasDensity"]
         assert density["label"] == "Density"
-        assert density["unit_symbol"] is not None  # Should be g/cm3 or similar
+        assert density["unit_symbol"] is not None
+
+    def test_unknown_individual_returns_empty_or_none_values(
+        self, ontology_manager,
+    ):
+        """An individual that has none of the requested properties should
+        either return an empty dict or entries with None values — must
+        not raise."""
+        result = ontology_manager.domain_queries.get_individual_properties_with_labels(
+            "https://dynamat.utep.edu/ontology#DoesNotExist",
+            ["dyn:hasDensity"],
+        )
+        assert isinstance(result, dict)
