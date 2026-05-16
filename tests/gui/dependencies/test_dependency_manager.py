@@ -43,11 +43,12 @@ from dynamat.gui.dependencies.dependency_manager import (
 )
 
 
-# ConstraintManager indexes constraints by the full URI form (the TTL
-# resolves ``dyn:Specimen`` into ``https://dynamat.utep.edu/ontology#Specimen``
-# at parse time). DependencyManager doesn't normalize the class_uri arg
-# before lookup, so callers MUST pass the full URI form.
+# Full URI form. setup_dependencies also accepts the prefixed shorthand
+# ``"dyn:Specimen"`` since the post-pass fix landed (the URI is
+# normalised via NamespaceManager before lookup) — see
+# ``test_setup_accepts_prefixed_shorthand`` for the regression guard.
 SPECIMEN_URI = "https://dynamat.utep.edu/ontology#Specimen"
+SPECIMEN_URI_PREFIXED = "dyn:Specimen"
 
 
 # ============================================================================
@@ -239,9 +240,31 @@ class TestSetupDependencies:
         # The real ontology may have a class with no rules; if not, this
         # test exercises only the "0 constraints" log path
         dm.setup_dependencies(form_widget, "dyn:NonexistentClassXYZ")
-        assert dm.active_class_uri == "dyn:NonexistentClassXYZ"
+        # active_class_uri is the FULL-URI normalised form (post-fix)
+        assert "NonexistentClassXYZ" in dm.active_class_uri
         # No constraints → no trigger index entries
         assert dm.constraints_by_trigger == {}
+
+    def test_setup_accepts_prefixed_shorthand(self, dm, form_widget):
+        """REGRESSION GUARD: ``setup_dependencies`` accepts the prefixed
+        ``dyn:Specimen`` shorthand and resolves it to the full URI form
+        before the ConstraintManager lookup. Pre-fix, passing the
+        shorthand silently missed every constraint (lookup returned [],
+        log read "Setting up 0 constraints"). The
+        ``NamespaceManager.resolve_prefixed_uri`` call in
+        setup_dependencies (commit fixing this) closes the gap."""
+        dm.setup_dependencies(form_widget, SPECIMEN_URI_PREFIXED)
+        # active_class_uri stored as full URI (post-normalisation)
+        assert dm.active_class_uri == SPECIMEN_URI
+        # And the lookup actually hit — non-empty trigger index
+        assert len(dm.constraints_by_trigger) > 0
+
+    def test_setup_accepts_bare_local_name(self, dm, form_widget):
+        """Bare local names ("Specimen") also resolve via
+        NamespaceManager — defaults to ``dyn:`` namespace."""
+        dm.setup_dependencies(form_widget, "Specimen")
+        assert dm.active_class_uri == SPECIMEN_URI
+        assert len(dm.constraints_by_trigger) > 0
 
 
 # ============================================================================

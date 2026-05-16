@@ -226,15 +226,28 @@ class DependencyManager:
             Form whose ``form_fields`` mapping (URI → :class:`FormField`)
             is the dispatch target.
         class_uri : str
-            URI of the class whose constraints should be loaded.
+            URI of the class whose constraints should be loaded. Accepts
+            prefixed shorthand (``"dyn:Specimen"``), full URI
+            (``"https://dynamat.utep.edu/ontology#Specimen"``), or bare
+            local name (``"Specimen"`` — defaults to the ``dyn:``
+            namespace).  The input is normalised to full URI form via
+            :meth:`NamespaceManager.resolve_prefixed_uri` before the
+            ConstraintManager lookup, because ConstraintManager indexes
+            by the TTL-declared full URI.
         """
         try:
             self.active_form = form_widget
-            self.active_class_uri = class_uri
+            # Normalise to full URI form so the ConstraintManager lookup
+            # hits. Without this, prefixed shorthand ("dyn:Specimen")
+            # silently misses every constraint indexed under the full
+            # URI form ("https://…#Specimen").
+            self.active_class_uri = str(
+                self.ontology_manager.namespace_manager.resolve_prefixed_uri(class_uri)
+            )
 
             # Load constraints for this class
-            constraints = self.constraint_manager.get_constraints_for_class(class_uri)
-            self.logger.info(f"Setting up {len(constraints)} constraints for {class_uri}")
+            constraints = self.constraint_manager.get_constraints_for_class(self.active_class_uri)
+            self.logger.info(f"Setting up {len(constraints)} constraints for {self.active_class_uri}")
 
             # Organize constraints by trigger
             self.constraints_by_trigger.clear()
