@@ -1,20 +1,30 @@
-"""Cross-cutting tests for OntologyManager reload, caching, and statistics.
+"""Integration test: reload_invalidates_caches.
 
-Exercises the lifecycle contract that ties loader, cache, and
-statistics together: a reload must invalidate caches and reset
-counters; cache stats must accurately reflect hit/miss ratios. This is
-a cross-cutting test — it touches multiple components in concert.
+Exercises the lifecycle contract that ties loader, cache, schema
+builder, and statistics together: a reload must invalidate caches and
+reset counters, and cache hit/miss accounting must reflect actual
+usage. Spans loader + cache + schema builder + statistics aggregator
+in one workflow.
+
+Workflow steps:
+  1. Warm caches by triggering a metadata build.
+  2. Verify the cache holds the entry.
+  3. Trigger ``reload_ontology()``.
+  4. Verify the cache is empty and the graph is reusable.
+  5. Issue one miss followed by one hit; assert hit ratio == 50%.
+  6. Verify the unified statistics payload is fully populated.
+
+Fixtures used:
+  - ``ontology_manager`` (session) — same instance across the file so
+    cache state carries between workflow steps as production code expects.
 
 Validates that:
 - ``reload_ontology`` clears the metadata cache and reloads the graph
   intact.
-- The cache hit ratio is computed correctly across a sequence of
-  miss-then-hit calls.
-- ``get_statistics`` returns every top-level section populated with
-  non-None content, including a positive ``total_triples`` count.
-
-Slated for relocation to ``tests/integration/`` once
-``/write-integration-tests`` lands.
+- The cache hit ratio is computed correctly across a miss-then-hit
+  sequence.
+- ``get_statistics`` returns every top-level section populated, including
+  a positive ``total_triples`` count.
 """
 
 import pytest

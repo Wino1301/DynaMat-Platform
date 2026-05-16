@@ -1,21 +1,33 @@
-"""Cross-cutting tests for SHPB-specific search and series-expansion behavior.
+"""Integration test: series_metadata_and_date_filter.
 
-Validates the advanced filter execution paths in ``DomainQueries``
-(date-range filtering on tests) and the SHPB series-metadata
-``{analysis_method}`` expansion (``stress -> stress_1w, stress_3w``).
-This is a cross-cutting test — exercises domain queries + series
-metadata + namespace registry together.
+Exercises two cross-cutting ontology workflows:
+(a) ``DomainQueries.find_tests`` with date-range filters — spans
+domain_queries + binding_helpers + sparql_executor + namespace
+registry, hitting the ``filter_date`` clause-builder path that emits
+``xsd:date`` literals into ``initBindings``.
+(b) ``get_series_metadata_for_shpb`` ``{analysis_method}`` expansion
+— spans series-type SPARQL query + Python-side expansion logic that
+the SHPB I/O layer depends on for column-name resolution.
+
+Workflow steps:
+  1. Issue ``find_tests`` with various date-range shapes
+     (closed / open-from / open-to); assert list-typed returns.
+  2. Pull SHPB series metadata; verify ``stress`` is expanded into
+     ``stress_1w`` and ``stress_3w`` entries.
+  3. Verify the expansion preserves unit + quantity_kind across siblings
+     (they should differ only in legend_name + analysis_method).
+
+Fixtures used:
+  - ``ontology_manager`` (session) — full platform ontology loaded once.
 
 Validates that:
 - ``find_tests`` accepts a date range and returns a list without
   raising on the empty-result case.
-- ``get_series_metadata_for_shpb`` expands a single ontology entry
-  whose legend template contains ``{analysis_method}`` into separate
-  ``_1w`` and ``_3w`` entries with the correct ``analysis_method``
-  marker.
-
-Slated for relocation to ``tests/integration/`` once
-``/write-integration-tests`` lands.
+- ``get_series_metadata_for_shpb`` expands ``{analysis_method}``-templated
+  series into ``_1w`` / ``_3w`` entries with the correct human-label
+  marker (``'1-wave'`` / ``'3-wave'``).
+- The expansion preserves shared metadata (unit + quantity_kind) across
+  the method-specific siblings.
 """
 
 import pytest

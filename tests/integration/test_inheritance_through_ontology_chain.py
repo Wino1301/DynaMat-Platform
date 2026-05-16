@@ -1,20 +1,26 @@
-"""Cross-cutting tests for property inheritance in form metadata.
+"""Integration test: inheritance_through_ontology_chain.
 
-Verifies that ``GUISchemaBuilder.get_class_metadata_for_form`` honours
-the ontology's ``rdfs:subClassOf`` chain — subclasses pick up every
-property declared on their parents. This is a cross-cutting test: it
-exercises the loader + namespace registry + schema builder + class
-hierarchy together against the live ontology graph. Per-component
-contracts are pinned in the dedicated test files.
+Exercises the full ontology stack to confirm that
+``GUISchemaBuilder.get_class_metadata_for_form`` honours the
+``rdfs:subClassOf`` chain — subclasses pick up every property declared
+on their ancestors. Spans loader + namespace registry + schema builder
++ class-hierarchy traversal in one workflow.
+
+Workflow steps:
+  1. Load the platform ontology (``ontology_manager`` session fixture).
+  2. Resolve ``dyn:SHPBCompression`` / ``dyn:Specimen`` via NamespaceManager.
+  3. Build form metadata via GUISchemaBuilder (traverses subClassOf chain).
+  4. Assert each inherited property is present in the resulting list.
+
+Fixtures used:
+  - ``ontology_manager`` (session) — full platform ontology loaded once.
 
 Validates that:
 - ``SHPBCompression`` picks up properties from every ancestor in its
-  chain (Entity, Activity, MechanicalTest) plus its own declarations.
+  chain (Entity via ``hasTestID``, Activity, MechanicalTest) plus its
+  own declarations.
 - ``Specimen`` picks up its own ``hasMaterial`` / ``hasSpecimenID``
   properties (declared on Specimen and SpecimenBatch).
-
-Slated for relocation to ``tests/integration/`` once
-``/write-integration-tests`` lands.
 """
 
 import pytest
