@@ -26,6 +26,10 @@ rather than reshuffle so page IDs stay stable.
 - :mod:`.residual_overlay_page` — Page 6: per-test metrics table
   on the left drives a single observed/NN/JC overlay plot on the
   right; row click switches tests.
+- :mod:`.model_browser_page` — Page 7: per-model summary table (one
+  row for single-run, one per seed for ensembles) linked to three
+  fit-quality plots that re-scope to the selected model on row click.
+  Top / bottom CCC seeds tinted green / red for visual triage.
 
 Public API
 ----------
@@ -35,6 +39,7 @@ Public API
 - :class:`EvaluationPage`
 - :class:`ModelAssessorPage`
 - :class:`ResidualOverlayPage`
+- :class:`ModelBrowserPage`
 """
 
 from .dqv_setup_page import DQVSetupPage
@@ -43,6 +48,7 @@ from .training_config_page import TrainingConfigPage
 from .evaluation_page import EvaluationPage
 from .model_assessor_page import ModelAssessorPage
 from .residual_overlay_page import ResidualOverlayPage
+from .model_browser_page import ModelBrowserPage
 
 __all__ = [
     "DQVSetupPage",
@@ -51,4 +57,5 @@ __all__ = [
     "EvaluationPage",
     "ModelAssessorPage",
     "ResidualOverlayPage",
+    "ModelBrowserPage",
 ]
