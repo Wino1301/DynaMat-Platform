@@ -144,19 +144,33 @@ class TrainingWorker(QThread):
         )
         assessment = assessor.assess()
 
-        # Uncertainty
+        # Uncertainty — every input tensor lives on the same device as
+        # the jc_layer (cuda when available, cpu otherwise).  Omitting
+        # ``device=`` defaults to cpu and crashes inside
+        # ``HessianUncertainty.compute`` with "Expected all tensors to
+        # be on the same device".  Mirrors the ensemble runner's
+        # tensor construction in ``ensemble/runner.py``.
         hessian = HessianUncertainty(training_result.jc_layer, device)
+        device_t = torch.device(device)
         eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
         for test in self.dataset.tests:
             mask = test.w_point > 0
-            eps_all.append(torch.tensor(test.strain[mask], dtype=torch.float32))
-            edot_all.append(torch.tensor(test.strain_rate[mask], dtype=torch.float32))
-            Tstar_all.append(torch.tensor(test.T_star[mask], dtype=torch.float32))
-            sigma_all.append(torch.tensor(test.stress[mask], dtype=torch.float32))
+            eps_all.append(torch.tensor(test.strain[mask], dtype=torch.float32, device=device_t))
+            edot_all.append(torch.tensor(test.strain_rate[mask], dtype=torch.float32, device=device_t))
+            Tstar_all.append(torch.tensor(test.T_star[mask], dtype=torch.float32, device=device_t))
+            sigma_all.append(torch.tensor(test.stress[mask], dtype=torch.float32, device=device_t))
 
+        # Pass the trainer's sigmoid_corridor so the
+        # "prior_dominated" identifiability flag uses the same band
+        # the soft-wall penalty was actually enforced over.  The
+        # ensemble runner does the same thing in
+        # ``_run_single_seed``; omitting it falls back to the
+        # uncertainty module's defaults and silently disagrees with
+        # the trainer's corridor.
         uncertainty = hessian.compute(
             torch.cat(eps_all), torch.cat(edot_all),
             torch.cat(Tstar_all), torch.cat(sigma_all),
+            sigmoid_corridor=getattr(self.training_config, "sigmoid_corridor", None),
         )
 
         # Surfaces
