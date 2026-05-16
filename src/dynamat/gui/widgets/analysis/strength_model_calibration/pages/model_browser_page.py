@@ -166,7 +166,7 @@ class ModelBrowserPage(BaseWizardPage):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter, stretch=1)
 
-        # ── Left pane: model table ──
+        # ── Left pane: model table + test selection + compute + JC strip ──
         left_pane = QWidget()
         lp = QVBoxLayout(left_pane)
         lp.setContentsMargins(0, 0, 0, 0)
@@ -175,13 +175,6 @@ class ModelBrowserPage(BaseWizardPage):
         tg = QVBoxLayout(table_group)
         self._build_table(tg)
         lp.addWidget(table_group, stretch=1)
-
-        splitter.addWidget(left_pane)
-
-        # ── Right pane: test selector + compute button + JC strip + tabs ──
-        right_pane = QWidget()
-        rp = QVBoxLayout(right_pane)
-        rp.setContentsMargins(0, 0, 0, 0)
 
         selector_group = self._create_group_box("Test Selection")
         sg = QFormLayout(selector_group)
@@ -192,7 +185,7 @@ class ModelBrowserPage(BaseWizardPage):
             "after switching tests to re-load and re-render."
         )
         sg.addRow("Test:", self._test_combo)
-        rp.addWidget(selector_group)
+        lp.addWidget(selector_group)
 
         btn_layout = QHBoxLayout()
         self._compute_btn = QPushButton("Compute Predictions")
@@ -204,7 +197,7 @@ class ModelBrowserPage(BaseWizardPage):
         self._compute_btn.clicked.connect(self._on_compute_predictions)
         btn_layout.addWidget(self._compute_btn)
         btn_layout.addStretch()
-        rp.addLayout(btn_layout)
+        lp.addLayout(btn_layout)
 
         param_group = self._create_group_box("JC Parameters by Checkpoint")
         pg = QFormLayout(param_group)
@@ -213,7 +206,14 @@ class ModelBrowserPage(BaseWizardPage):
             value_label.setStyleSheet("font-family: monospace;")
             self._param_labels[filename] = value_label
             pg.addRow(f"{label}:", value_label)
-        rp.addWidget(param_group)
+        lp.addWidget(param_group)
+
+        splitter.addWidget(left_pane)
+
+        # ── Right pane: just the four checkpoint overlay tabs ──
+        right_pane = QWidget()
+        rp = QVBoxLayout(right_pane)
+        rp.setContentsMargins(0, 0, 0, 0)
 
         self._tab_widget = QTabWidget()
         for label, filename in CHECKPOINT_STAGES:
@@ -224,12 +224,12 @@ class ModelBrowserPage(BaseWizardPage):
 
         splitter.addWidget(right_pane)
 
-        # 35 / 65 split — the model table is informational and
-        # benefits from breathing room when ensembles arrive, but
-        # the checkpoint plots carry the analysis story.
-        splitter.setStretchFactor(0, 35)
-        splitter.setStretchFactor(1, 65)
-        splitter.setSizes([400, 700])
+        # 40 / 60 split — the left pane now carries the table plus
+        # the test-selection / compute / JC-params strip, so it
+        # needs more breathing room than the table-only version did.
+        splitter.setStretchFactor(0, 40)
+        splitter.setStretchFactor(1, 60)
+        splitter.setSizes([460, 640])
 
         self._add_status_area()
 

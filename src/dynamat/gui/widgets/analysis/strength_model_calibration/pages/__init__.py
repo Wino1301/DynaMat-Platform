@@ -30,6 +30,10 @@ rather than reshuffle so page IDs stay stable.
   row for single-run, one per seed for ensembles) linked to three
   fit-quality plots that re-scope to the selected model on row click.
   Top / bottom CCC seeds tinted green / red for visual triage.
+- :mod:`.surfaces_page` — Page 8: per-test trajectory predictions
+  from ``surfaces/trajectory_predictions.csv`` — row click swaps
+  which test the two side-by-side plots (NN vs Data, JC vs Data)
+  reflect.  Mirrors notebook cell ``18``.
 
 Public API
 ----------
@@ -40,6 +44,7 @@ Public API
 - :class:`ModelAssessorPage`
 - :class:`ResidualOverlayPage`
 - :class:`ModelBrowserPage`
+- :class:`SurfacesPage`
 """
 
 from .dqv_setup_page import DQVSetupPage
@@ -49,6 +54,7 @@ from .evaluation_page import EvaluationPage
 from .model_assessor_page import ModelAssessorPage
 from .residual_overlay_page import ResidualOverlayPage
 from .model_browser_page import ModelBrowserPage
+from .surfaces_page import SurfacesPage
 
 __all__ = [
     "DQVSetupPage",
@@ -58,4 +64,5 @@ __all__ = [
     "ModelAssessorPage",
     "ResidualOverlayPage",
     "ModelBrowserPage",
+    "SurfacesPage",
 ]

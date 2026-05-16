@@ -18,6 +18,9 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
   7. Model Browser — per-model summary table (1 row for single-run,
      N rows for ensemble seeds) linked to three fit-quality plots
      that re-scope to the selected model on row click.
+  8. Surfaces — per-test trajectory predictions from
+     ``surfaces/trajectory_predictions.csv``; two side-by-side
+     plots (NN vs Data, JC vs Data) re-render on row click.
 """
 
 import logging
@@ -32,12 +35,12 @@ from .state.calibration_state import CalibrationState
 from .constants import (
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-    PAGE_MODEL_BROWSER,
+    PAGE_MODEL_BROWSER, PAGE_SURFACES,
 )
 from .pages import (
     DQVSetupPage, DatasetExplorationPage, TrainingConfigPage,
     EvaluationPage, ModelAssessorPage, ResidualOverlayPage,
-    ModelBrowserPage,
+    ModelBrowserPage, SurfacesPage,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,6 +60,7 @@ class CalibrationWizard(QWizard):
     5. Model Assessor: per-test metrics + fit-quality figures
     6. Residual Overlay: row-linked observed/NN/JC overlay per test
     7. Model Browser: per-model summary table linked to three plots
+    8. Surfaces: per-test trajectory predictions, NN vs Data | JC vs Data
 
     Signals:
         calibration_completed: Emitted with output Path when results are saved.
@@ -159,6 +163,11 @@ class CalibrationWizard(QWizard):
         )
         self.setPage(PAGE_MODEL_BROWSER, self.model_browser_page)
 
+        self.surfaces_page = SurfacesPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_SURFACES, self.surfaces_page)
+
         self.logger.info("Created %d wizard pages", len(self.pageIds()))
 
     def _connect_signals(self) -> None:
@@ -189,6 +198,7 @@ class CalibrationWizard(QWizard):
             PAGE_MODEL_ASSESSOR: "Model Assessor",
             PAGE_RESIDUAL_OVERLAY: "Residual Overlay",
             PAGE_MODEL_BROWSER: "Model Browser",
+            PAGE_SURFACES: "Surfaces",
         }
         self.logger.info("Navigated to page: %s", page_names.get(page_id, page_id))
 
