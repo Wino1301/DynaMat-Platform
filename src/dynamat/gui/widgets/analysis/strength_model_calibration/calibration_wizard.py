@@ -13,6 +13,8 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
      ensemble toggle, live progress.
   4. Evaluation — parameter card, training diagnostics, export.
   5. Model Assessor — per-test metrics table + three fit-quality figures.
+  6. Residual Overlay — row-linked observed/NN/JC overlay; click a
+     row in the per-test table to switch which test is plotted.
 """
 
 import logging
@@ -26,11 +28,11 @@ from .....ontology.qudt import QUDTManager
 from .state.calibration_state import CalibrationState
 from .constants import (
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
-    PAGE_EVALUATION, PAGE_MODEL_ASSESSOR,
+    PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
 )
 from .pages import (
     DQVSetupPage, DatasetExplorationPage, TrainingConfigPage,
-    EvaluationPage, ModelAssessorPage,
+    EvaluationPage, ModelAssessorPage, ResidualOverlayPage,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,7 @@ class CalibrationWizard(QWizard):
     3. Training Configuration: select method, set hyperparameters, run training
     4. Evaluation: parameter card + training diagnostics + export
     5. Model Assessor: per-test metrics + fit-quality figures
+    6. Residual Overlay: row-linked observed/NN/JC overlay per test
 
     Signals:
         calibration_completed: Emitted with output Path when results are saved.
@@ -139,6 +142,11 @@ class CalibrationWizard(QWizard):
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
         self.setPage(PAGE_MODEL_ASSESSOR, self.model_assessor_page)
+
+        self.residual_overlay_page = ResidualOverlayPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_RESIDUAL_OVERLAY, self.residual_overlay_page)
 
         self.logger.info("Created %d wizard pages", len(self.pageIds()))
 

@@ -23,6 +23,9 @@ rather than reshuffle so page IDs stay stable.
   three fit-quality figures (RMSE vs rate, CCC vs rate, adequacy
   distribution).  Owns the per-test data downstream pages will
   reuse.
+- :mod:`.residual_overlay_page` — Page 6: per-test metrics table
+  on the left drives a single observed/NN/JC overlay plot on the
+  right; row click switches tests.
 
 Public API
 ----------
@@ -31,6 +34,7 @@ Public API
 - :class:`TrainingConfigPage`
 - :class:`EvaluationPage`
 - :class:`ModelAssessorPage`
+- :class:`ResidualOverlayPage`
 """
 
 from .dqv_setup_page import DQVSetupPage
@@ -38,6 +42,7 @@ from .dataset_exploration_page import DatasetExplorationPage
 from .training_config_page import TrainingConfigPage
 from .evaluation_page import EvaluationPage
 from .model_assessor_page import ModelAssessorPage
+from .residual_overlay_page import ResidualOverlayPage
 
 __all__ = [
     "DQVSetupPage",
@@ -45,4 +50,5 @@ __all__ = [
     "TrainingConfigPage",
     "EvaluationPage",
     "ModelAssessorPage",
+    "ResidualOverlayPage",
 ]
