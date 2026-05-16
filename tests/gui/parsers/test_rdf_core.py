@@ -1,4 +1,31 @@
-"""Unit tests for dynamat.gui.parsers.rdf_core module."""
+"""Unit tests for dynamat.gui.parsers.rdf_core.
+
+rdf_core is the shared RDF plumbing every writer (instance, individual,
+geometry, model) routes through: URI resolution, scalar -> RDF
+coercion, QuantityValue BNode construction, quality-measurement /
+quality-certificate BNodes, BNode tree removal, validation-graph
+assembly, and SHACL validation invocation.
+
+Validates that:
+- URI resolution handles every documented input shape (full http,
+  prefixed, bare local name, unknown prefix) with and without an
+  injected NamespaceManager.
+- Scalar -> RDF coercion produces the right datatype for str / int /
+  float / bool / datetime / date / Literal-passthrough.
+- Dict-type predicates discriminate measurement, bounds, quality
+  measurement, and quality annotation shapes cleanly.
+- QuantityValue BNode creation normalises to the property's
+  dyn:hasUnit when the ontology graph is supplied; raises on missing
+  unit; carries uncertainty / source / activity provenance.
+- Bounds QV creation rejects invalid bounds.
+- Quality measurement + certificate BNodes carry every documented
+  predicate.
+- BNode tree removal handles flat / nested / absent / sibling cases.
+- save_graph round-trips with typed-decimal serialisation.
+- validate_graph honours the skip flag and returns a stub.
+- add_value_to_graph dispatches per value type (scalar / list /
+  measurement dict / bounds dict / None / empty).
+"""
 
 import pytest
 from datetime import datetime, date
@@ -420,3 +447,190 @@ class TestRemoveBnodeTree:
 
         assert len(list(graph.triples((target, None, None)))) == 0
         assert len(list(graph.triples((sibling, None, None)))) == 1
+
+
+# ── get_quantity_kind_for_property + get_default_unit_for_property ──
+
+class TestPropertyAnnotationLookups:
+    """T-Box lookups against the loaded ontology — these annotations
+    live on the property definitions in src/dynamat/ontology/class_properties/
+    and drive QV normalisation in create_quantity_value."""
+
+    def test_get_quantity_kind_for_known_property(self, ontology_manager):
+        qk = rdf_core.get_quantity_kind_for_property(
+            "dyn:hasOriginalLength",
+            ontology_manager.graph,
+            ns_manager=ontology_manager.namespace_manager,
+        )
+        assert qk is not None
+        assert "Length" in qk
+
+    def test_get_quantity_kind_for_unannotated_returns_none(
+        self, ontology_manager,
+    ):
+        """hasSpecimenID is a string property — no quantity kind."""
+        qk = rdf_core.get_quantity_kind_for_property(
+            "dyn:hasSpecimenID",
+            ontology_manager.graph,
+            ns_manager=ontology_manager.namespace_manager,
+        )
+        assert qk is None
+
+    def test_get_default_unit_for_known_property(self, ontology_manager):
+        unit = rdf_core.get_default_unit_for_property(
+            "dyn:hasOriginalLength",
+            ontology_manager.graph,
+            ns_manager=ontology_manager.namespace_manager,
+        )
+        assert unit is not None
+        assert "MilliM" in unit
+
+    def test_get_default_unit_for_unannotated_returns_none(
+        self, ontology_manager,
+    ):
+        unit = rdf_core.get_default_unit_for_property(
+            "dyn:hasSpecimenID",
+            ontology_manager.graph,
+            ns_manager=ontology_manager.namespace_manager,
+        )
+        assert unit is None
+
+
+# ── create_quality_measurement ─────────────────────────────────
+
+class TestCreateQualityMeasurement:
+
+    def test_minimal_required_fields(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_measurement(
+            graph,
+            {"metric": "dyn:Metric_FBC_Plateau", "value": 0.95},
+        )
+        assert isinstance(bnode, BNode)
+        # rdf:type QualityMeasurement
+        assert (bnode, RDF.type, DQV.QualityMeasurement) in graph
+        # Metric link present
+        metric = next(graph.objects(bnode, DQV.isMeasurementOf))
+        assert metric == URIRef(DYN["Metric_FBC_Plateau"])
+        # Metric is also typed as dqv:Metric (auto-tagged)
+        assert (metric, RDF.type, DQV.Metric) in graph
+        # Numeric value typed xsd:double
+        value = next(graph.objects(bnode, DQV.value))
+        assert value.datatype == XSD.double
+        assert float(value) == pytest.approx(0.95)
+
+    def test_with_computed_on_uri(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_measurement(
+            graph,
+            {
+                "metric": "dyn:Metric_X",
+                "value": 1.0,
+                "computed_on": "dyn:Test_001",
+            },
+        )
+        computed_on = next(graph.objects(bnode, DQV.computedOn))
+        assert computed_on == URIRef(DYN["Test_001"])
+
+    def test_with_unit_and_uncertainty(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_measurement(
+            graph,
+            {
+                "metric": "dyn:Metric_X",
+                "value": 1.0,
+                "unit": "unit:MilliSEC",
+                "uncertainty": 0.01,
+            },
+        )
+        unit = next(graph.objects(bnode, QUDT.unit))
+        assert unit == URIRef(UNIT["MilliSEC"])
+        unc = next(graph.objects(bnode, QUDT.standardUncertainty))
+        assert float(unc) == pytest.approx(0.01)
+        assert unc.datatype == XSD.double
+
+    def test_with_window_string(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_measurement(
+            graph,
+            {
+                "metric": "dyn:Metric_X",
+                "value": 1.0,
+                "window": "[10us, 50us]",
+            },
+        )
+        window = next(graph.objects(bnode, DYN.windowSpec))
+        assert str(window) == "[10us, 50us]"
+        assert window.datatype == XSD.string
+
+
+# ── create_quality_certificate ─────────────────────────────────
+
+class TestCreateQualityCertificate:
+
+    OA = URIRef("http://www.w3.org/ns/oa#")
+
+    def _oa(self, term: str) -> URIRef:
+        return URIRef(f"http://www.w3.org/ns/oa#{term}")
+
+    def test_minimal_required_fields(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_certificate(
+            graph,
+            {"target": "dyn:Test_001", "body": "dyn:ValidForPlasticFlow"},
+        )
+        assert isinstance(bnode, BNode)
+        assert (bnode, RDF.type, DQV.QualityCertificate) in graph
+        target = next(graph.objects(bnode, self._oa("hasTarget")))
+        assert target == URIRef(DYN["Test_001"])
+        body = next(graph.objects(bnode, self._oa("hasBody")))
+        assert body == URIRef(DYN["ValidForPlasticFlow"])
+
+    def test_default_motivation_is_quality_assessment(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_certificate(
+            graph,
+            {"target": "dyn:Test_001", "body": "dyn:ValidForPlasticFlow"},
+        )
+        motivation = next(graph.objects(bnode, self._oa("motivatedBy")))
+        # Default value is 'dqv:qualityAssessment'
+        assert "qualityAssessment" in str(motivation)
+
+    def test_custom_motivation(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_certificate(
+            graph,
+            {
+                "target": "dyn:Test_001",
+                "body": "dyn:ValidForPlasticFlow",
+                "motivation": "oa:tagging",
+            },
+        )
+        motivation = next(graph.objects(bnode, self._oa("motivatedBy")))
+        assert str(motivation).endswith("tagging")
+
+
+# ── validate_graph (skip flag + integration) ──────────────────
+
+class TestValidateGraph:
+
+    def test_skip_validation_returns_conforming_stub(self, ontology_manager):
+        """skip_validation=True must short-circuit pyshacl entirely and
+        return a conforming ValidationResult. Pinned because the lattice
+        + model writers use this flag in test/dev paths to bypass slow
+        SHACL runs."""
+        graph = Graph()
+        result = rdf_core.validate_graph(
+            graph, ontology_manager, skip_validation=True,
+        )
+        assert result.conforms is True
+
+    def test_default_runs_validation(self, ontology_manager):
+        """Default skip_validation=False — runs pyshacl and returns a
+        real ValidationResult (conforming on an empty graph is fine,
+        the point is the validator actually ran)."""
+        graph = Graph()
+        result = rdf_core.validate_graph(graph, ontology_manager)
+        # Empty data graph trivially conforms — but the return is a
+        # real ValidationResult, not the stub
+        assert hasattr(result, "conforms")

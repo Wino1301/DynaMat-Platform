@@ -182,7 +182,12 @@ def shape_uri_to_pipeline(shape_uri: str, ns_manager=None) -> str:
     # Resolve via the namespace registry when available.
     if ns_manager is not None:
         try:
-            resolved = ns_manager.resolve_prefixed_uri(shape_uri)
+            # Cast to plain str: ``ns_manager.resolve_prefixed_uri`` returns
+            # ``rdflib.URIRef``, but ``SHAPE_URI_TO_PIPELINE`` is keyed by
+            # str. ``URIRef in dict_of_str`` is False because rdflib
+            # overrides ``URIRef.__hash__`` — without the cast the lookup
+            # below would silently miss every entry.
+            resolved = str(ns_manager.resolve_prefixed_uri(shape_uri))
         except Exception:
             resolved = shape_uri
     elif ":" in shape_uri and not shape_uri.startswith(("http://", "https://")):
