@@ -233,9 +233,9 @@ def build_field_label_text(prop: PropertyMetadata) -> str:
     """
     Build the display label for a property, with required-field asterisk.
 
-    Prefers ``display_name``, falls back to ``label``, then to the
-    formatted local name.  Appends ``" *"`` when ``is_required`` is
-    set.
+    Prefers ``display_name``, falls back to the formatted local name
+    (:func:`format_property_name`).  Appends ``" *"`` when
+    ``is_required`` is set.
 
     Parameters
     ----------
@@ -244,8 +244,24 @@ def build_field_label_text(prop: PropertyMetadata) -> str:
     Returns
     -------
     str
+
+    Notes
+    -----
+    The fallback to ``format_property_name(prop.name)`` is only reached
+    when ``display_name`` is empty — :meth:`PropertyMetadata.__post_init__`
+    back-fills ``display_name`` from ``name`` so in practice the
+    fallback never fires through the normal construction path. Kept as
+    a defensive belt-and-suspenders for callers that construct
+    PropertyMetadata via ``object.__new__`` or otherwise bypass
+    ``__post_init__``.
+
+    The earlier ``prop.label or`` step was dropped — PropertyMetadata
+    has no ``label`` attribute (only ClassMetadata does), so
+    ``prop.label`` raised ``AttributeError`` on every invocation that
+    reached it. Unreachable in practice thanks to the post-init
+    back-fill, but a latent bug regardless.
     """
-    label = prop.display_name or prop.label or format_property_name(prop.name)
+    label = prop.display_name or format_property_name(prop.name)
     if prop.is_required:
         label += " *"
     return label

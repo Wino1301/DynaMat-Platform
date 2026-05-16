@@ -223,15 +223,37 @@ class TestBuildFieldLabelText:
 
     def test_fallback_to_formatted_name(self):
         """When display_name is empty, the formatted property name
-        (via format_property_name) is used.
-
-        Note: PropertyMetadata back-fills empty display_name from name
-        in __post_init__, so the empty-display_name branch is rarely
-        hit in practice — the test uses a property whose name already
-        formats cleanly to confirm the chain works."""
+        (via format_property_name) is used. PropertyMetadata
+        ``__post_init__`` back-fills display_name from name so the
+        fallback is rarely hit via the normal construction path —
+        this test confirms the chain still produces the right output."""
         prop = _make_prop(name="hasOriginalLength")
         # display_name back-filled to "Original Length" by __post_init__
         assert build_field_label_text(prop) == "Original Length"
+
+    def test_fallback_fires_when_display_name_bypassed(self):
+        """Force the fallback path by overwriting display_name to empty
+        AFTER construction (bypassing __post_init__'s back-fill). Pins
+        that the chain reaches format_property_name without raising.
+
+        Regression guard: before the gui/builders pass, the chain was
+        ``prop.display_name or prop.label or format_property_name(...)``
+        — the middle step raised AttributeError because PropertyMetadata
+        has no ``label`` attribute. The bug was unreachable through
+        normal construction (display_name back-fill short-circuits) but
+        this test pins that the fallback path itself works cleanly."""
+        prop = _make_prop(name="hasOriginalLength")
+        prop.display_name = ""  # bypass the post-init back-fill
+        # Must not raise, must reach format_property_name
+        assert build_field_label_text(prop) == "Original Length"
+
+    def test_fallback_with_required_still_appends_asterisk(self):
+        """The asterisk-suffix logic runs after the label resolution
+        chain — applies whether the label came from display_name or
+        from the formatted-name fallback."""
+        prop = _make_prop(name="hasOriginalLength", is_required=True)
+        prop.display_name = ""
+        assert build_field_label_text(prop) == "Original Length *"
 
 
 # ============================================================================
