@@ -195,6 +195,15 @@ class EvaluationPage(BaseWizardPage):
         self._plots["param_position"] = self._create_plot(
             tab_widget=self._viz_tabs, tab_name="Parameter Position",
         )
+        # Two notebook-parity snapshots that complement the four
+        # training-trajectory tabs above — they show the *end* state
+        # of the run rather than its evolution.
+        self._plots["aggregate_ss"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="Aggregate Stress-Strain",
+        )
+        self._plots["param_uncertainty"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="Parameter Uncertainty",
+        )
 
     def _on_page_ready(self) -> None:
         """Populate the parameter card, summary header, and four diagnostic plots.
@@ -221,6 +230,8 @@ class EvaluationPage(BaseWizardPage):
         self._plot_jc_trajectories()
         self._plot_rmse_tracking()
         self._plot_parameter_position()
+        self._plot_aggregate_stress_strain()
+        self._plot_parameter_uncertainty()
 
     def _populate_param_card(self) -> None:
         """Fill parameter card table."""
@@ -705,6 +716,255 @@ class EvaluationPage(BaseWizardPage):
             plot.refresh()
         except Exception as e:
             logger.warning("Failed to plot parameter position: %s", e)
+
+    # ------------------------------------------------------------------
+    # End-of-training snapshot plots (notebook parity)
+    # ------------------------------------------------------------------
+
+    def _resolve_active_run(self):
+        """Return ``(network, jc_layer, sigmoid_values)`` for the active run.
+
+        Single-run pipelines stash the trained models directly on
+        :class:`TrainingResult`.  Ensemble pipelines hand back an
+        :class:`EnsembleResult` with no top-level network — we fall
+        back to the median seed's :class:`TrainingResult` to stay
+        consistent with how Pages 5 / 6 / 7 pick a representative run
+        for ensemble views.  Returns ``(None, None, None)`` when no
+        run is in scope.
+        """
+        result = self.state.training_result
+        if result is None:
+            return None, None, None
+        if hasattr(result, "network") and hasattr(result, "jc_layer"):
+            return (
+                result.network,
+                result.jc_layer,
+                getattr(result, "sigmoid_values", None),
+            )
+        # Ensemble path — median seed is the canonical single-view
+        # fallback throughout the wizard.
+        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
+            try:
+                sr = result.seed_results[result.median_seed_index]
+            except (IndexError, AttributeError):
+                return None, None, None
+            tr = getattr(sr, "training_result", None)
+            if tr is None:
+                return None, None, None
+            return (
+                getattr(tr, "network", None),
+                getattr(tr, "jc_layer", None),
+                getattr(tr, "sigmoid_values", None),
+            )
+        return None, None, None
+
+    def _plot_aggregate_stress_strain(self) -> None:
+        """Aggregate σ(ε) — nanmean ± std across tests with NN / JC overlay.
+
+        Mirrors notebook cell ``11``: interpolate every test's
+        observed / NN / JC stress onto a common strain grid spanning
+        the dataset's union range, take ``nanmean`` per ε bin, smooth
+        with a small gaussian, and overlay the three traces on a
+        single axes with a ±1σ ribbon around the observed mean.
+
+        Heavy compared to the four trajectory tabs (one torch forward
+        per test) but still O(milliseconds) on typical 10-20-test
+        cohorts; runs at page-entry along with the rest.  Errors fall
+        back to a warning log + empty canvas so a missing scipy or
+        torch dep doesn't break the page.
+        """
+        plot = self._plots.get("aggregate_ss")
+        if plot is None:
+            return
+        plot.clear()
+
+        network, jc_layer, _ = self._resolve_active_run()
+        if network is None or jc_layer is None:
+            plot.refresh()
+            return
+        if not self.state.dataset or not self.state.dataset.tests:
+            plot.refresh()
+            return
+
+        try:
+            import numpy as np
+            import torch
+            from scipy.interpolate import interp1d
+            from scipy.ndimage import gaussian_filter1d
+        except ImportError as e:
+            logger.warning("Aggregate σ-ε needs scipy + torch: %s", e)
+            plot.refresh()
+            return
+
+        try:
+            tests = self.state.dataset.tests
+            # Strain grid spans the loading-window union across all
+            # tests; per-test interpolation returns NaN outside each
+            # test's own range so nanmean handles ragged coverage.
+            eps_min = min(
+                t.strain[t.w_point > 0].min()
+                for t in tests if (t.w_point > 0).any()
+            )
+            eps_max = max(
+                t.strain[t.w_point > 0].max()
+                for t in tests if (t.w_point > 0).any()
+            )
+            eps_grid = np.linspace(eps_min, eps_max, 1000)
+
+            obs_interp: list[np.ndarray] = []
+            nn_interp: list[np.ndarray] = []
+            jc_interp: list[np.ndarray] = []
+            device_t = torch.device("cpu")
+            E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
+
+            network.eval()
+            jc_layer.eval()
+            for test in tests:
+                mask = test.w_point > 0
+                if mask.sum() < 10:
+                    continue
+                eps = test.strain[mask]
+                obs_interp.append(interp1d(
+                    eps, test.stress[mask],
+                    bounds_error=False, fill_value=np.nan,
+                )(eps_grid))
+
+                eps_t = torch.tensor(eps,                      dtype=torch.float32, device=device_t)
+                edot_t = torch.tensor(test.strain_rate[mask],  dtype=torch.float32, device=device_t)
+                Ts_t = torch.tensor(test.T_star[mask],         dtype=torch.float32, device=device_t)
+                with torch.no_grad():
+                    s_nn = network(eps_t, edot_t, Ts_t).cpu().numpy()
+                    s_jc = jc_layer(eps_t, edot_t, Ts_t).cpu().numpy()
+                if E_mpa is not None:
+                    elastic = E_mpa * np.maximum(eps, 0.0)
+                    s_nn = np.minimum(elastic, s_nn)
+                    s_jc = np.minimum(elastic, s_jc)
+                nn_interp.append(interp1d(
+                    eps, s_nn, bounds_error=False, fill_value=np.nan,
+                )(eps_grid))
+                jc_interp.append(interp1d(
+                    eps, s_jc, bounds_error=False, fill_value=np.nan,
+                )(eps_grid))
+
+            if not obs_interp:
+                plot.refresh()
+                return
+
+            obs_arr = np.array(obs_interp)
+            nn_arr = np.array(nn_interp)
+            jc_arr = np.array(jc_interp)
+
+            obs_mean = gaussian_filter1d(np.nanmean(obs_arr, axis=0), 10)
+            obs_std = np.nanstd(obs_arr, axis=0)
+            nn_mean = gaussian_filter1d(np.nanmean(nn_arr, axis=0), 10)
+            jc_mean = gaussian_filter1d(np.nanmean(jc_arr, axis=0), 10)
+
+            # Drop into matplotlib for the ribbon — fill_between is a
+            # native Axes call and the plot widget's plot_traces path
+            # has no portable axvspan/fill ribbon equivalent.
+            if not hasattr(plot, "get_axes"):
+                logger.info(
+                    "Aggregate σ-ε needs matplotlib backend; skipping.",
+                )
+                plot.refresh()
+                return
+            ax = plot.get_axes()
+            ax.fill_between(
+                eps_grid, obs_mean - obs_std, obs_mean + obs_std,
+                alpha=0.25, color="gray", label="Data ± 1σ",
+            )
+            ax.plot(eps_grid, obs_mean, "k-", linewidth=1.5, label="Data (mean)")
+            ax.plot(eps_grid, nn_mean, "b-", linewidth=1.5, label="NN (mean)")
+            ax.plot(eps_grid, jc_mean, "r--", linewidth=1.5, label="JC (mean)")
+            ax.set_xlabel("Strain")
+            ax.set_ylabel("Stress (MPa)")
+            ax.set_title(f"Aggregate Stress-Strain ({len(obs_interp)} tests)")
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+            plot.refresh()
+        except Exception as e:
+            logger.warning("Failed to plot aggregate stress-strain: %s", e)
+
+    def _plot_parameter_uncertainty(self) -> None:
+        """Horizontal bars of σ(δ) per JC parameter with ±2·SE error bars.
+
+        Mirrors the left subplot of notebook cell ``14``: a snapshot
+        of where each parameter ended up inside its sigmoid corridor
+        plus an error bar scaled by ``2 · SE / span`` so corridor
+        position and uncertainty are in the same normalised units.
+
+        Two orange dashed lines mark the ``[0.05, 0.95]`` soft-wall
+        corridor and a light green fill highlights the "safe" band;
+        parameters falling outside that band are saturating their
+        bounds and the prior is doing the work.  Renders via
+        :meth:`Axes.barh` directly — the plot widget has no native
+        bar API.
+        """
+        plot = self._plots.get("param_uncertainty")
+        if plot is None:
+            return
+        plot.clear()
+
+        _, _, sigmoid_values = self._resolve_active_run()
+        if not sigmoid_values:
+            plot.refresh()
+            return
+        ses = self.state.get_standard_errors() or {}
+        bounds = getattr(self.state.dataset, "jc_bounds", None) if self.state.dataset else None
+        if bounds is None:
+            plot.refresh()
+            return
+
+        try:
+            import numpy as np
+        except ImportError:
+            plot.refresh()
+            return
+
+        try:
+            param_names = ["A", "B", "n", "C", "m"]
+            sig_vals = [float(sigmoid_values.get(p, 0.0)) for p in param_names]
+            se_norm = []
+            for p in param_names:
+                try:
+                    lo, hi = getattr(bounds, p)
+                except AttributeError:
+                    se_norm.append(0.0)
+                    continue
+                span = float(hi) - float(lo)
+                se = ses.get(p)
+                se_norm.append(
+                    2.0 * float(se) / span if (span > 0 and se is not None) else 0.0
+                )
+
+            if not hasattr(plot, "get_axes"):
+                logger.info(
+                    "Parameter Uncertainty needs matplotlib backend; skipping.",
+                )
+                plot.refresh()
+                return
+            ax = plot.get_axes()
+            y_pos = np.arange(len(param_names))
+            ax.barh(
+                y_pos, sig_vals, xerr=se_norm,
+                color="steelblue", edgecolor="navy",
+                capsize=4, height=0.6,
+            )
+            ax.axvline(0.05, color="orange", linestyle="--", alpha=0.7)
+            ax.axvline(0.95, color="orange", linestyle="--", alpha=0.7)
+            ax.fill_betweenx(
+                [-0.5, len(param_names) - 0.5], 0.05, 0.95,
+                alpha=0.05, color="green",
+            )
+            ax.set_yticks(y_pos)
+            ax.set_yticklabels(param_names)
+            ax.set_xlabel("Normalized position (sigmoid)")
+            ax.set_title("Parameter Position ± 2·SE")
+            ax.set_xlim(-0.1, 1.1)
+            ax.grid(True, alpha=0.3, axis="x")
+            plot.refresh()
+        except Exception as e:
+            logger.warning("Failed to plot parameter uncertainty: %s", e)
 
     def validatePage(self) -> bool:
         """Informational page — always allow advancing."""
