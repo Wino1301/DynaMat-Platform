@@ -1,50 +1,84 @@
+"""Cross-cutting tests for OntologyManager reload, caching, and statistics.
+
+Exercises the lifecycle contract that ties loader, cache, and
+statistics together: a reload must invalidate caches and reset
+counters; cache stats must accurately reflect hit/miss ratios. This is
+a cross-cutting test — it touches multiple components in concert.
+
+Validates that:
+- ``reload_ontology`` clears the metadata cache and reloads the graph
+  intact.
+- The cache hit ratio is computed correctly across a sequence of
+  miss-then-hit calls.
+- ``get_statistics`` returns every top-level section populated with
+  non-None content, including a positive ``total_triples`` count.
+
+Slated for relocation to ``tests/integration/`` once
+``/write-integration-tests`` lands.
+"""
+
 import pytest
-import time
 
-class TestOntologyLifecycle:
-    """Tests for reloading, caching, and statistics integrity."""
 
-    def test_reload_ontology(self, ontology_manager):
-        """Test that reloading clears caches and re-initializes correctly."""
-        # 1. Warm up the cache
+# ============================================================================
+# Reload behaviour — cache invalidation + graph reload
+# ============================================================================
+
+class TestReload:
+
+    def test_reload_clears_metadata_cache(self, ontology_manager):
         class_uri = str(ontology_manager.DYN.Specimen)
+
+        # Warm up: trigger a metadata build → entry lands in cache
         ontology_manager.get_class_metadata_for_form(class_uri)
         assert ontology_manager.cache.get_cached_class_metadata(class_uri) is not None
-        
-        # 2. Perform reload
+
         ontology_manager.reload_ontology()
-        
-        # 3. Verify cache is empty
+
+        # Cache must be empty after reload
         assert ontology_manager.cache.get_cached_class_metadata(class_uri) is None
-        
-        # 4. Verify graph still works
+
+    def test_reload_preserves_graph_usability(self, ontology_manager):
+        ontology_manager.reload_ontology()
         assert len(ontology_manager.graph) > 0
+        # Namespace registry still works
         assert ontology_manager.DYN.Specimen is not None
 
-    def test_cache_hit_ratio(self, ontology_manager):
-        """Test that the cache hit ratio accurately reflects usage."""
+
+# ============================================================================
+# Cache hit ratio
+# ============================================================================
+
+class TestCacheHitRatio:
+
+    def test_one_hit_one_miss_yields_fifty_percent(self, ontology_manager):
+        """Pin the formula: hits / (hits + misses) * 100."""
         ontology_manager.clear_caches()
         class_uri = str(ontology_manager.DYN.Material)
-        
-        # First call: Miss
-        ontology_manager.get_class_metadata_for_form(class_uri)
-        # Second call: Hit
-        ontology_manager.get_class_metadata_for_form(class_uri)
-        
+
+        ontology_manager.get_class_metadata_for_form(class_uri)  # miss
+        ontology_manager.get_class_metadata_for_form(class_uri)  # hit
+
         stats = ontology_manager.get_statistics()
         cache_ops = stats["execution"]["cache_operations"]
-        
-        assert cache_ops["cache_hit_ratio"] == 50.0  # 1 hit, 1 miss
+        assert cache_ops["cache_hit_ratio"] == 50.0
 
-    def test_statistics_completeness(self, ontology_manager):
-        """Verify the unified statistics structure is fully populated."""
+
+# ============================================================================
+# Aggregated statistics — payload completeness
+# ============================================================================
+
+class TestStatisticsCompleteness:
+
+    def test_every_top_level_section_present(self, ontology_manager):
         stats = ontology_manager.get_statistics()
-        
-        keys = ["configuration", "execution", "health", "content", "components"]
-        for key in keys:
+        for key in ("configuration", "execution", "health", "content",
+                    "components"):
             assert key in stats
             assert stats[key] is not None
-        
-        # Check specific nested content
-        assert "total_triples" in stats["content"]["ontology_data"]
-        assert stats["content"]["ontology_data"]["total_triples"] > 0
+
+    def test_content_section_has_total_triples(self, ontology_manager):
+        stats = ontology_manager.get_statistics()
+        ontology_data = stats["content"]["ontology_data"]
+        assert "total_triples" in ontology_data
+        assert ontology_data["total_triples"] > 0
