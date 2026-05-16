@@ -41,29 +41,6 @@ from PyQt6.QtCore import QThread, pyqtSignal
 logger = logging.getLogger(__name__)
 
 
-# Cached at module scope so successive trainer runs share one resolver
-# instance.  The conversion factor is computed lazily on first call.
-_GPA_TO_MPA_CONVERTER = None
-
-
-def _gpa_to_mpa(value_gpa: float) -> float:
-    """Convert GPa → MPa through :class:`QUDTConverter`.
-
-    Lazy-initialises the converter singleton on first call.  Replaces
-    the hardcoded ``* 1000.0`` factor that previously lived inline at
-    the assessor-construction site (Tier-C 3 of the doc-pass plan).
-    """
-    global _GPA_TO_MPA_CONVERTER
-    if _GPA_TO_MPA_CONVERTER is None:
-        from dynamat.ontology.qudt import QUDTConverter, QUDTManager
-        manager = QUDTManager()
-        manager.load()
-        _GPA_TO_MPA_CONVERTER = QUDTConverter(manager)
-    return _GPA_TO_MPA_CONVERTER.convert(
-        value_gpa, "unit:GigaPA", "unit:MegaPA",
-    )
-
-
 class TrainingWorker(QThread):
     """Run JC-PINN training in a background thread.
 
@@ -151,13 +128,15 @@ class TrainingWorker(QThread):
                 "stopped_early": True,
             }
 
-        # Assessment — convert the dataset's material elastic modulus
-        # (GPa, as stored in the ontology) to MPa (the unit the assessor
-        # consumes) through the platform-standard QUDTConverter instead
-        # of a hardcoded * 1000 factor.
-        E_mpa: float | None = None
-        if self.dataset.elastic_modulus_gpa is not None:
-            E_mpa = _gpa_to_mpa(self.dataset.elastic_modulus_gpa)
+        # Assessment — dataset.elastic_modulus is already in MPa.  The
+        # ontology stores ``dyn:hasElasticModulus`` directly in
+        # ``unit:MegaPA`` (see material_individuals.ttl) and
+        # ``CalibrationExperimentLoader._get_material_properties``
+        # extracts the numeric value as-is — no GPa↔MPa conversion at
+        # any layer.  The previous worker used a non-existent
+        # ``.elastic_modulus_gpa`` attribute, which crashed at the
+        # assessor boundary on every successful train.
+        E_mpa: float | None = getattr(self.dataset, "elastic_modulus", None)
         assessor = ModelAssessor(
             training_result.network, training_result.jc_layer,
             self.dataset, self.output_dir, device,

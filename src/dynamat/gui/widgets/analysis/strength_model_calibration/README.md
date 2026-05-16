@@ -60,7 +60,7 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 **Upstream**:
 - `PyQt6` — widget framework.
 - `dynamat.ontology.OntologyManager` — passed to every page for SPARQL + form building.
-- `dynamat.ontology.qudt` — supplies the `QUDTConverter` used by `workers/training_worker._gpa_to_mpa`.
+- `dynamat.ontology.qudt` — supplies `QUDTManager` to other consumers; the training worker no longer needs the converter directly because `dataset.elastic_modulus` is already in MPa as stored in the ontology.
 - `dynamat.ontology.query.calibration_experiment_loader.CalibrationExperimentLoader` — the data loader the data-loader worker wraps.
 - `dynamat.models.JC_PINN` — lazy facade re-exporting `JCPINNTrainer`, `ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`, `EnsembleRunner`, `EnsembleConfig`, `TrainingConfig`.
 - `dynamat.models.JC_fit.core.fit.JCFitConfig` — config dataclass for the SimplifiedFit branch (worker integration pending).

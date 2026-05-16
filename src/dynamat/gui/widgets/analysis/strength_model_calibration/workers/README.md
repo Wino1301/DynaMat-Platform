@@ -77,7 +77,6 @@ self._worker.start()
 **Upstream**:
 - `PyQt6.QtCore.QThread` / `pyqtSignal` — Qt thread + signal types.
 - `dynamat.ontology.query.CalibrationExperimentLoader` — loader the data worker wraps.
-- `dynamat.ontology.qudt.{QUDTConverter, QUDTManager}` — used by `training_worker._gpa_to_mpa` for the material-elastic-modulus conversion at the assessor boundary.
 - `dynamat.models.JC_PINN` (lazy facade) — `JCPINNTrainer`, `ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`, `EnsembleConfig`, `EnsembleRunner`.
 
 **Downstream consumers**:
@@ -87,7 +86,7 @@ self._worker.start()
 ## Notes
 
 - **Cooperative cancellation, not pre-emption.** `TrainingWorker.stop_requested` is a `threading.Event`; the trainer / runner check it between epochs. The GUI can request a stop but can't force one mid-epoch — fine for typical 100-epoch runs but worth knowing if a future training mode introduces 10+ second epochs.
-- **GPa → MPa conversion uses `QUDTConverter`, not a hardcoded factor.** The lazy `_gpa_to_mpa` helper at module scope caches the converter singleton; replaces the `* 1000.0` factor that previously lived inline at the assessor-construction site (Tier-C 3 of the doc-pass plan).
+- **Elastic modulus passes through in MPa.** The ontology stores `dyn:hasElasticModulus` as a QV BNode with `unit:MegaPA` (see `material_individuals.ttl`) and `CalibrationExperimentLoader._get_material_properties` extracts the numeric value as-is into `dataset.elastic_modulus`. The worker hands it to `ModelAssessor` / `SurfaceGenerator` without conversion. A previous incarnation of this worker assumed GPa and called a `_gpa_to_mpa(self.dataset.elastic_modulus_gpa)` helper — both the attribute name and the conversion were wrong; the helper has been removed.
 - **All `dynamat.models.JC_PINN` imports go through the lazy facade.** `from dynamat.models.JC_PINN import ModelAssessor, ...` instead of the long path `dynamat.models.JC_PINN.assessment.model_assessor.ModelAssessor`; lets the JC-PINN package author rewire internals without breaking the GUI worker (Tier-C 4).
 - **`TrainingWorker` only wraps the PINN pipeline today.** SimplifiedFit's `JCFitConfig` flows through `_build_simplified_fit_config` on Page 3 and the export helper handles it correctly, but `_run_single` / `_run_ensemble` only construct `JCPINNTrainer` / `EnsembleRunner`. Wiring `JC_fit.core.fit.fit_jc_parameters` through the worker is deferred — when it lands, the dispatch goes here.
 - **Active-CSV tracking.** `active_csv_path` is set immediately after the trainer (single-seed) or runner (per-seed via `on_seed_start` callback) constructs its logger. Page 3's `_poll_training_progress` reads this attribute on a 500-ms timer.

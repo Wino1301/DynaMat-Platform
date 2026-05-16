@@ -292,7 +292,14 @@ class TrainingConfigPage(BaseWizardPage):
         self._last_csv_line = 0  # reset for new seed's CSV
 
     def _poll_training_progress(self) -> None:
-        """Poll the active epoch_metrics.csv for new lines."""
+        """Poll the active ``epoch_metrics.csv`` for new lines.
+
+        The CSV is written every epoch by the trainer's logger so every
+        poll can see many rows at once.  The progress bar advances on
+        every row (smooth motion), but the text log is throttled to
+        ``cfg.log_interval`` rows so the GUI matches the application
+        logger's cadence — see ``_log_metrics_row``.
+        """
         if not self._worker or not self._worker.active_csv_path:
             return
 
@@ -305,50 +312,83 @@ class TrainingConfigPage(BaseWizardPage):
                 reader = csv.DictReader(f)
                 rows = list(reader)
 
-            # Process new rows since last read
             new_rows = rows[self._last_csv_line:]
             self._last_csv_line = len(rows)
 
+            # Resolve cadence + horizon from the live training config;
+            # falls back to dataclass factory defaults when the worker
+            # poll fires before ``_on_start_training`` finished assigning
+            # ``state.training_config``.
+            cfg = self.state.training_config
+            log_interval = getattr(cfg, "log_interval", None) or 100
+            max_ep = getattr(cfg, "max_epochs", None)
+            if max_ep is None:
+                from dynamat.models.JC_PINN.core.config import TrainingConfig
+                max_ep = TrainingConfig().max_epochs
+
             for row in new_rows:
-                epoch = row.get("epoch", "?")
-                phase = row.get("phase", "?")
-                rmse_nn = row.get("RMSE_NN", "?")
-                rmse_jc = row.get("RMSE_JC", "?")
-                A = row.get("A", "?")
-                B = row.get("B", "?")
-                n = row.get("n", "?")
-                C = row.get("C", "?")
-                m = row.get("m", "?")
-
-                line = (
-                    f"Epoch {epoch:>5s} | Phase {phase} | "
-                    f"RMSE_NN={rmse_nn:>8s} RMSE_JC={rmse_jc:>8s} | "
-                    f"A={A:>7s} B={B:>7s} n={n:>6s} C={C:>7s} m={m:>6s}"
-                )
-                self._log_display.appendPlainText(line)
-
-                # Update progress bar.  Pull max_epochs from the live
-                # TrainingConfig the worker is using; falls back to the
-                # dataclass factory default when training_config isn't yet
-                # populated (e.g. polling fires before _on_start_training
-                # finished assigning state.training_config).
+                # Parse the epoch up front — progress-bar updates and the
+                # text-log gate both need it as an int.  Rows with a
+                # bad/missing epoch get skipped rather than poisoning the
+                # display.
                 try:
-                    ep = int(epoch)
-                    max_ep = getattr(self.state.training_config, "max_epochs", None)
-                    if max_ep is None:
-                        from dynamat.models.JC_PINN.core.config import TrainingConfig
-                        max_ep = TrainingConfig().max_epochs
-                    self.show_progress(indeterminate=False, value=ep, maximum=max_ep)
-                    self._epoch_label.setText(f"Epoch {ep}/{max_ep} — Phase {phase}")
-                except (ValueError, TypeError):
-                    pass
+                    ep = int(row.get("epoch", ""))
+                except (TypeError, ValueError):
+                    continue
 
-            # Auto-scroll to bottom
+                # Progress bar advances on every row (smooth motion).
+                self.show_progress(indeterminate=False, value=ep, maximum=max_ep)
+                self._epoch_label.setText(
+                    f"Epoch {ep}/{max_ep} — Phase {row.get('phase', '?')}"
+                )
+
+                # Text-log throttled to log_interval epochs (plus the
+                # final epoch as a courtesy — matches the trainer's
+                # ``is_log_epoch`` semantics).
+                if ep % log_interval == 0 or ep == max_ep - 1:
+                    self._log_display.appendPlainText(
+                        self._format_metrics_row(row, max_ep)
+                    )
+
             if new_rows:
                 self._log_display.moveCursor(QTextCursor.MoveOperation.End)
 
         except Exception as e:
             logger.debug("CSV poll error (non-fatal): %s", e)
+
+    @staticmethod
+    def _format_metrics_row(row: dict, max_ep: int) -> str:
+        """Format one ``epoch_metrics.csv`` row to match the trainer's stdout line.
+
+        Mirrors :meth:`JCPINNTrainer.train`'s progress-logging block —
+        same field order, same 4-decimal precision for every numeric
+        value, all 5 losses displayed every line (4 stress-domain
+        RMSEs in MPa + ``L_bound`` as a dimensionless penalty term).
+        Losses that are inactive in the current phase show as
+        ``0.0000`` so the column structure stays constant.  Floats
+        that can't be parsed (the row is malformed or a column is
+        missing) render as ``"—"`` so the line stays readable instead
+        of crashing the poll loop.
+        """
+        def _f(key: str) -> str:
+            raw = row.get(key)
+            if raw in (None, ""):
+                return "—"
+            try:
+                return f"{float(raw):.4f}"
+            except (TypeError, ValueError):
+                return str(raw)
+
+        epoch = row.get("epoch", "?")
+        phase = row.get("phase", "?")
+
+        return (
+            f"Epoch {epoch}/{max_ep} | Phase {phase} | "
+            f"RMSE_NN={_f('RMSE_NN')}  RMSE_JC={_f('RMSE_JC')}  "
+            f"RMSE_PHYS={_f('RMSE_PHYS')}  RMSE_OFF={_f('RMSE_PHYS_OFF')} MPa  |  "
+            f"L_bound={_f('L_bound_raw')}  |  "
+            f"A={_f('A')} B={_f('B')} n={_f('n')} C={_f('C')} m={_f('m')}"
+        )
 
     def _on_training_finished(self, result: dict) -> None:
         """Handle training completion."""

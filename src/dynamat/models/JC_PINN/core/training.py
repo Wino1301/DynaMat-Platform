@@ -584,14 +584,25 @@ class JCPINNTrainer:
                     convergence_epoch = epoch
                     logger.info(f"Converged at epoch {epoch}")
 
-            # Progress logging
-            if epoch % 500 == 0 or epoch == self.cfg.max_epochs - 1:
-                off_str = f"  RMSE_OFF={rmse_phys_off:.2f}" if lambdas["phys_off"] > 0 else ""
+            # Progress logging — gated by `is_log_epoch` so the cadence
+            # matches `cfg.log_interval` (and the trainer's other
+            # log_interval-gated work).  Was hardcoded to every 500
+            # epochs, which silently ignored the configured knob.
+            #
+            # Shows all 5 losses: 4 stress-domain RMSEs (in MPa,
+            # comparable across phases) plus L_bound as a raw value
+            # (soft-wall penalty, dimensionless — no sqrt(L)
+            # interpretation).  Even when phys_off is inactive its RMSE
+            # is rendered as 0.0000 so the column structure stays
+            # constant for downstream parsers / log scraping.
+            if is_log_epoch:
                 logger.info(
                     f"Epoch {epoch}/{self.cfg.max_epochs} | Phase {phase} | "
-                    f"RMSE_NN={rmse_nn:.2f}  RMSE_JC={rmse_jc:.2f}  RMSE_PHYS={rmse_phys:.2f}{off_str} MPa | "
-                    f"A={jc_params['A']:.1f} B={jc_params['B']:.1f} "
-                    f"n={jc_params['n']:.3f} C={jc_params['C']:.4f} m={jc_params['m']:.3f}"
+                    f"RMSE_NN={rmse_nn:.4f}  RMSE_JC={rmse_jc:.4f}  "
+                    f"RMSE_PHYS={rmse_phys:.4f}  RMSE_OFF={rmse_phys_off:.4f} MPa  |  "
+                    f"L_bound={L_bound.item():.4f}  |  "
+                    f"A={jc_params['A']:.4f} B={jc_params['B']:.4f} "
+                    f"n={jc_params['n']:.4f} C={jc_params['C']:.4f} m={jc_params['m']:.4f}"
                 )
 
         # Final checkpoint.  ``epoch`` is the last value bound by the
