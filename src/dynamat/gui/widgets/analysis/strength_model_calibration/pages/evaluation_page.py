@@ -30,7 +30,8 @@ Related Modules
   ``state.assessment`` (or ensemble median-seed fallback) this page's
   summary labels read.
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer`
-  — :func:`export_calibration_session` invoked by ``_on_save_card``.
+  — :func:`export_calibration_session` invoked from the dedicated
+  Export page (Save Parameter Card button no longer lives here).
 
 Public API
 ----------
@@ -43,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtWidgets import (
-    QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QVBoxLayout, QLabel,
     QGroupBox, QGridLayout, QTableWidget, QTableWidgetItem,
     QTabWidget, QWidget, QHeaderView, QAbstractItemView, QSplitter,
 )
@@ -79,7 +80,6 @@ class EvaluationPage(BaseWizardPage):
         self._summary_labels: dict[str, QLabel] = {}
         self._viz_tabs: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
-        self._save_btn: QPushButton | None = None
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
@@ -109,18 +109,10 @@ class EvaluationPage(BaseWizardPage):
 
         # Vertical stretch fills the space the per-test table used to
         # occupy — the table moved to Page 5 (ModelAssessorPage) along
-        # with the Compute Metrics button.
+        # with the Compute Metrics button.  No action buttons on this
+        # page either: Save Parameter Card moved to the dedicated
+        # Export page.
         lp.addStretch(1)
-
-        # Action buttons — Save writes TTL + JSON and promotes to
-        # user_data/calibration/.  A dedicated Export page is on the
-        # roadmap; until it lands the Save lives here.
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-        self._save_btn = QPushButton("Save Parameter Card")
-        self._save_btn.clicked.connect(self._on_save_card)
-        btn_layout.addWidget(self._save_btn)
-        lp.addLayout(btn_layout)
 
         splitter.addWidget(left_pane)
 
@@ -135,11 +127,14 @@ class EvaluationPage(BaseWizardPage):
 
         splitter.addWidget(right_pane)
 
-        # Default split: 40 % info / 60 % plots; user can drag.  Same
-        # ratio as Page 2 so the wizard reads consistently.
-        splitter.setStretchFactor(0, 2)
-        splitter.setStretchFactor(1, 3)
-        splitter.setSizes([400, 600])
+        # 30 / 70 split — the 4 diagnostic plots benefit from a wider
+        # canvas than the param card + summary header on the left.
+        # Page 2 stays at 40/60 because its left pane holds the
+        # manifest table (lots of columns); this page's left pane is
+        # information-dense in height, not width.
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 7)
+        splitter.setSizes([300, 700])
 
         self._add_status_area()
 
@@ -210,6 +205,13 @@ class EvaluationPage(BaseWizardPage):
         summary header (RMSE / CCC / Adequacy medians) is kept here as
         a quick reference while reviewing the training diagnostics.
         """
+        logger.info(
+            "Page 4 entering _on_page_ready: has_training_result=%s, "
+            "is_ensemble=%s, output_dir=%s",
+            self.state.has_training_result(),
+            self.state.is_ensemble(),
+            self.state.output_dir,
+        )
         if not self.state.has_training_result():
             return
 
@@ -353,11 +355,39 @@ class EvaluationPage(BaseWizardPage):
             directory).  All four diagnostic-plot methods share this
             reader so the file is parsed once per page render rather
             than four times.
+
+        Notes
+        -----
+        Verbose INFO-level logging on every branch is intentional
+        instrumentation — the user has been hitting an empty-plot
+        symptom and the application logger truncates per launch
+        (see ``__main__.setup_logging``), so one launch + one paste
+        of ``logs/dynamat.log`` is enough to pinpoint exactly which
+        step bailed.  When the symptom is resolved this can be
+        demoted to ``logger.debug``.
         """
+        if not self.state.output_dir:
+            logger.info(
+                "Page 4 plot data: state.output_dir is None; "
+                "training result not yet stashed on the state."
+            )
+            return None
         artefact_dir = self._resolve_artefact_dir()
         if artefact_dir is None:
+            logger.info(
+                "Page 4 plot data: _resolve_artefact_dir returned None "
+                "(state.output_dir=%s, output_dir/logs/epoch_metrics.csv "
+                "exists=%s, training_result type=%s)",
+                self.state.output_dir,
+                (self.state.output_dir / "logs" / "epoch_metrics.csv").exists(),
+                type(self.state.training_result).__name__,
+            )
             return None
         csv_path = artefact_dir / "logs" / "epoch_metrics.csv"
+        logger.info(
+            "Page 4 plot data: reading %s (exists=%s)",
+            csv_path, csv_path.exists(),
+        )
         if not csv_path.exists():
             return None
         try:
@@ -366,6 +396,7 @@ class EvaluationPage(BaseWizardPage):
             columns: dict[str, list] = {}
             with open(csv_path, "r", newline="") as f:
                 reader = csv.DictReader(f)
+                header = reader.fieldnames or []
                 for row in reader:
                     for k, v in row.items():
                         if k is None:
@@ -375,7 +406,14 @@ class EvaluationPage(BaseWizardPage):
                         except (TypeError, ValueError):
                             continue
                         columns.setdefault(k, []).append(value)
-            return {k: np.asarray(v) for k, v in columns.items()}
+            result = {k: np.asarray(v) for k, v in columns.items()}
+            n_rows = len(result.get("epoch", []))
+            logger.info(
+                "Page 4 plot data: parsed %d epochs, columns=%s "
+                "(CSV header had %d cols)",
+                n_rows, sorted(result.keys()), len(header),
+            )
+            return result
         except Exception as e:
             logger.warning("Failed to read epoch_metrics.csv: %s", e)
             return None
@@ -668,41 +706,8 @@ class EvaluationPage(BaseWizardPage):
         except Exception as e:
             logger.warning("Failed to plot parameter position: %s", e)
 
-    def _on_save_card(self) -> None:
-        """Promote the staged training output to ``user_data/calibration/``.
-
-        Resolves the canonical destination via
-        :func:`resolve_calibration_destination`
-        (``<CALIBRATION_DIR>/<material>/{JCPINN|JCFIT}_<date>_<NNN>/``)
-        and delegates the actual write + tree copy to
-        :func:`export_calibration_session`.  Single-seed runs get their
-        TTL + JSON written fresh; ensemble runs were already written by
-        the runner during training and only need the tree copy.  No
-        folder dialog — the destination is config-driven so artefacts
-        always land in the same FAIR-shaped location.
-        """
-        if not self.state.has_training_result():
-            self.show_warning("No Results", "No training results to save.")
-            return
-
-        try:
-            from ..state.calibration_writer import (
-                export_calibration_session,
-                resolve_calibration_destination,
-            )
-
-            destination = resolve_calibration_destination(self.state)
-            output_path = export_calibration_session(
-                self.state, self.ontology_manager, destination,
-            )
-            self.set_status(f"Saved to {output_path}")
-            logger.info("Calibration session exported to %s", output_path)
-        except Exception as e:
-            logger.error("Export failed: %s", e, exc_info=True)
-            self.show_error("Export Error", f"Failed to save: {e}", str(e))
-
     def validatePage(self) -> bool:
-        """Final page — always allow Finish."""
+        """Informational page — always allow advancing."""
         return True
 
     def _clear_display(self) -> None:
