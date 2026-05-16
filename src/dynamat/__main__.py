@@ -42,6 +42,11 @@ def setup_logging(debug: bool = False) -> None:
     Configure root logging to ``logs/dynamat.log`` and stdout.
 
     Creates the ``logs/`` directory under ``PROJECT_ROOT`` on first call.
+    The file handler opens in write mode (``'w'``) so every launch starts
+    with a clean log — paste-friendly when surfacing bugs to a reviewer
+    or to Claude.  The previous run's log can be recovered from
+    ``dynamat.log.prev`` (rotated in here before truncation).
+
     Quiets ``rdflib`` and ``PyQt6`` to WARNING regardless of the requested
     level — both are too chatty at DEBUG to be useful.
 
@@ -54,11 +59,25 @@ def setup_logging(debug: bool = False) -> None:
     log_dir = PROJECT_ROOT / "logs"
     log_dir.mkdir(exist_ok=True)
 
+    log_path = log_dir / "dynamat.log"
+    prev_path = log_dir / "dynamat.log.prev"
+    # Keep the previous run available as ``dynamat.log.prev`` so a crash
+    # one launch ago isn't lost when the new launch truncates the file.
+    if log_path.exists():
+        try:
+            if prev_path.exists():
+                prev_path.unlink()
+            log_path.replace(prev_path)
+        except OSError:
+            # Best-effort rotation; never block startup on a logging
+            # housekeeping failure.
+            pass
+
     logging.basicConfig(
         level=level,
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
         handlers=[
-            logging.FileHandler(log_dir / "dynamat.log"),
+            logging.FileHandler(log_path, mode='w', encoding='utf-8'),
             logging.StreamHandler(sys.stdout),
         ],
     )
