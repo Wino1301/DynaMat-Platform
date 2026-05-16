@@ -1,0 +1,460 @@
+"""Unit tests for dynamat.gui.core.data_handler.
+
+FormDataHandler is the per-widget I/O layer — it knows how to read /
+write / reset every Qt widget the WidgetFactory produces. Tests use
+``qtbot`` to give widgets a QApplication and proper teardown.
+
+Validates that:
+- Construction populates the extractor + setter dispatch tables with
+  every documented widget type.
+- ``get_widget_value`` returns the right native Python type per widget:
+  str for line_edit / text_edit / label, str/list for combo / list,
+  int for spinbox, float for double_spinbox, bool for checkbox,
+  date for date edit.
+- ``get_widget_value`` filters label placeholders ("(auto-generated)",
+  "-") down to None.
+- ``set_widget_value`` round-trips correctly per widget type.
+- ``reset_widget_value`` returns each widget to its empty / minimum
+  state (text empty, spinbox to minimum, combo to index 0, list cleared,
+  checkbox unchecked, date to today).
+- ``extract_form_data`` walks ``form_widget.form_fields`` and emits
+  property-URI -> value dicts, honouring widget visibility unless
+  overridden via ``ignore_visibility=True``.
+- ``populate_form_data`` pushes a payload back into a form's widgets.
+"""
+
+from __future__ import annotations
+
+from datetime import date as _date
+
+import pytest
+from PyQt6.QtCore import QDate
+from PyQt6.QtWidgets import (
+    QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QSpinBox, QTextEdit, QWidget,
+)
+
+from dynamat.gui.core.data_handler import FormDataHandler
+from dynamat.gui.core.form_field import FormField
+from dynamat.ontology import PropertyMetadata
+
+
+# ============================================================================
+# Builders
+# ============================================================================
+
+@pytest.fixture
+def handler() -> FormDataHandler:
+    return FormDataHandler()
+
+
+def _make_property_metadata(name: str = "hasFoo") -> PropertyMetadata:
+    return PropertyMetadata(
+        uri=f"https://dynamat.utep.edu/ontology#{name}",
+        name=name, display_name=name, form_group="G",
+        display_order=1, data_type="string",
+        is_functional=True, is_required=False,
+        valid_values=[], default_unit=None,
+        range_class=None, domain_class="dyn:Specimen",
+        description="",
+    )
+
+
+def _make_form_widget(qtbot, fields: dict[str, QWidget]) -> QWidget:
+    """Build a parent QWidget with a ``form_fields`` attribute containing
+    one FormField per supplied widget. Mirrors what FormManager produces."""
+    form = QWidget()
+    qtbot.addWidget(form)
+    form.form_fields = {}
+    for prop_uri, widget in fields.items():
+        widget.setParent(form)
+        # Show the form + widget so visibility check passes
+        form.show()
+        widget.show()
+        form.form_fields[prop_uri] = FormField(
+            widget=widget,
+            property_uri=prop_uri,
+            property_metadata=_make_property_metadata(
+                name=prop_uri.rsplit("#", 1)[-1],
+            ),
+            group_name="G",
+        )
+    return form
+
+
+# ============================================================================
+# Construction
+# ============================================================================
+
+class TestConstruction:
+
+    def test_extractors_table_populated(self, handler):
+        expected_types = {
+            QLabel, QLineEdit, QTextEdit, QComboBox, QListWidget,
+            QSpinBox, QDoubleSpinBox, QDateEdit, QCheckBox,
+        }
+        assert set(handler.value_extractors) == expected_types
+
+    def test_setters_table_populated(self, handler):
+        expected_types = {
+            QLabel, QLineEdit, QTextEdit, QComboBox, QListWidget,
+            QSpinBox, QDoubleSpinBox, QDateEdit, QCheckBox,
+        }
+        assert set(handler.value_setters) == expected_types
+
+
+# ============================================================================
+# get_widget_value — per widget type
+# ============================================================================
+
+class TestGetWidgetValue:
+
+    def test_line_edit_returns_stripped_text(self, handler, qtbot):
+        w = QLineEdit("  hello  ")
+        qtbot.addWidget(w)
+        assert handler.get_widget_value(w) == "hello"
+
+    def test_line_edit_empty_returns_empty_string(self, handler, qtbot):
+        w = QLineEdit()
+        qtbot.addWidget(w)
+        assert handler.get_widget_value(w) == ""
+
+    def test_text_edit_returns_plain_text(self, handler, qtbot):
+        w = QTextEdit()
+        w.setPlainText("multi line\ntext")
+        qtbot.addWidget(w)
+        assert handler.get_widget_value(w) == "multi line\ntext"
+
+    def test_label_returns_text(self, handler, qtbot):
+        w = QLabel("Some Value")
+        qtbot.addWidget(w)
+        assert handler.get_widget_value(w) == "Some Value"
+
+    def test_label_placeholder_returns_none(self, handler, qtbot):
+        """`(auto-generated)` and `-` are placeholders for derived
+        fields — must not leak into the saved payload."""
+        for placeholder in ("(auto-generated)", "-"):
+            w = QLabel(placeholder)
+            qtbot.addWidget(w)
+            assert handler.get_widget_value(w) is None, (
+                f"Placeholder {placeholder!r} leaked through"
+            )
+
+    def test_combo_returns_userdata_when_present(self, handler, qtbot):
+        """userData (typically a URI) wins over display text."""
+        w = QComboBox()
+        w.addItem("Aluminum 6061-T6", userData="dyn:Al6061_T6")
+        qtbot.addWidget(w)
+        assert handler.get_widget_value(w) == "dyn:Al6061_T6"
+
+    def test_combo_falls_back_to_display_text_when_no_userdata(
+        self, handler, qtbot,
+    ):
+        w = QComboBox()
+        w.addItem("plain", userData=None)
+        qtbot.addWidget(w)
+        assert handler.get_widget_value(w) == "plain"
+
+    def test_spinbox_returns_int(self, handler, qtbot):
+        w = QSpinBox()
+        w.setValue(42)
+        qtbot.addWidget(w)
+        value = handler.get_widget_value(w)
+        assert value == 42
+        assert isinstance(value, int)
+
+    def test_double_spinbox_returns_float(self, handler, qtbot):
+        w = QDoubleSpinBox()
+        w.setRange(-100.0, 100.0)
+        w.setValue(3.14)
+        qtbot.addWidget(w)
+        value = handler.get_widget_value(w)
+        assert value == pytest.approx(3.14)
+        assert isinstance(value, float)
+
+    def test_checkbox_returns_bool(self, handler, qtbot):
+        w = QCheckBox()
+        w.setChecked(True)
+        qtbot.addWidget(w)
+        assert handler.get_widget_value(w) is True
+        w.setChecked(False)
+        assert handler.get_widget_value(w) is False
+
+    def test_date_edit_returns_iso_string(self, handler, qtbot):
+        """QDateEdit extraction returns an ISO-formatted date string —
+        callers consume it via ``Literal(s, datatype=XSD.date)`` so the
+        string form is the canonical interchange shape."""
+        w = QDateEdit()
+        w.setDate(QDate(2025, 3, 18))
+        qtbot.addWidget(w)
+        value = handler.get_widget_value(w)
+        assert value == "2025-03-18"
+
+    def test_list_widget_no_selection_returns_none(self, handler, qtbot):
+        w = QListWidget()
+        w.addItem(QListWidgetItem("A"))
+        qtbot.addWidget(w)
+        assert handler.get_widget_value(w) is None
+
+    def test_list_widget_single_selection_returns_string(self, handler, qtbot):
+        w = QListWidget()
+        item = QListWidgetItem("dyn:Tag1")
+        w.addItem(item)
+        item.setSelected(True)
+        qtbot.addWidget(w)
+        result = handler.get_widget_value(w)
+        # Single selection: str (per docstring) or list — both valid
+        assert result == "dyn:Tag1" or result == ["dyn:Tag1"]
+
+    def test_unknown_widget_type_returns_none(self, handler, qtbot):
+        """Unhandled bare QWidget (no layout, no entry in extractors) -> None."""
+        w = QWidget()
+        qtbot.addWidget(w)
+        assert handler.get_widget_value(w) is None
+
+
+# ============================================================================
+# set_widget_value — per widget type
+# ============================================================================
+
+class TestSetWidgetValue:
+
+    def test_set_line_edit(self, handler, qtbot):
+        w = QLineEdit()
+        qtbot.addWidget(w)
+        assert handler.set_widget_value(w, "hello") is True
+        assert w.text() == "hello"
+
+    def test_set_text_edit(self, handler, qtbot):
+        w = QTextEdit()
+        qtbot.addWidget(w)
+        handler.set_widget_value(w, "multiline\nvalue")
+        assert w.toPlainText() == "multiline\nvalue"
+
+    def test_set_label(self, handler, qtbot):
+        """QLabel is in the setter table — used by dependency engine
+        to push derived values into read-only display fields."""
+        w = QLabel()
+        qtbot.addWidget(w)
+        handler.set_widget_value(w, "computed")
+        assert w.text() == "computed"
+
+    def test_set_spinbox(self, handler, qtbot):
+        w = QSpinBox()
+        w.setRange(-100, 100)
+        qtbot.addWidget(w)
+        assert handler.set_widget_value(w, 42) is True
+        assert w.value() == 42
+
+    def test_set_double_spinbox(self, handler, qtbot):
+        w = QDoubleSpinBox()
+        w.setRange(-100.0, 100.0)
+        qtbot.addWidget(w)
+        handler.set_widget_value(w, 3.14)
+        assert w.value() == pytest.approx(3.14)
+
+    def test_set_checkbox(self, handler, qtbot):
+        w = QCheckBox()
+        qtbot.addWidget(w)
+        handler.set_widget_value(w, True)
+        assert w.isChecked() is True
+
+    def test_set_date_edit_with_string(self, handler, qtbot):
+        w = QDateEdit()
+        qtbot.addWidget(w)
+        handler.set_widget_value(w, "2025-03-18")
+        assert w.date() == QDate(2025, 3, 18)
+
+    def test_set_combo_by_value(self, handler, qtbot):
+        w = QComboBox()
+        w.addItem("A", userData="dyn:A")
+        w.addItem("B", userData="dyn:B")
+        qtbot.addWidget(w)
+        handler.set_widget_value(w, "dyn:B")
+        # Selected by userData match
+        assert w.currentData() == "dyn:B"
+
+    def test_set_returns_false_for_none(self, handler, qtbot):
+        """None short-circuits to False — clear flows use reset, not set(None)."""
+        w = QLineEdit()
+        qtbot.addWidget(w)
+        assert handler.set_widget_value(w, None) is False
+
+
+# ============================================================================
+# reset_widget_value — per widget type
+# ============================================================================
+
+class TestResetWidgetValue:
+
+    def test_reset_line_edit(self, handler, qtbot):
+        w = QLineEdit("foo")
+        qtbot.addWidget(w)
+        assert handler.reset_widget_value(w) is True
+        assert w.text() == ""
+
+    def test_reset_text_edit(self, handler, qtbot):
+        w = QTextEdit()
+        w.setPlainText("multi")
+        qtbot.addWidget(w)
+        handler.reset_widget_value(w)
+        assert w.toPlainText() == ""
+
+    def test_reset_label(self, handler, qtbot):
+        w = QLabel("derived")
+        qtbot.addWidget(w)
+        handler.reset_widget_value(w)
+        assert w.text() == ""
+
+    def test_reset_spinbox_to_minimum(self, handler, qtbot):
+        w = QSpinBox()
+        w.setRange(5, 100)
+        w.setValue(42)
+        qtbot.addWidget(w)
+        handler.reset_widget_value(w)
+        assert w.value() == 5
+
+    def test_reset_double_spinbox_to_minimum(self, handler, qtbot):
+        w = QDoubleSpinBox()
+        w.setRange(-5.0, 100.0)
+        w.setValue(3.14)
+        qtbot.addWidget(w)
+        handler.reset_widget_value(w)
+        assert w.value() == pytest.approx(-5.0)
+
+    def test_reset_checkbox(self, handler, qtbot):
+        w = QCheckBox()
+        w.setChecked(True)
+        qtbot.addWidget(w)
+        handler.reset_widget_value(w)
+        assert w.isChecked() is False
+
+    def test_reset_combo_to_first_index(self, handler, qtbot):
+        w = QComboBox()
+        w.addItem("first")
+        w.addItem("second")
+        w.setCurrentIndex(1)
+        qtbot.addWidget(w)
+        handler.reset_widget_value(w)
+        assert w.currentIndex() == 0
+
+    def test_reset_list_clears_selection(self, handler, qtbot):
+        w = QListWidget()
+        item = QListWidgetItem("A")
+        w.addItem(item)
+        item.setSelected(True)
+        qtbot.addWidget(w)
+        handler.reset_widget_value(w)
+        assert not item.isSelected()
+
+    def test_reset_date_to_today(self, handler, qtbot):
+        w = QDateEdit()
+        w.setDate(QDate(2020, 1, 1))
+        qtbot.addWidget(w)
+        handler.reset_widget_value(w)
+        assert w.date() == QDate.currentDate()
+
+    def test_reset_unknown_widget_returns_false(self, handler, qtbot):
+        w = QWidget()
+        qtbot.addWidget(w)
+        assert handler.reset_widget_value(w) is False
+
+
+# ============================================================================
+# extract_form_data
+# ============================================================================
+
+class TestExtractFormData:
+
+    def test_returns_dict_keyed_by_property_uri(self, handler, qtbot):
+        form = _make_form_widget(qtbot, {
+            "dyn:hasFoo": QLineEdit("alpha"),
+            "dyn:hasBar": QLineEdit("beta"),
+        })
+        data = handler.extract_form_data(form, ignore_visibility=True)
+        assert data == {"dyn:hasFoo": "alpha", "dyn:hasBar": "beta"}
+
+    def test_empty_values_skipped(self, handler, qtbot):
+        form = _make_form_widget(qtbot, {
+            "dyn:hasFoo": QLineEdit("alpha"),
+            "dyn:hasEmpty": QLineEdit(""),
+        })
+        data = handler.extract_form_data(form, ignore_visibility=True)
+        assert "dyn:hasEmpty" not in data
+        assert data["dyn:hasFoo"] == "alpha"
+
+    def test_label_placeholders_skipped(self, handler, qtbot):
+        """`(auto-generated)` placeholder labels must not enter the payload."""
+        form = _make_form_widget(qtbot, {
+            "dyn:hasComputed": QLabel("(auto-generated)"),
+            "dyn:hasReal": QLineEdit("value"),
+        })
+        data = handler.extract_form_data(form, ignore_visibility=True)
+        assert "dyn:hasComputed" not in data
+        assert data["dyn:hasReal"] == "value"
+
+    def test_form_without_form_fields_returns_empty(self, handler, qtbot):
+        form = QWidget()
+        qtbot.addWidget(form)
+        assert handler.extract_form_data(form) == {}
+
+    def test_ignore_visibility_includes_hidden_widgets(self, handler, qtbot):
+        """When a field is hidden by the dependency manager, the default
+        extract drops it. ignore_visibility=True forces inclusion."""
+        form = QWidget()
+        qtbot.addWidget(form)
+        form.form_fields = {}
+        hidden_widget = QLineEdit("hidden value")
+        hidden_widget.setParent(form)
+        hidden_widget.hide()
+        form.form_fields["dyn:hasHidden"] = FormField(
+            widget=hidden_widget,
+            property_uri="dyn:hasHidden",
+            property_metadata=_make_property_metadata(name="hasHidden"),
+            group_name="G",
+        )
+        # Default: hidden widget skipped
+        default = handler.extract_form_data(form, ignore_visibility=False)
+        assert "dyn:hasHidden" not in default
+        # ignore_visibility=True: hidden widget included
+        ignore = handler.extract_form_data(form, ignore_visibility=True)
+        assert ignore["dyn:hasHidden"] == "hidden value"
+
+
+# ============================================================================
+# populate_form_data
+# ============================================================================
+
+class TestPopulateFormData:
+
+    def test_pushes_values_into_widgets(self, handler, qtbot):
+        form = _make_form_widget(qtbot, {
+            "dyn:hasFoo": QLineEdit(),
+            "dyn:hasBar": QLineEdit(),
+        })
+        handler.populate_form_data(form, {
+            "dyn:hasFoo": "alpha",
+            "dyn:hasBar": "beta",
+        })
+        assert form.form_fields["dyn:hasFoo"].widget.text() == "alpha"
+        assert form.form_fields["dyn:hasBar"].widget.text() == "beta"
+
+    def test_unknown_uri_does_not_raise(self, handler, qtbot):
+        form = _make_form_widget(qtbot, {
+            "dyn:hasFoo": QLineEdit(),
+        })
+        # Includes a URI the form doesn't have a field for — must be skipped
+        # silently, not raised
+        handler.populate_form_data(form, {
+            "dyn:hasFoo": "alpha",
+            "dyn:hasUnknown": "anything",
+        })
+        assert form.form_fields["dyn:hasFoo"].widget.text() == "alpha"
+
+    def test_empty_payload_no_op(self, handler, qtbot):
+        form = _make_form_widget(qtbot, {
+            "dyn:hasFoo": QLineEdit("existing"),
+        })
+        handler.populate_form_data(form, {})
+        # Existing value unchanged
+        assert form.form_fields["dyn:hasFoo"].widget.text() == "existing"
