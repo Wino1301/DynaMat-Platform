@@ -451,10 +451,11 @@ class ModelAssessorPage(BaseWizardPage):
 
         Mirrors the right panel of notebook cell ``8``.  Bin count
         follows the notebook's ``max(5, n_tests // 2)`` heuristic.
-        The platform plot widgets don't expose a native histogram
-        method, so we pre-bin with :func:`numpy.histogram` and render
-        as a stepped line on bin centres — same visual story, works
-        across both matplotlib and plotly backends.
+        The plot widget has no native histogram API and matplotlib
+        rejects ``linestyle="steps-mid"`` (it's a *drawstyle*, not a
+        linestyle), so we drop into the underlying axes for
+        :meth:`Axes.bar`.  Plotly backend falls back to a marker line
+        on bin centres — still readable, just less bar-like.
         """
         plot = self._plots.get("adequacy_dist")
         if plot is None:
@@ -473,28 +474,37 @@ class ModelAssessorPage(BaseWizardPage):
                 return
             n_bins = max(5, len(values) // 2)
             counts, edges = np.histogram(values, bins=n_bins)
-            # Use bin centres for the line trace; a stepped linestyle
-            # makes the bars visually obvious without a real bar API.
             centres = 0.5 * (edges[:-1] + edges[1:])
+            widths = np.diff(edges)
 
-            # TraceSpec direct — need both marker (bin-centre dots) and
-            # steps-mid linestyle, neither exposed by SignalSpec's
-            # flat fields.
-            specs = [
-                TraceSpec(
-                    x=centres, y=counts.astype(float),
-                    label="Adequacy ratio",
-                    style={
-                        "color": "#4682b4",
-                        "linestyle": "steps-mid",
-                        "marker": "o",
-                    },
-                ),
-            ]
-            plot.plot_traces(specs)
-            plot.set_xlabel("Adequacy Ratio (RMSE_r / RMSE)")
-            plot.set_ylabel("Count")
-            plot.enable_grid()
+            if hasattr(plot, "get_axes"):
+                ax = plot.get_axes()
+                ax.bar(
+                    centres, counts.astype(float), width=widths,
+                    color="#4682b4", edgecolor="#1f4e79", alpha=0.85,
+                    align="center",
+                )
+                ax.set_xlabel("Adequacy Ratio (RMSE_r / RMSE)")
+                ax.set_ylabel("Count")
+                ax.grid(True, alpha=0.3)
+            else:
+                # Non-matplotlib backend fallback — marker line on bin
+                # centres preserves the visual story without bars.
+                specs = [
+                    TraceSpec(
+                        x=centres, y=counts.astype(float),
+                        label="Adequacy ratio",
+                        style={
+                            "color": "#4682b4",
+                            "linestyle": "-",
+                            "marker": "o",
+                        },
+                    ),
+                ]
+                plot.plot_traces(specs)
+                plot.set_xlabel("Adequacy Ratio (RMSE_r / RMSE)")
+                plot.set_ylabel("Count")
+                plot.enable_grid()
             plot.refresh()
         except Exception as e:
             logger.warning("Failed to plot adequacy distribution: %s", e)
