@@ -120,8 +120,11 @@ class ResidualOverlayPage(BaseWizardPage):
         # plus its three headline numbers so the user doesn't need to
         # squint at the table when interpreting the plot.
         self._selection_label = QLabel("Select a test row to render its overlay.")
+        # Light gray italic on the dark status panel keeps the
+        # "empty / nothing selected" affordance readable; switches to
+        # plain white once a test is picked.
         self._selection_label.setStyleSheet(
-            "color: gray; font-style: italic; padding: 4px;"
+            "color: #cccccc; font-style: italic; padding: 4px;"
         )
         self._selection_label.setWordWrap(True)
         lp.addWidget(self._selection_label)
@@ -334,7 +337,9 @@ class ResidualOverlayPage(BaseWizardPage):
         if adequacy is not None:
             bits.append(f"Adequacy={adequacy:.3f}")
         self._selection_label.setText("  ·  ".join(bits))
-        self._selection_label.setStyleSheet("color: black; padding: 4px;")
+        # White font — selection-info strip sits on the wizard's dark
+        # status panel where the default black/gray washes out.
+        self._selection_label.setStyleSheet("color: white; padding: 4px;")
 
     def _render_overlay(self, metrics: dict) -> None:
         """Load the selected test's residual CSV and render the overlay."""
@@ -386,19 +391,19 @@ class ResidualOverlayPage(BaseWizardPage):
                     label="Observed",
                     x=strain_arr, y=np.asarray(sigma_obs),
                     color="#000000",
-                    style={"linestyle": "-", "linewidth": 1.0},
+                    linestyle="-", linewidth=1.0,
                 ),
                 SignalSpec(
                     label="NN",
                     x=strain_arr, y=np.asarray(sigma_nn),
                     color="#1f77b4",
-                    style={"linestyle": "-", "linewidth": 1.0},
+                    linestyle="-", linewidth=1.0,
                 ),
                 SignalSpec(
                     label="JC",
                     x=strain_arr, y=np.asarray(sigma_jc),
                     color="#d62728",
-                    style={"linestyle": "--", "linewidth": 0.8},
+                    linestyle="--", linewidth=0.8,
                 ),
             ]
             self._plot.plot_traces(multi_signal_specs(signals))
@@ -454,7 +459,7 @@ class ResidualOverlayPage(BaseWizardPage):
                 "Select a test row to render its overlay."
             )
             self._selection_label.setStyleSheet(
-                "color: gray; font-style: italic; padding: 4px;"
+                "color: #cccccc; font-style: italic; padding: 4px;"
             )
         if self._plot:
             self._plot.clear()

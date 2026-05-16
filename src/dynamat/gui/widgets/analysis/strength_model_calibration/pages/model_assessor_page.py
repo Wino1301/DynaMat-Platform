@@ -61,7 +61,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ....base.base_wizard_page import BaseWizardPage
-from ...shared.components import SignalSpec, multi_signal_specs
+from ....plotting import TraceSpec
 
 logger = logging.getLogger(__name__)
 
@@ -368,15 +368,20 @@ class ModelAssessorPage(BaseWizardPage):
             rmses = np.asarray([float(t.get("RMSE", 0.0)) for t in per_test])
             median_rmse = float(np.median(rmses))
 
-            signals = [
-                SignalSpec(
-                    label="Per-test",
+            # TraceSpec direct — SignalSpec has no marker field; the
+            # scatter visuals here rely on marker + linestyle="None".
+            specs = [
+                TraceSpec(
                     x=rates, y=rmses,
-                    color="#4682b4",  # steelblue
-                    style={"marker": "o", "linestyle": "None"},
+                    label="Per-test",
+                    style={
+                        "color": "#4682b4",
+                        "marker": "o",
+                        "linestyle": "None",
+                    },
                 ),
             ]
-            plot.plot_traces(multi_signal_specs(signals))
+            plot.plot_traces(specs)
             if hasattr(plot, "add_reference_line"):
                 try:
                     plot.add_reference_line(
@@ -414,15 +419,18 @@ class ModelAssessorPage(BaseWizardPage):
             ])
             cccs = np.asarray([float(t.get("CCC", 0.0)) for t in per_test])
 
-            signals = [
-                SignalSpec(
-                    label="Per-test",
+            specs = [
+                TraceSpec(
                     x=rates, y=cccs,
-                    color="#4682b4",
-                    style={"marker": "o", "linestyle": "None"},
+                    label="Per-test",
+                    style={
+                        "color": "#4682b4",
+                        "marker": "o",
+                        "linestyle": "None",
+                    },
                 ),
             ]
-            plot.plot_traces(multi_signal_specs(signals))
+            plot.plot_traces(specs)
             if hasattr(plot, "add_reference_line"):
                 try:
                     plot.add_reference_line(
@@ -469,15 +477,21 @@ class ModelAssessorPage(BaseWizardPage):
             # makes the bars visually obvious without a real bar API.
             centres = 0.5 * (edges[:-1] + edges[1:])
 
-            signals = [
-                SignalSpec(
-                    label="Adequacy ratio",
+            # TraceSpec direct — need both marker (bin-centre dots) and
+            # steps-mid linestyle, neither exposed by SignalSpec's
+            # flat fields.
+            specs = [
+                TraceSpec(
                     x=centres, y=counts.astype(float),
-                    color="#4682b4",
-                    style={"linestyle": "steps-mid", "marker": "o"},
+                    label="Adequacy ratio",
+                    style={
+                        "color": "#4682b4",
+                        "linestyle": "steps-mid",
+                        "marker": "o",
+                    },
                 ),
             ]
-            plot.plot_traces(multi_signal_specs(signals))
+            plot.plot_traces(specs)
             plot.set_xlabel("Adequacy Ratio (RMSE_r / RMSE)")
             plot.set_ylabel("Count")
             plot.enable_grid()
