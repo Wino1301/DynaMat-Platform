@@ -54,7 +54,6 @@ Public API
 
 from __future__ import annotations
 
-import csv
 import logging
 from pathlib import Path
 from typing import Any
@@ -66,7 +65,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ....base.base_wizard_page import BaseWizardPage
-from ...shared.components import SignalSpec, multi_signal_specs
+from ....plotting import plot_residual_overlay, residual_csv_path_for
 
 logger = logging.getLogger(__name__)
 
@@ -342,105 +341,34 @@ class ResidualOverlayPage(BaseWizardPage):
         self._selection_label.setStyleSheet("color: white; padding: 4px;")
 
     def _render_overlay(self, metrics: dict) -> None:
-        """Load the selected test's residual CSV and render the overlay."""
+        """Load the selected test's residual CSV and render the overlay.
+
+        Delegates the parse + draw to
+        :func:`dynamat.gui.widgets.plotting.plot_residual_overlay` so
+        Page 7 (Checkpoint Progression) and any future consumer share
+        the same rendering primitive.  This page owns the row-selection
+        logic, title composition, and missing-file fallback only.
+        """
         if self._plot is None:
             return
-        self._plot.clear()
 
         artefact_dir = self._resolve_artefact_dir()
         if artefact_dir is None:
+            self._plot.clear()
             self._plot.refresh()
             return
 
         test_id = metrics.get("test_id", "")
-        slug = test_id.replace("-", "_").replace(" ", "_")
-        csv_path = artefact_dir / "assessment" / "residuals" / f"{slug}_residual.csv"
-        if not csv_path.exists():
-            logger.warning(
-                "Residual CSV missing for %s at %s", test_id, csv_path,
-            )
+        csv_path = residual_csv_path_for(artefact_dir, test_id)
+        ccc = metrics.get("CCC")
+        title = test_id if ccc is None else f"{test_id}  ·  CCC={ccc:.3f}"
+
+        ok = plot_residual_overlay(self._plot, csv_path, title=title)
+        if not ok:
+            # Helper already logged the cause.  Leave a user-facing
+            # breadcrumb in the title so the empty pane is explained.
             self._plot.set_title(f"Residual CSV not found for {test_id}")
             self._plot.refresh()
-            return
-
-        try:
-            import numpy as np
-
-            strain: list[float] = []
-            sigma_obs: list[float] = []
-            sigma_nn: list[float] = []
-            sigma_jc: list[float] = []
-            in_window: list[int] = []
-            with open(csv_path, "r", newline="") as f:
-                for row in csv.DictReader(f):
-                    strain.append(float(row["strain"]))
-                    sigma_obs.append(float(row["sigma_obs"]))
-                    sigma_nn.append(float(row["sigma_nn"]))
-                    sigma_jc.append(float(row["sigma_jc"]))
-                    try:
-                        in_window.append(int(float(row["in_window"])))
-                    except (KeyError, ValueError):
-                        in_window.append(0)
-
-            if not strain:
-                return
-
-            strain_arr = np.asarray(strain)
-            signals = [
-                SignalSpec(
-                    label="Observed",
-                    x=strain_arr, y=np.asarray(sigma_obs),
-                    color="#000000",
-                    linestyle="-", linewidth=1.0,
-                ),
-                SignalSpec(
-                    label="NN",
-                    x=strain_arr, y=np.asarray(sigma_nn),
-                    color="#1f77b4",
-                    linestyle="-", linewidth=1.0,
-                ),
-                SignalSpec(
-                    label="JC",
-                    x=strain_arr, y=np.asarray(sigma_jc),
-                    color="#d62728",
-                    linestyle="--", linewidth=0.8,
-                ),
-            ]
-            self._plot.plot_traces(multi_signal_specs(signals))
-
-            # Loading-window markers — two vertical reference lines at
-            # the first / last sample whose in_window flag is 1.  The
-            # plot widget has no axvspan-equivalent across backends, so
-            # bracketing lines are the portable substitute.
-            in_window_arr = np.asarray(in_window)
-            window_mask = in_window_arr == 1
-            if window_mask.any() and hasattr(self._plot, "add_reference_line"):
-                win_strains = strain_arr[window_mask]
-                try:
-                    self._plot.add_reference_line(
-                        "v", float(win_strains[0]),
-                        color="green", linestyle=":", alpha=0.5,
-                        label="window start",
-                    )
-                    self._plot.add_reference_line(
-                        "v", float(win_strains[-1]),
-                        color="green", linestyle=":", alpha=0.5,
-                        label="window end",
-                    )
-                except Exception:
-                    pass
-
-            ccc = metrics.get("CCC")
-            title = test_id if ccc is None else f"{test_id}  ·  CCC={ccc:.3f}"
-            self._plot.set_title(title)
-            self._plot.set_xlabel("True Strain")
-            self._plot.set_ylabel("Stress (MPa)")
-            self._plot.enable_grid()
-            self._plot.refresh()
-        except Exception as e:
-            logger.warning(
-                "Failed to render residual overlay for %s: %s", test_id, e,
-            )
 
     # ------------------------------------------------------------------
     # BaseWizardPage hooks

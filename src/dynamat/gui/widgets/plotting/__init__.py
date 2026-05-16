@@ -60,6 +60,11 @@ from .plot_widget_factory import (
     is_backend_available,
 )
 from .plotting_config import PlottingConfig
+from .residual_overlay import (
+    plot_residual_overlay,
+    plot_residual_overlay_arrays,
+    residual_csv_path_for,
+)
 from .series_metadata_resolver import SeriesMetadataResolver
 from .trace_spec import TraceSpec
 
@@ -85,4 +90,7 @@ __all__ = [
     "DataSeriesWidget",
     "TraceSpec",
     "ColormapLegend",
+    "plot_residual_overlay",
+    "plot_residual_overlay_arrays",
+    "residual_csv_path_for",
 ]

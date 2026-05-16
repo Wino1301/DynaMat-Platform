@@ -473,16 +473,16 @@ class ModelAssessorPage(BaseWizardPage):
             if len(values) == 0:
                 return
             n_bins = max(5, len(values) // 2)
-            counts, edges = np.histogram(values, bins=n_bins)
-            centres = 0.5 * (edges[:-1] + edges[1:])
-            widths = np.diff(edges)
 
             if hasattr(plot, "get_axes"):
+                # Drop into matplotlib for the real ax.hist call so the
+                # output matches notebook cell 8 exactly.  The plot
+                # widget's plot_traces path can't represent a histogram
+                # natively (no bar API, ax.plot rejects steps-mid).
                 ax = plot.get_axes()
-                ax.bar(
-                    centres, counts.astype(float), width=widths,
+                ax.hist(
+                    values, bins=n_bins,
                     color="#4682b4", edgecolor="#1f4e79", alpha=0.85,
-                    align="center",
                 )
                 ax.set_xlabel("Adequacy Ratio (RMSE_r / RMSE)")
                 ax.set_ylabel("Count")
@@ -490,6 +490,8 @@ class ModelAssessorPage(BaseWizardPage):
             else:
                 # Non-matplotlib backend fallback — marker line on bin
                 # centres preserves the visual story without bars.
+                counts, edges = np.histogram(values, bins=n_bins)
+                centres = 0.5 * (edges[:-1] + edges[1:])
                 specs = [
                     TraceSpec(
                         x=centres, y=counts.astype(float),
