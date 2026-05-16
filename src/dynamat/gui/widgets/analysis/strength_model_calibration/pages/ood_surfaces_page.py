@@ -7,8 +7,8 @@ Page 9 of the JC-PINN Calibration Wizard.  Where Page 8 surfaces the
 the strains the network actually saw), this page shows the
 *out-of-distribution* constitutive surfaces — model evaluations over
 synthetic ``(ε, ε̇)`` grids the surface generator builds independent
-of any particular test.  Three tabbed views mirror notebook cells
-``20`` / ``22`` / ``24`` (Section 7.2-7.4):
+of any particular test.  Four tabbed views mirror notebook cells
+``20`` / ``22`` / ``24`` / ``26`` (Section 7.2-7.5):
 
 1. **σ vs ε** at fixed median ``T*`` — multiple strain-rate curves
    coloured by a plasma colormap, NN solid + JC dashed for the same
@@ -18,12 +18,16 @@ of any particular test.  Three tabbed views mirror notebook cells
 3. **NN − JC residual heatmap** — ``pcolormesh`` of the model
    disagreement over the ``(ε, ε̇)`` grid; the diverging RdBu colormap
    makes positive / negative bands instantly readable.
+4. **Strain hardening rate (dσ/dε)** — two-line plot of the NN and
+   JC tangent moduli vs strain with a zero reference line;
+   negative excursions flag thermal softening overtaking work
+   hardening.
 
-Inputs come from the three CSVs the surface generator writes:
-``sigma_vs_eps.csv``, ``sigma_vs_edot.csv``, ``residual_surface.csv``.
-Each plot reads its CSV lazily on render — the file sizes are
-negligible (10² × 10² floats) and there's no row-selection path that
-would benefit from caching.
+Inputs come from the four CSVs the surface generator writes:
+``sigma_vs_eps.csv``, ``sigma_vs_edot.csv``, ``residual_surface.csv``,
+``sensitivity.csv``.  Each plot reads its CSV lazily on render — the
+file sizes are negligible (10² × 10² floats) and there's no
+row-selection path that would benefit from caching.
 
 Ontology Terms
 --------------
@@ -86,7 +90,7 @@ class OODSurfacesPage(BaseWizardPage):
         reading from and the median-``T*`` reference used by the
         surface generator.
     _tab_widget : QTabWidget
-        Three tabs — σ vs ε, σ vs ε̇, NN − JC residual.
+        Four tabs — σ vs ε, σ vs ε̇, NN − JC residual, dσ/dε.
     _plots : dict[str, BasePlotWidget]
         Keyed by plot id for the per-tab render path.
     _legends : dict[str, ColormapLegend]
@@ -166,6 +170,15 @@ class OODSurfacesPage(BaseWizardPage):
         )
         self._tab_widget.addTab(tab_res, "NN − JC Residual")
 
+        # ── Tab 4: Strain hardening rate (dσ/dε) ──
+        tab_hard = QWidget()
+        t4 = QVBoxLayout(tab_hard)
+        t4.setContentsMargins(2, 2, 2, 2)
+        self._plots["strain_hardening"] = self._create_plot(
+            layout=t4, label="Strain hardening rate",
+        )
+        self._tab_widget.addTab(tab_hard, "dσ/dε")
+
         self._add_status_area()
 
     # ------------------------------------------------------------------
@@ -200,6 +213,7 @@ class OODSurfacesPage(BaseWizardPage):
         self._plot_sigma_vs_eps(surf_dir)
         self._plot_sigma_vs_edot(surf_dir)
         self._plot_residual_heatmap(surf_dir)
+        self._plot_strain_hardening(surf_dir)
 
     def _resolve_artefact_dir(self) -> Path | None:
         """Same fallback as Pages 5 / 6 / 7 / 8 — single-seed root or median seed."""
@@ -450,6 +464,76 @@ class OODSurfacesPage(BaseWizardPage):
             plot.refresh()
         except Exception as e:
             logger.warning("Failed to plot residual heatmap: %s", e)
+
+    # ------------------------------------------------------------------
+    # Strain hardening rate (dσ/dε)
+    # ------------------------------------------------------------------
+
+    def _plot_strain_hardening(self, surf_dir: Path) -> None:
+        """Render dσ/dε vs ε for NN and JC with a zero reference line.
+
+        Mirrors notebook cell ``26``.  Reads ``sensitivity.csv``
+        (columns ``strain`` / ``dsigma_deps_nn`` / ``dsigma_deps_jc``)
+        and overlays the two tangent-modulus curves on a single axes.
+        A horizontal reference line at 0 MPa makes negative
+        excursions — where thermal softening starts overtaking work
+        hardening — instantly readable.
+        """
+        plot = self._plots.get("strain_hardening")
+        if plot is None:
+            return
+        plot.clear()
+
+        csv_path = surf_dir / "sensitivity.csv"
+        if not csv_path.exists():
+            plot.set_title(f"dσ/dε — {csv_path.name} not found")
+            plot.refresh()
+            return
+
+        try:
+            strain: list[float] = []
+            nn: list[float] = []
+            jc: list[float] = []
+            with open(csv_path, "r", newline="") as f:
+                for row in csv.DictReader(f):
+                    strain.append(float(row["strain"]))
+                    nn.append(float(row["dsigma_deps_nn"]))
+                    jc.append(float(row["dsigma_deps_jc"]))
+
+            if not strain:
+                plot.set_title("dσ/dε — CSV empty")
+                plot.refresh()
+                return
+
+            strain_arr = np.asarray(strain)
+            specs = [
+                TraceSpec(
+                    x=strain_arr, y=np.asarray(nn),
+                    label="dσ/dε NN",
+                    style={"color": "#1f77b4", "linestyle": "-", "linewidth": 1.2},
+                ),
+                TraceSpec(
+                    x=strain_arr, y=np.asarray(jc),
+                    label="dσ/dε JC",
+                    style={"color": "#d62728", "linestyle": "--", "linewidth": 1.2},
+                ),
+            ]
+            plot.plot_traces(specs)
+            if hasattr(plot, "add_reference_line"):
+                try:
+                    plot.add_reference_line(
+                        "h", 0.0, color="gray", linestyle="-",
+                        alpha=0.7, label="0",
+                    )
+                except Exception:
+                    pass
+            plot.set_xlabel("Strain")
+            plot.set_ylabel("dσ/dε (MPa)")
+            plot.set_title("Strain Hardening Rate: NN vs JC")
+            plot.enable_grid()
+            plot.refresh()
+        except Exception as e:
+            logger.warning("Failed to plot strain hardening rate: %s", e)
 
     # ------------------------------------------------------------------
     # Helpers
