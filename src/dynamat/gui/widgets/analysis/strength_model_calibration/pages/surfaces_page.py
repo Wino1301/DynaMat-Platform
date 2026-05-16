@@ -4,17 +4,19 @@ Role
 ----
 Page 8 of the JC-PINN Calibration Wizard.  Mirrors notebook cell
 ``18`` (Section 7.1, *Trajectory Predictions — In-Distribution*): for
-a single picked test the page shows two side-by-side stress-strain
-panels — observed scatter behind the NN model line on the left,
-observed scatter behind the JC model line on the right.  Where the
-notebook re-runs the cell with a fresh random test, the GUI replaces
-the dice with a per-test table on the left; clicking a row swaps
-which test the two plots reflect.
+a single picked test the page shows two stress-strain panels —
+observed scatter behind the NN model line on one tab, observed
+scatter behind the JC model line on the other.  Where the notebook
+re-runs the cell with a fresh random test, the GUI replaces the dice
+with a per-test table on the left; clicking a row swaps which test
+the two plots reflect.
 
-Reuses the table-plot pattern Page 6 (Residual Overlay) established;
-the only structural difference is the right pane holding *two* plots
-side-by-side instead of one, since the visual story is "NN agreement"
-next to "JC agreement" rather than "NN + JC on the same axes".
+Reuses the table-plot pattern Page 6 (Residual Overlay) established
+with the right pane holding the panels in a :class:`QTabWidget` —
+same idiom as Pages 4, 5, 7, 9 so the wizard reads consistently end
+to end.  Splitting "NN agreement" and "JC agreement" into separate
+tabs (instead of overlaying them on one axes) keeps the model lines
+visually unambiguous when the two predictions sit close together.
 
 Inputs come from ``<artefact_dir>/surfaces/trajectory_predictions.csv``
 written by :meth:`SurfaceGenerator.generate_trajectory_predictions`.
@@ -54,8 +56,8 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel, QSplitter, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QLabel, QSplitter, QTableWidget,
+    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
@@ -85,8 +87,10 @@ class SurfacesPage(BaseWizardPage):
     _selection_label : QLabel
         Info strip below the table showing which test the plots
         reflect plus its three headline metrics.
+    _tab_widget : QTabWidget
+        Two tabs — NN vs Data and JC vs Data.
     _nn_plot, _jc_plot : BasePlotWidget
-        Left and right plot widgets — NN vs Data and JC vs Data.
+        Plot widgets for the two tabs.
     _per_test_cache : list[dict]
         Parallel to table rows.  Same shape as
         :class:`ResidualOverlayPage._per_test_cache`.
@@ -108,6 +112,7 @@ class SurfacesPage(BaseWizardPage):
 
         self._table: QTableWidget | None = None
         self._selection_label: QLabel | None = None
+        self._tab_widget: QTabWidget | None = None
         self._nn_plot = None
         self._jc_plot = None
         self._per_test_cache: list[dict] = []
@@ -145,30 +150,28 @@ class SurfacesPage(BaseWizardPage):
 
         splitter.addWidget(left_pane)
 
-        # ── Right pane: two plots side-by-side ──
+        # ── Right pane: two tabs — NN vs Data, JC vs Data ──
         right_pane = QWidget()
         rp = QVBoxLayout(right_pane)
         rp.setContentsMargins(0, 0, 0, 0)
 
-        plot_row = QHBoxLayout()
-        nn_group = self._create_group_box("NN vs Data")
-        nn_layout = QVBoxLayout(nn_group)
-        self._nn_plot = self._create_plot(layout=nn_layout, label="NN vs Data")
-        plot_row.addWidget(nn_group)
-
-        jc_group = self._create_group_box("JC vs Data")
-        jc_layout = QVBoxLayout(jc_group)
-        self._jc_plot = self._create_plot(layout=jc_layout, label="JC vs Data")
-        plot_row.addWidget(jc_group)
-        rp.addLayout(plot_row, stretch=1)
+        self._tab_widget = QTabWidget()
+        self._nn_plot = self._create_plot(
+            tab_widget=self._tab_widget, tab_name="NN vs Data",
+        )
+        self._jc_plot = self._create_plot(
+            tab_widget=self._tab_widget, tab_name="JC vs Data",
+        )
+        rp.addWidget(self._tab_widget, stretch=1)
 
         splitter.addWidget(right_pane)
 
-        # 35 / 65 split — table is informational, two plots benefit
-        # from the wider canvas.
-        splitter.setStretchFactor(0, 35)
-        splitter.setStretchFactor(1, 65)
-        splitter.setSizes([400, 700])
+        # 40 / 60 split — same allocation as Pages 5 and 6 (single
+        # plot pane) since the tab idiom replaces the wider canvas
+        # the side-by-side layout needed.
+        splitter.setStretchFactor(0, 40)
+        splitter.setStretchFactor(1, 60)
+        splitter.setSizes([440, 660])
 
         self._add_status_area()
 

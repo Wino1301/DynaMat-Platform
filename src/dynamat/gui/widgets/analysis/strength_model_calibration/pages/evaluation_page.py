@@ -814,7 +814,12 @@ class EvaluationPage(BaseWizardPage):
             obs_interp: list[np.ndarray] = []
             nn_interp: list[np.ndarray] = []
             jc_interp: list[np.ndarray] = []
-            device_t = torch.device("cpu")
+            # Match the network's device — training may have left it on
+            # CUDA and feeding CPU tensors raises a runtime error.
+            try:
+                device_t = next(network.parameters()).device
+            except StopIteration:
+                device_t = torch.device("cpu")
             E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
 
             network.eval()
