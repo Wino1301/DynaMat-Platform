@@ -34,6 +34,11 @@ rather than reshuffle so page IDs stay stable.
   from ``surfaces/trajectory_predictions.csv`` — row click swaps
   which test the two side-by-side plots (NN vs Data, JC vs Data)
   reflect.  Mirrors notebook cell ``18``.
+- :mod:`.ood_surfaces_page` — Page 9: out-of-distribution
+  constitutive surfaces — three tabs covering σ vs ε (rate-coded,
+  plasma), σ vs ε̇ (strain-coded, viridis, log-x), and the NN − JC
+  residual heatmap (pcolormesh).  Mirrors notebook cells ``20`` /
+  ``22`` / ``24``.
 
 Public API
 ----------
@@ -45,6 +50,7 @@ Public API
 - :class:`ResidualOverlayPage`
 - :class:`ModelBrowserPage`
 - :class:`SurfacesPage`
+- :class:`OODSurfacesPage`
 """
 
 from .dqv_setup_page import DQVSetupPage
@@ -55,6 +61,7 @@ from .model_assessor_page import ModelAssessorPage
 from .residual_overlay_page import ResidualOverlayPage
 from .model_browser_page import ModelBrowserPage
 from .surfaces_page import SurfacesPage
+from .ood_surfaces_page import OODSurfacesPage
 
 __all__ = [
     "DQVSetupPage",
@@ -65,4 +72,5 @@ __all__ = [
     "ResidualOverlayPage",
     "ModelBrowserPage",
     "SurfacesPage",
+    "OODSurfacesPage",
 ]

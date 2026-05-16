@@ -21,6 +21,9 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
   8. Surfaces — per-test trajectory predictions from
      ``surfaces/trajectory_predictions.csv``; two side-by-side
      plots (NN vs Data, JC vs Data) re-render on row click.
+  9. OOD Surfaces — out-of-distribution constitutive surfaces:
+     σ vs ε (rate-coded), σ vs ε̇ (strain-coded, log-x), and the
+     NN − JC residual heatmap.  Mirrors notebook §7.2-7.4.
 """
 
 import logging
@@ -35,12 +38,12 @@ from .state.calibration_state import CalibrationState
 from .constants import (
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-    PAGE_MODEL_BROWSER, PAGE_SURFACES,
+    PAGE_MODEL_BROWSER, PAGE_SURFACES, PAGE_OOD_SURFACES,
 )
 from .pages import (
     DQVSetupPage, DatasetExplorationPage, TrainingConfigPage,
     EvaluationPage, ModelAssessorPage, ResidualOverlayPage,
-    ModelBrowserPage, SurfacesPage,
+    ModelBrowserPage, SurfacesPage, OODSurfacesPage,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,6 +64,7 @@ class CalibrationWizard(QWizard):
     6. Residual Overlay: row-linked observed/NN/JC overlay per test
     7. Model Browser: per-model summary table linked to three plots
     8. Surfaces: per-test trajectory predictions, NN vs Data | JC vs Data
+    9. OOD Surfaces: σ vs ε, σ vs ε̇, NN − JC residual heatmap
 
     Signals:
         calibration_completed: Emitted with output Path when results are saved.
@@ -168,6 +172,11 @@ class CalibrationWizard(QWizard):
         )
         self.setPage(PAGE_SURFACES, self.surfaces_page)
 
+        self.ood_surfaces_page = OODSurfacesPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_OOD_SURFACES, self.ood_surfaces_page)
+
         self.logger.info("Created %d wizard pages", len(self.pageIds()))
 
     def _connect_signals(self) -> None:
@@ -199,6 +208,7 @@ class CalibrationWizard(QWizard):
             PAGE_RESIDUAL_OVERLAY: "Residual Overlay",
             PAGE_MODEL_BROWSER: "Model Browser",
             PAGE_SURFACES: "Surfaces",
+            PAGE_OOD_SURFACES: "OOD Surfaces",
         }
         self.logger.info("Navigated to page: %s", page_names.get(page_id, page_id))
 

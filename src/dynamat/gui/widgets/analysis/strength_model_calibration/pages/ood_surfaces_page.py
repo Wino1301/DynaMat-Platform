@@ -1,0 +1,524 @@
+"""Out-of-Distribution Surfaces Page — model views beyond the training data.
+
+Role
+----
+Page 9 of the JC-PINN Calibration Wizard.  Where Page 8 surfaces the
+*in-distribution* trajectory predictions (one test at a time, against
+the strains the network actually saw), this page shows the
+*out-of-distribution* constitutive surfaces — model evaluations over
+synthetic ``(ε, ε̇)`` grids the surface generator builds independent
+of any particular test.  Three tabbed views mirror notebook cells
+``20`` / ``22`` / ``24`` (Section 7.2-7.4):
+
+1. **σ vs ε** at fixed median ``T*`` — multiple strain-rate curves
+   coloured by a plasma colormap, NN solid + JC dashed for the same
+   rate sharing a colour.
+2. **σ vs ε̇** at fixed median ``T*`` — multiple strain levels
+   coloured by a viridis colormap on a log-x rate axis.
+3. **NN − JC residual heatmap** — ``pcolormesh`` of the model
+   disagreement over the ``(ε, ε̇)`` grid; the diverging RdBu colormap
+   makes positive / negative bands instantly readable.
+
+Inputs come from the three CSVs the surface generator writes:
+``sigma_vs_eps.csv``, ``sigma_vs_edot.csv``, ``residual_surface.csv``.
+Each plot reads its CSV lazily on render — the file sizes are
+negligible (10² × 10² floats) and there's no row-selection path that
+would benefit from caching.
+
+Ontology Terms
+--------------
+None directly read or written.  Inputs are pure surfacing of the
+surface-generator CSVs (post-ontology).
+
+Related Modules
+---------------
+- :mod:`.surfaces_page` — Page 8; the in-distribution counterpart
+  this page complements.
+- :mod:`dynamat.models.JC_PINN.assessment.surfaces` — writes the
+  three CSVs consumed here via
+  :meth:`SurfaceGenerator.generate_sigma_vs_eps` /
+  :meth:`SurfaceGenerator.generate_sigma_vs_edot` /
+  :meth:`SurfaceGenerator.generate_residual_surface`.
+- :mod:`dynamat.gui.widgets.plotting.colormap_legend` —
+  :class:`ColormapLegend` strips drive the rate / strain encoding for
+  the line-plot tabs.
+
+Public API
+----------
+- :class:`OODSurfacesPage`
+"""
+
+from __future__ import annotations
+
+import csv
+import logging
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from PyQt6.QtWidgets import (
+    QHBoxLayout, QLabel, QTabWidget, QVBoxLayout, QWidget,
+)
+
+from ....base.base_wizard_page import BaseWizardPage
+from ....plotting import ColormapLegend, TraceSpec
+
+logger = logging.getLogger(__name__)
+
+
+class OODSurfacesPage(BaseWizardPage):
+    """Three tabs of model-global constitutive surfaces.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Shared wizard state.  Reads ``state.output_dir`` to locate
+        the ``surfaces/`` directory (single-seed → root, ensemble →
+        median seed; same heuristic as Pages 5 / 6 / 7 / 8).
+    ontology_manager, qudt_manager, parent
+        Plumbing forwarded to :class:`BaseWizardPage`.
+
+    Attributes
+    ----------
+    _info_label : QLabel
+        Header strip showing which artefact directory the page is
+        reading from and the median-``T*`` reference used by the
+        surface generator.
+    _tab_widget : QTabWidget
+        Three tabs — σ vs ε, σ vs ε̇, NN − JC residual.
+    _plots : dict[str, BasePlotWidget]
+        Keyed by plot id for the per-tab render path.
+    _legends : dict[str, ColormapLegend]
+        Per-tab colormap strips for the two line plots.  The residual
+        heatmap uses matplotlib's native colorbar instead.
+    """
+
+    def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
+        super().__init__(state, ontology_manager, qudt_manager, parent)
+
+        self.setTitle("Out-of-Distribution Surfaces")
+        self.setSubTitle(
+            "Model evaluation on synthetic (ε, ε̇) grids — useful for "
+            "sanity-checking extrapolation behaviour beyond the "
+            "training data envelope."
+        )
+
+        self._info_label: QLabel | None = None
+        self._tab_widget: QTabWidget | None = None
+        self._plots: dict[str, Any] = {}
+        self._legends: dict[str, ColormapLegend] = {}
+
+    # ------------------------------------------------------------------
+    # Layout
+    # ------------------------------------------------------------------
+
+    def _setup_ui(self) -> None:
+        layout = self._create_base_layout()
+
+        self._info_label = QLabel("Artefacts not located yet.")
+        self._info_label.setStyleSheet(
+            "color: #cccccc; font-style: italic; padding: 4px;"
+        )
+        layout.addWidget(self._info_label)
+
+        self._tab_widget = QTabWidget()
+        layout.addWidget(self._tab_widget, stretch=1)
+
+        # ── Tab 1: σ vs ε (rate-coded, plasma) ──
+        tab_eps = QWidget()
+        t1 = QVBoxLayout(tab_eps)
+        t1.setContentsMargins(2, 2, 2, 2)
+        self._plots["sigma_vs_eps"] = self._create_plot(
+            layout=t1, label="σ vs ε",
+        )
+        self._legends["sigma_vs_eps"] = ColormapLegend(
+            cmap_name="plasma",
+            quantity_label="Strain rate (/s)",
+            value_format="{:.0f}",
+            caption="NN solid · JC dashed",
+        )
+        t1.addWidget(self._legends["sigma_vs_eps"])
+        self._tab_widget.addTab(tab_eps, "σ vs ε")
+
+        # ── Tab 2: σ vs ε̇ (strain-coded, viridis, log-x) ──
+        tab_edot = QWidget()
+        t2 = QVBoxLayout(tab_edot)
+        t2.setContentsMargins(2, 2, 2, 2)
+        self._plots["sigma_vs_edot"] = self._create_plot(
+            layout=t2, label="σ vs ε̇",
+        )
+        self._legends["sigma_vs_edot"] = ColormapLegend(
+            cmap_name="viridis",
+            quantity_label="Strain",
+            value_format="{:.2f}",
+            caption="NN solid · JC dashed",
+        )
+        t2.addWidget(self._legends["sigma_vs_edot"])
+        self._tab_widget.addTab(tab_edot, "σ vs ε̇")
+
+        # ── Tab 3: NN − JC residual heatmap ──
+        tab_res = QWidget()
+        t3 = QVBoxLayout(tab_res)
+        t3.setContentsMargins(2, 2, 2, 2)
+        self._plots["residual_heatmap"] = self._create_plot(
+            layout=t3, label="NN − JC residual",
+        )
+        self._tab_widget.addTab(tab_res, "NN − JC Residual")
+
+        self._add_status_area()
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def _on_page_ready(self) -> None:
+        """Locate the surfaces directory and render all three tabs.
+
+        Each render method handles its own CSV-missing fallback so a
+        partial surface-generator run (one CSV missing, two present)
+        still produces two useful tabs and a clearly-titled empty
+        third tab.
+        """
+        if not self.state.has_training_result():
+            return
+        artefact_dir = self._resolve_artefact_dir()
+        if artefact_dir is None:
+            self._info_label.setText(
+                "No artefact directory in state — cannot locate surfaces/."
+            )
+            return
+        surf_dir = artefact_dir / "surfaces"
+        if not surf_dir.exists():
+            self._info_label.setText(
+                f"Surfaces directory missing at {surf_dir} — re-run "
+                "training with surfaces enabled."
+            )
+            return
+        self._info_label.setText(f"Reading surfaces from: {surf_dir}")
+
+        self._plot_sigma_vs_eps(surf_dir)
+        self._plot_sigma_vs_edot(surf_dir)
+        self._plot_residual_heatmap(surf_dir)
+
+    def _resolve_artefact_dir(self) -> Path | None:
+        """Same fallback as Pages 5 / 6 / 7 / 8 — single-seed root or median seed."""
+        if not self.state.output_dir:
+            return None
+        root = Path(self.state.output_dir)
+        if (root / "surfaces").exists():
+            return root
+        result = self.state.training_result
+        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
+            try:
+                return Path(result.seed_results[result.median_seed_index].output_dir)
+            except (IndexError, AttributeError):
+                return None
+        return root
+
+    # ------------------------------------------------------------------
+    # σ vs ε (rate-coded)
+    # ------------------------------------------------------------------
+
+    def _plot_sigma_vs_eps(self, surf_dir: Path) -> None:
+        """Render σ vs ε with one curve pair per strain rate.
+
+        Mirrors notebook cell ``20``.  Reads ``sigma_vs_eps.csv``,
+        finds the ``sigma_nn_<rate>`` / ``sigma_jc_<rate>`` column
+        pairs, and plots them in a single tab coloured by the plasma
+        colormap.  NN solid + JC dashed share a colour per rate so
+        the user can read agreement at a glance.
+        """
+        plot = self._plots.get("sigma_vs_eps")
+        legend = self._legends.get("sigma_vs_eps")
+        if plot is None:
+            return
+        plot.clear()
+
+        csv_path = surf_dir / "sigma_vs_eps.csv"
+        if not csv_path.exists():
+            plot.set_title(f"σ vs ε — {csv_path.name} not found")
+            plot.refresh()
+            return
+
+        try:
+            from matplotlib import colormaps
+        except ImportError:
+            plot.refresh()
+            return
+
+        try:
+            strain, nn_by_rate, jc_by_rate = self._read_rate_indexed_csv(
+                csv_path, x_col="strain", prefix_nn="sigma_nn_",
+                prefix_jc="sigma_jc_",
+            )
+            if not nn_by_rate:
+                plot.set_title("σ vs ε — no NN columns in CSV")
+                plot.refresh()
+                return
+
+            rates = sorted(nn_by_rate.keys())
+            cmap = colormaps["plasma"]
+            specs: list[TraceSpec] = []
+            for i, rate in enumerate(rates):
+                t = (i / max(len(rates) - 1, 1)) * 0.8 + 0.1
+                r, g, b, _ = cmap(t)
+                color = f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
+                specs.append(TraceSpec(
+                    x=strain, y=nn_by_rate[rate],
+                    label=f"NN {rate:.0f}/s",
+                    style={"color": color, "linestyle": "-", "linewidth": 1.5},
+                ))
+                jc = jc_by_rate.get(rate)
+                if jc is not None:
+                    specs.append(TraceSpec(
+                        x=strain, y=jc,
+                        label=None,  # legend is the colormap strip, not per-trace
+                        style={"color": color, "linestyle": "--", "linewidth": 0.8},
+                    ))
+            plot.plot_traces(specs)
+            plot.set_xlabel("Strain")
+            plot.set_ylabel("Stress (MPa)")
+            plot.set_title("σ vs ε (NN solid, JC dashed)")
+            plot.enable_grid()
+            plot.refresh()
+
+            if legend is not None and rates:
+                legend.set_range(rates[0], rates[-1])
+        except Exception as e:
+            logger.warning("Failed to plot σ vs ε: %s", e)
+
+    # ------------------------------------------------------------------
+    # σ vs ε̇ (strain-coded, log-x)
+    # ------------------------------------------------------------------
+
+    def _plot_sigma_vs_edot(self, surf_dir: Path) -> None:
+        """Render σ vs ε̇ on a log-x axis with one curve pair per strain.
+
+        Mirrors notebook cell ``22``.  Column prefix differs from
+        Tab 1 — here NN columns are named ``sigma_nn_eps<strain>``
+        and JC counterparts ``sigma_jc_eps<strain>``.  Switches the
+        x-axis to log scale via :meth:`Axes.set_xscale` when the
+        matplotlib backend is available; falls back to linear
+        otherwise.
+        """
+        plot = self._plots.get("sigma_vs_edot")
+        legend = self._legends.get("sigma_vs_edot")
+        if plot is None:
+            return
+        plot.clear()
+
+        csv_path = surf_dir / "sigma_vs_edot.csv"
+        if not csv_path.exists():
+            plot.set_title(f"σ vs ε̇ — {csv_path.name} not found")
+            plot.refresh()
+            return
+
+        try:
+            from matplotlib import colormaps
+        except ImportError:
+            plot.refresh()
+            return
+
+        try:
+            edot, nn_by_strain, jc_by_strain = self._read_rate_indexed_csv(
+                csv_path, x_col="strain_rate",
+                prefix_nn="sigma_nn_eps", prefix_jc="sigma_jc_eps",
+            )
+            if not nn_by_strain:
+                plot.set_title("σ vs ε̇ — no NN columns in CSV")
+                plot.refresh()
+                return
+
+            strains = sorted(nn_by_strain.keys())
+            cmap = colormaps["viridis"]
+            specs: list[TraceSpec] = []
+            for i, eps in enumerate(strains):
+                t = (i / max(len(strains) - 1, 1)) * 0.8 + 0.1
+                r, g, b, _ = cmap(t)
+                color = f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
+                specs.append(TraceSpec(
+                    x=edot, y=nn_by_strain[eps],
+                    label=f"NN ε={eps:.2f}",
+                    style={"color": color, "linestyle": "-", "linewidth": 1.5},
+                ))
+                jc = jc_by_strain.get(eps)
+                if jc is not None:
+                    specs.append(TraceSpec(
+                        x=edot, y=jc,
+                        label=None,
+                        style={"color": color, "linestyle": "--", "linewidth": 0.8},
+                    ))
+            plot.plot_traces(specs)
+            plot.set_xlabel("Strain Rate (/s)")
+            plot.set_ylabel("Stress (MPa)")
+            plot.set_title("σ vs ε̇")
+            plot.enable_grid()
+
+            # Switch to log-x via the underlying axes when matplotlib
+            # is the backend.  Plotly fallback stays linear.
+            if hasattr(plot, "get_axes"):
+                try:
+                    plot.get_axes().set_xscale("log")
+                except Exception:
+                    pass
+            plot.refresh()
+
+            if legend is not None and strains:
+                legend.set_range(strains[0], strains[-1])
+        except Exception as e:
+            logger.warning("Failed to plot σ vs ε̇: %s", e)
+
+    # ------------------------------------------------------------------
+    # Residual heatmap
+    # ------------------------------------------------------------------
+
+    def _plot_residual_heatmap(self, surf_dir: Path) -> None:
+        """Render the NN − JC residual heatmap over the (ε, ε̇) grid.
+
+        Mirrors notebook cell ``24``.  Drops directly into matplotlib
+        via :meth:`Axes.pcolormesh` because there's no portable
+        heatmap primitive in the plot widget's plot_traces path.
+        Uses a symmetric diverging RdBu colormap so positive /
+        negative bands are visually obvious; the rate axis goes log
+        because the surface generator samples rates logarithmically.
+        """
+        plot = self._plots.get("residual_heatmap")
+        if plot is None:
+            return
+        plot.clear()
+
+        csv_path = surf_dir / "residual_surface.csv"
+        if not csv_path.exists():
+            plot.set_title(f"Residual heatmap — {csv_path.name} not found")
+            plot.refresh()
+            return
+
+        if not hasattr(plot, "get_axes"):
+            plot.set_title("Residual heatmap needs matplotlib backend")
+            plot.refresh()
+            return
+
+        try:
+            strain: list[float] = []
+            edot: list[float] = []
+            residual: list[float] = []
+            with open(csv_path, "r", newline="") as f:
+                for row in csv.DictReader(f):
+                    strain.append(float(row["strain"]))
+                    edot.append(float(row["strain_rate"]))
+                    residual.append(float(row["residual"]))
+
+            if not strain:
+                plot.set_title("Residual heatmap — CSV empty")
+                plot.refresh()
+                return
+
+            eps_unique = np.sort(np.unique(np.asarray(strain)))
+            edot_unique = np.sort(np.unique(np.asarray(edot)))
+            n_eps, n_edot = len(eps_unique), len(edot_unique)
+
+            # Reshape via index lookup — preserves order whether the
+            # CSV iterates ε or ε̇ first.
+            eps_index = {v: i for i, v in enumerate(eps_unique)}
+            edot_index = {v: i for i, v in enumerate(edot_unique)}
+            Z = np.full((n_eps, n_edot), np.nan)
+            for s, e, r in zip(strain, edot, residual):
+                Z[eps_index[s], edot_index[e]] = r
+
+            v_abs = float(np.nanmax(np.abs(Z))) if np.isfinite(Z).any() else 1.0
+            if v_abs == 0:
+                v_abs = 1.0
+
+            ax = plot.get_axes()
+            im = ax.pcolormesh(
+                edot_unique, eps_unique, Z,
+                cmap="RdBu_r", shading="auto",
+                vmin=-v_abs, vmax=v_abs,
+            )
+            try:
+                ax.set_xscale("log")
+            except Exception:
+                pass
+            ax.set_xlabel("Strain Rate (/s)")
+            ax.set_ylabel("Strain")
+            ax.set_title("σ_NN − σ_JC Residual")
+            try:
+                plot.figure.colorbar(im, ax=ax, label="MPa")
+            except Exception:
+                pass
+            plot.refresh()
+        except Exception as e:
+            logger.warning("Failed to plot residual heatmap: %s", e)
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _read_rate_indexed_csv(
+        self,
+        csv_path: Path,
+        *,
+        x_col: str,
+        prefix_nn: str,
+        prefix_jc: str,
+    ) -> tuple[np.ndarray, dict[float, np.ndarray], dict[float, np.ndarray]]:
+        """Parse a wide CSV with one NN and one JC column per scalar value.
+
+        Used by both line-plot tabs.  Returns ``(x_array, nn_by_key,
+        jc_by_key)`` where the dict keys are the trailing scalar in
+        each ``<prefix><value>`` column header.  Headers that don't
+        parse as floats are silently skipped — typically the file
+        has none, but guarding here keeps us robust if the surface
+        generator ever adds non-numeric annotation columns.
+        """
+        rows: list[dict[str, str]] = []
+        with open(csv_path, "r", newline="") as f:
+            reader = csv.DictReader(f)
+            headers = reader.fieldnames or []
+            for row in reader:
+                rows.append(row)
+
+        if not rows:
+            return np.array([]), {}, {}
+
+        x_vals = np.asarray([float(r[x_col]) for r in rows])
+        nn_by: dict[float, np.ndarray] = {}
+        jc_by: dict[float, np.ndarray] = {}
+
+        def _parse(header: str, prefix: str) -> float | None:
+            if not header.startswith(prefix):
+                return None
+            try:
+                return float(header[len(prefix):])
+            except ValueError:
+                return None
+
+        for h in headers:
+            key = _parse(h, prefix_nn)
+            if key is not None:
+                nn_by[key] = np.asarray([float(r[h]) for r in rows])
+                continue
+            key = _parse(h, prefix_jc)
+            if key is not None:
+                jc_by[key] = np.asarray([float(r[h]) for r in rows])
+        return x_vals, nn_by, jc_by
+
+    # ------------------------------------------------------------------
+    # BaseWizardPage hooks
+    # ------------------------------------------------------------------
+
+    def validatePage(self) -> bool:
+        """Informational page — always allow advancing."""
+        return True
+
+    def _clear_display(self) -> None:
+        """Reset every plot + the info strip after a restart."""
+        if self._info_label:
+            self._info_label.setText("Artefacts not located yet.")
+        for plot in self._plots.values():
+            if plot:
+                plot.clear()
+        for legend in self._legends.values():
+            if legend:
+                legend.set_range(0.0, 0.0)

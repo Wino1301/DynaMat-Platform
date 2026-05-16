@@ -40,6 +40,7 @@ Public API
 - :data:`PAGE_RESIDUAL_OVERLAY`
 - :data:`PAGE_MODEL_BROWSER`
 - :data:`PAGE_SURFACES`
+- :data:`PAGE_OOD_SURFACES`
 """
 
 DYN_NS = "https://dynamat.utep.edu/ontology#"
@@ -68,3 +69,4 @@ PAGE_MODEL_ASSESSOR = 4
 PAGE_RESIDUAL_OVERLAY = 5
 PAGE_MODEL_BROWSER = 6
 PAGE_SURFACES = 7
+PAGE_OOD_SURFACES = 8
