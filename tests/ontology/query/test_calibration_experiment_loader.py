@@ -1,0 +1,609 @@
+"""Unit tests for dynamat.ontology.query.calibration_experiment_loader.
+
+Targets the pure-logic surface — dataclass contracts, the static
+``_detect_loading_window`` numpy helper, the ``_OPS`` comparison
+dispatch, ``_resolve_uri`` URI delegation, and ``_apply_quality_gate``
+gate evaluation (with DQV query helpers monkeypatched to isolated stubs).
+
+The SPARQL- and filesystem-driven methods (``load``, ``_discover_tests``,
+``_get_material_properties``, ``_load_csv``, ``_resolve_jc_bounds``,
+etc.) need full ontology graphs + processed CSV fixtures and belong in
+a future integration pass. They are deliberately not exercised here.
+
+Validates that:
+- ``TestData``, ``TestManifestEntry``, ``JCBounds``, and
+  ``CalibrationDataset`` construct with sane defaults and per-instance
+  factory lists/dicts (no shared-mutable trap).
+- ``_OPS`` provides exactly the documented 5 comparison operators with
+  the correct semantics.
+- ``_resolve_uri`` delegates to ``NamespaceManager.resolve_prefixed_uri``
+  and returns a string.
+- ``_detect_loading_window`` follows the documented contract: start at
+  first non-negative time index, end where stress drops below threshold
+  past the peak, falls back to full range on edge cases.
+- ``_apply_quality_gate`` short-circuits on empty criteria, normalizes
+  full URIs to prefixed form, fires the "no trust card" path when
+  criteria exist but DQV is empty, evaluates measurement + annotation
+  gates correctly, and raises on unsupported operators.
+"""
+
+from __future__ import annotations
+
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import pytest
+from rdflib import Graph, Namespace, URIRef
+
+from dynamat.ontology.core import NamespaceManager
+# Aliased imports — source classes start with ``Test`` referring to SHPB
+# physical tests, but pytest tries to collect anything named ``Test*`` as
+# a test class. Aliasing dodges the PytestCollectionWarning cleanly.
+from dynamat.ontology.query.calibration_experiment_loader import (
+    CalibrationDataset,
+    CalibrationExperimentLoader,
+    JCBounds,
+    TestData as SHPBTestData,
+    TestManifestEntry as SHPBTestManifestEntry,
+)
+
+
+# ============================================================================
+# Stub OntologyManager — loader only needs sparql + ns + loader.graph attrs
+# ============================================================================
+
+class StubLoader:
+    def __init__(self, graph: Graph):
+        self.graph = graph
+
+
+class StubOM:
+    """Minimal OntologyManager stand-in for pure-logic tests."""
+
+    def __init__(self):
+        self.graph = Graph()
+        self.namespace_manager = NamespaceManager(graph=self.graph)
+        self.namespace_manager.setup_graph_namespaces(self.graph)
+        # sparql_executor is needed by __init__ but the pure-logic tests
+        # never reach a SPARQL call. Stub it as None; tests that monkeypatch
+        # _get_quality_measurements / _get_quality_annotations bypass it.
+        self.sparql_executor = None
+        self.loader = StubLoader(self.graph)
+
+
+@pytest.fixture
+def loader() -> CalibrationExperimentLoader:
+    return CalibrationExperimentLoader(StubOM())
+
+
+# ============================================================================
+# Dataclass contracts
+# ============================================================================
+
+class TestTestData:
+
+    def _make_minimal(self) -> SHPBTestData:
+        arr = np.array([0.0, 1.0])
+        return SHPBTestData(
+            test_uri="http://x/test", specimen_uri="http://x/spec",
+            test_id="T1", specimen_id="S1",
+            time=arr, stress=arr, strain=arr, strain_rate=arr,
+            T_star=arr, w_point=arr,
+        )
+
+    def test_construction_required_fields(self):
+        td = self._make_minimal()
+        assert td.test_id == "T1"
+        assert td.specimen_id == "S1"
+
+    def test_window_indices_default_zero(self):
+        td = self._make_minimal()
+        assert td.loading_start == 0
+        assert td.loading_end == 0
+        assert td.assessment_start == 0
+        assert td.assessment_end == 0
+
+    def test_w_test_defaults_one(self):
+        td = self._make_minimal()
+        assert td.w_test == 1.0
+
+    def test_w_spec_defaults_zero(self):
+        td = self._make_minimal()
+        assert td.W_spec == 0.0
+
+    def test_e_bal_defaults_full_trust(self):
+        td = self._make_minimal()
+        assert td.E_bal == 1.0
+
+    def test_optional_dqv_and_volume_default_none(self):
+        td = self._make_minimal()
+        assert td.dqv_metrics is None
+        assert td.specimen_volume_m3 is None
+
+
+class TestTestManifestEntry:
+
+    def test_included_record(self):
+        m = SHPBTestManifestEntry(
+            test_uri="http://x", specimen_uri="http://y",
+            test_id="T1", specimen_id="S1", included=True,
+        )
+        assert m.included is True
+        assert m.exclusion_reason is None
+
+    def test_excluded_record_with_reason(self):
+        m = SHPBTestManifestEntry(
+            test_uri="http://x", specimen_uri="http://y",
+            test_id="T1", specimen_id="S1", included=False,
+            exclusion_reason="failed DQV gate",
+        )
+        assert m.included is False
+        assert m.exclusion_reason == "failed DQV gate"
+
+    def test_defaults(self):
+        m = SHPBTestManifestEntry(
+            test_uri="http://x", specimen_uri="http://y",
+            test_id="T1", specimen_id="S1", included=True,
+        )
+        assert m.dqv_metrics is None
+        assert m.n_points == 0
+        assert m.strain_rate_mean == 0.0
+
+
+class TestJCBounds:
+
+    def test_construction(self):
+        b = JCBounds(
+            A=(100.0, 500.0), B=(50.0, 1500.0), n=(0.1, 0.9),
+            C=(0.001, 0.1), m=(0.5, 2.0),
+        )
+        assert b.A == (100.0, 500.0)
+        assert b.B == (50.0, 1500.0)
+        assert b.n == (0.1, 0.9)
+        assert b.C == (0.001, 0.1)
+        assert b.m == (0.5, 2.0)
+
+    def test_defaults_level_one_class_fallback(self):
+        b = JCBounds(A=(0, 1), B=(0, 1), n=(0, 1), C=(0, 1), m=(0, 1))
+        assert b.source_uri == ""
+        assert b.level == 1
+
+    def test_level_two_target_material(self):
+        b = JCBounds(A=(0, 1), B=(0, 1), n=(0, 1), C=(0, 1), m=(0, 1),
+                     source_uri="dyn:JCBounds_A356", level=2)
+        assert b.level == 2
+        assert b.source_uri == "dyn:JCBounds_A356"
+
+
+class TestCalibrationDataset:
+
+    def _make_minimal(self) -> CalibrationDataset:
+        bounds = JCBounds(A=(0, 1), B=(0, 1), n=(0, 1), C=(0, 1), m=(0, 1))
+        return CalibrationDataset(
+            material_uri="dyn:A356", material_name="A356",
+            tests=[], manifest=[],
+            density=2700.0, specific_heat=896.0,
+            melting_point=933.0, T_room=293.0,
+            jc_bounds=bounds,
+        )
+
+    def test_construction_required(self):
+        ds = self._make_minimal()
+        assert ds.material_uri == "dyn:A356"
+        assert ds.density == 2700.0
+
+    def test_edot_ref_defaults_one(self):
+        ds = self._make_minimal()
+        assert ds.edot_ref == 1.0
+
+    def test_elastic_modulus_optional(self):
+        ds = self._make_minimal()
+        assert ds.elastic_modulus is None
+
+    def test_normalization_ranges_defaults(self):
+        ds = self._make_minimal()
+        assert ds.strain_range == (0.0, 1.0)
+        assert ds.strain_rate_range == (1.0, 1.0)
+        assert ds.T_star_range == (0.0, 1.0)
+
+    def test_criteria_default_none(self):
+        ds = self._make_minimal()
+        assert ds.quality_measurement_criteria is None
+        assert ds.quality_assessment_criteria is None
+
+
+# ============================================================================
+# _OPS — comparison operator dispatch
+# ============================================================================
+
+class TestOps:
+
+    def test_keys_exact_five(self):
+        assert set(CalibrationExperimentLoader._OPS) == {">=", "<=", ">", "<", "=="}
+
+    def test_ge(self):
+        op = CalibrationExperimentLoader._OPS[">="]
+        assert op(1.0, 1.0) is True
+        assert op(1.5, 1.0) is True
+        assert op(0.5, 1.0) is False
+
+    def test_le(self):
+        op = CalibrationExperimentLoader._OPS["<="]
+        assert op(1.0, 1.0) is True
+        assert op(0.5, 1.0) is True
+        assert op(1.5, 1.0) is False
+
+    def test_gt(self):
+        op = CalibrationExperimentLoader._OPS[">"]
+        assert op(1.5, 1.0) is True
+        assert op(1.0, 1.0) is False
+
+    def test_lt(self):
+        op = CalibrationExperimentLoader._OPS["<"]
+        assert op(0.5, 1.0) is True
+        assert op(1.0, 1.0) is False
+
+    def test_eq(self):
+        op = CalibrationExperimentLoader._OPS["=="]
+        assert op(1.0, 1.0) is True
+        assert op(1.0, 1.1) is False
+
+
+# ============================================================================
+# _resolve_uri — delegates to NamespaceManager
+# ============================================================================
+
+class TestResolveUri:
+
+    def test_prefixed_form(self, loader):
+        result = loader._resolve_uri("dyn:Specimen")
+        assert result == "https://dynamat.utep.edu/ontology#Specimen"
+
+    def test_full_uri_passthrough(self, loader):
+        result = loader._resolve_uri("http://example.org/foo")
+        assert result == "http://example.org/foo"
+
+    def test_returns_string_not_uriref(self, loader):
+        """``_resolve_uri`` casts to ``str`` so callers don't have to."""
+        result = loader._resolve_uri("dyn:Specimen")
+        assert isinstance(result, str)
+
+
+# ============================================================================
+# _detect_loading_window — pure numpy logic
+# ============================================================================
+
+class TestDetectLoadingWindow:
+
+    def test_empty_stress_returns_zero_zero(self):
+        result = CalibrationExperimentLoader._detect_loading_window(
+            np.array([]), np.array([])
+        )
+        assert result == (0, 0)
+
+    def test_start_at_first_nonneg_time(self):
+        """Negative-time samples (pre-trigger) are excluded from start."""
+        time = np.array([-0.3, -0.1, 0.0, 0.1, 0.2, 0.3])
+        stress = np.array([10.0, 20.0, 30.0, 40.0, 30.0, 10.0])
+        # All-positive after peak — end is fallback (n-1 = 5)
+        result = CalibrationExperimentLoader._detect_loading_window(
+            stress, time, stress_drop_fraction=0.05,
+        )
+        # Start = index 2 (first time >= 0)
+        assert result[0] == 2
+
+    def test_start_zero_when_all_positive_time(self):
+        time = np.array([0.0, 0.1, 0.2, 0.3, 0.4])
+        stress = np.array([10.0, 20.0, 30.0, 25.0, 20.0])
+        result = CalibrationExperimentLoader._detect_loading_window(
+            stress, time, stress_drop_fraction=0.95,
+        )
+        assert result[0] == 0
+
+    def test_end_at_stress_drop(self):
+        """End walks forward from peak; stops at first sample below threshold."""
+        time = np.linspace(0, 1.0, 11)
+        # Peak at idx 5 (value 100); drops below 80% (=80) at idx 8 (=70)
+        stress = np.array([10, 30, 50, 70, 90, 100, 95, 85, 70, 50, 30],
+                          dtype=float)
+        result = CalibrationExperimentLoader._detect_loading_window(
+            stress, time, stress_drop_fraction=0.80,
+        )
+        # End = idx 8 - 1 = 7 (one before the drop)
+        assert result == (0, 7)
+
+    def test_end_fallback_to_n_minus_1_when_no_drop(self):
+        """Stress never drops below threshold → end is final index."""
+        time = np.linspace(0, 1.0, 5)
+        # Stress only rises
+        stress = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
+        result = CalibrationExperimentLoader._detect_loading_window(
+            stress, time, stress_drop_fraction=0.80,
+        )
+        assert result == (0, 4)
+
+    def test_end_never_less_than_peak_index(self):
+        """`max(j - 1, i_max_stress)` floor — end can't be before the peak."""
+        time = np.linspace(0, 1.0, 4)
+        # Peak at idx 2 (=100); idx 3 is below threshold (=10)
+        stress = np.array([10.0, 50.0, 100.0, 10.0])
+        result = CalibrationExperimentLoader._detect_loading_window(
+            stress, time, stress_drop_fraction=0.80,
+        )
+        # Drop at j=3; j-1=2 == peak → end stays at 2
+        assert result == (0, 2)
+
+    def test_custom_drop_fraction(self):
+        """Tighter threshold (95%) → end fires earlier in the decay."""
+        time = np.linspace(0, 1.0, 6)
+        stress = np.array([10.0, 50.0, 100.0, 90.0, 80.0, 70.0])
+        # Drop fraction 0.95 → threshold = 95
+        # Forward from peak (idx 2): idx 3 = 90 < 95 → end = max(3-1, 2) = 2
+        result = CalibrationExperimentLoader._detect_loading_window(
+            stress, time, stress_drop_fraction=0.95,
+        )
+        assert result == (0, 2)
+
+    def test_i_end_capped_when_below_start(self):
+        """If detection yields i_end < i_start, fall back to full range."""
+        # Start at idx 3 (first time >= 0). Peak at idx 0; drop at idx 1.
+        # Naive end would be 0 < 3 → fallback to n-1.
+        time = np.array([0.0, 0.1, 0.2, 0.3, 0.4])
+        # Make first sample the peak; subsequent immediately below threshold
+        stress = np.array([100.0, 10.0, 10.0, 10.0, 10.0])
+        # But shift start by using all-negative early time? Can't easily.
+        # Instead, force start>0 by giving negative early times:
+        time = np.array([-0.3, -0.2, -0.1, 0.0, 0.1])
+        # Peak at idx 0 (pre-trigger); drop at idx 1.
+        # Naive end would be max(0, 0) = 0, start = 3 → 0 < 3 → fallback
+        result = CalibrationExperimentLoader._detect_loading_window(
+            stress, time, stress_drop_fraction=0.80,
+        )
+        assert result == (3, 4)  # start = first nonneg, end = n-1 fallback
+
+    def test_default_drop_fraction(self):
+        """Default 0.80 is used when not supplied."""
+        time = np.linspace(0, 1.0, 6)
+        stress = np.array([10.0, 50.0, 100.0, 90.0, 70.0, 50.0])
+        # Default 0.80 → threshold = 80
+        # Forward from peak (idx 2): idx 3 = 90 (>= 80) → continue;
+        # idx 4 = 70 < 80 → end = max(4-1, 2) = 3
+        result = CalibrationExperimentLoader._detect_loading_window(stress, time)
+        assert result == (0, 3)
+
+
+# ============================================================================
+# _apply_quality_gate — pure-logic short-circuits + criteria evaluation
+# ============================================================================
+# DQV query helpers monkeypatched so we test only the gating logic.
+
+class TestApplyQualityGateNoCriteria:
+    """Empty criteria → short-circuit pass without ever calling the DQV
+    query helpers."""
+
+    def test_no_criteria_at_all(self, loader, monkeypatch):
+        # Sentinel: spy that fires if helper were called
+        called = {"measurements": False, "annotations": False}
+        monkeypatch.setattr(loader, "_get_quality_measurements",
+                            lambda uri: (called.__setitem__("measurements", True), {})[1])
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: (called.__setitem__("annotations", True), set())[1])
+        passed, reason, metrics, annotations = loader._apply_quality_gate(
+            "dyn:Test_X", None, None,
+        )
+        assert passed is True
+        assert reason is None
+        assert metrics == {}
+        assert annotations == set()
+        # Both helpers must NOT have been called — the short-circuit fires first
+        assert called == {"measurements": False, "annotations": False}
+
+    def test_empty_dicts_treated_as_no_criteria(self, loader, monkeypatch):
+        """`bool({})` is False → still short-circuits."""
+        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
+        monkeypatch.setattr(loader, "_get_quality_annotations", lambda uri: set())
+        passed, reason, _, _ = loader._apply_quality_gate("dyn:Test_X", {}, {})
+        assert passed is True
+        assert reason is None
+
+
+class TestApplyQualityGateMeasurementChecks:
+
+    def test_passing_metric(self, loader, monkeypatch):
+        monkeypatch.setattr(loader, "_get_quality_measurements",
+                            lambda uri: {"dyn:Metric_FBC_Plateau": 0.95})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: set())
+        criteria = {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
+        passed, reason, metrics, _ = loader._apply_quality_gate(
+            "dyn:Test_X", criteria, None,
+        )
+        assert passed is True
+        assert reason is None
+        assert metrics == {"dyn:Metric_FBC_Plateau": 0.95}
+
+    def test_failing_metric_returns_reason(self, loader, monkeypatch):
+        monkeypatch.setattr(loader, "_get_quality_measurements",
+                            lambda uri: {"dyn:Metric_FBC_Plateau": 0.70})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: set())
+        criteria = {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
+        passed, reason, _, _ = loader._apply_quality_gate(
+            "dyn:Test_X", criteria, None,
+        )
+        assert passed is False
+        assert "Metric_FBC_Plateau" in reason
+        assert "0.7" in reason
+        assert ">=" in reason and "0.8" in reason
+
+    def test_missing_metric_returns_not_found_reason(self, loader, monkeypatch):
+        monkeypatch.setattr(loader, "_get_quality_measurements",
+                            lambda uri: {"dyn:Metric_Other": 0.5})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: set())
+        criteria = {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
+        passed, reason, _, _ = loader._apply_quality_gate(
+            "dyn:Test_X", criteria, None,
+        )
+        assert passed is False
+        assert "not found on trust card" in reason
+
+    def test_unsupported_operator_raises(self, loader, monkeypatch):
+        monkeypatch.setattr(loader, "_get_quality_measurements",
+                            lambda uri: {"dyn:Metric_X": 0.5})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: set())
+        criteria = {"dyn:Metric_X": ("!=", 0.0)}  # unsupported op
+        with pytest.raises(ValueError, match="Unsupported operator"):
+            loader._apply_quality_gate("dyn:Test_X", criteria, None)
+
+
+class TestApplyQualityGateAnnotationChecks:
+
+    def test_required_annotation_present_passes(self, loader, monkeypatch):
+        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: {"dyn:ValidForPlasticFlow"})
+        passed, reason, _, anns = loader._apply_quality_gate(
+            "dyn:Test_X", None, {"dyn:ValidForPlasticFlow": True},
+        )
+        assert passed is True
+        assert reason is None
+
+    def test_required_annotation_absent_fails(self, loader, monkeypatch):
+        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: {"dyn:OtherAnnotation"})
+        passed, reason, _, _ = loader._apply_quality_gate(
+            "dyn:Test_X", None, {"dyn:ValidForPlasticFlow": True},
+        )
+        assert passed is False
+        assert "ValidForPlasticFlow" in reason
+        assert "not present" in reason
+
+    def test_forbidden_annotation_present_fails(self, loader, monkeypatch):
+        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: {"dyn:BarrelingDetected"})
+        passed, reason, _, _ = loader._apply_quality_gate(
+            "dyn:Test_X", None, {"dyn:BarrelingDetected": False},
+        )
+        assert passed is False
+        assert "BarrelingDetected" in reason
+        assert "must be absent" in reason
+
+    def test_forbidden_annotation_absent_still_requires_trust_card(
+        self, loader, monkeypatch,
+    ):
+        """Per the 'no trust card → exclude' contract: even a 'must be
+        absent' annotation criterion requires the trust card to exist.
+
+        Semantic: absence in a NON-EXISTENT trust card != absence in a
+        PRESENT-but-unmarked trust card. The former means "no one
+        assessed this test"; the latter means "assessed and not flagged".
+        Forbidden-annotation criteria need a present trust card to be
+        meaningful — without one, the gate fires the no-trust-card
+        branch first, before reaching the annotation check.
+
+        This is a subtle but defensible contract — pinned so a future
+        refactor that relaxes the no-trust-card guard surfaces deliberately.
+        """
+        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: set())
+        passed, reason, _, _ = loader._apply_quality_gate(
+            "dyn:Test_X", None, {"dyn:BarrelingDetected": False},
+        )
+        assert passed is False
+        assert "no ScienceTrustCard" in reason
+
+    def test_forbidden_annotation_absent_passes_with_trust_card(
+        self, loader, monkeypatch,
+    ):
+        """When the trust card EXISTS (annotations set non-empty) and the
+        forbidden annotation is among the present-but-not-listed ones,
+        the gate passes. Pins the contrast with the no-trust-card case
+        above."""
+        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
+        # Some other annotation is present → trust card exists, but our
+        # forbidden one is absent
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: {"dyn:SomeOtherAnnotation"})
+        passed, reason, _, _ = loader._apply_quality_gate(
+            "dyn:Test_X", None, {"dyn:BarrelingDetected": False},
+        )
+        assert passed is True
+        assert reason is None
+
+
+class TestApplyQualityGateNoTrustCard:
+
+    def test_criteria_present_but_no_dqv_excludes(self, loader, monkeypatch):
+        """If criteria are supplied but the test has no DQV (empty metrics
+        AND empty annotations), exclude with a specific reason."""
+        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
+        monkeypatch.setattr(loader, "_get_quality_annotations", lambda uri: set())
+        criteria = {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
+        passed, reason, _, _ = loader._apply_quality_gate(
+            "dyn:Test_X", criteria, None,
+        )
+        assert passed is False
+        assert "no ScienceTrustCard" in reason
+
+
+class TestApplyQualityGateUriNormalization:
+    """The gate accepts criteria with full URIs OR prefixed-short-form keys.
+    Full URIs get normalized to ``dyn:`` form (matching the format DQV query
+    helpers return)."""
+
+    def test_full_uri_criteria_match_prefixed_metrics(self, loader, monkeypatch):
+        """Caller passes a full URI key; metrics come back prefixed —
+        normalization makes them match."""
+        full_uri = "https://dynamat.utep.edu/ontology#Metric_FBC_Plateau"
+        monkeypatch.setattr(loader, "_get_quality_measurements",
+                            lambda uri: {"dyn:Metric_FBC_Plateau": 0.95})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: set())
+        passed, reason, _, _ = loader._apply_quality_gate(
+            "dyn:Test_X", {full_uri: (">=", 0.80)}, None,
+        )
+        assert passed is True
+
+    def test_full_uri_annotation_normalization(self, loader, monkeypatch):
+        full_uri = "https://dynamat.utep.edu/ontology#ValidForPlasticFlow"
+        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: {"dyn:ValidForPlasticFlow"})
+        passed, _, _, _ = loader._apply_quality_gate(
+            "dyn:Test_X", None, {full_uri: True},
+        )
+        assert passed is True
+
+
+class TestApplyQualityGateReturnShape:
+
+    def test_returns_four_tuple(self, loader, monkeypatch):
+        """All four return slots are always populated, even on early exits."""
+        result = loader._apply_quality_gate("dyn:Test_X", None, None)
+        assert len(result) == 4
+        passed, reason, metrics, annotations = result
+        assert isinstance(passed, bool)
+        assert isinstance(metrics, dict)
+        assert isinstance(annotations, set)
+
+    def test_metrics_and_annotations_propagated_on_failure(
+        self, loader, monkeypatch,
+    ):
+        """When a check fails, the metrics + annotations dicts still come
+        back so callers can record them in the audit manifest."""
+        monkeypatch.setattr(loader, "_get_quality_measurements",
+                            lambda uri: {"dyn:Metric_X": 0.5})
+        monkeypatch.setattr(loader, "_get_quality_annotations",
+                            lambda uri: {"dyn:SomeAnnotation"})
+        criteria = {"dyn:Metric_X": (">=", 1.0)}  # fails
+        passed, reason, metrics, anns = loader._apply_quality_gate(
+            "dyn:Test_X", criteria, None,
+        )
+        assert passed is False
+        assert metrics == {"dyn:Metric_X": 0.5}
+        assert anns == {"dyn:SomeAnnotation"}
