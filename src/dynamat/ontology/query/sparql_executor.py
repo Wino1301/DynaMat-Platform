@@ -118,9 +118,13 @@ class SPARQLExecutor:
         Returns
         -------
         list of dict
-            One dict per result row, keys are query variable names.
-            ``rdflib.Literal`` values are converted to native Python via
-            ``.toPython()``; URIs stay as strings.
+            One dict per result row, keys are query variable names that
+            were *bound* on that row. ``rdflib.Literal`` values are
+            converted to native Python via ``.toPython()``; URIs stay
+            as strings. **OPTIONAL-clause variables that did not bind
+            are absent from the row** (rdflib's ``row.asdict()`` behavior).
+            Use ``result.get("key", default)`` to read them safely;
+            never `result["key"]`.
 
         Raises
         ------
@@ -180,7 +184,15 @@ class SPARQLExecutor:
         return "\n".join(prefixes) + "\n" + query if prefixes else query
 
     def _process_query_results(self, results) -> List[Dict[str, Any]]:
-        """Flatten every SPARQL row into a plain dict of processed values."""
+        """Flatten every SPARQL row into a plain dict of processed values.
+
+        Iterates ``row.asdict().items()``: keys are the variables that
+        actually *bound* on the row. OPTIONAL-clause variables with no
+        match are absent from the dict (NOT present-as-None) — this is
+        the rdflib 7.x default and the platform-wide convention every
+        caller assumes. Read OPTIONAL results with
+        ``result.get("key", default)``.
+        """
         processed = []
 
         for row in results:
