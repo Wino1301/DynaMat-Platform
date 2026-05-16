@@ -1,0 +1,66 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+dyn:DYNML_SS316_0040 a dyn:Specimen ;
+    dyn:hasAppVersion "0.1.0"^^xsd:string ;
+    dyn:hasBuildOrientation dyn:DiagonalOrientation45 ;
+    dyn:hasCreatedBy dyn:User_ErwinCazares ;
+    dyn:hasCreatedDate "2026-01-14"^^xsd:date ;
+    dyn:hasFinalCrossSection [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Area ;
+            qudt:numericValue "40.38119"^^xsd:double ;
+            qudt:standardUncertainty "0.112633"^^xsd:double ;
+            qudt:unit unit:MilliM2 ] ;
+    dyn:hasFinalDiameter [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Length ;
+            qudt:numericValue "7.17042"^^xsd:double ;
+            qudt:standardUncertainty "0.01"^^xsd:double ;
+            qudt:unit unit:MilliM ] ;
+    dyn:hasFinalHeight [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Length ;
+            qudt:numericValue "5.1054"^^xsd:double ;
+            qudt:standardUncertainty "0.01"^^xsd:double ;
+            qudt:unit unit:MilliM ] ;
+    dyn:hasHeatTreatment dyn:AsReceivedHT ;
+    dyn:hasLayerThickness [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Length ;
+            qudt:numericValue "60.0"^^xsd:double ;
+            qudt:standardUncertainty "5.0"^^xsd:double ;
+            qudt:unit unit:MicroM ] ;
+    dyn:hasMachiningTolerance [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Length ;
+            qudt:numericValue "0.01"^^xsd:double ;
+            qudt:standardUncertainty "0.005"^^xsd:double ;
+            qudt:unit unit:MilliM ] ;
+    dyn:hasManufacturedDate "2025-04-02"^^xsd:date ;
+    dyn:hasManufacturingMethod dyn:3DPrinting,
+        dyn:Machining ;
+    dyn:hasMaterial dyn:SS316 ;
+    dyn:hasModifiedBy dyn:User_ErwinCazares ;
+    dyn:hasModifiedDate "2026-04-02T10:52:57.028644"^^xsd:dateTime ;
+    dyn:hasOriginalCrossSection [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Area ;
+            qudt:numericValue "31.47004"^^xsd:double ;
+            qudt:standardUncertainty "0.099431"^^xsd:double ;
+            qudt:unit unit:MilliM2 ] ;
+    dyn:hasOriginalDiameter [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Length ;
+            qudt:numericValue "6.33"^^xsd:double ;
+            qudt:standardUncertainty "0.01"^^xsd:double ;
+            qudt:unit unit:MilliM ] ;
+    dyn:hasOriginalHeight [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Length ;
+            qudt:numericValue "6.43"^^xsd:double ;
+            qudt:standardUncertainty "0.01"^^xsd:double ;
+            qudt:unit unit:MilliM ] ;
+    dyn:hasSHPBCompressionTest dyn:DYNML_SS316_0040_SHPBTest ;
+    dyn:hasShape dyn:CylindricalShape ;
+    dyn:hasSpecimenBatchID dyn:Batch_SS316_002_PrintMachined ;
+    dyn:hasSpecimenID "DYNML-SS316-0040"^^xsd:string ;
+    dyn:hasSpecimenRole dyn:TestSpecimen ;
+    dyn:hasStructure dyn:MonolithicMaterial ;
+    dyn:hasSurfaceFinish dyn:AsReceivedFinish .
+

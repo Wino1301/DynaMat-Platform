@@ -6,8 +6,43 @@ from pathlib import Path
 # Ensure the src directory is in the path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
+from rdflib import Graph
+from rdflib.compare import isomorphic, graph_diff, to_isomorphic
+
 from dynamat.ontology import OntologyManager
 from dynamat.ontology.qudt import QUDTManager
+
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def assert_ttl_isomorphic(actual: Graph, expected_path: Path) -> None:
+    """
+    Assert that ``actual`` is RDF-isomorphic to the graph parsed from
+    ``expected_path``. BNode identity and triple order are ignored;
+    structural equivalence is what matters.
+
+    On mismatch, prints the symmetric difference (in_actual / in_expected)
+    so the failure is debuggable.
+    """
+    expected = Graph()
+    expected.parse(str(expected_path), format="turtle")
+
+    if isomorphic(to_isomorphic(actual), to_isomorphic(expected)):
+        return
+
+    _, in_actual, in_expected = graph_diff(actual, expected)
+    msg_lines = [
+        f"Graph mismatch vs {expected_path.name}:",
+        f"  Triples only in actual ({len(in_actual)}):",
+    ]
+    for s, p, o in sorted(in_actual, key=str)[:20]:
+        msg_lines.append(f"    + {s} {p} {o}")
+    msg_lines.append(f"  Triples only in expected ({len(in_expected)}):")
+    for s, p, o in sorted(in_expected, key=str)[:20]:
+        msg_lines.append(f"    - {s} {p} {o}")
+    raise AssertionError("\n".join(msg_lines))
+
 
 @pytest.fixture(scope="session")
 def ontology_manager():
@@ -27,3 +62,46 @@ def qudt_manager():
     qm = QUDTManager()
     qm.load()
     return qm
+
+
+@pytest.fixture(scope="session")
+def fixtures_dir() -> Path:
+    """Root of the frozen fixture tree (`tests/fixtures/`)."""
+    return FIXTURES_DIR
+
+
+@pytest.fixture(scope="session")
+def ss316_0040_dir(fixtures_dir) -> Path:
+    """
+    Frozen specimen fixture: `DYNML-SS316-0040`.
+
+    Layout (mirrors `config.SPECIMENS_DIR/<specimen>/`):
+        DYNML-SS316-0040_specimen.ttl
+        DYNML_SS316_0040_SHPBTest.ttl
+        raw/DYNML_SS316_0040_SHPBTest_raw.csv
+        processed/DYNML_SS316_0040_SHPBTest_processed.parquet
+
+    Use as the golden reference for TTL output assertions and SHPB
+    pipeline regression tests.
+    """
+    return fixtures_dir / "DYNML-SS316-0040"
+
+
+@pytest.fixture(scope="session")
+def ss316_0040_specimen_ttl(ss316_0040_dir) -> Path:
+    return ss316_0040_dir / "DYNML-SS316-0040_specimen.ttl"
+
+
+@pytest.fixture(scope="session")
+def ss316_0040_test_ttl(ss316_0040_dir) -> Path:
+    return ss316_0040_dir / "DYNML_SS316_0040_SHPBTest.ttl"
+
+
+@pytest.fixture(scope="session")
+def ss316_0040_raw_csv(ss316_0040_dir) -> Path:
+    return ss316_0040_dir / "raw" / "DYNML_SS316_0040_SHPBTest_raw.csv"
+
+
+@pytest.fixture(scope="session")
+def ss316_0040_processed_parquet(ss316_0040_dir) -> Path:
+    return ss316_0040_dir / "processed" / "DYNML_SS316_0040_SHPBTest_processed.parquet"

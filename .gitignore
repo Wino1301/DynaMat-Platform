@@ -89,7 +89,8 @@ user_data/
 
 # But keep important directories
 !examples/**/*.csv
-!tests/fixtures/*.csv
+!tests/fixtures/**/*.csv
+!tests/fixtures/**/*.parquet
 *.log
 src/dynamat/ontology/qudt/cache/
 .claude/settings.local.json

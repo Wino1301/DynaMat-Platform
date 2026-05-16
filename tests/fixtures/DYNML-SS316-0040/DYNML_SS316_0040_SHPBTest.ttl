@@ -1,0 +1,1240 @@
+@prefix dqv: <http://www.w3.org/ns/dqv#> .
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix oa: <http://www.w3.org/ns/oa#> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+dyn:DYNML_SS316_0040_SHPBTest_adiabatic_temp_rise_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.868087e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 37 ;
+    dyn:hasColumnName "adiabatic_temp_rise_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Adiabatic Temp Rise (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Temperature ;
+    dyn:hasSeriesType dyn:AdiabaticTemperatureRise ;
+    dyn:hasSeriesUnit unit:K .
+
+dyn:DYNML_SS316_0040_SHPBTest_adiabatic_temp_rise_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.868087e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 38 ;
+    dyn:hasColumnName "adiabatic_temp_rise_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Adiabatic Temp Rise (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Temperature ;
+    dyn:hasSeriesType dyn:AdiabaticTemperatureRise ;
+    dyn:hasSeriesUnit unit:K .
+
+dyn:DYNML_SS316_0040_SHPBTest_alignment a dyn:AlignmentParams ;
+    dyn:hasCCCWeight 2.5e-01 ;
+    dyn:hasCenteredSegmentPoints 25000 ;
+    dyn:hasFBCWeight 3.5e-01 ;
+    dyn:hasFrontIndex 4681 ;
+    dyn:hasFrontThreshold 8e-02 ;
+    dyn:hasKLinear 3.5e-01 ;
+    dyn:hasNRMSEWeight 1.5e-01 ;
+    dyn:hasReflectedSearchMax -3000 ;
+    dyn:hasReflectedSearchMin -3100 ;
+    dyn:hasReflectedShiftValue -3066 ;
+    dyn:hasSRCVWeight 2.5e-01 ;
+    dyn:hasTransmittedSearchMax 1000 ;
+    dyn:hasTransmittedSearchMin 800 ;
+    dyn:hasTransmittedShiftValue 1000 .
+
+dyn:DYNML_SS316_0040_SHPBTest_bar_displacement_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.014906e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 5 ;
+    dyn:hasColumnName "bar_displacement_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Bar Displacement (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Length ;
+    dyn:hasSeriesType dyn:BarDisplacement ;
+    dyn:hasSeriesUnit unit:MilliM .
+
+dyn:DYNML_SS316_0040_SHPBTest_bar_displacement_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.014906e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 13 ;
+    dyn:hasColumnName "bar_displacement_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Bar Displacement (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Length ;
+    dyn:hasSeriesType dyn:BarDisplacement ;
+    dyn:hasSeriesUnit unit:MilliM .
+
+dyn:DYNML_SS316_0040_SHPBTest_bar_force_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.023391e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 5 ;
+    dyn:hasColumnName "bar_force_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Bar Force (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Force ;
+    dyn:hasSeriesType dyn:BarForce ;
+    dyn:hasSeriesUnit unit:N .
+
+dyn:DYNML_SS316_0040_SHPBTest_bar_force_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.023391e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 13 ;
+    dyn:hasColumnName "bar_force_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Bar Force (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Force ;
+    dyn:hasSeriesType dyn:BarForce ;
+    dyn:hasSeriesUnit unit:N .
+
+dyn:DYNML_SS316_0040_SHPBTest_deformation_velocity a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.014906e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasColumnIndex 22 ;
+    dyn:hasColumnName "deformation_velocity"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Deformation Velocity"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Velocity ;
+    dyn:hasSeriesType dyn:DeformationVelocity ;
+    dyn:hasSeriesUnit unit:M-PER-SEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_incident_daq a dyn:DAQChannelConfig ;
+    dyn:hasADCBits 16 ;
+    dyn:hasADCFullScale [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Voltage ;
+            qudt:numericValue 1e+01 ;
+            qudt:unit unit:V ] ;
+    dyn:hasTriggerThreshold [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Voltage ;
+            qudt:numericValue -3e+02 ;
+            qudt:unit unit:MilliV ] .
+
+dyn:DYNML_SS316_0040_SHPBTest_incident_detect a dyn:PulseDetectionParams ;
+    dyn:appliedToSeries dyn:DYNML_SS316_0040_SHPBTest_incident ;
+    dyn:hasDetectionLowerBound 10000 ;
+    dyn:hasDetectionPolarity dyn:CompressivePolarity ;
+    dyn:hasDetectionUpperBound 50000 ;
+    dyn:hasEndIndex 47250 ;
+    dyn:hasKTrials "5000.0,2000.0,1000.0"^^xsd:string ;
+    dyn:hasMinSeparation 11814 ;
+    dyn:hasPulsePoints 15383 ;
+    dyn:hasSelectionMetric dyn:MedianMetric ;
+    dyn:hasStartIndex 31868 ;
+    dyn:hasWindowLength 15382 .
+
+dyn:DYNML_SS316_0040_SHPBTest_input_face_velocity a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.014906e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasColumnIndex 20 ;
+    dyn:hasColumnName "input_face_velocity"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Input Face Velocity"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Velocity ;
+    dyn:hasSeriesType dyn:InputFaceVelocity ;
+    dyn:hasSeriesUnit unit:M-PER-SEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_instantaneous_area_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.074266e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 31 ;
+    dyn:hasColumnName "instantaneous_area_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Specimen Area (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Area ;
+    dyn:hasSeriesType dyn:InstantaneousArea ;
+    dyn:hasSeriesUnit unit:M2 .
+
+dyn:DYNML_SS316_0040_SHPBTest_instantaneous_area_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.074266e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 32 ;
+    dyn:hasColumnName "instantaneous_area_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Specimen Area (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Area ;
+    dyn:hasSeriesType dyn:InstantaneousArea ;
+    dyn:hasSeriesUnit unit:M2 .
+
+dyn:DYNML_SS316_0040_SHPBTest_instantaneous_length_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.038464e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 29 ;
+    dyn:hasColumnName "instantaneous_length_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Specimen Length (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Length ;
+    dyn:hasSeriesType dyn:InstantaneousLength ;
+    dyn:hasSeriesUnit unit:MilliM .
+
+dyn:DYNML_SS316_0040_SHPBTest_instantaneous_length_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.038464e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 30 ;
+    dyn:hasColumnName "instantaneous_length_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Specimen Length (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Length ;
+    dyn:hasSeriesType dyn:InstantaneousLength ;
+    dyn:hasSeriesUnit unit:MilliM .
+
+dyn:DYNML_SS316_0040_SHPBTest_output_face_velocity a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.014906e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasColumnIndex 21 ;
+    dyn:hasColumnName "output_face_velocity"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Output Face Velocity"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Velocity ;
+    dyn:hasSeriesType dyn:OutputFaceVelocity ;
+    dyn:hasSeriesUnit unit:M-PER-SEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_particle_velocity_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.014906e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 4 ;
+    dyn:hasColumnName "particle_velocity_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Particle Velocity (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Velocity ;
+    dyn:hasSeriesType dyn:ParticleVelocity ;
+    dyn:hasSeriesUnit unit:M-PER-SEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_particle_velocity_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.014906e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 12 ;
+    dyn:hasColumnName "particle_velocity_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Particle Velocity (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Velocity ;
+    dyn:hasSeriesType dyn:ParticleVelocity ;
+    dyn:hasSeriesUnit unit:M-PER-SEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_power_density_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.234179e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 25 ;
+    dyn:hasColumnName "power_density_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Power Density (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:ForcePerAreaTime ;
+    dyn:hasSeriesType dyn:PowerDensity ;
+    dyn:hasSeriesUnit unit:W-PER-M3 .
+
+dyn:DYNML_SS316_0040_SHPBTest_power_density_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.234179e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 26 ;
+    dyn:hasColumnName "power_density_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Power Density (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:ForcePerAreaTime ;
+    dyn:hasSeriesType dyn:PowerDensity ;
+    dyn:hasSeriesUnit unit:W-PER-M3 .
+
+dyn:DYNML_SS316_0040_SHPBTest_reflected_detect a dyn:PulseDetectionParams ;
+    dyn:appliedToSeries dyn:DYNML_SS316_0040_SHPBTest_incident ;
+    dyn:hasDetectionLowerBound 10000 ;
+    dyn:hasDetectionPolarity dyn:TensilePolarity ;
+    dyn:hasDetectionUpperBound 115000 ;
+    dyn:hasEndIndex 84054 ;
+    dyn:hasKTrials "1500.0,1000.0,500.0"^^xsd:string ;
+    dyn:hasMinSeparation 8860 ;
+    dyn:hasPulsePoints 15383 ;
+    dyn:hasSelectionMetric dyn:MedianMetric ;
+    dyn:hasStartIndex 68672 ;
+    dyn:hasWindowLength 15382 .
+
+dyn:DYNML_SS316_0040_SHPBTest_segmentation a dyn:SegmentationParams ;
+    dyn:hasSegmentPoints 25000 ;
+    dyn:hasSegmentThreshold 1e-03 .
+
+dyn:DYNML_SS316_0040_SHPBTest_specific_energy_absorption_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.310906e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 35 ;
+    dyn:hasColumnName "specific_energy_absorption_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Specific Energy Absorption (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:SpecificEnergy ;
+    dyn:hasSeriesType dyn:SpecificEnergyAbsorption ;
+    dyn:hasSeriesUnit unit:J-PER-KiloGM .
+
+dyn:DYNML_SS316_0040_SHPBTest_specific_energy_absorption_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.310906e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 36 ;
+    dyn:hasColumnName "specific_energy_absorption_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Specific Energy Absorption (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:SpecificEnergy ;
+    dyn:hasSeriesType dyn:SpecificEnergyAbsorption ;
+    dyn:hasSeriesUnit unit:J-PER-KiloGM .
+
+dyn:DYNML_SS316_0040_SHPBTest_strain_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.026752e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 7 ;
+    dyn:hasColumnName "strain_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Engineering Strain (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasSeriesType dyn:Strain ;
+    dyn:hasSeriesUnit unit:UNITLESS .
+
+dyn:DYNML_SS316_0040_SHPBTest_strain_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.026752e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 15 ;
+    dyn:hasColumnName "strain_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Engineering Strain (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasSeriesType dyn:Strain ;
+    dyn:hasSeriesUnit unit:UNITLESS .
+
+dyn:DYNML_SS316_0040_SHPBTest_strain_energy_density_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.272935e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 23 ;
+    dyn:hasColumnName "strain_energy_density_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Strain Energy Density (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:EnergyDensity ;
+    dyn:hasSeriesType dyn:StrainEnergyDensity ;
+    dyn:hasSeriesUnit unit:MegaPA .
+
+dyn:DYNML_SS316_0040_SHPBTest_strain_energy_density_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.272935e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 24 ;
+    dyn:hasColumnName "strain_energy_density_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Strain Energy Density (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:EnergyDensity ;
+    dyn:hasSeriesType dyn:StrainEnergyDensity ;
+    dyn:hasSeriesUnit unit:MegaPA .
+
+dyn:DYNML_SS316_0040_SHPBTest_strain_rate_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.026752e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 6 ;
+    dyn:hasColumnName "strain_rate_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Strain Rate (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:StrainRate ;
+    dyn:hasSeriesType dyn:StrainRate ;
+    dyn:hasSeriesUnit unit:PER-SEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_strain_rate_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.026752e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 14 ;
+    dyn:hasColumnName "strain_rate_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Strain Rate (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:StrainRate ;
+    dyn:hasSeriesType dyn:StrainRate ;
+    dyn:hasSeriesUnit unit:PER-SEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_stress_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.023391e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 8 ;
+    dyn:hasColumnName "stress_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Engineering Stress (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasSeriesType dyn:Stress ;
+    dyn:hasSeriesUnit unit:MegaPA .
+
+dyn:DYNML_SS316_0040_SHPBTest_stress_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.023391e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 16 ;
+    dyn:hasColumnName "stress_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Engineering Stress (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasSeriesType dyn:Stress ;
+    dyn:hasSeriesUnit unit:MegaPA .
+
+dyn:DYNML_SS316_0040_SHPBTest_time_windowed a dyn:DataSeries,
+        dyn:ProcessedData ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_time ;
+    dyn:hasColumnIndex 0 ;
+    dyn:hasColumnName "time_windowed"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Time (Windowed)"^^xsd:string ;
+    dyn:hasProcessingMethod "Pulse windowing and segmentation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Time ;
+    dyn:hasSeriesType dyn:WindowedTime ;
+    dyn:hasSeriesUnit unit:MilliSEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_total_absorbed_energy_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.291825e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 33 ;
+    dyn:hasColumnName "total_absorbed_energy_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Total Absorbed Energy (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Energy ;
+    dyn:hasSeriesType dyn:TotalAbsorbedEnergy ;
+    dyn:hasSeriesUnit unit:J .
+
+dyn:DYNML_SS316_0040_SHPBTest_total_absorbed_energy_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.291825e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 34 ;
+    dyn:hasColumnName "total_absorbed_energy_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Total Absorbed Energy (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Energy ;
+    dyn:hasSeriesType dyn:TotalAbsorbedEnergy ;
+    dyn:hasSeriesUnit unit:J .
+
+dyn:DYNML_SS316_0040_SHPBTest_transmitted_daq a dyn:DAQChannelConfig ;
+    dyn:hasADCBits 16 ;
+    dyn:hasADCFullScale [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Voltage ;
+            qudt:numericValue 1e+01 ;
+            qudt:unit unit:V ] ;
+    dyn:hasTriggerThreshold [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Voltage ;
+            qudt:numericValue -3e+02 ;
+            qudt:unit unit:MilliV ] .
+
+dyn:DYNML_SS316_0040_SHPBTest_transmitted_detect a dyn:PulseDetectionParams ;
+    dyn:appliedToSeries dyn:DYNML_SS316_0040_SHPBTest_transmitted ;
+    dyn:hasDetectionLowerBound 10000 ;
+    dyn:hasDetectionPolarity dyn:CompressivePolarity ;
+    dyn:hasDetectionUpperBound 115000 ;
+    dyn:hasEndIndex 89199 ;
+    dyn:hasKTrials "1500.0,1000.0,800.0"^^xsd:string ;
+    dyn:hasMinSeparation 11814 ;
+    dyn:hasPulsePoints 15383 ;
+    dyn:hasSelectionMetric dyn:MedianMetric ;
+    dyn:hasStartIndex 73817 ;
+    dyn:hasWindowLength 15382 .
+
+dyn:DYNML_SS316_0040_SHPBTest_true_strain_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.199503e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 10 ;
+    dyn:hasColumnName "true_strain_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "True Strain (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasSeriesType dyn:TrueStrain ;
+    dyn:hasSeriesUnit unit:UNITLESS .
+
+dyn:DYNML_SS316_0040_SHPBTest_true_strain_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.199503e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 18 ;
+    dyn:hasColumnName "true_strain_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "True Strain (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasSeriesType dyn:TrueStrain ;
+    dyn:hasSeriesUnit unit:UNITLESS .
+
+dyn:DYNML_SS316_0040_SHPBTest_true_strain_rate_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.089321e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 9 ;
+    dyn:hasColumnName "true_strain_rate_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "True Strain Rate (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:StrainRate ;
+    dyn:hasSeriesType dyn:TrueStrainRate ;
+    dyn:hasSeriesUnit unit:PER-SEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_true_strain_rate_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 1.089321e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 17 ;
+    dyn:hasColumnName "true_strain_rate_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "True Strain Rate (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:StrainRate ;
+    dyn:hasSeriesType dyn:TrueStrainRate ;
+    dyn:hasSeriesUnit unit:PER-SEC .
+
+dyn:DYNML_SS316_0040_SHPBTest_true_stress_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.045208e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 11 ;
+    dyn:hasColumnName "true_stress_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "True Stress (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasSeriesType dyn:TrueStress ;
+    dyn:hasSeriesUnit unit:MegaPA .
+
+dyn:DYNML_SS316_0040_SHPBTest_true_stress_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.045208e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 19 ;
+    dyn:hasColumnName "true_stress_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "True Stress (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasSeriesType dyn:TrueStress ;
+    dyn:hasSeriesUnit unit:MegaPA .
+
+dyn:DYNML_SS316_0040_SHPBTest_trust_card a dyn:ScienceTrustCard ;
+    dqv:hasQualityAnnotation [ a dqv:QualityCertificate ;
+            oa:hasBody dyn:HardeningRateDisagreement ;
+            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
+            oa:motivatedBy dqv:qualityAssessment ],
+        [ a dqv:QualityCertificate ;
+            oa:hasBody dyn:VelocityMismatch ;
+            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
+            oa:motivatedBy dqv:qualityAssessment ],
+        [ a dqv:QualityCertificate ;
+            oa:hasBody dyn:EnergyMethodDisagreement ;
+            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
+            oa:motivatedBy dqv:qualityAssessment ],
+        [ a dqv:QualityCertificate ;
+            oa:hasBody dyn:InelasticOnsetDetected ;
+            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
+            oa:motivatedBy dqv:qualityAssessment ],
+        [ a dqv:QualityCertificate ;
+            oa:hasBody dyn:SignificantThermalSoftening ;
+            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
+            oa:motivatedBy dqv:qualityAssessment ],
+        [ a dqv:QualityCertificate ;
+            oa:hasBody dyn:PowerDensityDisagreement ;
+            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
+            oa:motivatedBy dqv:qualityAssessment ] ;
+    dqv:hasQualityMeasurement [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_MCI ;
+            dqv:value 1.062512e+00 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 2.903564e-05 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_KEI ;
+            dqv:value 8.871439e-04 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_FBC_Plateau ;
+            dqv:value 8.913772e-01 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 2.173886e+00 ;
+            qudt:unit unit:K ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_ATR ;
+            dqv:value 5.620053e+01 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 0e+00 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_CPI ;
+            dqv:value 1e+00 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_SCD ;
+            dqv:value 0e+00 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_FSR_trs ;
+            dqv:value 5.847577e-01 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_PSC ;
+            dqv:value 2.666667e+00 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 1.902826e-03 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_VDC ;
+            dqv:value 1.325741e-01 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_SRI ;
+            dqv:value 2.666667e+00 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_DSI ;
+            dqv:value 1.255847e-01 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_BQI_drift ;
+            dqv:value 5.484125e-04 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_TailTruncation ;
+            dqv:value 2.479501e-01 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_REI ;
+            dqv:value 8.098068e+00 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 3.030892e-04 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_ISC ;
+            dqv:value 9.492364e-03 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 9.635078e-03 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_WHR_CCC ;
+            dqv:value -1.645331e-02 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 1.720109e-03 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_BI ;
+            dqv:value 1.00937e+00 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 1.410032e-02 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_EAE ;
+            dqv:value 4.308157e-01 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_BQI_offset ;
+            dqv:value 9.567004e-04 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_FSR_inc ;
+            dqv:value 6.830362e-01 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_SRCV ;
+            dqv:value 4.1706e-01 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_FSR_ref ;
+            dqv:value 6.830362e-01 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_NRMSE ;
+            dqv:value 1.226189e-01 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_RPFI_noise ;
+            dqv:value 8.324452e-02 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_EYR ;
+            dqv:value 4.721783e-02 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 3.556694e-03 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_ECC ;
+            dqv:value 7.943298e-01 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 1.891786e-02 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_SVC ;
+            dqv:value 1.270173e+00 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_CCC ;
+            dqv:value 7.90276e-01 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 1.383098e-02 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_VCI_vel ;
+            dqv:value 1.361381e+00 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 6.730392e-03 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_PDC ;
+            dqv:value 5.492349e-01 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 1.410032e-02 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_E_bal ;
+            dqv:value 1.107353e+00 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_RPFI_trend ;
+            dqv:value 1.415667e+00 ;
+            dyn:windowSpec "15-85% pulse duration"^^xsd:string ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_GDI ;
+            dqv:value 1.015798e+00 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_DSI_trs ;
+            dqv:value 2.473696e-02 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 4.152635e-06 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_IOD ;
+            dqv:value 4.044438e-04 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 4.182368e-02 ;
+            qudt:unit unit:DeciB ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_WHR_SNR ;
+            dqv:value 5.145899e+00 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:unit unit:SEC ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_T_eq ;
+            dqv:value 6.8364e-05 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:standardUncertainty 4.993072e-03 ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_VCI ;
+            dqv:value 1.018827e+00 ],
+        [ a dqv:QualityMeasurement ;
+            qudt:unit unit:DeciB ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_SNR_trs ;
+            dqv:value 4.241566e+01 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
+            dqv:isMeasurementOf dyn:Metric_IMR ;
+            dqv:value 4.004891e-01 ] ;
+    dyn:hasCriticalFailure false ;
+    dyn:hasScienceWindowEnd 17756 ;
+    dyn:hasScienceWindowStart 6988 ;
+    dyn:hasStagesCompleted 8 .
+
+dyn:DYNML_SS316_0040_SHPBTest_work_hardening_rate_1w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.272935e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "1-wave"^^xsd:string ;
+    dyn:hasColumnIndex 27 ;
+    dyn:hasColumnName "work_hardening_rate_1w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Work Hardening Rate (1-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasSeriesType dyn:WorkHardeningRate ;
+    dyn:hasSeriesUnit unit:MegaPA .
+
+dyn:DYNML_SS316_0040_SHPBTest_work_hardening_rate_3w a dyn:DataSeries,
+        dyn:ProcessedData ;
+    qudt:relativeStandardUncertainty 3.272935e-02 ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed ;
+    dyn:hasAnalysisMethod "3-wave"^^xsd:string ;
+    dyn:hasColumnIndex 28 ;
+    dyn:hasColumnName "work_hardening_rate_3w"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Work Hardening Rate (3-wave)"^^xsd:string ;
+    dyn:hasProcessingMethod "SHPB stress-strain calculation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasSeriesType dyn:WorkHardeningRate ;
+    dyn:hasSeriesUnit unit:MegaPA .
+
+dyn:DYNML_SS316_0040_SHPBTest_time a dyn:DataSeries,
+        dyn:RawSignal ;
+    dyn:hasColumnIndex 0 ;
+    dyn:hasColumnName "time"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_raw_csv ;
+    dyn:hasDataPointCount 160004 ;
+    dyn:hasLegendName "Time"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Time ;
+    dyn:hasSamplingInterval [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Time ;
+            qudt:numericValue 1.3e+01 ;
+            qudt:unit unit:MicroSEC ] ;
+    dyn:hasSeriesType dyn:Time ;
+    dyn:hasSeriesUnit unit:MilliSEC ;
+    dyn:measuredBy dyn:StrainGauge_SHPB_001,
+        dyn:StrainGauge_SHPB_002 .
+
+dyn:DYNML_SS316_0040_SHPBTest_transmitted a dyn:DataSeries,
+        dyn:RawSignal ;
+    dyn:hasColumnIndex 2 ;
+    dyn:hasColumnName "transmitted"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_raw_csv ;
+    dyn:hasDataPointCount 160004 ;
+    dyn:hasLegendName "Transmitted Pulse"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Voltage ;
+    dyn:hasSamplingInterval [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Time ;
+            qudt:numericValue 1.3e+01 ;
+            qudt:unit unit:MicroSEC ] ;
+    dyn:hasSeriesType dyn:TransmittedPulse ;
+    dyn:hasSeriesUnit unit:V ;
+    dyn:measuredBy dyn:StrainGauge_SHPB_002 .
+
+dyn:DYNML_SS316_0040_SHPBTest_raw_csv a dyn:AnalysisFile ;
+    dyn:hasColumnCount 3 ;
+    dyn:hasCreatedDate "2026-04-02T12:21:33.831054"^^xsd:dateTime ;
+    dyn:hasDataPointCount 160004 ;
+    dyn:hasFileFormat "csv"^^xsd:string ;
+    dyn:hasFileName "DYNML_SS316_0040_SHPBTest_raw.csv"^^xsd:string ;
+    dyn:hasFilePath "raw/DYNML_SS316_0040_SHPBTest_raw.csv"^^xsd:string ;
+    dyn:hasFileSize 4730916 .
+
+dyn:DYNML_SS316_0040_SHPBTest_incident a dyn:DataSeries,
+        dyn:RawSignal ;
+    dyn:hasColumnIndex 1 ;
+    dyn:hasColumnName "incident"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_raw_csv ;
+    dyn:hasDataPointCount 160004 ;
+    dyn:hasLegendName "Incident Pulse"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Voltage ;
+    dyn:hasSamplingInterval [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Time ;
+            qudt:numericValue 1.3e+01 ;
+            qudt:unit unit:MicroSEC ] ;
+    dyn:hasSeriesType dyn:IncidentPulse ;
+    dyn:hasSeriesUnit unit:V ;
+    dyn:measuredBy dyn:StrainGauge_SHPB_001 .
+
+dyn:DYNML_SS316_0040_SHPBTest_incident_windowed a dyn:DataSeries,
+        dyn:ProcessedData ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident ;
+    dyn:hasColumnIndex 1 ;
+    dyn:hasColumnName "incident_windowed"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Incident Pulse (Windowed)"^^xsd:string ;
+    dyn:hasProcessingMethod "Pulse windowing and segmentation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasSeriesType dyn:WindowedIncidentPulse ;
+    dyn:hasSeriesUnit unit:UNITLESS ;
+    dyn:measuredBy dyn:StrainGauge_SHPB_001 .
+
+dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed a dyn:DataSeries,
+        dyn:ProcessedData ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_transmitted ;
+    dyn:hasColumnIndex 2 ;
+    dyn:hasColumnName "transmitted_windowed"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Transmitted Pulse (Windowed)"^^xsd:string ;
+    dyn:hasProcessingMethod "Pulse windowing and segmentation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasSeriesType dyn:WindowedTransmittedPulse ;
+    dyn:hasSeriesUnit unit:UNITLESS ;
+    dyn:measuredBy dyn:StrainGauge_SHPB_002 .
+
+dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed a dyn:DataSeries,
+        dyn:ProcessedData ;
+    dyn:derivedFrom dyn:DYNML_SS316_0040_SHPBTest_incident ;
+    dyn:hasColumnIndex 3 ;
+    dyn:hasColumnName "reflected_windowed"^^xsd:string ;
+    dyn:hasDataFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFilterApplied false ;
+    dyn:hasLegendName "Reflected Pulse (Windowed)"^^xsd:string ;
+    dyn:hasProcessingMethod "Pulse windowing and segmentation"^^xsd:string ;
+    dyn:hasQuantityKind qkdv:Dimensionless ;
+    dyn:hasSeriesType dyn:WindowedReflectedPulse ;
+    dyn:hasSeriesUnit unit:UNITLESS ;
+    dyn:measuredBy dyn:StrainGauge_SHPB_001 .
+
+dyn:DYNML_SS316_0040_SHPBTest_processed_csv a dyn:AnalysisFile ;
+    dyn:hasColumnCount 55 ;
+    dyn:hasCreatedDate "2026-04-02T12:21:34.603321"^^xsd:dateTime ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFileFormat "csv"^^xsd:string ;
+    dyn:hasFileName "DYNML_SS316_0040_SHPBTest_processed.csv"^^xsd:string ;
+    dyn:hasFilePath "processed/DYNML_SS316_0040_SHPBTest_processed.csv"^^xsd:string ;
+    dyn:hasFileSize 12772471 .
+
+dyn:DYNML_SS316_0040_SHPBTest_processed_parquet a dyn:AnalysisFile ;
+    dyn:hasColumnCount 39 ;
+    dyn:hasCompression "snappy"^^xsd:string ;
+    dyn:hasCreatedDate "2026-04-02T12:21:34.658851"^^xsd:dateTime ;
+    dyn:hasDataPointCount 25000 ;
+    dyn:hasFileFormat "parquet"^^xsd:string ;
+    dyn:hasFileName "DYNML_SS316_0040_SHPBTest_processed.parquet"^^xsd:string ;
+    dyn:hasFilePath "processed/DYNML_SS316_0040_SHPBTest_processed.parquet"^^xsd:string ;
+    dyn:hasFileSize 7261282 ;
+    dyn:hasRowGroupSize 10000 .
+
+dyn:DYNML_SS316_0040_SHPBTest a dyn:SHPBCompression ;
+    dyn:hasAlignmentParams dyn:DYNML_SS316_0040_SHPBTest_alignment ;
+    dyn:hasAnalysisFile dyn:DYNML_SS316_0040_SHPBTest_processed_csv,
+        dyn:DYNML_SS316_0040_SHPBTest_processed_parquet,
+        dyn:DYNML_SS316_0040_SHPBTest_raw_csv ;
+    dyn:hasAnalysisTimestamp "2026-04-02T12:21:33.455853"^^xsd:dateTime ;
+    dyn:hasBarrelOffset [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Length ;
+            qudt:numericValue 1.905e+01 ;
+            qudt:standardUncertainty 2.54e+00 ;
+            qudt:unit unit:MilliM ] ;
+    dyn:hasDataSeries dyn:DYNML_SS316_0040_SHPBTest_adiabatic_temp_rise_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_adiabatic_temp_rise_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_bar_displacement_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_bar_displacement_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_bar_force_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_bar_force_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_deformation_velocity,
+        dyn:DYNML_SS316_0040_SHPBTest_incident,
+        dyn:DYNML_SS316_0040_SHPBTest_incident_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_input_face_velocity,
+        dyn:DYNML_SS316_0040_SHPBTest_instantaneous_area_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_instantaneous_area_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_instantaneous_length_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_instantaneous_length_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_output_face_velocity,
+        dyn:DYNML_SS316_0040_SHPBTest_particle_velocity_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_particle_velocity_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_power_density_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_power_density_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_reflected_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_specific_energy_absorption_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_specific_energy_absorption_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_strain_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_strain_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_strain_energy_density_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_strain_energy_density_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_strain_rate_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_strain_rate_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_stress_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_stress_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_time,
+        dyn:DYNML_SS316_0040_SHPBTest_time_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_total_absorbed_energy_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_total_absorbed_energy_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted,
+        dyn:DYNML_SS316_0040_SHPBTest_transmitted_windowed,
+        dyn:DYNML_SS316_0040_SHPBTest_true_strain_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_true_strain_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_true_strain_rate_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_true_strain_rate_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_true_stress_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_true_stress_3w,
+        dyn:DYNML_SS316_0040_SHPBTest_work_hardening_rate_1w,
+        dyn:DYNML_SS316_0040_SHPBTest_work_hardening_rate_3w ;
+    dyn:hasIncidentBar dyn:IncidentBar_C350_8ft_0375in ;
+    dyn:hasIncidentDAQConfig dyn:DYNML_SS316_0040_SHPBTest_incident_daq ;
+    dyn:hasIncidentDetectionParams dyn:DYNML_SS316_0040_SHPBTest_incident_detect ;
+    dyn:hasIncidentStrainGauge dyn:StrainGauge_SHPB_001 ;
+    dyn:hasLubrication true ;
+    dyn:hasMomentumTrap dyn:MomentumTrap_TailoredGap ;
+    dyn:hasMomentumTrapTailoredDistance [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Length ;
+            qudt:numericValue 2.5e+00 ;
+            qudt:standardUncertainty 1e-01 ;
+            qudt:unit unit:MilliM ] ;
+    dyn:hasPulseDuration [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Time ;
+            qudt:numericValue 1.84603e-01 ;
+            qudt:standardUncertainty 1.857041e-03 ;
+            qudt:unit unit:MilliSEC ] ;
+    dyn:hasPulseLength [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Length ;
+            qudt:numericValue 9.144e+02 ;
+            qudt:standardUncertainty 1e+00 ;
+            qudt:unit unit:MilliM ] ;
+    dyn:hasPulseRiseTime [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Time ;
+            qudt:numericValue 1.5312e+01 ;
+            qudt:standardUncertainty 1.2e-02 ;
+            qudt:unit unit:MicroSEC ] ;
+    dyn:hasPulseShaper dyn:PulseShaper_Copper_0015in ;
+    dyn:hasPulseSpeed [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Velocity ;
+            qudt:numericValue 4.953321e+03 ;
+            qudt:standardUncertainty 4.953321e+01 ;
+            qudt:unit unit:M-PER-SEC ] ;
+    dyn:hasPulseStrainAmplitude [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Dimensionless ;
+            qudt:numericValue 2.189e-03 ;
+            qudt:standardUncertainty 2.191766e-05 ;
+            qudt:unit unit:UNITLESS ] ;
+    dyn:hasPulseStressAmplitude [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:ForcePerArea ;
+            qudt:numericValue 4.341819e+02 ;
+            qudt:standardUncertainty 4.858439e+00 ;
+            qudt:unit unit:MegaPA ] ;
+    dyn:hasReflectedDetectionParams dyn:DYNML_SS316_0040_SHPBTest_reflected_detect ;
+    dyn:hasScienceTrustCard dyn:DYNML_SS316_0040_SHPBTest_trust_card ;
+    dyn:hasSegmentationParams dyn:DYNML_SS316_0040_SHPBTest_segmentation ;
+    dyn:hasStrikerBar dyn:StrikerBar_C350_18in_0375in ;
+    dyn:hasStrikerLaunchPressure [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:ForcePerArea ;
+            qudt:numericValue 7.5e+01 ;
+            qudt:standardUncertainty 1e+00 ;
+            qudt:unit unit:PSI ] ;
+    dyn:hasStrikerVelocity [ a qudt:QuantityValue ;
+            qudt:hasQuantityKind qkdv:Velocity ;
+            qudt:numericValue 2.169e+01 ;
+            qudt:standardUncertainty 1e-02 ;
+            qudt:unit unit:M-PER-SEC ] ;
+    dyn:hasTestDate "2025-05-29"^^xsd:date ;
+    dyn:hasTestID "DYNML_SS316_0040_SHPBTest"^^xsd:string ;
+    dyn:hasTestType dyn:SpecimenTest ;
+    dyn:hasTransmissionBar dyn:TransmissionBar_C350_6ft_0375in ;
+    dyn:hasTransmissionDAQConfig dyn:DYNML_SS316_0040_SHPBTest_transmitted_daq ;
+    dyn:hasTransmissionStrainGauge dyn:StrainGauge_SHPB_002 ;
+    dyn:hasTransmittedDetectionParams dyn:DYNML_SS316_0040_SHPBTest_transmitted_detect ;
+    dyn:hasTukeyAlpha 5.8e-01 ;
+    dyn:hasUser dyn:User_ErwinCazares ;
+    dyn:isAssessmentOverridden false ;
+    dyn:performedOn dyn:DYNML_SS316_0040 .
+
