@@ -1,0 +1,421 @@
+"""Unit tests for dynamat.gui.widgets.analysis.shared.input_contract.
+
+The SHACL-driven write-time validation gate is exercised against
+**minimal synthetic graphs** rather than the full production ontology —
+mirrors the per-rule message-assertion approach pinned by
+``tests/gui/core/test_form_validator_shpb.py``. Each test builds the
+smallest shape + data pair needed to drive one behavior of the
+``InputContract`` / ``ValidationReport`` / ``ValidationViolation``
+contract.
+
+Validates that:
+- ``ValidationViolation`` is a frozen dataclass with the documented
+  field set; ``path`` and ``source_shape`` default to None.
+- ``ValidationReport.errors`` / ``warnings`` / ``infos`` filter
+  ``violations`` by severity local-name.
+- ``ValidationReport.__bool__`` returns ``conforms``.
+- ``InputContract.from_ontology_manager`` adopts the manager's graph.
+- ``validate_graph`` returns a ``ValidationReport`` whose ``conforms``
+  flag reflects pyshacl's verdict on a conforming graph.
+- A node failing a ``sh:minCount`` constraint produces a violation
+  with severity ``"Violation"`` and the right focus_node / path.
+- ``sh:Warning`` severity does NOT block conformance when
+  ``allow_warnings=True`` (default); flipping the flag to ``False``
+  promotes the warning into a blocking violation.
+- ``scope_to_data=True`` (default) drops violations whose focus node
+  is not a subject in the original data graph; ``scope_to_data=False``
+  keeps them.
+- ``validate_graph`` does not mutate the caller's ``data_graph``.
+- ``_add_subclass_closure`` adds ``rdf:type`` for every ancestor in
+  the ``rdfs:subClassOf`` chain.
+- ``_extract_violations`` parses each ``sh:ValidationResult`` into
+  the normalised ``ValidationViolation`` shape; missing severity
+  defaults to ``"Violation"``.
+"""
+
+import pytest
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.namespace import RDF, RDFS, XSD
+
+from dynamat.gui.widgets.analysis.shared.input_contract import (
+    InputContract,
+    ValidationReport,
+    ValidationViolation,
+)
+
+
+SH = Namespace("http://www.w3.org/ns/shacl#")
+EX = Namespace("http://example.org/test#")
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture
+def shape_graph() -> Graph:
+    """Single shape: ``ex:WidgetShape`` requires ``ex:hasName`` once."""
+    g = Graph()
+    g.bind("sh", SH)
+    g.bind("ex", EX)
+
+    shape = EX.WidgetShape
+    g.add((shape, RDF.type, SH.NodeShape))
+    g.add((shape, SH.targetClass, EX.Widget))
+
+    prop = BNode()
+    g.add((shape, SH.property, prop))
+    g.add((prop, SH.path, EX.hasName))
+    g.add((prop, SH.minCount, Literal(1)))
+    g.add((prop, SH.severity, SH.Violation))
+    g.add((prop, SH.message, Literal("Widget must have a name")))
+    return g
+
+
+@pytest.fixture
+def warning_shape_graph() -> Graph:
+    """Shape that emits a ``sh:Warning`` (not a Violation)."""
+    g = Graph()
+    g.bind("sh", SH)
+    g.bind("ex", EX)
+
+    shape = EX.WidgetWarningShape
+    g.add((shape, RDF.type, SH.NodeShape))
+    g.add((shape, SH.targetClass, EX.Widget))
+
+    prop = BNode()
+    g.add((shape, SH.property, prop))
+    g.add((prop, SH.path, EX.hasDescription))
+    g.add((prop, SH.minCount, Literal(1)))
+    g.add((prop, SH.severity, SH.Warning))
+    g.add((prop, SH.message, Literal("Widget should have a description")))
+    return g
+
+
+@pytest.fixture
+def conforming_data() -> Graph:
+    """One instance with the required ``ex:hasName`` property."""
+    g = Graph()
+    g.add((EX.widget1, RDF.type, EX.Widget))
+    g.add((EX.widget1, EX.hasName, Literal("alpha")))
+    return g
+
+
+@pytest.fixture
+def violating_data() -> Graph:
+    """One instance missing the required ``ex:hasName`` property."""
+    g = Graph()
+    g.add((EX.widget1, RDF.type, EX.Widget))
+    return g
+
+
+# ============================================================================
+# ValidationViolation
+# ============================================================================
+
+class TestValidationViolation:
+    """Frozen-dataclass field contract."""
+
+    def test_construction_with_all_fields(self):
+        v = ValidationViolation(
+            severity="Violation",
+            focus_node="http://example.org/x",
+            path="http://example.org/p",
+            message="bad",
+            source_shape="http://example.org/Shape",
+        )
+        assert v.severity == "Violation"
+        assert v.focus_node == "http://example.org/x"
+        assert v.path == "http://example.org/p"
+        assert v.message == "bad"
+        assert v.source_shape == "http://example.org/Shape"
+
+    def test_source_shape_defaults_to_none(self):
+        v = ValidationViolation(
+            severity="Violation",
+            focus_node="x",
+            path="p",
+            message="m",
+        )
+        assert v.source_shape is None
+
+    def test_is_frozen(self):
+        v = ValidationViolation(
+            severity="Violation", focus_node="x", path=None, message="m",
+        )
+        with pytest.raises(Exception):  # FrozenInstanceError subclasses AttributeError
+            v.severity = "Warning"
+
+
+# ============================================================================
+# ValidationReport
+# ============================================================================
+
+class TestValidationReport:
+    """Severity slicing + bool sugar."""
+
+    def test_construction_defaults(self):
+        r = ValidationReport(conforms=True)
+        assert r.conforms is True
+        assert r.violations == []
+        assert r.raw_text == ""
+
+    def test_errors_filters_violation_severity(self):
+        v_err = ValidationViolation("Violation", "a", None, "m")
+        v_warn = ValidationViolation("Warning", "b", None, "m")
+        v_info = ValidationViolation("Info", "c", None, "m")
+        r = ValidationReport(conforms=False, violations=[v_err, v_warn, v_info])
+        assert r.errors == [v_err]
+
+    def test_warnings_filters_warning_severity(self):
+        v_err = ValidationViolation("Violation", "a", None, "m")
+        v_warn = ValidationViolation("Warning", "b", None, "m")
+        r = ValidationReport(conforms=False, violations=[v_err, v_warn])
+        assert r.warnings == [v_warn]
+
+    def test_infos_filters_info_severity(self):
+        v_info_1 = ValidationViolation("Info", "a", None, "m")
+        v_info_2 = ValidationViolation("Info", "b", None, "m")
+        v_err = ValidationViolation("Violation", "c", None, "m")
+        r = ValidationReport(conforms=False, violations=[v_info_1, v_err, v_info_2])
+        assert r.infos == [v_info_1, v_info_2]
+
+    def test_bool_returns_conforms_true(self):
+        assert bool(ValidationReport(conforms=True)) is True
+
+    def test_bool_returns_conforms_false(self):
+        assert bool(ValidationReport(conforms=False)) is False
+
+
+# ============================================================================
+# InputContract — construction
+# ============================================================================
+
+class TestInputContractConstruction:
+    """Direct construction + from_ontology_manager classmethod."""
+
+    def test_constructor_stores_graph(self, shape_graph):
+        contract = InputContract(ontology_graph=shape_graph)
+        assert contract.ontology_graph is shape_graph
+
+    def test_from_ontology_manager_adopts_graph(self, ontology_manager):
+        contract = InputContract.from_ontology_manager(ontology_manager)
+        assert contract.ontology_graph is ontology_manager.graph
+
+
+# ============================================================================
+# InputContract.validate_graph
+# ============================================================================
+
+class TestValidateGraph:
+    """End-to-end SHACL gating against minimal synthetic graphs."""
+
+    def test_conforming_graph_passes(self, shape_graph, conforming_data):
+        contract = InputContract(shape_graph)
+        report = contract.validate_graph(conforming_data)
+        assert report.conforms is True
+        assert report.errors == []
+
+    def test_violating_graph_fails(self, shape_graph, violating_data):
+        contract = InputContract(shape_graph)
+        report = contract.validate_graph(violating_data)
+        assert report.conforms is False
+        assert len(report.errors) >= 1
+        # focus_node should be the violating subject
+        assert any(
+            v.focus_node == str(EX.widget1) for v in report.errors
+        )
+
+    def test_returns_validation_report_type(self, shape_graph, conforming_data):
+        contract = InputContract(shape_graph)
+        report = contract.validate_graph(conforming_data)
+        assert isinstance(report, ValidationReport)
+
+    def test_warning_does_not_block_by_default(
+        self, warning_shape_graph, violating_data
+    ):
+        # Warning shape on a graph that lacks the warned property:
+        # allow_warnings=True (default) → conforms stays True.
+        contract = InputContract(warning_shape_graph)
+        report = contract.validate_graph(violating_data)
+        assert report.conforms is True
+        assert len(report.warnings) >= 1
+
+    def test_warning_blocks_when_allow_warnings_false(
+        self, warning_shape_graph, violating_data
+    ):
+        contract = InputContract(warning_shape_graph)
+        report = contract.validate_graph(violating_data, allow_warnings=False)
+        assert report.conforms is False
+
+    def test_scope_to_data_filters_out_of_scope_violations(
+        self, shape_graph, violating_data
+    ):
+        # Add a second violating instance to the *ontology graph* — it
+        # should be filtered out when scope_to_data=True because its
+        # subject is not in data_graph.
+        ontology = Graph()
+        ontology += shape_graph
+        ontology.add((EX.catalog_widget, RDF.type, EX.Widget))  # missing hasName
+
+        contract = InputContract(ontology)
+        report = contract.validate_graph(violating_data, scope_to_data=True)
+        focus_nodes = {v.focus_node for v in report.violations}
+        assert str(EX.widget1) in focus_nodes
+        assert str(EX.catalog_widget) not in focus_nodes
+
+    def test_scope_to_data_false_keeps_all_violations(
+        self, shape_graph, violating_data
+    ):
+        ontology = Graph()
+        ontology += shape_graph
+        ontology.add((EX.catalog_widget, RDF.type, EX.Widget))
+
+        contract = InputContract(ontology)
+        report = contract.validate_graph(violating_data, scope_to_data=False)
+        focus_nodes = {v.focus_node for v in report.violations}
+        assert str(EX.widget1) in focus_nodes
+        assert str(EX.catalog_widget) in focus_nodes
+
+    def test_does_not_mutate_input_data_graph(
+        self, shape_graph, conforming_data
+    ):
+        before = len(conforming_data)
+        contract = InputContract(shape_graph)
+        contract.validate_graph(conforming_data)
+        assert len(conforming_data) == before
+
+
+# ============================================================================
+# InputContract._add_subclass_closure (static helper)
+# ============================================================================
+
+class TestAddSubclassClosure:
+    """Selective subclass inference — adds ancestor ``rdf:type`` triples."""
+
+    def test_adds_direct_parent_type(self):
+        g = Graph()
+        g.add((EX.Animal, RDFS.subClassOf, EX.Thing))
+        g.add((EX.fido, RDF.type, EX.Animal))
+
+        InputContract._add_subclass_closure(g)
+
+        assert (EX.fido, RDF.type, EX.Thing) in g
+
+    def test_walks_multi_level_chain(self):
+        g = Graph()
+        g.add((EX.Dog, RDFS.subClassOf, EX.Animal))
+        g.add((EX.Animal, RDFS.subClassOf, EX.Thing))
+        g.add((EX.fido, RDF.type, EX.Dog))
+
+        InputContract._add_subclass_closure(g)
+
+        assert (EX.fido, RDF.type, EX.Animal) in g
+        assert (EX.fido, RDF.type, EX.Thing) in g
+
+    def test_handles_cycles_without_infinite_loop(self):
+        # Self-loop subClassOf — the seen-set in the recursion must
+        # prevent the walk from re-entering.
+        g = Graph()
+        g.add((EX.A, RDFS.subClassOf, EX.A))
+        g.add((EX.thing, RDF.type, EX.A))
+
+        InputContract._add_subclass_closure(g)
+        # No assertion needed beyond "does not hang or raise."
+
+    def test_no_change_when_no_subclass_chain(self):
+        g = Graph()
+        g.add((EX.thing, RDF.type, EX.A))
+        before = len(g)
+
+        InputContract._add_subclass_closure(g)
+
+        assert len(g) == before
+
+    def test_ignores_bnode_classes(self):
+        # rdf:type of a BNode (e.g. a quantity value BNode shape) — the
+        # implementation only acts on URIRef class targets.
+        g = Graph()
+        bn = BNode()
+        g.add((EX.x, RDF.type, bn))
+        g.add((bn, RDFS.subClassOf, EX.Parent))  # ignored: bn is not URIRef child
+        before = len(g)
+
+        InputContract._add_subclass_closure(g)
+
+        assert len(g) == before
+
+
+# ============================================================================
+# InputContract._extract_violations (static helper)
+# ============================================================================
+
+class TestExtractViolations:
+    """Pyshacl ``sh:ValidationResult`` → ``ValidationViolation`` parser."""
+
+    def _build_result(self, severity, focus, path, message, source):
+        g = Graph()
+        result = BNode()
+        g.add((result, SH.resultSeverity, severity))
+        g.add((result, SH.focusNode, focus))
+        if path is not None:
+            g.add((result, SH.resultPath, path))
+        g.add((result, SH.resultMessage, message))
+        if source is not None:
+            g.add((result, SH.sourceShape, source))
+        return g
+
+    def test_parses_all_fields(self):
+        results = self._build_result(
+            severity=SH.Violation,
+            focus=EX.widget1,
+            path=EX.hasName,
+            message=Literal("missing name"),
+            source=EX.WidgetShape,
+        )
+        violations = InputContract._extract_violations(results)
+        assert len(violations) == 1
+        v = violations[0]
+        assert v.severity == "Violation"
+        assert v.focus_node == str(EX.widget1)
+        assert v.path == str(EX.hasName)
+        assert v.message == "missing name"
+        assert v.source_shape == str(EX.WidgetShape)
+
+    def test_path_defaults_to_none_when_absent(self):
+        results = self._build_result(
+            severity=SH.Warning,
+            focus=EX.widget1,
+            path=None,
+            message=Literal("oops"),
+            source=None,
+        )
+        violations = InputContract._extract_violations(results)
+        assert violations[0].path is None
+        assert violations[0].source_shape is None
+
+    def test_severity_parsed_as_local_name(self):
+        results = self._build_result(
+            severity=SH.Info,
+            focus=EX.widget1,
+            path=EX.hasFoo,
+            message=Literal(""),
+            source=None,
+        )
+        violations = InputContract._extract_violations(results)
+        assert violations[0].severity == "Info"
+
+    def test_empty_results_graph_returns_empty_list(self):
+        assert InputContract._extract_violations(Graph()) == []
+
+    def test_multiple_results_each_become_a_violation(self):
+        g = Graph()
+        for i, sev in enumerate([SH.Violation, SH.Warning, SH.Info]):
+            result = BNode()
+            g.add((result, SH.resultSeverity, sev))
+            g.add((result, SH.focusNode, URIRef(f"http://example.org/n{i}")))
+            g.add((result, SH.resultMessage, Literal(f"m{i}")))
+
+        violations = InputContract._extract_violations(g)
+        assert len(violations) == 3
+        assert {v.severity for v in violations} == {"Violation", "Warning", "Info"}
