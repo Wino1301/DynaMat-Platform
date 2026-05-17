@@ -106,6 +106,7 @@ class ForwardValidationPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
+        """Build the left per-test-table pane + right two-tab (σ-ε | T*-ε) plot pane."""
         layout = self._create_base_layout()
 
         splitter = QSplitter(Qt.Orientation.Horizontal)

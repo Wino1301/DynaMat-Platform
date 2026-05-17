@@ -1,21 +1,28 @@
 # Wizard Pages
 
-Four pages for the JC-PINN calibration workflow. Each subclasses `BaseWizardPage` (from `gui/widgets/base/base_wizard_page.py`); page-specific UI goes in `_setup_ui()`, navigation is gated by `validatePage()`.
+Eleven pages for the JC-PINN calibration workflow. Each subclasses `BaseWizardPage` (from `gui/widgets/base/base_wizard_page.py`); page-specific UI goes in `_setup_ui()`, navigation is gated by `validatePage()`.
 
 ## Role in the Platform
 
-Each page corresponds to one stage of the user-facing workflow. The four-page split (closed 2026-05-13, commit `5b3c893`) replaced an earlier 3-page version where Page 1 was cramped — filter + gates + bounds + plot + load button all on one panel.
+Each page corresponds to one stage of the user-facing workflow. The four-page core (DQV Setup → Dataset Exploration → Training Configuration → Evaluation, closed 2026-05-13 commit `5b3c893`) was extended across 2026-05-15 → 2026-05-16 with seven evaluation pages mirroring `notebooks/JC-PINN/JC_PINN_Evaluation.ipynb` §5 – §8.1. New pages append rather than reshuffle; existing integer page IDs in `constants.py` stay stable so any external consumer that hardcoded them keeps working.
 
 | Page | File | Stage |
 |---|---|---|
 | 1 — DQV Setup | `dqv_setup_page.py` | Material + manufacturing filter, DQV metric gates, assessment label gates, JC bounds preview, CalibrationConfig form. **No data loading yet.** |
 | 2 — Dataset Exploration | `dataset_exploration_page.py` | Horizontal split: Load Data button + manifest table on the left (scrollable both axes), three preview tabs on the right — Stress-Strain by Strain Rate, Adiabatic Heating Coverage, Loading Windows (excluded segments greyed). Each tab carries a `ColormapLegend` so the rate-encoding is shown as a labelled gradient strip rather than crammed into the plot title. Back navigation preserves Page 1's gate config. |
 | 3 — Training Configuration | `training_config_page.py` | Method selector (PINN / SimplifiedFit), hyperparameter form auto-built from the ontology, ensemble toggle, live progress via CSV poll. |
-| 4 — Evaluation | `evaluation_page.py` | Parameter card (values + SE + identifiability), per-test metrics table, visualization tabs, Save button delegating to the unified writer helper. |
+| 4 — Evaluation | `evaluation_page.py` | Parameter card (values + SE + identifiability) + Assessment Summary header + six diagnostic tabs: Loss Curves, JC Trajectories, RMSE Tracking, Parameter Position, Aggregate σ-ε (notebook cell 11), Parameter Uncertainty (cell 14 left). Save Parameter Card button moved to a future dedicated Export page. |
+| 5 — Model Assessor | `model_assessor_page.py` | Per-test metrics table (RMSE / NRMSE / CCC / mean bias / rho_e / adequacy) + three fit-quality tabs: RMSE vs Rate, CCC vs Rate, Adequacy Distribution (real `ax.hist`). Mirrors notebook cell 8. |
+| 6 — Residual Overlay | `residual_overlay_page.py` | Per-test metrics table on the left drives a single observed/NN/JC overlay plot on the right; row click switches tests. Mirrors notebook cell 9. |
+| 7 — Model Browser | `model_browser_page.py` | Per-model summary table (1 row single-run, N rows ensemble) on the left with test selector + Compute Predictions button + JC-params-by-checkpoint strip; right pane holds four checkpoint progression tabs (Phase 1 End → Phase 2 Mid → Phase 3 Start → Final). Top / bottom CCC seeds tinted green / red on ensembles. Mirrors notebook cell 10. |
+| 8 — Surfaces | `surfaces_page.py` | Per-test metrics table → two tabs (NN vs Data, JC vs Data) from `surfaces/trajectory_predictions.csv`. Mirrors notebook cell 18 (§7.1). |
+| 9 — OOD Surfaces | `ood_surfaces_page.py` | Four constitutive-surface tabs over the synthetic ε / ε̇ grids: σ vs ε (plasma rate-coded), σ vs ε̇ (viridis strain-coded, log-x), NN − JC residual heatmap (`pcolormesh` with diverging RdBu), and dσ/dε strain hardening rate. Mirrors notebook cells 20 / 22 / 24 / 26 (§7.2 – §7.5). |
+| 10 — Forward Predictions | `forward_predictions_page.py` | Synthetic-rate forward trajectories across the dataset rate envelope + MAT_224 export. Three rate-coded tabs: Stress-Strain (with faded training-data scatter underlay), Stress vs Time, Adiabatic Heating. Mirrors notebook cells 28-29 (§8 first half). |
+| 11 — Forward Validation | `forward_validation_page.py` | Per-test forward-solver predictions along each test's measured strain-rate profile; row click runs `constitutive_predict` on the science-window time bounds and refreshes σ-ε + T* tabs. Mirrors notebook cell 31 (§8.1). |
 
 ## Ontology Terms Used
 
-Each page touches a different slice of the ontology:
+Pages 1 and 3 are the ontology-heavy ones; Pages 4 – 11 are display-only — they surface in-memory dataclasses (`TrainingResult`, `EnsembleResult`, `AssessmentResult`) and on-disk artefacts (CSV / checkpoint files), no ontology URIs in their code paths.
 
 - **Page 1 (DQV Setup)** —
   - `dyn:Material` — material combo populated via `om.domain_queries.get_instances_of_class`.
@@ -27,7 +34,7 @@ Each page touches a different slice of the ontology:
   - `dyn:PINNHyperparameterConfig` / `dyn:SimplifiedFitHyperparameterConfig` — auto-built forms.
   - `dyn:PINN` / `dyn:SimplifiedFit` method individuals — method combo data.
   - `dyn:ActivationFunction` / `dyn:OutputActivation` / `dyn:Optimizer` — enumerated choice classes whose individuals back the activation / output-activation / JC-optimizer dropdowns on the PINN form. Each individual carries `dyn:hasTorchName` so the form returns a URI and `_build_pinn_training_config` translates it to the trainer's string identifier.
-- **Page 4 (Evaluation)** — none directly; reads metrics from state, delegates export to `state.calibration_writer`.
+- **Pages 4 – 11** — none directly; all inputs come from in-memory state or assessor / surface-generator CSVs.
 
 ## Public API
 
@@ -37,6 +44,13 @@ Each page touches a different slice of the ontology:
 | `DatasetExplorationPage(state, om, qudt_manager, parent)` | class | Page 2 |
 | `TrainingConfigPage(state, om, qudt_manager, parent)` | class | Page 3 |
 | `EvaluationPage(state, om, qudt_manager, parent)` | class | Page 4 |
+| `ModelAssessorPage(state, om, qudt_manager, parent)` | class | Page 5 |
+| `ResidualOverlayPage(state, om, qudt_manager, parent)` | class | Page 6 |
+| `ModelBrowserPage(state, om, qudt_manager, parent)` | class | Page 7 |
+| `SurfacesPage(state, om, qudt_manager, parent)` | class | Page 8 |
+| `OODSurfacesPage(state, om, qudt_manager, parent)` | class | Page 9 |
+| `ForwardPredictionsPage(state, om, qudt_manager, parent)` | class | Page 10 |
+| `ForwardValidationPage(state, om, qudt_manager, parent)` | class | Page 11 |
 
 Pages are instantiated by `calibration_wizard.CalibrationWizard._create_pages` and never by user code directly.
 
@@ -44,32 +58,49 @@ Pages are instantiated by `calibration_wizard.CalibrationWizard._create_pages` a
 
 **Upstream**:
 - `gui.widgets.base.base_wizard_page.BaseWizardPage` — common scaffolding.
+- `gui.widgets.plotting.TraceSpec` — direct construction when a trace needs `marker` (Pages 5 / 8 / 9 / 10 / 11) or non-default style fields not exposed by `SignalSpec`.
+- `gui.widgets.plotting.plot_residual_overlay_arrays` — shared σ_obs / σ_NN / σ_JC overlay primitive used by Pages 6 (CSV variant) and 7 (array variant from loaded checkpoints).
+- `gui.widgets.plotting.residual_csv_path_for` — slug-matching helper aligned with `ModelAssessor._write_residual_csv` (Page 6).
+- `gui.widgets.plotting.ColormapLegend` — rate / strain encoding strips used by Pages 2 / 9 / 10.
+- `gui.widgets.analysis.shared.components.{SignalSpec, multi_signal_specs}` — convenience wrappers for the simple line plots on Pages 2 / 4.
 - `gui.widgets.analysis.shared.gates.{MetricGateWidget, AssessmentGateWidget}` — DQV gate widgets (Page 1).
 - `gui.builders.customizable_form_builder.CustomizableFormBuilder` — auto-builds CalibrationConfig + PINN/SimplifiedFit hyperparameter forms.
 - `state.calibration_state.CalibrationState` — passed to every page constructor.
-- `state.calibration_writer.export_calibration_session` — called by `evaluation_page._on_save_card` (Page 4 only).
+- `state.calibration_writer.export_calibration_session` — called by the future Export page (button removed from Page 4 in `fbf01d5`).
 - `workers.data_loader_worker.DataLoaderWorker` — Page 2 only.
 - `workers.training_worker.TrainingWorker` — Page 3 only.
+- `dynamat.models.JC_PINN.forward.checkpoint.{load_constitutive_model, material_from_dataset}` — Pages 7 / 10 / 11 only.
+- `dynamat.models.JC_PINN.forward.solver.constitutive_predict` — Pages 10 / 11 only.
+- `dynamat.models.JC_PINN._elastic.elastic_cap_array` — Page 7 only.
 
 **Downstream consumers**:
-- `calibration_wizard.CalibrationWizard` — owns all 4 page instances.
+- `calibration_wizard.CalibrationWizard` — owns all 11 page instances.
 
 ## Notes
 
 - **Page lifecycle.** `BaseWizardPage.initializePage` runs `_clear_display → _restore_params → _on_page_ready`. `validatePage` returns `False` to block Next; `cleanupPage` fires on Back navigation. Pages persist as widget instances for the wizard's lifetime — gate / form widget state is automatically preserved across Back/Next navigation.
-- **State hand-off between pages.** Page 1's `_save_state` populates `state.quality_measurement_criteria`, `state.quality_assessment_criteria`, `state.batch_uris`, `state.selected_method_uris`, and `state.calibration_config_form_data`. Page 2 reads these on `_on_load_data`. Pages 3 and 4 read training results from state. No direct page-to-page references.
-- **Long-running operations live in workers, not pages.** Page 2 hands off to `DataLoaderWorker`; Page 3 hands off to `TrainingWorker`. Pages connect to worker signals (`finished_ok`, `finished_error`, `status`) and update UI in slots.
+- **State hand-off between pages.** Page 1's `_save_state` populates `state.quality_measurement_criteria`, `state.quality_assessment_criteria`, `state.batch_uris`, `state.selected_method_uris`, and `state.calibration_config_form_data`. Page 2 reads these on `_on_load_data`. Pages 3 – 11 read training results from state (`training_result`, `assessment`, `output_dir`). No direct page-to-page references.
+- **Long-running operations live in workers, not pages.** Page 2 hands off to `DataLoaderWorker`; Page 3 hands off to `TrainingWorker`. Pages 7 and 10 run the trained network synchronously on user click; the cost is gated behind an explicit Compute Predictions button to avoid blocking on row clicks.
 - **`validatePage` semantics.**
   - Page 1: material selected.
   - Page 2: dataset loaded with at least one included test.
   - Page 3: training completed (not still running).
-  - Page 4: always allow Finish.
+  - Pages 4 – 11: always allow advancing (informational pages).
+- **Table-plot pair pattern.** Pages 5 / 6 / 7 / 8 / 11 share the same shape — `QTableWidget` on the left (single-row selection), `QTabWidget` (or 2-tab pair) on the right, row click drives a render handler that reads a parallel `_per_test_cache` / `_model_cache`. Sorting is toggled off during every populate loop to dodge Qt's only-1-row-survives bug when `insertRow` triggers a resort mid-insert.
+- **Selection-info strip colours.** Empty / nothing-selected state uses `color: #cccccc; font-style: italic; padding: 4px;` (light gray italic); once a selection lands the style switches to `color: white; padding: 4px;` (plain white). The dark status panel washes out black text — established on Page 6 and reused on Pages 8 / 11.
+- **Network-device idiom.** Pages that run the trained network at plot time (Pages 4 aggregate σ-ε, 7, 10, 11) read the device via `next(network.parameters()).device` instead of pinning CPU; training may leave the network on CUDA and feeding CPU tensors raises a runtime error.
+- **Ensemble median-seed fallback.** Pages 5 / 6 / 7 / 8 / 9 / 10 / 11 all fall back to the median seed when `state.assessment` is `None` (typical for ensemble runs). Same heuristic everywhere — pick `result.seed_results[result.median_seed_index]` — so the user navigating across pages always sees the same representative seed.
+- **Compute-button gating.** Cheap operations (CSV parse + render) auto-update on row click (Pages 5 / 6 / 8 / 9 / 11). Heavy operations (multiple ODE solves, checkpoint loads) are explicitly button-gated (Pages 7 / 10). Established when an early Page 7 auto-compute version locked up the wizard.
+- **Top / bottom CCC tinting on ensembles.** Page 7's model table tints `k = max(1, min(3, N // 4))` rows green / red by `CCC_median` so the user can spot best / worst performers without sorting. Skipped entirely when `N < 2`.
 - **`dqv_setup_page` reaches into `CalibrationExperimentLoader._resolve_jc_bounds`** (a private method) to populate the bounds preview. Tier-C 8 from the plan — defer the promotion of `_resolve_jc_bounds` to public API until a second consumer outside the loader needs it.
 - **Training-config page hardcodes 30+ default values** in `_build_pinn_training_config` and `_build_simplified_fit_config`. Tier-C 7 of the doc-pass plan — defer the schema-driven refactor until the writer's `_load_hyperparameter_schema` is promoted to public API (a separate cross-module lift).
-- **The visualization tabs on `evaluation_page` build all four (Stress-Strain / Surfaces / Residuals / Convergence)** but only Stress-Strain + Convergence are populated by `_on_page_ready`. Wiring the Surfaces + Residuals tabs to the assessor's CSV outputs is parked — it's an additive feature, not a regression from the prior code path.
+- **Page numbering quirk.** The user has habitually said "page 3" when meaning Page 4 (Evaluation). Page 3 (Training Configuration) has no plot surface — config + live log only. Plot-related "page 3" requests route to Page 4 by convention; commit messages call out the swap.
 
 ## See Also
 
 - `src/dynamat/gui/widgets/base/base_wizard_page.py` — shared scaffolding.
+- `src/dynamat/gui/widgets/plotting/README.md` — shared rendering primitives (`plot_residual_overlay`, `ColormapLegend`, `TraceSpec`).
 - `src/dynamat/gui/widgets/analysis/shpb/pages/` — sister-wizard pages (SHPB analysis; 8 pages with the same `BaseWizardPage` parent).
 - `src/dynamat/gui/widgets/analysis/strength_model_calibration/state/README.md` — `CalibrationState` field reference + export helper details.
+- `~/.claude/projects/D--DynaMat-Platform/memory/project_calibration_wizard_evaluation_pages.md` — Pages 4-11 build log, TODOs, and notebook-cell coverage map.
+- `~/.claude/projects/D--DynaMat-Platform/memory/feedback_calibration_wizard_patterns.md` — page-architecture conventions captured from the 2026-05-15 → 2026-05-16 session.

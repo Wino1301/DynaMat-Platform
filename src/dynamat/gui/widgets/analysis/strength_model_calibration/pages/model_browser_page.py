@@ -161,6 +161,7 @@ class ModelBrowserPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
+        """Build the left model-table pane + right four-checkpoint tab pane."""
         layout = self._create_base_layout()
 
         splitter = QSplitter(Qt.Orientation.Horizontal)

@@ -1,6 +1,6 @@
 # Strength-Model Calibration Wizard
 
-4-page QWizard for Johnson-Cook constitutive-model calibration via the JC-PINN or simplified-fit methods. Sister wizard to `analysis/shpb/`; both share the `analysis/shared/` primitives (state, page base, components, gates, SHACL contract).
+11-page QWizard for Johnson-Cook constitutive-model calibration via the JC-PINN or simplified-fit methods. The core four pages (DQV → dataset exploration → training → evaluation) drive the workflow; pages 5-11 mirror `notebooks/JC-PINN/JC_PINN_Evaluation.ipynb` §5 – §8.1 (model assessor → residual overlay → model browser → in-distribution surfaces → out-of-distribution surfaces → forward predictions → forward validation). Sister wizard to `analysis/shpb/`; both share the `analysis/shared/` primitives (state, page base, components, gates, SHACL contract).
 
 ## Role in the Platform
 
@@ -10,7 +10,7 @@ Three subpackages plus the wizard container, constants, and module facade:
 
 | Subpackage | Purpose | Detailed README |
 |---|---|---|
-| **`pages/`** | Four wizard pages (DQV setup → dataset exploration → training → evaluation) | [`pages/README.md`](pages/README.md) |
+| **`pages/`** | Eleven wizard pages — four-page core (DQV → exploration → training → evaluation) + seven evaluation pages (model assessor / residual overlay / model browser / surfaces / OOD surfaces / forward predictions / forward validation) | [`pages/README.md`](pages/README.md) |
 | **`state/`** | Shared `CalibrationState` dataclass + the unified export helper that mirrors notebook-precedent write calls | [`state/README.md`](state/README.md) |
 | **`workers/`** | Two `QThread` subclasses (data loader + trainer) so the GUI stays responsive | [`workers/README.md`](workers/README.md) |
 
@@ -76,7 +76,7 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 ## Notes
 
 - **Entry point is the activity toolbar, not the action panel.** `main_window.py` registers a `QAction` in the activity toolbar that dispatches to `_show_calibration_activity → CalibrationWizard(...)`. The left-side `action_panel.py` is a different surface (instance-creation quick actions) and intentionally doesn't expose a Calibration button.
-- **Export goes through the unified writer.** `evaluation_page._on_save_card` delegates to `state.calibration_writer.export_calibration_session`, which mirrors `notebooks/JC-PINN/JC_Simplified_Fit.ipynb` line-for-line. GUI users and notebook users emit identical RDF + JSON.
+- **Export goes through the unified writer.** `state.calibration_writer.export_calibration_session` mirrors `notebooks/JC-PINN/JC_Simplified_Fit.ipynb` line-for-line; GUI users and notebook users emit identical RDF + JSON. The Save Parameter Card button was removed from Page 4 in `fbf01d5`; a dedicated Export page that wraps the helper is pending.
 - **Single-seed vs ensemble export branch.** Single-seed writes TTL + JSON fresh from the in-memory state (the trainer wrote only CSVs + checkpoint). Ensemble skips the write step entirely (the `EnsembleRunner` already wrote everything during training) and only copies the output tree. See Decision 5 in `memory/project_strength_model_calibration_plan.md`.
 - **State typing via TYPE_CHECKING.** `CalibrationState` field types refer to dataclasses from `JC_PINN` / `JC_fit` / `calibration_io` via `TYPE_CHECKING` only; the state module stays importable without torch / scipy / rdflib at module-load time.
 - **Cooperative training cancellation.** `TrainingWorker.stop_requested` is a `threading.Event` the page sets when the user clicks Stop Early; both `JCPINNTrainer` and `EnsembleRunner` poll it between epochs / between seeds (Decision 9 of the JC-PINN doc pass).
@@ -90,3 +90,5 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 - `src/dynamat/models/calibration_io/README.md` — the cross-method writer package consumed at export.
 - `notebooks/JC-PINN/JC_PINN_Calibration.ipynb` / `JC_Simplified_Fit.ipynb` — the notebook precedent the GUI mirrors.
 - `memory/project_strength_model_calibration_plan.md` — pass plan + per-commit status table.
+- `memory/project_calibration_wizard_evaluation_pages.md` — build log for the seven new evaluation pages (5-11) plus the page-by-page TODO list (§8.2 SHPB solver, dedicated Export page, ensemble-aware Model Browser, etc).
+- `memory/feedback_calibration_wizard_patterns.md` — durable page-architecture conventions distilled from the 2026-05-15 → 2026-05-16 session (table-plot pair, sort toggle, white selection labels, network-device idiom, ensemble median-seed fallback, compute-button gating).

@@ -127,6 +127,7 @@ class ForwardPredictionsPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
+        """Build the left parameter / button pane + right three-tab rate-coded plot pane."""
         layout = self._create_base_layout()
 
         splitter = QSplitter(Qt.Orientation.Horizontal)

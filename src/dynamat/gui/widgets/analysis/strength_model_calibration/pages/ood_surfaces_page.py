@@ -118,6 +118,7 @@ class OODSurfacesPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
+        """Build the info strip + four tabbed surface plots."""
         layout = self._create_base_layout()
 
         self._info_label = QLabel("Artefacts not located yet.")

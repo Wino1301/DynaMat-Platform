@@ -36,6 +36,11 @@ Side primitives:
 - `DataSeriesWidget` — URI-keyed numpy storage container (no UI)
 - `ColormapLegend` — horizontal matplotlib-colormap strip widget with min/max value labels; companion to plots whose traces are rate-coded by a scalar quantity (backend-agnostic — the underlying plot widgets have no portable colorbar API across matplotlib/plotly)
 
+Residual-overlay helpers (added 2026-05-16 for the calibration wizard's residual / checkpoint / forward-validation pages):
+- `plot_residual_overlay_arrays(plot, *, strain, sigma_obs, sigma_nn, sigma_jc, in_window=None, title=None, …) -> bool` — core renderer; clears the canvas, draws σ_obs (black solid) / σ_NN (blue solid) / σ_JC (red dashed), brackets the loading window with two vertical reference lines.
+- `plot_residual_overlay(plot, csv_path, *, title=None, …) -> bool` — CSV variant; parses an assessor per-test residual CSV and delegates to the array form.
+- `residual_csv_path_for(artefact_dir, test_id) -> Path` — centralises the slug rule `test_id.replace("-", "_").replace(" ", "_")` that matches `ModelAssessor._write_residual_csv`.
+
 Re-exported through `dynamat.gui.widgets.plotting` directly (the parent `widgets/__init__.py` exposes the `plotting` submodule). The legacy `widgets.base` no longer re-exports plotting symbols — that surface is the post-Phase-3 clean-slate location.
 
 ## Usage
@@ -165,6 +170,33 @@ container_layout.addWidget(plot)
 container_layout.addWidget(legend)
 legend.set_range(50.0, 8000.0)   # called once data lands
 ```
+
+Residual-overlay primitive (consumed by the calibration wizard's Page 6
+*Residual Overlay*, Page 7 *Checkpoint Progression* tabs, and any future
+consumer that needs the same three-trace overlay):
+
+```python
+from dynamat.gui.widgets.plotting import (
+    plot_residual_overlay, plot_residual_overlay_arrays,
+    residual_csv_path_for,
+)
+
+# CSV variant — consumer just needs the assessor's per-test path.
+csv_path = residual_csv_path_for(artefact_dir, test_id)
+plot_residual_overlay(plot, csv_path, title=f"{test_id} · CCC={ccc:.3f}")
+
+# Array variant — for callers that already hold the arrays (e.g. running
+# the network at plot time from a checkpoint).
+plot_residual_overlay_arrays(
+    plot,
+    strain=test.strain, sigma_obs=test.stress,
+    sigma_nn=sigma_nn_pred, sigma_jc=sigma_jc_pred,
+    in_window=test.w_point, title=f"{stage} — {test.test_id}",
+)
+```
+
+Both forms return `True` on a clean render, `False` on missing/empty input
+(callers handle their own user-facing fallback).
 
 Backend probing:
 
