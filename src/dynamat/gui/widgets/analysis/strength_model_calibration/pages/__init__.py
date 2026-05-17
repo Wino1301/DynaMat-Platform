@@ -46,6 +46,11 @@ rather than reshuffle so page IDs stay stable.
   predictions along each test's measured strain-rate profile; row
   click runs the solver and refreshes σ-ε + T* tabs.  Mirrors
   notebook cell ``31``.
+- :mod:`.export_page` — Page 12: read-only summary card + write-time
+  artefact gate.  Single source of truth for the calibration write:
+  TTL + JSON via :func:`export_calibration_session`, trainer-tree
+  copy, MAT_224 emission (when Page 10's predictions are cached),
+  and SHACL validation against every freshly written graph.
 
 Public API
 ----------
@@ -60,6 +65,7 @@ Public API
 - :class:`OODSurfacesPage`
 - :class:`ForwardPredictionsPage`
 - :class:`ForwardValidationPage`
+- :class:`ExportPage`
 """
 
 from .dqv_setup_page import DQVSetupPage
@@ -73,6 +79,7 @@ from .surfaces_page import SurfacesPage
 from .ood_surfaces_page import OODSurfacesPage
 from .forward_predictions_page import ForwardPredictionsPage
 from .forward_validation_page import ForwardValidationPage
+from .export_page import ExportPage
 
 __all__ = [
     "DQVSetupPage",
@@ -86,4 +93,5 @@ __all__ = [
     "OODSurfacesPage",
     "ForwardPredictionsPage",
     "ForwardValidationPage",
+    "ExportPage",
 ]

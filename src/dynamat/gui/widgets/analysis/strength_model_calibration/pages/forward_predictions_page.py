@@ -1,19 +1,23 @@
-"""Forward Predictions Page — synthetic-rate trajectories + MAT_224 export.
+"""Forward Predictions Page — synthetic-rate trajectories.
 
 Role
 ----
-Page 10 of the JC-PINN Calibration Wizard.  Mirrors notebook cells
-``28`` / ``29`` (Section 8 first half): runs the constitutive ODE
-solver at a fixed set of synthetic strain rates spanning the
-dataset's rate envelope, plots the three resulting trajectory views
-(stress-strain, stress vs time, adiabatic heating), and writes the
-MAT_224 tabulation CSVs for LS-DYNA consumption.
+Page 10 of the JC-PINN Calibration Wizard.  Mirrors the trajectory
+half of notebook cells ``28`` / ``29`` (Section 8 first half): runs
+the constitutive ODE solver at a fixed set of synthetic strain rates
+spanning the dataset's rate envelope and plots the three resulting
+trajectory views (stress-strain, stress vs time, adiabatic heating).
 
 Heavy compared to the residual / surface pages — one ODE integration
 per rate, ~7 rates typical — so the work is button-gated rather than
 auto-triggered on page entry.  The user clicks **Compute
-Predictions** once, the three plots populate, the **Export MAT_224**
-button unlocks for the CSV write.
+Predictions** once and the three plots populate.
+
+The cached predictions are written through to
+:attr:`CalibrationState.forward_predictions`; the Export page (Page
+12) reads them at write time to emit the MAT_224 tabulation CSVs.
+This page no longer writes artefacts itself — every export goes
+through the single write-time gate on the Export page.
 
 Rate range is auto-detected from the dataset's per-test mean rates,
 rounded to a configurable ``RATE_STEP`` (default 500/s).  The user
@@ -24,12 +28,15 @@ Ontology Terms
 --------------
 None directly read or written.  Inputs are pure in-memory state
 (:class:`TrainingResult.network`, :class:`CalibrationDataset`); the
-MAT_224 CSV write is a flat numeric export, not an RDF emission.
+cached predictions are picked up by the Export page for the MAT_224
+write.
 
 Related Modules
 ---------------
 - :mod:`.forward_validation_page` — Page 11; the per-test
   counterpart to this page's synthetic-rate view.
+- :mod:`.export_page` — Page 12; consumes the cached
+  ``state.forward_predictions`` to write the MAT_224 CSVs.
 - :mod:`dynamat.models.JC_PINN.forward.solver` —
   :func:`constitutive_predict` is the ODE backend.
 - :mod:`dynamat.models.JC_PINN.forward.checkpoint` —
@@ -46,10 +53,8 @@ Public API
 
 from __future__ import annotations
 
-import csv
 import logging
 import math
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -67,7 +72,7 @@ logger = logging.getLogger(__name__)
 
 
 class ForwardPredictionsPage(BaseWizardPage):
-    """Synthetic-rate forward predictions + MAT_224 export.
+    """Synthetic-rate forward prediction preview.
 
     Parameters
     ----------
@@ -75,7 +80,9 @@ class ForwardPredictionsPage(BaseWizardPage):
         Shared wizard state.  Reads ``state.training_result`` for the
         trained network and ``state.dataset`` for the rate envelope +
         material properties.  Ensembles use the median seed's network,
-        same fallback as Pages 5 / 6 / 7 / 8 / 9.
+        same fallback as Pages 5 / 6 / 7 / 8 / 9.  Writes cached
+        predictions to ``state.forward_predictions`` for the Export
+        page to pick up.
     ontology_manager, qudt_manager, parent
         Plumbing forwarded to :class:`BaseWizardPage`.
 
@@ -91,15 +98,16 @@ class ForwardPredictionsPage(BaseWizardPage):
         Initial absolute temperature handed to the solver.
     _rate_range_label : QLabel
         Read-only echo of the detected rates list after Compute.
-    _compute_btn, _export_btn : QPushButton
-        Compute predictions / export MAT_224 CSVs.
+    _compute_btn : QPushButton
+        Compute predictions (synchronous; ~seconds for ~7 rates).
     _plots : dict[str, BasePlotWidget]
         Three tabs keyed by plot id.
     _legends : dict[str, ColormapLegend]
         Plasma-colormap rate legend under each tab.
     _predictions : dict[int, Any]
-        Cached predictions keyed by rate (/s) — populated by Compute,
-        consumed by Export.
+        Local cache, kept in sync with
+        ``state.forward_predictions``.  Populated by Compute; the
+        Export page reads the state copy at write time.
     """
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
@@ -107,9 +115,9 @@ class ForwardPredictionsPage(BaseWizardPage):
 
         self.setTitle("Forward Predictions")
         self.setSubTitle(
-            "Synthetic-rate forward trajectories + MAT_224 tabulation. "
-            "Set the target strain and rate step, click Compute, then "
-            "Export to write the LS-DYNA-ready CSVs."
+            "Synthetic-rate forward trajectories.  Set the target "
+            "strain and rate step, click Compute to populate the "
+            "plots; the Export page writes the MAT_224 CSVs."
         )
 
         self._target_strain_input: QDoubleSpinBox | None = None
@@ -117,7 +125,6 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._T0_input: QDoubleSpinBox | None = None
         self._rate_range_label: QLabel | None = None
         self._compute_btn: QPushButton | None = None
-        self._export_btn: QPushButton | None = None
         self._plots: dict[str, Any] = {}
         self._legends: dict[str, ColormapLegend] = {}
         self._predictions: dict[int, Any] = {}
@@ -178,20 +185,11 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._compute_btn.setToolTip(
             "Detect the dataset rate range, snap to the configured "
             "step, run constitutive_predict at each rate, then "
-            "populate the three plots."
+            "populate the three plots.  Cached on the wizard state "
+            "for the Export page's MAT_224 write."
         )
         self._compute_btn.clicked.connect(self._on_compute_predictions)
         btn_layout.addWidget(self._compute_btn)
-
-        self._export_btn = QPushButton("Export MAT_224")
-        self._export_btn.setToolTip(
-            "Write per-rate load-curve CSVs and one combined "
-            "MAT_224 Table 1 CSV under <output_dir>/mat224/.  "
-            "Disabled until Compute Predictions has run."
-        )
-        self._export_btn.setEnabled(False)
-        self._export_btn.clicked.connect(self._on_export_mat224)
-        btn_layout.addWidget(self._export_btn)
         btn_layout.addStretch()
         lp.addLayout(btn_layout)
         lp.addStretch()
@@ -328,8 +326,12 @@ class ForwardPredictionsPage(BaseWizardPage):
 
         if not self._predictions:
             self._rate_range_label.setText("No rates solved successfully.")
-            self._export_btn.setEnabled(False)
+            self.state.forward_predictions = None
             return
+
+        # Mirror the cache onto the wizard state so the Export page
+        # can pick it up at write time without re-running the ODE.
+        self.state.forward_predictions = dict(self._predictions)
 
         self._rate_range_label.setText(
             f"Dataset rates: {per_test_rates.min():.0f} – "
@@ -337,7 +339,6 @@ class ForwardPredictionsPage(BaseWizardPage):
             f"Prediction rates: {list(self._predictions.keys())} /s"
         )
         self._render_plots()
-        self._export_btn.setEnabled(True)
         self.set_status(
             f"Solved {len(self._predictions)} / {len(rates)} rates "
             f"to ε={target_strain:.3f}"
@@ -460,79 +461,6 @@ class ForwardPredictionsPage(BaseWizardPage):
             legend.set_range(float(rates[0]), float(rates[-1]))
 
     # ------------------------------------------------------------------
-    # Export MAT_224
-    # ------------------------------------------------------------------
-
-    def _on_export_mat224(self) -> None:
-        """Write per-rate load curves + the combined Table 1 CSV.
-
-        Writes under ``<output_dir>/mat224/`` — single-seed runs use
-        ``state.output_dir``; ensembles use the median seed's
-        ``output_dir`` so the export sits alongside the median's
-        TTL / JSON parameter card.
-        """
-        if not self._predictions:
-            self.show_warning("Nothing to Export", "Run Compute Predictions first.")
-            return
-        artefact_dir = self._resolve_artefact_dir()
-        if artefact_dir is None:
-            self.show_warning(
-                "No Output Directory",
-                "state.output_dir is not set — cannot pick an export target.",
-            )
-            return
-        mat224_dir = artefact_dir / "mat224"
-        try:
-            mat224_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            self.show_warning("MkDir Failed", f"Could not create {mat224_dir}: {e}")
-            return
-
-        # Per-rate load curves.
-        for rate, pred in self._predictions.items():
-            path = mat224_dir / f"load_curve_{rate}s.csv"
-            with open(path, "w", newline="") as f:
-                w = csv.writer(f)
-                w.writerow([
-                    "effective_plastic_strain", "effective_stress_MPa", "T_star",
-                ])
-                for eps, sig, ts in zip(pred.strain, pred.stress, pred.T_star):
-                    w.writerow([eps, sig, ts])
-
-        # Combined Table 1.
-        path = mat224_dir / "mat224_table1.csv"
-        with open(path, "w", newline="") as f:
-            w = csv.writer(f)
-            w.writerow([
-                "strain_rate", "effective_plastic_strain",
-                "effective_stress_MPa", "T_star",
-            ])
-            for rate, pred in self._predictions.items():
-                for eps, sig, ts in zip(pred.strain, pred.stress, pred.T_star):
-                    w.writerow([rate, eps, sig, ts])
-
-        self.set_status(
-            f"MAT_224 exported to {mat224_dir} "
-            f"({len(self._predictions)} rates, "
-            f"{len(next(iter(self._predictions.values())).strain)} pts each)"
-        )
-
-    def _resolve_artefact_dir(self) -> Path | None:
-        """Same ensemble median-seed fallback as Pages 5 / 6 / 7 / 8 / 9."""
-        if not self.state.output_dir:
-            return None
-        root = Path(self.state.output_dir)
-        if root.exists():
-            return root
-        result = self.state.training_result
-        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
-            try:
-                return Path(result.seed_results[result.median_seed_index].output_dir)
-            except (IndexError, AttributeError):
-                return None
-        return root
-
-    # ------------------------------------------------------------------
     # BaseWizardPage hooks
     # ------------------------------------------------------------------
 
@@ -541,7 +469,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         return True
 
     def _clear_display(self) -> None:
-        """Reset plots + cached predictions + buttons after a restart."""
+        """Reset plots + cached predictions after a restart."""
         for plot in self._plots.values():
             if plot:
                 plot.clear()
@@ -552,6 +480,5 @@ class ForwardPredictionsPage(BaseWizardPage):
             self._rate_range_label.setText(
                 "Click Compute Predictions to populate."
             )
-        if self._export_btn:
-            self._export_btn.setEnabled(False)
         self._predictions = {}
+        self.state.forward_predictions = None

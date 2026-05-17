@@ -29,6 +29,9 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
  11. Forward Validation — per-test forward-solver predictions
      along each test's measured strain-rate profile (notebook cell
      31).
+ 12. Export — write-time gate: summary card + canonical destination
+     resolution, TTL + JSON emission, trainer-tree copy, MAT_224
+     CSV write, and SHACL validation against every emitted graph.
 """
 
 import logging
@@ -44,13 +47,13 @@ from .constants import (
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER, PAGE_SURFACES, PAGE_OOD_SURFACES,
-    PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION,
+    PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
 )
 from .pages import (
     DQVSetupPage, DatasetExplorationPage, TrainingConfigPage,
     EvaluationPage, ModelAssessorPage, ResidualOverlayPage,
     ModelBrowserPage, SurfacesPage, OODSurfacesPage,
-    ForwardPredictionsPage, ForwardValidationPage,
+    ForwardPredictionsPage, ForwardValidationPage, ExportPage,
 )
 
 logger = logging.getLogger(__name__)
@@ -72,8 +75,9 @@ class CalibrationWizard(QWizard):
     7. Model Browser: per-model summary table linked to three plots
     8. Surfaces: per-test trajectory predictions, NN vs Data | JC vs Data
     9. OOD Surfaces: σ vs ε, σ vs ε̇, NN − JC residual heatmap
-    10. Forward Predictions: synthetic-rate trajectories + MAT_224
+    10. Forward Predictions: synthetic-rate trajectories (cached on state)
     11. Forward Validation: per-test forward solver, table-plot pattern
+    12. Export: summary + write-time TTL/JSON/MAT_224 emission + SHACL gate
 
     Signals:
         calibration_completed: Emitted with output Path when results are saved.
@@ -196,6 +200,11 @@ class CalibrationWizard(QWizard):
         )
         self.setPage(PAGE_FORWARD_VALIDATION, self.forward_validation_page)
 
+        self.export_page = ExportPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_EXPORT, self.export_page)
+
         self.logger.info("Created %d wizard pages", len(self.pageIds()))
 
     def _connect_signals(self) -> None:
@@ -230,6 +239,7 @@ class CalibrationWizard(QWizard):
             PAGE_OOD_SURFACES: "OOD Surfaces",
             PAGE_FORWARD_PREDICTIONS: "Forward Predictions",
             PAGE_FORWARD_VALIDATION: "Forward Validation",
+            PAGE_EXPORT: "Export",
         }
         self.logger.info("Navigated to page: %s", page_names.get(page_id, page_id))
 

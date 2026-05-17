@@ -117,6 +117,12 @@ class CalibrationState:
     output_dir : Path or None
         Directory the trainer / runner wrote into; copied to the
         user-chosen destination on Export.
+    forward_predictions : dict[int, Any] or None
+        Per-rate forward-solver results cached by Page 10
+        (:class:`ForwardPredictionsPage`).  Keyed by integer strain
+        rate (/s) and consumed by the Export page when writing the
+        MAT_224 tabulation CSVs.  ``None`` until Page 10's Compute
+        button has been pressed.
     exported_file_path : Path or None
         Set by the export helper after a successful Save.
     page_graphs : dict[str, Graph]
@@ -146,6 +152,7 @@ class CalibrationState:
     assessment: "AssessmentResult | None" = None
     uncertainty: "UncertaintyResult | None" = None
     output_dir: Path | None = None
+    forward_predictions: dict[int, Any] | None = None
 
     exported_file_path: Path | None = None
 
@@ -237,5 +244,6 @@ class CalibrationState:
         self.assessment = None
         self.uncertainty = None
         self.output_dir = None
+        self.forward_predictions = None
         self.exported_file_path = None
         self.page_graphs.pop("results", None)
