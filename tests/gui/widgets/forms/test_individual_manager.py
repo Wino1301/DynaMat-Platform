@@ -1,0 +1,375 @@
+"""Unit tests for dynamat.gui.widgets.forms.individual_manager.
+
+``IndividualManagerWidget`` is the catalog-individual editor for any
+ontology class with named individuals (User, Material, etc). Tests
+exercise:
+
+- The four URI-generation strategies of :meth:`_generate_individual_uri`
+  in priority order (``dyn:hasName`` → class-specific patterns →
+  ``rdfs:label`` → first non-empty field → timestamp fallback).
+- :meth:`_get_class_name` URI-to-local-name extraction.
+- :meth:`_get_output_path` ``config.USER_INDIVIDUALS_DIR`` join.
+- Construction populates the class selector against the real
+  session ontology.
+- The various toolbar action no-form / no-class guards open the
+  documented QMessageBox dialogs (patched here to no-ops).
+
+Validates that:
+- ``_get_class_name`` extracts the local name for full URIs
+  (``#`` fragment) and prefixed forms (``dyn:User`` → ``"User"``);
+  bare names pass through.
+- ``_generate_individual_uri`` strategy 1 (``dyn:hasName``):
+  underscore-normalises spaces and hyphens; prefers the prefixed
+  key over the full-URI key when both are present.
+- Strategy 2A (User): combines ``hasFirstName`` + ``hasLastName``
+  with no separator.
+- Strategy 2B (Material): uses ``hasMaterialCode``.
+- Strategy 3 (rdfs:label): underscore-normalises spaces / hyphens.
+- Strategy 4 (first non-empty string field): clipped to 20 chars
+  and underscore-normalised.
+- Strategy 5 (timestamp fallback): returns a class-prefixed
+  ``dyn:<Class>_YYYYMMDD_HHMMSS``-shaped URI when nothing else
+  matches.
+- ``_get_output_path`` lowercases the class name and lands under
+  ``config.USER_INDIVIDUALS_DIR``.
+- Construction populates the class selector and sets the initial
+  status text.
+- ``new_individual`` / ``load_existing_individual`` / ``save_individual``
+  guard rails open the documented popup when no class / form is
+  selected (popups patched).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+from PyQt6.QtWidgets import QMessageBox
+
+from dynamat.config import config
+from dynamat.gui.widgets.forms.individual_manager import (
+    IndividualManagerWidget,
+)
+
+
+_DYN = "https://dynamat.utep.edu/ontology#"
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture
+def silence_messagebox(monkeypatch):
+    """Patch every modal popup so guard-rail tests never block."""
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **kw: None)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **kw: None)
+
+
+@pytest.fixture
+def widget(qtbot, ontology_manager, silence_messagebox):
+    w = IndividualManagerWidget(ontology_manager)
+    qtbot.addWidget(w)
+    return w
+
+
+# ============================================================================
+# _get_class_name
+# ============================================================================
+
+class TestGetClassName:
+
+    def test_full_uri_with_fragment(self, widget):
+        assert widget._get_class_name(_DYN + "User") == "User"
+
+    def test_prefixed_form(self, widget):
+        assert widget._get_class_name("dyn:User") == "User"
+
+    def test_bare_name_passes_through(self, widget):
+        assert widget._get_class_name("User") == "User"
+
+
+# ============================================================================
+# _generate_individual_uri — strategy 1: dyn:hasName
+# ============================================================================
+
+class TestUriStrategyHasName:
+
+    def test_prefixed_has_name(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "User", {"dyn:hasName": "John Doe"},
+        )
+        assert out == "dyn:User_John_Doe"
+
+    def test_full_uri_has_name(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "User",
+            {"https://dynamat.utep.edu/ontology#hasName": "Jane Smith"},
+        )
+        assert out == "dyn:User_Jane_Smith"
+
+    def test_hyphens_normalised_to_underscores(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Material", {"dyn:hasName": "Al-6061-T6"},
+        )
+        assert out == "dyn:Material_Al_6061_T6"
+
+    def test_prefixed_form_wins_over_full_uri(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "User",
+            {
+                "dyn:hasName": "Pref",
+                "https://dynamat.utep.edu/ontology#hasName": "Full",
+            },
+        )
+        assert out == "dyn:User_Pref"
+
+    def test_empty_has_name_falls_through(self, widget):
+        # Empty hasName → falls to strategy 4 (first non-empty field)
+        out = widget._generate_individual_uri(
+            _DYN + "User",
+            {"dyn:hasName": "", "rdfs:label": "Real Label"},
+        )
+        # Strategy 3 wins (rdfs:label) — not strategy 4
+        assert out == "dyn:User_Real_Label"
+
+
+# ============================================================================
+# _generate_individual_uri — strategy 2A: User-specific (first + last)
+# ============================================================================
+
+class TestUriStrategyUser:
+
+    def test_first_last_concat_without_separator(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "User",
+            {"dyn:hasFirstName": "Erwin", "dyn:hasLastName": "Cazares"},
+        )
+        assert out == "dyn:User_ErwinCazares"
+
+    def test_full_uri_fallback_for_user_keys(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "User",
+            {
+                "https://dynamat.utep.edu/ontology#hasFirstName": "Erwin",
+                "https://dynamat.utep.edu/ontology#hasLastName": "Cazares",
+            },
+        )
+        assert out == "dyn:User_ErwinCazares"
+
+    def test_user_strategy_only_when_class_is_user(self, widget):
+        # Same form_data on a Material class → user strategy NOT used
+        out = widget._generate_individual_uri(
+            _DYN + "Material",
+            {"dyn:hasFirstName": "Erwin", "dyn:hasLastName": "Cazares"},
+        )
+        # Falls through to strategy 4 (first non-empty)
+        assert "User_" not in out
+        assert out.startswith("dyn:Material_")
+
+    def test_missing_lastname_falls_through(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "User",
+            {"dyn:hasFirstName": "Erwin"},  # no lastname
+        )
+        # Falls to strategy 4 — first non-empty string field
+        assert out == "dyn:User_Erwin"
+
+
+# ============================================================================
+# _generate_individual_uri — strategy 2B: Material-specific (hasMaterialCode)
+# ============================================================================
+
+class TestUriStrategyMaterial:
+
+    def test_material_code_prefixed(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Material", {"dyn:hasMaterialCode": "AL6061T6"},
+        )
+        assert out == "dyn:AL6061T6"
+
+    def test_material_code_full_uri(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Material",
+            {"https://dynamat.utep.edu/ontology#hasMaterialCode": "SS316"},
+        )
+        assert out == "dyn:SS316"
+
+    def test_material_code_spaces_underscored(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Material", {"dyn:hasMaterialCode": "AL 6061 T6"},
+        )
+        assert out == "dyn:AL_6061_T6"
+
+
+# ============================================================================
+# _generate_individual_uri — strategy 3: rdfs:label
+# ============================================================================
+
+class TestUriStrategyLabel:
+
+    def test_prefixed_rdfs_label(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Equipment", {"rdfs:label": "Incident Bar C350"},
+        )
+        assert out == "dyn:Equipment_Incident_Bar_C350"
+
+    def test_full_uri_rdfs_label(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Equipment",
+            {"http://www.w3.org/2000/01/rdf-schema#label": "Test Bar"},
+        )
+        assert out == "dyn:Equipment_Test_Bar"
+
+    def test_label_hyphens_normalised(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Equipment", {"rdfs:label": "Bar-A-1"},
+        )
+        assert out == "dyn:Equipment_Bar_A_1"
+
+
+# ============================================================================
+# _generate_individual_uri — strategy 4: first non-empty string field
+# ============================================================================
+
+class TestUriStrategyFirstField:
+
+    def test_uses_first_non_empty_string(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Misc",
+            {"dyn:hasFoo": "some value"},
+        )
+        # Strategy 4: clip to 20 chars, underscore-normalise
+        assert out == "dyn:Misc_some_value"
+
+    def test_clips_to_20_chars(self, widget):
+        long_value = "x" * 50
+        out = widget._generate_individual_uri(
+            _DYN + "Misc", {"dyn:hasFoo": long_value},
+        )
+        # 20 x's plus the "dyn:Misc_" prefix
+        assert out == "dyn:Misc_" + "x" * 20
+
+    def test_skips_empty_string_fields(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Misc",
+            {"dyn:hasA": "", "dyn:hasB": "real"},
+        )
+        assert out == "dyn:Misc_real"
+
+    def test_skips_whitespace_only_fields(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Misc",
+            {"dyn:hasA": "   ", "dyn:hasB": "real"},
+        )
+        assert out == "dyn:Misc_real"
+
+    def test_skips_non_string_fields(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "Misc",
+            {"dyn:hasNumeric": 42, "dyn:hasStr": "actual"},
+        )
+        assert out == "dyn:Misc_actual"
+
+
+# ============================================================================
+# _generate_individual_uri — strategy 5: timestamp fallback
+# ============================================================================
+
+class TestUriStrategyTimestamp:
+
+    def test_timestamp_when_no_other_strategy_matches(self, widget):
+        # Form data has only non-string / empty fields
+        out = widget._generate_individual_uri(
+            _DYN + "Misc",
+            {"dyn:hasNum": 42, "dyn:hasOther": ""},
+        )
+        assert out.startswith("dyn:Misc_")
+        # Strip prefix, parse as timestamp
+        suffix = out[len("dyn:Misc_"):]
+        # YYYYMMDD_HHMMSS = 15 chars
+        assert len(suffix) == 15
+        # Roughly matches the current timestamp (allow drift in seconds)
+        parsed = datetime.strptime(suffix, "%Y%m%d_%H%M%S")
+        delta = abs((datetime.now() - parsed).total_seconds())
+        assert delta < 10  # within 10 seconds
+
+    def test_empty_form_data_timestamp(self, widget):
+        out = widget._generate_individual_uri(_DYN + "Misc", {})
+        assert out.startswith("dyn:Misc_")
+
+
+# ============================================================================
+# _get_output_path
+# ============================================================================
+
+class TestGetOutputPath:
+
+    def test_returns_path_in_user_individuals_dir(self, widget):
+        path = widget._get_output_path(_DYN + "Material")
+        assert path.parent == config.USER_INDIVIDUALS_DIR
+
+    def test_class_name_lowercased(self, widget):
+        path = widget._get_output_path(_DYN + "Material")
+        assert path.name == "material_individuals.ttl"
+
+    def test_prefixed_form_input(self, widget):
+        path = widget._get_output_path("dyn:User")
+        assert path.name == "user_individuals.ttl"
+
+
+# ============================================================================
+# Construction
+# ============================================================================
+
+class TestConstruction:
+
+    def test_class_combo_populated(self, widget):
+        # Placeholder at index 0, real classes after
+        assert widget.class_combo.count() > 1
+        assert widget.class_combo.itemText(0) == "Select a class..."
+
+    def test_initial_status_text(self, widget):
+        assert "Select a class" in widget.status_label.text()
+
+    def test_initial_state_flags(self, widget):
+        assert widget.current_class_uri is None
+        assert widget.current_form_widget is None
+        assert widget.current_individual_uri is None
+        assert widget.is_edit_mode is False
+        assert widget.delete_action.isVisible() is False
+
+
+# ============================================================================
+# Guard rails
+# ============================================================================
+
+class TestGuardRails:
+
+    def test_new_individual_without_form_warns(self, widget, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            QMessageBox, "warning",
+            lambda *a, **kw: calls.append(a),
+        )
+        widget.new_individual()  # No form yet
+        assert calls  # Warning fired
+
+    def test_save_individual_without_form_warns(self, widget, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            QMessageBox, "warning",
+            lambda *a, **kw: calls.append(a),
+        )
+        widget.save_individual()
+        assert calls
+
+    def test_load_existing_without_class_warns(self, widget, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            QMessageBox, "warning",
+            lambda *a, **kw: calls.append(a),
+        )
+        widget.load_existing_individual()  # No class selected
+        assert calls
