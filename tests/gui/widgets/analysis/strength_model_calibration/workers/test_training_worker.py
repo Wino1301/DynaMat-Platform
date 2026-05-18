@@ -45,6 +45,26 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_wo
 
 
 # ============================================================================
+# Torch availability — the worker's run() imports torch at the top of its
+# try block, so every run()-driven test fundamentally needs torch to be
+# installed.  Construction-only tests don't.  CI environments without
+# torch (the cloud test runner does not bundle it today) should skip the
+# torch-dependent classes rather than fail loudly.
+# ============================================================================
+
+try:
+    import torch  # noqa: F401
+    _HAS_TORCH = True
+except ImportError:
+    _HAS_TORCH = False
+
+torch_required = pytest.mark.skipif(
+    not _HAS_TORCH,
+    reason="TrainingWorker.run() imports torch; not available in this environment",
+)
+
+
+# ============================================================================
 # Stub trainer + assessor + uncertainty + surface generator
 # ============================================================================
 
@@ -249,6 +269,7 @@ class TestConstruction:
 # run() — single seed happy path
 # ============================================================================
 
+@torch_required
 class TestRunSingleSeed:
 
     def test_finished_ok_dict_has_documented_keys(
@@ -292,6 +313,7 @@ class TestRunSingleSeed:
 # stopped_early flag
 # ============================================================================
 
+@torch_required
 class TestStoppedEarly:
 
     def test_stopped_flag_set_when_event_set(
@@ -316,6 +338,7 @@ class TestStoppedEarly:
 # run() — failure path
 # ============================================================================
 
+@torch_required
 class TestRunFailure:
 
     def test_exception_emits_finished_error(self, qtbot, tmp_path, fake_dataset, monkeypatch):
@@ -352,6 +375,7 @@ class TestRunFailure:
 # Ensemble path
 # ============================================================================
 
+@torch_required
 class TestRunEnsemble:
 
     def test_ensemble_runner_constructed_with_kwargs(
