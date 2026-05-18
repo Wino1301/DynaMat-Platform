@@ -107,8 +107,13 @@ class PulseAligner:
         fitness components.
     k_linear : float, default 0.35
         Fraction of steepest slope used to define the linear region
-        of the incident pulse.  Typical 0.25-0.40; lower values
-        narrow the region, higher values widen it.
+        of the incident pulse.  Typical 0.25-0.40.  The target
+        gradient threshold is ``k_linear * min(grad)``, so **lower
+        k_linear sets the threshold closer to zero and widens the
+        region** (the falling edge spans further from the steepest-
+        descent point before the gradient is allowed to recover);
+        **higher k_linear narrows it**.  Surfaced 2026-05-18 — prior
+        wording was inverted.
     weights : dict, optional
         Fitness component weights — keys ``'fbc'``, ``'ccc'``,
         ``'srcv'``, ``'nrmse'``.  Defaults to
@@ -197,7 +202,10 @@ class PulseAligner:
             Incident pulse (1D).
         k_linear : float
             Fraction of steepest slope used to bound the linear
-            region (typical 0.25-0.40; lower narrows, higher widens).
+            region.  Typical 0.25-0.40.  Threshold is
+            ``k_linear * min(grad)``, so **lower k widens** the
+            region and **higher k narrows** it (the inverse of the
+            pre-2026-05-18 docstring wording).
 
         Returns
         -------

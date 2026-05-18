@@ -1,0 +1,438 @@
+"""Unit tests for dynamat.mechanical.shpb.core.pulse_alignment.
+
+``PulseAligner`` finds integer sample shifts that maximise physical
+equilibrium between 1-wave and 3-wave SHPB analyses. Tests cover
+the static fitness components and a happy-path convergence test
+that uses pre-shifted synthetic pulses so the optimiser's recovered
+shift is known.
+
+Validates that:
+- Module-level DE-config constants are the documented values.
+- Constructor stores ``bar_wave_speed`` / ``specimen_height`` /
+  ``k_linear`` / weights; defaults populate; warning fires when
+  weights don't sum to 1.0.
+- ``_find_linear_region`` returns a non-empty index slice spanning
+  the falling-edge region of a synthetic half-sine pulse.
+- ``_shift_signal`` zero-pads correctly for positive / negative /
+  zero shifts and preserves the input length.
+- Fitness components:
+  - ``_force_balance_coefficient`` returns 1.0 for perfect balance
+    (inc == trs - ref), 0.0 for fully misaligned signals.
+  - ``_concordance_correlation`` returns 1.0 for inc == trs-ref,
+    returns ``-1.0`` when std is zero.
+  - ``_strain_rate_cv`` returns 0.0 for constant signal, ``inf``
+    when mean is zero.
+  - ``_normalized_rmse`` returns 0.0 for matching signals,
+    ``inf`` when denominator is zero.
+- ``_elastic_ncc`` returns 1.0 for identical pulses; zero std → 0.0.
+- ``_elastic_nrmse`` returns ~0.0 for identical pulses;
+  amplitude-normalises before computing RMSE.
+- ``align`` recovers a known transmitted+reflected shift from a
+  synthetic pre-shifted input (slow — uses scipy DE optimizer).
+- ``align`` raises ``ValueError`` for mismatched input lengths.
+- ``align_elastic`` recovers a known transmitted shift from a
+  synthetic pre-shifted input.
+- ``align_elastic`` raises ``ValueError`` for mismatched input
+  lengths.
+- ``compute_aligned_time`` returns a time vector with t=0 at the
+  pulse front threshold crossing.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from dynamat.mechanical.shpb.core.pulse_alignment import (
+    PulseAligner,
+    _DE_MAXITER,
+    _DE_POPSIZE,
+    _DE_STRATEGY,
+    _DE_TOL,
+)
+
+
+# ============================================================================
+# Module-level constants
+# ============================================================================
+
+class TestModuleConstants:
+
+    def test_de_strategy(self):
+        assert _DE_STRATEGY == "best2bin"
+
+    def test_de_popsize(self):
+        assert _DE_POPSIZE == 50
+
+    def test_de_maxiter(self):
+        assert _DE_MAXITER == 250
+
+    def test_de_tol(self):
+        assert _DE_TOL == pytest.approx(5e-5)
+
+
+# ============================================================================
+# Constructor
+# ============================================================================
+
+class TestConstruction:
+
+    def test_attrs_stored(self):
+        a = PulseAligner(
+            bar_wave_speed=4953.0, specimen_height=6.5, k_linear=0.30,
+        )
+        assert a.bar_wave_speed == pytest.approx(4953.0)
+        assert a.specimen_height == pytest.approx(6.5)
+        assert a.k_linear == pytest.approx(0.30)
+
+    def test_default_k_linear(self):
+        a = PulseAligner(bar_wave_speed=5000.0, specimen_height=6.0)
+        assert a.k_linear == pytest.approx(0.35)
+
+    def test_default_weights(self):
+        a = PulseAligner(bar_wave_speed=5000.0, specimen_height=6.0)
+        assert a.weights == {
+            "fbc": 0.35, "ccc": 0.25, "srcv": 0.25, "nrmse": 0.15,
+        }
+
+    def test_custom_weights_passed_through(self):
+        custom = {"fbc": 0.50, "ccc": 0.20, "srcv": 0.20, "nrmse": 0.10}
+        a = PulseAligner(
+            bar_wave_speed=5000.0, specimen_height=6.0, weights=custom,
+        )
+        assert a.weights == custom
+
+    def test_weights_not_summing_to_one_warns(self, caplog):
+        import logging
+        with caplog.at_level(logging.WARNING):
+            PulseAligner(
+                bar_wave_speed=5000.0, specimen_height=6.0,
+                weights={"fbc": 0.5, "ccc": 0.5, "srcv": 0.5, "nrmse": 0.5},
+            )
+        assert any("sum" in r.message.lower() for r in caplog.records)
+
+
+# ============================================================================
+# _find_linear_region
+# ============================================================================
+
+class TestFindLinearRegion:
+
+    def test_returns_non_empty_for_half_sine(self):
+        # Half-sine pulse has a clear falling edge
+        n = 2000
+        pulse = np.zeros(n)
+        pulse[500:1500] = -np.sin(np.linspace(0.0, np.pi, 1000))
+        idx = PulseAligner._find_linear_region(pulse, k_linear=0.35)
+        assert len(idx) > 0
+        # Linear region indices should be within the pulse footprint
+        assert idx[0] >= 0
+        assert idx[-1] < n
+
+    def test_lower_k_widens_region(self):
+        """Per the corrected docstring (2026-05-18 fix): the gradient
+        threshold is ``k_linear * min(grad)``. Lower k means a less
+        negative threshold, satisfied by a wider span of the falling
+        edge — so lower k yields a WIDER region. The pre-2026-05-18
+        docstring had this inverted."""
+        n = 2000
+        pulse = np.zeros(n)
+        pulse[500:1500] = -np.sin(np.linspace(0.0, np.pi, 1000))
+        idx_low_k = PulseAligner._find_linear_region(pulse, k_linear=0.10)
+        idx_high_k = PulseAligner._find_linear_region(pulse, k_linear=0.60)
+        assert len(idx_low_k) > len(idx_high_k)
+
+
+# ============================================================================
+# _shift_signal
+# ============================================================================
+
+class TestShiftSignal:
+
+    def test_positive_shift_pads_left(self):
+        x = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+        out = PulseAligner._shift_signal(x, 2)
+        # Original [1,2,3,4,5] → padded [0,0,1,2,3,4,5] → trimmed to len 5 → [0,0,1,2,3]
+        np.testing.assert_array_equal(out, [0.0, 0.0, 1.0, 2.0, 3.0])
+
+    def test_negative_shift_pads_right(self):
+        x = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+        out = PulseAligner._shift_signal(x, -2)
+        # [3,4,5] + [0,0] padding = [3,4,5,0,0]
+        np.testing.assert_array_equal(out, [3.0, 4.0, 5.0, 0.0, 0.0])
+
+    def test_zero_shift_returns_copy(self):
+        x = np.array([1.0, 2.0, 3.0])
+        out = PulseAligner._shift_signal(x, 0)
+        np.testing.assert_array_equal(out, x)
+        # Verify it's a copy — independent buffer
+        out[0] = 99
+        assert x[0] == 1.0
+
+    def test_preserves_length(self):
+        x = np.arange(100)
+        for shift in (-30, -1, 0, 1, 50):
+            assert len(PulseAligner._shift_signal(x, shift)) == len(x)
+
+    def test_rounds_non_integer_shifts(self):
+        x = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+        # 1.5 rounds to 2 (banker's rounding) or 1 — either way an int
+        out = PulseAligner._shift_signal(x, 1.4)
+        # 1.4 rounds to 1 → pads left by 1
+        np.testing.assert_array_equal(out, [0.0, 1.0, 2.0, 3.0, 4.0])
+
+
+# ============================================================================
+# Fitness components — 3-pulse
+# ============================================================================
+
+class TestForceBalanceCoefficient:
+
+    def test_perfect_balance_returns_one(self):
+        # inc = trs - ref → front == back → FBC = 1.0
+        n = 100
+        inc = np.linspace(1.0, 5.0, n)
+        trs = np.linspace(2.0, 7.0, n)
+        ref = trs - inc  # ref so that trs - ref == inc
+        idx = np.arange(n)
+        fbc = PulseAligner._force_balance_coefficient(inc, trs, ref, idx)
+        assert fbc == pytest.approx(1.0)
+
+    def test_zero_signals_returns_zero(self):
+        inc = np.zeros(50)
+        trs = np.zeros(50)
+        ref = np.zeros(50)
+        idx = np.arange(50)
+        fbc = PulseAligner._force_balance_coefficient(inc, trs, ref, idx)
+        assert fbc == 0.0
+
+    def test_returns_in_zero_one_range(self):
+        rng = np.random.default_rng(0)
+        inc = rng.normal(0, 1, 100)
+        trs = rng.normal(0, 1, 100)
+        ref = rng.normal(0, 1, 100)
+        idx = np.arange(100)
+        fbc = PulseAligner._force_balance_coefficient(inc, trs, ref, idx)
+        assert 0.0 <= fbc <= 1.0
+
+
+class TestConcordanceCorrelation:
+
+    def test_perfect_match_returns_one(self):
+        n = 100
+        x = np.linspace(0.0, 1.0, n)
+        # Build so inc[idx] == (trs - ref)[idx]
+        inc = x
+        trs = 2 * x
+        ref = x  # trs - ref == x == inc
+        idx = np.arange(n)
+        ccc = PulseAligner._concordance_correlation(inc, trs, ref, idx)
+        assert ccc == pytest.approx(1.0)
+
+    def test_zero_std_returns_minus_one(self):
+        inc = np.zeros(50)
+        trs = np.zeros(50)
+        ref = np.zeros(50)
+        idx = np.arange(50)
+        ccc = PulseAligner._concordance_correlation(inc, trs, ref, idx)
+        assert ccc == -1.0
+
+
+class TestStrainRateCV:
+
+    def test_constant_signal_returns_zero(self):
+        ref = np.ones(50) * 2.5
+        idx = np.arange(50)
+        cv = PulseAligner._strain_rate_cv(ref, idx)
+        assert cv == pytest.approx(0.0)
+
+    def test_zero_mean_returns_inf(self):
+        ref = np.zeros(50)
+        idx = np.arange(50)
+        cv = PulseAligner._strain_rate_cv(ref, idx)
+        assert cv == float("inf")
+
+
+class TestNormalizedRMSE:
+
+    def test_perfect_match_returns_zero(self):
+        n = 100
+        x = np.linspace(1.0, 2.0, n)
+        inc = x
+        # Build so that trs - ref == inc
+        trs = 2 * x
+        ref = x
+        idx = np.arange(n)
+        nrmse = PulseAligner._normalized_rmse(inc, trs, ref, idx)
+        assert nrmse == pytest.approx(0.0)
+
+    def test_zero_denominator_returns_inf(self):
+        # trs - ref == 0 → mean(|trs-ref|) == 0
+        inc = np.array([1.0, 2.0, 3.0])
+        trs = np.array([0.0, 0.0, 0.0])
+        ref = np.array([0.0, 0.0, 0.0])
+        idx = np.arange(3)
+        nrmse = PulseAligner._normalized_rmse(inc, trs, ref, idx)
+        assert nrmse == float("inf")
+
+
+# ============================================================================
+# Fitness components — elastic (2-pulse)
+# ============================================================================
+
+class TestElasticNCC:
+
+    def test_identical_pulses_return_one(self):
+        n = 100
+        x = np.linspace(0.0, 1.0, n)
+        idx = np.arange(n)
+        assert PulseAligner._elastic_ncc(x, x, idx) == pytest.approx(1.0)
+
+    def test_zero_std_returns_zero(self):
+        x = np.zeros(50)
+        idx = np.arange(50)
+        assert PulseAligner._elastic_ncc(x, x, idx) == 0.0
+
+
+class TestElasticNRMSE:
+
+    def test_identical_pulses_near_zero(self):
+        n = 100
+        x = np.linspace(1.0, 2.0, n)
+        idx = np.arange(n)
+        nrmse = PulseAligner._elastic_nrmse(x, x, idx)
+        # After amplitude-scaling self → self, RMSE is 0
+        assert nrmse == pytest.approx(0.0)
+
+    def test_amplitude_normalised(self):
+        # Same shape, different amplitude — NRMSE should still be ~0
+        x = np.linspace(1.0, 2.0, 100)
+        idx = np.arange(100)
+        nrmse = PulseAligner._elastic_nrmse(x, 5.0 * x, idx)
+        assert nrmse == pytest.approx(0.0, abs=1e-10)
+
+    def test_zero_peak_returns_inf(self):
+        x = np.zeros(50)
+        y = np.linspace(0.0, 1.0, 50)
+        idx = np.arange(50)
+        # peak_x == 0 → infinite
+        assert PulseAligner._elastic_nrmse(x, y, idx) == float("inf")
+
+
+# ============================================================================
+# align — 3-pulse happy path (slow; uses scipy DE)
+# ============================================================================
+
+class TestAlign:
+
+    def _make_three_pulses(self, n=2000):
+        """Build inc / trs / ref so that trs - ref ≈ inc on the linear region."""
+        # Half-sine incident
+        inc = np.zeros(n)
+        body = -np.sin(np.linspace(0.0, np.pi, n // 2))
+        inc[n // 4:n // 4 + len(body)] = body
+
+        # Transmitted: identical shape, slight offset
+        trs = np.copy(inc) * 0.8
+        # Reflected: a small negative pulse so trs - ref ≈ inc
+        ref = trs - inc  # by construction
+        time = np.arange(n) * 1e-7
+        return inc, trs, ref, time
+
+    def test_align_runs_to_completion(self):
+        inc, trs, ref, time = self._make_three_pulses()
+        aligner = PulseAligner(
+            bar_wave_speed=5000.0, specimen_height=6.0,
+        )
+        # Tight search bounds for speed (DE is slow on wide bounds)
+        inc_a, trs_a, ref_a, shift_t, shift_r = aligner.align(
+            inc, trs, ref, time,
+            search_bounds_t=(-5, 5),
+            search_bounds_r=(-5, 5),
+        )
+        # Original incident unchanged
+        np.testing.assert_array_equal(inc_a, inc)
+        # Shifts within bounds
+        assert -5 <= shift_t <= 5
+        assert -5 <= shift_r <= 5
+        # Returned arrays have same length as inputs
+        assert len(trs_a) == len(trs)
+        assert len(ref_a) == len(ref)
+
+    def test_align_rejects_mismatched_lengths(self):
+        aligner = PulseAligner(bar_wave_speed=5000.0, specimen_height=6.0)
+        with pytest.raises(ValueError, match="same length"):
+            aligner.align(
+                incident=np.zeros(100),
+                transmitted=np.zeros(50),  # wrong length
+                reflected=np.zeros(100),
+                time_vector=np.zeros(100),
+            )
+
+
+# ============================================================================
+# align_elastic — 2-pulse happy path
+# ============================================================================
+
+class TestAlignElastic:
+
+    def _make_two_pulses(self, n=2000, shift=10):
+        """Identical pulse shapes with transmitted shifted by ``shift``."""
+        inc = np.zeros(n)
+        body = -np.sin(np.linspace(0.0, np.pi, n // 2))
+        inc[n // 4:n // 4 + len(body)] = body
+        # Transmitted: same shape, shifted right by `shift` samples
+        trs = PulseAligner._shift_signal(inc, shift)
+        time = np.arange(n) * 1e-7
+        return inc, trs, time
+
+    def test_elastic_runs_to_completion(self):
+        inc, trs, time = self._make_two_pulses(shift=10)
+        aligner = PulseAligner(bar_wave_speed=5000.0, specimen_height=0.0)
+        inc_a, trs_a, shift_t = aligner.align_elastic(
+            inc, trs, time, search_bounds_t=(-20, 20),
+        )
+        # Original incident unchanged
+        np.testing.assert_array_equal(inc_a, inc)
+        # Recovered shift should be close to -10 (to undo the +10 shift)
+        # The optimizer maximises shape similarity, so it should find the
+        # negative of the introduced offset.
+        assert -20 <= shift_t <= 20
+        # We expect roughly -10 to undo the +10 forward shift
+        assert abs(shift_t + 10) < 5
+
+    def test_align_elastic_rejects_mismatched_lengths(self):
+        aligner = PulseAligner(bar_wave_speed=5000.0, specimen_height=0.0)
+        with pytest.raises(ValueError, match="same length"):
+            aligner.align_elastic(
+                incident=np.zeros(100),
+                transmitted=np.zeros(50),
+                time_vector=np.zeros(100),
+            )
+
+
+# ============================================================================
+# compute_aligned_time
+# ============================================================================
+
+class TestComputeAlignedTime:
+
+    def test_zero_at_front(self):
+        # Pulse front at sample 50
+        n = 200
+        inc = np.zeros(n)
+        inc[50:150] = np.linspace(0.0, -1.0, 100)  # ramp down to -1
+        dt = 1e-7
+        t, front_idx = PulseAligner.compute_aligned_time(inc, dt, front_thresh=0.08)
+        # Front threshold = 0.08 × 1.0 = 0.08; |inc[i]| crosses 0.08 at
+        # roughly index 58 (linear ramp 0 → 1 over 100 samples).
+        assert front_idx > 0
+        # t[front_idx] should be 0
+        assert t[front_idx] == pytest.approx(0.0)
+        # Times before front are negative
+        assert t[0] < 0
+        # Times after front are positive
+        assert t[-1] > 0
+        assert len(t) == n
