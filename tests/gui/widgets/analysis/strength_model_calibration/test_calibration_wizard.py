@@ -1,0 +1,389 @@
+"""Unit tests for dynamat.gui.widgets.analysis.strength_model_calibration.calibration_wizard.
+
+``CalibrationWizard`` is the QWizard composer for the 12-page
+JC-PINN calibration workflow. Tests stub each page class with a
+lightweight QWizardPage subclass so the heavyweight page UI
+constructions never run.
+
+Validates that:
+- Construction wires the ontology_manager, lazily loads a
+  ``QUDTManager`` when none is supplied (or falls back to None on
+  load failure), instantiates ``CalibrationState``.
+- Window title + style + minimum size match the documented values.
+- ``_create_pages`` registers all 12 page IDs through ``setPage``
+  in the documented constants order.
+- Each registered page receives the wizard's shared state + the
+  ontology / qudt managers + the wizard as Qt parent.
+- The 12 named page attributes are exposed on the wizard.
+- ``_on_wizard_finished`` Accepted path emits
+  ``calibration_completed`` with the exported file path when
+  present; defers the restart via ``QTimer.singleShot``;
+  Rejected path emits ``calibration_cancelled``.
+- ``_on_page_changed`` logs the documented page-name mapping
+  (smoke test — no signal contract).
+- ``reset_calibration`` opens a confirmation dialog when EITHER
+  a dataset OR a training result is present; skips the dialog
+  otherwise.
+- ``_restart_for_new_calibration`` replaces the state instance
+  and propagates the new state to every page with a ``state``
+  attr.
+- ``get_current_user`` / ``log_message`` delegate to the
+  main_window when present and fall back otherwise.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QMessageBox, QWizard, QWizardPage
+
+from dynamat.gui.widgets.analysis.strength_model_calibration import (
+    calibration_wizard as wizard_mod,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.calibration_wizard import (
+    CalibrationWizard,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+    PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
+    PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
+    PAGE_MODEL_BROWSER, PAGE_SURFACES, PAGE_OOD_SURFACES,
+    PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+    CalibrationState,
+)
+
+
+# ============================================================================
+# Stub page — minimal QWizardPage mirror of the calibration page constructor
+# ============================================================================
+
+class _StubPage(QWizardPage):
+    def __init__(self, state, ontology_manager, qudt_manager, parent):
+        super().__init__(parent)
+        self.state = state
+        self.ontology_manager = ontology_manager
+        self.qudt_manager = qudt_manager
+
+
+_PAGE_CLASS_NAMES = (
+    "DQVSetupPage", "DatasetExplorationPage", "TrainingConfigPage",
+    "EvaluationPage", "ModelAssessorPage", "ResidualOverlayPage",
+    "ModelBrowserPage", "SurfacesPage", "OODSurfacesPage",
+    "ForwardPredictionsPage", "ForwardValidationPage", "ExportPage",
+)
+
+
+@pytest.fixture
+def patch_pages(monkeypatch):
+    """Replace every imported page class with `_StubPage` on the wizard module."""
+    for name in _PAGE_CLASS_NAMES:
+        monkeypatch.setattr(wizard_mod, name, _StubPage)
+
+
+@pytest.fixture
+def wizard(qtbot, patch_pages, ontology_manager, qudt_manager):
+    w = CalibrationWizard(
+        ontology_manager=ontology_manager,
+        qudt_manager=qudt_manager,
+    )
+    qtbot.addWidget(w)
+    return w
+
+
+# ============================================================================
+# Construction
+# ============================================================================
+
+class TestConstruction:
+
+    def test_window_title(self, wizard):
+        assert wizard.windowTitle() == "JC-PINN Calibration Wizard"
+
+    def test_wizard_style(self, wizard):
+        assert wizard.wizardStyle() == QWizard.WizardStyle.ModernStyle
+
+    def test_minimum_size(self, wizard):
+        assert wizard.minimumWidth() >= 1000
+        assert wizard.minimumHeight() >= 750
+
+    def test_state_is_calibration_state(self, wizard):
+        assert isinstance(wizard.state, CalibrationState)
+
+    def test_ontology_manager_attached(self, wizard, ontology_manager):
+        assert wizard.ontology_manager is ontology_manager
+
+    def test_qudt_manager_explicit_pass_through(self, wizard, qudt_manager):
+        assert wizard.qudt_manager is qudt_manager
+
+    def test_qudt_manager_lazy_load_when_none(
+        self, qtbot, patch_pages, ontology_manager,
+    ):
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, qudt_manager=None,
+        )
+        qtbot.addWidget(w)
+        assert w.qudt_manager is not None
+
+    def test_qudt_manager_falls_back_to_none_on_load_failure(
+        self, qtbot, patch_pages, ontology_manager, monkeypatch,
+    ):
+        class _BadQUDT:
+            def __init__(self):
+                raise RuntimeError("synthetic load failure")
+
+        monkeypatch.setattr(wizard_mod, "QUDTManager", _BadQUDT)
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, qudt_manager=None,
+        )
+        qtbot.addWidget(w)
+        assert w.qudt_manager is None
+
+    def test_signals_exposed(self, wizard):
+        assert hasattr(wizard, "calibration_completed")
+        assert hasattr(wizard, "calibration_cancelled")
+
+
+# ============================================================================
+# Page registration
+# ============================================================================
+
+class TestPageRegistration:
+
+    def test_twelve_pages_registered(self, wizard):
+        ids = sorted(wizard.pageIds())
+        assert ids == list(range(12))
+
+    def test_documented_page_id_mapping(self, wizard):
+        # The 12 IDs should each land at their named attribute
+        mapping = [
+            (PAGE_DQV_SETUP, "dqv_page"),
+            (PAGE_DATASET_EXPLORATION, "exploration_page"),
+            (PAGE_TRAINING_CONFIG, "training_page"),
+            (PAGE_EVALUATION, "evaluation_page"),
+            (PAGE_MODEL_ASSESSOR, "model_assessor_page"),
+            (PAGE_RESIDUAL_OVERLAY, "residual_overlay_page"),
+            (PAGE_MODEL_BROWSER, "model_browser_page"),
+            (PAGE_SURFACES, "surfaces_page"),
+            (PAGE_OOD_SURFACES, "ood_surfaces_page"),
+            (PAGE_FORWARD_PREDICTIONS, "forward_predictions_page"),
+            (PAGE_FORWARD_VALIDATION, "forward_validation_page"),
+            (PAGE_EXPORT, "export_page"),
+        ]
+        for page_id, attr_name in mapping:
+            assert hasattr(wizard, attr_name), f"Missing attribute {attr_name}"
+            assert wizard.page(page_id) is getattr(wizard, attr_name)
+
+    def test_each_page_received_state(self, wizard):
+        for page_id in wizard.pageIds():
+            page = wizard.page(page_id)
+            assert page.state is wizard.state
+
+    def test_each_page_received_managers(
+        self, wizard, ontology_manager, qudt_manager,
+    ):
+        for page_id in wizard.pageIds():
+            page = wizard.page(page_id)
+            assert page.ontology_manager is ontology_manager
+            assert page.qudt_manager is qudt_manager
+
+
+# ============================================================================
+# _on_wizard_finished
+# ============================================================================
+
+class TestOnWizardFinished:
+
+    def test_accepted_with_exported_path_emits_completed(
+        self, wizard, qtbot, monkeypatch,
+    ):
+        monkeypatch.setattr(QTimer, "singleShot", lambda ms, fn: None)
+        wizard.state.exported_file_path = Path("/tmp/calibration.ttl")
+        with qtbot.waitSignal(wizard.calibration_completed, timeout=1000) as blocker:
+            wizard._on_wizard_finished(QWizard.DialogCode.Accepted)
+        assert blocker.args[0] == Path("/tmp/calibration.ttl")
+
+    def test_accepted_without_exported_path_no_completion_emit(
+        self, wizard, qtbot, monkeypatch,
+    ):
+        monkeypatch.setattr(QTimer, "singleShot", lambda ms, fn: None)
+        wizard.state.exported_file_path = None
+        received: list[Any] = []
+        wizard.calibration_completed.connect(lambda p: received.append(p))
+        wizard._on_wizard_finished(QWizard.DialogCode.Accepted)
+        assert received == []
+
+    def test_accepted_schedules_restart_via_qtimer(
+        self, wizard, monkeypatch,
+    ):
+        calls: list = []
+        monkeypatch.setattr(
+            QTimer, "singleShot",
+            lambda ms, fn: calls.append((ms, fn)),
+        )
+        wizard.state.exported_file_path = Path("/tmp/x.ttl")
+        wizard._on_wizard_finished(QWizard.DialogCode.Accepted)
+        assert len(calls) == 1
+        assert calls[0][0] == 0  # defer to next event-loop tick
+
+    def test_rejected_emits_cancelled(self, wizard, qtbot):
+        with qtbot.waitSignal(wizard.calibration_cancelled, timeout=1000):
+            wizard._on_wizard_finished(QWizard.DialogCode.Rejected)
+
+
+# ============================================================================
+# _on_page_changed — log smoke test (no signal contract)
+# ============================================================================
+
+class TestOnPageChanged:
+
+    def test_logs_documented_page_name(self, wizard, caplog):
+        import logging
+        with caplog.at_level(logging.INFO):
+            wizard._on_page_changed(PAGE_DATASET_EXPLORATION)
+        assert any("Dataset Exploration" in r.message for r in caplog.records)
+
+    def test_unknown_page_id_logs_id_directly(self, wizard, caplog):
+        import logging
+        with caplog.at_level(logging.INFO):
+            wizard._on_page_changed(999)  # not a known page id
+        # The fallback path uses the integer literal in the log line
+        assert any("999" in r.message for r in caplog.records)
+
+
+# ============================================================================
+# reset_calibration confirmation
+# ============================================================================
+
+class TestResetCalibration:
+
+    def test_no_state_skips_confirm(self, wizard, monkeypatch):
+        called: list = []
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **kw: (called.append("asked"), QMessageBox.StandardButton.Yes)[1],
+        )
+        # No dataset, no training_result -> no confirmation
+        wizard.reset_calibration()
+        assert called == []
+
+    def test_with_dataset_yes_proceeds(self, wizard, monkeypatch):
+        wizard.state.dataset = object()  # any truthy value
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **kw: QMessageBox.StandardButton.Yes,
+        )
+        called: list = []
+        monkeypatch.setattr(
+            wizard, "_restart_for_new_calibration",
+            lambda: called.append("restarted"),
+        )
+        wizard.reset_calibration()
+        assert called == ["restarted"]
+
+    def test_with_training_result_triggers_confirm(self, wizard, monkeypatch):
+        wizard.state.training_result = object()
+        captured: list = []
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **kw: (
+                captured.append("asked"),
+                QMessageBox.StandardButton.Yes,
+            )[1],
+        )
+        monkeypatch.setattr(
+            wizard, "_restart_for_new_calibration", lambda: None,
+        )
+        wizard.reset_calibration()
+        assert captured == ["asked"]
+
+    def test_no_aborts(self, wizard, monkeypatch):
+        wizard.state.dataset = object()
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **kw: QMessageBox.StandardButton.No,
+        )
+        called: list = []
+        monkeypatch.setattr(
+            wizard, "_restart_for_new_calibration",
+            lambda: called.append("restarted"),
+        )
+        wizard.reset_calibration()
+        assert called == []
+
+
+# ============================================================================
+# _restart_for_new_calibration
+# ============================================================================
+
+class TestRestartForNewCalibration:
+
+    def test_replaces_state_instance(self, wizard):
+        old_state = wizard.state
+        old_state.material_uri = "dyn:Old"
+        wizard._restart_for_new_calibration()
+        assert wizard.state is not old_state
+        assert isinstance(wizard.state, CalibrationState)
+        assert wizard.state.material_uri is None  # fresh state
+
+    def test_propagates_new_state_to_pages(self, wizard):
+        wizard._restart_for_new_calibration()
+        new_state = wizard.state
+        for page_id in wizard.pageIds():
+            page = wizard.page(page_id)
+            if hasattr(page, "state"):
+                assert page.state is new_state
+
+
+# ============================================================================
+# get_current_user + log_message delegation
+# ============================================================================
+
+class TestMainWindowDelegation:
+
+    def test_get_current_user_none_without_main_window(self, wizard):
+        assert wizard.get_current_user() is None
+
+    def test_get_current_user_delegates_to_main_window(
+        self, qtbot, patch_pages, ontology_manager,
+    ):
+        main = SimpleNamespace(get_current_user=lambda: "dyn:User_Erwin")
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, main_window=main,
+        )
+        qtbot.addWidget(w)
+        assert w.get_current_user() == "dyn:User_Erwin"
+
+    def test_get_current_user_none_when_method_missing(
+        self, qtbot, patch_pages, ontology_manager,
+    ):
+        main = SimpleNamespace()
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, main_window=main,
+        )
+        qtbot.addWidget(w)
+        assert w.get_current_user() is None
+
+    def test_log_message_falls_back_to_logger(self, wizard, caplog):
+        import logging
+        with caplog.at_level(logging.WARNING):
+            wizard.log_message("careful", level="warning")
+        assert any("careful" in r.message for r in caplog.records)
+
+    def test_log_message_delegates_to_main_window(
+        self, qtbot, patch_pages, ontology_manager,
+    ):
+        received: list = []
+        main = SimpleNamespace(
+            log_message=lambda msg, level: received.append((msg, level)),
+        )
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, main_window=main,
+        )
+        qtbot.addWidget(w)
+        w.log_message("delegated", level="error")
+        assert received == [("delegated", "error")]
