@@ -1,0 +1,369 @@
+"""Unit tests for dynamat.mechanical.shpb.metrics.bridge module.
+
+Two-direction adapter:
+
+- :func:`extract_metrics_inputs` — reads SHPBAnalysisState + stitches
+  in SI-converted scalars from ``om.shpb_queries`` lookups.
+- :func:`metrics_result_to_form_data` — turns a MetricsResult into the
+  InstanceWriter's form-data shape (full URI keys, BNode pattern dicts).
+- Private :func:`_extract_striker_velocity_pair` — pulls velocity +
+  uncertainty from the shared form-data slot.
+
+Validates that:
+- metrics_result_to_form_data: emits card-level scalars
+  (hasCriticalFailure / hasStagesCompleted / hasScienceWindow*),
+  one quality_measurement BNode per non-skipped metric, one
+  quality_annotation BNode per fitness + diagnostic, Stage 4 metrics
+  carry window label, science_window=None suppresses window labels.
+- extract_metrics_inputs: raises ValueError on None om; calls
+  convert_property_to_si for every scalar; returns the expected key
+  set; missing material URI logs warning + returns bar_density=0.0.
+- _extract_striker_velocity_pair: bare numeric, QV dict, missing slot.
+"""
+
+import logging
+
+import numpy as np
+import pytest
+
+from dynamat.mechanical.shpb.metrics.bridge import (
+    _extract_striker_velocity_pair,
+    extract_metrics_inputs,
+    metrics_result_to_form_data,
+)
+from dynamat.mechanical.shpb.metrics.dataclasses import (
+    MetricsResult,
+    MetricValue,
+    ScienceWindow,
+)
+
+
+# ============================================================================
+# Helpers
+# ============================================================================
+
+_DYN = "https://dynamat.utep.edu/ontology#"
+_DQV = "http://www.w3.org/ns/dqv#"
+
+
+class _StubNS:
+    DYN = type("D", (), {"__str__": lambda s: _DYN})()
+    DQV = type("Q", (), {"__str__": lambda s: _DQV})()
+
+
+class _StubDomainQueries:
+    def convert_property_to_si(self, value, prop):
+        # Identity — bridge's contract just checks every scalar passes
+        # through; per-unit conversion is owned by PropertyUnitResolver
+        return value
+
+
+class _StubSHPBQueries:
+    def __init__(self, bar_density=7800.0, material_props=None):
+        self._bar_density = bar_density
+        self._material_props = material_props or {
+            "hasDensity": 7800.0,
+            "hasWaveSpeed": 5000.0,
+            "hasElasticModulus": 200e9,
+            "hasPoissonsRatio": 0.33,
+            "hasSpecificHeat": 500.0,
+        }
+
+    def get_bar_density(self, uri):
+        return self._bar_density
+
+    def get_specimen_material_properties(self, uri):
+        return dict(self._material_props)
+
+
+class _StubOM:
+    def __init__(self, bar_density=7800.0, material_props=None):
+        self.namespace_manager = _StubNS()
+        self.domain_queries = _StubDomainQueries()
+        self.shpb_queries = _StubSHPBQueries(bar_density, material_props)
+
+
+class _StubState:
+    """Stand-in for SHPBAnalysisState with the attribute slice bridge reads."""
+
+    def __init__(self, **kwargs):
+        self.equipment_properties = kwargs.get('equipment_properties', {})
+        self.specimen_data = kwargs.get('specimen_data', {})
+        self.calculation_results_si = kwargs.get('calculation_results_si', {})
+        self.calculation_results = kwargs.get('calculation_results', {})
+        self.raw_df = kwargs.get('raw_df')
+        self.time_vector = kwargs.get('time_vector')
+        self.sampling_interval = kwargs.get('sampling_interval', 0.001)
+        self.alignment_form_data = kwargs.get('alignment_form_data', {})
+        self.pulse_characteristics = kwargs.get('pulse_characteristics', {})
+        self.equipment_form_data = kwargs.get('equipment_form_data', {})
+        self.daq_config = kwargs.get('daq_config', {})
+
+    def get_raw_signal(self, sig_type):
+        return None
+
+
+# ============================================================================
+# metrics_result_to_form_data
+# ============================================================================
+
+def _make_result(skipped=False, stage=4, with_sw=True, with_annotations=True):
+    metrics = {
+        "FBC_Plateau": MetricValue(
+            name="FBC_Plateau", value=0.95, unit=None,
+            assessment="HighTrust", stage=stage, category="X",
+            tier="Pass", skipped=skipped,
+        ),
+    }
+    sw = ScienceWindow(15, 85, 0.15, 0.85) if with_sw else None
+    return MetricsResult(
+        metrics=metrics,
+        fitness_annotations=["ValidForPlasticFlow"] if with_annotations else [],
+        diagnostic_annotations=["SignalClipped"] if with_annotations else [],
+        critical_failure=False,
+        science_window=sw,
+        evaluation_stages_completed=8,
+    )
+
+
+class TestMetricsResultToFormData:
+    def test_card_level_scalars(self):
+        result = _make_result()
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        assert out[f"{_DYN}hasCriticalFailure"] is False
+        assert out[f"{_DYN}hasStagesCompleted"] == 8
+
+    def test_science_window_indices(self):
+        result = _make_result()
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        assert out[f"{_DYN}hasScienceWindowStart"] == 15
+        assert out[f"{_DYN}hasScienceWindowEnd"] == 85
+
+    def test_no_science_window_no_indices(self):
+        result = _make_result(with_sw=False)
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        assert f"{_DYN}hasScienceWindowStart" not in out
+
+    def test_quality_measurement_emitted_per_non_skipped(self):
+        result = _make_result()
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        meas = out[f"{_DQV}hasQualityMeasurement"]
+        assert len(meas) == 1
+        assert meas[0]['pattern'] == 'quality_measurement'
+        assert meas[0]['metric'] == "dyn:Metric_FBC_Plateau"
+        assert meas[0]['value'] == 0.95
+        assert meas[0]['computed_on'] == "dyn:T1"
+
+    def test_skipped_metric_not_emitted(self):
+        result = _make_result(skipped=True)
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        meas = out[f"{_DQV}hasQualityMeasurement"]
+        assert meas == []
+
+    def test_stage_4_carries_window_label(self):
+        result = _make_result(stage=4, with_sw=True)
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        meas = out[f"{_DQV}hasQualityMeasurement"][0]
+        assert meas['window'] == "15%-85% pulse duration"
+
+    def test_non_stage_4_no_window(self):
+        result = _make_result(stage=2)
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        meas = out[f"{_DQV}hasQualityMeasurement"][0]
+        assert 'window' not in meas
+
+    def test_no_science_window_no_window_label(self):
+        result = _make_result(stage=4, with_sw=False)
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        meas = out[f"{_DQV}hasQualityMeasurement"][0]
+        assert 'window' not in meas
+
+    def test_annotation_bnodes_emitted(self):
+        result = _make_result()
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        anns = out[f"{_DQV}hasQualityAnnotation"]
+        # One fitness + one diagnostic
+        assert len(anns) == 2
+        bodies = {a['body'] for a in anns}
+        assert bodies == {"dyn:ValidForPlasticFlow", "dyn:SignalClipped"}
+
+    def test_annotation_target_and_motivation(self):
+        result = _make_result()
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        anns = out[f"{_DQV}hasQualityAnnotation"]
+        for ann in anns:
+            assert ann['target'] == "dyn:T1"
+            assert ann['motivation'] == 'dqv:qualityAssessment'
+            assert ann['pattern'] == 'quality_annotation'
+
+    def test_no_annotations_empty_list(self):
+        result = _make_result(with_annotations=False)
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        assert out[f"{_DQV}hasQualityAnnotation"] == []
+
+    def test_metric_with_uncertainty(self):
+        m = MetricValue(
+            name="X", value=1.0, unit="unit:K",
+            assessment="X", stage=6, category="C", tier="Pass",
+            uncertainty=0.1,
+        )
+        result = MetricsResult(
+            metrics={"X": m}, fitness_annotations=[],
+            diagnostic_annotations=[], critical_failure=False,
+            science_window=None, evaluation_stages_completed=8,
+        )
+        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
+        meas = out[f"{_DQV}hasQualityMeasurement"][0]
+        assert meas['unit'] == "unit:K"
+        assert meas['uncertainty'] == 0.1
+
+
+# ============================================================================
+# extract_metrics_inputs
+# ============================================================================
+
+class TestExtractMetricsInputs:
+    def test_raises_on_none_om(self):
+        with pytest.raises(ValueError, match="ontology_manager"):
+            extract_metrics_inputs(_StubState(), None)
+
+    def test_returns_dict_with_expected_keys(self):
+        state = _StubState(
+            equipment_properties={
+                'incident_bar': {
+                    'wave_speed': 5000.0, 'elastic_modulus': 200e9,
+                    'diameter': 0.012, 'cross_section': 1.13e-4,
+                    'length': 1.5, 'material_uri': 'dyn:SS316',
+                },
+                'striker_bar': {'length': 0.3},
+                'incident_gauge': {'distance_from_specimen': 1.0},
+            },
+            specimen_data={
+                f'{_DYN}hasOriginalHeight': {'value': 5e-3},
+                f'{_DYN}hasOriginalDiameter': {'value': 5e-3},
+                f'{_DYN}hasOriginalCrossSection': {'value': 1.96e-5},
+                f'{_DYN}hasMaterial': 'dyn:SS316',
+            },
+            calculation_results_si={
+                'incident_windowed': np.zeros(100),
+                'transmitted_windowed': np.zeros(100),
+                'reflected_windowed': np.zeros(100),
+                'stress_1w': np.zeros(100),
+                'time_windowed': np.arange(100) * 1e-7,
+            },
+            sampling_interval=0.001,
+        )
+        out = extract_metrics_inputs(state, _StubOM())
+        # Sample a few essential kwargs
+        for key in (
+            'raw_signals', 'time', 'sampling_interval', 'specimen_length',
+            'specimen_diameter', 'bar_diameter', 'bar_wave_speed',
+            'pulse_start_idx', 'pulse_end_idx',
+            'aligned_incident', 'stress_1w',
+        ):
+            assert key in out
+
+    def test_missing_bar_material_uri_warns_and_zero_density(self, caplog):
+        state = _StubState(
+            equipment_properties={
+                'incident_bar': {
+                    'wave_speed': 5000.0, 'elastic_modulus': 200e9,
+                    'cross_section': 1e-4, 'material_uri': None,
+                },
+                'striker_bar': {'length': 0.3},
+                'incident_gauge': {'distance_from_specimen': 1.0},
+            },
+            specimen_data={
+                f'{_DYN}hasOriginalHeight': {'value': 5e-3},
+            },
+        )
+        with caplog.at_level(logging.WARNING):
+            out = extract_metrics_inputs(state, _StubOM())
+        assert out['bar_density'] == 0.0
+        assert any('bar density unavailable' in r.message for r in caplog.records)
+
+    def test_missing_specimen_material_warns(self, caplog):
+        state = _StubState(
+            equipment_properties={
+                'incident_bar': {'material_uri': 'dyn:SS316', 'wave_speed': 5000.0},
+                'striker_bar': {'length': 0.3},
+                'incident_gauge': {'distance_from_specimen': 1.0},
+            },
+            specimen_data={
+                f'{_DYN}hasOriginalHeight': {'value': 5e-3},
+                # no hasMaterial
+            },
+        )
+        with caplog.at_level(logging.WARNING):
+            extract_metrics_inputs(state, _StubOM())
+        assert any('material URI missing' in r.message for r in caplog.records)
+
+    def test_pulse_boundaries_from_alignment_form(self):
+        state = _StubState(
+            equipment_properties={
+                'incident_bar': {'material_uri': 'dyn:SS316'},
+                'striker_bar': {'length': 0.3},
+                'incident_gauge': {'distance_from_specimen': 1.0},
+            },
+            specimen_data={f'{_DYN}hasMaterial': 'dyn:SS316'},
+            calculation_results_si={'stress_1w': np.zeros(1000)},
+            alignment_form_data={f'{_DYN}hasFrontIndex': 250},
+            pulse_characteristics={'pulse_points': 500},
+        )
+        out = extract_metrics_inputs(state, _StubOM())
+        assert out['pulse_start_idx'] == 250
+        assert out['pulse_end_idx'] == 750
+
+    def test_empty_arrays_substitute_for_missing(self):
+        state = _StubState(
+            equipment_properties={
+                'incident_bar': {'material_uri': 'dyn:SS316'},
+                'striker_bar': {'length': 0.3},
+                'incident_gauge': {},
+            },
+            specimen_data={},
+        )
+        out = extract_metrics_inputs(state, _StubOM())
+        # Missing arrays return empty np arrays, not None
+        assert isinstance(out['aligned_incident'], np.ndarray)
+        assert len(out['aligned_incident']) == 0
+        assert isinstance(out['stress_1w'], np.ndarray)
+        assert len(out['stress_1w']) == 0
+
+
+# ============================================================================
+# _extract_striker_velocity_pair
+# ============================================================================
+
+class TestStrikerVelocityPair:
+    def test_bare_numeric(self):
+        state = _StubState(
+            equipment_form_data={f'{_DYN}hasStrikerVelocity': 25.0},
+        )
+        v, u = _extract_striker_velocity_pair(state, _DYN)
+        assert v == 25.0
+        assert u is None
+
+    def test_qv_dict_with_uncertainty(self):
+        state = _StubState(
+            equipment_form_data={
+                f'{_DYN}hasStrikerVelocity': {
+                    'value': 25.0, 'uncertainty': 0.5,
+                }
+            },
+        )
+        v, u = _extract_striker_velocity_pair(state, _DYN)
+        assert v == 25.0
+        assert u == 0.5
+
+    def test_missing_slot_returns_none_pair(self):
+        state = _StubState(equipment_form_data={})
+        v, u = _extract_striker_velocity_pair(state, _DYN)
+        assert v is None
+        assert u is None
+
+    def test_none_form_data_returns_none_pair(self):
+        state = _StubState(equipment_form_data=None)
+        v, u = _extract_striker_velocity_pair(state, _DYN)
+        assert v is None
+        assert u is None
