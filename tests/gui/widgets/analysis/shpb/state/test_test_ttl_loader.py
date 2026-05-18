@@ -1,0 +1,306 @@
+"""Unit tests for dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader.
+
+``TestTTLLoader`` rebuilds an :class:`SHPBAnalysisState` from a
+previously-exported SHPB test TTL. Tests load the golden
+``DYNML-SS316-0040`` fixture and assert the loader populates the
+documented state fields.
+
+Validates that:
+- :meth:`load` returns ``True`` for the golden fixture, ``False``
+  for a missing path; both paths leave the state object usable.
+- After a successful load, ``state.test_id`` matches the
+  ``dyn:hasTestID`` literal in the TTL.
+- ``state.raw_df`` is populated from the linked AnalysisFile path,
+  with ``state.csv_file_path`` and ``state.total_samples`` set
+  accordingly.
+- ``state.column_mapping`` carries the documented signal keys
+  (``"time"``, ``"incident"``, ``"transmitted"``).
+- ``state.sampling_interval`` is normalised to microseconds via
+  the QUDT converter.
+- ``state._loaded_from_previous`` flips to ``True`` on success.
+- ``state.equipment_form_data`` excludes sub-instance link
+  predicates (``dyn:hasPulseDetectionParams`` etc.).
+- ``state.tukey_form_data`` carries ``dyn:hasTukeyAlpha`` when the
+  TTL has it.
+- Helper extractors (``_is_quantity_value``,
+  ``_extract_quantity_value``, ``_is_quality_measurement``)
+  classify BNodes by their rdf:type triples.
+- ``_python_value`` converts each documented RDF term shape:
+  Literal → Python scalar, QuantityValue BNode → measurement dict,
+  URIRef → string.
+- ``_get_literal`` returns the Python value for plain literals and
+  the numeric value for QuantityValue BNodes.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.namespace import RDF
+
+from dynamat.gui.widgets.analysis.shpb.state.analysis_state import (
+    SHPBAnalysisState,
+)
+from dynamat.gui.widgets.analysis.shpb.state.test_ttl_loader import (
+    TestTTLLoader,
+)
+
+
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
+QUDT_NS = Namespace("http://qudt.org/schema/qudt/")
+UNIT = Namespace("http://qudt.org/vocab/unit/")
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture
+def loader(qudt_manager) -> TestTTLLoader:
+    return TestTTLLoader(qudt_manager=qudt_manager)
+
+
+@pytest.fixture
+def loader_no_qudt() -> TestTTLLoader:
+    return TestTTLLoader(qudt_manager=None)
+
+
+@pytest.fixture
+def loaded_state(loader, ss316_0040_test_ttl) -> SHPBAnalysisState:
+    state = SHPBAnalysisState()
+    success = loader.load(ss316_0040_test_ttl, state)
+    assert success is True, "Golden fixture must load cleanly"
+    return state
+
+
+# ============================================================================
+# load() — happy + missing-file paths
+# ============================================================================
+
+class TestLoadEntryPoint:
+
+    def test_returns_true_on_golden_fixture(self, loader, ss316_0040_test_ttl):
+        state = SHPBAnalysisState()
+        assert loader.load(ss316_0040_test_ttl, state) is True
+
+    def test_sets_loaded_from_previous(self, loaded_state):
+        assert loaded_state._loaded_from_previous is True
+
+    def test_missing_file_returns_false(self, loader, tmp_path):
+        state = SHPBAnalysisState()
+        assert loader.load(tmp_path / "missing.ttl", state) is False
+        # State stays at defaults — loader's failure must not leak.
+        assert state._loaded_from_previous is False
+
+
+# ============================================================================
+# Test ID + raw data extraction
+# ============================================================================
+
+class TestTestIdAndRawData:
+
+    def test_test_id_populated(self, loaded_state):
+        # The fixture's hasTestID literal is "DYNML_SS316_0040_SHPBTest"
+        assert loaded_state.test_id == "DYNML_SS316_0040_SHPBTest"
+
+    def test_raw_df_loaded(self, loaded_state):
+        assert loaded_state.raw_df is not None
+        assert not loaded_state.raw_df.empty
+
+    def test_csv_file_path_set(self, loaded_state):
+        assert loaded_state.csv_file_path is not None
+        assert loaded_state.csv_file_path.exists()
+
+    def test_total_samples_matches_dataframe(self, loaded_state):
+        assert loaded_state.total_samples == len(loaded_state.raw_df)
+
+    def test_column_mapping_carries_three_signal_keys(self, loaded_state):
+        # The fixture has Time / IncidentPulse / TransmittedPulse RawSignal nodes
+        assert "time" in loaded_state.column_mapping
+        assert "incident" in loaded_state.column_mapping
+        assert "transmitted" in loaded_state.column_mapping
+
+    def test_sampling_interval_in_microseconds(self, loaded_state):
+        # Loader converts to μs via QUDTConverter
+        assert loaded_state.sampling_interval is not None
+        # SHPB sampling is typically sub-millisecond — sanity check the
+        # converted value is in the expected μs ballpark.
+        assert 0 < loaded_state.sampling_interval < 1000
+
+
+# ============================================================================
+# Equipment / Tukey / Export form data
+# ============================================================================
+
+class TestEquipmentFormData:
+
+    def test_equipment_form_data_populated(self, loaded_state):
+        assert loaded_state.equipment_form_data is not None
+        assert len(loaded_state.equipment_form_data) > 0
+
+    def test_equipment_excludes_sub_instance_links(self, loaded_state):
+        # hasPulseDetectionParams / hasAlignmentParams / hasScienceTrustCard
+        # are sub-instance links and must NOT appear in equipment_form_data.
+        excluded = {
+            "https://dynamat.utep.edu/ontology#hasPulseDetectionParams",
+            "https://dynamat.utep.edu/ontology#hasAlignmentParams",
+            "https://dynamat.utep.edu/ontology#hasScienceTrustCard",
+            "https://dynamat.utep.edu/ontology#hasDataSeries",
+            "https://dynamat.utep.edu/ontology#performedOn",
+        }
+        for key in excluded:
+            assert key not in loaded_state.equipment_form_data, (
+                f"Sub-instance link {key} leaked into equipment_form_data"
+            )
+
+
+class TestTukeyFormData:
+
+    def test_tukey_alpha_extracted(self, loaded_state):
+        # Fixture has dyn:hasTukeyAlpha 5.8e-01
+        assert loaded_state.tukey_form_data is not None
+        alpha = loaded_state.tukey_form_data.get(
+            "https://dynamat.utep.edu/ontology#hasTukeyAlpha"
+        )
+        assert alpha == pytest.approx(0.58)
+
+
+# ============================================================================
+# Helper extractors — synthetic graph fixtures
+# ============================================================================
+
+@pytest.fixture
+def synthetic_graph():
+    """Hand-built graph with one QuantityValue BNode and one QualityMeasurement
+    BNode, used to exercise the helper extractors directly."""
+    g = Graph()
+    g.bind("qudt", QUDT_NS)
+    g.bind("dyn", DYN)
+
+    qv = BNode()
+    g.add((qv, RDF.type, QUDT_NS.QuantityValue))
+    g.add((qv, QUDT_NS.numericValue, Literal(6.34)))
+    g.add((qv, QUDT_NS.unit, UNIT.MilliM))
+    g.add((qv, QUDT_NS.hasQuantityKind, Namespace(
+        "http://qudt.org/vocab/quantitykind/"
+    ).Length))
+    g.add((qv, QUDT_NS.standardUncertainty, Literal(0.05)))
+
+    dqv_metric = BNode()
+    DQV = Namespace("http://www.w3.org/ns/dqv#")
+    g.add((dqv_metric, RDF.type, DQV.QualityMeasurement))
+    g.add((dqv_metric, DQV.isMeasurementOf, DYN.SomeMetric))
+    g.add((dqv_metric, DQV.value, Literal(0.85)))
+
+    return g, qv, dqv_metric
+
+
+class TestHelperExtractors:
+
+    def test_is_quantity_value_true(self, loader_no_qudt, synthetic_graph):
+        g, qv, _ = synthetic_graph
+        loader_no_qudt._graph = g
+        assert loader_no_qudt._is_quantity_value(qv) is True
+
+    def test_is_quantity_value_false_for_uriref(self, loader_no_qudt, synthetic_graph):
+        g, _, _ = synthetic_graph
+        loader_no_qudt._graph = g
+        assert loader_no_qudt._is_quantity_value(URIRef("http://x/y")) is False
+
+    def test_is_quantity_value_false_for_unrelated_bnode(self, loader_no_qudt, synthetic_graph):
+        g, _, _ = synthetic_graph
+        loader_no_qudt._graph = g
+        # A BNode that has no rdf:type qudt:QuantityValue triple
+        assert loader_no_qudt._is_quantity_value(BNode()) is False
+
+    def test_extract_quantity_value_full(self, loader_no_qudt, synthetic_graph):
+        g, qv, _ = synthetic_graph
+        loader_no_qudt._graph = g
+        out = loader_no_qudt._extract_quantity_value(qv)
+        assert out["value"] == pytest.approx(6.34)
+        assert out["unit"] == "http://qudt.org/vocab/unit/MilliM"
+        assert out["reference_unit"] == "http://qudt.org/vocab/unit/MilliM"
+        assert out["quantity_kind"] == "http://qudt.org/vocab/quantitykind/Length"
+        assert out["uncertainty"] == pytest.approx(0.05)
+
+    def test_is_quality_measurement_true(self, loader_no_qudt, synthetic_graph):
+        g, _, dqv = synthetic_graph
+        loader_no_qudt._graph = g
+        assert loader_no_qudt._is_quality_measurement(dqv) is True
+
+    def test_extract_quality_measurement(self, loader_no_qudt, synthetic_graph):
+        g, _, dqv = synthetic_graph
+        loader_no_qudt._graph = g
+        out = loader_no_qudt._extract_quality_measurement(dqv)
+        assert out["pattern"] == "quality_measurement"
+        assert out["metric"] == "https://dynamat.utep.edu/ontology#SomeMetric"
+        assert out["value"] == pytest.approx(0.85)
+
+
+# ============================================================================
+# _python_value dispatch
+# ============================================================================
+
+class TestPythonValueDispatch:
+
+    def test_literal_to_scalar(self, loader_no_qudt):
+        loader_no_qudt._graph = Graph()
+        assert loader_no_qudt._python_value(Literal(3.14)) == pytest.approx(3.14)
+
+    def test_literal_string(self, loader_no_qudt):
+        loader_no_qudt._graph = Graph()
+        assert loader_no_qudt._python_value(Literal("hello")) == "hello"
+
+    def test_uriref_to_str(self, loader_no_qudt):
+        loader_no_qudt._graph = Graph()
+        out = loader_no_qudt._python_value(URIRef("https://example/X"))
+        assert out == "https://example/X"
+
+    def test_quantity_value_bnode_to_dict(self, loader_no_qudt, synthetic_graph):
+        g, qv, _ = synthetic_graph
+        loader_no_qudt._graph = g
+        out = loader_no_qudt._python_value(qv)
+        assert isinstance(out, dict)
+        assert out["value"] == pytest.approx(6.34)
+
+    def test_quality_measurement_bnode_to_dict(self, loader_no_qudt, synthetic_graph):
+        g, _, dqv = synthetic_graph
+        loader_no_qudt._graph = g
+        out = loader_no_qudt._python_value(dqv)
+        assert isinstance(out, dict)
+        assert out["pattern"] == "quality_measurement"
+
+
+# ============================================================================
+# _get_literal — pulls through QV BNode
+# ============================================================================
+
+class TestGetLiteral:
+
+    def test_plain_literal_returns_python_value(self, loader_no_qudt):
+        g = Graph()
+        subj = URIRef("http://x/s")
+        pred = URIRef("http://x/p")
+        g.add((subj, pred, Literal(42)))
+        loader_no_qudt._graph = g
+        assert loader_no_qudt._get_literal(subj, pred) == 42
+
+    def test_quantity_value_bnode_returns_numeric(self, loader_no_qudt):
+        g = Graph()
+        subj = URIRef("http://x/s")
+        pred = URIRef("http://x/p")
+        qv = BNode()
+        g.add((subj, pred, qv))
+        g.add((qv, RDF.type, QUDT_NS.QuantityValue))
+        g.add((qv, QUDT_NS.numericValue, Literal(99.9)))
+        loader_no_qudt._graph = g
+        assert loader_no_qudt._get_literal(subj, pred) == pytest.approx(99.9)
+
+    def test_missing_predicate_returns_none(self, loader_no_qudt):
+        g = Graph()
+        loader_no_qudt._graph = g
+        assert loader_no_qudt._get_literal(
+            URIRef("http://x/s"), URIRef("http://x/p"),
+        ) is None

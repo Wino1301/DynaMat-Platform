@@ -79,6 +79,17 @@ _SERIES_TYPE_TO_KEY = {
 class TestTTLLoader:
     """Parses a test TTL file and populates SHPBAnalysisState fields."""
 
+    # Opt out of pytest's collection by class-name pattern.  The `Test*`
+    # prefix is meaningful here (the class loads SHPB *Test* TTLs, not
+    # Python test classes), but pytest's default `python_classes = Test*`
+    # tried to collect it as a test class and emitted a
+    # `PytestCollectionWarning: cannot collect test class because it has
+    # an __init__ constructor` on every test run.  This is the official
+    # pytest opt-out for the situation; see
+    # https://docs.pytest.org/en/stable/example/pythoncollection.html
+    # Surfaced 2026-05-18 while writing the test_ttl_loader test pass.
+    __test__ = False
+
     def __init__(self, qudt_manager=None):
         """Args:
             qudt_manager: Optional QUDTManager for ontology-driven unit
