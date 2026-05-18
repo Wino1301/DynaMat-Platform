@@ -1,0 +1,424 @@
+"""Unit tests for dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker.
+
+``TrainingWorker`` is a :class:`QThread` that wraps JCPINNTrainer
+(single seed) or EnsembleRunner (multi-seed). Tests invoke
+``run()`` synchronously and patch the heavy training backend so no
+real model trains.
+
+Validates that:
+- Construction wires every documented attribute (dataset,
+  training_config, output_dir as Path, ensemble_enabled,
+  ensemble_size, _om).
+- ``stop_requested`` is initialised to a fresh
+  ``threading.Event`` (not the global default + not shared
+  across instances).
+- ``active_csv_path`` starts ``None``.
+- The three documented signals (``seed_started``,
+  ``finished_ok``, ``finished_error``) are exposed.
+- ``run()`` failure path (any exception, including
+  ``ImportError``) is caught, formatted as a traceback, and
+  emitted via ``finished_error``. The worker never raises into
+  the Qt event loop.
+- Single-seed run emits ``seed_started(1, 1)`` exactly once.
+- Single-seed happy path emits ``finished_ok`` with a dict
+  carrying the five documented keys (``training_result``,
+  ``assessment``, ``uncertainty``, ``output_dir``,
+  ``stopped_early``).
+- ``stopped_early`` flag mirrors the ``stop_requested`` event
+  state when it is set during the run.
+- Ensemble path constructs the runner with the documented
+  callbacks.
+"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker import (
+    TrainingWorker,
+)
+
+
+# ============================================================================
+# Stub trainer + assessor + uncertainty + surface generator
+# ============================================================================
+
+class _StubLogger:
+    def __init__(self, logs_dir: Path):
+        self.logs_dir = logs_dir
+
+
+class _StubTrainer:
+    """Replaces JCPINNTrainer — captures construction args, returns a fixed result."""
+
+    def __init__(self, dataset, config, output_dir, device, stop_event=None):
+        self.dataset = dataset
+        self.config = config
+        self.output_dir = output_dir
+        self.device = device
+        self.stop_event = stop_event
+        # The worker reads logger.logs_dir to compute active_csv_path
+        self.logger = _StubLogger(Path(output_dir) / "logs")
+
+    def train(self):
+        return SimpleNamespace(
+            network=SimpleNamespace(),
+            jc_layer=SimpleNamespace(),
+            jc_params={"A": 350.0},
+        )
+
+
+class _StubAssessor:
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+
+    def assess(self):
+        return SimpleNamespace(score=0.95)
+
+
+class _StubHessian:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def compute(self, *args, **kwargs):
+        return SimpleNamespace(standard_errors={"A": 5.0})
+
+
+class _StubSurfaceGenerator:
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def generate_all(self, **kwargs):
+        return None
+
+
+class _StubEnsembleConfig:
+    def __init__(self, n_seeds, training_config):
+        self.n_seeds = n_seeds
+        self.training_config = training_config
+
+
+class _StubEnsembleRunner:
+    """Captures construction args, returns a fixed ensemble result."""
+
+    instances: list["_StubEnsembleRunner"] = []
+
+    def __init__(self, dataset, config, output_dir, ontology_manager=None,
+                 device=None, stop_event=None, on_seed_start=None):
+        self.dataset = dataset
+        self.config = config
+        self.output_dir = output_dir
+        self.ontology_manager = ontology_manager
+        self.device = device
+        self.stop_event = stop_event
+        self.on_seed_start = on_seed_start
+        _StubEnsembleRunner.instances.append(self)
+
+    def run(self):
+        # Trigger the seed_start callback once to verify wiring
+        if self.on_seed_start:
+            self.on_seed_start(1, self.config.n_seeds, Path("/tmp/seed1.csv"))
+        return SimpleNamespace(consensus_params={"A": 350.0})
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture(autouse=True)
+def reset_ensemble_stub():
+    _StubEnsembleRunner.instances.clear()
+    yield
+    _StubEnsembleRunner.instances.clear()
+
+
+@pytest.fixture
+def patch_single_seed_stack(monkeypatch):
+    """Install single-seed stubs in the JC_PINN facade."""
+    import dynamat.models.JC_PINN as jcp
+    monkeypatch.setattr(jcp, "JCPINNTrainer", _StubTrainer, raising=False)
+    monkeypatch.setattr(jcp, "ModelAssessor", _StubAssessor, raising=False)
+    monkeypatch.setattr(jcp, "HessianUncertainty", _StubHessian, raising=False)
+    monkeypatch.setattr(jcp, "SurfaceGenerator", _StubSurfaceGenerator, raising=False)
+
+
+@pytest.fixture
+def patch_ensemble_stack(monkeypatch):
+    import dynamat.models.JC_PINN as jcp
+    monkeypatch.setattr(jcp, "EnsembleConfig", _StubEnsembleConfig, raising=False)
+    monkeypatch.setattr(jcp, "EnsembleRunner", _StubEnsembleRunner, raising=False)
+
+
+@pytest.fixture
+def fake_dataset():
+    """Minimal dataset with one test — enough for the assessor + hessian path."""
+    import numpy as np
+    test = SimpleNamespace(
+        strain=np.array([0.01, 0.02, 0.03]),
+        strain_rate=np.array([1000.0, 1000.0, 1000.0]),
+        T_star=np.array([0.0, 0.0, 0.0]),
+        stress=np.array([100.0, 200.0, 300.0]),
+        w_point=np.array([1.0, 1.0, 1.0]),
+    )
+    return SimpleNamespace(tests=[test], elastic_modulus=200_000.0)
+
+
+@pytest.fixture
+def worker(qtbot, tmp_path, fake_dataset):
+    config = SimpleNamespace(sigmoid_corridor=None)
+    w = TrainingWorker(
+        dataset=fake_dataset,
+        training_config=config,
+        output_dir=tmp_path / "out",
+        ensemble_enabled=False,
+        ensemble_size=5,
+        ontology_manager="OM_SENTINEL",
+    )
+    yield w
+    if w.isRunning():
+        w.quit()
+        w.wait()
+
+
+# ============================================================================
+# Construction
+# ============================================================================
+
+class TestConstruction:
+
+    def test_attrs_wired(self, worker, fake_dataset, tmp_path):
+        assert worker.dataset is fake_dataset
+        assert worker.output_dir == tmp_path / "out"
+        assert isinstance(worker.output_dir, Path)
+        assert worker.ensemble_enabled is False
+        assert worker.ensemble_size == 5
+        assert worker._om == "OM_SENTINEL"
+
+    def test_output_dir_coerced_to_path(self, qtbot, fake_dataset):
+        w = TrainingWorker(
+            dataset=fake_dataset,
+            training_config=SimpleNamespace(),
+            output_dir="/tmp/string_path",  # plain str
+        )
+        try:
+            assert isinstance(w.output_dir, Path)
+            assert w.output_dir == Path("/tmp/string_path")
+        finally:
+            if w.isRunning():
+                w.quit()
+                w.wait()
+
+    def test_stop_requested_is_fresh_event(self, worker):
+        assert isinstance(worker.stop_requested, threading.Event)
+        assert worker.stop_requested.is_set() is False
+
+    def test_stop_events_independent_per_instance(self, qtbot, fake_dataset, tmp_path):
+        w1 = TrainingWorker(
+            dataset=fake_dataset, training_config=SimpleNamespace(),
+            output_dir=tmp_path,
+        )
+        w2 = TrainingWorker(
+            dataset=fake_dataset, training_config=SimpleNamespace(),
+            output_dir=tmp_path,
+        )
+        try:
+            w1.stop_requested.set()
+            assert w2.stop_requested.is_set() is False
+        finally:
+            for w in (w1, w2):
+                if w.isRunning():
+                    w.quit()
+                    w.wait()
+
+    def test_active_csv_path_starts_none(self, worker):
+        assert worker.active_csv_path is None
+
+    def test_signals_exposed(self, worker):
+        assert hasattr(worker, "seed_started")
+        assert hasattr(worker, "finished_ok")
+        assert hasattr(worker, "finished_error")
+
+
+# ============================================================================
+# run() — single seed happy path
+# ============================================================================
+
+class TestRunSingleSeed:
+
+    def test_finished_ok_dict_has_documented_keys(
+        self, worker, patch_single_seed_stack, qtbot,
+    ):
+        with qtbot.waitSignal(worker.finished_ok, timeout=2000) as blocker:
+            worker.run()
+        result = blocker.args[0]
+        assert isinstance(result, dict)
+        assert set(result.keys()) >= {
+            "training_result", "assessment", "uncertainty",
+            "output_dir", "stopped_early",
+        }
+
+    def test_assessment_and_uncertainty_populated(
+        self, worker, patch_single_seed_stack, qtbot,
+    ):
+        with qtbot.waitSignal(worker.finished_ok, timeout=2000) as blocker:
+            worker.run()
+        result = blocker.args[0]
+        assert result["assessment"] is not None
+        assert result["uncertainty"] is not None
+
+    def test_seed_started_emitted_once_for_single(
+        self, worker, patch_single_seed_stack, qtbot,
+    ):
+        received: list[tuple] = []
+        worker.seed_started.connect(lambda i, n: received.append((i, n)))
+        worker.run()
+        assert received == [(1, 1)]
+
+    def test_active_csv_path_set_during_run(
+        self, worker, patch_single_seed_stack, qtbot, tmp_path,
+    ):
+        worker.run()
+        assert worker.active_csv_path is not None
+        assert worker.active_csv_path.name == "epoch_metrics.csv"
+
+
+# ============================================================================
+# stopped_early flag
+# ============================================================================
+
+class TestStoppedEarly:
+
+    def test_stopped_flag_set_when_event_set(
+        self, worker, patch_single_seed_stack, qtbot,
+    ):
+        # Pre-set the stop event so the post-train check fires.
+        worker.stop_requested.set()
+        with qtbot.waitSignal(worker.finished_ok, timeout=2000) as blocker:
+            worker.run()
+        result = blocker.args[0]
+        assert result["stopped_early"] is True
+
+    def test_stopped_flag_false_when_event_not_set(
+        self, worker, patch_single_seed_stack, qtbot,
+    ):
+        with qtbot.waitSignal(worker.finished_ok, timeout=2000) as blocker:
+            worker.run()
+        assert blocker.args[0]["stopped_early"] is False
+
+
+# ============================================================================
+# run() — failure path
+# ============================================================================
+
+class TestRunFailure:
+
+    def test_exception_emits_finished_error(self, qtbot, tmp_path, fake_dataset, monkeypatch):
+        # Patch JCPINNTrainer to raise immediately
+        import dynamat.models.JC_PINN as jcp
+
+        class _RaisingTrainer:
+            def __init__(self, *a, **kw):
+                raise RuntimeError("boom")
+
+        monkeypatch.setattr(jcp, "JCPINNTrainer", _RaisingTrainer, raising=False)
+        monkeypatch.setattr(jcp, "ModelAssessor", _StubAssessor, raising=False)
+        monkeypatch.setattr(jcp, "HessianUncertainty", _StubHessian, raising=False)
+        monkeypatch.setattr(jcp, "SurfaceGenerator", _StubSurfaceGenerator, raising=False)
+
+        w = TrainingWorker(
+            dataset=fake_dataset,
+            training_config=SimpleNamespace(),
+            output_dir=tmp_path,
+        )
+        try:
+            with qtbot.waitSignal(w.finished_error, timeout=2000) as blocker:
+                w.run()
+            trace = blocker.args[0]
+            assert "RuntimeError" in trace
+            assert "boom" in trace
+        finally:
+            if w.isRunning():
+                w.quit()
+                w.wait()
+
+
+# ============================================================================
+# Ensemble path
+# ============================================================================
+
+class TestRunEnsemble:
+
+    def test_ensemble_runner_constructed_with_kwargs(
+        self, qtbot, tmp_path, fake_dataset, patch_ensemble_stack,
+    ):
+        w = TrainingWorker(
+            dataset=fake_dataset,
+            training_config=SimpleNamespace(),
+            output_dir=tmp_path,
+            ensemble_enabled=True,
+            ensemble_size=3,
+            ontology_manager="OM_SENTINEL",
+        )
+        try:
+            with qtbot.waitSignal(w.finished_ok, timeout=2000):
+                w.run()
+            assert len(_StubEnsembleRunner.instances) == 1
+            runner = _StubEnsembleRunner.instances[0]
+            assert runner.config.n_seeds == 3
+            assert runner.ontology_manager == "OM_SENTINEL"
+            assert runner.stop_event is w.stop_requested
+            assert runner.on_seed_start is not None
+        finally:
+            if w.isRunning():
+                w.quit()
+                w.wait()
+
+    def test_ensemble_emits_seed_started(
+        self, qtbot, tmp_path, fake_dataset, patch_ensemble_stack,
+    ):
+        w = TrainingWorker(
+            dataset=fake_dataset,
+            training_config=SimpleNamespace(),
+            output_dir=tmp_path,
+            ensemble_enabled=True,
+            ensemble_size=3,
+        )
+        try:
+            received: list[tuple] = []
+            w.seed_started.connect(lambda i, n: received.append((i, n)))
+            w.run()
+            # The stub triggers the callback once for seed 1
+            assert received == [(1, 3)]
+        finally:
+            if w.isRunning():
+                w.quit()
+                w.wait()
+
+    def test_ensemble_finished_ok_assessment_and_uncertainty_none(
+        self, qtbot, tmp_path, fake_dataset, patch_ensemble_stack,
+    ):
+        # Ensemble runner aggregates internally — worker forwards None
+        # for assessment + uncertainty.
+        w = TrainingWorker(
+            dataset=fake_dataset,
+            training_config=SimpleNamespace(),
+            output_dir=tmp_path,
+            ensemble_enabled=True,
+            ensemble_size=2,
+        )
+        try:
+            with qtbot.waitSignal(w.finished_ok, timeout=2000) as blocker:
+                w.run()
+            result = blocker.args[0]
+            assert result["assessment"] is None
+            assert result["uncertainty"] is None
+        finally:
+            if w.isRunning():
+                w.quit()
+                w.wait()
