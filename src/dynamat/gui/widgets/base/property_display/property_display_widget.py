@@ -37,6 +37,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .....ontology.core.namespace_manager import NamespaceManager
 from .property_display_config import PropertyDisplayConfig
 
 if TYPE_CHECKING:
@@ -179,8 +180,13 @@ class PropertyDisplayWidget(QWidget):
             logger.warning("setIndividual called without OntologyManager - use setData instead")
             return
 
-        self._current_individual = individual_uri
+        # ``clear()`` resets ``_current_individual`` to None as part of
+        # its empty-state contract, so the new URI must be recorded
+        # AFTER clearing the layout — the previous order (set, then
+        # clear) silently wiped every getIndividual() result.  Surfaced
+        # 2026-05-18.
         self.clear()
+        self._current_individual = individual_uri
 
         if not individual_uri:
             return
@@ -426,43 +432,34 @@ class PropertyDisplayWidget(QWidget):
         """
         Extract a reasonable symbol from unit URI as fallback.
 
-        Args:
-            unit_uri: Unit URI
-
-        Returns:
-            Extracted symbol string
+        Delegates to :meth:`NamespaceManager.extract_local_name`, which
+        handles ``#`` fragments, path-style ``/``, prefixed
+        ``prefix:Local``, and bare names in the right order — full
+        URIs like ``http://qudt.org/vocab/unit/MegaPA`` contain ``:``
+        but should split on the trailing ``/``, which the old hand-
+        rolled ``':' in uri`` check broke (surfaced 2026-05-18).
         """
-        # Extract local name
-        if ':' in unit_uri:
-            local_name = unit_uri.split(':')[-1]
-        elif '/' in unit_uri:
-            local_name = unit_uri.split('/')[-1]
-        elif '#' in unit_uri:
-            local_name = unit_uri.split('#')[-1]
-        else:
-            local_name = unit_uri
-
-        return local_name
+        return NamespaceManager.extract_local_name(unit_uri)
 
     def _extract_label_from_uri(self, uri: str) -> str:
         """
         Extract human-readable label from property URI.
 
-        Args:
-            uri: Property URI (e.g., 'dyn:hasWaveSpeed')
+        Examples
+        --------
+        ``"dyn:hasWaveSpeed"`` → ``"Wave Speed"``
+        ``"https://dynamat.utep.edu/ontology#hasOriginalLength"`` →
+        ``"Original Length"``
 
-        Returns:
-            Label (e.g., 'Wave Speed')
+        Notes
+        -----
+        Local-name extraction delegates to
+        :meth:`NamespaceManager.extract_local_name` per the project
+        rule — the previous hand-rolled ``':' in uri`` check matched
+        full URIs (``https://...``) and mis-split on the ``http:``
+        prefix.  Surfaced 2026-05-18.
         """
-        # Extract local name
-        if ':' in uri:
-            local_name = uri.split(':')[-1]
-        elif '/' in uri:
-            local_name = uri.split('/')[-1]
-        elif '#' in uri:
-            local_name = uri.split('#')[-1]
-        else:
-            local_name = uri
+        local_name = NamespaceManager.extract_local_name(uri)
 
         # Convert camelCase/PascalCase to space-separated
         # Remove 'has' prefix if present
