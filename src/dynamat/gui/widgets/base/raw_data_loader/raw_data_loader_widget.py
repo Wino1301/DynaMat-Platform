@@ -50,6 +50,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .....ontology.core.namespace_manager import NamespaceManager
 from .data_file_widget import DataFileWidget
 from .raw_data_loader_config import RawDataLoaderConfig
 
@@ -682,10 +683,5 @@ class RawDataLoaderWidget(QWidget):
             'PER-SEC': '1/s', 'UNITLESS': '-',
             'M-PER-SEC': 'm/s',
         }
-        if '/' in unit_uri:
-            local = unit_uri.split('/')[-1]
-        elif '#' in unit_uri:
-            local = unit_uri.split('#')[-1]
-        else:
-            local = unit_uri
+        local = NamespaceManager.extract_local_name(unit_uri)
         return symbols.get(local, local)
