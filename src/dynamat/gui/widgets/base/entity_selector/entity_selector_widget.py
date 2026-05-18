@@ -52,6 +52,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .....ontology.core.namespace_manager import NamespaceManager
 from .....ontology.query.binding_helpers import bind_uri, finalize
 from .details_panel import DetailsPanel
 from .entity_selector_config import EntitySelectorConfig, SelectionMode
@@ -431,12 +432,9 @@ class EntitySelectorWidget(QWidget):
                     return label
 
                 # Fall back to extracting and formatting local name
-                if '#' in value:
-                    local_name = value.split('#')[-1]
-                elif '/' in value:
-                    local_name = value.split('/')[-1]
-                else:
-                    local_name = value
+                # via the centralised helper (handles # / path / prefix
+                # / bare consistently).
+                local_name = NamespaceManager.extract_local_name(value)
 
                 # Format local name for readability (replace underscores with spaces)
                 return self._format_local_name(local_name)
