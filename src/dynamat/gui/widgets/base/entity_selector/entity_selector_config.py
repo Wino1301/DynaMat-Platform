@@ -33,6 +33,8 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .....ontology.core.namespace_manager import NamespaceManager
+
 if TYPE_CHECKING:
     from .....ontology import OntologyManager
 
@@ -168,20 +170,16 @@ class EntitySelectorConfig:
         if self.property_labels and prop_uri in self.property_labels:
             return self.property_labels[prop_uri]
 
-        if "#" in prop_uri:
-            name = prop_uri.split("#")[-1]
-        elif "/" in prop_uri:
-            name = prop_uri.split("/")[-1]
-        elif ":" in prop_uri:
-            # Prefixed form (e.g. "dyn:hasFoo") — strip the prefix.  The
-            # docstring promises "Full or prefixed property URI" but the
-            # original ladder fell through to the whole-string branch for
-            # this case, leaving "dyn:has Foo"-style malformed labels.
-            # Latent because all in-tree call sites normalise URIs to
-            # full form before calling here; surfaced 2026-05-18.
-            name = prop_uri.split(":", 1)[1]
-        else:
-            name = prop_uri
+        # Centralised local-name extraction — handles ``#`` fragment,
+        # path-style ``/``, prefixed ``prefix:Local``, and bare-name
+        # input shapes uniformly.  Replaces a hand-rolled ``#``/``/``
+        # ladder that silently malformed prefixed inputs as
+        # "dyn:has Foo" (the ``:`` case fell through to the whole-string
+        # branch).  Latent because every in-tree caller pre-normalises
+        # through :meth:`get_normalized_display_properties` first;
+        # surfaced 2026-05-18.  Per the project rule (MEMORY.md):
+        # local-name extraction always goes through this staticmethod.
+        name = NamespaceManager.extract_local_name(prop_uri)
 
         if name.startswith("has"):
             name = name[3:]
