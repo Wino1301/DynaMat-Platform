@@ -172,6 +172,14 @@ class EntitySelectorConfig:
             name = prop_uri.split("#")[-1]
         elif "/" in prop_uri:
             name = prop_uri.split("/")[-1]
+        elif ":" in prop_uri:
+            # Prefixed form (e.g. "dyn:hasFoo") — strip the prefix.  The
+            # docstring promises "Full or prefixed property URI" but the
+            # original ladder fell through to the whole-string branch for
+            # this case, leaving "dyn:has Foo"-style malformed labels.
+            # Latent because all in-tree call sites normalise URIs to
+            # full form before calling here; surfaced 2026-05-18.
+            name = prop_uri.split(":", 1)[1]
         else:
             name = prop_uri
 
