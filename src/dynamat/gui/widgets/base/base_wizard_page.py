@@ -58,6 +58,7 @@ from PyQt6.QtWidgets import (
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
+from ....ontology.core.namespace_manager import NamespaceManager
 from ...parsers import rdf_core
 from ..plotting import create_plot_widget
 
@@ -442,7 +443,7 @@ class BaseWizardPage(QWizardPage):
         # Filter form data by excluded property local names
         filtered_data: dict[str, Any] = {}
         for uri, value in form_data.items():
-            prop_name = uri.split("#")[-1] if "#" in uri else uri.split("/")[-1]
+            prop_name = NamespaceManager.extract_local_name(uri)
             if prop_name not in exclude_properties:
                 filtered_data[uri] = value
 
@@ -460,7 +461,7 @@ class BaseWizardPage(QWizardPage):
         for uri, value in filtered_data.items():
             if value is None or value == "":
                 continue
-            prop_name = uri.split("#")[-1] if "#" in uri else uri.split("/")[-1]
+            prop_name = NamespaceManager.extract_local_name(uri)
             if prop_name in skip_range_types:
                 continue
 

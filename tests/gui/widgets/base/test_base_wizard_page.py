@@ -1,0 +1,552 @@
+"""Unit tests for dynamat.gui.widgets.base.base_wizard_page.
+
+``BaseWizardPage`` is the parent class for every wizard page in the
+project (SHPB analysis, calibration, future pathways). Tests focus
+on the tractable surface:
+
+- Layout helpers (``_create_base_layout``, ``_add_status_area``,
+  ``_create_group_box``, ``_create_section_label``,
+  ``_create_splitter_layout``).
+- Status / progress UI (``set_status``, ``show_progress``,
+  ``hide_progress``).
+- Message-box dispatch (``show_warning``, ``show_error``,
+  ``confirm_action`` — all patched to no-ops in tests).
+- Form save / restore via the ``_state_form_field`` hook + stub
+  form_builder.
+- Page-graph accumulation (``_record_page_graph``).
+- ``initializePage`` template-method ordering (clear → restore →
+  on_page_ready).
+- Wizard / main-window / current-user getters.
+
+Heavy dependencies (``_create_plot``, ``_instance_writer``,
+``_build_graph_from_form_data``) are tested only at the seam level:
+``_create_plot`` exercised by patching the create_plot_widget
+factory; ``_build_graph_from_form_data`` deferred (orchestrator
+glue between InstanceWriter + RDF mutation + range-class lookup).
+
+Tests use a ``_DummyPage`` subclass that overrides ``_setup_ui`` to
+a no-op so construction stays cheap; methods are called explicitly.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QGroupBox,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QSplitter,
+    QVBoxLayout,
+)
+from rdflib import Graph
+
+from dynamat.gui.widgets.base.base_wizard_page import BaseWizardPage, DYN_NS
+
+
+# ============================================================================
+# Dummy subclass — no-op _setup_ui so we can call helpers directly
+# ============================================================================
+
+class _DummyPage(BaseWizardPage):
+    """Minimal subclass that defers UI construction so tests can call
+    layout/status helpers in isolation."""
+
+    def _setup_ui(self) -> None:
+        return None
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture
+def state():
+    """Minimal state object — a SimpleNamespace with the attributes
+    BaseWizardPage's methods touch."""
+    return SimpleNamespace(page_graphs={})
+
+
+@pytest.fixture
+def page(qtbot, state, ontology_manager):
+    p = _DummyPage(state=state, ontology_manager=ontology_manager)
+    qtbot.addWidget(p)
+    return p
+
+
+@pytest.fixture
+def silence_messagebox(monkeypatch):
+    """Patch every modal popup so dispatch tests never block."""
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **kw: None)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        QMessageBox, "question",
+        lambda *a, **kw: QMessageBox.StandardButton.Yes,
+    )
+
+
+# ============================================================================
+# Class-level + construction
+# ============================================================================
+
+class TestConstruction:
+
+    def test_dyn_ns_class_attribute(self):
+        assert BaseWizardPage.DYN_NS == DYN_NS
+        assert BaseWizardPage.DYN_NS == "https://dynamat.utep.edu/ontology#"
+
+    def test_state_attached(self, page, state):
+        assert page.state is state
+
+    def test_ontology_manager_attached(self, page, ontology_manager):
+        assert page.ontology_manager is ontology_manager
+
+    def test_qudt_manager_defaults_to_none(self, page):
+        assert page.qudt_manager is None
+
+    def test_lazy_uninitialised(self, page):
+        assert page._main_layout is None
+        assert page._progress_bar is None
+        assert page._status_label is None
+        assert page._initialized is False
+
+    def test_logger_is_per_class(self, page):
+        assert page.logger.name == "_DummyPage"
+
+    def test_signals_exposed(self, page):
+        for name in ("processing_started", "processing_finished", "status_message"):
+            assert hasattr(page, name)
+
+
+# ============================================================================
+# Layout helpers
+# ============================================================================
+
+class TestLayoutHelpers:
+
+    def test_create_base_layout_returns_qvboxlayout(self, page):
+        layout = page._create_base_layout()
+        assert isinstance(layout, QVBoxLayout)
+        assert page._main_layout is layout
+
+    def test_add_status_area_creates_label_and_bar(self, page):
+        page._create_base_layout()
+        page._add_status_area()
+        assert isinstance(page._status_label, QLabel)
+        assert isinstance(page._progress_bar, QProgressBar)
+        assert page._status_label.text() == "Ready"
+        # Progress bar hidden by default
+        assert page._progress_bar.isVisible() is False
+
+    def test_add_status_area_noop_without_base_layout(self, page):
+        # No _main_layout set — _add_status_area silently returns
+        page._add_status_area()
+        assert page._status_label is None
+        assert page._progress_bar is None
+
+    def test_create_group_box_bold_title_default(self, page):
+        gb = page._create_group_box("Test Group")
+        assert isinstance(gb, QGroupBox)
+        assert gb.title() == "Test Group"
+        assert gb.font().bold() is True
+
+    def test_create_group_box_non_bold(self, page):
+        gb = page._create_group_box("Test Group", bold_title=False)
+        # Non-bold path doesn't customise font — default QFont() bold=False
+        assert isinstance(gb, QGroupBox)
+
+    def test_create_section_label(self, page):
+        label = page._create_section_label("Section Title")
+        assert isinstance(label, QLabel)
+        assert label.text() == "Section Title"
+        assert label.font().bold() is True
+        assert label.font().pointSize() == 11
+
+    def test_create_splitter_layout_default(self, page):
+        splitter, params, plot = page._create_splitter_layout()
+        assert isinstance(splitter, QSplitter)
+        assert splitter.orientation() == Qt.Orientation.Horizontal
+        # Two child frames — params + plot
+        assert splitter.count() == 2
+        # An unshown splitter doesn't apply explicit sizes until first
+        # paint; pin the count + returned layouts shape, not concrete
+        # sizes (Qt's behaviour, not a contract worth asserting).
+        assert len(splitter.sizes()) == 2
+        assert isinstance(params, QVBoxLayout)
+        assert isinstance(plot, QVBoxLayout)
+
+    def test_create_splitter_layout_custom_sizes_accepted(self, page):
+        # Just verify the call accepts the kwarg without raising —
+        # actual size application happens on first paint.
+        splitter, _, _ = page._create_splitter_layout(sizes=[200, 800])
+        assert splitter.count() == 2
+
+
+# ============================================================================
+# set_status + progress
+# ============================================================================
+
+class TestSetStatus:
+
+    def test_no_label_safe(self, page):
+        # _status_label is None before _add_status_area — should not raise
+        page.set_status("hello")
+        # Signal still fires
+        # (no assertion here — separate test verifies signal)
+
+    def test_updates_label_when_present(self, page):
+        page._create_base_layout()
+        page._add_status_area()
+        page.set_status("Working...")
+        assert page._status_label.text() == "Working..."
+
+    def test_error_status_uses_red(self, page):
+        page._create_base_layout()
+        page._add_status_area()
+        page.set_status("Bad thing", is_error=True)
+        # Stylesheet contains red
+        assert "red" in page._status_label.styleSheet()
+
+    def test_non_error_uses_gray(self, page):
+        page._create_base_layout()
+        page._add_status_area()
+        page.set_status("OK", is_error=False)
+        assert "gray" in page._status_label.styleSheet()
+
+    def test_emits_status_message_signal(self, page, qtbot):
+        with qtbot.waitSignal(page.status_message, timeout=500) as blocker:
+            page.set_status("hello")
+        assert blocker.args == ["hello"]
+
+
+class TestProgress:
+
+    def test_show_noop_when_no_bar(self, page):
+        # Status area not built — show_progress is safe
+        page.show_progress()
+        # No raise, no progress bar reference
+
+    def test_show_indeterminate(self, page):
+        page._create_base_layout()
+        page._add_status_area()
+        page.show_progress(indeterminate=True)
+        # Page isn't shown so isVisible() is False — check the
+        # explicit hidden flag instead (setVisible(True) leaves
+        # isHidden() == False even when ancestors aren't shown).
+        assert page._progress_bar.isHidden() is False
+        # Indeterminate -> range (0, 0)
+        assert page._progress_bar.minimum() == 0
+        assert page._progress_bar.maximum() == 0
+
+    def test_show_determinate(self, page):
+        page._create_base_layout()
+        page._add_status_area()
+        page.show_progress(indeterminate=False, value=42, maximum=100)
+        assert page._progress_bar.isHidden() is False
+        assert page._progress_bar.value() == 42
+        assert page._progress_bar.maximum() == 100
+
+    def test_hide_progress(self, page):
+        page._create_base_layout()
+        page._add_status_area()
+        page.show_progress()
+        page.hide_progress()
+        # After explicit setVisible(False), isHidden() is True
+        assert page._progress_bar.isHidden() is True
+
+    def test_hide_noop_when_no_bar(self, page):
+        page.hide_progress()  # safe even without status area
+
+
+# ============================================================================
+# Message-box dispatch
+# ============================================================================
+
+class TestMessageBoxDispatch:
+
+    def test_show_warning_calls_qmessagebox_warning(self, page, monkeypatch):
+        calls: list = []
+        monkeypatch.setattr(
+            QMessageBox, "warning",
+            lambda *a, **kw: calls.append((a, kw)),
+        )
+        page.show_warning("Title", "Message body")
+        assert len(calls) == 1
+        args = calls[0][0]
+        assert args[0] is page
+        assert args[1] == "Title"
+        assert args[2] == "Message body"
+
+    def test_show_error_calls_set_status_first(self, page, monkeypatch):
+        captured: list = []
+
+        # Subclass QMessageBox so attribute lookups like
+        # `QMessageBox.Icon.Critical` still resolve via inheritance.
+        class _SpyMsgBox(QMessageBox):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                captured.append("init")
+
+            def exec(self):
+                captured.append("exec")
+                return 0
+
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.base.base_wizard_page.QMessageBox",
+            _SpyMsgBox,
+        )
+        page._create_base_layout()
+        page._add_status_area()
+        page.show_error("Title", "Body", details="More info")
+        # set_status fired before the dialog (status label shows error)
+        assert page._status_label.text() == "Body"
+        # MsgBox built + exec'd in order
+        assert captured == ["init", "exec"]
+
+    def test_confirm_action_yes(self, page, monkeypatch):
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **kw: QMessageBox.StandardButton.Yes,
+        )
+        assert page.confirm_action("T", "M") is True
+
+    def test_confirm_action_no(self, page, monkeypatch):
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **kw: QMessageBox.StandardButton.No,
+        )
+        assert page.confirm_action("T", "M") is False
+
+
+# ============================================================================
+# _save_params / _restore_params
+# ============================================================================
+
+class _StubFormBuilder:
+    """Minimal form_builder stub — capture/replay form data."""
+
+    def __init__(self):
+        self.last_set: dict | None = None
+        self._get_response: dict = {"k": "v"}
+
+    def get_form_data(self, widget) -> dict:
+        return self._get_response
+
+    def set_form_data(self, widget, data) -> None:
+        self.last_set = data
+
+
+class TestSaveRestoreParams:
+
+    def test_no_state_field_save_noop(self, page):
+        # _state_form_field is None on the base — _save_params returns silently
+        page.form_builder = _StubFormBuilder()
+        page._form_widget = object()
+        page._save_params()
+        # State not mutated
+        assert not hasattr(page.state, "some_form_data")
+
+    def test_no_form_widget_save_noop(self, page):
+        page._state_form_field = "my_form"
+        page.form_builder = _StubFormBuilder()
+        # No _form_widget attribute set
+        page._save_params()
+        assert not hasattr(page.state, "my_form")
+
+    def test_save_writes_form_data_to_state(self, page):
+        page._state_form_field = "my_form_data"
+        page._form_widget = object()
+        builder = _StubFormBuilder()
+        builder._get_response = {"prop1": 42}
+        page.form_builder = builder
+        page._save_params()
+        assert page.state.my_form_data == {"prop1": 42}
+
+    def test_restore_loads_from_state_to_form(self, page):
+        page._state_form_field = "my_form_data"
+        page._form_widget = object()
+        page.form_builder = _StubFormBuilder()
+        page.state.my_form_data = {"prop1": 99}
+        page._restore_params()
+        assert page.form_builder.last_set == {"prop1": 99}
+
+    def test_restore_skips_when_state_data_falsy(self, page):
+        page._state_form_field = "my_form_data"
+        page._form_widget = object()
+        page.form_builder = _StubFormBuilder()
+        page.state.my_form_data = None
+        page._restore_params()
+        assert page.form_builder.last_set is None
+
+
+# ============================================================================
+# Page-graph accumulation
+# ============================================================================
+
+class TestRecordPageGraph:
+
+    def test_writes_under_page_key(self, page):
+        g = Graph()
+        page._record_page_graph(g, page_key="raw_data")
+        assert page.state.page_graphs["raw_data"] is g
+
+    def test_subsequent_call_replaces_previous(self, page):
+        g1 = Graph()
+        g2 = Graph()
+        page._record_page_graph(g1, page_key="results")
+        page._record_page_graph(g2, page_key="results")
+        assert page.state.page_graphs["results"] is g2
+
+    def test_distinct_keys_accumulate(self, page):
+        g1 = Graph()
+        g2 = Graph()
+        page._record_page_graph(g1, page_key="k1")
+        page._record_page_graph(g2, page_key="k2")
+        assert set(page.state.page_graphs.keys()) == {"k1", "k2"}
+
+
+# ============================================================================
+# initializePage template ordering
+# ============================================================================
+
+class _OrderingPage(BaseWizardPage):
+    """Page that records the sequence of hook calls."""
+
+    def __init__(self, *a, **kw):
+        self.calls: list[str] = []
+        super().__init__(*a, **kw)
+
+    def _setup_ui(self):
+        self.calls.append("setup_ui")
+
+    def _clear_display(self):
+        self.calls.append("clear_display")
+
+    def _restore_params(self):
+        self.calls.append("restore_params")
+
+    def _on_page_ready(self):
+        self.calls.append("on_page_ready")
+
+
+class TestInitializePage:
+
+    def test_first_call_runs_setup_then_hooks(self, qtbot, state, ontology_manager):
+        p = _OrderingPage(state=state, ontology_manager=ontology_manager)
+        qtbot.addWidget(p)
+        p.initializePage()
+        # setup_ui fires first (only on the first call), then the three
+        # lifecycle hooks in documented order.
+        assert p.calls == [
+            "setup_ui",
+            "clear_display",
+            "restore_params",
+            "on_page_ready",
+        ]
+        assert p._initialized is True
+
+    def test_subsequent_call_skips_setup(self, qtbot, state, ontology_manager):
+        p = _OrderingPage(state=state, ontology_manager=ontology_manager)
+        qtbot.addWidget(p)
+        p.initializePage()
+        p.calls.clear()
+        p.initializePage()
+        # setup_ui NOT called again
+        assert "setup_ui" not in p.calls
+        assert p.calls == ["clear_display", "restore_params", "on_page_ready"]
+
+
+# ============================================================================
+# Wizard / main-window / current-user getters
+# ============================================================================
+
+class TestNavigationGetters:
+
+    def test_get_wizard_returns_none_when_unparented(self, page):
+        assert page.get_wizard() is None
+
+    def test_get_main_window_none_without_wizard(self, page):
+        assert page.get_main_window() is None
+
+    def test_get_main_window_via_wizard_attr(self, page, monkeypatch):
+        fake_main = SimpleNamespace(some_attr="value")
+        fake_wizard = SimpleNamespace(main_window=fake_main)
+        monkeypatch.setattr(page, "get_wizard", lambda: fake_wizard)
+        assert page.get_main_window() is fake_main
+
+    def test_get_main_window_none_when_wizard_lacks_attr(self, page, monkeypatch):
+        monkeypatch.setattr(page, "get_wizard", lambda: SimpleNamespace())
+        assert page.get_main_window() is None
+
+    def test_get_current_user_none_without_main_window(self, page):
+        assert page.get_current_user() is None
+
+    def test_get_current_user_delegates_to_main_window(self, page, monkeypatch):
+        fake_main = SimpleNamespace(
+            get_current_user=lambda: "dyn:User_Erwin",
+        )
+        monkeypatch.setattr(page, "get_main_window", lambda: fake_main)
+        assert page.get_current_user() == "dyn:User_Erwin"
+
+    def test_get_current_user_none_when_main_window_lacks_method(self, page, monkeypatch):
+        monkeypatch.setattr(page, "get_main_window", lambda: SimpleNamespace())
+        assert page.get_current_user() is None
+
+
+# ============================================================================
+# validatePage / cleanupPage default behaviour
+# ============================================================================
+
+class TestDefaults:
+
+    def test_validate_page_default_true(self, page):
+        assert page.validatePage() is True
+
+    def test_cleanup_page_logs_and_returns(self, page):
+        # Should not raise; logger.debug only
+        page.cleanupPage()
+
+
+# ============================================================================
+# _create_plot — patched create_plot_widget
+# ============================================================================
+
+class TestCreatePlot:
+
+    def test_returns_widget_via_layout_param(self, page, monkeypatch):
+        fake_widget = QLabel("fake plot")
+
+        def _factory(om, qudt, **kw):
+            return fake_widget
+
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.base.base_wizard_page.create_plot_widget",
+            _factory,
+        )
+        layout = QVBoxLayout()
+        result = page._create_plot(layout=layout, label="Test Plot")
+        assert result is fake_widget
+        # Layout received the widget
+        assert layout.count() == 1
+
+    def test_factory_failure_inserts_placeholder_label(self, page, monkeypatch):
+        def _bad_factory(*a, **kw):
+            raise RuntimeError("backend missing")
+
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.base.base_wizard_page.create_plot_widget",
+            _bad_factory,
+        )
+        layout = QVBoxLayout()
+        result = page._create_plot(layout=layout, label="Test Plot")
+        assert result is None
+        # Fallback QLabel inserted in layout
+        assert layout.count() == 1
+        widget = layout.itemAt(0).widget()
+        assert isinstance(widget, QLabel)
+        assert widget.text() == "Plot unavailable"
