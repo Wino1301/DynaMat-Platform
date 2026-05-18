@@ -46,6 +46,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ...ontology.core.namespace_manager import NamespaceManager
 from ..core import ValidationIssue, ValidationResult
 
 logger = logging.getLogger(__name__)
@@ -334,22 +335,21 @@ class ValidationResultsDialog(QDialog):
         """
         Return the local-name fragment of a URI for compact display.
 
+        Delegates to :meth:`NamespaceManager.extract_local_name` per
+        the centralisation rule — handles ``#`` fragments, path-style
+        ``/``, prefixed ``prefix:Local``, and bare names uniformly.
+
         Parameters
         ----------
         uri : str
-            Full URI, e.g. ``"https://dynamat.utep.edu/ontology#hasOriginalLength"``.
+            Full URI, prefixed form, or bare local name.
 
         Returns
         -------
         str
-            Substring after the last ``#`` or ``/``; the input itself
-            when neither is present.
+            Local-name fragment.
         """
-        if "#" in uri:
-            return uri.split("#")[-1]
-        if "/" in uri:
-            return uri.split("/")[-1]
-        return uri
+        return NamespaceManager.extract_local_name(uri)
 
     def _copy_to_clipboard(self) -> None:
         """

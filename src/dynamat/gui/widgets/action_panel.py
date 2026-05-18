@@ -52,6 +52,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...ontology import OntologyManager
+from ...ontology.core.namespace_manager import NamespaceManager
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +206,9 @@ class ActionPanelWidget(QWidget):
             if users:
                 for user in users:
                     user_uri = user["uri"]
-                    user_label = user.get("label", user_uri.split("#")[-1])
+                    user_label = user.get(
+                        "label", NamespaceManager.extract_local_name(user_uri),
+                    )
                     self.user_selector.addItem(user_label, user_uri)
                 logger.info(f"Loaded {len(users)} user(s) into user selector")
             else:
