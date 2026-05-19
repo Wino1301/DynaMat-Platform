@@ -317,9 +317,15 @@ class TestBuildAnalysisFiles:
         uris = [d["uri"] for d in result]
         assert all(uri.startswith("Act123_") for uri in uris)
 
-    def test_vis_type_is_metadata(self, tmp_path):
+    def test_dict_keys_are_uri_label_path_only(self, tmp_path):
+        # Post-0fb43e5: vis_type / format are intentionally omitted.
+        # The writer derives both from the file extension via its
+        # _FORMAT_BY_EXT / _DEFAULT_VIS_BY_EXT tables; the earlier
+        # "metadata" string tag failed SHACL (gui:hasVisualizationType
+        # requires an IRI, not a literal).
         result = cw._build_analysis_files("Act", tmp_path)
-        assert all(d["vis_type"] == "metadata" for d in result)
+        for d in result:
+            assert set(d.keys()) == {"uri", "label", "path"}
 
 
 # ============================================================================

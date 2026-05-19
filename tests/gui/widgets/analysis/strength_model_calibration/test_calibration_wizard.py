@@ -1,20 +1,21 @@
 """Unit tests for dynamat.gui.widgets.analysis.strength_model_calibration.calibration_wizard.
 
-``CalibrationWizard`` is the QWizard composer for the 12-page
-JC-PINN calibration workflow. Tests stub each page class with a
-lightweight QWizardPage subclass so the heavyweight page UI
-constructions never run.
+``CalibrationWizard`` is the QWizard composer for the 11-page
+JC-PINN calibration workflow (page ID 7 intentionally vacant after
+the 0fb43e5 SurfacesPage consolidation — see ``constants.py``).
+Tests stub each page class with a lightweight QWizardPage subclass
+so the heavyweight page UI constructions never run.
 
 Validates that:
 - Construction wires the ontology_manager, lazily loads a
   ``QUDTManager`` when none is supplied (or falls back to None on
   load failure), instantiates ``CalibrationState``.
 - Window title + style + minimum size match the documented values.
-- ``_create_pages`` registers all 12 page IDs through ``setPage``
-  in the documented constants order.
+- ``_create_pages`` registers all 11 page IDs through ``setPage``
+  in the documented constants order, leaving ID 7 vacant.
 - Each registered page receives the wizard's shared state + the
   ontology / qudt managers + the wizard as Qt parent.
-- The 12 named page attributes are exposed on the wizard.
+- The 11 named page attributes are exposed on the wizard.
 - ``_on_wizard_finished`` Accepted path emits
   ``calibration_completed`` with the exported file path when
   present; defers the restart via ``QTimer.singleShot``;
@@ -154,9 +155,27 @@ class TestConstruction:
 
 class TestPageRegistration:
 
-    def test_twelve_pages_registered(self, wizard):
+    def test_eleven_pages_registered_with_id_7_vacant(self, wizard):
+        # Page ID 7 (formerly PAGE_SURFACES) is intentionally vacant
+        # per constants.py — the in-distribution trajectory-predictions
+        # page was consolidated into Page 6 (Residual Overlay) in
+        # commit 0fb43e5.  Downstream IDs preserved to keep external
+        # consumers that hardcoded them working.
         ids = sorted(wizard.pageIds())
-        assert ids == list(range(12))
+        assert ids == [
+            PAGE_DQV_SETUP,
+            PAGE_DATASET_EXPLORATION,
+            PAGE_TRAINING_CONFIG,
+            PAGE_EVALUATION,
+            PAGE_MODEL_ASSESSOR,
+            PAGE_RESIDUAL_OVERLAY,
+            PAGE_MODEL_BROWSER,
+            PAGE_OOD_SURFACES,
+            PAGE_FORWARD_PREDICTIONS,
+            PAGE_FORWARD_VALIDATION,
+            PAGE_EXPORT,
+        ]
+        assert 7 not in ids
 
     def test_documented_page_id_mapping(self, wizard):
         # Eleven IDs after the SurfacesPage consolidation (former
