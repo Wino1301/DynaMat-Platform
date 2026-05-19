@@ -22,11 +22,12 @@ Validates that:
 
 from __future__ import annotations
 
-import torch
-import torch.nn as nn
 import pytest
 
-from dynamat.models.JC_PINN.core._grad_utils import (
+torch = pytest.importorskip("torch")
+import torch.nn as nn  # noqa: E402
+
+from dynamat.models.JC_PINN.core._grad_utils import (  # noqa: E402
     grad_max,
     grad_norm,
     per_layer_grad_norms,

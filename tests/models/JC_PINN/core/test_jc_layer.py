@@ -40,9 +40,10 @@ from __future__ import annotations
 import math
 
 import pytest
-import torch
 
-from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
+torch = pytest.importorskip("torch")
+
+from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer  # noqa: E402
 
 
 _BOUNDS = {

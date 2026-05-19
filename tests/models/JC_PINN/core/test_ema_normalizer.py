@@ -23,9 +23,10 @@ from __future__ import annotations
 import math
 
 import pytest
-import torch
 
-from dynamat.models.JC_PINN.core.ema_normalizer import EMANormalizer
+torch = pytest.importorskip("torch")
+
+from dynamat.models.JC_PINN.core.ema_normalizer import EMANormalizer  # noqa: E402
 
 
 # ============================================================================

@@ -32,9 +32,10 @@ from __future__ import annotations
 import math
 
 import pytest
-import torch
 
-from dynamat.models.JC_PINN.core.losses import (
+torch = pytest.importorskip("torch")
+
+from dynamat.models.JC_PINN.core.losses import (  # noqa: E402
     compute_bound_penalty,
     compute_data_loss,
     compute_jc_direct_loss,
