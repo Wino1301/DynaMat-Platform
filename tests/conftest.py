@@ -6,6 +6,18 @@ from pathlib import Path
 # Ensure the src directory is in the path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
+# Preload PyQt6.QtWebEngineWidgets before any QCoreApplication is created.
+# Required for PlotlyPlotWidget tests: PyQt6 enforces "QtWebEngineWidgets
+# must be imported or Qt.AA_ShareOpenGLContexts must be set before a
+# QCoreApplication instance is created". The qtbot fixture creates the
+# QApplication lazily; importing here guarantees we land first.  The
+# try/except keeps the suite usable when WebEngine isn't installed —
+# the plotly tests skip themselves in that scenario.
+try:
+    from PyQt6 import QtWebEngineWidgets  # noqa: F401
+except ImportError:
+    pass
+
 from rdflib import Graph
 from rdflib.compare import isomorphic, graph_diff, to_isomorphic
 
