@@ -132,11 +132,11 @@ class TestFindLinearRegion:
         assert idx[-1] < n
 
     def test_lower_k_widens_region(self):
-        """Per the corrected docstring (2026-05-18 fix): the gradient
-        threshold is ``k_linear * min(grad)``. Lower k means a less
-        negative threshold, satisfied by a wider span of the falling
-        edge — so lower k yields a WIDER region. The pre-2026-05-18
-        docstring had this inverted."""
+        # Per the corrected source docstring (commit 95b14ab, 2026-05-18):
+        # threshold = k_linear * min(grad).  Lower k -> less-negative
+        # threshold -> satisfied by a wider span of the falling edge,
+        # so lower k yields a WIDER region.  Pre-95b14ab the source
+        # docstring had this inverted.
         n = 2000
         pulse = np.zeros(n)
         pulse[500:1500] = -np.sin(np.linspace(0.0, np.pi, 1000))
