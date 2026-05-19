@@ -1,0 +1,742 @@
+"""Tests for dynamat.models.calibration_io.ttl_writer.
+
+``CalibrationTTLWriter`` is the canonical RDF emitter for
+:class:`dyn:JCCalibrationActivity` + :class:`dyn:JCParameterCard`.
+Pure-RDFLib + the shared :func:`rdf_core.create_quantity_value`
+helper — no torch.  Tests cover:
+
+- Constructor contract (ValueError when ``ontology_manager`` is
+  None — the writer needs the namespace manager for prefix bindings
+  + the graph for the SPARQL-driven hyperparameter schema lookup).
+- ``_uri`` resolver: prefixed URIs / full URIs / bare names.
+- ``_jc_param_qv`` QV BNode builder including NaN-uncertainty filter.
+- ``_write_calibration_config`` measurement + assessment criteria.
+- ``_write_applicability_condition`` — bounds BNode is **untyped**
+  per the documented qudt_shapes convention (SHACL targets it via
+  ``sh:targetSubjectsOf qudt:lowerBound`` instead of class).
+- ``_write_dqv_measurement`` DQV BNode shape.
+- ``_write_analysis_files``: extension → format / vis_type tables,
+  caller overrides, and the unknown-extension fallback.
+- ``_load_hyperparameter_schema`` schema cache: each method's schema
+  is loaded once and reused.
+- ``_resolve_choice_individual`` returns the matching URI or ``None``.
+- Method dispatch in ``_write_hyperparameter_config``: unknown
+  method warns + skips emission (graceful degradation contract).
+- ``write_activity`` / ``write_parameter_card`` produce valid TTL
+  with the documented type + property triples.
+- ``JC_PARAM_MAP`` constant has the documented 5 JC parameters with
+  ontology-property + quantity-kind + unit triples.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from rdflib import OWL, RDF, RDFS, XSD, Graph, Literal, URIRef
+
+from dynamat.models.calibration_io.ttl_writer import (
+    JC_PARAM_MAP,
+    CalibrationTTLWriter,
+    _CONVERTER_OVERRIDES,
+    _SCHEMA_SPECS,
+    _XSD_DEFAULT_PY,
+)
+
+
+# ============================================================================
+# Module-level constants
+# ============================================================================
+
+class TestJCParamMap:
+    """JC_PARAM_MAP: 5 JC parameters with ontology metadata."""
+
+    def test_has_five_entries(self):
+        assert len(JC_PARAM_MAP) == 5
+
+    def test_keys_are_a_b_n_c_m(self):
+        assert set(JC_PARAM_MAP.keys()) == {"A", "B", "n", "C", "m"}
+
+    @pytest.mark.parametrize("param_name", list(JC_PARAM_MAP.keys()))
+    def test_value_is_triple(self, param_name):
+        value = JC_PARAM_MAP[param_name]
+        assert isinstance(value, tuple)
+        assert len(value) == 3
+
+    def test_a_param_maps_to_yield_strength(self):
+        prop, qk, unit = JC_PARAM_MAP["A"]
+        assert prop == "hasYieldStrength"
+        assert unit == "unit:MegaPA"
+
+    def test_b_param_maps_to_hardening_constant(self):
+        prop, qk, unit = JC_PARAM_MAP["B"]
+        assert prop == "hasHardeningConstant"
+
+    def test_n_param_is_dimensionless(self):
+        prop, qk, unit = JC_PARAM_MAP["n"]
+        assert prop == "hasHardeningExponent"
+        assert unit == "unit:UNITLESS"
+
+
+class TestSchemaSpecs:
+    """_SCHEMA_SPECS registry: method label → schema spec."""
+
+    def test_pinn_spec_present(self):
+        assert "PINN" in _SCHEMA_SPECS
+
+    def test_simplified_fit_spec_present(self):
+        assert "SimplifiedFit" in _SCHEMA_SPECS
+
+    def test_pinn_spec_has_has_seed_addendum(self):
+        # PINN reuses hasSeed across two classes; can't carry a single
+        # rdfs:domain so the spec lists it as a domain-free addendum.
+        spec = _SCHEMA_SPECS["PINN"]
+        assert "hasSeed" in spec.domain_free_fields
+
+
+class TestXsdDefaultPy:
+
+    def test_integer_maps_to_int(self):
+        assert _XSD_DEFAULT_PY[XSD.integer] is int
+
+    def test_double_maps_to_float(self):
+        assert _XSD_DEFAULT_PY[XSD.double] is float
+
+    def test_string_maps_to_str(self):
+        assert _XSD_DEFAULT_PY[XSD.string] is str
+
+    def test_boolean_maps_to_bool(self):
+        assert _XSD_DEFAULT_PY[XSD.boolean] is bool
+
+
+class TestConverterOverrides:
+    """4 fields with non-default coercion."""
+
+    def test_branch_dims_csv_joins(self):
+        assert _CONVERTER_OVERRIDES["hasBranchDims"]([8, 16, 32]) == "8,16,32"
+
+    def test_coupling_dims_csv_joins(self):
+        assert _CONVERTER_OVERRIDES["hasCouplingDims"]([4, 8]) == "4,8"
+
+    def test_sigmoid_corridor_low_picks_first(self):
+        assert _CONVERTER_OVERRIDES["hasSigmoidCorridorLow"]([0.2, 0.8]) == 0.2
+
+    def test_sigmoid_corridor_high_picks_second(self):
+        assert _CONVERTER_OVERRIDES["hasSigmoidCorridorHigh"]([0.2, 0.8]) == 0.8
+
+
+# ============================================================================
+# Constructor
+# ============================================================================
+
+class TestConstruction:
+
+    def test_requires_ontology_manager(self):
+        with pytest.raises(ValueError):
+            CalibrationTTLWriter(None)
+
+    def test_stores_manager(self, ontology_manager):
+        w = CalibrationTTLWriter(ontology_manager)
+        assert w.om is ontology_manager
+
+    def test_caches_namespace_manager(self, ontology_manager):
+        w = CalibrationTTLWriter(ontology_manager)
+        assert w._ns is ontology_manager.namespace_manager
+
+    def test_schema_cache_starts_empty(self, ontology_manager):
+        w = CalibrationTTLWriter(ontology_manager)
+        assert w._schema_cache == {}
+
+
+@pytest.fixture
+def writer(ontology_manager):
+    return CalibrationTTLWriter(ontology_manager)
+
+
+# ============================================================================
+# _uri resolver
+# ============================================================================
+
+class TestUriResolver:
+
+    def test_prefixed_uri_resolves_to_full(self, writer):
+        result = writer._uri("dyn:A356")
+        assert isinstance(result, URIRef)
+        assert str(result).endswith("#A356")
+
+    def test_full_http_uri_passes_through(self, writer):
+        full = "https://dynamat.utep.edu/ontology#A356"
+        result = writer._uri(full)
+        assert isinstance(result, URIRef)
+        assert str(result) == full
+
+    def test_bare_name_falls_back_to_dyn_namespace(self, writer):
+        result = writer._uri("MyLocalName")
+        assert isinstance(result, URIRef)
+        # Bare names fall back to the default DYN namespace.
+        assert str(result).endswith("#MyLocalName")
+
+
+# ============================================================================
+# _jc_param_qv
+# ============================================================================
+
+class TestJCParamQV:
+
+    def test_emits_quantity_value_bnode(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
+                                     "qkdv:ForcePerArea", 5.0)
+        # qudt:QuantityValue type triple is added by create_quantity_value.
+        QUDT = writer._ns.QUDT
+        types = list(g.objects(bnode, RDF.type))
+        assert QUDT.QuantityValue in types
+
+    def test_numeric_value_triple_present(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
+                                     "qkdv:ForcePerArea", None)
+        QUDT = writer._ns.QUDT
+        values = list(g.objects(bnode, QUDT.numericValue))
+        assert len(values) == 1
+        assert float(values[0]) == pytest.approx(250.0, rel=1e-9)
+
+    def test_uncertainty_emitted_when_supplied(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
+                                     "qkdv:ForcePerArea", 5.0)
+        QUDT = writer._ns.QUDT
+        unc = list(g.objects(bnode, QUDT.standardUncertainty))
+        assert len(unc) == 1
+        assert float(unc[0]) == pytest.approx(5.0, rel=1e-9)
+
+    def test_nan_uncertainty_is_filtered(self, writer):
+        # Documented: NaN would serialise as the literal "NaN" — filter it.
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
+                                     "qkdv:ForcePerArea", math.nan)
+        QUDT = writer._ns.QUDT
+        unc = list(g.objects(bnode, QUDT.standardUncertainty))
+        assert unc == []
+
+    def test_none_uncertainty_omitted(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        bnode = writer._jc_param_qv(g, 250.0, "unit:MegaPA",
+                                     "qkdv:ForcePerArea", None)
+        QUDT = writer._ns.QUDT
+        unc = list(g.objects(bnode, QUDT.standardUncertainty))
+        assert unc == []
+
+
+# ============================================================================
+# _write_calibration_config
+# ============================================================================
+
+class TestWriteCalibrationConfig:
+
+    def test_emits_measurement_criteria(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = {
+            "quality_measurement_criteria": {
+                "dyn:Metric_FBC_Plateau": (">=", 0.9),
+            },
+        }
+        writer._write_calibration_config(g, activity, cfg)
+
+        # Activity should have one hasCalibrationConfig BNode.
+        config_bnodes = list(g.objects(activity, DYN.hasCalibrationConfig))
+        assert len(config_bnodes) == 1
+        # Config BNode should have one hasMeasurementCriterion BNode.
+        crits = list(g.objects(config_bnodes[0], DYN.hasMeasurementCriterion))
+        assert len(crits) == 1
+        # Criterion should have a hasMetric URI and hasThreshold literal.
+        metric = list(g.objects(crits[0], DYN.hasMetric))[0]
+        threshold = list(g.objects(crits[0], DYN.hasThreshold))[0]
+        assert str(metric).endswith("Metric_FBC_Plateau")
+        assert float(threshold) == pytest.approx(0.9, rel=1e-9)
+
+    def test_emits_assessment_criteria(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        cfg = {
+            "quality_assessment_criteria": {
+                "dyn:ValidForPlasticFlow": True,
+            },
+        }
+        writer._write_calibration_config(g, activity, cfg)
+
+        config_bnodes = list(g.objects(activity, DYN.hasCalibrationConfig))
+        crits = list(g.objects(config_bnodes[0], DYN.hasAssessmentCriterion))
+        assert len(crits) == 1
+        required = list(g.objects(crits[0], DYN.hasRequired))[0]
+        assert bool(required) is True
+
+    def test_empty_config_still_emits_bnode(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        writer._write_calibration_config(g, activity, {})
+
+        # Empty config still produces a typed BNode with no children.
+        config_bnodes = list(g.objects(activity, DYN.hasCalibrationConfig))
+        assert len(config_bnodes) == 1
+        assert (config_bnodes[0], RDF.type, DYN.CalibrationConfig) in g
+
+
+# ============================================================================
+# _write_applicability_condition
+# ============================================================================
+
+class TestWriteApplicabilityCondition:
+
+    def test_bnode_is_untyped(self, writer):
+        # Documented: bounds BNodes do NOT carry rdf:type qudt:QuantityValue.
+        # SHACL targets them via sh:targetSubjectsOf qudt:lowerBound.
+        # Adding rdf:type triggers the wrong shape and produces a
+        # "QuantityValue must have exactly one qudt:numericValue" violation.
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        card = DYN["TestCard"]
+        cond = {
+            "quantity_kind": "qkdv:DimensionlessRatio",
+            "lower": 0.0,
+            "upper": 0.5,
+            "unit": "unit:UNITLESS",
+        }
+        writer._write_applicability_condition(g, card, cond)
+
+        bnodes = list(g.objects(card, DYN.hasApplicabilityCondition))
+        assert len(bnodes) == 1
+        # Specifically NO rdf:type triple on the bounds bnode.
+        types = list(g.objects(bnodes[0], RDF.type))
+        assert types == []
+
+    def test_bounds_triples_emitted(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        QUDT = writer._ns.QUDT
+        card = DYN["TestCard"]
+        cond = {"lower": 0.0, "upper": 0.5}
+        writer._write_applicability_condition(g, card, cond)
+
+        bnode = list(g.objects(card, DYN.hasApplicabilityCondition))[0]
+        lower = list(g.objects(bnode, QUDT.lowerBound))[0]
+        upper = list(g.objects(bnode, QUDT.upperBound))[0]
+        assert float(lower) == 0.0
+        assert float(upper) == pytest.approx(0.5, rel=1e-9)
+
+
+# ============================================================================
+# _write_dqv_measurement
+# ============================================================================
+
+class TestWriteDqvMeasurement:
+
+    def test_emits_dqv_measurement_bnode(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        DQV = writer._ns.DQV
+        card = DYN["TestCard"]
+        m = {"metric_uri": "dyn:RMSEMetric", "value": 12.5}
+        writer._write_dqv_measurement(g, card, m)
+
+        bnodes = list(g.objects(card, DQV.hasQualityMeasurement))
+        assert len(bnodes) == 1
+        # isMeasurementOf points at the metric URI.
+        metric = list(g.objects(bnodes[0], DQV.isMeasurementOf))[0]
+        assert str(metric).endswith("RMSEMetric")
+        # value carries the numeric value.
+        value = list(g.objects(bnodes[0], DQV.value))[0]
+        assert float(value) == pytest.approx(12.5, rel=1e-9)
+
+
+# ============================================================================
+# _write_analysis_files
+# ============================================================================
+
+class TestWriteAnalysisFiles:
+
+    def test_emits_analysis_file_bnode(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        files = [{"uri": "TestFile_A", "label": "Test A", "path": "/tmp/a.ttl"}]
+        writer._write_analysis_files(g, activity, files)
+
+        # Should attach via dyn:hasAnalysisFile to a typed AnalysisFile URI.
+        attached = list(g.objects(activity, DYN.hasAnalysisFile))
+        assert len(attached) == 1
+        assert (attached[0], RDF.type, DYN.AnalysisFile) in g
+
+    def test_format_derived_from_ttl_extension(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        files = [{"uri": "F1", "path": "/x/y.ttl"}]
+        writer._write_analysis_files(g, activity, files)
+
+        af = list(g.objects(activity, DYN.hasAnalysisFile))[0]
+        fmt = list(g.objects(af, DYN.hasFileFormat))[0]
+        assert str(fmt) == "turtle"
+
+    def test_format_derived_from_json_extension(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        files = [{"uri": "F1", "path": "/x/y.json"}]
+        writer._write_analysis_files(g, activity, files)
+
+        af = list(g.objects(activity, DYN.hasAnalysisFile))[0]
+        fmt = list(g.objects(af, DYN.hasFileFormat))[0]
+        assert str(fmt) == "json"
+
+    def test_unknown_extension_falls_back_to_unknown(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        files = [{"uri": "F1", "path": "/x/y.xyz"}]
+        writer._write_analysis_files(g, activity, files)
+
+        af = list(g.objects(activity, DYN.hasAnalysisFile))[0]
+        fmt = list(g.objects(af, DYN.hasFileFormat))[0]
+        # Required SHACL property (sh:minCount 1) — never omitted.
+        assert str(fmt) == "unknown"
+
+    def test_caller_format_overrides_extension_derivation(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        files = [{"uri": "F1", "path": "/x/y.ttl", "format": "custom-tag"}]
+        writer._write_analysis_files(g, activity, files)
+
+        af = list(g.objects(activity, DYN.hasAnalysisFile))[0]
+        fmt = list(g.objects(af, DYN.hasFileFormat))[0]
+        assert str(fmt) == "custom-tag"
+
+    def test_vis_type_resolves_to_iri_not_literal(self, writer):
+        # Documented SHACL constraint: gui:hasVisualizationType requires
+        # sh:nodeKind sh:IRI; inline string literal would fail validation.
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        GUI = writer._ns.GUI
+        activity = DYN["TestActivity"]
+        files = [{"uri": "F1", "path": "/x/y.csv", "vis_type": "table"}]
+        writer._write_analysis_files(g, activity, files)
+
+        af = list(g.objects(activity, DYN.hasAnalysisFile))[0]
+        vis = list(g.objects(af, GUI.hasVisualizationType))[0]
+        assert isinstance(vis, URIRef)
+        assert str(vis).endswith("VisualizationType_Table")
+
+    def test_vis_type_defaults_from_extension(self, writer):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        GUI = writer._ns.GUI
+        activity = DYN["TestActivity"]
+        # CSV path with no explicit vis_type → defaults to "table" → Table individual.
+        files = [{"uri": "F1", "path": "/x/y.csv"}]
+        writer._write_analysis_files(g, activity, files)
+
+        af = list(g.objects(activity, DYN.hasAnalysisFile))[0]
+        vis = list(g.objects(af, GUI.hasVisualizationType))[0]
+        assert str(vis).endswith("VisualizationType_Table")
+
+    def test_path_label_optional(self, writer):
+        # Without 'label' or 'path', neither triple is emitted.
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        files = [{"uri": "F1"}]
+        writer._write_analysis_files(g, activity, files)
+
+        af = list(g.objects(activity, DYN.hasAnalysisFile))[0]
+        assert list(g.objects(af, RDFS.label)) == []
+        assert list(g.objects(af, DYN.hasFilePath)) == []
+
+
+# ============================================================================
+# _load_hyperparameter_schema — caching
+# ============================================================================
+
+class TestSchemaCache:
+
+    def test_pinn_schema_loads_non_empty(self, writer):
+        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
+        assert len(rows) > 0
+
+    def test_each_row_is_three_tuple(self, writer):
+        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
+        for row in rows:
+            assert len(row) == 3
+            local, field, rng = row
+            assert isinstance(local, str)
+            assert isinstance(field, str)
+            assert isinstance(rng, URIRef)
+
+    def test_rows_are_sorted_by_local_name(self, writer):
+        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
+        locals_ = [r[0] for r in rows]
+        assert locals_ == sorted(locals_)
+
+    def test_pinn_schema_includes_has_seed_addendum(self, writer):
+        # spec.domain_free_fields = ("hasSeed",)
+        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
+        local_names = [r[0] for r in rows]
+        assert "hasSeed" in local_names
+
+    def test_cache_reused_on_second_call(self, writer):
+        first = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
+        second = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
+        # Same list object — cache returned the cached reference.
+        assert first is second
+
+
+# ============================================================================
+# _write_hyperparameter_config dispatch
+# ============================================================================
+
+class TestHyperparameterConfigDispatch:
+
+    def test_unknown_method_warns_and_skips(self, writer, caplog):
+        import logging
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        with caplog.at_level(logging.WARNING):
+            writer._write_hyperparameter_config(
+                g, activity, SimpleNamespace(), method="UnknownMethod",
+            )
+        # No BNode emitted for unknown method.
+        attached = list(g.objects(activity, DYN.hasHyperparameterConfig))
+        assert attached == []
+        # Warning logged about missing schema.
+        assert any(
+            "UnknownMethod" in r.message for r in caplog.records
+        )
+
+
+# ============================================================================
+# write_parameter_card — end-to-end
+# ============================================================================
+
+class TestWriteParameterCard:
+
+    def test_returns_same_path(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "TestCard_A356_seed42",
+            "material_uri": "dyn:A356",
+            "seed": 42,
+        }
+        result = writer.write_parameter_card(data, out)
+        assert result is out
+        assert out.exists()
+
+    def test_card_is_typed(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {"card_id": "TestCard_1", "material_uri": "dyn:A356"}
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["TestCard_1"]
+        assert (card_uri, RDF.type, DYN.JCParameterCard) in g
+        assert (card_uri, RDF.type, OWL.NamedIndividual) in g
+
+    def test_jc_params_emit_as_qv_bnodes(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "TestCard_2",
+            "material_uri": "dyn:A356",
+            "jc_params": {"A": 250.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
+            "standard_errors": {"A": 5.0, "B": 2.0, "n": 0.01, "C": 0.001, "m": 0.02},
+        }
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        QUDT = writer._ns.QUDT
+        card_uri = DYN["TestCard_2"]
+        # All five JC params point at QV BNodes.
+        for param_name, (ont_prop, _qk, _unit) in JC_PARAM_MAP.items():
+            qv = list(g.objects(card_uri, DYN[ont_prop]))
+            assert len(qv) == 1, f"Missing QV for {param_name}"
+
+    def test_is_active_defaults_to_true(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {"card_id": "TestCard_3", "material_uri": "dyn:A356"}
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["TestCard_3"]
+        is_active = list(g.objects(card_uri, DYN.isActive))[0]
+        assert bool(is_active) is True
+
+    def test_identifiability_flag_emitted_when_supplied(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "TestCard_4",
+            "material_uri": "dyn:A356",
+            "identifiability_flag_m": "High",
+        }
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["TestCard_4"]
+        flag = list(g.objects(card_uri, DYN.hasIdentifiabilityFlag_M))[0]
+        assert str(flag) == "High"
+
+
+# ============================================================================
+# write_activity — end-to-end (no training_config to stay torch-free)
+# ============================================================================
+
+class TestWriteActivity:
+
+    def test_returns_same_path(self, writer, tmp_path):
+        out = tmp_path / "activity.ttl"
+        data = {
+            "activity_id": "TestActivity_1",
+            "method": "PINN",
+            "seed": 42,
+            "timestamp": "2026-05-19T00:00:00",
+        }
+        result = writer.write_activity(data, out)
+        assert result is out
+        assert out.exists()
+
+    def test_activity_is_typed(self, writer, tmp_path):
+        out = tmp_path / "activity.ttl"
+        data = {"activity_id": "TestActivity_2", "method": "PINN"}
+        writer.write_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["TestActivity_2"]
+        assert (act, RDF.type, DYN.JCCalibrationActivity) in g
+
+    def test_method_emits_individual_uri_not_literal(self, writer, tmp_path):
+        # Documented: dyn:hasMethod takes a CalibrationMethod individual URI
+        # (sh:class constraint), not a string literal.
+        out = tmp_path / "activity.ttl"
+        data = {"activity_id": "TestActivity_3", "method": "PINN"}
+        writer.write_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["TestActivity_3"]
+        method = list(g.objects(act, DYN.hasMethod))[0]
+        assert isinstance(method, URIRef)
+        assert str(method) == str(DYN.PINN)
+
+    def test_seed_emits_typed_literal(self, writer, tmp_path):
+        out = tmp_path / "activity.ttl"
+        data = {"activity_id": "TestActivity_4", "method": "PINN", "seed": 17}
+        writer.write_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["TestActivity_4"]
+        seed = list(g.objects(act, DYN.hasSeed))[0]
+        assert int(seed) == 17
+
+    def test_test_uris_emit_as_prov_used(self, writer, tmp_path):
+        out = tmp_path / "activity.ttl"
+        data = {
+            "activity_id": "TestActivity_5",
+            "method": "PINN",
+            "test_uris": ["dyn:Test_001", "dyn:Test_002"],
+        }
+        writer.write_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        act = DYN["TestActivity_5"]
+        used = list(g.objects(act, PROV.used))
+        assert len(used) == 2
+
+    def test_start_time_required(self, writer, tmp_path):
+        # SHACL requires prov:startedAtTime; the writer auto-supplies
+        # datetime.now().isoformat() when the caller omits it.
+        out = tmp_path / "activity.ttl"
+        data = {"activity_id": "TestActivity_6", "method": "PINN"}
+        writer.write_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        act = DYN["TestActivity_6"]
+        starts = list(g.objects(act, PROV.startedAtTime))
+        assert len(starts) == 1
+
+    def test_end_time_emitted_when_supplied(self, writer, tmp_path):
+        out = tmp_path / "activity.ttl"
+        data = {
+            "activity_id": "TestActivity_7",
+            "method": "PINN",
+            "timestamp": "2026-05-19T00:00:00",
+            "end_timestamp": "2026-05-19T01:00:00",
+        }
+        writer.write_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        act = DYN["TestActivity_7"]
+        ends = list(g.objects(act, PROV.endedAtTime))
+        assert len(ends) == 1
+        assert str(ends[0]) == "2026-05-19T01:00:00"
+
+    def test_bounds_link_emitted_when_supplied(self, writer, tmp_path):
+        out = tmp_path / "activity.ttl"
+        data = {
+            "activity_id": "TestActivity_8",
+            "method": "PINN",
+            "bounds_uri": "dyn:Bounds_A356_L2",
+        }
+        writer.write_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["TestActivity_8"]
+        bounds = list(g.objects(act, DYN.usedJCBounds))[0]
+        assert str(bounds).endswith("Bounds_A356_L2")

@@ -1,0 +1,405 @@
+"""Tests for dynamat.models.calibration_io.ensemble_writer.
+
+``EnsembleTTLWriter`` is the ensemble-level sibling of
+``CalibrationTTLWriter``.  It inherits all the per-seed plumbing
+(``_uri``, ``_jc_param_qv``, ``_write_calibration_config``,
+``_write_applicability_condition``, ``_write_dqv_measurement``,
+``_write_analysis_files``) and adds the two ensemble-only writers
+plus the ``dyn:hasEnsembleIQR`` triple on each JC parameter QV
+BNode.
+
+Validates that:
+- ``EnsembleTTLWriter`` subclasses ``CalibrationTTLWriter`` (so it
+  inherits ``__init__``, ``_uri``, ``_jc_param_qv``, etc.).
+- ``write_ensemble_activity`` emits the documented
+  ``EnsembleCalibrationActivity`` type triples + ``hasEnsembleSize``
+  + ``prov:wasInformedBy`` per seed activity + ``prov:generated``
+  on the ensemble card + ``prov:used`` per test URI.
+- ``write_ensemble_parameter_card`` emits the documented
+  ``EnsembleParameterCard`` type triples + ``forMaterial`` +
+  ``isActive`` + ``prov:wasGeneratedBy`` + ``prov:hadMember`` for
+  each seed card.
+- Each JC parameter QV BNode on the ensemble card carries BOTH
+  ``qudt:standardUncertainty`` (from the median seed) AND
+  ``dyn:hasEnsembleIQR`` (across-seed inter-quartile range).
+- NaN IQR values are filtered (mirrors the NaN-uncertainty filter
+  in the parent's ``_jc_param_qv``).
+- Both writers return the same ``path`` argument they were given.
+- Both writers auto-populate ``prov:startedAtTime`` when absent
+  (SHACL requirement).
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import pytest
+from rdflib import OWL, RDF, XSD, Graph, Literal, URIRef
+
+from dynamat.models.calibration_io.ensemble_writer import EnsembleTTLWriter
+from dynamat.models.calibration_io.ttl_writer import (
+    JC_PARAM_MAP,
+    CalibrationTTLWriter,
+)
+
+
+# ============================================================================
+# Inheritance contract
+# ============================================================================
+
+class TestInheritance:
+
+    def test_subclasses_calibration_ttl_writer(self):
+        # Documented: "Inherits from CalibrationTTLWriter".
+        assert issubclass(EnsembleTTLWriter, CalibrationTTLWriter)
+
+    def test_constructor_identical_to_parent(self, ontology_manager):
+        # Same construction shape as parent (requires OntologyManager).
+        w = EnsembleTTLWriter(ontology_manager)
+        assert w.om is ontology_manager
+        assert w._ns is ontology_manager.namespace_manager
+
+    def test_requires_ontology_manager(self):
+        with pytest.raises(ValueError):
+            EnsembleTTLWriter(None)
+
+
+@pytest.fixture
+def writer(ontology_manager):
+    return EnsembleTTLWriter(ontology_manager)
+
+
+# ============================================================================
+# write_ensemble_activity
+# ============================================================================
+
+class TestWriteEnsembleActivity:
+
+    def test_returns_same_path(self, writer, tmp_path):
+        out = tmp_path / "ensemble_activity.ttl"
+        data = {
+            "activity_id": "EnsembleAct_1",
+            "ensemble_size": 5,
+            "timestamp": "2026-05-19T00:00:00",
+        }
+        result = writer.write_ensemble_activity(data, out)
+        assert result is out
+        assert out.exists()
+
+    def test_activity_is_typed(self, writer, tmp_path):
+        out = tmp_path / "act.ttl"
+        data = {"activity_id": "EnsembleAct_2", "ensemble_size": 5}
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["EnsembleAct_2"]
+        assert (act, RDF.type, DYN.EnsembleCalibrationActivity) in g
+        assert (act, RDF.type, OWL.NamedIndividual) in g
+
+    def test_ensemble_size_emitted(self, writer, tmp_path):
+        out = tmp_path / "act.ttl"
+        data = {"activity_id": "EnsembleAct_3", "ensemble_size": 7}
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        size = list(g.objects(DYN["EnsembleAct_3"], DYN.hasEnsembleSize))[0]
+        assert int(size) == 7
+
+    def test_was_informed_by_per_seed_activity(self, writer, tmp_path):
+        out = tmp_path / "act.ttl"
+        data = {
+            "activity_id": "EnsembleAct_4",
+            "ensemble_size": 3,
+            "seed_activity_uris": [
+                "dyn:Seed_Act_0",
+                "dyn:Seed_Act_1",
+                "dyn:Seed_Act_2",
+            ],
+        }
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        informed = list(g.objects(DYN["EnsembleAct_4"], PROV.wasInformedBy))
+        assert len(informed) == 3
+
+    def test_generated_card_link_emitted(self, writer, tmp_path):
+        out = tmp_path / "act.ttl"
+        data = {
+            "activity_id": "EnsembleAct_5",
+            "ensemble_size": 3,
+            "card_uri": "dyn:EnsembleCard_A356",
+        }
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        gen = list(g.objects(DYN["EnsembleAct_5"], PROV.generated))[0]
+        assert str(gen).endswith("EnsembleCard_A356")
+
+    def test_test_uris_emit_as_prov_used(self, writer, tmp_path):
+        out = tmp_path / "act.ttl"
+        data = {
+            "activity_id": "EnsembleAct_6",
+            "ensemble_size": 3,
+            "test_uris": ["dyn:T1", "dyn:T2"],
+        }
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        used = list(g.objects(DYN["EnsembleAct_6"], PROV.used))
+        assert len(used) == 2
+
+    def test_start_time_required_auto_populated(self, writer, tmp_path):
+        # SHACL requires prov:startedAtTime; auto-supplied when absent.
+        out = tmp_path / "act.ttl"
+        data = {"activity_id": "EnsembleAct_7", "ensemble_size": 3}
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        starts = list(g.objects(DYN["EnsembleAct_7"], PROV.startedAtTime))
+        assert len(starts) == 1
+
+    def test_end_time_emitted_when_supplied(self, writer, tmp_path):
+        out = tmp_path / "act.ttl"
+        data = {
+            "activity_id": "EnsembleAct_8",
+            "ensemble_size": 3,
+            "timestamp": "2026-05-19T00:00:00",
+            "end_timestamp": "2026-05-19T02:00:00",
+        }
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        ends = list(g.objects(DYN["EnsembleAct_8"], PROV.endedAtTime))[0]
+        assert str(ends) == "2026-05-19T02:00:00"
+
+    def test_calibration_config_emitted_when_supplied(self, writer, tmp_path):
+        # Documented: parent helper reused for calibration config block.
+        out = tmp_path / "act.ttl"
+        data = {
+            "activity_id": "EnsembleAct_9",
+            "ensemble_size": 3,
+            "config": {
+                "quality_measurement_criteria": {
+                    "dyn:Metric_CCC": (">=", 0.93),
+                },
+            },
+        }
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        cfg_bnodes = list(g.objects(
+            DYN["EnsembleAct_9"], DYN.hasCalibrationConfig
+        ))
+        assert len(cfg_bnodes) == 1
+
+
+# ============================================================================
+# write_ensemble_parameter_card
+# ============================================================================
+
+class TestWriteEnsembleParameterCard:
+
+    def test_returns_same_path(self, writer, tmp_path):
+        out = tmp_path / "ensemble_card.ttl"
+        data = {
+            "card_id": "EnsembleCard_1",
+            "material_uri": "dyn:A356",
+        }
+        result = writer.write_ensemble_parameter_card(data, out)
+        assert result is out
+        assert out.exists()
+
+    def test_card_is_typed(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {"card_id": "EnsembleCard_2", "material_uri": "dyn:A356"}
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card = DYN["EnsembleCard_2"]
+        assert (card, RDF.type, DYN.EnsembleParameterCard) in g
+        assert (card, RDF.type, OWL.NamedIndividual) in g
+
+    def test_for_material_link_emitted(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {"card_id": "EnsembleCard_3", "material_uri": "dyn:A356"}
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        mat = list(g.objects(DYN["EnsembleCard_3"], DYN.forMaterial))[0]
+        assert str(mat).endswith("A356")
+
+    def test_is_active_defaults_to_true(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {"card_id": "EnsembleCard_4", "material_uri": "dyn:A356"}
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        is_active = list(g.objects(DYN["EnsembleCard_4"], DYN.isActive))[0]
+        assert bool(is_active) is True
+
+    def test_prov_had_member_per_seed_card(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "EnsembleCard_5",
+            "material_uri": "dyn:A356",
+            "seed_card_uris": ["dyn:SeedCard_0", "dyn:SeedCard_1"],
+        }
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        members = list(g.objects(DYN["EnsembleCard_5"], PROV.hadMember))
+        assert len(members) == 2
+
+    def test_jc_param_qv_carries_iqr(self, writer, tmp_path):
+        # Documented: each JC parameter QV BNode carries
+        # dyn:hasEnsembleIQR in addition to qudt:standardUncertainty.
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "EnsembleCard_6",
+            "material_uri": "dyn:A356",
+            "jc_params": {"A": 250.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
+            "standard_errors": {"A": 5.0, "B": 2.0, "n": 0.01, "C": 0.001, "m": 0.02},
+            "ensemble_iqr": {"A": 8.0, "B": 3.0, "n": 0.02, "C": 0.002, "m": 0.05},
+        }
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        QUDT = writer._ns.QUDT
+        card_uri = DYN["EnsembleCard_6"]
+        for param_name, (ont_prop, _qk, _unit) in JC_PARAM_MAP.items():
+            qvs = list(g.objects(card_uri, DYN[ont_prop]))
+            assert len(qvs) == 1, f"Missing QV for {param_name}"
+            qv = qvs[0]
+            # Both triples must be present on the same BNode.
+            unc = list(g.objects(qv, QUDT.standardUncertainty))
+            iqr = list(g.objects(qv, DYN.hasEnsembleIQR))
+            assert len(unc) == 1
+            assert len(iqr) == 1
+
+    def test_nan_iqr_is_filtered(self, writer, tmp_path):
+        # NaN IQR would serialise as the literal "NaN"; the writer
+        # mirrors the parent's NaN-uncertainty filter to drop it.
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "EnsembleCard_7",
+            "material_uri": "dyn:A356",
+            "jc_params": {"A": 250.0},
+            "ensemble_iqr": {"A": math.nan},
+        }
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["EnsembleCard_7"]
+        qv = list(g.objects(card_uri, DYN.hasYieldStrength))[0]
+        iqr = list(g.objects(qv, DYN.hasEnsembleIQR))
+        assert iqr == []
+
+    def test_missing_iqr_for_param_omits_triple(self, writer, tmp_path):
+        # If ensemble_iqr dict lacks a key, no hasEnsembleIQR triple.
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "EnsembleCard_8",
+            "material_uri": "dyn:A356",
+            "jc_params": {"A": 250.0},
+            "ensemble_iqr": {},
+        }
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["EnsembleCard_8"]
+        qv = list(g.objects(card_uri, DYN.hasYieldStrength))[0]
+        iqr = list(g.objects(qv, DYN.hasEnsembleIQR))
+        assert iqr == []
+
+    def test_dqv_metrics_emitted(self, writer, tmp_path):
+        # 3 ensemble DQV metrics: ParamSpread, SurfaceUncertainty,
+        # AdequacyConcordance.
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "EnsembleCard_9",
+            "material_uri": "dyn:A356",
+            "dqv_metrics": [
+                {"metric_uri": "dyn:Metric_ParamSpread", "value": 0.05},
+                {"metric_uri": "dyn:Metric_SurfaceUncertainty", "value": 0.10},
+                {"metric_uri": "dyn:Metric_AdequacyConcordance", "value": 0.95},
+            ],
+        }
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        DQV = writer._ns.DQV
+        card_uri = DYN["EnsembleCard_9"]
+        measurements = list(g.objects(card_uri, DQV.hasQualityMeasurement))
+        assert len(measurements) == 3
+
+    def test_identifiability_flag_emitted_when_supplied(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "EnsembleCard_10",
+            "material_uri": "dyn:A356",
+            "identifiability_flag_m": "Medium",
+        }
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["EnsembleCard_10"]
+        flag = list(g.objects(card_uri, DYN.hasIdentifiabilityFlag_M))[0]
+        assert str(flag) == "Medium"
+
+    def test_was_generated_by_activity_link(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "EnsembleCard_11",
+            "material_uri": "dyn:A356",
+            "activity_uri": "dyn:EnsembleAct_X",
+        }
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        card_uri = DYN["EnsembleCard_11"]
+        act = list(g.objects(card_uri, PROV.wasGeneratedBy))[0]
+        assert str(act).endswith("EnsembleAct_X")
