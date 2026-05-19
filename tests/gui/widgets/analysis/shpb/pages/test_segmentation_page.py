@@ -1,0 +1,315 @@
+"""Tests for dynamat.gui.widgets.analysis.shpb.pages.segmentation_page.
+
+``SegmentationPage`` is the SHPB wizard's pulse-segmentation page —
+runs :meth:`PulseDetector.segment_and_center` on each detected
+window and stores the centred segments on ``state.segmented_pulses``.
+
+Heavy UI methods (``_segment_pulses``, ``_update_results_display``,
+``_update_plot``, ``_clear_display``) require ``_setup_ui`` to have
+built the form widget + plot widget + result labels.  Skipped here
+in favor of the pure-logic surface.
+
+Validates that:
+- Class contracts: REQUIRES carries both detection-param URIs;
+  PROVIDES is ``("dyn:hasSegmentationParams",)``; ``_state_form_field
+  == 'segmentation_form_data'``.
+- Construction: title / subtitle, ``plot_widget`` is ``None`` until
+  ``_setup_ui``, ``form_builder`` is a ``CustomizableFormBuilder``,
+  ``_form_widget`` is ``None``.
+- ``_active_pulse_types`` returns 2 entries (incident +
+  transmitted) when ``state.is_elastic is True``; returns 3
+  entries (+ reflected) otherwise.
+- ``validatePage`` blocks navigation (returns False + warns) when
+  ``state.has_segmented_pulses()`` is False.
+- ``validatePage`` returns True + calls ``_save_params`` +
+  ``_record_page_graph`` when segmented.
+- ``validatePage`` skips ``_record_page_graph`` when
+  ``_build_page_graph`` returns None.
+- ``_build_page_graph`` returns None when
+  ``state.segmentation_form_data`` is empty.
+- ``_build_page_graph`` delegates to
+  ``_build_graph_from_form_data`` when form data is populated.
+- ``_build_page_graph`` returns None on builder error (try/except
+  contract).
+- ``_resolve_polarity`` returns ``"compressive"`` default when the
+  URI is None / empty.
+- ``_resolve_polarity`` returns the SPARQL-resolved value when the
+  ontology has it.
+- ``_resolve_polarity`` falls back to ``"compressive"`` on SPARQL
+  failure.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from rdflib import Graph
+
+from dynamat.gui.builders.customizable_form_builder import (
+    CustomizableFormBuilder,
+)
+from dynamat.gui.widgets.analysis.shpb.constants import DYN_NS
+from dynamat.gui.widgets.analysis.shpb.pages.segmentation_page import (
+    SegmentationPage,
+)
+
+
+@pytest.fixture
+def fresh_state():
+    """Stub SHPB analysis state with the attrs SegmentationPage reads."""
+    s = SimpleNamespace(
+        is_elastic=False,
+        segmentation_form_data={},
+        segmented_pulses={},
+        centering_shifts={},
+        detection_form_data={},
+        pulse_windows={},
+        sampling_interval=1.0,
+    )
+    # has_segmented_pulses() is consulted by validatePage.
+    s._segmented_flag = False
+    s.has_segmented_pulses = lambda: s._segmented_flag
+    return s
+
+
+@pytest.fixture
+def page(qtbot, fresh_state, ontology_manager):
+    p = SegmentationPage(state=fresh_state, ontology_manager=ontology_manager)
+    qtbot.addWidget(p)
+    return p
+
+
+# ============================================================================
+# Class contracts
+# ============================================================================
+
+class TestClassContracts:
+
+    def test_requires(self):
+        assert set(SegmentationPage.REQUIRES) == {
+            "dyn:hasIncidentDetectionParams",
+            "dyn:hasTransmittedDetectionParams",
+        }
+
+    def test_provides(self):
+        assert SegmentationPage.PROVIDES == ("dyn:hasSegmentationParams",)
+
+    def test_state_form_field(self):
+        assert SegmentationPage._state_form_field == "segmentation_form_data"
+
+
+# ============================================================================
+# Construction
+# ============================================================================
+
+class TestConstruction:
+
+    def test_title(self, page):
+        assert page.title() == "Segment Pulses"
+
+    def test_subtitle_non_empty(self, page):
+        assert page.subTitle().strip() != ""
+
+    def test_plot_widget_starts_none(self, page):
+        assert page.plot_widget is None
+
+    def test_form_builder_built(self, page):
+        assert isinstance(page.form_builder, CustomizableFormBuilder)
+
+    def test_form_widget_not_yet_built(self, page):
+        assert page._form_widget is None
+
+
+# ============================================================================
+# _active_pulse_types
+# ============================================================================
+
+class TestActivePulseTypes:
+    """Branches on state.is_elastic — 2 pulse types in elastic, 3 in normal."""
+
+    def test_elastic_mode_two_pulse_types(self, page, fresh_state):
+        fresh_state.is_elastic = True
+        assert page._active_pulse_types == ["incident", "transmitted"]
+
+    def test_normal_mode_three_pulse_types(self, page, fresh_state):
+        fresh_state.is_elastic = False
+        assert page._active_pulse_types == [
+            "incident", "transmitted", "reflected",
+        ]
+
+
+# ============================================================================
+# validatePage
+# ============================================================================
+
+class TestValidatePage:
+
+    def test_blocks_when_not_segmented(self, page, fresh_state, monkeypatch):
+        fresh_state._segmented_flag = False
+        warned: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            page, "show_warning",
+            lambda title, msg: warned.append((title, msg)),
+        )
+        result = page.validatePage()
+        assert result is False
+        assert len(warned) == 1
+        # Warning title mentions "Segmentation".
+        assert "Segmentation" in warned[0][0]
+
+    def test_passes_when_segmented(self, page, fresh_state, monkeypatch):
+        fresh_state._segmented_flag = True
+        monkeypatch.setattr(page, "_save_params", lambda: None)
+        monkeypatch.setattr(page, "_build_page_graph", lambda: None)
+        monkeypatch.setattr(
+            page, "_record_page_graph", lambda g, page_key: None,
+        )
+        assert page.validatePage() is True
+
+    def test_records_page_graph_when_non_none(
+        self, page, fresh_state, monkeypatch,
+    ):
+        fresh_state._segmented_flag = True
+        recorded: list[tuple[Any, str]] = []
+        sentinel = Graph()
+        monkeypatch.setattr(page, "_save_params", lambda: None)
+        monkeypatch.setattr(page, "_build_page_graph", lambda: sentinel)
+        monkeypatch.setattr(
+            page, "_record_page_graph",
+            lambda g, page_key: recorded.append((g, page_key)),
+        )
+        page.validatePage()
+        assert len(recorded) == 1
+        assert recorded[0] == (sentinel, "segmentation")
+
+    def test_skips_record_when_graph_none(
+        self, page, fresh_state, monkeypatch,
+    ):
+        fresh_state._segmented_flag = True
+        recorded: list = []
+        monkeypatch.setattr(page, "_save_params", lambda: None)
+        monkeypatch.setattr(page, "_build_page_graph", lambda: None)
+        monkeypatch.setattr(
+            page, "_record_page_graph",
+            lambda g, page_key: recorded.append((g, page_key)),
+        )
+        page.validatePage()
+        assert recorded == []
+
+    def test_calls_save_params_when_segmented(
+        self, page, fresh_state, monkeypatch,
+    ):
+        fresh_state._segmented_flag = True
+        save_calls: list = []
+        monkeypatch.setattr(page, "_save_params",
+                            lambda: save_calls.append(None))
+        monkeypatch.setattr(page, "_build_page_graph", lambda: None)
+        monkeypatch.setattr(page, "_record_page_graph",
+                            lambda g, page_key: None)
+        page.validatePage()
+        assert len(save_calls) == 1
+
+    def test_does_not_call_save_params_when_blocking(
+        self, page, fresh_state, monkeypatch,
+    ):
+        # When segmentation not done, validatePage returns False
+        # WITHOUT calling _save_params.
+        fresh_state._segmented_flag = False
+        save_calls: list = []
+        monkeypatch.setattr(page, "show_warning", lambda *a: None)
+        monkeypatch.setattr(page, "_save_params",
+                            lambda: save_calls.append(None))
+        page.validatePage()
+        assert save_calls == []
+
+
+# ============================================================================
+# _build_page_graph
+# ============================================================================
+
+class TestBuildPageGraph:
+
+    def test_returns_none_when_form_data_empty(self, page, fresh_state):
+        fresh_state.segmentation_form_data = {}
+        assert page._build_page_graph() is None
+
+    def test_delegates_to_build_graph_from_form_data(
+        self, page, fresh_state, monkeypatch,
+    ):
+        fresh_state.segmentation_form_data = {
+            f"{DYN_NS}hasSegmentPoints": 25000,
+            f"{DYN_NS}hasSegmentThreshold": 0.01,
+        }
+        calls: list[tuple] = []
+        sentinel = Graph()
+
+        def _stub(form_data, class_uri, instance_label):
+            calls.append((form_data, class_uri, instance_label))
+            return sentinel
+
+        monkeypatch.setattr(page, "_build_graph_from_form_data", _stub)
+        result = page._build_page_graph()
+        assert result is sentinel
+        assert len(calls) == 1
+        # Documented args: form_data dict, SegmentationParams class URI,
+        # "_val_segmentation" label.
+        assert calls[0][1] == f"{DYN_NS}SegmentationParams"
+        assert calls[0][2] == "_val_segmentation"
+
+    def test_returns_none_on_builder_error(
+        self, page, fresh_state, monkeypatch,
+    ):
+        fresh_state.segmentation_form_data = {
+            f"{DYN_NS}hasSegmentPoints": 25000,
+        }
+
+        def _raises(*_args, **_kwargs):
+            raise RuntimeError("synthetic failure")
+
+        monkeypatch.setattr(page, "_build_graph_from_form_data", _raises)
+        # try/except contract returns None instead of bubbling the error.
+        assert page._build_page_graph() is None
+
+
+# ============================================================================
+# _resolve_polarity
+# ============================================================================
+
+class TestResolvePolarity:
+
+    def test_none_uri_returns_compressive_default(self, page):
+        assert page._resolve_polarity(None) == "compressive"
+
+    def test_empty_string_returns_compressive_default(self, page):
+        assert page._resolve_polarity("") == "compressive"
+
+    def test_sparql_lookup_returns_resolved_value(self, page, monkeypatch):
+        # Stub the SPARQL executor to return a single binding.
+        stub_executor = SimpleNamespace(
+            execute_query=lambda query, bindings: [{"value": "tensile"}],
+        )
+        monkeypatch.setattr(
+            page.ontology_manager, "sparql_executor", stub_executor,
+        )
+        assert page._resolve_polarity("dyn:Polarity_Tensile") == "tensile"
+
+    def test_empty_result_falls_back_to_compressive(self, page, monkeypatch):
+        stub_executor = SimpleNamespace(
+            execute_query=lambda query, bindings: [],
+        )
+        monkeypatch.setattr(
+            page.ontology_manager, "sparql_executor", stub_executor,
+        )
+        assert page._resolve_polarity("dyn:Polarity_Unknown") == "compressive"
+
+    def test_sparql_error_falls_back_to_compressive(self, page, monkeypatch):
+        def _raises(*_args, **_kwargs):
+            raise RuntimeError("synthetic SPARQL failure")
+
+        stub_executor = SimpleNamespace(execute_query=_raises)
+        monkeypatch.setattr(
+            page.ontology_manager, "sparql_executor", stub_executor,
+        )
+        assert page._resolve_polarity("dyn:Polarity_X") == "compressive"
