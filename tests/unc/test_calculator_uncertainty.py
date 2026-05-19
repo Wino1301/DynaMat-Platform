@@ -54,7 +54,7 @@ CP_UNC = 17.92         # J/(kg·K) (2%)
 
 @pytest.fixture
 def full_calculator():
-    """Calculator with all uncertainty channels populated."""
+    # All uncertainty channels populated (bar + specimen + gauge + Tier-2).
     return StressStrainCalculator(
         bar_area=BAR_AREA,
         bar_wave_speed=BAR_WAVE_SPEED,
@@ -81,7 +81,7 @@ def full_calculator():
 
 @pytest.fixture
 def zero_unc_calculator():
-    """Calculator with zero uncertainties."""
+    # All uncertainty kwargs omitted (defaults to zero).
     return StressStrainCalculator(
         bar_area=BAR_AREA,
         bar_wave_speed=BAR_WAVE_SPEED,
@@ -98,7 +98,6 @@ def zero_unc_calculator():
 
 
 def _synthetic_pulses(n=500):
-    """Create simple synthetic pulse data for testing."""
     t = np.linspace(0, 0.0005, n)
     inc = np.sin(2 * np.pi * 2000 * t) * 0.1
     trs = np.sin(2 * np.pi * 2000 * t + 0.5) * 0.05
@@ -150,9 +149,8 @@ class TestEngineeringUncertainty:
     """Verify engineering stress/strain/strain-rate uncertainty formulas."""
 
     def test_stress_includes_all_terms(self, full_calculator):
-        """sigma = E_bar * (A_bar / A_spec) * eps_t
-        => u_sigma/sigma = sqrt(E^2 + Abar^2 + Aspec^2 + gauge^2)
-        """
+        # sigma = E_bar * (A_bar / A_spec) * eps_t
+        #   =>   u_sigma/sigma = sqrt(E_rel**2 + Abar_rel**2 + Aspec_rel**2 + gauge_rel**2)
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
 
@@ -165,9 +163,8 @@ class TestEngineeringUncertainty:
         assert r['relative_uncertainty_stress'] == pytest.approx(expected, rel=1e-6)
 
     def test_strain_includes_wave_speed(self, full_calculator):
-        """eps = (2c/L) integral(eps_r dt)
-        => u_eps/eps = sqrt(c^2 + L^2 + gauge^2)
-        """
+        # eps = (2c/L) * integral(eps_r dt)
+        #   =>  u_eps/eps = sqrt(c_rel**2 + L_rel**2 + gauge_rel**2)
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
 
@@ -179,7 +176,6 @@ class TestEngineeringUncertainty:
         assert r['relative_uncertainty_strain'] == pytest.approx(expected, rel=1e-6)
 
     def test_strain_rate_same_as_strain(self, full_calculator):
-        """Strain rate has same uncertainty contributors as strain."""
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         assert r['relative_uncertainty_strain_rate'] == pytest.approx(
@@ -187,11 +183,10 @@ class TestEngineeringUncertainty:
         )
 
     def test_stress_larger_than_old_model(self, full_calculator):
-        """With bar E (3%) included, stress unc should be >> specimen area alone."""
+        # Pre-fix model: spec_area + gauge ~ 0.36 %.
+        # Post-fix model with bar E (3 %): stress unc must be > 3 %.
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
-        # Old model only had spec_area + gauge ~ 0.36%
-        # New model with E (3%) should be > 3%
         assert r['relative_uncertainty_stress'] > 0.03
 
 
@@ -203,13 +198,12 @@ class TestTrueQuantityUncertainty:
     """Verify true stress/strain/strain-rate uncertainty formulas."""
 
     def test_true_stress_geq_engineering(self, full_calculator):
-        """True stress unc >= engineering (correction term is non-negative)."""
+        # Strain-dependent correction term is non-negative.
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         assert r['relative_uncertainty_true_stress'] >= r['relative_uncertainty_stress'] - 1e-12
 
     def test_true_strain_key_exists(self, full_calculator):
-        """True strain uncertainty is a separate key from engineering."""
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         assert 'relative_uncertainty_true_strain' in r
@@ -221,8 +215,8 @@ class TestTrueQuantityUncertainty:
         assert 'relative_uncertainty_true_strain_rate' in r
 
     def test_large_strain_amplifies_true_stress_unc(self):
-        """At larger strains, the correction term should be noticeable."""
         # Use strain inputs (not voltage) to control strain magnitude
+        # and verify true-stress correction grows at large strain.
         calc = StressStrainCalculator(
             bar_area=BAR_AREA,
             bar_wave_speed=BAR_WAVE_SPEED,
@@ -246,10 +240,8 @@ class TestTrueQuantityUncertainty:
 
         r = calc.calculate(inc, trs, ref, t)
 
-        # At ~20% strain, true stress unc should noticeably exceed engineering
         u_eng = r['relative_uncertainty_stress']
         u_true = r['relative_uncertainty_true_stress']
-        # The correction is small but non-zero
         assert u_true >= u_eng
 
 
@@ -261,7 +253,7 @@ class TestDerivedUncertainties:
     """Verify uncertainty propagation for all derived quantities."""
 
     def test_velocity_includes_wave_speed(self, full_calculator):
-        """v = c_b * f(eps) => u_v/v = sqrt(c^2 + gauge^2)."""
+        # v = c_b * f(eps)  =>  u_v/v = sqrt(c_rel**2 + gauge_rel**2)
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         c_rel = BAR_C_UNC / BAR_WAVE_SPEED
@@ -270,7 +262,7 @@ class TestDerivedUncertainties:
         assert r['relative_uncertainty_velocity'] == pytest.approx(expected, rel=1e-6)
 
     def test_sed_combines_true_stress_and_strain(self, full_calculator):
-        """SED = integral(sigma_true * d_eps_true)."""
+        # SED = integral(sigma_true * d_eps_true)
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         expected = math.sqrt(
@@ -280,7 +272,7 @@ class TestDerivedUncertainties:
         assert r['relative_uncertainty_sed'] == pytest.approx(expected, rel=1e-6)
 
     def test_power_density(self, full_calculator):
-        """Power = sigma_true * eps_dot_true."""
+        # P = sigma_true * eps_dot_true
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         expected = math.sqrt(
@@ -290,7 +282,7 @@ class TestDerivedUncertainties:
         assert r['relative_uncertainty_power_density'] == pytest.approx(expected, rel=1e-6)
 
     def test_whr(self, full_calculator):
-        """WHR = d_sigma_true / d_eps_true."""
+        # WHR = d sigma_true / d eps_true
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         expected = math.sqrt(
@@ -300,7 +292,7 @@ class TestDerivedUncertainties:
         assert r['relative_uncertainty_whr'] == pytest.approx(expected, rel=1e-6)
 
     def test_instantaneous_length(self, full_calculator):
-        """L_inst = L0 * (1 - eps)."""
+        # L_inst = L0 * (1 - eps)
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         L_rel = SPEC_HEIGHT_UNC / SPECIMEN_HEIGHT
@@ -308,7 +300,7 @@ class TestDerivedUncertainties:
         assert r['relative_uncertainty_length'] == pytest.approx(expected, rel=1e-6)
 
     def test_instantaneous_area(self, full_calculator):
-        """A_inst = A0 / (1 - eps)."""
+        # A_inst = A0 / (1 - eps)
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         A_rel = SPEC_AREA_UNC / SPECIMEN_AREA
@@ -316,7 +308,7 @@ class TestDerivedUncertainties:
         assert r['relative_uncertainty_area'] == pytest.approx(expected, rel=1e-6)
 
     def test_total_energy(self, full_calculator):
-        """E_total = SED * A_spec * L."""
+        # E_total = SED * A_spec * L
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         A_rel = SPEC_AREA_UNC / SPECIMEN_AREA
@@ -340,7 +332,7 @@ class TestTier2Uncertainties:
         assert 'relative_uncertainty_sea' in r
 
     def test_sea_formula(self, full_calculator):
-        """SEA = SED / rho."""
+        # SEA = SED / rho
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         rho_rel = DENSITY_UNC / DENSITY
@@ -353,7 +345,7 @@ class TestTier2Uncertainties:
         assert 'relative_uncertainty_temp_rise' in r
 
     def test_temp_rise_formula(self, full_calculator):
-        """dT = beta * SED / (rho * Cp)."""
+        # dT = beta * SED / (rho * Cp)
         inc, trs, ref, t = _synthetic_pulses()
         r = full_calculator.calculate(inc, trs, ref, t)
         rho_rel = DENSITY_UNC / DENSITY
@@ -364,13 +356,11 @@ class TestTier2Uncertainties:
         assert r['relative_uncertainty_temp_rise'] == pytest.approx(expected, rel=1e-6)
 
     def test_sea_absent_without_density(self, zero_unc_calculator):
-        """Without density uncertainty, SEA unc should still be present
-        but only from SED contribution."""
+        # Density value provided (2700), but no density uncertainty:
+        # SEA unc = sqrt(sed_rel**2 + 0**2) = sed unc.
         inc, trs, ref, t = _synthetic_pulses()
         r = zero_unc_calculator.calculate(inc, trs, ref, t)
-        # density was provided (2700), but no uncertainty
         assert 'relative_uncertainty_sea' in r
-        # SEA unc = sqrt(sed^2 + 0^2) = sed unc
         assert r['relative_uncertainty_sea'] == pytest.approx(
             r['relative_uncertainty_sed'], rel=1e-6
         )
@@ -409,14 +399,13 @@ class TestGaugeConversionUncertainty:
     """Verify voltage-to-strain conversion uncertainty."""
 
     def test_gauge_unc_from_factor_only(self, full_calculator):
-        """With only gauge_factor_unc, dC/C = dGF/GF."""
+        # With only gauge_factor_unc provided: dC/C = dGF/GF.
         GF = GAUGE_PARAMS['gauge_factor']
         dGF = GAUGE_UNC['gauge_factor_unc']
         expected = dGF / GF
         assert full_calculator._inc_gauge_rel_unc == pytest.approx(expected, rel=1e-4)
 
     def test_gauge_unc_zero_without_params(self):
-        """Without gauge uncertainties dict, gauge unc = 0."""
         calc = StressStrainCalculator(
             bar_area=BAR_AREA,
             bar_wave_speed=BAR_WAVE_SPEED,

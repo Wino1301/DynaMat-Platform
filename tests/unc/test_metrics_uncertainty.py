@@ -100,7 +100,6 @@ SCIENCE_WINDOW = ScienceWindow(
 class TestStage3Uncertainty:
 
     def test_vci_vel_uses_velocity_unc(self):
-        """VCI_vel uncertainty should use velocity_rel_unc, not strain_rel_unc."""
         striker_v = 15.0
         striker_unc = 0.5
 
@@ -112,13 +111,12 @@ class TestStage3Uncertainty:
         assert not m.skipped
         assert m.uncertainty is not None
 
-        # Expected: vci * sqrt(velocity_rel^2 + (striker_unc/striker_v)^2)
+        # vci * sqrt(velocity_rel**2 + (striker_unc/striker_v)**2)
         expected_terms = VELOCITY_REL_UNC**2 + (striker_unc / striker_v)**2
         expected = m.value * math.sqrt(expected_terms)
         assert m.uncertainty == pytest.approx(expected, rel=1e-6)
 
     def test_vci_vel_zero_velocity_unc(self):
-        """With zero velocity_rel_unc and no striker unc, uncertainty is None."""
         m = calculate_velocity_consistency(
             INCIDENT, 5000.0, 15.0, None,
             velocity_rel_unc=0.0,
@@ -126,14 +124,12 @@ class TestStage3Uncertainty:
         assert m.uncertainty is None
 
     def test_iod_uses_strain_rel_unc(self):
-        """IOD onset_strain uncertainty = onset_strain * strain_rel_unc."""
         m = calculate_inelastic_onset(
             INCIDENT, REFLECTED, TRANSMITTED,
             STRAIN_1W, 71e-6, 5000.0, 200e9, TIME,
             STRAIN_REL_UNC,
         )
-        # IOD may or may not detect onset depending on data; if it does,
-        # uncertainty should be strain-based
+        # IOD may skip on synthetic data; only assert when onset is detected.
         if not m.skipped and m.uncertainty is not None:
             assert m.uncertainty == pytest.approx(
                 m.value * STRAIN_REL_UNC, rel=0.01
@@ -147,7 +143,7 @@ class TestStage3Uncertainty:
 class TestStage4Uncertainty:
 
     def test_isc_uses_strain_rate_rel_unc(self):
-        """ISC uncertainty = isc * sqrt(strain_rate_rel^2 + stress_rel^2)."""
+        # isc * sqrt(strain_rate_rel**2 + stress_rel**2)
         m = calculate_inertia_contribution(
             STRAIN_RATE_1W, STRESS_1W, TIME, SCIENCE_WINDOW,
             specimen_density=2700.0,
@@ -163,7 +159,7 @@ class TestStage4Uncertainty:
             assert m.uncertainty == pytest.approx(expected, rel=1e-4)
 
     def test_ecc_context_uses_sed_rel_unc(self):
-        """ECC context should store sed_rel_unc directly, not RSS(stress, strain)."""
+        # Context stores sed_rel_unc directly (not re-derived as RSS(stress, strain)).
         m = calculate_energy_concordance(
             SED_1W, SED_3W, SCIENCE_WINDOW,
             sed_rel_unc=SED_REL_UNC,
@@ -172,7 +168,6 @@ class TestStage4Uncertainty:
         assert m.context['input_sed_rel_unc'] == SED_REL_UNC
 
     def test_pdc_context_uses_power_rel_unc(self):
-        """PDC context should store power_density_rel_unc directly."""
         m = calculate_power_density_concordance(
             POWER_1W, POWER_3W, SCIENCE_WINDOW,
             power_density_rel_unc=POWER_REL_UNC,
@@ -181,7 +176,6 @@ class TestStage4Uncertainty:
         assert m.context['input_power_rel_unc'] == POWER_REL_UNC
 
     def test_whr_ccc_context_uses_whr_rel_unc(self):
-        """WHR_CCC context should store whr_rel_unc directly."""
         m = calculate_whr_concordance(
             WHR_1W, WHR_3W, SCIENCE_WINDOW,
             whr_rel_unc=WHR_REL_UNC,
@@ -190,7 +184,7 @@ class TestStage4Uncertainty:
         assert m.context['input_whr_rel_unc'] == WHR_REL_UNC
 
     def test_vdc_uses_velocity_rel_unc(self):
-        """VDC uncertainty = vdc * sqrt(2) * velocity_rel_unc."""
+        # vdc * sqrt(2) * velocity_rel_unc
         deformation_vel = np.abs(STRAIN_RATE_1W * 0.006)  # v_def ~ eps_dot * L
         m = calculate_velocity_deformation_crosscheck(
             deformation_vel, STRAIN_RATE_1W, 0.006,
@@ -216,7 +210,7 @@ class TestStage4Uncertainty:
 class TestStage5Uncertainty:
 
     def test_e_bal_uses_sed_rel_unc(self):
-        """E_bal uncertainty should use sed_rel_unc, not RSS(stress, strain)."""
+        # Uses sed_rel_unc directly (not re-derived as RSS(stress, strain)).
         m = calculate_energy_balance(
             INCIDENT, REFLECTED, TRANSMITTED,
             STRESS_1W, STRAIN_1W, 31e-6, 0.006,
@@ -224,7 +218,7 @@ class TestStage5Uncertainty:
             sed_rel_unc=SED_REL_UNC,
         )
         if not m.skipped and m.uncertainty is not None:
-            # uncertainty = (w_spec * sed_rel_unc) / e_inc
+            # u = (W_spec * sed_rel_unc) / E_inc
             w_spec = m.context['W_spec']
             e_inc = m.context['E_inc']
             expected = (w_spec * SED_REL_UNC) / e_inc
@@ -240,7 +234,6 @@ class TestStage5Uncertainty:
         assert m.uncertainty is None
 
     def test_eae_uses_sed_rel_unc(self):
-        """EAE uncertainty = eae * sed_rel_unc."""
         m = calculate_energy_absorption(100.0, 50.0, sed_rel_unc=SED_REL_UNC)
         assert m.uncertainty is not None
         expected = m.value * SED_REL_UNC
@@ -251,7 +244,6 @@ class TestStage5Uncertainty:
         assert m.uncertainty is None
 
     def test_kei_uses_sed_rel_unc(self):
-        """KEI uncertainty = kei * sed_rel_unc."""
         m = calculate_kinetic_energy_index(
             INCIDENT, REFLECTED, TRANSMITTED,
             5000.0, 2700.0, 31e-6, 0.006, 50.0,
@@ -269,7 +261,7 @@ class TestStage5Uncertainty:
 class TestStage6Uncertainty:
 
     def test_atr_uses_temp_rise_rel_unc(self):
-        """ATR uncertainty = delta_t * temp_rise_rel_unc (no hardcoded beta)."""
+        # u_ATR = delta_T * temp_rise_rel_unc (no hardcoded beta_rel_unc).
         m = calculate_adiabatic_temperature_rise(
             STRESS_1W, STRAIN_1W, 2700.0, 896.0,
             temp_rise_rel_unc=TEMP_RISE_REL_UNC,
@@ -280,8 +272,7 @@ class TestStage6Uncertainty:
         assert m.uncertainty == pytest.approx(expected, rel=1e-6)
 
     def test_atr_no_hardcoded_beta_unc(self):
-        """With zero temp_rise_rel_unc, ATR uncertainty should be None,
-        proving there is no hardcoded beta_rel_unc = 0.1."""
+        # Zero temp_rise_rel_unc must yield None — proves no hardcoded beta_rel_unc=0.1.
         m = calculate_adiabatic_temperature_rise(
             STRESS_1W, STRAIN_1W, 2700.0, 896.0,
             temp_rise_rel_unc=0.0,
@@ -290,7 +281,6 @@ class TestStage6Uncertainty:
         assert m.uncertainty is None
 
     def test_cpi_uses_velocity_rel_unc(self):
-        """CPI noise threshold should use velocity_rel_unc."""
         v2 = np.abs(TRANSMITTED) * 5000.0  # output face velocity
         m = calculate_contact_persistence(
             v2, 0, len(v2),
@@ -314,7 +304,7 @@ class TestStage6Uncertainty:
 class TestStage7Uncertainty:
 
     def test_vci_propagates_all_four_dimensions(self):
-        """VCI uncertainty uses all 4 dimensional uncertainties via Taylor expansion."""
+        # All four dimensional uncertainties propagate via Taylor expansion.
         m = calculate_volume_conservation(
             specimen_length=0.006, specimen_diameter=0.006,
             final_length=0.004, final_diameter=0.008,
@@ -334,7 +324,7 @@ class TestStage7Uncertainty:
         assert m.uncertainty is None
 
     def test_bi_propagates_diameter_and_length_unc(self):
-        """BI uses final_diameter_unc and final_length_unc."""
+        # BI = bi * sqrt((D_unc/D)**2 + (0.5*L_unc/L)**2)
         m = calculate_barreling_index(
             specimen_length=0.006, specimen_diameter=0.006,
             final_length=0.004, final_diameter=0.008,
@@ -342,7 +332,6 @@ class TestStage7Uncertainty:
         )
         assert not m.skipped
         assert m.uncertainty is not None
-        # Check formula: bi * sqrt((D_unc/D)^2 + (0.5*L_unc/L)^2)
         bi = m.value
         expected = bi * math.sqrt(
             (0.00001 / 0.008)**2 + (0.5 * 0.00001 / 0.004)**2
@@ -350,7 +339,7 @@ class TestStage7Uncertainty:
         assert m.uncertainty == pytest.approx(expected, rel=1e-4)
 
     def test_svc_combines_strain_and_caliper_unc(self):
-        """SVC uncertainty combines signal strain_rel_unc with caliper dimensions."""
+        # Combines signal strain_rel_unc with caliper dimensional uncertainties.
         strain = np.linspace(0, 0.2, N)
         m = calculate_strain_verification(
             strain, 0.006, 0.004,
@@ -368,10 +357,9 @@ class TestStage7Uncertainty:
 # ============================================================================
 
 class TestEvaluateAllSignature:
-    """Verify evaluate_all accepts all new uncertainty kwargs without error."""
+    """evaluate_all must accept every uncertainty kwarg without raising."""
 
     def test_accepts_all_new_channels(self):
-        """evaluate_all should not raise when given all uncertainty channels."""
         from dynamat.mechanical.shpb.metrics import evaluate_all
 
         # Minimal valid input (will hit some skips, that's OK)
@@ -436,11 +424,10 @@ class TestEvaluateAllSignature:
 
         assert result is not None
         assert result.evaluation_stages_completed >= 1
-        # Critical failure may occur due to synthetic data clipping — that's OK,
-        # we're only verifying the signature accepts all uncertainty kwargs.
+        # Critical failure may occur from synthetic data clipping; only the kwarg
+        # signature is under test here, not the evaluator's verdict.
 
     def test_zero_unc_channels_accepted(self):
-        """evaluate_all should work with all zero uncertainty channels."""
         from dynamat.mechanical.shpb.metrics import evaluate_all
 
         raw_signals = {

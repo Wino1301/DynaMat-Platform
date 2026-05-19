@@ -122,7 +122,7 @@ class TestBarUncertainties:
         assert unc > 0
 
     def test_incident_bar_label_says_8ft(self, ontology_manager):
-        """Regression: incident bar label was incorrectly '6ft'."""
+        # Regression: incident bar label was previously incorrectly "6ft".
         query = """
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
         PREFIX dyn: <https://dynamat.utep.edu/ontology#>
@@ -136,7 +136,7 @@ class TestBarUncertainties:
         assert "8ft" in label, f"Label should contain '8ft', got: {label}"
 
     def test_cross_section_uncertainty_consistent_with_diameter(self, ontology_manager):
-        """Cross-section unc should be approximately A * 2 * (u_d / d)."""
+        # A = pi*d**2/4  =>  u_A = A * 2 * (u_d / d)
         bar = str(DYN.IncidentBar_C350_8ft_0375in)
         d_val, d_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasOriginalDiameter))
         a_val, a_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasOriginalCrossSection))
