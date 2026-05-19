@@ -181,32 +181,39 @@ def _next_run_sequence(material_dir: Path, prefix: str, date_part: str) -> int:
     return (max(used) + 1) if used else 1
 
 
-def export_calibration_session(
+def prepare_calibration_artefacts(
     state: "CalibrationState",
     ontology_manager: "OntologyManager",
-    destination: Path | str,
 ) -> Path:
-    """Write calibration artefacts + copy the training tree to ``destination``.
+    """Write the calibration TTL + JSON into ``state.output_dir`` (no copy).
+
+    Splits the write step out of :func:`export_calibration_session` so
+    callers can validate the staged artefacts before they leave the
+    temp area.  This is the canonical SHPB / specimen-form pattern:
+    validate first, copy to the user-facing destination only on a
+    conforming verdict — never ship a TTL that fails SHACL.
+
+    Single-seed runs land three files in ``state.output_dir``
+    (``calibration_activity.ttl``, ``parameter_card.ttl``,
+    ``training_card.json``).  Ensemble runs no-op here — the
+    :class:`EnsembleRunner` already wrote per-seed TTL + JSON during
+    training, so the temp area is the validate-ready artefact set.
 
     Parameters
     ----------
     state : CalibrationState
         Wizard state populated by Page 1-3.  Must satisfy
         ``state.has_training_result()`` and carry a valid
-        ``state.output_dir`` (the tempdir the trainer / runner wrote
-        into).
+        ``state.output_dir``.
     ontology_manager : OntologyManager
         Required by :class:`CalibrationTTLWriter` for namespace
-        resolution + graph prefix binding (Decision 8).
-    destination : pathlib.Path or str
-        User-chosen output directory.  Created if missing.  Existing
-        contents are preserved; only files this helper writes get
-        added or overwritten.
+        resolution + graph prefix binding.
 
     Returns
     -------
     pathlib.Path
-        ``destination`` as a resolved :class:`Path`.
+        ``state.output_dir`` as a resolved :class:`Path` — the
+        directory the caller should pass to its SHACL validator.
 
     Raises
     ------
@@ -214,8 +221,6 @@ def export_calibration_session(
         If the state lacks a training result or its ``output_dir`` is
         missing / unreadable.
     """
-    destination = Path(destination)
-
     if not state.has_training_result():
         raise ValueError("No training result to export; run training first.")
     if not state.output_dir:
@@ -227,23 +232,87 @@ def export_calibration_session(
             "(tempdir cleaned up?); re-run training to recreate artefacts."
         )
 
-    destination.mkdir(parents=True, exist_ok=True)
-
-    # Single-seed needs fresh TTL emission; ensemble's runner already
-    # wrote everything during training.  See module Role section.
     if not state.is_ensemble():
         _write_single_seed_artefacts(state, ontology_manager)
     else:
         logger.info(
             "Ensemble export — runner already wrote TTL + JSON; "
-            "copying tree only.",
+            "staged artefacts already in %s.", src_dir,
         )
+    return src_dir
 
-    _copy_tree(src_dir, destination)
 
+def finalize_calibration_export(
+    state: "CalibrationState",
+    destination: Path | str,
+) -> Path:
+    """Copy the staged calibration tree to the user-facing ``destination``.
+
+    Run only after :func:`prepare_calibration_artefacts` and a
+    conforming SHACL validation — this step physically promotes the
+    temp-area artefacts to the canonical calibration directory.
+    Validation failures must abort before reaching this call so the
+    user-facing destination is never polluted with non-conforming
+    TTL.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Wizard state with a populated ``state.output_dir``.
+    destination : pathlib.Path or str
+        User-chosen output directory.  Created if missing.  Existing
+        contents are preserved; only files inside the source tree
+        get added or overwritten.
+
+    Returns
+    -------
+    pathlib.Path
+        ``destination`` as a resolved :class:`Path`.  Also stamped
+        on ``state.exported_file_path`` so downstream code can pick
+        it up.
+
+    Raises
+    ------
+    ValueError
+        If ``state.output_dir`` is unset (no staged artefacts).
+    """
+    if not state.output_dir:
+        raise ValueError("state.output_dir is unset; cannot finalize export.")
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    _copy_tree(Path(state.output_dir), destination)
     state.exported_file_path = destination
     logger.info("Calibration session exported to %s", destination)
     return destination
+
+
+def export_calibration_session(
+    state: "CalibrationState",
+    ontology_manager: "OntologyManager",
+    destination: Path | str,
+) -> Path:
+    """Write + copy calibration artefacts in one call (no validation gate).
+
+    Thin compose of :func:`prepare_calibration_artefacts` +
+    :func:`finalize_calibration_export` kept for callers that don't
+    need to interleave SHACL validation.  The Export wizard page
+    calls the two primitives directly so it can validate between
+    them; non-GUI consumers (notebooks, future CLI exports) can
+    keep using this one-shot helper.
+
+    Parameters
+    ----------
+    state : CalibrationState
+    ontology_manager : OntologyManager
+    destination : pathlib.Path or str
+
+    Returns
+    -------
+    pathlib.Path
+        Same as :func:`finalize_calibration_export`.
+    """
+    prepare_calibration_artefacts(state, ontology_manager)
+    return finalize_calibration_export(state, destination)
 
 
 # ----------------------------------------------------------------------
@@ -544,24 +613,30 @@ def _build_analysis_files(activity_id: str, output_dir: Path) -> list[dict[str, 
     The writer attaches them to the activity with ``prov:generated`` +
     ``dyn:hasFilePath`` triples.
     """
+    # No ``vis_type`` / ``format`` here — the writer derives both
+    # from the file extension via its ``_FORMAT_BY_EXT`` /
+    # ``_DEFAULT_VIS_BY_EXT`` tables.  TTL + JSON both land on
+    # ``gui:VisualizationType_JSON`` (collapsible tree viewer), which
+    # is the closest fit for metadata files in the canonical
+    # individuals list.  The earlier ``"metadata"`` tag failed SHACL
+    # validation: the shape requires ``gui:hasVisualizationType`` to
+    # be a ``gui:VisualizationType`` individual URI (``sh:nodeKind
+    # sh:IRI``), not a string literal.
     return [
         {
             "uri": f"{activity_id}_ActivityTTL",
             "label": "Calibration activity (TTL)",
             "path": str(output_dir / "calibration_activity.ttl"),
-            "vis_type": "metadata",
         },
         {
             "uri": f"{activity_id}_ParameterCard",
             "label": "Parameter card (TTL)",
             "path": str(output_dir / "parameter_card.ttl"),
-            "vis_type": "metadata",
         },
         {
             "uri": f"{activity_id}_TrainingCard",
             "label": "Training card (JSON)",
             "path": str(output_dir / "training_card.json"),
-            "vis_type": "metadata",
         },
     ]
 

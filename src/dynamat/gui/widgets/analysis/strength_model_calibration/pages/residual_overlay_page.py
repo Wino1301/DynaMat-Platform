@@ -30,6 +30,10 @@ Data flow:
   ``axvspan`` API across the matplotlib / plotly backends, so the
   loading window is marked with two vertical reference lines instead
   of a shaded region.
+- Top / bottom CCC rows are tinted green / red on populate so the
+  user can spot the best / worst-fit tests at a glance before
+  clicking through them — same heuristic as
+  :meth:`ModelBrowserPage._apply_ccc_highlights` on Page 7.
 
 Ontology Terms
 --------------
@@ -59,6 +63,7 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QLabel, QSplitter, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -261,7 +266,10 @@ class ResidualOverlayPage(BaseWizardPage):
         Sorting is disabled during the insert loop (Qt resorts on
         every ``insertRow`` — with sorting on mid-insert only the row
         at the current sort position survives) and re-enabled
-        afterwards.
+        afterwards.  Top / bottom CCC rows are tinted via
+        :meth:`_apply_ccc_highlights` once all rows are inserted; the
+        tint lives on the items themselves so it follows the row
+        when the user sorts interactively.
         """
         self._per_test_cache = list(per_test)
         self._table.setSortingEnabled(False)
@@ -291,8 +299,58 @@ class ResidualOverlayPage(BaseWizardPage):
                 row, 6,
                 QTableWidgetItem(f"{test_metrics.get('adequacy_ratio', 0):.3f}"),
             )
+        self._apply_ccc_highlights(per_test)
         self._table.resizeColumnsToContents()
         self._table.setSortingEnabled(True)
+
+    def _apply_ccc_highlights(self, per_test: list[dict]) -> None:
+        """Tint top / bottom CCC rows green / red for fast visual scan.
+
+        Mirrors :meth:`ModelBrowserPage._apply_ccc_highlights` — same
+        ``k = max(1, min(3, N // 4))`` heuristic so a 12-test cohort
+        gets 3 green + 3 red while a 4-test cohort gets 1 of each.
+        Skipped for fewer than 2 tests (highlighting a single row
+        carries no comparative information).  Item-backed tints
+        travel with the row when the user sorts the table, so the
+        green / red signal stays attached to the right test ID.
+        """
+        n = len(per_test)
+        if n < 2:
+            return
+
+        ranked: list[tuple[int, float]] = []
+        for idx, metrics in enumerate(per_test):
+            ccc = metrics.get("CCC")
+            if ccc is None:
+                continue
+            try:
+                ranked.append((idx, float(ccc)))
+            except (TypeError, ValueError):
+                continue
+        if len(ranked) < 2:
+            return
+
+        ranked.sort(key=lambda x: x[1])
+        k = max(1, min(3, n // 4 or 1))
+        worst = {idx for idx, _ in ranked[:k]}
+        best = {idx for idx, _ in ranked[-k:]}
+        # Best wins on overlap (very small cohort) so the user still
+        # gets a "this is the top" signal instead of a red row that
+        # is also the best in the set.
+        worst -= best
+
+        green = QBrush(QColor(46, 125, 50, 80))   # subtle green tint
+        red = QBrush(QColor(198, 40, 40, 80))     # subtle red tint
+        for row in best:
+            for col in range(self._table.columnCount()):
+                item = self._table.item(row, col)
+                if item:
+                    item.setBackground(green)
+        for row in worst:
+            for col in range(self._table.columnCount()):
+                item = self._table.item(row, col)
+                if item:
+                    item.setBackground(red)
 
     # ------------------------------------------------------------------
     # Selection → plot

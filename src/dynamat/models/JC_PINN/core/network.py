@@ -122,10 +122,18 @@ def _register_act_hooks(sequential, stats_list, hooks_list, tag_offset=0):
             def hook_fn(mod, inp, out, _tag=tag):
                 with torch.no_grad():
                     vals = out.detach()
+                    # correction=0 (population std, divisor N instead
+                    # of N-1) avoids torch's "degrees of freedom <= 0"
+                    # warning when the hook fires on a singleton — the
+                    # final-output softplus on each branch produces a
+                    # (batch, 1) tensor, so any forward call with
+                    # batch=1 lands here.  Activation stats are a
+                    # monitoring number, so unbiased vs biased makes
+                    # no difference for the downstream consumers.
                     stats_list.append({
                         "layer_idx": _tag,
                         "act_mean": vals.mean().item(),
-                        "act_std": vals.std().item(),
+                        "act_std": vals.std(correction=0).item(),
                         "frac_saturated": (vals.abs() > 0.95).float().mean().item(),
                     })
 

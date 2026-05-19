@@ -11,8 +11,12 @@ series), then renders two side-by-side plots — observed vs forward
 
 Reuses the table-plot pattern Page 8 (Surfaces) established with a
 two-tab right pane.  The per-test forward solve takes a few seconds
-on CPU (one ODE integration per test) so it runs synchronously on
-row click — same as Page 6 (Residual Overlay).
+on CPU (one ODE integration per test) so it is **button-gated** —
+row clicks only highlight + reveal cached results, the actual
+``constitutive_predict`` call fires on an explicit Compute click.
+Same idiom as Pages 7 (Model Browser) and 10 (Forward Predictions);
+earlier auto-on-row-click broke wizard momentum because every test
+switch blocked the GUI for a few seconds.
 
 Ontology Terms
 --------------
@@ -46,8 +50,8 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QLabel, QSplitter, QTableWidget, QTableWidgetItem,
-    QTabWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QSplitter,
+    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
@@ -72,10 +76,13 @@ class ForwardValidationPage(BaseWizardPage):
     Attributes
     ----------
     _table : QTableWidget
-        Per-test metrics table — single-row selection drives both
-        plots in the right pane.
+        Per-test metrics table — single-row selection enables the
+        Compute button and previews any cached result.
     _selection_label : QLabel
         Info strip below the table.
+    _compute_btn : QPushButton
+        Explicit gate for the ODE solver.  Disabled until a row is
+        selected; re-enabled after every Compute.
     _tab_widget : QTabWidget
         Two tabs — σ vs ε and T* vs ε.
     _sigma_plot, _tstar_plot : BasePlotWidget
@@ -83,6 +90,13 @@ class ForwardValidationPage(BaseWizardPage):
     _per_test_cache : list[dict]
         Parallel to table rows so the row handler doesn't need to
         re-parse cell text.
+    _prediction_cache : dict[str, Any]
+        Test-id-keyed cache of the ``constitutive_predict`` result.
+        First click on a test runs the ODE solver (a few seconds);
+        subsequent clicks on the same test reuse the cached
+        prediction so re-visiting is instant.  Reset on
+        :meth:`_clear_display` so a re-trained network never serves
+        stale predictions.
     """
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
@@ -91,15 +105,21 @@ class ForwardValidationPage(BaseWizardPage):
         self.setTitle("Forward Validation")
         self.setSubTitle(
             "Per-test forward-solver predictions along each test's "
-            "measured strain-rate profile — click a row to switch tests."
+            "measured strain-rate profile — select a row, then click "
+            "Compute to run the solver."
         )
 
         self._table: QTableWidget | None = None
         self._selection_label: QLabel | None = None
+        self._compute_btn = None
         self._tab_widget: QTabWidget | None = None
         self._sigma_plot = None
         self._tstar_plot = None
         self._per_test_cache: list[dict] = []
+        # test_id → ConstitutivePredictionResult.  Filled by explicit
+        # Compute clicks; persists for the page's lifetime.  See
+        # class docstring for the invalidation rule.
+        self._prediction_cache: dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # Layout
@@ -123,13 +143,34 @@ class ForwardValidationPage(BaseWizardPage):
         lp.addWidget(table_group, stretch=1)
 
         self._selection_label = QLabel(
-            "Select a test row to run the forward solver and render predictions."
+            "Select a test row, then click Compute to run the forward "
+            "solver and render predictions."
         )
         self._selection_label.setStyleSheet(
             "color: #cccccc; font-style: italic; padding: 4px;"
         )
         self._selection_label.setWordWrap(True)
         lp.addWidget(self._selection_label)
+
+        # Compute button — explicit gesture for the ODE solve.  Same
+        # pattern as Pages 7 (Model Browser) and 10 (Forward
+        # Predictions): heavy operations are user-triggered, never
+        # auto-fire on row click.  Disabled until a row is picked
+        # and re-enabled after each Compute so the user always knows
+        # whether the action is available.
+        btn_row = QHBoxLayout()
+        self._compute_btn = QPushButton("Compute")
+        self._compute_btn.setToolTip(
+            "Run constitutive_predict for the selected test along its "
+            "measured strain-rate profile.  Result is cached for the "
+            "wizard's lifetime, so re-clicking the same test is "
+            "instant."
+        )
+        self._compute_btn.setEnabled(False)
+        self._compute_btn.clicked.connect(self._on_compute_clicked)
+        btn_row.addWidget(self._compute_btn)
+        btn_row.addStretch()
+        lp.addLayout(btn_row)
 
         splitter.addWidget(left_pane)
 
@@ -157,9 +198,12 @@ class ForwardValidationPage(BaseWizardPage):
         self._add_status_area()
 
     def _build_table(self, layout: QVBoxLayout) -> None:
-        """Per-test metrics table — single-row selection drives the solver.
+        """Per-test metrics table — single-row selection enables Compute.
 
         Same 7-column schema as Pages 5 / 6 / 8 for visual continuity.
+        Row click no longer drives the solver — see
+        :meth:`_on_row_changed` (cheap selection / cache preview) and
+        :meth:`_on_compute_clicked` (heavy ODE integration).
         Sorting toggled off during the insert loop to dodge Qt's
         only-1-row-survives bug.
         """
@@ -181,7 +225,12 @@ class ForwardValidationPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _on_page_ready(self) -> None:
-        """Populate the table from state and auto-select row 0."""
+        """Populate the table from state and auto-select row 0.
+
+        Auto-selecting row 0 only highlights the row — it does NOT
+        trigger a solve.  The user clicks Compute when they're
+        ready to wait on the ODE integration.
+        """
         if not self.state.has_training_result():
             return
         assessment = self._resolve_assessment()
@@ -276,26 +325,85 @@ class ForwardValidationPage(BaseWizardPage):
         previous_row: int,
         previous_col: int,
     ) -> None:
-        """Run the forward solver for the active test and render both panels.
+        """Highlight the selected test; render from cache if hit, else clear plots.
 
-        Ignores column-only moves so header clicks don't trigger
-        wasted solves.  The solver is fast enough (~seconds per test
-        with ``n_eval=500``) that running synchronously on row click
-        is acceptable — same pattern Page 6 uses for the cheaper
-        residual CSV path.
+        Row selection no longer triggers the forward solver — that
+        was the source of mid-wizard hangs on first-click tests
+        (~seconds of ODE work per row).  The pattern now mirrors
+        Page 7 (Model Browser) and Page 10 (Forward Predictions):
+        cheap selection feedback on row click, heavy work behind an
+        explicit Compute button.
+
+        - Cached test → render immediately from cache + label as
+          "(cached)".
+        - Uncached test → clear plots, prompt to click Compute.
         """
         if current_row == previous_row:
             return
         if current_row < 0:
+            if self._compute_btn is not None:
+                self._compute_btn.setEnabled(False)
             return
         try:
             metrics = self._per_test_cache[current_row]
         except IndexError:
+            if self._compute_btn is not None:
+                self._compute_btn.setEnabled(False)
             return
+
+        if self._compute_btn is not None:
+            self._compute_btn.setEnabled(True)
+
+        test_id = metrics.get("test_id", "")
+        cached = self._prediction_cache.get(test_id)
+        if cached is not None:
+            test = self._find_test(test_id)
+            if test is None:
+                self._update_selection_label(
+                    metrics, suffix=" — test not in dataset",
+                )
+                return
+            mask = test.w_point > 0
+            self._update_selection_label(metrics, suffix=" (cached)")
+            self._render_sigma(test, cached, mask)
+            self._render_tstar(test, cached, mask)
+            return
+
+        # Uncached — clear plots and prompt for Compute.
+        self._update_selection_label(
+            metrics, suffix=" — click Compute to run the solver",
+        )
+        for plot in (self._sigma_plot, self._tstar_plot):
+            if plot:
+                plot.clear()
+                plot.refresh()
+
+    def _on_compute_clicked(self) -> None:
+        """Run the forward solver for the currently selected test.
+
+        Reads the selected row at click time so the Compute button
+        always acts on what the user is looking at.  Solver call is
+        synchronous; the GUI blocks for ~a few seconds per test on
+        CPU, which matches the user's expectation when they
+        explicitly asked for the work.
+        """
+        if self._table is None:
+            return
+        row = self._table.currentRow()
+        if row < 0 or row >= len(self._per_test_cache):
+            return
+        metrics = self._per_test_cache[row]
         self._solve_and_render(metrics)
 
     def _solve_and_render(self, metrics: dict) -> None:
-        """Locate the matching :class:`TestData`, run the solver, refresh tabs."""
+        """Locate the matching :class:`TestData`, run-or-reuse, refresh tabs.
+
+        First selection of a test runs ``constitutive_predict``
+        (~seconds); subsequent selections of the same test reuse the
+        cached prediction so switching back and forth is instant.
+        Cache is keyed by ``test_id`` and survives until
+        :meth:`_clear_display` runs (typically wizard restart).
+        """
         test_id = metrics.get("test_id", "")
         test = self._find_test(test_id)
         if test is None:
@@ -304,6 +412,24 @@ class ForwardValidationPage(BaseWizardPage):
                 if plot:
                     plot.clear()
                     plot.refresh()
+            return
+
+        mask = test.w_point > 0
+        if not mask.any():
+            self._update_selection_label(metrics, suffix=" — no loading window")
+            return
+
+        cached = self._prediction_cache.get(test_id)
+        if cached is not None:
+            pred = cached
+            self._update_selection_label(metrics, suffix=" (cached)")
+            self._render_sigma(test, pred, mask)
+            self._render_tstar(test, pred, mask)
+            self.set_status(
+                f"{test_id}: reused cached prediction "
+                f"(max_strain={pred.strain[-1]:.4f}, "
+                f"T*={pred.T_star[-1]:.4f})"
+            )
             return
 
         try:
@@ -318,11 +444,6 @@ class ForwardValidationPage(BaseWizardPage):
         network = self._resolve_network()
         if network is None:
             self._update_selection_label(metrics, suffix=" — no network in state")
-            return
-
-        mask = test.w_point > 0
-        if not mask.any():
-            self._update_selection_label(metrics, suffix=" — no loading window")
             return
 
         try:
@@ -342,6 +463,7 @@ class ForwardValidationPage(BaseWizardPage):
             material = material_from_dataset(self.state.dataset)
             network.eval()
 
+            self.set_status(f"{test_id}: solving forward ODE …")
             pred = constitutive_predict(
                 network=network,
                 strain_rate_profile=edot_fn,
@@ -360,6 +482,7 @@ class ForwardValidationPage(BaseWizardPage):
                     plot.refresh()
             return
 
+        self._prediction_cache[test_id] = pred
         self._update_selection_label(metrics)
         self._render_sigma(test, pred, mask)
         self._render_tstar(test, pred, mask)
@@ -397,7 +520,7 @@ class ForwardValidationPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _render_sigma(self, test, pred, mask: np.ndarray) -> None:
-        """σ vs ε — observed scatter behind the forward NN line."""
+        """σ vs ε — observed line (faint grey) behind the forward NN line."""
         plot = self._sigma_plot
         if plot is None:
             return
@@ -408,8 +531,8 @@ class ForwardValidationPage(BaseWizardPage):
                     x=test.strain[mask], y=test.stress[mask],
                     label="Observed",
                     style={
-                        "color": "#888888", "marker": ".",
-                        "linestyle": "None", "alpha": 0.4,
+                        "color": "#888888", "linestyle": "-",
+                        "linewidth": 1.0, "alpha": 0.7,
                     },
                 ),
                 TraceSpec(
@@ -463,22 +586,36 @@ class ForwardValidationPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def validatePage(self) -> bool:
-        """Informational page — always allow advancing."""
+        """Informational page — always allow advancing.
+
+        Per-test prediction cache is **kept** across navigation so
+        re-visiting tests stays instant and no pre-save work is
+        lost — earlier versions evicted the cache here, but for
+        ensembles that meant the user re-solved every test every
+        time they navigated back and forth.  Memory pressure for
+        large ensembles is the right concern but will be addressed
+        by lazy seed loading from disk, not by mid-wizard eviction
+        of already-computed user-visible work.  Cache is released
+        on :meth:`_clear_display` (wizard restart) only.
+        """
         return True
 
     def _clear_display(self) -> None:
-        """Reset table, label, both plots, and cache after a restart."""
+        """Reset table, label, button, plots, and caches after a restart."""
         if self._table:
             self._table.setRowCount(0)
         if self._selection_label:
             self._selection_label.setText(
-                "Select a test row to run the forward solver and "
-                "render predictions."
+                "Select a test row, then click Compute to run the "
+                "forward solver and render predictions."
             )
             self._selection_label.setStyleSheet(
                 "color: #cccccc; font-style: italic; padding: 4px;"
             )
+        if self._compute_btn is not None:
+            self._compute_btn.setEnabled(False)
         for plot in (self._sigma_plot, self._tstar_plot):
             if plot:
                 plot.clear()
         self._per_test_cache = []
+        self._prediction_cache = {}

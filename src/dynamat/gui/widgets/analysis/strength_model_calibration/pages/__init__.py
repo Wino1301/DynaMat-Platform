@@ -30,10 +30,6 @@ rather than reshuffle so page IDs stay stable.
   row for single-run, one per seed for ensembles) linked to three
   fit-quality plots that re-scope to the selected model on row click.
   Top / bottom CCC seeds tinted green / red for visual triage.
-- :mod:`.surfaces_page` — Page 8: per-test trajectory predictions
-  from ``surfaces/trajectory_predictions.csv`` — row click swaps
-  which test the two side-by-side plots (NN vs Data, JC vs Data)
-  reflect.  Mirrors notebook cell ``18``.
 - :mod:`.ood_surfaces_page` — Page 9: out-of-distribution
   constitutive surfaces — three tabs covering σ vs ε (rate-coded,
   plasma), σ vs ε̇ (strain-coded, viridis, log-x), and the NN − JC
@@ -61,7 +57,6 @@ Public API
 - :class:`ModelAssessorPage`
 - :class:`ResidualOverlayPage`
 - :class:`ModelBrowserPage`
-- :class:`SurfacesPage`
 - :class:`OODSurfacesPage`
 - :class:`ForwardPredictionsPage`
 - :class:`ForwardValidationPage`
@@ -75,7 +70,6 @@ from .evaluation_page import EvaluationPage
 from .model_assessor_page import ModelAssessorPage
 from .residual_overlay_page import ResidualOverlayPage
 from .model_browser_page import ModelBrowserPage
-from .surfaces_page import SurfacesPage
 from .ood_surfaces_page import OODSurfacesPage
 from .forward_predictions_page import ForwardPredictionsPage
 from .forward_validation_page import ForwardValidationPage
@@ -89,7 +83,6 @@ __all__ = [
     "ModelAssessorPage",
     "ResidualOverlayPage",
     "ModelBrowserPage",
-    "SurfacesPage",
     "OODSurfacesPage",
     "ForwardPredictionsPage",
     "ForwardValidationPage",

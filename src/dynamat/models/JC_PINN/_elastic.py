@@ -34,9 +34,10 @@ Related Modules
   :func:`shpb_predict`).
 - :mod:`dynamat.models.JC_PINN.assessment.model_assessor` — vectorised
   call site capping per-test σ_NN / σ_JC over the full time series.
-- :mod:`dynamat.models.JC_PINN.assessment.surfaces` — both forms
-  consumed: vectorised by the four grid surface methods, scalar by
-  :meth:`generate_trajectory_predictions`'s row-iteration.
+- :mod:`dynamat.models.JC_PINN.assessment.surfaces` — vectorised
+  consumer; the four grid surface methods (sigma_vs_eps,
+  sigma_vs_edot, residual_surface, sensitivity) call
+  :func:`elastic_cap_array` on the σ-valued surfaces.
 - :mod:`dynamat.models.JC_PINN.ensemble.predictor` — vectorised call
   site in Mode 1 (aggregate trajectory curve).
 

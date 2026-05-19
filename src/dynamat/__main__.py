@@ -84,6 +84,14 @@ def setup_logging(debug: bool = False) -> None:
 
     logging.getLogger('rdflib').setLevel(logging.WARNING)
     logging.getLogger('PyQt6').setLevel(logging.WARNING)
+    # matplotlib.font_manager emits one DEBUG record per font in
+    # C:\Windows\Fonts (~300) on every findfont call — pure noise
+    # that buries real signal.  PIL.PngImagePlugin is similarly
+    # chatty on figure saves.  WARNING keeps actual problems
+    # visible while dropping the per-font scoring spam.
+    logging.getLogger('matplotlib').setLevel(logging.WARNING)
+    logging.getLogger('matplotlib.font_manager').setLevel(logging.WARNING)
+    logging.getLogger('PIL').setLevel(logging.WARNING)
 
 
 def validate_ontology() -> bool:

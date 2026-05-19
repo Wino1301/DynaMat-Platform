@@ -36,8 +36,9 @@ surface-generator CSVs (post-ontology).
 
 Related Modules
 ---------------
-- :mod:`.surfaces_page` — Page 8; the in-distribution counterpart
-  this page complements.
+- :mod:`.residual_overlay_page` — Page 6; the per-test
+  in-distribution counterpart this page complements (after the
+  former Page 8 / SurfacesPage was consolidated into Page 6).
 - :mod:`dynamat.models.JC_PINN.assessment.surfaces` — writes the
   three CSVs consumed here via
   :meth:`SurfaceGenerator.generate_sigma_vs_eps` /
@@ -112,6 +113,13 @@ class OODSurfacesPage(BaseWizardPage):
         self._tab_widget: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
         self._legends: dict[str, ColormapLegend] = {}
+        # Tracked so the residual heatmap can drop the previous
+        # colorbar before adding a new one — matplotlib's colorbar
+        # axes lives outside the plot widget's tracked axes list, so
+        # plot.clear() never touches it.  Re-renders without this
+        # cleanup stacked colorbars and squeezed the main axes into
+        # ever-thinner slivers (the "three heatmaps" artefact).
+        self._residual_cbar = None
 
     # ------------------------------------------------------------------
     # Layout
@@ -178,7 +186,7 @@ class OODSurfacesPage(BaseWizardPage):
         self._plots["strain_hardening"] = self._create_plot(
             layout=t4, label="Strain hardening rate",
         )
-        self._tab_widget.addTab(tab_hard, "dσ/dε")
+        self._tab_widget.addTab(tab_hard, "Strain Hardening Rate")
 
         self._add_status_area()
 
@@ -401,6 +409,14 @@ class OODSurfacesPage(BaseWizardPage):
         plot = self._plots.get("residual_heatmap")
         if plot is None:
             return
+        # Drop the prior colorbar BEFORE clearing the axes — matplotlib
+        # raises if you remove a colorbar whose parent axes is gone.
+        if self._residual_cbar is not None:
+            try:
+                self._residual_cbar.remove()
+            except Exception:
+                pass
+            self._residual_cbar = None
         plot.clear()
 
         csv_path = surf_dir / "residual_surface.csv"
@@ -459,7 +475,9 @@ class OODSurfacesPage(BaseWizardPage):
             ax.set_ylabel("Strain")
             ax.set_title("σ_NN − σ_JC Residual")
             try:
-                plot.figure.colorbar(im, ax=ax, label="MPa")
+                self._residual_cbar = plot.figure.colorbar(
+                    im, ax=ax, label="MPa",
+                )
             except Exception:
                 pass
             plot.refresh()
@@ -487,7 +505,9 @@ class OODSurfacesPage(BaseWizardPage):
 
         csv_path = surf_dir / "sensitivity.csv"
         if not csv_path.exists():
-            plot.set_title(f"dσ/dε — {csv_path.name} not found")
+            plot.set_title(
+                f"Strain Hardening Rate — {csv_path.name} not found"
+            )
             plot.refresh()
             return
 
@@ -502,7 +522,7 @@ class OODSurfacesPage(BaseWizardPage):
                     jc.append(float(row["dsigma_deps_jc"]))
 
             if not strain:
-                plot.set_title("dσ/dε — CSV empty")
+                plot.set_title("Strain Hardening Rate — CSV empty")
                 plot.refresh()
                 return
 
@@ -601,6 +621,14 @@ class OODSurfacesPage(BaseWizardPage):
         """Reset every plot + the info strip after a restart."""
         if self._info_label:
             self._info_label.setText("Artefacts not located yet.")
+        # Drop the heatmap colorbar before clearing axes — see the
+        # __init__ comment for why this is tracked separately.
+        if self._residual_cbar is not None:
+            try:
+                self._residual_cbar.remove()
+            except Exception:
+                pass
+            self._residual_cbar = None
         for plot in self._plots.values():
             if plot:
                 plot.clear()

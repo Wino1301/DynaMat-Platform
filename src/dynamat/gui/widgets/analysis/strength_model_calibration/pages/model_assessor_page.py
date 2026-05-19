@@ -18,11 +18,13 @@ keeps per-seed assessments on each :class:`SeedResult`; the median
 seed's assessment is the most representative single view, so the
 page falls back to that — same fallback as Page 4's summary header.
 
-The Compute Metrics button is the explicit trigger for filling the
-table.  The data already exists in state by the time the user reaches
-Page 5 (training worker / ensemble runner ran the assessor inline);
-the button just surfaces it so the user controls when it lands and
-gets clear visual feedback that something happened.
+Everything on the page — summary medians, per-test table, three
+figures — populates automatically on page entry from
+``state.assessment``.  Earlier versions gated the table behind a
+Compute Metrics button while letting the plots auto-render; the
+resulting half-rendered state was confusing.  The button is kept as
+a Refresh affordance for the case where the user navigates back to
+an earlier page and forward again and wants to force a re-read.
 
 Ontology Terms
 --------------
@@ -121,12 +123,13 @@ class ModelAssessorPage(BaseWizardPage):
         lp.addWidget(table_group, stretch=1)
 
         btn_layout = QHBoxLayout()
-        self._compute_btn = QPushButton("Compute Metrics")
+        self._compute_btn = QPushButton("Refresh")
         self._compute_btn.setToolTip(
-            "Pull per-test assessment data from state and fill the "
-            "table.  For ensemble runs the data comes from the median "
-            "seed's per-test assessment.  Also re-renders the three "
-            "figures on the right."
+            "Re-pull per-test assessment data from state and refresh "
+            "the table + the three figures.  The page auto-populates "
+            "on entry; this button is here for the case where the "
+            "user navigated back to an earlier page and forward again "
+            "and wants to force a re-read."
         )
         self._compute_btn.clicked.connect(self._on_compute_metrics)
         btn_layout.addWidget(self._compute_btn)
@@ -207,22 +210,25 @@ class ModelAssessorPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _on_page_ready(self) -> None:
-        """Populate summary header + render plots; table stays empty until Compute.
+        """Populate everything from ``state.assessment`` on page entry.
 
-        The summary medians and the three plots auto-populate when
-        the page opens — they're cheap to derive from
-        ``state.assessment``.  The per-test table is button-driven so
-        the user explicitly triggers it (the gesture also signals
-        "I want to drill into individual tests now"); plots can
-        always be inspected without that step.
+        Summary medians, per-test table, and the three fit-quality
+        plots all derive from the same in-memory assessment dict, so
+        gating the table behind the Compute Metrics button left the
+        page in an inconsistent half-rendered state (plots filled,
+        table empty).  The button is now a refresh affordance only —
+        useful after navigating back to an earlier page and forward
+        again — not a gate on initial population.
         """
         if not self.state.has_training_result():
             return
         assessment = self._resolve_assessment()
         if not assessment:
             return
+        per_test = assessment.get("per_test", [])
         self._populate_summary(assessment.get("summary", {}))
-        self._render_plots(assessment.get("per_test", []))
+        self._populate_assessment(per_test)
+        self._render_plots(per_test)
 
     def _on_compute_metrics(self) -> None:
         """Fill the per-test table and re-render the three figures.

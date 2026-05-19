@@ -10,7 +10,7 @@ Three subpackages plus the wizard container, constants, and module facade:
 
 | Subpackage | Purpose | Detailed README |
 |---|---|---|
-| **`pages/`** | Eleven wizard pages — four-page core (DQV → exploration → training → evaluation) + seven evaluation pages (model assessor / residual overlay / model browser / surfaces / OOD surfaces / forward predictions / forward validation) | [`pages/README.md`](pages/README.md) |
+| **`pages/`** | Eleven wizard pages — four-page core (DQV → exploration → training → evaluation) + six evaluation pages (model assessor / residual overlay / model browser / OOD surfaces / forward predictions / forward validation) + the Export write-time gate. (Former Page 8 "Surfaces" consolidated into Page 6 on 2026-05-18 since both surfaced the same observed/NN/JC arrays.) | [`pages/README.md`](pages/README.md) |
 | **`state/`** | Shared `CalibrationState` dataclass + the unified export helper that mirrors notebook-precedent write calls | [`state/README.md`](state/README.md) |
 | **`workers/`** | Two `QThread` subclasses (data loader + trainer) so the GUI stays responsive | [`workers/README.md`](workers/README.md) |
 
@@ -76,7 +76,7 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 ## Notes
 
 - **Entry point is the activity toolbar, not the action panel.** `main_window.py` registers a `QAction` in the activity toolbar that dispatches to `_show_calibration_activity → CalibrationWizard(...)`. The left-side `action_panel.py` is a different surface (instance-creation quick actions) and intentionally doesn't expose a Calibration button.
-- **Export goes through the unified writer.** `state.calibration_writer.export_calibration_session` mirrors `notebooks/JC-PINN/JC_Simplified_Fit.ipynb` line-for-line; GUI users and notebook users emit identical RDF + JSON. The Save Parameter Card button was removed from Page 4 in `fbf01d5`; a dedicated Export page that wraps the helper is pending.
+- **Export goes through the unified writer.** `state.calibration_writer.export_calibration_session` mirrors `notebooks/JC-PINN/JC_Simplified_Fit.ipynb` line-for-line; GUI users and notebook users emit identical RDF + JSON. The Save Parameter Card button was removed from Page 4 in `fbf01d5` and re-homed on the dedicated Page 12 Export gate in `f0b5a07`, which also runs SHACL validation on every freshly written graph via `pyshacl`.
 - **Single-seed vs ensemble export branch.** Single-seed writes TTL + JSON fresh from the in-memory state (the trainer wrote only CSVs + checkpoint). Ensemble skips the write step entirely (the `EnsembleRunner` already wrote everything during training) and only copies the output tree. See Decision 5 in `memory/project_strength_model_calibration_plan.md`.
 - **State typing via TYPE_CHECKING.** `CalibrationState` field types refer to dataclasses from `JC_PINN` / `JC_fit` / `calibration_io` via `TYPE_CHECKING` only; the state module stays importable without torch / scipy / rdflib at module-load time.
 - **Cooperative training cancellation.** `TrainingWorker.stop_requested` is a `threading.Event` the page sets when the user clicks Stop Early; both `JCPINNTrainer` and `EnsembleRunner` poll it between epochs / between seeds (Decision 9 of the JC-PINN doc pass).
@@ -90,5 +90,5 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 - `src/dynamat/models/calibration_io/README.md` — the cross-method writer package consumed at export.
 - `notebooks/JC-PINN/JC_PINN_Calibration.ipynb` / `JC_Simplified_Fit.ipynb` — the notebook precedent the GUI mirrors.
 - `memory/project_strength_model_calibration_plan.md` — pass plan + per-commit status table.
-- `memory/project_calibration_wizard_evaluation_pages.md` — build log for the seven new evaluation pages (5-11) plus the page-by-page TODO list (§8.2 SHPB solver, dedicated Export page, ensemble-aware Model Browser, etc).
+- `memory/project_calibration_wizard_evaluation_pages.md` — build log for the eight new evaluation pages (5-12) plus the page-by-page TODO list (§8.2 SHPB solver, ensemble-aware Model Browser, top/bottom CCC highlight on Page 6, etc).
 - `memory/feedback_calibration_wizard_patterns.md` — durable page-architecture conventions distilled from the 2026-05-15 → 2026-05-16 session (table-plot pair, sort toggle, white selection labels, network-device idiom, ensemble median-seed fallback, compute-button gating).

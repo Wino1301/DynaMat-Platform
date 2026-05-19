@@ -50,7 +50,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.calibration_wizard 
 from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-    PAGE_MODEL_BROWSER, PAGE_SURFACES, PAGE_OOD_SURFACES,
+    PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
@@ -73,7 +73,7 @@ class _StubPage(QWizardPage):
 _PAGE_CLASS_NAMES = (
     "DQVSetupPage", "DatasetExplorationPage", "TrainingConfigPage",
     "EvaluationPage", "ModelAssessorPage", "ResidualOverlayPage",
-    "ModelBrowserPage", "SurfacesPage", "OODSurfacesPage",
+    "ModelBrowserPage", "OODSurfacesPage",
     "ForwardPredictionsPage", "ForwardValidationPage", "ExportPage",
 )
 
@@ -159,7 +159,9 @@ class TestPageRegistration:
         assert ids == list(range(12))
 
     def test_documented_page_id_mapping(self, wizard):
-        # The 12 IDs should each land at their named attribute
+        # Eleven IDs after the SurfacesPage consolidation (former
+        # PAGE_SURFACES=7 left vacant per the stable-IDs convention
+        # in constants.py).
         mapping = [
             (PAGE_DQV_SETUP, "dqv_page"),
             (PAGE_DATASET_EXPLORATION, "exploration_page"),
@@ -168,7 +170,6 @@ class TestPageRegistration:
             (PAGE_MODEL_ASSESSOR, "model_assessor_page"),
             (PAGE_RESIDUAL_OVERLAY, "residual_overlay_page"),
             (PAGE_MODEL_BROWSER, "model_browser_page"),
-            (PAGE_SURFACES, "surfaces_page"),
             (PAGE_OOD_SURFACES, "ood_surfaces_page"),
             (PAGE_FORWARD_PREDICTIONS, "forward_predictions_page"),
             (PAGE_FORWARD_VALIDATION, "forward_validation_page"),

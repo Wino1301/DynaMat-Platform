@@ -324,6 +324,14 @@ class SHACLValidator:
         ``abort_on_first=False``, and both ``allow_infos`` /
         ``allow_warnings`` enabled so warnings and infos bubble up to
         the UI alongside violations.
+
+        Cross-file ``sh:class`` resolution is **not** handled here —
+        callers needing it (calibration export, SHPB analysis export)
+        use :class:`dynamat.gui.widgets.analysis.shared.input_contract.InputContract`
+        instead, which performs the merge-and-scope dance with
+        ``inference='none'`` + manual subclass closure (the
+        ``'rdfs'`` inference here would explode on a graph that
+        includes both data and the full ontology).
         """
         if not PYSHACL_AVAILABLE:
             logger.error("pyshacl not available - skipping validation")

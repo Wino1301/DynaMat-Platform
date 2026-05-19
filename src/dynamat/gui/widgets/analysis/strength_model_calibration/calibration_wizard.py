@@ -46,13 +46,13 @@ from .state.calibration_state import CalibrationState
 from .constants import (
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
-    PAGE_MODEL_BROWSER, PAGE_SURFACES, PAGE_OOD_SURFACES,
+    PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
 )
 from .pages import (
     DQVSetupPage, DatasetExplorationPage, TrainingConfigPage,
     EvaluationPage, ModelAssessorPage, ResidualOverlayPage,
-    ModelBrowserPage, SurfacesPage, OODSurfacesPage,
+    ModelBrowserPage, OODSurfacesPage,
     ForwardPredictionsPage, ForwardValidationPage, ExportPage,
 )
 
@@ -110,6 +110,29 @@ class CalibrationWizard(QWizard):
                 self.qudt_manager = None
         else:
             self.qudt_manager = qudt_manager
+
+        # Pre-warm the solver's module-cached MPa→Pa factor with the
+        # wizard's already-loaded QUDT manager.  Without this, the
+        # first ``constitutive_predict`` call (Page 10 Compute or
+        # Page 11 row click) hit the lazy branch in
+        # :func:`dynamat.models.JC_PINN.forward.solver._resolve_mpa_to_pa`
+        # and constructed a fresh ``QUDTManager()`` instead of reusing
+        # the one the wizard already loaded — the "QUDT Manager
+        # initialized … Loaded 698 units from cache" log lines that
+        # surprised the user mid-session.  Pre-warming with the
+        # shared instance keeps the platform on a single QUDT
+        # registry for the wizard's lifetime.
+        if self.qudt_manager is not None:
+            try:
+                from dynamat.ontology.qudt import QUDTConverter
+                from dynamat.models.JC_PINN.forward.solver import (
+                    _resolve_mpa_to_pa,
+                )
+                _resolve_mpa_to_pa(QUDTConverter(self.qudt_manager))
+            except Exception as e:
+                self.logger.debug(
+                    "Could not pre-warm MPa→Pa solver cache: %s", e,
+                )
 
         # Shared state
         self.state = CalibrationState()
@@ -180,11 +203,10 @@ class CalibrationWizard(QWizard):
         )
         self.setPage(PAGE_MODEL_BROWSER, self.model_browser_page)
 
-        self.surfaces_page = SurfacesPage(
-            self.state, self.ontology_manager, self.qudt_manager, self,
-        )
-        self.setPage(PAGE_SURFACES, self.surfaces_page)
-
+        # Page ID 7 (formerly SurfacesPage) consolidated into Page 6
+        # (Residual Overlay) — both surfaced the same observed/NN/JC
+        # data from parallel CSVs.  See constants.PAGE_OOD_SURFACES
+        # comment for the stable-IDs convention.
         self.ood_surfaces_page = OODSurfacesPage(
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
@@ -235,7 +257,6 @@ class CalibrationWizard(QWizard):
             PAGE_MODEL_ASSESSOR: "Model Assessor",
             PAGE_RESIDUAL_OVERLAY: "Residual Overlay",
             PAGE_MODEL_BROWSER: "Model Browser",
-            PAGE_SURFACES: "Surfaces",
             PAGE_OOD_SURFACES: "OOD Surfaces",
             PAGE_FORWARD_PREDICTIONS: "Forward Predictions",
             PAGE_FORWARD_VALIDATION: "Forward Validation",

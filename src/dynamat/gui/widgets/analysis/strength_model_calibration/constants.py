@@ -39,7 +39,6 @@ Public API
 - :data:`PAGE_MODEL_ASSESSOR`
 - :data:`PAGE_RESIDUAL_OVERLAY`
 - :data:`PAGE_MODEL_BROWSER`
-- :data:`PAGE_SURFACES`
 - :data:`PAGE_OOD_SURFACES`
 - :data:`PAGE_FORWARD_PREDICTIONS`
 - :data:`PAGE_FORWARD_VALIDATION`
@@ -71,7 +70,11 @@ PAGE_EVALUATION = 3
 PAGE_MODEL_ASSESSOR = 4
 PAGE_RESIDUAL_OVERLAY = 5
 PAGE_MODEL_BROWSER = 6
-PAGE_SURFACES = 7
+# Page ID 7 (formerly PAGE_SURFACES) is intentionally vacant —
+# the in-distribution trajectory-predictions page was consolidated
+# into Page 6 (Residual Overlay) since both surfaced the same
+# observed/NN/JC data.  Downstream IDs preserved so external
+# consumers that hardcoded them keep working.
 PAGE_OOD_SURFACES = 8
 PAGE_FORWARD_PREDICTIONS = 9
 PAGE_FORWARD_VALIDATION = 10

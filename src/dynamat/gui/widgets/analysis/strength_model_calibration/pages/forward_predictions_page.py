@@ -61,8 +61,9 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
-    QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
+    QProgressDialog, QPushButton, QSpinBox, QSplitter, QTabWidget,
+    QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
@@ -242,7 +243,11 @@ class ForwardPredictionsPage(BaseWizardPage):
         Form fields read once at click time so the user can adjust
         target strain / rate step / T₀ between clicks without the
         cached predictions interfering.  Predictions cache on
-        ``self._predictions`` for the Export button.
+        ``self._predictions`` for the Export button.  Each ODE solve
+        is a few hundred ms; a :class:`QProgressDialog` with
+        ``processEvents`` between rates keeps the UI responsive and
+        gives the user a Cancel affordance instead of the OS
+        flagging the wizard as Not Responding.
         """
         if not self.state.has_training_result():
             self.show_warning("No Results", "No training results in state yet.")
@@ -306,8 +311,31 @@ class ForwardPredictionsPage(BaseWizardPage):
         material = material_from_dataset(self.state.dataset)
         network.eval()
 
+        # QProgressDialog with a pumped event loop between solves
+        # keeps the wizard responsive (visible progress, working
+        # Cancel button, no frozen-app warning from the OS) without
+        # the complexity of offloading the work to a QThread.  The
+        # solver is GIL-bound torch / scipy work; processEvents
+        # between rates gives Qt enough timeslice to repaint.
+        progress = QProgressDialog(
+            "Running forward solver …", "Cancel", 0, len(rates), self,
+        )
+        progress.setWindowTitle("Forward Predictions")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+        QApplication.processEvents()
+
         self._predictions = {}
-        for rate in rates:
+        cancelled = False
+        for i, rate in enumerate(rates):
+            if progress.wasCanceled():
+                cancelled = True
+                break
+            progress.setLabelText(
+                f"Solving rate {i + 1} / {len(rates)} — {rate}/s"
+            )
+            QApplication.processEvents()
             t_end = target_strain / rate
             try:
                 pred = constitutive_predict(
@@ -321,9 +349,18 @@ class ForwardPredictionsPage(BaseWizardPage):
                 )
             except Exception as e:
                 logger.warning("Forward solve failed at %s/s: %s", rate, e)
+                progress.setValue(i + 1)
                 continue
             self._predictions[rate] = pred
+            progress.setValue(i + 1)
+            QApplication.processEvents()
+        progress.close()
 
+        if cancelled and not self._predictions:
+            self._rate_range_label.setText("Cancelled before any rate completed.")
+            self.state.forward_predictions = None
+            self.set_status("Forward predictions cancelled.")
+            return
         if not self._predictions:
             self._rate_range_label.setText("No rates solved successfully.")
             self.state.forward_predictions = None
@@ -385,25 +422,27 @@ class ForwardPredictionsPage(BaseWizardPage):
         if plot is not None:
             plot.clear()
             specs: list[TraceSpec] = []
-            # Faded grey scatter of all test points behind the lines.
+            # Faint per-test grey line underlay — was a scatter of
+            # every windowed point concatenated, which scaled poorly
+            # when re-plotted (Compute or rate-step change).  One thin
+            # line per test renders an order of magnitude faster and
+            # reads the same on screen.  Only the first segment carries
+            # the "Training data" label so the legend stays one entry.
             if self.state.dataset and self.state.dataset.tests:
-                obs_eps_all = np.concatenate([
-                    t.strain[t.w_point > 0] for t in self.state.dataset.tests
-                    if (t.w_point > 0).any()
-                ])
-                obs_sig_all = np.concatenate([
-                    t.stress[t.w_point > 0] for t in self.state.dataset.tests
-                    if (t.w_point > 0).any()
-                ])
-                if obs_eps_all.size:
+                labelled = False
+                for t in self.state.dataset.tests:
+                    mask = t.w_point > 0
+                    if not mask.any():
+                        continue
                     specs.append(TraceSpec(
-                        x=obs_eps_all, y=obs_sig_all,
-                        label="Training data",
+                        x=t.strain[mask], y=t.stress[mask],
+                        label="Training data" if not labelled else None,
                         style={
-                            "color": "#aaaaaa", "marker": ".",
-                            "linestyle": "None", "alpha": 0.2,
+                            "color": "#aaaaaa", "linestyle": "-",
+                            "linewidth": 0.8, "alpha": 0.35,
                         },
                     ))
+                    labelled = True
             for color, rate in zip(colors, rates):
                 pred = self._predictions[rate]
                 specs.append(TraceSpec(

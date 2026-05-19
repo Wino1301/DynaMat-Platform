@@ -3,7 +3,8 @@
 Role
 ----
 Writes four CSV families under ``output_dir/surfaces/`` that span the
-trained NN and JC surfaces in the data bounding box:
+trained NN and JC surfaces in the data bounding box (out-of-
+distribution synthetic grids):
 
 - ``sigma_vs_eps.csv`` — σ vs ε at fixed reference T* across N rate
   slices (vectorized meshgrid forward pass).
@@ -13,16 +14,22 @@ trained NN and JC surfaces in the data bounding box:
   (vectorized meshgrid).
 - ``sensitivity.csv`` — ∂σ/∂ε, ∂σ/∂ε̇, ∂σ/∂T* via vectorized
   autograd at fixed (ε̇_geomean, T*_mean) along the strain axis.
-- ``trajectory_predictions.csv`` (when ``tests`` provided) — per-test
-  NN and JC predictions along each test's actual time series.
 
 Every σ-valued surface method (``sigma_vs_eps``, ``sigma_vs_edot``,
-``residual_surface``, ``trajectory_predictions``) applies the
-optional elastic cap ``σ = min(E·max(ε, 0), σ_model)`` when an
-``elastic_modulus`` was provided to the constructor.  The cap keeps
-surface CSVs from displaying NN over-predictions in the sub-elastic
-regime.  :meth:`generate_sensitivity` deliberately skips the cap —
-the cap is a ``min()`` operator on σ, not on ∂σ.
+``residual_surface``) applies the optional elastic cap
+``σ = min(E·max(ε, 0), σ_model)`` when an ``elastic_modulus`` was
+provided to the constructor.  The cap keeps surface CSVs from
+displaying NN over-predictions in the sub-elastic regime.
+:meth:`generate_sensitivity` deliberately skips the cap — the cap is
+a ``min()`` operator on σ, not on ∂σ.
+
+Per-test in-distribution trajectory predictions were previously
+emitted here as ``trajectory_predictions.csv`` and read by Page 8
+(Surfaces) of the calibration wizard, but that emission was a
+near-replica of :meth:`ModelAssessor._write_residual_csv` (the
+``assessment/residuals/<test_id>_residual.csv`` per-test files).
+Consolidated 2026-05-18 — Page 8 dropped, Page 6 (Residual Overlay)
+remains the sole per-test observed/NN/JC viewer.
 
 Ontology Terms
 --------------
@@ -130,9 +137,8 @@ class SurfaceGenerator:
         edot_range: tuple[float, float] = (500.0, 5000.0),
         Tstar_range: tuple[float, float] = (0.0, 0.3),
         Tstar_ref: float | None = None,
-        tests: list | None = None,
     ) -> None:
-        """Generate all surface CSVs in one call.
+        """Generate all four OOD surface CSVs in one call.
 
         Parameters
         ----------
@@ -141,12 +147,6 @@ class SurfaceGenerator:
         Tstar_ref : float or None, default None
             Reference T* for the σ-vs-ε and σ-vs-ε̇ slices.  Defaults
             to the midpoint of ``Tstar_range``.
-        tests : list or None, default None
-            Optional list of TestData objects from
-            :class:`CalibrationDataset.tests`.  When provided, also
-            writes ``trajectory_predictions.csv`` with per-test NN +
-            JC predictions along each test's actual (ε, ε̇, T*) time
-            series.
         """
         if Tstar_ref is None:
             Tstar_ref = (Tstar_range[0] + Tstar_range[1]) / 2
@@ -155,8 +155,6 @@ class SurfaceGenerator:
         self.generate_sigma_vs_edot(eps_range, edot_range, Tstar_ref=Tstar_ref)
         self.generate_residual_surface(eps_range, edot_range)
         self.generate_sensitivity(eps_range, edot_range, Tstar_range)
-        if tests is not None:
-            self.generate_trajectory_predictions(tests)
 
     @torch.no_grad()
     def generate_sigma_vs_eps(
@@ -362,45 +360,3 @@ class SurfaceGenerator:
                     float(grads_jc_np[0][i]), float(grads_jc_np[1][i]), float(grads_jc_np[2][i]),
                 ])
 
-    @torch.no_grad()
-    def generate_trajectory_predictions(self, tests: list) -> None:
-        """Write ``trajectory_predictions.csv`` — NN+JC along each test's actual trajectory.
-
-        Captures NN and JC predictions evaluated at every sample of
-        every test's actual ``(ε, ε̇, T*)`` time series.  Useful for
-        comparing model predictions against observations on the
-        physical trajectories the network was trained on.
-
-        Parameters
-        ----------
-        tests : list
-            List of TestData objects (typically from
-            :attr:`CalibrationDataset.tests`).
-        """
-        path = self.output_dir / "trajectory_predictions.csv"
-        with open(path, "w", newline="") as f:
-            writer = csv.writer(f)
-            writer.writerow([
-                "test_id", "strain", "strain_rate", "T_star",
-                "stress_obs", "sigma_nn", "sigma_jc", "w_point",
-            ])
-
-            for test in tests:
-                eps_t = torch.tensor(test.strain, dtype=torch.float32, device=self.device)
-                edot_t = torch.tensor(test.strain_rate, dtype=torch.float32, device=self.device)
-                Ts_t = torch.tensor(test.T_star, dtype=torch.float32, device=self.device)
-
-                sigma_nn_raw = self.network(eps_t, edot_t, Ts_t).cpu().numpy()
-                sigma_jc_raw = self.jc_layer(eps_t, edot_t, Ts_t).cpu().numpy()
-
-                for j in range(len(test.strain)):
-                    e = test.strain[j]
-                    writer.writerow([
-                        test.test_id, e, test.strain_rate[j],
-                        test.T_star[j], test.stress[j],
-                        elastic_cap(float(sigma_nn_raw[j]), e, self.E_mpa),
-                        elastic_cap(float(sigma_jc_raw[j]), e, self.E_mpa),
-                        test.w_point[j],
-                    ])
-
-        logger.info(f"Trajectory predictions: {len(tests)} tests → {path}")

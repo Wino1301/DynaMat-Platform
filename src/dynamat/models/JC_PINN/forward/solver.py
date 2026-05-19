@@ -116,15 +116,23 @@ _CACHED_MPA_TO_PA: float | None = None
 def _resolve_mpa_to_pa(converter: "QUDTConverter | None" = None) -> float:
     """Resolve the MPa→Pa conversion factor via the platform QUDT registry.
 
+    Any successful resolution populates :data:`_CACHED_MPA_TO_PA` so
+    later calls — including ones that don't thread a converter
+    through — never construct a second :class:`QUDTManager`.  The
+    pre-warming idiom in the calibration wizard relies on this:
+    pass the wizard's shared QUDTConverter once, and every later
+    ``constitutive_predict(converter=None)`` hits the warm cache.
+
     Parameters
     ----------
     converter : QUDTConverter or None, default None
         Caller-supplied converter (typically from
         ``OntologyManager.qudt_manager``).  When provided, queries it
-        directly.  When ``None``, initialises a private
-        :class:`QUDTConverter` singleton on first call and caches the
-        resolved factor at module scope for the lifetime of the
-        process.
+        directly.  When ``None``, falls back to the module-cached
+        factor; on the very first call with no cache and no supplied
+        converter, lazy-constructs a private QUDTManager (and emits
+        the "QUDT Manager initialized" log line — visible cost the
+        wizard pre-warm avoids).
 
     Returns
     -------
@@ -134,10 +142,17 @@ def _resolve_mpa_to_pa(converter: "QUDTConverter | None" = None) -> float:
         the platform's unit registry remains the single source of
         truth (no hardcoded conversion constants).
     """
-    if converter is not None:
-        return converter.get_conversion_factor('unit:MegaPA', 'unit:PA')
-
     global _CACHED_MPA_TO_PA
+
+    if converter is not None:
+        factor = converter.get_conversion_factor('unit:MegaPA', 'unit:PA')
+        # Populate the module cache so every later call — including
+        # converter=None paths from other call sites — reuses this
+        # factor and never lazy-constructs a second QUDTManager.
+        if _CACHED_MPA_TO_PA is None:
+            _CACHED_MPA_TO_PA = factor
+        return factor
+
     if _CACHED_MPA_TO_PA is None:
         # Lazy import to keep the solver torch-free at module level
         # (QUDTConverter pulls in the QUDT cache, ~700 unit entries).

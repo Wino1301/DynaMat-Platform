@@ -65,7 +65,7 @@ from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QPushButton, QSplitter, QTabWidget, QTableWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -73,7 +73,8 @@ from PyQt6.QtWidgets import (
 from rdflib import Graph
 
 from ....base.base_wizard_page import BaseWizardPage
-from .....core import SHACLValidator, ValidationSeverity
+from ...shared.input_contract import InputContract
+from .....core import ValidationSeverity
 
 logger = logging.getLogger(__name__)
 
@@ -110,10 +111,12 @@ class ExportPage(BaseWizardPage):
         Strain / strain-rate / T* bounds echo for the parameter
         card's applicability triples.
     _destination_label : QLabel
-        Echo of the resolved destination path; updated by Choose...
-    _destination_override : Path or None
-        User-chosen override; ``None`` falls back to the canonical
-        path under :attr:`Config.CALIBRATION_DIR`.
+        Read-only echo of the canonical destination path resolved
+        from :func:`resolve_calibration_destination`.  The path is
+        fixed — there is no user override picker — so every export
+        from this wizard lands in the same place under
+        :attr:`Config.CALIBRATION_DIR` for a consistent on-disk
+        layout that downstream tools and audits can rely on.
     _artefact_tree : QTreeWidget
         Planned-then-written artefact list.
     _shacl_table : QTableWidget
@@ -122,6 +125,17 @@ class ExportPage(BaseWizardPage):
         One-line conformance verdict above the SHACL table.
     _export_btn : QPushButton
         Triggers the full write + validate pipeline.
+    _view_violations_btn : QPushButton
+        Opens :class:`ValidationResultsDialog` with the most recent
+        SHACL results.  The table summarises issues at a glance; the
+        dialog provides copyable text — the user cannot select-and-
+        copy from the table cleanly, so the pop-up is the canonical
+        copy affordance (same pattern as the specimen form and the
+        SHPB export page).
+    _last_validation : dict[Path, ValidationResult] or None
+        Cache of the most recent ``_run_shacl_validation`` results so
+        the View Violations button can re-open the dialog without
+        re-running validation.
     """
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
@@ -129,9 +143,10 @@ class ExportPage(BaseWizardPage):
 
         self.setTitle("Export")
         self.setSubTitle(
-            "Review the calibration summary, choose a destination, "
-            "and export the TTL + JSON + trainer tree.  SHACL "
-            "validation runs against every emitted graph."
+            "Review the calibration summary, then click Export to "
+            "write the TTL + JSON + trainer tree to the canonical "
+            "calibration directory.  SHACL validation runs against "
+            "every emitted graph."
         )
 
         self._material_label: QLabel | None = None
@@ -141,12 +156,12 @@ class ExportPage(BaseWizardPage):
         self._summary_labels: dict[str, QLabel] = {}
         self._applicability_labels: dict[str, QLabel] = {}
         self._destination_label: QLabel | None = None
-        self._destination_override: Path | None = None
         self._artefact_tree: QTreeWidget | None = None
         self._shacl_table: QTableWidget | None = None
         self._validation_status: QLabel | None = None
         self._export_btn: QPushButton | None = None
-        self._choose_btn: QPushButton | None = None
+        self._view_violations_btn: QPushButton | None = None
+        self._last_validation: dict[Path, Any] | None = None
 
     # ------------------------------------------------------------------
     # Layout
@@ -224,24 +239,20 @@ class ExportPage(BaseWizardPage):
         ag.setColumnStretch(1, 1)
         lp.addWidget(app_group)
 
-        dest_group = self._create_group_box("Destination")
+        dest_group = self._create_group_box("Destination (Auto)")
         dl = QVBoxLayout(dest_group)
         self._destination_label = QLabel("—")
         self._destination_label.setWordWrap(True)
         self._destination_label.setStyleSheet(
             "color: #cccccc; font-style: italic; padding: 4px;"
         )
-        dl.addWidget(self._destination_label)
-        choose_layout = QHBoxLayout()
-        self._choose_btn = QPushButton("Choose…")
-        self._choose_btn.setToolTip(
-            "Override the canonical destination under "
+        self._destination_label.setToolTip(
+            "Canonical export path resolved from the calibration "
+            "config; not user-editable so every export from this "
+            "wizard lands in the same place under "
             "user_data/calibration/<material>/<METHOD>_<DATE>_<NNN>."
         )
-        self._choose_btn.clicked.connect(self._on_choose_destination)
-        choose_layout.addWidget(self._choose_btn)
-        choose_layout.addStretch()
-        dl.addLayout(choose_layout)
+        dl.addWidget(self._destination_label)
         lp.addWidget(dest_group)
 
         self._export_btn = QPushButton("Export")
@@ -276,11 +287,23 @@ class ExportPage(BaseWizardPage):
 
         shacl_tab = QWidget()
         stl = QVBoxLayout(shacl_tab)
+        header_row = QHBoxLayout()
         self._validation_status = QLabel("Not yet exported.")
         self._validation_status.setStyleSheet(
             "color: #cccccc; font-style: italic; padding: 4px;"
         )
-        stl.addWidget(self._validation_status)
+        header_row.addWidget(self._validation_status, stretch=1)
+        self._view_violations_btn = QPushButton("View / Copy Violations…")
+        self._view_violations_btn.setToolTip(
+            "Open the validation results dialog with the full text of "
+            "every violation, warning, and info — selectable so you "
+            "can copy them out for triage.  Mirrors the pop-up the "
+            "specimen form and SHPB export page use."
+        )
+        self._view_violations_btn.setEnabled(False)
+        self._view_violations_btn.clicked.connect(self._on_view_violations)
+        header_row.addWidget(self._view_violations_btn)
+        stl.addLayout(header_row)
         self._shacl_table = QTableWidget(0, 4)
         self._shacl_table.setHorizontalHeaderLabels(
             ["Severity", "File", "Focus / Path", "Message"],
@@ -416,9 +439,12 @@ class ExportPage(BaseWizardPage):
         self._destination_label.setStyleSheet("color: white; padding: 4px;")
 
     def _resolve_destination(self) -> Path:
-        """Return the override when present, else compute the canonical path."""
-        if self._destination_override is not None:
-            return self._destination_override
+        """Return the canonical export path under :attr:`Config.CALIBRATION_DIR`.
+
+        The destination is fixed — no user override — so every export
+        from this wizard lands in the same place, which keeps the on-
+        disk layout predictable for downstream tools and audits.
+        """
         from ..state.calibration_writer import resolve_calibration_destination
         return resolve_calibration_destination(self.state)
 
@@ -496,9 +522,7 @@ class ExportPage(BaseWizardPage):
         if self._artefact_tree is None:
             return
         self._artefact_tree.clear()
-        dest = self._destination_override
-        if written and dest is None:
-            dest = self.state.exported_file_path
+        dest = self.state.exported_file_path if written else None
 
         for section, files in self._planned_artefacts():
             parent = QTreeWidgetItem([section, ""])
@@ -518,44 +542,38 @@ class ExportPage(BaseWizardPage):
     # Buttons
     # ------------------------------------------------------------------
 
-    def _on_choose_destination(self) -> None:
-        """Open a directory picker; override the canonical destination."""
-        start = (
-            str(self._destination_override)
-            if self._destination_override is not None
-            else str(self._resolve_destination().parent)
-        )
-        chosen = QFileDialog.getExistingDirectory(
-            self, "Choose Export Destination", start,
-        )
-        if chosen:
-            self._destination_override = Path(chosen)
-            self._refresh_destination()
-            self._populate_artefact_tree(written=False)
-
     def _on_export(self) -> None:
-        """Run the full write + validate pipeline.
+        """Validate first, then write — SHPB / specimen-form gating pattern.
 
         Steps, in order:
 
-        1. Resolve the destination and confirm with the user if it
-           already exists.
-        2. Call :func:`export_calibration_session` — writes the TTL +
-           JSON for single-seed runs, copies the trainer tree for
-           both modes.
-        3. If ``state.forward_predictions`` is populated, emit the
-           per-rate load curves and the combined ``mat224_table1.csv``
-           under ``<destination>/mat224/``.
-        4. Walk every ``*.ttl`` in the destination and run SHACL
-           validation; collect issues by severity.
-        5. Refresh the artefacts tree + SHACL table; stamp
-           ``state.exported_file_path``.
+        1. Resolve the destination + confirm overwrite if non-empty.
+        2. Call :func:`prepare_calibration_artefacts` — writes TTL +
+           JSON into ``state.output_dir`` (temp area beside the
+           trainer artefacts).  Nothing leaves the temp area yet.
+        3. Run SHACL validation against the staged temp artefacts
+           via :class:`InputContract` — same gate the SHPB export
+           and specimen form use.  On *any* blocking violation,
+           pop the :class:`ValidationResultsDialog` for copy-able
+           triage and **abort the export**; the user-facing
+           destination is never touched on a failed run.
+        4. On a conforming verdict only:
+           a. :func:`finalize_calibration_export` copies the temp
+              tree to the user-facing destination.
+           b. ``_write_mat224`` emits the per-rate load curves
+              under ``<destination>/mat224/`` (when Page 10 cached
+              predictions are present).
+           c. Refresh the artefacts tree + SHACL table; stamp
+              ``state.exported_file_path``.
         """
         if not self.state.has_training_result():
             self.show_warning("No Result", "Train first, then export.")
             return
 
-        from ..state.calibration_writer import export_calibration_session
+        from ..state.calibration_writer import (
+            prepare_calibration_artefacts,
+            finalize_calibration_export,
+        )
 
         try:
             destination = self._resolve_destination()
@@ -570,14 +588,46 @@ class ExportPage(BaseWizardPage):
             ):
                 return
 
-        self.set_status(f"Exporting to {destination} …")
         self._export_btn.setEnabled(False)
+
+        # 1) Write TTL/JSON into the temp area beside the trainer
+        # artefacts.  Nothing leaves temp yet.
         try:
-            exported = export_calibration_session(
-                self.state, self.ontology_manager, destination,
+            self.set_status("Staging artefacts for validation …")
+            staged_dir = prepare_calibration_artefacts(
+                self.state, self.ontology_manager,
             )
         except Exception as e:
-            self.show_error("Export Failed", str(e))
+            self.show_error("Staging Failed", str(e))
+            self._export_btn.setEnabled(True)
+            return
+
+        # 2) SHACL-validate the staged TTL set BEFORE copying to the
+        # user-facing destination.  On any blocking violation, surface
+        # the dialog and abort — the canonical destination stays
+        # untouched.  Conformance must precede write.
+        self.set_status("Running SHACL validation on staged artefacts …")
+        validation = self._run_shacl_validation(staged_dir)
+        self._render_validation(validation)
+
+        any_blocking = any(v.violations for v in validation.values())
+        if any_blocking:
+            self.set_status(
+                "Export blocked — SHACL violations on staged artefacts. "
+                "Destination not written.",
+                is_error=True,
+            )
+            self._export_btn.setEnabled(True)
+            self._on_view_violations()
+            return
+
+        # 3) Conforming — promote to the user-facing destination,
+        # then emit MAT_224 CSVs that piggy-back on the same tree.
+        try:
+            self.set_status(f"Validation passed — copying to {destination} …")
+            exported = finalize_calibration_export(self.state, destination)
+        except Exception as e:
+            self.show_error("Finalize Failed", str(e))
             self._export_btn.setEnabled(True)
             return
 
@@ -589,15 +639,23 @@ class ExportPage(BaseWizardPage):
             mat224_count = 0
 
         self._populate_artefact_tree(written=True)
-        validation = self._run_shacl_validation(exported)
-        self._render_validation(validation)
-
-        verdict = "OK" if all(v.conforms for v in validation.values()) else "issues found"
+        verdict = (
+            "OK" if all(v.conforms for v in validation.values())
+            else "warnings only"
+        )
         self.set_status(
             f"Exported to {exported} — MAT_224 rates: {mat224_count}, "
             f"SHACL: {verdict}"
         )
         self._export_btn.setEnabled(True)
+
+        # Surface non-blocking warnings / infos after a successful
+        # write so the user sees them but isn't gated on them.
+        any_non_blocking = any(
+            (v.warnings or v.infos) for v in validation.values()
+        )
+        if any_non_blocking:
+            self._on_view_violations()
 
     def _write_mat224(self, destination: Path) -> int:
         """Write the per-rate + combined MAT_224 CSVs.
@@ -642,7 +700,38 @@ class ExportPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _run_shacl_validation(self, destination: Path) -> dict[Path, Any]:
-        """Validate every ``*.ttl`` under ``destination`` against the platform shapes.
+        """Validate every ``*.ttl`` under ``destination`` via :class:`InputContract`.
+
+        Parses every TTL into a **single merged graph** and runs one
+        validation pass.  Per-file validation would fail any
+        cross-file reference — e.g. ``parameter_card.ttl`` carries
+        ``?card prov:wasGeneratedBy ?activity`` while the activity's
+        ``rdf:type dyn:JCCalibrationActivity`` lives in
+        ``calibration_activity.ttl`` — because :class:`InputContract`
+        only merges the ontology, not the other freshly-written
+        files.  The merged-pass approach lets the activity URI
+        resolve against the parameter card's reference.
+
+        :class:`InputContract` does the rest:
+
+        - Merges the ontology graph into a working *copy* of the
+          data graph so ``sh:class`` references on ontology
+          individuals (``dyn:Optimizer_Adam`` etc.) resolve.
+        - Adds an explicit ``rdfs:subClassOf`` closure so subclass
+          individuals satisfy parent-class constraints under
+          ``inference='none'``.  Skipping pyshacl's ``'rdfs'``
+          inference avoids the explosion that happened when the
+          merged graph also contained the SHACL shapes.
+        - Scopes the report to focus nodes present in the merged
+          data graph so catalog-level issues don't bury the user-
+          actionable violations.
+
+        Per-file attribution in the returned dict is preserved by
+        labelling each issue's message with the source filename
+        based on the focus-node URI's presence in each file (best
+        effort).  The returned dict's keys are still file paths so
+        the pop-up dialog renders "[filename]" prefixes the user
+        can use for triage.
 
         Parameters
         ----------
@@ -652,30 +741,134 @@ class ExportPage(BaseWizardPage):
         Returns
         -------
         dict[Path, ValidationResult]
-            Per-file SHACL results.  Empty when no TTL files were
-            found (in which case the caller treats validation as
-            inapplicable, not failing).
+            Per-file SHACL results, attributed by focus-node URI
+            membership in each per-file graph.  Empty when no TTL
+            files were found.
         """
-        validator = SHACLValidator(self.ontology_manager)
-        results: dict[Path, Any] = {}
+        per_file_graphs: dict[Path, Graph] = {}
         for ttl in sorted(destination.rglob("*.ttl")):
             try:
                 g = Graph()
                 g.parse(str(ttl), format="turtle")
+                per_file_graphs[ttl] = g
             except Exception as e:
                 logger.warning("Could not parse %s: %s", ttl, e)
-                continue
-            try:
-                results[ttl] = validator.validate(g)
-            except Exception as e:
-                logger.warning("SHACL validation crashed on %s: %s", ttl, e)
+
+        if not per_file_graphs:
+            return {}
+
+        # Merge all written TTLs into one validation graph so cross-
+        # file references (prov:wasGeneratedBy, hasParameterCard, …)
+        # resolve.  Each TTL is a fragment of one logical export
+        # graph; validating per-file would force redundant sentinel
+        # rdf:type triples on every cross-reference.
+        merged = Graph()
+        for g in per_file_graphs.values():
+            for triple in g:
+                merged.add(triple)
+
+        contract = InputContract.from_ontology_manager(self.ontology_manager)
+        try:
+            report = contract.validate_graph(merged)
+        except Exception as e:
+            logger.warning("SHACL validation crashed on merged graph: %s", e)
+            return {}
+
+        # Attribute each issue back to a source file.  Best-effort
+        # match by focus-node URI membership; an issue whose focus
+        # is a subject in calibration_activity.ttl gets attributed
+        # there even though the merged graph was the validation
+        # input.  Issues whose focus appears in no file (e.g. on a
+        # blank node that didn't keep identity through the merge)
+        # land in the first file as a catch-all.
+        from dynamat.gui.core import ValidationIssue, ValidationResult
+        from dynamat.gui.core.form_validator import ValidationSeverity
+
+        file_subjects: dict[Path, set[str]] = {
+            p: {str(s) for s in g.subjects()}
+            for p, g in per_file_graphs.items()
+        }
+
+        def _attribute(focus_node: str | None) -> Path:
+            if focus_node:
+                for p, subjects in file_subjects.items():
+                    if focus_node in subjects:
+                        return p
+            return next(iter(per_file_graphs))
+
+        # Initialise per-file results so files with zero issues
+        # still appear in the dict (the user can see "this file
+        # passed cleanly").
+        results: dict[Path, Any] = {
+            p: ValidationResult(conforms=True, violations=[], warnings=[], infos=[])
+            for p in per_file_graphs
+        }
+
+        def _as_issue(v, severity):
+            return ValidationIssue(
+                severity=severity,
+                message=v.message,
+                focus_node=v.focus_node or None,
+                result_path=v.path,
+                source_shape=v.source_shape,
+            )
+
+        for v in report.errors:
+            p = _attribute(v.focus_node)
+            results[p].violations.append(_as_issue(v, ValidationSeverity.VIOLATION))
+            results[p].conforms = False
+        for v in report.warnings:
+            p = _attribute(v.focus_node)
+            results[p].warnings.append(_as_issue(v, ValidationSeverity.WARNING))
+        for v in report.infos:
+            p = _attribute(v.focus_node)
+            results[p].infos.append(_as_issue(v, ValidationSeverity.INFO))
+
         return results
 
+    @staticmethod
+    def _report_to_validation_result(report: Any) -> Any:
+        """Adapt an :class:`InputContract.ValidationReport` for the dialog.
+
+        Mirrors :meth:`dynamat.gui.widgets.analysis.shpb.pages.export_page.ExportPage._report_to_validation_result`
+        — the wizard-era :class:`ValidationReport` carries every
+        severity in one list, the legacy :class:`ValidationResult`
+        (which the dialog speaks) wants them pre-split by severity.
+        """
+        from dynamat.gui.core import ValidationIssue, ValidationResult
+        from dynamat.gui.core.form_validator import ValidationSeverity
+
+        def _as_issue(v, severity):
+            return ValidationIssue(
+                severity=severity,
+                message=v.message,
+                focus_node=v.focus_node or None,
+                result_path=v.path,
+                source_shape=v.source_shape,
+            )
+
+        return ValidationResult(
+            conforms=report.conforms,
+            violations=[_as_issue(v, ValidationSeverity.VIOLATION)
+                        for v in report.errors],
+            warnings=[_as_issue(v, ValidationSeverity.WARNING)
+                      for v in report.warnings],
+            infos=[_as_issue(v, ValidationSeverity.INFO)
+                   for v in report.infos],
+        )
+
     def _render_validation(self, results: dict[Path, Any]) -> None:
-        """Populate the SHACL table + status line from per-file results."""
+        """Populate the SHACL table + status line from per-file results.
+
+        Also caches ``results`` on the page so the View Violations
+        button can re-pop the dialog without re-running validation,
+        and toggles the button enabled when at least one issue
+        exists.
+        """
         if self._shacl_table is None or self._validation_status is None:
             return
 
+        self._last_validation = results
         all_issues: list[tuple[Path, Any]] = []
         n_violations = n_warnings = n_infos = 0
         for path, result in results.items():
@@ -688,6 +881,8 @@ class ExportPage(BaseWizardPage):
             for issue in result.infos:
                 all_issues.append((path, issue))
                 n_infos += 1
+        if self._view_violations_btn is not None:
+            self._view_violations_btn.setEnabled(bool(all_issues))
 
         if not results:
             self._validation_status.setText("No TTL files emitted — nothing to validate.")
@@ -738,6 +933,63 @@ class ExportPage(BaseWizardPage):
             self._validation_status.setStyleSheet(
                 "color: #cccccc; font-style: italic; padding: 4px;"
             )
+        self._last_validation = None
+        if self._view_violations_btn is not None:
+            self._view_violations_btn.setEnabled(False)
+
+    def _on_view_violations(self) -> None:
+        """Pop the :class:`ValidationResultsDialog` with the cached results.
+
+        Per-file results are merged into one :class:`ValidationResult`
+        with the source file name prefixed into each message so the
+        copied text retains "which TTL" context that the per-file
+        focus URIs alone don't make obvious.  The dialog matches the
+        idiom used by the specimen form and SHPB export — same
+        widget, so users see the same UI everywhere SHACL surfaces.
+        """
+        if not self._last_validation:
+            return
+        from dynamat.gui.core import ValidationIssue, ValidationResult
+        from dynamat.gui.widgets.validation_results_dialog import (
+            ValidationResultsDialog,
+        )
+
+        merged_violations: list[ValidationIssue] = []
+        merged_warnings: list[ValidationIssue] = []
+        merged_infos: list[ValidationIssue] = []
+        conforms = True
+        for path, result in self._last_validation.items():
+            prefix = f"[{path.name}] "
+            if not result.conforms:
+                conforms = False
+            for issue in result.violations:
+                merged_violations.append(self._prefix_issue(issue, prefix))
+            for issue in result.warnings:
+                merged_warnings.append(self._prefix_issue(issue, prefix))
+            for issue in result.infos:
+                merged_infos.append(self._prefix_issue(issue, prefix))
+
+        merged = ValidationResult(
+            conforms=conforms,
+            violations=merged_violations,
+            warnings=merged_warnings,
+            infos=merged_infos,
+        )
+        dialog = ValidationResultsDialog(merged, parent=self)
+        dialog.exec()
+
+    @staticmethod
+    def _prefix_issue(issue: Any, prefix: str) -> Any:
+        """Return a copy of ``issue`` with ``prefix`` prepended to its message."""
+        from dynamat.gui.core import ValidationIssue
+        return ValidationIssue(
+            severity=issue.severity,
+            message=f"{prefix}{issue.message or ''}",
+            focus_node=issue.focus_node,
+            result_path=issue.result_path,
+            value=issue.value,
+            source_shape=issue.source_shape,
+        )
 
     # ------------------------------------------------------------------
     # BaseWizardPage hooks
@@ -768,7 +1020,6 @@ class ExportPage(BaseWizardPage):
             self._destination_label.setStyleSheet(
                 "color: #cccccc; font-style: italic; padding: 4px;"
             )
-        self._destination_override = None
         if self._artefact_tree is not None:
             self._artefact_tree.clear()
         self._reset_validation_view()

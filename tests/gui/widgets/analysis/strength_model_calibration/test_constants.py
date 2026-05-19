@@ -61,30 +61,42 @@ class TestUris:
 class TestPageIds:
 
     def test_page_ids_are_integers(self):
+        # PAGE_SURFACES (=7) intentionally absent — the SurfacesPage
+        # was consolidated into Page 6 (Residual Overlay).  The
+        # integer 7 is left vacant in constants.py to keep downstream
+        # IDs stable for external consumers.
         for name in (
             "PAGE_DQV_SETUP", "PAGE_DATASET_EXPLORATION", "PAGE_TRAINING_CONFIG",
             "PAGE_EVALUATION", "PAGE_MODEL_ASSESSOR", "PAGE_RESIDUAL_OVERLAY",
-            "PAGE_MODEL_BROWSER", "PAGE_SURFACES", "PAGE_OOD_SURFACES",
+            "PAGE_MODEL_BROWSER", "PAGE_OOD_SURFACES",
             "PAGE_FORWARD_PREDICTIONS", "PAGE_FORWARD_VALIDATION", "PAGE_EXPORT",
         ):
             assert isinstance(getattr(C, name), int)
 
     def test_workflow_order(self):
         # The wizard's documented page order — pinned because external
-        # consumers may have hardcoded these integers.
+        # consumers may have hardcoded these integers.  Eleven IDs after
+        # the SurfacesPage consolidation, with a vacant 7 between
+        # MODEL_BROWSER (6) and OOD_SURFACES (8).
         ordered = [
             C.PAGE_DQV_SETUP, C.PAGE_DATASET_EXPLORATION, C.PAGE_TRAINING_CONFIG,
             C.PAGE_EVALUATION, C.PAGE_MODEL_ASSESSOR, C.PAGE_RESIDUAL_OVERLAY,
-            C.PAGE_MODEL_BROWSER, C.PAGE_SURFACES, C.PAGE_OOD_SURFACES,
+            C.PAGE_MODEL_BROWSER, C.PAGE_OOD_SURFACES,
             C.PAGE_FORWARD_PREDICTIONS, C.PAGE_FORWARD_VALIDATION, C.PAGE_EXPORT,
         ]
-        assert ordered == list(range(12))
+        # Vacant 7 → sequence is 0..6, 8..11 (skip 7).
+        assert ordered == [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
 
     def test_no_duplicate_page_ids(self):
         ids = [
             C.PAGE_DQV_SETUP, C.PAGE_DATASET_EXPLORATION, C.PAGE_TRAINING_CONFIG,
             C.PAGE_EVALUATION, C.PAGE_MODEL_ASSESSOR, C.PAGE_RESIDUAL_OVERLAY,
-            C.PAGE_MODEL_BROWSER, C.PAGE_SURFACES, C.PAGE_OOD_SURFACES,
+            C.PAGE_MODEL_BROWSER, C.PAGE_OOD_SURFACES,
             C.PAGE_FORWARD_PREDICTIONS, C.PAGE_FORWARD_VALIDATION, C.PAGE_EXPORT,
         ]
         assert len(ids) == len(set(ids))
+
+    def test_page_surfaces_constant_removed(self):
+        # SurfacesPage consolidated into ResidualOverlay; constant gone
+        # to surface any external consumer still importing it.
+        assert not hasattr(C, "PAGE_SURFACES")

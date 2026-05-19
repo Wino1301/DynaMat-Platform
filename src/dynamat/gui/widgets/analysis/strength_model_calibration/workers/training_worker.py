@@ -178,7 +178,10 @@ class TrainingWorker(QThread):
             training_result.network, training_result.jc_layer,
             self.output_dir, device, elastic_modulus=E_mpa,
         )
-        sg.generate_all(tests=self.dataset.tests)
+        # Trajectory predictions removed — Page 6 (Residual Overlay)
+        # reads the equivalent per-test arrays from ModelAssessor's
+        # residuals/*.csv output.  See SurfaceGenerator docstring.
+        sg.generate_all()
 
         return {
             "training_result": training_result,

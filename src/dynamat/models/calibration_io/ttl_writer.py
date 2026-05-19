@@ -237,9 +237,15 @@ class CalibrationTTLWriter:
         g.add((activity_uri, RDF.type, DYN.JCCalibrationActivity))
         g.add((activity_uri, RDF.type, OWL.NamedIndividual))
 
-        # Core properties
-        g.add((activity_uri, DYN.hasMethod,
-               Literal(data.get("method", "PINN"), datatype=XSD.string)))
+        # Core properties — dyn:hasMethod takes a dyn:CalibrationMethod
+        # individual URI (sh:class constraint on the shape), not a
+        # string literal.  The writer dispatches on the method *label*
+        # (``"PINN"`` / ``"SimplifiedFit"``) but serialises the
+        # matching individual URI (``dyn:PINN`` / ``dyn:SimplifiedFit``)
+        # — both individuals are defined in
+        # ``class_individuals/jc_calibration_individuals.ttl``.
+        method = data.get("method", "PINN")
+        g.add((activity_uri, DYN.hasMethod, DYN[method]))
         g.add((activity_uri, DYN.hasSeed,
                Literal(data.get("seed", 42), datatype=XSD.integer)))
 
@@ -642,18 +648,28 @@ class CalibrationTTLWriter:
         card_uri: URIRef,
         cond: dict[str, str | float],
     ) -> None:
-        """Write a single applicability-bounds QV BNode.
+        """Write a single applicability-bounds BNode (lower/upper, no point value).
 
-        Uses bounds-QV semantics (``qudt:lowerBound`` /
-        ``qudt:upperBound``) rather than ``qudt:numericValue``, so
-        this does NOT route through
-        :func:`rdf_core.create_quantity_value` (which expects a
-        single point value).
+        Bounds nodes are deliberately **untyped** — they do NOT
+        carry ``rdf:type qudt:QuantityValue``.  The platform's
+        ``qudt_shapes.ttl`` documents this convention explicitly
+        (lines 70-72): bare BNodes with ``qudt:lowerBound`` /
+        ``qudt:upperBound`` are targeted by the separate
+        ``BoundsQuantityValueShape`` via ``sh:targetSubjectsOf``,
+        so they never conflict with ``QuantityValueShape`` (which
+        targets the class and requires a single ``qudt:numericValue``).
+        Adding the ``rdf:type`` here triggers the wrong shape and
+        produces "QuantityValue must have exactly one
+        qudt:numericValue" violations.
+
+        Does NOT route through :func:`rdf_core.create_quantity_value`
+        (which expects a single point value).
         """
         DYN, QUDT = self._ns.DYN, self._ns.QUDT
         bnode = BNode()
         graph.add((card_uri, DYN.hasApplicabilityCondition, bnode))
-        graph.add((bnode, RDF.type, QUDT.QuantityValue))
+        # No rdf:type — see docstring.  BoundsQuantityValueShape
+        # picks this up via sh:targetSubjectsOf qudt:lowerBound.
         if "quantity_kind" in cond:
             graph.add((bnode, QUDT.hasQuantityKind,
                        self._uri(cond["quantity_kind"])))
@@ -680,6 +696,50 @@ class CalibrationTTLWriter:
         graph.add((meas_bnode, DQV.value,
                    Literal(float(m["value"]), datatype=XSD.double)))
 
+    #: File-extension → ``dyn:hasFileFormat`` literal mapping.  The
+    #: ``dyn:AnalysisFileShape`` requires exactly one ``xsd:string``
+    #: format per :class:`dyn:AnalysisFile`; the SHACL doesn't enum
+    #: the allowed values so we use a free-text token matching the
+    #: convention in the SHPB fixture TTLs ("csv", "parquet").
+    _FORMAT_BY_EXT: dict[str, str] = {
+        ".ttl":     "turtle",
+        ".json":    "json",
+        ".csv":     "csv",
+        ".parquet": "parquet",
+        ".pt":      "pytorch",
+        ".npz":     "npz",
+        ".png":     "png",
+        ".jpg":     "jpg",
+        ".jpeg":    "jpeg",
+        ".pdf":     "pdf",
+    }
+
+    #: vis_type tag → ``gui:VisualizationType_*`` individual local
+    #: name.  Tags are normalised to lower-case before lookup.
+    #: Unknown tags fall back to ``Binary`` (the safest "show
+    #: metadata only" individual).  The five canonical individuals
+    #: live in ``class_individuals/data_series_individuals.ttl``.
+    _VIS_TYPE_BY_TAG: dict[str, str] = {
+        "curve":    "VisualizationType_Curve",
+        "table":    "VisualizationType_Table",
+        "log":      "VisualizationType_Log",
+        "binary":   "VisualizationType_Binary",
+        "json":     "VisualizationType_JSON",
+    }
+
+    #: Extension → default vis_type when the caller doesn't supply
+    #: one.  TTL and JSON both render best as the JSON tree viewer;
+    #: CSV is tabular; checkpoints / parquet are binary.  Anything
+    #: not listed falls through to ``Binary``.
+    _DEFAULT_VIS_BY_EXT: dict[str, str] = {
+        ".ttl":     "json",
+        ".json":    "json",
+        ".csv":     "table",
+        ".parquet": "binary",
+        ".pt":      "binary",
+        ".npz":     "binary",
+    }
+
     def _write_analysis_files(
         self,
         graph: Graph,
@@ -693,6 +753,21 @@ class CalibrationTTLWriter:
         (ensemble activities) — the analysis-files block is identical
         across both writer paths.
 
+        Each file gets:
+
+        - ``rdf:type dyn:AnalysisFile`` — class type per the shape.
+        - ``rdfs:label`` (optional, when ``label`` is present).
+        - ``dyn:hasFilePath`` (optional, when ``path`` is present).
+        - ``dyn:hasFileFormat`` — derived from the file extension via
+          :attr:`_FORMAT_BY_EXT` when not supplied explicitly.
+          Required by ``dyn:AnalysisFileShape`` (``sh:minCount 1``).
+        - ``gui:hasVisualizationType`` — resolved to a
+          :class:`gui:VisualizationType` individual URI via
+          :attr:`_VIS_TYPE_BY_TAG`, defaulting per
+          :attr:`_DEFAULT_VIS_BY_EXT` for the extension.  The shape
+          requires ``sh:nodeKind sh:IRI`` here, so an inline string
+          literal would fail validation.
+
         Parameters
         ----------
         graph : rdflib.Graph
@@ -701,12 +776,13 @@ class CalibrationTTLWriter:
             Parent activity URI; each ``dyn:AnalysisFile`` is linked
             via ``dyn:hasAnalysisFile``.
         analysis_files : list[dict[str, str]]
-            One dict per file with keys ``uri`` (local name; required),
-            ``label`` (optional, written as ``rdfs:label`` with
-            language tag ``en``), ``path`` (optional, written as
-            ``dyn:hasFilePath`` xsd:string), and ``vis_type``
-            (optional, written as ``gui:hasVisualizationType``
-            xsd:string).
+            One dict per file with keys ``uri`` (local name;
+            required), ``label`` (optional ``rdfs:label@en``),
+            ``path`` (optional ``dyn:hasFilePath``), ``vis_type``
+            (optional tag — one of curve / table / log / binary /
+            json — case-insensitive; falls back to a default based
+            on extension), and ``format`` (optional; auto-derived
+            from extension when omitted).
         """
         DYN, GUI = self._ns.DYN, self._ns.GUI
         for af in analysis_files:
@@ -715,12 +791,38 @@ class CalibrationTTLWriter:
             graph.add((af_uri, RDF.type, DYN.AnalysisFile))
             if "label" in af:
                 graph.add((af_uri, RDFS.label, Literal(af["label"], lang="en")))
-            if "path" in af:
+
+            path_str = af.get("path")
+            if path_str:
                 graph.add((af_uri, DYN.hasFilePath,
-                           Literal(af["path"], datatype=XSD.string)))
-            if "vis_type" in af:
-                graph.add((af_uri, GUI.hasVisualizationType,
-                           Literal(af["vis_type"], datatype=XSD.string)))
+                           Literal(path_str, datatype=XSD.string)))
+
+            ext = ""
+            if path_str:
+                from pathlib import PurePosixPath
+                ext = PurePosixPath(path_str.replace("\\", "/")).suffix.lower()
+
+            # Required: dyn:hasFileFormat
+            fmt = af.get("format") or self._FORMAT_BY_EXT.get(ext, "unknown")
+            graph.add((af_uri, DYN.hasFileFormat,
+                       Literal(fmt, datatype=XSD.string)))
+
+            # Optional: gui:hasVisualizationType, resolved to a URI
+            vis_tag = (af.get("vis_type") or "").strip().lower()
+            if vis_tag and vis_tag in self._VIS_TYPE_BY_TAG:
+                vis_local = self._VIS_TYPE_BY_TAG[vis_tag]
+            else:
+                # Fall back to the extension default; ext-less paths
+                # land on Binary so the IRI is always populated when
+                # an extension is recognised.  When neither tag nor
+                # default matches, skip the triple — the property is
+                # optional (sh:maxCount 1, no minCount).
+                default = self._DEFAULT_VIS_BY_EXT.get(ext)
+                vis_local = (
+                    self._VIS_TYPE_BY_TAG[default] if default else None
+                )
+            if vis_local is not None:
+                graph.add((af_uri, GUI.hasVisualizationType, GUI[vis_local]))
 
 
 # ----------------------------------------------------------------------

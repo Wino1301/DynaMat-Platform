@@ -557,6 +557,15 @@ class ModelBrowserPage(BaseWizardPage):
                 jc_p = ckpt.get("jc_params", {}) or {}
                 self._param_labels[filename].setText(self._format_jc_params(jc_p))
 
+                # Strip the parenthesized suffix ("(data only)",
+                # "(LR annealed)", …) from the stage label when used
+                # in-plot — the tab title already carries the full
+                # form, and the suffix duplicates that context inside
+                # the plot area where horizontal real estate is
+                # scarce.  The clean prefix ("Phase 1 End", "Final",
+                # …) is what the user actually needs to identify
+                # which checkpoint the canvas is showing.
+                short_label = label.split("(", 1)[0].strip()
                 plot_residual_overlay_arrays(
                     plot,
                     strain=test.strain,
@@ -564,7 +573,7 @@ class ModelBrowserPage(BaseWizardPage):
                     sigma_nn=sigma_nn,
                     sigma_jc=sigma_jc,
                     in_window=test.w_point if hasattr(test, "w_point") else None,
-                    title=f"{label} — {test.test_id}",
+                    title=f"{short_label} — {test.test_id}",
                 )
                 rendered += 1
             except Exception as e:
