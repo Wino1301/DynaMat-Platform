@@ -268,6 +268,16 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         sh:maxInclusive 1 ;
         sh:name "Stress Drop Fraction" ;
         sh:description "Loading window drop fraction (0, 1]" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasForwardEvalPoints ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 50 ;
+        sh:maxInclusive 10000 ;
+        sh:name "Forward Evaluation Points" ;
+        sh:description "Dense-output points per MAT_224 curve (50-10000)" ;
     ] .
 
 

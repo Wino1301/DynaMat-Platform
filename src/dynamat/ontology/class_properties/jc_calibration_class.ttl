@@ -208,6 +208,26 @@ dyn:hasStressDropFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty 
     gui:hasDisplayOrder 3 ;
     rdfs:comment "Loading window end point: fraction of peak stress where unloading begins. Forward search from peak to where stress drops to this fraction. Default 0.80."@en .
 
+# ── Forward Prediction Parameters ──
+#
+# Post-training synthetic-rate forward solve.  Page 9 of the
+# calibration wizard renders a curve per rate by integrating the
+# trained NN surface on a uniform time grid; the dense-output grid
+# size sets the MAT_224 row count downstream (total rows in
+# mat224_table1.csv = N_rates × this value).  Pinned in the
+# CalibrationConfig so a future re-export can reproduce the same
+# LS-DYNA card by reading this triple back out of the activity TTL.
+
+dyn:hasForwardEvalPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Forward Evaluation Points"@en ;
+    gui:hasDisplayName "Evaluation Points per Curve" ;
+    gui:hasFormGroup "ForwardPrediction" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Number of dense-output evaluation points per forward-solver rate curve.  Drives MAT_224 row count: total rows in mat224_table1.csv = N_rates × this value.  Default 1000.  Page 10 (per-test forward validation) uses a separate hardcoded value because it only feeds plots, not on-disk artefacts."@en .
+
 #################################################################
 #    Properties — JCParameterBounds
 #################################################################
