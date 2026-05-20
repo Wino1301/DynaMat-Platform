@@ -70,7 +70,7 @@ class TrainingConfigPage(BaseWizardPage):
         # Method selector
         controls_layout.addWidget(QLabel("Method:"))
         self._method_combo = QComboBox()
-        self._method_combo.addItem("PINN", METHOD_PINN)
+        self._method_combo.addItem("JC-PINN", METHOD_PINN)
         self._method_combo.addItem("Simplified Fit", METHOD_SIMPLIFIED_FIT)
         self._method_combo.currentIndexChanged.connect(self._on_method_changed)
         controls_layout.addWidget(self._method_combo)

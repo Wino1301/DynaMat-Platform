@@ -27,9 +27,9 @@
 #    CalibrationMethod Individuals (2)
 #################################################################
 
-dyn:PINN rdf:type owl:NamedIndividual, dyn:CalibrationMethod ;
-    rdfs:label "PINN"@en ;
-    rdfs:comment "Physics-Informed Neural Network calibration using 3-phase curriculum training with simultaneous NN and JC parameter optimization."@en .
+dyn:JCPINN rdf:type owl:NamedIndividual, dyn:CalibrationMethod ;
+    rdfs:label "JC-PINN"@en ;
+    rdfs:comment "Johnson-Cook Physics-Informed Neural Network calibration using 3-phase curriculum training with simultaneous NN and JC parameter optimization.  Named JCPINN (not just PINN) so additional PINN variants — e.g. a Zerilli-Armstrong PINN, a JH-2 PINN — can each have their own dedicated CalibrationMethod individual without overloading the original name."@en .
 
 dyn:SimplifiedFit rdf:type owl:NamedIndividual, dyn:CalibrationMethod ;
     rdfs:label "Simplified Fit"@en ;

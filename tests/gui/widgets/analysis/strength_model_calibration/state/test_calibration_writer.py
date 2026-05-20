@@ -27,8 +27,8 @@ Validates that:
   ``<base>/<slug>/<prefix>_<YYYY-MM-DD>_<NNN>`` and the resulting
   path does NOT yet exist on disk.
 - ``_resolve_method_label`` matches ``METHOD_PINN`` ->
-  ``"PINN"``, ``METHOD_SIMPLIFIED_FIT`` -> ``"SimplifiedFit"``,
-  unknown -> ``"PINN"`` with a warning.
+  ``"JCPINN"``, ``METHOD_SIMPLIFIED_FIT`` -> ``"SimplifiedFit"``,
+  unknown -> ``"JCPINN"`` with a warning.
 - ``_resolve_seed`` returns ``config.seed`` (coerced to int) when
   present, 0 otherwise.
 - ``_build_applicability`` emits up to three condition dicts
@@ -124,7 +124,7 @@ class TestResolveMethodLabel:
 
     def test_pinn(self):
         s = CalibrationState(method_uri=METHOD_PINN)
-        assert cw._resolve_method_label(s) == "PINN"
+        assert cw._resolve_method_label(s) == "JCPINN"
 
     def test_simplified(self):
         s = CalibrationState(method_uri=METHOD_SIMPLIFIED_FIT)
@@ -133,8 +133,8 @@ class TestResolveMethodLabel:
     def test_unknown_logs_warning_and_returns_pinn(self, caplog):
         s = CalibrationState(method_uri="dyn:Mystery")
         with caplog.at_level(logging.WARNING):
-            assert cw._resolve_method_label(s) == "PINN"
-        assert any("PINN" in r.message for r in caplog.records)
+            assert cw._resolve_method_label(s) == "JCPINN"
+        assert any("JCPINN" in r.message for r in caplog.records)
 
 
 # ============================================================================
@@ -377,8 +377,8 @@ class TestBuildOptimizerBlock:
 
     def test_none_config_minimal_block(self):
         s = CalibrationState(method_uri=METHOD_PINN)
-        result = cw._build_optimizer_block(s, "PINN")
-        assert result == {"type": "PINN"}
+        result = cw._build_optimizer_block(s, "JCPINN")
+        assert result == {"type": "JCPINN"}
 
     def test_simplified_fit_block(self):
         cfg = SimpleNamespace(
@@ -407,7 +407,7 @@ class TestBuildOptimizerBlock:
             ensemble_enabled=True,
             ensemble_size=5,
         )
-        result = cw._build_optimizer_block(s, "PINN")
+        result = cw._build_optimizer_block(s, "JCPINN")
         assert result["type"] == "JCPINNTrainer"
         assert result["max_epochs"] == 5000
         assert result["ensemble_enabled"] is True
@@ -420,7 +420,7 @@ class TestBuildOptimizerBlock:
             ensemble_enabled=False,
             ensemble_size=5,
         )
-        result = cw._build_optimizer_block(s, "PINN")
+        result = cw._build_optimizer_block(s, "JCPINN")
         assert result["ensemble_size"] is None
 
 
@@ -452,12 +452,12 @@ class TestBuildActivityData:
             state=self._state(),
             activity_id="Act_X",
             card_id="Card_X",
-            method_label="PINN",
+            method_label="JCPINN",
             timestamp="2026-05-18T10:00:00",
             output_dir=tmp_path,
         )
         assert data["activity_id"] == "Act_X"
-        assert data["method"] == "PINN"
+        assert data["method"] == "JCPINN"
         assert data["seed"] == 42
         assert data["material_uri"] == DYN_NS + "SS316"
         assert data["card_uri"] == "dyn:Card_X"
@@ -467,7 +467,7 @@ class TestBuildActivityData:
         data = cw._build_activity_data(
             state=self._state(),
             activity_id="A", card_id="C",
-            method_label="PINN", timestamp="ts", output_dir=tmp_path,
+            method_label="JCPINN", timestamp="ts", output_dir=tmp_path,
         )
         assert data["test_uris"] == ["dyn:Test1", "dyn:Test2"]
 
@@ -475,7 +475,7 @@ class TestBuildActivityData:
         data = cw._build_activity_data(
             state=self._state(),
             activity_id="A", card_id="C",
-            method_label="PINN", timestamp="ts", output_dir=tmp_path,
+            method_label="JCPINN", timestamp="ts", output_dir=tmp_path,
         )
         assert data["bounds_uri"] == "dyn:Level2Bounds"
 
@@ -487,7 +487,7 @@ class TestBuildActivityData:
         data = cw._build_activity_data(
             state=s,
             activity_id="A", card_id="C",
-            method_label="PINN", timestamp="ts", output_dir=tmp_path,
+            method_label="JCPINN", timestamp="ts", output_dir=tmp_path,
         )
         assert data["test_uris"] == []
         assert data["bounds_uri"] == ""

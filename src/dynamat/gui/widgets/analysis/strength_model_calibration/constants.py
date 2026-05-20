@@ -54,8 +54,13 @@ SIMPLIFIED_FIT_HYPERPARAMETER_URI = f"{DYN_NS}SimplifiedFitHyperparameterConfig"
 CALIBRATION_METHOD_URI = f"{DYN_NS}CalibrationMethod"
 MATERIAL_URI = f"{DYN_NS}Material"
 
-# CalibrationMethod individual URIs
-METHOD_PINN = f"{DYN_NS}PINN"
+# CalibrationMethod individual URIs.  The PINN individual is named
+# ``dyn:JCPINN`` (not ``dyn:PINN``) so future PINN variants targeting
+# other constitutive models — Zerilli-Armstrong, JH-2, etc. — can each
+# have their own dedicated CalibrationMethod individual without
+# overloading the original name.  See
+# ``class_individuals/jc_calibration_individuals.ttl``.
+METHOD_PINN = f"{DYN_NS}JCPINN"
 METHOD_SIMPLIFIED_FIT = f"{DYN_NS}SimplifiedFit"
 
 # Page IDs.  The wizard is expanding past its original 4 pages into a

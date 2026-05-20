@@ -44,7 +44,8 @@ Ontology Terms
 No URIs added at this level — every triple goes through
 :mod:`dynamat.models.calibration_io.ttl_writer`.  This module provides:
 
-- ``dyn:hasMethod "PINN"`` or ``"SimplifiedFit"`` on the activity.
+- ``dyn:hasMethod dyn:JCPINN`` or ``dyn:hasMethod dyn:SimplifiedFit``
+  on the activity (URI individual references, not literals).
 - ``qkdv:DimensionlessRatio`` / ``qkdv:StrainRate`` / ``unit:UNITLESS``
   / ``unit:PER-SEC`` — quantity-kind + unit URIs (prefixed forms)
   attached to applicability conditions via the writer.
@@ -83,8 +84,13 @@ logger = logging.getLogger(__name__)
 # module naming (``dynamat.models.JC_PINN`` → JCPINN,
 # ``dynamat.models.JC_fit`` → JCFIT).  Used in the canonical run-folder
 # name ``{prefix}_{YYYY-MM-DD}_{NNN}``.
+#
+# The ``"JCPINN"`` key matches the local name of the
+# ``dyn:JCPINN`` CalibrationMethod individual — same string is used as
+# the method dispatch label everywhere, so the folder prefix equals
+# the URI fragment.
 _METHOD_FOLDER_PREFIX = {
-    "PINN": "JCPINN",
+    "JCPINN": "JCPINN",
     "SimplifiedFit": "JCFIT",
 }
 
@@ -375,21 +381,24 @@ def _write_single_seed_artefacts(
 def _resolve_method_label(state: "CalibrationState") -> str:
     """Map the state's `method_uri` to the string the writer dispatches on.
 
-    The writer's `_SCHEMA_SPECS` registry keys on ``"PINN"`` and
-    ``"SimplifiedFit"`` exactly — match those strings here.
+    The writer's `_SCHEMA_SPECS` registry keys on ``"JCPINN"`` and
+    ``"SimplifiedFit"`` exactly — match those strings here.  The
+    dispatch label doubles as the URI fragment the writer feeds into
+    ``DYN[method]`` when emitting ``dyn:hasMethod``, so the label
+    must equal the ``dyn:CalibrationMethod`` individual's local name.
     """
     from ..constants import METHOD_PINN, METHOD_SIMPLIFIED_FIT
 
     if state.method_uri == METHOD_SIMPLIFIED_FIT:
         return "SimplifiedFit"
     if state.method_uri == METHOD_PINN:
-        return "PINN"
-    # Fallback: trainer worker only supports PINN today.
+        return "JCPINN"
+    # Fallback: trainer worker only supports JC-PINN today.
     logger.warning(
-        "state.method_uri=%r; defaulting to 'PINN' for the writer "
+        "state.method_uri=%r; defaulting to 'JCPINN' for the writer "
         "dispatch.", state.method_uri,
     )
-    return "PINN"
+    return "JCPINN"
 
 
 def _build_activity_data(

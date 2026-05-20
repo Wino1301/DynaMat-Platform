@@ -141,11 +141,19 @@ class _HyperparameterSchemaSpec:
 
 
 # Spec registry — keyed by the ``method`` string the activity carries
-# in ``dyn:hasMethod``.  Adding a third calibration method means adding
-# a new ontology subclass + a new ``_HyperparameterSchemaSpec`` here;
-# the writer code stays unchanged.
+# in ``dyn:hasMethod``.  The key matches the local name of the
+# ``dyn:CalibrationMethod`` individual the writer emits via
+# ``DYN[method]``, so the dispatch label *is* the URI fragment.
+# Adding a third calibration method means adding a new ontology
+# subclass + a new ``_HyperparameterSchemaSpec`` here; the writer code
+# stays unchanged.
 _SCHEMA_SPECS: dict[str, _HyperparameterSchemaSpec] = {
-    "PINN": _HyperparameterSchemaSpec(
+    # ``JCPINN`` matches ``dyn:JCPINN`` in
+    # ``class_individuals/jc_calibration_individuals.ttl``.  Named
+    # JCPINN (not PINN) so future PINN variants — Zerilli-Armstrong,
+    # JH-2, etc. — can each register a dedicated method individual
+    # without overloading the original name.
+    "JCPINN": _HyperparameterSchemaSpec(
         class_local_name="PINNHyperparameterConfig",
         domain_free_fields=("hasSeed",),
     ),
@@ -252,11 +260,11 @@ class CalibrationTTLWriter:
         # Core properties — dyn:hasMethod takes a dyn:CalibrationMethod
         # individual URI (sh:class constraint on the shape), not a
         # string literal.  The writer dispatches on the method *label*
-        # (``"PINN"`` / ``"SimplifiedFit"``) but serialises the
-        # matching individual URI (``dyn:PINN`` / ``dyn:SimplifiedFit``)
-        # — both individuals are defined in
-        # ``class_individuals/jc_calibration_individuals.ttl``.
-        method = data.get("method", "PINN")
+        # (``"JCPINN"`` / ``"SimplifiedFit"``) which doubles as the
+        # local name of the corresponding ``dyn:CalibrationMethod``
+        # individual (``dyn:JCPINN`` / ``dyn:SimplifiedFit``) defined
+        # in ``class_individuals/jc_calibration_individuals.ttl``.
+        method = data.get("method", "JCPINN")
         g.add((activity_uri, DYN.hasMethod, DYN[method]))
         g.add((activity_uri, DYN.hasSeed,
                Literal(data.get("seed", 42), datatype=XSD.integer)))
@@ -287,13 +295,13 @@ class CalibrationTTLWriter:
             self._write_calibration_config(g, activity_uri, cfg)
 
         # HyperparameterConfig BNode (full training reproducibility).
-        # Dispatch by ``data["method"]`` so PINN runs serialise a
+        # Dispatch by ``data["method"]`` so JCPINN runs serialise a
         # ``dyn:PINNHyperparameterConfig`` BNode and SimplifiedFit runs
         # serialise a ``dyn:SimplifiedFitHyperparameterConfig`` BNode —
         # see :meth:`_write_hyperparameter_config` for the schema lookup.
         training_config = data.get("training_config")
         if training_config is not None:
-            method = data.get("method", "PINN")
+            method = data.get("method", "JCPINN")
             self._write_hyperparameter_config(
                 g, activity_uri, training_config, method,
             )
@@ -510,15 +518,15 @@ class CalibrationTTLWriter:
         graph: Graph,
         activity_uri: URIRef,
         training_config: Any,
-        method: str = "PINN",
+        method: str = "JCPINN",
     ) -> None:
         """Attach a method-specific hyperparameter-config BNode to the activity.
 
         Dispatches on ``method`` to pick the right
         :class:`dyn:*HyperparameterConfig` subclass + ontology schema:
 
-        - ``"PINN"`` → :class:`dyn:PINNHyperparameterConfig` driven by
-          ``_SCHEMA_SPECS["PINN"]`` (35 properties; 34 domain-bound +
+        - ``"JCPINN"`` → :class:`dyn:PINNHyperparameterConfig` driven by
+          ``_SCHEMA_SPECS["JCPINN"]`` (35 properties; 34 domain-bound +
           the ``hasSeed`` addendum).
         - ``"SimplifiedFit"`` → :class:`dyn:SimplifiedFitHyperparameterConfig`
           driven by ``_SCHEMA_SPECS["SimplifiedFit"]`` (5 properties).

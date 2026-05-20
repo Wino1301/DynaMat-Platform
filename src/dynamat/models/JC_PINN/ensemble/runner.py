@@ -550,7 +550,7 @@ class EnsembleRunner:
 
         ttl_writer.write_activity({
             "activity_id": activity_id,
-            "method": "PINN",
+            "method": "JCPINN",
             "seed": seed,
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],

@@ -10,7 +10,7 @@ Validates that:
   build on top of DYN_NS with the documented local names.
 - Method individual URIs ``METHOD_PINN`` and
   ``METHOD_SIMPLIFIED_FIT`` resolve to the documented
-  ``dyn:PINN`` / ``dyn:SimplifiedFit`` URIs.
+  ``dyn:JCPINN`` / ``dyn:SimplifiedFit`` URIs.
 - Page-id constants are stable integers 0..11 in the documented
   workflow order (no gaps, no overlaps).
 """
@@ -48,7 +48,7 @@ class TestUris:
         assert C.MATERIAL_URI == C.DYN_NS + "Material"
 
     def test_method_pinn(self):
-        assert C.METHOD_PINN == C.DYN_NS + "PINN"
+        assert C.METHOD_PINN == C.DYN_NS + "JCPINN"
 
     def test_method_simplified_fit(self):
         assert C.METHOD_SIMPLIFIED_FIT == C.DYN_NS + "SimplifiedFit"
