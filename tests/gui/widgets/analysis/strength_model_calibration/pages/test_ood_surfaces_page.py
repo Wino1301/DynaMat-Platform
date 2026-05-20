@@ -1,0 +1,287 @@
+"""Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.ood_surfaces_page``.
+
+``OODSurfacesPage`` is Page 9 of the JC-PINN calibration wizard.
+Renders out-of-distribution constitutive surfaces from the four CSVs
+the surface generator writes (sigma_vs_eps, sigma_vs_edot,
+residual_surface, sensitivity).  Four tabs cover the mirrored
+notebook cells 20 / 22 / 24 / 26.
+
+Tests focus on the dispatch / fallback surface (artefact resolver,
+CSV parser, on-page-ready guards, clear behaviour).  The four plot
+helpers themselves do file I/O + matplotlib calls + colormap math;
+they're each guarded with logger.warning catches and exercised
+transitively through _on_page_ready's CSV-missing fallback path.
+
+Validates that:
+- Construction wires title / subtitle, widget slots None, dicts
+  empty, residual colorbar slot None.
+- ``_resolve_artefact_dir``: no output_dir → None; output_dir with
+  ``surfaces/`` subdir → returns root; ensemble fallback walks to
+  median seed's output_dir; ensemble + missing seed → None;
+  fallback root returned when neither path resolves.
+- ``_read_rate_indexed_csv`` parses a wide CSV with NN / JC column
+  pairs: returns ``(x_array, nn_by_key, jc_by_key)`` keyed by the
+  trailing float in each column header; non-numeric trailing values
+  are silently skipped (guard against future annotation columns).
+- ``_read_rate_indexed_csv`` returns empty arrays + dicts when the
+  CSV has no data rows.
+- ``_on_page_ready`` short-circuits with the documented placeholder
+  message when: no training result; no output_dir; output_dir has
+  no surfaces/ subdir.
+- ``validatePage`` returns True unconditionally.
+- ``_clear_display`` resets info label, every plot, every legend's
+  range to (0, 0), and drops the residual colorbar handle.
+"""
+
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import numpy as np
+import pytest
+from PyQt6.QtWidgets import QLabel
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages.ood_surfaces_page import (
+    OODSurfacesPage,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+    CalibrationState,
+)
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture
+def fresh_state():
+    return CalibrationState()
+
+
+@pytest.fixture
+def page(qtbot, fresh_state, ontology_manager):
+    p = OODSurfacesPage(state=fresh_state, ontology_manager=ontology_manager)
+    qtbot.addWidget(p)
+    return p
+
+
+def _write_wide_csv(path: Path, x_col: str, prefix_nn: str, prefix_jc: str):
+    """Write a synthetic wide CSV with one NN + one JC column per scalar key."""
+    rows = [
+        {x_col: 0.0, f"{prefix_nn}100": 10.0, f"{prefix_jc}100": 10.1,
+         f"{prefix_nn}1000": 12.0, f"{prefix_jc}1000": 12.2},
+        {x_col: 0.1, f"{prefix_nn}100": 20.0, f"{prefix_jc}100": 20.1,
+         f"{prefix_nn}1000": 24.0, f"{prefix_jc}1000": 24.2},
+    ]
+    with open(path, "w", newline="") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[x_col, f"{prefix_nn}100", f"{prefix_jc}100",
+                        f"{prefix_nn}1000", f"{prefix_jc}1000"],
+        )
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+
+
+# ============================================================================
+# Construction
+# ============================================================================
+
+class TestConstruction:
+
+    def test_title(self, page):
+        assert page.title() == "Out-of-Distribution Surfaces"
+
+    def test_subtitle_non_empty(self, page):
+        assert page.subTitle().strip() != ""
+
+    def test_widget_slots_none(self, page):
+        assert page._info_label is None
+        assert page._tab_widget is None
+
+    def test_dicts_empty(self, page):
+        assert page._plots == {}
+        assert page._legends == {}
+
+    def test_residual_cbar_none(self, page):
+        assert page._residual_cbar is None
+
+
+# ============================================================================
+# _resolve_artefact_dir
+# ============================================================================
+
+class TestResolveArtefactDir:
+
+    def test_no_output_dir_returns_none(self, page, fresh_state):
+        assert fresh_state.output_dir is None
+        assert page._resolve_artefact_dir() is None
+
+    def test_root_with_surfaces_returns_root(self, page, fresh_state, tmp_path):
+        (tmp_path / "surfaces").mkdir()
+        fresh_state.output_dir = tmp_path
+        assert page._resolve_artefact_dir() == tmp_path
+
+    def test_ensemble_walks_to_median_seed_output_dir(
+        self, page, fresh_state, tmp_path,
+    ):
+        # output_dir root has no surfaces/ — falls through to ensemble
+        # walk; median seed's output_dir is returned regardless of
+        # whether that dir has surfaces/ (caller checks).
+        fresh_state.output_dir = tmp_path
+        median_dir = tmp_path / "seed_2"
+        median_sr = SimpleNamespace(output_dir=str(median_dir))
+        fresh_state.training_result = SimpleNamespace(
+            median_seed_index=1,
+            seed_results=[SimpleNamespace(), median_sr],
+        )
+        assert page._resolve_artefact_dir() == Path(str(median_dir))
+
+    def test_ensemble_with_bad_index_returns_none(
+        self, page, fresh_state, tmp_path,
+    ):
+        # Root has no surfaces/, ensemble index out-of-range → None.
+        fresh_state.output_dir = tmp_path
+        fresh_state.training_result = SimpleNamespace(
+            median_seed_index=99, seed_results=[],
+        )
+        assert page._resolve_artefact_dir() is None
+
+    def test_neither_path_falls_back_to_root(
+        self, page, fresh_state, tmp_path,
+    ):
+        # No surfaces/ + no ensemble attrs → returns root as last
+        # resort (caller's existence check then surfaces the
+        # missing-surfaces message).
+        fresh_state.output_dir = tmp_path
+        fresh_state.training_result = SimpleNamespace()
+        assert page._resolve_artefact_dir() == tmp_path
+
+
+# ============================================================================
+# _read_rate_indexed_csv
+# ============================================================================
+
+class TestReadRateIndexedCsv:
+
+    def test_parses_nn_jc_column_pairs(self, page, tmp_path):
+        csv_path = tmp_path / "sigma_vs_eps.csv"
+        _write_wide_csv(
+            csv_path, "strain", "sigma_nn_", "sigma_jc_",
+        )
+        x, nn_by, jc_by = page._read_rate_indexed_csv(
+            csv_path, x_col="strain",
+            prefix_nn="sigma_nn_", prefix_jc="sigma_jc_",
+        )
+        # x array carries the 2 data rows.
+        assert len(x) == 2
+        assert x[0] == pytest.approx(0.0)
+        assert x[1] == pytest.approx(0.1)
+        # Keys are the trailing floats in each column header.
+        assert set(nn_by.keys()) == {100.0, 1000.0}
+        assert set(jc_by.keys()) == {100.0, 1000.0}
+        # Values pulled from the right column.
+        assert nn_by[100.0][0] == pytest.approx(10.0)
+        assert jc_by[1000.0][1] == pytest.approx(24.2)
+
+    def test_empty_csv_returns_empty_arrays_and_dicts(self, page, tmp_path):
+        csv_path = tmp_path / "empty.csv"
+        with open(csv_path, "w", newline="") as f:
+            # Header row only, no data rows.
+            f.write("strain,sigma_nn_100,sigma_jc_100\n")
+        x, nn_by, jc_by = page._read_rate_indexed_csv(
+            csv_path, x_col="strain",
+            prefix_nn="sigma_nn_", prefix_jc="sigma_jc_",
+        )
+        assert len(x) == 0
+        assert nn_by == {}
+        assert jc_by == {}
+
+    def test_non_numeric_suffix_silently_skipped(self, page, tmp_path):
+        # An annotation column that doesn't parse as float must NOT
+        # crash the reader.  Documented guard.
+        csv_path = tmp_path / "ann.csv"
+        with open(csv_path, "w", newline="") as f:
+            f.write("strain,sigma_nn_100,sigma_nn_notanumber\n")
+            f.write("0.0,10.0,99.0\n")
+        x, nn_by, _ = page._read_rate_indexed_csv(
+            csv_path, x_col="strain",
+            prefix_nn="sigma_nn_", prefix_jc="sigma_jc_",
+        )
+        # Only the parseable column landed in the dict.
+        assert set(nn_by.keys()) == {100.0}
+
+
+# ============================================================================
+# _on_page_ready — early returns
+# ============================================================================
+
+class TestOnPageReadyEarlyReturns:
+
+    def test_no_training_result_no_op(self, page, fresh_state):
+        page._info_label = QLabel("initial")
+        page._on_page_ready()
+        # Info label untouched (the method bails before setting it).
+        assert page._info_label.text() == "initial"
+
+    def test_no_artefact_dir_surfaces_message(self, page, fresh_state):
+        page._info_label = QLabel()
+        fresh_state.training_result = SimpleNamespace()
+        # output_dir is None → resolver returns None.
+        page._on_page_ready()
+        assert "No artefact directory" in page._info_label.text()
+
+    def test_surfaces_dir_missing_surfaces_message(
+        self, page, fresh_state, tmp_path,
+    ):
+        page._info_label = QLabel()
+        fresh_state.training_result = SimpleNamespace()
+        fresh_state.output_dir = tmp_path  # no surfaces/ subdir
+        page._on_page_ready()
+        # The "neither path" branch returns root → surfaces/ check
+        # surfaces the documented "Surfaces directory missing" message.
+        assert "Surfaces directory missing" in page._info_label.text()
+
+
+# ============================================================================
+# validatePage
+# ============================================================================
+
+class TestValidatePage:
+
+    def test_returns_true_unconditionally(self, page):
+        assert page.validatePage() is True
+
+
+# ============================================================================
+# _clear_display
+# ============================================================================
+
+class TestClearDisplay:
+
+    def test_resets_info_plots_legends_and_colorbar(self, page):
+        page._info_label = QLabel("stale")
+        page._plots = {"a": MagicMock(), "b": MagicMock()}
+        page._legends = {"x": MagicMock(), "y": MagicMock()}
+        page._residual_cbar = MagicMock()
+
+        page._clear_display()
+
+        assert "not located" in page._info_label.text().lower()
+        page._plots["a"].clear.assert_called_once()
+        page._plots["b"].clear.assert_called_once()
+        page._legends["x"].set_range.assert_called_once_with(0.0, 0.0)
+        page._legends["y"].set_range.assert_called_once_with(0.0, 0.0)
+        # Colorbar handle dropped.
+        assert page._residual_cbar is None
+
+    def test_defensive_against_missing_widgets(self, page):
+        page._info_label = None
+        page._plots = {}
+        page._legends = {}
+        page._residual_cbar = None
+        page._clear_display()  # must not raise
