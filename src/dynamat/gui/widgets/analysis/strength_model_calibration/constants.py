@@ -17,7 +17,7 @@ Ontology Terms
 - :class:`dyn:CalibrationMethod` — class of the method individuals.
 - :class:`dyn:Material` — domain root for the material combo on
   Page 1.
-- :class:`dyn:PINN` / :class:`dyn:SimplifiedFit` — method
+- :class:`dyn:JCPINN` / :class:`dyn:SimplifiedFit` — method
   individuals selected by the Page 3 combo; values match the
   writer's ``_SCHEMA_SPECS`` registry keys (``"PINN"`` /
   ``"SimplifiedFit"``).
@@ -54,12 +54,12 @@ SIMPLIFIED_FIT_HYPERPARAMETER_URI = f"{DYN_NS}SimplifiedFitHyperparameterConfig"
 CALIBRATION_METHOD_URI = f"{DYN_NS}CalibrationMethod"
 MATERIAL_URI = f"{DYN_NS}Material"
 
-# CalibrationMethod individual URIs.  The PINN individual is named
-# ``dyn:JCPINN`` (not ``dyn:PINN``) so future PINN variants targeting
-# other constitutive models — Zerilli-Armstrong, JH-2, etc. — can each
-# have their own dedicated CalibrationMethod individual without
-# overloading the original name.  See
-# ``class_individuals/jc_calibration_individuals.ttl``.
+# CalibrationMethod individual URIs.  The JC-targeting PINN method
+# individual is named ``dyn:JCPINN`` (not the bare ``PINN`` name) so
+# future PINN variants targeting other constitutive models —
+# Zerilli-Armstrong, JH-2, etc. — can each have their own dedicated
+# CalibrationMethod individual without overloading the original name.
+# See ``class_individuals/jc_calibration_individuals.ttl``.
 METHOD_PINN = f"{DYN_NS}JCPINN"
 METHOD_SIMPLIFIED_FIT = f"{DYN_NS}SimplifiedFit"
 

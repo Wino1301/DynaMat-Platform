@@ -16,7 +16,7 @@ Ontology Terms
 --------------
 - :class:`dyn:Material` — URI stored in ``material_uri``.
 - :class:`dyn:CalibrationMethod` individuals — ``method_uri``
-  carries either ``dyn:PINN`` or ``dyn:SimplifiedFit``.
+  carries either ``dyn:JCPINN`` or ``dyn:SimplifiedFit``.
 - :class:`dyn:CalibrationConfig` — form data dict keyed by
   ``dyn:has*`` property URIs (DataWindow knobs: stress-drop
   fraction + minimum stress / strain thresholds).
@@ -95,7 +95,7 @@ class CalibrationState:
     dataset : CalibrationDataset or None
         Loaded by Page 2's data-loader worker.
     method_uri : str or None
-        ``dyn:PINN`` or ``dyn:SimplifiedFit`` — selected on Page 3.
+        ``dyn:JCPINN`` or ``dyn:SimplifiedFit`` — selected on Page 3.
     ensemble_enabled : bool
         Page 3's ensemble toggle state.
     ensemble_size : int
@@ -182,7 +182,7 @@ class CalibrationState:
         Returns
         -------
         dict or None
-            ``pinn_form_data`` when ``method_uri`` is ``dyn:PINN``,
+            ``pinn_form_data`` when ``method_uri`` is ``dyn:JCPINN``,
             ``simplified_form_data`` otherwise.  ``None`` if the
             relevant form hasn't been filled yet.
         """
