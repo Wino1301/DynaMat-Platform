@@ -445,7 +445,7 @@ class EntitySelectorWidget(QWidget):
             val = value['value']
             unit = value.get('unit', '')
             if unit:
-                return f"{val} {unit.split(':')[-1] if ':' in unit else unit}"
+                return f"{val} {NamespaceManager.extract_local_name(unit)}"
             return str(val)
 
         return str(value)

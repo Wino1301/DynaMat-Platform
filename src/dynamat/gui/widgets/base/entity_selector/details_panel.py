@@ -38,6 +38,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .....ontology.core.namespace_manager import NamespaceManager
 from .entity_selector_config import EntitySelectorConfig
 
 logger = logging.getLogger(__name__)
@@ -184,13 +185,7 @@ class DetailsPanel(QWidget):
         # Handle URI values (extract and format local name)
         if isinstance(value, str):
             if value.startswith('http://') or value.startswith('https://'):
-                if '#' in value:
-                    local_name = value.split('#')[-1]
-                elif '/' in value:
-                    local_name = value.split('/')[-1]
-                else:
-                    local_name = value
-                # Format for readability
+                local_name = NamespaceManager.extract_local_name(value)
                 return self._format_local_name(local_name)
             return str(value)
 
@@ -201,10 +196,7 @@ class DetailsPanel(QWidget):
                 unit = value.get('unit', '')
                 if unit:
                     # Extract unit symbol from URI if needed
-                    if ':' in unit:
-                        unit = unit.split(':')[-1]
-                    elif '#' in unit:
-                        unit = unit.split('#')[-1]
+                    unit = NamespaceManager.extract_local_name(unit)
                     return f"{val} {unit}"
                 return str(val)
 

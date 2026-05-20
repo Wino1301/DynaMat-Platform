@@ -50,6 +50,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .....ontology.core.namespace_manager import NamespaceManager
 from .....ontology.query.binding_helpers import bind_uri, finalize
 from .entity_selector_config import EntitySelectorConfig
 
@@ -265,7 +266,7 @@ class FilterPanel(QWidget):
                     for instance in instances:
                         uri = instance['uri']
                         # Use 'name' from the query result (already has fallback logic)
-                        label = instance.get('name', uri.split('#')[-1] if '#' in uri else uri)
+                        label = instance.get('name', NamespaceManager.extract_local_name(uri))
                         options.append((uri, label))
 
                     # Sort by label for user-friendly display
@@ -312,11 +313,7 @@ class FilterPanel(QWidget):
                 self.logger.debug(f"rdfs:label lookup failed for {uri}: {e}")
 
         # Fall back to extracting local name from URI
-        if '#' in uri:
-            return uri.split('#')[-1]
-        elif '/' in uri:
-            return uri.split('/')[-1]
-        return uri
+        return NamespaceManager.extract_local_name(uri)
 
     def _infer_range_class(self, prop_uri: str) -> Optional[str]:
         """
@@ -332,7 +329,7 @@ class FilterPanel(QWidget):
         """
         # Extract property name
         if '#' in prop_uri:
-            prop_name = prop_uri.split('#')[-1]
+            prop_name = NamespaceManager.extract_local_name(prop_uri)
             namespace = prop_uri.rsplit('#', 1)[0] + '#'
         else:
             return None

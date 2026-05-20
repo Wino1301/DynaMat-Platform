@@ -30,6 +30,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .....ontology.core.namespace_manager import NamespaceManager
+
 if TYPE_CHECKING:
     from .....ontology import OntologyManager
 
@@ -120,10 +122,9 @@ class PropertyDisplayConfig:
         through for URIs with no ``#`` separator.
         """
         if uri.startswith("https://dynamat.utep.edu/ontology#"):
-            return f"dyn:{uri.split('#')[-1]}"
+            return f"dyn:{NamespaceManager.extract_local_name(uri)}"
         if "#" in uri:
-            local_name = uri.split("#")[-1]
-            return f"dyn:{local_name}"
+            return f"dyn:{NamespaceManager.extract_local_name(uri)}"
         return uri
 
     def get_normalized_properties(self) -> list[str]:
@@ -168,10 +169,7 @@ class PropertyDisplayConfig:
         full_uri = class_uri
         if not class_uri.startswith("http"):
             ns = "https://dynamat.utep.edu/ontology#"
-            if ":" in class_uri:
-                full_uri = ns + class_uri.split(":", 1)[1]
-            else:
-                full_uri = ns + class_uri
+            full_uri = ns + NamespaceManager.extract_local_name(class_uri)
 
         entries = ontology_manager.get_display_properties(full_uri)
 
@@ -189,11 +187,7 @@ class PropertyDisplayConfig:
             )
 
         if title is None:
-            local = (
-                full_uri.split("#")[-1]
-                if "#" in full_uri
-                else full_uri.split("/")[-1]
-            )
+            local = NamespaceManager.extract_local_name(full_uri)
             title = re.sub(r"([a-z])([A-Z])", r"\1 \2", local) + " Properties"
 
         return cls(
