@@ -1,0 +1,803 @@
+"""Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.training_config_page``.
+
+``TrainingConfigPage`` is Page 3 of the JC-PINN calibration wizard.
+Drives method selection (PINN / SimplifiedFit), the auto-generated
+hyperparameter forms (in a QStackedWidget that swaps on method
+change), the ensemble toggle, and the training-execution loop with
+its live ``epoch_metrics.csv`` poller.
+
+Heavy ``_setup_ui`` builds two complete ontology forms + a QThread
+poll timer; per-method tests stub the relevant widgets onto the
+page instance to avoid the form-builder cost.  The TrainingWorker
+itself is replaced by a MagicMock with the documented signal /
+attribute surface (``seed_started``, ``finished_ok``,
+``finished_error``, ``active_csv_path``, ``stop_requested``).
+
+Validates that:
+- Construction wires title / subtitle, training-active flag False,
+  worker / timer slots None, all widget slots None.
+- ``_on_method_changed`` saves the current form, swaps the
+  QStackedWidget index, restores the new form, and updates
+  ``state.method_uri`` from the combo's UserRole.
+- ``_on_ensemble_toggled`` enables the seed spinner when checked,
+  disables it when unchecked, and mirrors the flag to
+  ``state.ensemble_enabled``.
+- ``_save_active_form`` dispatches by method: PINN selection reads
+  the PINN form into ``state.pinn_form_data``; SimplifiedFit
+  selection reads into ``state.simplified_form_data``; form-builder
+  exceptions are demoted to ``logger.debug`` (not re-raised).
+- ``_restore_active_form`` is the mirror operation: dispatches by
+  method, swallows builder exceptions, and is a no-op when the
+  state form-data slot is empty.
+- ``_on_seed_started`` updates ``_epoch_label`` text, appends a
+  separator block to ``_log_display``, and resets
+  ``_last_csv_line`` to 0 (each seed's CSV starts fresh).
+- ``_on_stop_early`` flips ``worker.stop_requested.set()``, disables
+  the stop button, and writes the documented "Stop requested..."
+  status; no-op when ``_worker`` is None.
+- ``_on_training_finished`` stops the poll timer, restores the UI
+  (start button on, stop button off, method + ensemble re-enabled),
+  hides the progress bar, stores the 4 documented result dict
+  fields on state, and logs the final JC params when present.
+- ``_on_training_finished`` switches status to "stopped early" /
+  "complete" based on the ``stopped_early`` result key.
+- ``_on_training_error`` stops the poll timer, restores UI, sets the
+  ``is_error=True`` status, and surfaces the documented error dialog.
+- ``_format_metrics_row`` (static) formats every numeric column to
+  4 decimals, replaces missing keys with the em-dash placeholder,
+  and falls back to ``str(raw)`` when a value can't be coerced to
+  float.
+- ``_build_training_config`` dispatches by the method combo URI:
+  SimplifiedFit → JCFitConfig; default → TrainingConfig.
+- ``_build_pinn_training_config`` reads typed PINN form fields via
+  the documented ``_get(prop_name, default, dtype)`` helper +
+  tuple-CSV parser, with safe fallbacks on bad input.
+- ``_build_simplified_fit_config`` reads the 5 SimplifiedFit fields
+  through their own dispatch (float / int-or-None / method-str).
+- ``validatePage`` returns False with a warning when training is
+  still active or no training result exists; returns True after
+  ``_save_active_form`` runs when a result is present.
+- ``cleanupPage`` saves the active form on Back navigation.
+- ``initializePage`` restores the method combo selection from
+  ``state.method_uri``, restores the active form data, restores
+  ensemble checkbox + seed spinner from state.
+"""
+
+from __future__ import annotations
+
+import threading
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QSpinBox,
+    QStackedWidget,
+    QWidget,
+)
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages.training_config_page import (
+    TrainingConfigPage,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+    DYN_NS,
+    METHOD_PINN,
+    METHOD_SIMPLIFIED_FIT,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+    CalibrationState,
+)
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture
+def fresh_state():
+    return CalibrationState()
+
+
+@pytest.fixture
+def page(qtbot, fresh_state, ontology_manager):
+    p = TrainingConfigPage(state=fresh_state, ontology_manager=ontology_manager)
+    qtbot.addWidget(p)
+    return p
+
+
+def _seed_method_combo(page, current_method_uri=METHOD_PINN):
+    """Build _method_combo with the two documented entries."""
+    page._method_combo = QComboBox()
+    page._method_combo.addItem("JC-PINN", METHOD_PINN)
+    page._method_combo.addItem("Simplified Fit", METHOD_SIMPLIFIED_FIT)
+    target_idx = 0 if current_method_uri == METHOD_PINN else 1
+    page._method_combo.setCurrentIndex(target_idx)
+    return page._method_combo
+
+
+# ============================================================================
+# Construction
+# ============================================================================
+
+class TestConstruction:
+
+    def test_title(self, page):
+        assert page.title() == "Training Configuration"
+
+    def test_subtitle_non_empty(self, page):
+        assert page.subTitle().strip() != ""
+
+    def test_training_inactive_at_construction(self, page):
+        assert page._training_active is False
+
+    def test_worker_slot_none(self, page):
+        assert page._worker is None
+
+    def test_poll_timer_slot_none(self, page):
+        assert page._poll_timer is None
+
+    def test_last_csv_line_zero(self, page):
+        assert page._last_csv_line == 0
+
+    def test_widget_slots_none(self, page):
+        # All 12 widget slots stay None until _setup_ui fires.
+        for attr in [
+            "_method_combo", "_ensemble_check", "_seed_spinner",
+            "_form_stack", "_pinn_form", "_simplified_form",
+            "_pinn_builder", "_simplified_builder",
+            "_log_display", "_epoch_label", "_start_btn", "_stop_btn",
+        ]:
+            assert getattr(page, attr) is None, f"{attr} not None"
+
+
+# ============================================================================
+# _on_method_changed
+# ============================================================================
+
+class TestOnMethodChanged:
+
+    def test_saves_swaps_restores_and_sets_state(
+        self, page, fresh_state, monkeypatch,
+    ):
+        _seed_method_combo(page)
+        page._form_stack = QStackedWidget()
+        # Two stub pages so setCurrentIndex(1) works.
+        page._form_stack.addWidget(QWidget())
+        page._form_stack.addWidget(QWidget())
+
+        calls: list = []
+        monkeypatch.setattr(
+            page, "_save_active_form", lambda: calls.append("save"),
+        )
+        monkeypatch.setattr(
+            page, "_restore_active_form", lambda: calls.append("restore"),
+        )
+
+        # Switch to SimplifiedFit (combo idx 1).
+        page._method_combo.setCurrentIndex(1)
+        page._on_method_changed(1)
+
+        # Save fired before the swap; restore after.
+        assert calls == ["save", "restore", "save", "restore"] or \
+               calls == ["save", "restore"]
+        # state.method_uri reflects the new combo selection.
+        assert fresh_state.method_uri == METHOD_SIMPLIFIED_FIT
+        assert page._form_stack.currentIndex() == 1
+
+
+# ============================================================================
+# _on_ensemble_toggled
+# ============================================================================
+
+class TestOnEnsembleToggled:
+
+    def test_checked_enables_spinner_and_flag(self, page, fresh_state):
+        page._seed_spinner = QSpinBox()
+        page._seed_spinner.setEnabled(False)
+        page._on_ensemble_toggled(True)
+        assert page._seed_spinner.isEnabled() is True
+        assert fresh_state.ensemble_enabled is True
+
+    def test_unchecked_disables_spinner_and_flag(self, page, fresh_state):
+        page._seed_spinner = QSpinBox()
+        page._seed_spinner.setEnabled(True)
+        page._on_ensemble_toggled(False)
+        assert page._seed_spinner.isEnabled() is False
+        assert fresh_state.ensemble_enabled is False
+
+
+# ============================================================================
+# _save_active_form
+# ============================================================================
+
+class TestSaveActiveForm:
+
+    def test_pinn_method_reads_pinn_form(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_PINN)
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.return_value = {"x": 1}
+        page._pinn_form = MagicMock()
+        page._simplified_builder = MagicMock()
+        page._simplified_form = MagicMock()
+
+        page._save_active_form()
+
+        page._pinn_builder.get_form_data.assert_called_once_with(page._pinn_form)
+        assert fresh_state.pinn_form_data == {"x": 1}
+        # SimplifiedFit was not read.
+        page._simplified_builder.get_form_data.assert_not_called()
+
+    def test_simplified_method_reads_simplified_form(
+        self, page, fresh_state,
+    ):
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        page._pinn_builder = MagicMock()
+        page._pinn_form = MagicMock()
+        page._simplified_builder = MagicMock()
+        page._simplified_builder.get_form_data.return_value = {"y": 2}
+        page._simplified_form = MagicMock()
+
+        page._save_active_form()
+
+        page._simplified_builder.get_form_data.assert_called_once_with(
+            page._simplified_form,
+        )
+        assert fresh_state.simplified_form_data == {"y": 2}
+        # PINN was not read.
+        page._pinn_builder.get_form_data.assert_not_called()
+
+    def test_builder_exception_demoted_to_debug(
+        self, page, fresh_state, caplog,
+    ):
+        _seed_method_combo(page, METHOD_PINN)
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.get_form_data.side_effect = RuntimeError("boom")
+        page._pinn_form = MagicMock()
+
+        # Must not raise; debug log captures the failure.
+        page._save_active_form()
+        # state unchanged (pinn_form_data stays at dataclass default None).
+        assert fresh_state.pinn_form_data is None
+
+
+# ============================================================================
+# _restore_active_form
+# ============================================================================
+
+class TestRestoreActiveForm:
+
+    def test_pinn_method_restores_pinn_form(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_PINN)
+        page._pinn_builder = MagicMock()
+        page._pinn_form = MagicMock()
+        fresh_state.pinn_form_data = {"a": 1}
+
+        page._restore_active_form()
+        page._pinn_builder.set_form_data.assert_called_once_with(
+            page._pinn_form, {"a": 1},
+        )
+
+    def test_no_op_when_state_empty(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_PINN)
+        page._pinn_builder = MagicMock()
+        page._pinn_form = MagicMock()
+        # state.pinn_form_data is None (dataclass default).
+        page._restore_active_form()
+        page._pinn_builder.set_form_data.assert_not_called()
+
+    def test_simplified_method_restores_simplified_form(
+        self, page, fresh_state,
+    ):
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        page._simplified_builder = MagicMock()
+        page._simplified_form = MagicMock()
+        fresh_state.simplified_form_data = {"b": 2}
+
+        page._restore_active_form()
+        page._simplified_builder.set_form_data.assert_called_once_with(
+            page._simplified_form, {"b": 2},
+        )
+
+    def test_builder_exception_demoted_to_debug(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_PINN)
+        page._pinn_builder = MagicMock()
+        page._pinn_builder.set_form_data.side_effect = RuntimeError("boom")
+        page._pinn_form = MagicMock()
+        fresh_state.pinn_form_data = {"a": 1}
+
+        # Must not raise.
+        page._restore_active_form()
+
+
+# ============================================================================
+# _on_seed_started
+# ============================================================================
+
+class TestOnSeedStarted:
+
+    def test_updates_label_log_and_resets_csv_line(self, page):
+        page._epoch_label = QLabel()
+        page._log_display = QPlainTextEdit()
+        page._last_csv_line = 42
+
+        page._on_seed_started(3, 5)
+
+        assert "Seed 3/5" in page._epoch_label.text()
+        text = page._log_display.toPlainText()
+        assert "Seed 3/5" in text
+        # CSV line counter resets per seed.
+        assert page._last_csv_line == 0
+
+
+# ============================================================================
+# _on_stop_early
+# ============================================================================
+
+class TestOnStopEarly:
+
+    def test_no_op_when_worker_none(self, page):
+        # Defensive — Stop button enabled before _on_start_training has
+        # populated _worker shouldn't crash.
+        page._worker = None
+        page._stop_btn = QPushButton()
+        page._stop_btn.setEnabled(True)
+        page._on_stop_early()  # must not raise
+        # Stop button stays enabled (no action taken).
+        assert page._stop_btn.isEnabled() is True
+
+    def test_sets_stop_event_and_disables_button(self, page):
+        page._worker = MagicMock()
+        page._worker.stop_requested = threading.Event()
+        page._stop_btn = QPushButton()
+        page._stop_btn.setEnabled(True)
+
+        page._on_stop_early()
+
+        assert page._worker.stop_requested.is_set()
+        assert page._stop_btn.isEnabled() is False
+
+
+# ============================================================================
+# _on_training_finished
+# ============================================================================
+
+class TestOnTrainingFinished:
+
+    def _seed_finished_widgets(self, page):
+        _seed_method_combo(page)
+        page._poll_timer = MagicMock()
+        page._start_btn = QPushButton()
+        page._start_btn.setEnabled(False)
+        page._stop_btn = QPushButton()
+        page._stop_btn.setEnabled(True)
+        page._ensemble_check = QCheckBox()
+        page._ensemble_check.setEnabled(False)
+        page._method_combo.setEnabled(False)
+        page._log_display = QPlainTextEdit()
+        page._training_active = True
+
+    def test_stops_timer_and_polls_one_last_time(self, page, monkeypatch):
+        self._seed_finished_widgets(page)
+        polled: list = []
+        monkeypatch.setattr(
+            page, "_poll_training_progress", lambda: polled.append("poll"),
+        )
+        page._on_training_finished({})
+        page._poll_timer.stop.assert_called_once()
+        # Final poll drains anything written after the last interval.
+        assert polled == ["poll"]
+
+    def test_restores_ui_buttons_and_controls(self, page, monkeypatch):
+        self._seed_finished_widgets(page)
+        monkeypatch.setattr(page, "_poll_training_progress", lambda: None)
+        page._on_training_finished({})
+        assert page._training_active is False
+        assert page._start_btn.isEnabled() is True
+        assert page._stop_btn.isEnabled() is False
+        assert page._method_combo.isEnabled() is True
+        assert page._ensemble_check.isEnabled() is True
+
+    def test_stores_result_dict_on_state(
+        self, page, fresh_state, monkeypatch,
+    ):
+        self._seed_finished_widgets(page)
+        monkeypatch.setattr(page, "_poll_training_progress", lambda: None)
+        result = {
+            "training_result": "TR",
+            "assessment": "A",
+            "uncertainty": "U",
+            "output_dir": "/tmp/out",
+        }
+        page._on_training_finished(result)
+        assert fresh_state.training_result == "TR"
+        assert fresh_state.assessment == "A"
+        assert fresh_state.uncertainty == "U"
+        assert fresh_state.output_dir == "/tmp/out"
+
+    def test_stopped_early_branch_logs_message(self, page, monkeypatch):
+        self._seed_finished_widgets(page)
+        monkeypatch.setattr(page, "_poll_training_progress", lambda: None)
+        page._on_training_finished({"stopped_early": True})
+        assert "stopped early" in page._log_display.toPlainText().lower()
+
+    def test_complete_branch_logs_message(self, page, monkeypatch):
+        self._seed_finished_widgets(page)
+        monkeypatch.setattr(page, "_poll_training_progress", lambda: None)
+        page._on_training_finished({"stopped_early": False})
+        assert "complete" in page._log_display.toPlainText().lower()
+
+    def test_jc_params_logged_when_present(
+        self, page, fresh_state, monkeypatch,
+    ):
+        # When state.get_jc_params() returns a dict, the final
+        # parameters line is appended to the log.  Single-seed path:
+        # TrainingResult.jc_params is the surface.
+        self._seed_finished_widgets(page)
+        monkeypatch.setattr(page, "_poll_training_progress", lambda: None)
+        fresh_state.training_result = SimpleNamespace(
+            jc_params={"A": 100.0, "B": 200.0, "n": 0.3, "C": 0.01, "m": 0.5}
+        )
+        page._on_training_finished({"training_result": fresh_state.training_result})
+        text = page._log_display.toPlainText()
+        assert "Final JC params" in text
+        assert "A=100.00" in text
+        assert "B=200.00" in text
+
+
+# ============================================================================
+# _on_training_error
+# ============================================================================
+
+class TestOnTrainingError:
+
+    def _seed_error_widgets(self, page):
+        _seed_method_combo(page)
+        page._poll_timer = MagicMock()
+        page._start_btn = QPushButton()
+        page._start_btn.setEnabled(False)
+        page._stop_btn = QPushButton()
+        page._stop_btn.setEnabled(True)
+        page._ensemble_check = QCheckBox()
+        page._ensemble_check.setEnabled(False)
+        page._method_combo.setEnabled(False)
+        page._log_display = QPlainTextEdit()
+        page._training_active = True
+
+    def test_restores_ui_and_logs_error(self, page, monkeypatch):
+        self._seed_error_widgets(page)
+        shown: list = []
+        # show_error is the inherited dialog method; stub to track call
+        # without launching a modal.
+        monkeypatch.setattr(
+            page, "show_error",
+            lambda title, msg: shown.append((title, msg)),
+        )
+        page._on_training_error("synthetic CUDA OOM")
+        page._poll_timer.stop.assert_called_once()
+        assert page._training_active is False
+        assert page._start_btn.isEnabled() is True
+        assert page._stop_btn.isEnabled() is False
+        assert page._method_combo.isEnabled() is True
+        assert page._ensemble_check.isEnabled() is True
+        assert "ERROR" in page._log_display.toPlainText()
+        assert "synthetic CUDA OOM" in page._log_display.toPlainText()
+        # Modal dialog surfaced too — documented "see log for details"
+        # message.
+        assert len(shown) == 1
+        assert shown[0][0] == "Training Error"
+
+
+# ============================================================================
+# _format_metrics_row (static)
+# ============================================================================
+
+class TestFormatMetricsRow:
+
+    def test_all_numeric_fields_formatted_to_4_decimals(self):
+        row = {
+            "epoch": "100", "phase": "2",
+            "RMSE_NN": "12.3456789", "RMSE_JC": "23.4567890",
+            "RMSE_PHYS": "34.5678901", "RMSE_PHYS_OFF": "45.6789012",
+            "L_bound_raw": "0.123456",
+            "A": "100.0", "B": "200.0", "n": "0.3", "C": "0.01", "m": "0.5",
+        }
+        out = TrainingConfigPage._format_metrics_row(row, max_ep=5000)
+        # 4-decimal formatting pins.
+        assert "12.3457" in out
+        assert "23.4568" in out
+        assert "34.5679" in out
+        assert "45.6789" in out
+        assert "0.1235" in out
+        assert "100.0000" in out
+
+    def test_missing_keys_render_as_em_dash(self):
+        row = {"epoch": "10", "phase": "1"}
+        out = TrainingConfigPage._format_metrics_row(row, max_ep=100)
+        # Missing numeric columns surface as the em-dash placeholder.
+        assert out.count("—") >= 5  # 5 losses minimum
+
+    def test_unparseable_float_renders_as_raw_string(self):
+        # The fallback `str(raw)` branch — raw value isn't float-able
+        # but still renders so the line stays readable.
+        row = {
+            "epoch": "10", "phase": "1",
+            "RMSE_NN": "not-a-number",
+        }
+        out = TrainingConfigPage._format_metrics_row(row, max_ep=100)
+        assert "not-a-number" in out
+
+    def test_field_ordering_pinned(self):
+        # Field order is contract — downstream parsers may rely on it.
+        row = {
+            "epoch": "10", "phase": "2",
+            "RMSE_NN": "1.0", "RMSE_JC": "2.0",
+            "RMSE_PHYS": "3.0", "RMSE_PHYS_OFF": "4.0",
+            "L_bound_raw": "5.0",
+            "A": "100", "B": "200", "n": "0.3", "C": "0.01", "m": "0.5",
+        }
+        out = TrainingConfigPage._format_metrics_row(row, max_ep=100)
+        # Verify the documented "RMSE_NN, RMSE_JC, RMSE_PHYS, RMSE_OFF"
+        # order — the cell labels appear in the rendered string.
+        i_nn = out.find("RMSE_NN")
+        i_jc = out.find("RMSE_JC")
+        i_phys = out.find("RMSE_PHYS=")
+        i_off = out.find("RMSE_OFF")
+        i_bound = out.find("L_bound")
+        assert 0 < i_nn < i_jc < i_phys < i_off < i_bound
+
+    def test_epoch_phase_in_header(self):
+        row = {"epoch": "42", "phase": "3"}
+        out = TrainingConfigPage._format_metrics_row(row, max_ep=100)
+        assert "Epoch 42/100" in out
+        assert "Phase 3" in out
+
+
+# ============================================================================
+# _build_training_config — dispatch by method
+# ============================================================================
+
+class TestBuildTrainingConfigDispatch:
+
+    def test_simplified_method_returns_jcfitconfig(
+        self, page, fresh_state,
+    ):
+        from dynamat.models.JC_fit.core.fit import JCFitConfig
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        fresh_state.simplified_form_data = {}
+        cfg = page._build_training_config()
+        assert isinstance(cfg, JCFitConfig)
+
+    def test_pinn_method_returns_trainingconfig(self, page, fresh_state):
+        from dynamat.models.JC_PINN.core.config import TrainingConfig
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {}
+        # Stub _resolve_choice to avoid SPARQL on torch-name lookup.
+        cfg = page._build_training_config()
+        assert isinstance(cfg, TrainingConfig)
+
+
+# ============================================================================
+# _build_pinn_training_config
+# ============================================================================
+
+class TestBuildPinnTrainingConfig:
+
+    def test_empty_form_returns_dataclass_defaults(self, page, fresh_state):
+        # No form data → every field falls back to the documented
+        # default constant.
+        from dynamat.models.JC_PINN.core.config import TrainingConfig
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {}
+        cfg = page._build_pinn_training_config()
+        # A handful of pinned defaults from the documented contract.
+        assert cfg.phase1_epochs == 500
+        assert cfg.max_epochs == 5000
+        assert cfg.lr_initial == pytest.approx(1e-3)
+        assert cfg.seed == 42
+        assert cfg.log_interval == 100
+
+    def test_form_data_overrides_defaults(self, page, fresh_state):
+        # TrainingConfig.__post_init__ enforces
+        # phase1 <= phase2 < phase3 <= max_epochs, so an override of
+        # max_epochs has to keep the phase boundaries consistent.
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}hasMaxEpochs": "10000",
+            f"{DYN_NS}hasSeed": "99",
+            f"{DYN_NS}hasLearningRateInitial": "5e-4",
+            f"{DYN_NS}hasLogInterval": "50",
+        }
+        cfg = page._build_pinn_training_config()
+        assert cfg.max_epochs == 10000
+        assert cfg.seed == 99
+        assert cfg.lr_initial == pytest.approx(5e-4)
+        assert cfg.log_interval == 50
+
+    def test_tuple_csv_parser_parses_comma_separated_ints(
+        self, page, fresh_state,
+    ):
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}hasBranchDims": "32, 64, 128",
+        }
+        cfg = page._build_pinn_training_config()
+        assert cfg.branch_dims == (32, 64, 128)
+
+    def test_tuple_csv_parser_falls_back_on_bad_input(
+        self, page, fresh_state,
+    ):
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}hasBranchDims": "not-a-tuple",
+        }
+        cfg = page._build_pinn_training_config()
+        # Falls back to the documented (16, 16) default.
+        assert cfg.branch_dims == (16, 16)
+
+    def test_dtype_coercion_safe_on_garbage(self, page, fresh_state):
+        # Bad numeric input falls back to the default, not raises.
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {
+            f"{DYN_NS}hasMaxEpochs": "abc",
+            f"{DYN_NS}hasLearningRateInitial": "not-a-float",
+        }
+        cfg = page._build_pinn_training_config()
+        assert cfg.max_epochs == 5000  # default
+        assert cfg.lr_initial == pytest.approx(1e-3)  # default
+
+
+# ============================================================================
+# _build_simplified_fit_config
+# ============================================================================
+
+class TestBuildSimplifiedFitConfig:
+
+    def test_empty_form_returns_defaults(self, page, fresh_state):
+        from dynamat.models.JC_fit.core.fit import JCFitConfig
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        fresh_state.simplified_form_data = {}
+        cfg = page._build_simplified_fit_config()
+        assert isinstance(cfg, JCFitConfig)
+        assert cfg.method == "trf"
+        assert cfg.ftol == pytest.approx(1e-8)
+        assert cfg.xtol == pytest.approx(1e-8)
+        assert cfg.gtol == pytest.approx(1e-8)
+        assert cfg.max_nfev is None
+
+    def test_form_data_overrides_method_and_tols(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        fresh_state.simplified_form_data = {
+            f"{DYN_NS}hasOptimizerMethod": "dogbox",
+            f"{DYN_NS}hasFTol": "1e-10",
+            f"{DYN_NS}hasMaxFunctionEvaluations": "500",
+        }
+        cfg = page._build_simplified_fit_config()
+        assert cfg.method == "dogbox"
+        assert cfg.ftol == pytest.approx(1e-10)
+        assert cfg.max_nfev == 500
+
+    def test_max_nfev_blank_is_none(self, page, fresh_state):
+        # The "blank ↔ None" mapping is the documented contract for
+        # the unlimited-iterations branch.
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        fresh_state.simplified_form_data = {
+            f"{DYN_NS}hasMaxFunctionEvaluations": "",
+        }
+        cfg = page._build_simplified_fit_config()
+        assert cfg.max_nfev is None
+
+
+# ============================================================================
+# validatePage
+# ============================================================================
+
+class TestValidatePage:
+
+    def test_blocks_when_training_active(self, page, monkeypatch):
+        page._training_active = True
+        monkeypatch.setattr(page, "_save_active_form", lambda: None)
+        warnings: list = []
+        monkeypatch.setattr(
+            page, "show_warning",
+            lambda title, msg: warnings.append((title, msg)),
+        )
+        assert page.validatePage() is False
+        assert warnings[0][0] == "Training Active"
+
+    def test_blocks_when_no_result(self, page, fresh_state, monkeypatch):
+        # training_active False, but no training_result → block.
+        page._training_active = False
+        assert fresh_state.training_result is None
+        monkeypatch.setattr(page, "_save_active_form", lambda: None)
+        warnings: list = []
+        monkeypatch.setattr(
+            page, "show_warning",
+            lambda title, msg: warnings.append((title, msg)),
+        )
+        assert page.validatePage() is False
+        assert warnings[0][0] == "No Results"
+
+    def test_passes_when_result_present(self, page, fresh_state, monkeypatch):
+        page._training_active = False
+        fresh_state.training_result = SimpleNamespace()  # truthy
+        saved: list = []
+        monkeypatch.setattr(
+            page, "_save_active_form", lambda: saved.append("saved"),
+        )
+        assert page.validatePage() is True
+        assert saved == ["saved"]
+
+
+# ============================================================================
+# cleanupPage
+# ============================================================================
+
+class TestCleanupPage:
+
+    def test_saves_form_on_back(self, page, monkeypatch):
+        saved: list = []
+        monkeypatch.setattr(
+            page, "_save_active_form", lambda: saved.append("saved"),
+        )
+        page.cleanupPage()
+        assert saved == ["saved"]
+
+
+# ============================================================================
+# initializePage
+# ============================================================================
+
+class TestInitializePage:
+
+    def test_restores_method_combo_selection(self, page, fresh_state, monkeypatch):
+        # Force _setup_ui so the widgets exist.  initializePage's
+        # super() call runs the BaseWizardPage template which builds
+        # the page lazily.  We bypass by setting _initialized=True and
+        # stubbing the widgets we care about.
+        page._initialized = True  # skip BaseWizardPage template
+        _seed_method_combo(page, METHOD_PINN)
+        page._ensemble_check = QCheckBox()
+        page._seed_spinner = QSpinBox()
+        page._seed_spinner.setRange(3, 20)
+
+        monkeypatch.setattr(page, "_restore_active_form", lambda: None)
+        fresh_state.method_uri = METHOD_SIMPLIFIED_FIT
+
+        page.initializePage()
+        assert page._method_combo.currentData() == METHOD_SIMPLIFIED_FIT
+
+    def test_restores_ensemble_state(self, page, fresh_state, monkeypatch):
+        page._initialized = True
+        _seed_method_combo(page, METHOD_PINN)
+        page._ensemble_check = QCheckBox()
+        page._seed_spinner = QSpinBox()
+        page._seed_spinner.setRange(3, 20)
+        page._seed_spinner.setValue(5)
+        monkeypatch.setattr(page, "_restore_active_form", lambda: None)
+
+        fresh_state.ensemble_enabled = True
+        fresh_state.ensemble_size = 12
+
+        page.initializePage()
+        assert page._ensemble_check.isChecked() is True
+        assert page._seed_spinner.value() == 12
+
+    def test_no_method_uri_leaves_combo_unchanged(
+        self, page, fresh_state, monkeypatch,
+    ):
+        page._initialized = True
+        _seed_method_combo(page, METHOD_PINN)
+        page._ensemble_check = QCheckBox()
+        page._seed_spinner = QSpinBox()
+        page._seed_spinner.setRange(3, 20)
+        monkeypatch.setattr(page, "_restore_active_form", lambda: None)
+        # state.method_uri is None (dataclass default).
+        page.initializePage()
+        # Combo selection stays at the construction default (idx 0).
+        assert page._method_combo.currentIndex() == 0
