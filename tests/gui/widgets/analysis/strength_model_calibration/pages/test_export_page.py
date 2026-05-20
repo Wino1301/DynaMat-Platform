@@ -1,0 +1,589 @@
+"""Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.export_page``.
+
+``ExportPage`` is Page 12 of the JC-PINN calibration wizard.  Single
+source of truth for the calibration write: TTL + JSON via
+:func:`export_calibration_session`, trainer-tree copy, MAT_224
+emission (when Page 10's predictions are cached), and SHACL
+validation against every freshly written graph.
+
+This is the largest page module in the wizard (53 KB).  Tests focus
+on the dispatch + summary-population + planned-artefact surfaces;
+the heavy export pipeline (TTL writer, MAT_224 CSV writer, SHACL
+validation harness, results dialog) is exercised by upstream tests
+(calibration_writer, the SHACL-validation tests in tests/gui/core/,
+and the artefact tree's plan vs written paths).
+
+Note: the [[calibration-artefact-restructure]] flagged the ensemble
+write path as half-done.  Tests cover the single-seed path fully;
+ensemble-specific surfaces are pinned at the dispatch level only.
+
+Validates that:
+- Construction wires title / subtitle, all widget slots None,
+  ``_summary_labels`` / ``_applicability_labels`` dicts empty,
+  ``_last_validation`` slot None.
+- Module-level _JC_PARAM_NAMES / _JC_PARAM_UNITS define the 5-row
+  parameter vocabulary (same as Page 4's public constants).
+- ``_populate_run_block``: material label from
+  ``state.material_name``; method label from
+  ``state.method_uri.rsplit('#', 1)[-1]``; ensemble label says
+  "Single seed" / "Ensemble (N seeds)" based on
+  ``state.is_ensemble()``; no-op when material_label widget is
+  None.
+- ``_populate_param_card``: value column formatted as %.4g; SE
+  column formatted as "± %.4g"; missing values em-dash.
+- ``_populate_summary``: fills the 3 documented labels with the
+  documented precision (%.2f ± %.2f / %.4f / %.3f).
+- ``_populate_applicability``: formats strain / strain_rate / T*
+  range tuples with documented precision; missing ranges leave
+  labels untouched.
+- ``_ensemble_assessment_fallback``: 4 paths.
+- ``_count_residual_files_planned``: ensemble path sums per-seed
+  test counts; single-seed path uses state.assessment;
+  returns 0 when no per-test arrays reachable.
+- ``_planned_artefacts``: single-seed groups carry the documented
+  3-file Calibration TTL block; ensemble groups carry the
+  ensemble_activity + ensemble_parameter_card; MAT_224 group
+  shows the cached-prediction rates when state.forward_predictions
+  populated, the "(no cached predictions)" placeholder otherwise;
+  residuals group present only when the checkbox is checked.
+- ``_prefix_issue`` (static): copies a ValidationIssue with the
+  prefix prepended to its message; preserves severity / focus_node
+  / result_path / source_shape.
+- ``validatePage`` returns True unconditionally.
+- ``_clear_display`` resets every widget back to pre-export.
+- ``_reset_validation_view`` clears the SHACL table + the status
+  label + the violations button; defensive against missing widgets.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QLabel,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QTreeWidget,
+)
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
+    export_page as export_mod,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages.export_page import (
+    ExportPage,
+    _JC_PARAM_NAMES,
+    _JC_PARAM_UNITS,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+    CalibrationState,
+)
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture
+def fresh_state():
+    return CalibrationState()
+
+
+@pytest.fixture
+def page(qtbot, fresh_state, ontology_manager):
+    p = ExportPage(state=fresh_state, ontology_manager=ontology_manager)
+    qtbot.addWidget(p)
+    return p
+
+
+def _seed_summary_labels(page):
+    page._summary_labels = {
+        "rmse": QLabel("—"), "ccc": QLabel("—"), "adequacy": QLabel("—"),
+    }
+
+
+def _seed_applicability_labels(page):
+    page._applicability_labels = {
+        "strain": QLabel("—"), "strain_rate": QLabel("—"), "T_star": QLabel("—"),
+    }
+
+
+def _seed_run_labels(page):
+    page._material_label = QLabel("—")
+    page._method_label = QLabel("—")
+    page._ensemble_label = QLabel("—")
+
+
+def _seed_param_table(page):
+    page._param_table = QTableWidget(5, 3)
+    for row, name in enumerate(_JC_PARAM_NAMES):
+        page._param_table.setItem(row, 0, QTableWidgetItem(name))
+        page._param_table.setItem(row, 1, QTableWidgetItem("—"))
+        page._param_table.setItem(row, 2, QTableWidgetItem("—"))
+
+
+# ============================================================================
+# Construction + module constants
+# ============================================================================
+
+class TestConstruction:
+
+    def test_title(self, page):
+        assert page.title() == "Export"
+
+    def test_subtitle_non_empty(self, page):
+        assert page.subTitle().strip() != ""
+
+    def test_widget_slots_none(self, page):
+        for attr in [
+            "_material_label", "_method_label", "_ensemble_label",
+            "_param_table", "_destination_label", "_artefact_tree",
+            "_shacl_table", "_validation_status", "_export_btn",
+            "_view_violations_btn", "_save_residuals_checkbox",
+        ]:
+            assert getattr(page, attr) is None, f"{attr} not None"
+
+    def test_dicts_empty(self, page):
+        assert page._summary_labels == {}
+        assert page._applicability_labels == {}
+
+    def test_last_validation_none(self, page):
+        assert page._last_validation is None
+
+
+class TestModuleConstants:
+
+    def test_jc_param_names(self):
+        assert _JC_PARAM_NAMES == ["A", "B", "n", "C", "m"]
+
+    def test_jc_param_units(self):
+        assert _JC_PARAM_UNITS == ["MPa", "MPa", "—", "—", "—"]
+
+
+# ============================================================================
+# _populate_run_block
+# ============================================================================
+
+class TestPopulateRunBlock:
+
+    def test_no_op_when_material_label_missing(self, page, fresh_state):
+        # Defensive early return.
+        page._material_label = None
+        page._populate_run_block()  # must not raise
+
+    def test_fills_material_name_or_dash(self, page, fresh_state):
+        _seed_run_labels(page)
+        fresh_state.material_name = "SS316"
+        page._populate_run_block()
+        assert page._material_label.text() == "SS316"
+
+    def test_em_dash_when_material_unset(self, page, fresh_state):
+        _seed_run_labels(page)
+        # state.material_name is None.
+        page._populate_run_block()
+        assert page._material_label.text() == "—"
+
+    def test_method_label_strips_uri_to_local_name(self, page, fresh_state):
+        _seed_run_labels(page)
+        fresh_state.material_name = "SS316"
+        fresh_state.method_uri = "https://dynamat.utep.edu/ontology#JCPINN"
+        page._populate_run_block()
+        # Documented rsplit('#', 1)[-1] reduces the URI to the local name.
+        assert page._method_label.text() == "JCPINN"
+
+    def test_single_seed_mode_label(self, page, fresh_state):
+        _seed_run_labels(page)
+        fresh_state.training_result = SimpleNamespace(network=object())
+        # is_ensemble() → False for a result without seed_results.
+        page._populate_run_block()
+        assert page._ensemble_label.text() == "Single seed"
+
+    def test_ensemble_mode_label_with_n_successful_seeds(
+        self, page, fresh_state,
+    ):
+        _seed_run_labels(page)
+        # CalibrationState.is_ensemble() requires the consensus_params
+        # attribute on the result — that's the documented marker the
+        # ensemble runner sets.
+        fresh_state.training_result = SimpleNamespace(
+            seed_results=[SimpleNamespace(), SimpleNamespace()],
+            n_successful_seeds=5,
+            consensus_params={"A": 100},
+        )
+        page._populate_run_block()
+        assert "Ensemble" in page._ensemble_label.text()
+        assert "5 seeds" in page._ensemble_label.text()
+
+
+# ============================================================================
+# _populate_param_card
+# ============================================================================
+
+class TestPopulateParamCard:
+
+    def test_no_op_when_table_missing(self, page, fresh_state):
+        page._param_table = None
+        page._populate_param_card()  # must not raise
+
+    def test_fills_value_column(self, page, fresh_state):
+        _seed_param_table(page)
+        fresh_state.training_result = SimpleNamespace(
+            jc_params={"A": 100.123, "B": 200.0, "n": 0.3, "C": 0.01, "m": 0.5},
+        )
+        page._populate_param_card()
+        # %.4g — A=100.123 renders without trailing zeros.
+        assert page._param_table.item(0, 1).text() == "100.1"
+
+    def test_se_column_renders_em_dash_when_missing(
+        self, page, fresh_state,
+    ):
+        _seed_param_table(page)
+        fresh_state.training_result = SimpleNamespace(
+            jc_params={"A": 100, "B": 200, "n": 0.3, "C": 0.01, "m": 0.5},
+        )
+        page._populate_param_card()
+        # No state.uncertainty → get_standard_errors() returns None.
+        for row in range(5):
+            assert page._param_table.item(row, 2).text() == "—"
+
+    def test_missing_params_render_em_dash(self, page, fresh_state):
+        _seed_param_table(page)
+        # No training_result → get_jc_params returns None / empty.
+        page._populate_param_card()
+        for row in range(5):
+            assert page._param_table.item(row, 1).text() == "—"
+
+
+# ============================================================================
+# _populate_summary
+# ============================================================================
+
+class TestPopulateSummary:
+
+    def test_fills_3_labels_with_documented_precision(self, page, fresh_state):
+        _seed_summary_labels(page)
+        fresh_state.assessment = {
+            "summary": {
+                "RMSE_median": 12.345, "RMSE_iqr": 1.23,
+                "CCC_median": 0.9876,
+                "adequacy_ratio_median": 1.234,
+            },
+        }
+        page._populate_summary()
+        assert page._summary_labels["rmse"].text() == "12.35 ± 1.23"
+        assert page._summary_labels["ccc"].text() == "0.9876"
+        assert page._summary_labels["adequacy"].text() == "1.234"
+
+    def test_no_op_when_unreachable(self, page, fresh_state):
+        _seed_summary_labels(page)
+        page._populate_summary()
+        # Labels stay at construction-default em-dash.
+        for lbl in page._summary_labels.values():
+            assert lbl.text() == "—"
+
+
+# ============================================================================
+# _populate_applicability
+# ============================================================================
+
+class TestPopulateApplicability:
+
+    def test_no_op_without_dataset(self, page, fresh_state):
+        _seed_applicability_labels(page)
+        page._populate_applicability()
+        # All three labels stay at construction default em-dash.
+        for lbl in page._applicability_labels.values():
+            assert lbl.text() == "—"
+
+    def test_fills_documented_range_formats(self, page, fresh_state):
+        _seed_applicability_labels(page)
+        fresh_state.dataset = SimpleNamespace(
+            strain_range=(0.0, 0.75),
+            strain_rate_range=(100.0, 5000.0),
+            T_star_range=(0.001, 0.45),
+        )
+        page._populate_applicability()
+        # Documented formats: %.3f / %.0f / %.3f.
+        assert "0.000" in page._applicability_labels["strain"].text()
+        assert "0.750" in page._applicability_labels["strain"].text()
+        assert "100" in page._applicability_labels["strain_rate"].text()
+        assert "5000" in page._applicability_labels["strain_rate"].text()
+        assert "0.450" in page._applicability_labels["T_star"].text()
+
+
+# ============================================================================
+# _ensemble_assessment_fallback
+# ============================================================================
+
+class TestEnsembleAssessmentFallback:
+
+    def test_single_seed_returns_none(self, page, fresh_state):
+        fresh_state.training_result = SimpleNamespace(jc_params={})
+        assert page._ensemble_assessment_fallback() is None
+
+    def test_ensemble_returns_median(self, page, fresh_state):
+        median_a = {"per_test": [], "summary": {}}
+        fresh_state.training_result = SimpleNamespace(
+            median_seed_index=0,
+            seed_results=[SimpleNamespace(assessment=median_a)],
+        )
+        assert page._ensemble_assessment_fallback() is median_a
+
+    def test_index_out_of_range(self, page, fresh_state):
+        fresh_state.training_result = SimpleNamespace(
+            median_seed_index=99, seed_results=[],
+        )
+        assert page._ensemble_assessment_fallback() is None
+
+    def test_seed_without_assessment(self, page, fresh_state):
+        fresh_state.training_result = SimpleNamespace(
+            median_seed_index=0,
+            seed_results=[SimpleNamespace()],
+        )
+        assert page._ensemble_assessment_fallback() is None
+
+
+# ============================================================================
+# _count_residual_files_planned
+# ============================================================================
+
+class TestCountResidualFilesPlanned:
+
+    def test_zero_when_no_data(self, page, fresh_state):
+        assert page._count_residual_files_planned() == 0
+
+    def test_single_seed_uses_state_assessment(self, page, fresh_state):
+        fresh_state.assessment = {
+            "per_test_arrays": {"T1": "x", "T2": "y", "T3": "z"},
+        }
+        assert page._count_residual_files_planned() == 3
+
+    def test_ensemble_sums_per_seed_counts(self, page, fresh_state):
+        # Two seeds, 3 tests each → 6 total.
+        sr0 = SimpleNamespace(assessment={
+            "per_test_arrays": {"T1": "x", "T2": "y", "T3": "z"},
+        })
+        sr1 = SimpleNamespace(assessment={
+            "per_test_arrays": {"T1": "x", "T2": "y", "T3": "z"},
+        })
+        # consensus_params marks is_ensemble() True.
+        fresh_state.training_result = SimpleNamespace(
+            seed_results=[sr0, sr1],
+            consensus_params={"A": 100},
+        )
+        assert page._count_residual_files_planned() == 6
+
+
+# ============================================================================
+# _planned_artefacts
+# ============================================================================
+
+class TestPlannedArtefacts:
+
+    def test_single_seed_groups(self, page, fresh_state, monkeypatch):
+        # Bypass _resolve_destination (real implementation hits the
+        # writer's resolver).
+        monkeypatch.setattr(
+            page, "_resolve_destination",
+            lambda: Path("JCPINN_A356_001"),
+        )
+        groups = page._planned_artefacts()
+        names = [g[0] for g in groups]
+        assert "Calibration TTL" in names
+        assert "Trainer tree" in names
+        assert "MAT_224 (Page 10 cache)" in names
+
+    def test_ensemble_groups(self, page, fresh_state, monkeypatch):
+        monkeypatch.setattr(
+            page, "_resolve_destination",
+            lambda: Path("JCPINN_A356_001"),
+        )
+        # consensus_params marks is_ensemble() True.
+        fresh_state.training_result = SimpleNamespace(
+            seed_results=[SimpleNamespace()],
+            consensus_params={"A": 100},
+        )
+        groups = page._planned_artefacts()
+        names = [g[0] for g in groups]
+        # Ensemble layout swaps "Calibration TTL" for "Ensemble TTL".
+        assert "Ensemble TTL" in names
+        # Files within the ensemble group carry the run-name prefix.
+        ensemble_files = dict(groups)["Ensemble TTL"]
+        assert any("ensemble_activity.ttl" in f for f in ensemble_files)
+        assert any("ensemble_parameter_card.ttl" in f for f in ensemble_files)
+
+    def test_mat224_lists_cached_rates_when_present(
+        self, page, fresh_state, monkeypatch,
+    ):
+        monkeypatch.setattr(
+            page, "_resolve_destination",
+            lambda: Path("JCPINN_A356_001"),
+        )
+        fresh_state.forward_predictions = {1000: "p1", 5000: "p2"}
+        groups = dict(page._planned_artefacts())
+        mat224_files = groups["MAT_224 (Page 10 cache)"]
+        # One per-rate CSV + the consolidated table file.
+        assert any("load_curve_1000s.csv" in f for f in mat224_files)
+        assert any("load_curve_5000s.csv" in f for f in mat224_files)
+        assert any("mat224_table1.csv" in f for f in mat224_files)
+
+    def test_mat224_placeholder_when_no_predictions(
+        self, page, fresh_state, monkeypatch,
+    ):
+        monkeypatch.setattr(
+            page, "_resolve_destination",
+            lambda: Path("JCPINN_A356_001"),
+        )
+        # forward_predictions is None — documented "no cached predictions".
+        groups = dict(page._planned_artefacts())
+        mat224 = groups["MAT_224 (Page 10 cache)"]
+        assert any("no cached predictions" in f.lower() for f in mat224)
+
+    def test_residuals_group_only_when_checkbox_checked(
+        self, page, fresh_state, monkeypatch,
+    ):
+        monkeypatch.setattr(
+            page, "_resolve_destination",
+            lambda: Path("JCPINN_A356_001"),
+        )
+        page._save_residuals_checkbox = QCheckBox()
+        page._save_residuals_checkbox.setChecked(False)
+        groups_off = page._planned_artefacts()
+        names_off = [g[0] for g in groups_off]
+        assert not any("residual CSVs" in n for n in names_off)
+
+        page._save_residuals_checkbox.setChecked(True)
+        # With 1 test, _count_residual_files_planned returns 1.
+        fresh_state.assessment = {"per_test_arrays": {"T1": "x"}}
+        groups_on = page._planned_artefacts()
+        names_on = [g[0] for g in groups_on]
+        assert any("residual CSVs" in n for n in names_on)
+
+
+# ============================================================================
+# _prefix_issue (static)
+# ============================================================================
+
+class TestPrefixIssue:
+
+    def test_prepends_prefix_to_message(self):
+        from dynamat.gui.core import ValidationIssue, ValidationSeverity
+        issue = ValidationIssue(
+            severity=ValidationSeverity.VIOLATION,
+            message="missing dyn:hasA",
+            focus_node="dyn:A1",
+            result_path="dyn:hasA",
+            value=None,
+            source_shape="dyn:AShape",
+        )
+        prefixed = ExportPage._prefix_issue(issue, "[file.ttl] ")
+        assert prefixed.message == "[file.ttl] missing dyn:hasA"
+        # Other fields preserved verbatim.
+        assert prefixed.focus_node == "dyn:A1"
+        assert prefixed.result_path == "dyn:hasA"
+        assert prefixed.source_shape == "dyn:AShape"
+        assert prefixed.severity == ValidationSeverity.VIOLATION
+
+    def test_handles_none_message(self):
+        # The `or ''` short-circuit handles issues with no message.
+        from dynamat.gui.core import ValidationIssue, ValidationSeverity
+        issue = ValidationIssue(
+            severity=ValidationSeverity.WARNING,
+            message=None,
+        )
+        prefixed = ExportPage._prefix_issue(issue, "[x] ")
+        assert prefixed.message == "[x] "
+
+
+# ============================================================================
+# validatePage
+# ============================================================================
+
+class TestValidatePage:
+
+    def test_returns_true_unconditionally(self, page):
+        # The user may close without exporting — documented contract.
+        assert page.validatePage() is True
+
+
+# ============================================================================
+# _reset_validation_view
+# ============================================================================
+
+class TestResetValidationView:
+
+    def test_resets_table_status_button_and_cache(self, page):
+        page._shacl_table = QTableWidget(0, 3)
+        page._shacl_table.insertRow(0)
+        page._validation_status = QLabel("stale")
+        page._view_violations_btn = QPushButton()
+        page._view_violations_btn.setEnabled(True)
+        page._last_validation = {Path("/tmp/x"): "result"}
+
+        page._reset_validation_view()
+
+        assert page._shacl_table.rowCount() == 0
+        assert "Not yet exported" in page._validation_status.text()
+        assert page._view_violations_btn.isEnabled() is False
+        assert page._last_validation is None
+
+    def test_defensive_against_missing_widgets(self, page):
+        page._shacl_table = None
+        page._validation_status = None
+        page._view_violations_btn = None
+        page._reset_validation_view()  # must not raise
+        assert page._last_validation is None
+
+
+# ============================================================================
+# _clear_display
+# ============================================================================
+
+class TestClearDisplay:
+
+    def test_resets_all_widgets(self, page):
+        _seed_param_table(page)
+        page._param_table.setItem(0, 1, QTableWidgetItem("stale"))
+        _seed_summary_labels(page)
+        _seed_applicability_labels(page)
+        _seed_run_labels(page)
+        for lbl in page._summary_labels.values():
+            lbl.setText("stale")
+        for lbl in page._applicability_labels.values():
+            lbl.setText("stale")
+        page._destination_label = QLabel("stale")
+        page._artefact_tree = QTreeWidget()
+        # Reset-validation-view dependencies also need to be present.
+        page._shacl_table = QTableWidget(0, 3)
+        page._validation_status = QLabel()
+        page._view_violations_btn = QPushButton()
+
+        page._clear_display()
+
+        assert page._param_table.item(0, 1).text() == "—"
+        for lbl in page._summary_labels.values():
+            assert lbl.text() == "—"
+        for lbl in page._applicability_labels.values():
+            assert lbl.text() == "—"
+        assert page._material_label.text() == "—"
+        assert page._method_label.text() == "—"
+        assert page._ensemble_label.text() == "—"
+        assert page._destination_label.text() == "—"
+
+    def test_defensive_against_missing_widgets(self, page):
+        page._param_table = None
+        page._summary_labels = {}
+        page._applicability_labels = {}
+        page._material_label = None
+        page._method_label = None
+        page._ensemble_label = None
+        page._destination_label = None
+        page._artefact_tree = None
+        page._shacl_table = None
+        page._validation_status = None
+        page._view_violations_btn = None
+        page._clear_display()  # must not raise
