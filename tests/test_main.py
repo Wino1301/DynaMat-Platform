@@ -1,0 +1,268 @@
+"""Tests for ``dynamat.__main__`` CLI entry point.
+
+``__main__`` owns argument parsing and the non-GUI side commands
+(``--validate``, ``--info``, ``--nogui``) for the ``python -m dynamat``
+/ ``dynamat`` console script.  The GUI bootstrap lives in
+:mod:`dynamat.gui.app`; this module's tests focus on the
+non-GUI dispatch + the logging-rotation helper.
+
+Validates that:
+- ``setup_logging`` creates the ``logs/`` directory, opens
+  ``dynamat.log`` for writing, rotates the previous log to
+  ``dynamat.log.prev``, sets root log level to DEBUG when
+  ``debug=True`` and INFO otherwise, and silences the documented
+  noisy loggers (rdflib / PyQt6 / matplotlib / matplotlib.font_manager
+  / PIL).
+- ``setup_logging`` survives a rotation failure (best-effort —
+  never blocks startup on a logging housekeeping error).
+- ``validate_ontology`` returns True on a successful full-ontology
+  load (uses the session ontology to avoid re-instantiating).
+- ``validate_ontology`` returns False when the ontology import path
+  itself raises (covered by patching the constructor).
+- ``show_system_info`` writes the documented header + Python +
+  platform + PyQt6 version + project-root lines to stdout.
+- ``main(["--info"])`` returns 0 without launching the GUI.
+- ``main(["--validate"])`` returns 0 on validate success / 1 on
+  failure.
+- ``main(["--nogui"])`` returns 0 with the documented CLI banner.
+- ``main()`` catches KeyboardInterrupt and returns 0.
+- ``main()`` catches generic exceptions, logs them, and returns 1.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from pathlib import Path
+
+import pytest
+
+from dynamat import __main__ as cli_mod
+from dynamat.__main__ import (
+    main,
+    setup_logging,
+    show_system_info,
+    validate_ontology,
+)
+
+
+# ============================================================================
+# Fixtures
+# ============================================================================
+
+@pytest.fixture
+def isolated_log_dir(tmp_path, monkeypatch):
+    """Redirect setup_logging's log path to tmp_path."""
+    monkeypatch.setattr(cli_mod, "PROJECT_ROOT", tmp_path)
+    yield tmp_path
+    # Tear down handlers so the next test doesn't inherit them.
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:
+            pass
+
+
+# ============================================================================
+# setup_logging
+# ============================================================================
+
+class TestSetupLogging:
+
+    def test_creates_logs_directory(self, isolated_log_dir):
+        log_dir = isolated_log_dir / "logs"
+        assert not log_dir.exists()
+        setup_logging(debug=False)
+        assert log_dir.exists()
+        assert log_dir.is_dir()
+
+    def test_writes_log_file(self, isolated_log_dir):
+        setup_logging(debug=False)
+        log_path = isolated_log_dir / "logs" / "dynamat.log"
+        assert log_path.exists()
+
+    def test_rotates_previous_log(self, isolated_log_dir):
+        # First run produces dynamat.log.
+        setup_logging(debug=False)
+        # Teardown handlers to release the file before re-running.
+        root = logging.getLogger()
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+            handler.close()
+        # Second run: previous file must rotate to dynamat.log.prev.
+        setup_logging(debug=False)
+        prev = isolated_log_dir / "logs" / "dynamat.log.prev"
+        assert prev.exists()
+
+    def test_debug_flag_sets_debug_level(self, isolated_log_dir):
+        # logging.basicConfig is a no-op when handlers already exist
+        # (pytest's caplog or a prior test may have configured them).
+        # Detach them to make the basicConfig effective.
+        root = logging.getLogger()
+        for h in list(root.handlers):
+            root.removeHandler(h)
+        setup_logging(debug=True)
+        assert logging.getLogger().level == logging.DEBUG
+
+    def test_default_info_level(self, isolated_log_dir):
+        root = logging.getLogger()
+        for h in list(root.handlers):
+            root.removeHandler(h)
+        setup_logging(debug=False)
+        assert logging.getLogger().level == logging.INFO
+
+    def test_noisy_loggers_silenced_to_warning(self, isolated_log_dir):
+        # Documented: rdflib / PyQt6 / matplotlib / PIL all sit at
+        # WARNING regardless of root level.
+        setup_logging(debug=True)
+        for name in ("rdflib", "PyQt6", "matplotlib",
+                     "matplotlib.font_manager", "PIL"):
+            assert logging.getLogger(name).level == logging.WARNING, name
+
+    def test_rotation_failure_is_best_effort(
+        self, isolated_log_dir, monkeypatch,
+    ):
+        # If Path.replace raises OSError mid-rotation, setup_logging
+        # must still complete (documented best-effort housekeeping).
+        setup_logging(debug=False)
+        # Detach handlers to release the lock.
+        root = logging.getLogger()
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+            handler.close()
+
+        # Patch Path.replace to raise OSError on the next call.
+        original_replace = Path.replace
+        call_count = [0]
+
+        def _failing_replace(self, target):
+            call_count[0] += 1
+            raise OSError("synthetic rotation failure")
+
+        monkeypatch.setattr(Path, "replace", _failing_replace)
+        # Must not raise.
+        setup_logging(debug=False)
+        # Rotation was attempted before being swallowed.
+        assert call_count[0] >= 1
+
+
+# ============================================================================
+# validate_ontology
+# ============================================================================
+
+class TestValidateOntology:
+
+    def test_returns_true_on_success(self, capsys):
+        # Uses real ontology (loaded via OntologyManager()) — small
+        # cost but the only way to exercise the success branch
+        # without faking out the entire manager.
+        result = validate_ontology()
+        assert result is True
+        captured = capsys.readouterr()
+        assert "Ontology loaded successfully" in captured.out
+        assert "passed" in captured.out.lower()
+
+    def test_returns_false_on_failure(self, capsys, monkeypatch):
+        # Patch OntologyManager construction to raise; cli_mod must
+        # catch and surface the [FAIL] banner.
+        def _raise(*args, **kwargs):
+            raise RuntimeError("synthetic load failure")
+        monkeypatch.setattr(cli_mod, "OntologyManager", _raise)
+        result = validate_ontology()
+        assert result is False
+        captured = capsys.readouterr()
+        assert "[FAIL]" in captured.out
+        assert "synthetic load failure" in captured.out
+
+
+# ============================================================================
+# show_system_info
+# ============================================================================
+
+class TestShowSystemInfo:
+
+    def test_prints_documented_sections(self, capsys):
+        show_system_info()
+        out = capsys.readouterr().out
+        assert "DynaMat Platform - System Information" in out
+        assert "Python version" in out
+        assert "Platform" in out
+        assert "PyQt6 version" in out
+        assert "Project root" in out
+        assert "Ontology directory" in out
+        assert "Virtual environment" in out
+
+
+# ============================================================================
+# main() dispatch
+# ============================================================================
+
+class TestMainDispatch:
+
+    def test_info_flag_returns_zero(
+        self, capsys, isolated_log_dir, monkeypatch,
+    ):
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--info"])
+        result = main()
+        assert result == 0
+        # show_system_info's header should land in stdout.
+        assert "System Information" in capsys.readouterr().out
+
+    def test_validate_flag_returns_zero_on_success(
+        self, capsys, isolated_log_dir, monkeypatch,
+    ):
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--validate"])
+        result = main()
+        assert result == 0
+
+    def test_validate_flag_returns_one_on_failure(
+        self, capsys, isolated_log_dir, monkeypatch,
+    ):
+        # Patch the OntologyManager on the module to force the failure
+        # branch.
+        def _raise(*args, **kwargs):
+            raise RuntimeError("synthetic")
+        monkeypatch.setattr(cli_mod, "OntologyManager", _raise)
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--validate"])
+        result = main()
+        assert result == 1
+
+    def test_nogui_flag_returns_zero(
+        self, capsys, isolated_log_dir, monkeypatch,
+    ):
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--nogui"])
+        result = main()
+        assert result == 0
+        out = capsys.readouterr().out
+        assert "Command Line Mode" in out
+
+    def test_keyboard_interrupt_returns_zero(
+        self, isolated_log_dir, monkeypatch,
+    ):
+        # If the GUI launch raises KeyboardInterrupt (user hit Ctrl+C
+        # at a prompt), main returns 0 — the user-initiated exit
+        # path.  Patch show_system_info to raise so we don't need
+        # the full GUI path.
+        def _interrupt():
+            raise KeyboardInterrupt()
+        monkeypatch.setattr(cli_mod, "show_system_info", _interrupt)
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--info"])
+        result = main()
+        assert result == 0
+
+    def test_unhandled_exception_returns_one(
+        self, capsys, isolated_log_dir, monkeypatch,
+    ):
+        # Generic exceptions during dispatch surface via the top-level
+        # try/except and return 1 with the documented error banner.
+        def _raise():
+            raise RuntimeError("synthetic")
+        monkeypatch.setattr(cli_mod, "show_system_info", _raise)
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--info"])
+        result = main()
+        assert result == 1
+        out = capsys.readouterr().out
+        assert "Error" in out
+        assert "synthetic" in out

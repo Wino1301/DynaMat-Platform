@@ -117,7 +117,7 @@ def validate_ontology() -> bool:
         class_metadata = manager.get_class_metadata_for_form(specimen_uri)
         print(f"[OK] Specimen class found with {len(class_metadata.properties)} properties")
 
-        form_groups = manager.get_form_groups_for_class(specimen_uri)
+        form_groups = class_metadata.get_ordered_groups()
         print(f"[OK] Form groups found: {', '.join(form_groups)}")
 
         print("\nOntology validation passed!")
