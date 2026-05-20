@@ -3,9 +3,12 @@
 Role
 ----
 Page 4 of the JC-PINN Calibration Wizard.  Surfaces the headline JC
-parameter values and the four training-diagnostic plots that come
-directly out of ``epoch_metrics.csv`` (loss curves, JC trajectories,
-RMSE tracking, parameter position in bounds).  Mirrors the
+parameter values and seven visualization tabs — the four
+training-diagnostic plots that come directly out of
+``epoch_metrics.csv`` (Loss Curves, JC Trajectories, RMSE Tracking,
+Parameter Position in bounds) plus three end-of-run snapshots
+(Aggregate Stress-Strain, Parameter Uncertainty, Parameter
+Correlation).  Mirrors the
 convergence figure block of
 ``notebooks/JC-PINN/JC_PINN_Calibration.ipynb`` (cell ``32bd5925``).
 
@@ -80,6 +83,12 @@ class EvaluationPage(BaseWizardPage):
         self._summary_labels: dict[str, QLabel] = {}
         self._viz_tabs: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
+        # Tracked matplotlib colorbar reference for the Parameter
+        # Correlation heatmap.  Colorbar axes live outside the tracked-
+        # axes list, so each re-render would otherwise append a fresh
+        # colorbar and stack them (see commit 0fb43e5 — same bug pattern
+        # as the OOD Surfaces page).
+        self._param_correlation_cbar = None
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
@@ -173,15 +182,18 @@ class EvaluationPage(BaseWizardPage):
             layout.addWidget(value_label, 0, col * 2 + 1)
 
     def _build_viz_tabs(self) -> None:
-        """Build the four training-diagnostic visualization tabs.
+        """Build the seven visualization tabs (4 training + 3 snapshot).
 
         Mirrors the convergence-figure block of
         ``notebooks/JC-PINN/JC_PINN_Calibration.ipynb`` (cell
-        ``32bd5925``): all four panels read the same
+        ``32bd5925``): the first four panels read the same
         ``epoch_metrics.csv`` and provide complementary views on the
-        same training run.  Per-test metrics + stress/residual/surface
-        plots have moved (or will move) to dedicated downstream pages
-        in the evaluation workflow.
+        same training run.  The trailing three (Aggregate Stress-
+        Strain, Parameter Uncertainty, Parameter Correlation) show
+        the end state of the run rather than its evolution.  Per-test
+        metrics + per-test stress/residual/surface plots have moved
+        (or will move) to dedicated downstream pages in the
+        evaluation workflow.
         """
         self._plots["losses"] = self._create_plot(
             tab_widget=self._viz_tabs, tab_name="Loss Curves",
@@ -203,6 +215,9 @@ class EvaluationPage(BaseWizardPage):
         )
         self._plots["param_uncertainty"] = self._create_plot(
             tab_widget=self._viz_tabs, tab_name="Parameter Uncertainty",
+        )
+        self._plots["param_correlation"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="Parameter Correlation",
         )
 
     def _on_page_ready(self) -> None:
@@ -232,6 +247,7 @@ class EvaluationPage(BaseWizardPage):
         self._plot_parameter_position()
         self._plot_aggregate_stress_strain()
         self._plot_parameter_uncertainty()
+        self._plot_parameter_correlation()
 
     def _populate_param_card(self) -> None:
         """Fill parameter card table."""
@@ -970,6 +986,124 @@ class EvaluationPage(BaseWizardPage):
             plot.refresh()
         except Exception as e:
             logger.warning("Failed to plot parameter uncertainty: %s", e)
+
+    def _resolve_uncertainty(self):
+        """Return the active run's ``UncertaintyResult`` dict or ``None``.
+
+        Single-run pipelines populate ``state.uncertainty`` directly.
+        Ensemble pipelines leave it unset and stash per-seed
+        uncertainty on the median seed's
+        :class:`TrainingResult` — mirrors the median-seed fallback
+        used by :meth:`_resolve_active_run` so every snapshot tab
+        agrees on which run it is rendering.  Returns ``None`` when
+        no uncertainty dict is reachable.
+        """
+        unc = self.state.uncertainty
+        if unc is not None:
+            return unc
+        result = self.state.training_result
+        if result is None:
+            return None
+        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
+            try:
+                sr = result.seed_results[result.median_seed_index]
+            except (IndexError, AttributeError):
+                return None
+            tr = getattr(sr, "training_result", None)
+            if tr is None:
+                # Some pipelines stash uncertainty on the seed-result
+                # wrapper itself rather than its nested training_result.
+                return getattr(sr, "uncertainty", None)
+            return getattr(tr, "uncertainty", None) or getattr(sr, "uncertainty", None)
+        return None
+
+    def _plot_parameter_correlation(self) -> None:
+        """5×5 JC parameter correlation heatmap (A, B, n, C, m).
+
+        Renders the Hessian-derived parameter correlation matrix as
+        an ``imshow`` heatmap on the divergent ``RdBu_r`` colormap
+        centred at zero — strong red marks ρ → +1, strong blue marks
+        ρ → −1, near-white cells are uncorrelated.  Each cell is
+        annotated with the numeric correlation (white text on dark
+        cells, black on light) for at-a-glance readability of
+        off-diagonal coupling that the Parameter Uncertainty bars
+        cannot show.  Read by the user to spot identifiability
+        trouble — twin parameters with |ρ| close to 1 mean the fit
+        traded one for the other and the sigmoid corridor is degenerate
+        along that axis.  Gracefully no-ops when the uncertainty dict
+        is absent (training without Hessian), all-NaN
+        (``failed: True``), or the plot backend isn't matplotlib.
+        """
+        plot = self._plots.get("param_correlation")
+        if plot is None:
+            return
+        plot.clear()
+
+        # Drop any stale colorbar before redrawing — colorbar axes
+        # are not tracked by the plot widget's clear(), so each
+        # invocation would otherwise stack a fresh colorbar (see
+        # commit 0fb43e5 — OOD Surfaces page same fix).
+        if self._param_correlation_cbar is not None:
+            try:
+                self._param_correlation_cbar.remove()
+            except Exception:
+                pass
+            self._param_correlation_cbar = None
+
+        unc = self._resolve_uncertainty()
+        if not unc:
+            plot.refresh()
+            return
+
+        R = unc.get("correlation_matrix")
+        if R is None:
+            plot.refresh()
+            return
+
+        try:
+            import numpy as np
+        except ImportError:
+            plot.refresh()
+            return
+
+        try:
+            R = np.asarray(R, dtype=float)
+            if R.shape != (5, 5) or not np.isfinite(R).any():
+                plot.refresh()
+                return
+
+            if not hasattr(plot, "get_axes"):
+                logger.info(
+                    "Parameter Correlation needs matplotlib backend; skipping.",
+                )
+                plot.refresh()
+                return
+            ax = plot.get_axes()
+            param_names = ["A", "B", "n", "C", "m"]
+            im = ax.imshow(R, vmin=-1.0, vmax=1.0, cmap="RdBu_r")
+            self._param_correlation_cbar = ax.figure.colorbar(im, ax=ax)
+            self._param_correlation_cbar.set_label("Correlation")
+
+            for i in range(5):
+                for j in range(5):
+                    val = R[i, j]
+                    if not np.isfinite(val):
+                        continue
+                    ax.text(
+                        j, i, f"{val:+.2f}",
+                        ha="center", va="center",
+                        color="black" if abs(val) < 0.5 else "white",
+                        fontsize=9,
+                    )
+
+            ax.set_xticks(np.arange(5))
+            ax.set_xticklabels(param_names)
+            ax.set_yticks(np.arange(5))
+            ax.set_yticklabels(param_names)
+            ax.set_title("Parameter Correlation Matrix")
+            plot.refresh()
+        except Exception as e:
+            logger.warning("Failed to plot parameter correlation: %s", e)
 
     def validatePage(self) -> bool:
         """Informational page — always allow advancing."""
