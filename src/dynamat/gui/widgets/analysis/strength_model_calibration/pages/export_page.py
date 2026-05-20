@@ -30,6 +30,15 @@ What gets written, by mode:
 - **Both modes** (when Page 10's predictions are cached):
   per-rate ``load_curve_<RATE>s.csv`` files and the combined
   ``mat224_table1.csv`` under ``<destination>/mat224/``.
+- **Both modes** (opt-in via the "Save per-test residual CSVs"
+  checkbox): per-test ``residuals/<slug>_residual.csv`` files —
+  written under ``<destination>/assessment/`` (single-seed) or each
+  ``<destination>/<seed_label>/assessment/`` (ensemble).  Default
+  off; the wizard renders Page 5 from in-memory arrays so the
+  on-disk family is diagnostic-only.  The write fires *after* SHACL
+  passes, so the gating invariant (no residuals leak from a failed
+  export) is preserved — same validate-first / write-on-pass
+  pattern as the TTL artefacts in 0fb43e5.
 
 Ontology Terms
 --------------
@@ -65,7 +74,7 @@ from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QGridLayout, QHBoxLayout, QHeaderView,
+    QAbstractItemView, QCheckBox, QGridLayout, QHBoxLayout, QHeaderView,
     QLabel, QPushButton, QSplitter, QTabWidget, QTableWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
@@ -132,6 +141,16 @@ class ExportPage(BaseWizardPage):
         copy from the table cleanly, so the pop-up is the canonical
         copy affordance (same pattern as the specimen form and the
         SHPB export page).
+    _save_residuals_checkbox : QCheckBox
+        Opt-in for persisting the per-test residual CSVs to disk.
+        Default unchecked — the wizard renders Page 5 from the
+        assessor's in-memory ``per_test_arrays`` dict, so the on-disk
+        CSV family is diagnostic-only and not needed for the wizard
+        UX.  When checked, the residual CSVs are emitted *after*
+        SHACL validation passes — same validate-first / write-on-pass
+        ordering the TTL artefacts use (the 0fb43e5 pattern), so a
+        SHACL-failing run never leaves residual CSVs in the
+        destination.
     _last_validation : dict[Path, ValidationResult] or None
         Cache of the most recent ``_run_shacl_validation`` results so
         the View Violations button can re-open the dialog without
@@ -161,6 +180,7 @@ class ExportPage(BaseWizardPage):
         self._validation_status: QLabel | None = None
         self._export_btn: QPushButton | None = None
         self._view_violations_btn: QPushButton | None = None
+        self._save_residuals_checkbox: QCheckBox | None = None
         self._last_validation: dict[Path, Any] | None = None
 
     # ------------------------------------------------------------------
@@ -254,6 +274,32 @@ class ExportPage(BaseWizardPage):
         )
         dl.addWidget(self._destination_label)
         lp.addWidget(dest_group)
+
+        # Opt-in for per-test residual CSV persistence.  Default off —
+        # the wizard reads from the assessor's in-memory arrays so the
+        # on-disk family is diagnostic-only.  The actual write happens
+        # *after* SHACL validation passes (in _on_export below), so a
+        # failed validation never leaves residual CSVs in the
+        # destination.  Toggling the checkbox re-renders the artefact
+        # tree so the planned-files list reflects the choice live.
+        self._save_residuals_checkbox = QCheckBox(
+            "Save per-test residual CSVs (post-hoc analysis only)"
+        )
+        self._save_residuals_checkbox.setChecked(False)
+        self._save_residuals_checkbox.setToolTip(
+            "Persist <destination>/assessment/residuals/<test>_residual.csv "
+            "for every test — full time-series observed / NN / JC stress "
+            "arrays plus the assessment-window mask.  Diagnostic-only: the "
+            "wizard's per-test overlay reads these arrays from RAM either "
+            "way; turn this on only if you want post-hoc disk-backed "
+            "access (cross-run comparison, external notebooks, audit).  "
+            "Scales by N_tests × N_seeds — a 100-test ensemble on 5 seeds "
+            "produces 500 CSVs."
+        )
+        self._save_residuals_checkbox.stateChanged.connect(
+            lambda _state: self._populate_artefact_tree(written=False)
+        )
+        lp.addWidget(self._save_residuals_checkbox)
 
         self._export_btn = QPushButton("Export")
         self._export_btn.setToolTip(
@@ -507,7 +553,40 @@ class ExportPage(BaseWizardPage):
                 "(no cached predictions — Compute on Page 10 to include)",
             ]))
 
+        if self._save_residuals_checkbox and self._save_residuals_checkbox.isChecked():
+            # Don't enumerate every per-test slug — the listing scales with
+            # N_tests × N_seeds and would dwarf the rest of the tree.  A
+            # parenthesised count is enough to confirm the section will
+            # be populated after validation passes.
+            n_files = self._count_residual_files_planned()
+            scope = "per-seed seed_NN/assessment/" if self.state.is_ensemble() else "assessment/"
+            groups.append(("Per-test residual CSVs (opt-in)", [
+                f"{scope}residuals/<test>_residual.csv  ×{n_files}",
+            ]))
+
         return groups
+
+    def _count_residual_files_planned(self) -> int:
+        """Total residual CSVs that the opt-in save would emit.
+
+        Sums per-seed counts for ensemble runs; falls back to the
+        single-seed assessment's test count otherwise.  Returns ``0``
+        when no per-test arrays are reachable (training not done yet,
+        or a corrupt EnsembleResult) — the planned tree label degrades
+        to ``×0`` rather than misreporting.
+        """
+        if self.state.is_ensemble():
+            result = self.state.training_result
+            seed_results = getattr(result, "seed_results", []) or []
+            total = 0
+            for sr in seed_results:
+                arrays = (getattr(sr, "assessment", None) or {}).get(
+                    "per_test_arrays", {},
+                )
+                total += len(arrays)
+            return total
+        assessment = self.state.assessment or self._ensemble_assessment_fallback()
+        return len((assessment or {}).get("per_test_arrays", {}))
 
     def _populate_artefact_tree(self, *, written: bool) -> None:
         """Render the planned / written artefact tree.
@@ -563,7 +642,15 @@ class ExportPage(BaseWizardPage):
            b. ``_write_mat224`` emits the per-rate load curves
               under ``<destination>/mat224/`` (when Page 10 cached
               predictions are present).
-           c. Refresh the artefacts tree + SHACL table; stamp
+           c. ``_write_residual_csvs`` emits the per-test residual
+              CSVs under ``<destination>/assessment/residuals/``
+              (single-seed) or each ``<seed_label>/assessment/residuals/``
+              (ensemble) when the "Save per-test residual CSVs"
+              checkbox is on.  No-op when unchecked.  Failure here
+              is non-blocking — the canonical artefacts are already
+              in place; the user gets a warning and the rest of the
+              export still counts as successful.
+           d. Refresh the artefacts tree + SHACL table; stamp
               ``state.exported_file_path``.
         """
         if not self.state.has_training_result():
@@ -638,14 +725,27 @@ class ExportPage(BaseWizardPage):
             self.show_warning("MAT_224 Write Failed", str(e))
             mat224_count = 0
 
+        # Opt-in residual CSV emission — runs only after validation
+        # passes and the destination tree is in place, so the gating
+        # invariant (no residuals leak from a failed export) holds.
+        try:
+            residual_count = self._write_residual_csvs(exported)
+        except Exception as e:
+            logger.warning("Residual CSV write failed: %s", e)
+            self.show_warning("Residual CSVs Write Failed", str(e))
+            residual_count = 0
+
         self._populate_artefact_tree(written=True)
         verdict = (
             "OK" if all(v.conforms for v in validation.values())
             else "warnings only"
         )
+        residual_suffix = (
+            f", residuals: {residual_count}" if residual_count else ""
+        )
         self.set_status(
             f"Exported to {exported} — MAT_224 rates: {mat224_count}, "
-            f"SHACL: {verdict}"
+            f"SHACL: {verdict}{residual_suffix}"
         )
         self._export_btn.setEnabled(True)
 
@@ -656,6 +756,99 @@ class ExportPage(BaseWizardPage):
         )
         if any_non_blocking:
             self._on_view_violations()
+
+    def _write_residual_csvs(self, destination: Path) -> int:
+        """Emit per-test residual CSVs under ``destination`` when opted in.
+
+        No-op when the checkbox is unchecked.  When checked:
+
+        - Single-seed runs land under
+          ``<destination>/assessment/residuals/<slug>_residual.csv``.
+        - Ensemble runs land per-seed under
+          ``<destination>/<seed_label>/assessment/residuals/`` so the
+          on-disk layout matches what the runner produced in the
+          temp area before the assessor write was gated off.
+
+        Slug rule + column order mirror
+        :meth:`ModelAssessor._write_residual_csv` byte-for-byte — the
+        on-disk format is invariant whether the assessor wrote the
+        CSV itself or this method did at Export time.  Reuses
+        :attr:`ModelAssessor.RESIDUAL_COLS` as the single source of
+        truth for the column list.
+
+        Parameters
+        ----------
+        destination : Path
+            User-facing destination — already populated by
+            :func:`finalize_calibration_export`.  This method appends
+            the per-test files into the existing tree.
+
+        Returns
+        -------
+        int
+            Total per-test CSVs written.  ``0`` when the checkbox is
+            unchecked or no ``per_test_arrays`` are reachable.
+        """
+        if not (
+            self._save_residuals_checkbox
+            and self._save_residuals_checkbox.isChecked()
+        ):
+            return 0
+
+        total = 0
+        if self.state.is_ensemble():
+            result = self.state.training_result
+            seed_results = getattr(result, "seed_results", []) or []
+            for sr in seed_results:
+                arrays = (getattr(sr, "assessment", None) or {}).get(
+                    "per_test_arrays", {},
+                )
+                if not arrays:
+                    continue
+                label = getattr(
+                    sr, "label", f"seed_{getattr(sr, 'seed_index', 0):02d}",
+                )
+                dest_dir = destination / label / "assessment" / "residuals"
+                total += self._dump_residuals_to(dest_dir, arrays)
+        else:
+            assessment = (
+                self.state.assessment or self._ensemble_assessment_fallback()
+            )
+            arrays = (assessment or {}).get("per_test_arrays", {})
+            if arrays:
+                dest_dir = destination / "assessment" / "residuals"
+                total += self._dump_residuals_to(dest_dir, arrays)
+        return total
+
+    @staticmethod
+    def _dump_residuals_to(
+        dest_dir: Path,
+        arrays: dict[str, dict[str, Any]],
+    ) -> int:
+        """Write one per-test residual CSV per ``test_id`` in ``arrays``.
+
+        Helper for :meth:`_write_residual_csvs`; isolated so the
+        single-seed and per-seed branches share one write
+        implementation.  Slug rule + column order pinned to
+        :attr:`ModelAssessor.RESIDUAL_COLS`.
+        """
+        from dynamat.models.JC_PINN.assessment.model_assessor import ModelAssessor
+        if not arrays:
+            return 0
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        cols = ModelAssessor.RESIDUAL_COLS
+        count = 0
+        for test_id, bundle in arrays.items():
+            slug = test_id.replace("-", "_").replace(" ", "_")
+            path = dest_dir / f"{slug}_residual.csv"
+            n = len(bundle["strain"])
+            with open(path, "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(cols)
+                for i in range(n):
+                    w.writerow([bundle[c][i] for c in cols])
+            count += 1
+        return count
 
     def _write_mat224(self, destination: Path) -> int:
         """Write the per-rate + combined MAT_224 CSVs.
