@@ -142,43 +142,91 @@ class TestResolveMethodLabel:
 # ============================================================================
 
 class TestNextRunSequence:
+    """Counter scans the run_dir for the active prefix/material/scope.
+
+    Signature changed in the folder-restructure commit: the date-part
+    component was dropped from the run-folder name; counters are now
+    keyed by (prefix, material_slug, ensemble-vs-single).  Each
+    scope has its own subdir (single_seed/ vs ensemble/) so the
+    caller passes the subdir, not the material root.
+    """
 
     def test_missing_dir_returns_one(self, tmp_path):
-        missing = tmp_path / "no_such_material"
-        assert cw._next_run_sequence(missing, "JCPINN", "2026-05-18") == 1
+        missing = tmp_path / "SS316" / "single_seed"
+        assert cw._next_run_sequence(
+            missing, "JCPINN", "SS316", ensemble=False,
+        ) == 1
 
     def test_empty_dir_returns_one(self, tmp_path):
-        material_dir = tmp_path / "SS316"
-        material_dir.mkdir()
-        assert cw._next_run_sequence(material_dir, "JCPINN", "2026-05-18") == 1
+        run_dir = tmp_path / "SS316" / "single_seed"
+        run_dir.mkdir(parents=True)
+        assert cw._next_run_sequence(
+            run_dir, "JCPINN", "SS316", ensemble=False,
+        ) == 1
 
     def test_increments_past_max(self, tmp_path):
-        material_dir = tmp_path / "SS316"
-        material_dir.mkdir()
-        (material_dir / "JCPINN_2026-05-18_001").mkdir()
-        (material_dir / "JCPINN_2026-05-18_002").mkdir()
-        (material_dir / "JCPINN_2026-05-18_005").mkdir()
-        assert cw._next_run_sequence(material_dir, "JCPINN", "2026-05-18") == 6
+        run_dir = tmp_path / "SS316" / "single_seed"
+        run_dir.mkdir(parents=True)
+        (run_dir / "JCPINN_SS316_001").mkdir()
+        (run_dir / "JCPINN_SS316_002").mkdir()
+        (run_dir / "JCPINN_SS316_005").mkdir()
+        assert cw._next_run_sequence(
+            run_dir, "JCPINN", "SS316", ensemble=False,
+        ) == 6
 
     def test_ignores_foreign_prefix(self, tmp_path):
-        material_dir = tmp_path / "SS316"
-        material_dir.mkdir()
-        (material_dir / "JCPINN_2026-05-18_001").mkdir()
-        (material_dir / "JCFIT_2026-05-18_005").mkdir()  # different prefix
-        # Only JCPINN_*_001 counts → next is 2
-        assert cw._next_run_sequence(material_dir, "JCPINN", "2026-05-18") == 2
+        run_dir = tmp_path / "SS316" / "single_seed"
+        run_dir.mkdir(parents=True)
+        (run_dir / "JCPINN_SS316_001").mkdir()
+        (run_dir / "JCFIT_SS316_005").mkdir()  # different prefix
+        # Only JCPINN_SS316_001 counts -> next is 2
+        assert cw._next_run_sequence(
+            run_dir, "JCPINN", "SS316", ensemble=False,
+        ) == 2
 
-    def test_ignores_foreign_date(self, tmp_path):
-        material_dir = tmp_path / "SS316"
-        material_dir.mkdir()
-        (material_dir / "JCPINN_2026-05-17_005").mkdir()  # different date
-        assert cw._next_run_sequence(material_dir, "JCPINN", "2026-05-18") == 1
+    def test_ignores_foreign_material(self, tmp_path):
+        # Replaces the old test_ignores_foreign_date — date was dropped
+        # from the naming, but materials still need to be filtered so
+        # a stray A356 entry doesn't bump the SS316 counter.  In
+        # practice each material has its own sub-tree so this branch
+        # is defensive, not load-bearing.
+        run_dir = tmp_path / "shared" / "single_seed"
+        run_dir.mkdir(parents=True)
+        (run_dir / "JCPINN_A356_005").mkdir()  # different material
+        assert cw._next_run_sequence(
+            run_dir, "JCPINN", "SS316", ensemble=False,
+        ) == 1
 
     def test_ignores_non_directories(self, tmp_path):
-        material_dir = tmp_path / "SS316"
-        material_dir.mkdir()
-        (material_dir / "JCPINN_2026-05-18_007.txt").write_text("not a dir")
-        assert cw._next_run_sequence(material_dir, "JCPINN", "2026-05-18") == 1
+        run_dir = tmp_path / "SS316" / "single_seed"
+        run_dir.mkdir(parents=True)
+        (run_dir / "JCPINN_SS316_007.txt").write_text("not a dir")
+        assert cw._next_run_sequence(
+            run_dir, "JCPINN", "SS316", ensemble=False,
+        ) == 1
+
+    def test_single_and_ensemble_counters_independent(self, tmp_path):
+        """An ensemble entry in the same scope must not bump the
+        single-seed counter (and vice-versa) — they live in sibling
+        subdirs, but the regex defensively filters by scope too."""
+        single_dir = tmp_path / "SS316" / "single_seed"
+        single_dir.mkdir(parents=True)
+        # An entry with _Ensemble_ in its name in the single_seed
+        # scope is malformed but defensively shouldn't bump the
+        # single-seed counter.
+        (single_dir / "JCPINN_SS316_Ensemble_005").mkdir()
+        assert cw._next_run_sequence(
+            single_dir, "JCPINN", "SS316", ensemble=False,
+        ) == 1
+
+    def test_ensemble_naming_pattern(self, tmp_path):
+        ensemble_dir = tmp_path / "SS316" / "ensemble"
+        ensemble_dir.mkdir(parents=True)
+        (ensemble_dir / "JCPINN_SS316_Ensemble_001").mkdir()
+        (ensemble_dir / "JCPINN_SS316_Ensemble_003").mkdir()
+        assert cw._next_run_sequence(
+            ensemble_dir, "JCPINN", "SS316", ensemble=True,
+        ) == 4
 
 
 # ============================================================================
@@ -186,18 +234,42 @@ class TestNextRunSequence:
 # ============================================================================
 
 class TestResolveDestination:
+    """Layout: ``<base>/<material>/{single_seed,ensemble}/<run>``.
 
-    def test_builds_documented_layout(self, tmp_path):
+    Single-seed runs land under ``single_seed/`` with name
+    ``JCPINN_<material>_<NNN>``.  Ensemble runs land under
+    ``ensemble/`` with name ``JCPINN_<material>_Ensemble_<NNN>``.
+    No date-part in the name anymore.
+    """
+
+    def test_builds_single_seed_layout(self, tmp_path):
         s = CalibrationState(
             material_name="SS316",
             method_uri=METHOD_PINN,
         )
         dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
-        # <base>/<slug>/<prefix>_<date>_<NNN>
-        assert dest.parent.parent == tmp_path
-        assert dest.parent.name == "SS316"
-        date_part = datetime.now().strftime("%Y-%m-%d")
-        assert dest.name == f"JCPINN_{date_part}_001"
+        # <base>/<material>/single_seed/<prefix>_<material>_<NNN>
+        assert dest.parent.name == "single_seed"
+        assert dest.parent.parent.name == "SS316"
+        assert dest.parent.parent.parent == tmp_path
+        assert dest.name == "JCPINN_SS316_001"
+
+    def test_builds_ensemble_layout(self, tmp_path):
+        s = CalibrationState(
+            material_name="SS316",
+            method_uri=METHOD_PINN,
+            ensemble_enabled=True,
+            ensemble_size=5,
+        )
+        # Faking is_ensemble() — the wizard sets training_result with
+        # an EnsembleResult so is_ensemble() returns True; here we
+        # just attach an object that has consensus_params so the
+        # CalibrationState.is_ensemble() check succeeds.
+        s.training_result = SimpleNamespace(consensus_params={"A": 1.0})
+        dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
+        assert dest.parent.name == "ensemble"
+        assert dest.parent.parent.name == "SS316"
+        assert dest.name == "JCPINN_SS316_Ensemble_001"
 
     def test_does_not_create_destination(self, tmp_path):
         s = CalibrationState(material_name="SS316", method_uri=METHOD_PINN)
@@ -210,18 +282,21 @@ class TestResolveDestination:
             method_uri=METHOD_SIMPLIFIED_FIT,
         )
         dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
-        assert "JCFIT_" in dest.name
+        assert dest.name.startswith("JCFIT_")
 
     def test_str_base_dir_coerced_to_path(self, tmp_path):
         s = CalibrationState(material_name="SS316", method_uri=METHOD_PINN)
         dest = cw.resolve_calibration_destination(s, base_dir=str(tmp_path))
         assert isinstance(dest, Path)
-        assert dest.parent.parent == tmp_path
+        # <base>/<material>/single_seed/<run> — three parents up to base.
+        assert dest.parent.parent.parent == tmp_path
 
     def test_unknown_material_name_lands_under_unknown_dir(self, tmp_path):
         s = CalibrationState(material_name=None, method_uri=METHOD_PINN)
         dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
-        assert dest.parent.name == "unknown"
+        # Two parents up — single_seed/ is the immediate parent, then
+        # the material slug ("unknown" for None input).
+        assert dest.parent.parent.name == "unknown"
 
 
 # ============================================================================
@@ -300,17 +375,61 @@ class TestBuildApplicability:
 # ============================================================================
 
 class TestBuildAnalysisFiles:
+    """Returns top-level deliverables + sub-folder pointers.
 
-    def test_three_files_returned(self, tmp_path):
-        result = cw._build_analysis_files("Activity_X", tmp_path)
-        assert len(result) == 3
+    Post-folder-restructure: the activity carries
+    - 4 per-file deliverables (activity TTL, parameter card TTL,
+      training card JSON, checkpoint_final.pt)
+    - 4 sub-folder pointers (surfaces/, logs/, assessment/, mat224/)
+    Paths are relative (not absolute) so the TTL survives the
+    temp → destination copy.
+    """
 
-    def test_documented_filenames(self, tmp_path):
+    def test_returns_eight_entries(self, tmp_path):
         result = cw._build_analysis_files("Activity_X", tmp_path)
-        paths = [Path(d["path"]).name for d in result]
+        assert len(result) == 8
+
+    def test_top_level_deliverables_present_with_legacy_no_prefix(self, tmp_path):
+        # Without ``run_name`` the helper falls back to bare names
+        # (legacy path retained for callers that haven't migrated).
+        result = cw._build_analysis_files("Activity_X", tmp_path)
+        paths = [d["path"] for d in result]
         assert "calibration_activity.ttl" in paths
         assert "parameter_card.ttl" in paths
         assert "training_card.json" in paths
+        assert "checkpoint_final.pt" in paths
+
+    def test_sub_folder_pointers_present(self, tmp_path):
+        result = cw._build_analysis_files("Activity_X", tmp_path)
+        paths = [d["path"] for d in result]
+        assert "surfaces/" in paths
+        assert "logs/" in paths
+        assert "assessment/" in paths
+        assert "mat224/" in paths
+
+    def test_run_name_prefixes_top_level_files_only(self, tmp_path):
+        result = cw._build_analysis_files(
+            "Activity_X", tmp_path, run_name="JCPINN_SS316_001",
+        )
+        paths = {d["path"] for d in result}
+        # Top-level files get the prefix.
+        assert "JCPINN_SS316_001_calibration_activity.ttl" in paths
+        assert "JCPINN_SS316_001_parameter_card.ttl" in paths
+        assert "JCPINN_SS316_001_training_card.json" in paths
+        assert "JCPINN_SS316_001_checkpoint_final.pt" in paths
+        # Sub-folder pointers stay un-prefixed — folder names are
+        # stable across all runs in the material's tree.
+        assert "surfaces/" in paths
+        assert "logs/" in paths
+
+    def test_paths_are_relative(self, tmp_path):
+        result = cw._build_analysis_files("Activity_X", tmp_path)
+        # No entry should be an absolute path — they're written as
+        # plain strings relative to wherever the TTL lives.
+        for d in result:
+            assert not Path(d["path"]).is_absolute(), (
+                f"AnalysisFile path leaked absolute: {d['path']}"
+            )
 
     def test_activity_id_propagates_to_uris(self, tmp_path):
         result = cw._build_analysis_files("Act123", tmp_path)

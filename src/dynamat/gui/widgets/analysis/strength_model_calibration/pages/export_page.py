@@ -523,24 +523,41 @@ class ExportPage(BaseWizardPage):
         """
         groups: list[tuple[str, list[str]]] = []
 
+        # Run-name prefix derived from the resolved destination — the
+        # writer prefixes every top-level file with the destination
+        # folder name (e.g. JCPINN_A356_001) so the planned-tree
+        # display matches what will land on disk.
+        try:
+            run_name = self._resolve_destination().name
+        except Exception:
+            run_name = "<run>"
+        prefix = f"{run_name}_"
+
         if self.state.is_ensemble():
+            # Ensemble layout (current code, pending commit 2b): the
+            # runner writes top-level ensemble cards into the temp
+            # tree; per-seed seed_NN/ subdirectories carry the
+            # individual seed artefacts.  After commit 2b each seed
+            # will land in its own single_seed/ folder; this string
+            # will be updated then.
             ensemble_files = [
-                "ensemble_activity.ttl",
-                "ensemble_parameter_card.ttl",
+                f"{prefix}ensemble_activity.ttl",
+                f"{prefix}ensemble_parameter_card.ttl",
                 "(per-seed seed_*/ subdirectories — already on disk)",
             ]
             groups.append(("Ensemble TTL", ensemble_files))
         else:
             groups.append(("Calibration TTL", [
-                "calibration_activity.ttl",
-                "parameter_card.ttl",
-                "training_card.json",
+                f"{prefix}calibration_activity.ttl",
+                f"{prefix}parameter_card.ttl",
+                f"{prefix}training_card.json",
             ]))
 
         groups.append(("Trainer tree", [
-            "logs/epoch_metrics.csv",
-            "checkpoints/ (full snapshot)",
-            "surfaces/ (NN / JC trajectories)",
+            f"{prefix}checkpoint_final.pt  (+ best_data / best_phys / phase snapshots)",
+            "logs/   (epoch_metrics.csv + diagnostics)",
+            "surfaces/   (NN / JC trajectory CSVs)",
+            "assessment/   (per_test_metrics.csv + material_summary.csv)",
         ]))
 
         if self.state.forward_predictions:
@@ -682,7 +699,7 @@ class ExportPage(BaseWizardPage):
         try:
             self.set_status("Staging artefacts for validation …")
             staged_dir = prepare_calibration_artefacts(
-                self.state, self.ontology_manager,
+                self.state, self.ontology_manager, destination=destination,
             )
         except Exception as e:
             self.show_error("Staging Failed", str(e))

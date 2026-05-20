@@ -94,7 +94,26 @@ _METHOD_FOLDER_PREFIX = {
     "SimplifiedFit": "JCFIT",
 }
 
-_RUN_NAME_RE = re.compile(r"^(?P<prefix>[A-Z]+)_(?P<date>\d{4}-\d{2}-\d{2})_(?P<seq>\d{3})$")
+# Modern run-folder naming: ``{METHOD}_{MATERIAL}_{NNN}`` for single-
+# seed (e.g. ``JCPINN_A356_001``) and
+# ``{METHOD}_{MATERIAL}_Ensemble_{NNN}`` for the ensemble aggregate.
+# The material slug already contains only [A-Za-z0-9_-] characters
+# (see :func:`_material_slug`) so it cannot contain the literal
+# ``_Ensemble_`` boundary — the regex distinguishes the two layouts
+# unambiguously by inspecting the captured ``ensemble`` group.
+_RUN_NAME_RE = re.compile(
+    r"^(?P<prefix>[A-Z]+)_(?P<material>[A-Za-z0-9_-]+?)"
+    r"(?P<ensemble>_Ensemble)?_(?P<seq>\d{3})$"
+)
+
+# Sub-directory under the per-material root that holds single-seed
+# runs (both standalone runs and per-seed slices of ensemble runs).
+# Ensemble aggregates live in a sibling ``ensemble/`` sub-directory.
+# Split is by run type, not by training method, so a future
+# ``SimplifiedFit`` ensemble would land under
+# ``<material>/ensemble/JCFIT_<material>_Ensemble_<NNN>/``.
+_SINGLE_SEED_SUBDIR = "single_seed"
+_ENSEMBLE_SUBDIR = "ensemble"
 
 
 def resolve_calibration_destination(
@@ -103,19 +122,32 @@ def resolve_calibration_destination(
 ) -> Path:
     """Compute the canonical destination path for a finished calibration.
 
-    Yields ``<base>/<material_slug>/<METHOD>_<YYYY-MM-DD>_<NNN>`` where
-    the sequence number is the smallest 3-digit integer ``NNN`` such
-    that the path does not already exist.  Single-seed and ensemble
-    runs share the same naming pattern — the directory's internal
-    layout (``seed_xx/`` subfolders vs flat) is what distinguishes
-    them.
+    Layout, by run type:
+
+    - **Single-seed**:
+      ``<base>/<material>/single_seed/<METHOD>_<material>_<NNN>/``
+      where ``NNN`` is the smallest 3-digit integer not yet used under
+      the ``single_seed/`` directory for this material.
+    - **Ensemble**:
+      ``<base>/<material>/ensemble/<METHOD>_<material>_Ensemble_<NNN>/``
+      with an independent counter scoped to the ``ensemble/``
+      sub-directory.  The N constituent seeds of the ensemble are
+      separately allocated under ``single_seed/`` (each gets its own
+      run folder), with cross-folder ``prov:hadMember`` links written
+      into the ensemble parameter card — that allocation lives in
+      :func:`finalize_calibration_export` (next commit).
+
+    Per-material counters are independent across run types — a fresh
+    A356 ensemble at index 001 doesn't collide with single-seed runs
+    at 001-005.  Counters scan the relevant sub-directory only.
 
     Parameters
     ----------
     state : CalibrationState
         Wizard state.  ``material_name`` drives the material-slug
         component; ``method_uri`` selects the prefix
-        (``JCPINN`` / ``JCFIT``).
+        (``JCPINN`` / ``JCFIT``); ``is_ensemble()`` selects the
+        sub-directory + naming pattern.
     base_dir : pathlib.Path or str or None, default None
         Override for the calibration root.  When ``None``, defaults to
         :attr:`dynamat.config.Config.CALIBRATION_DIR`
@@ -125,7 +157,8 @@ def resolve_calibration_destination(
     -------
     pathlib.Path
         Resolved leaf path; the directory does **not** yet exist —
-        :func:`export_calibration_session` creates it during promotion.
+        :func:`finalize_calibration_export` creates it during
+        promotion.
     """
     from dynamat.config import Config
 
@@ -136,11 +169,17 @@ def resolve_calibration_destination(
 
     material_slug = _material_slug(state.material_name)
     prefix = _method_prefix(state)
-    date_part = datetime.now().strftime("%Y-%m-%d")
+    is_ensemble = state.is_ensemble()
 
-    material_dir = base / material_slug
-    seq = _next_run_sequence(material_dir, prefix, date_part)
-    return material_dir / f"{prefix}_{date_part}_{seq:03d}"
+    sub_dir_name = _ENSEMBLE_SUBDIR if is_ensemble else _SINGLE_SEED_SUBDIR
+    sub_dir = base / material_slug / sub_dir_name
+    seq = _next_run_sequence(sub_dir, prefix, material_slug, ensemble=is_ensemble)
+
+    if is_ensemble:
+        run_name = f"{prefix}_{material_slug}_Ensemble_{seq:03d}"
+    else:
+        run_name = f"{prefix}_{material_slug}_{seq:03d}"
+    return sub_dir / run_name
 
 
 def _material_slug(name: str | None) -> str:
@@ -163,25 +202,56 @@ def _method_prefix(state: "CalibrationState") -> str:
     return _METHOD_FOLDER_PREFIX.get(label, "JCPINN")
 
 
-def _next_run_sequence(material_dir: Path, prefix: str, date_part: str) -> int:
-    """Smallest 3-digit sequence not yet used for this prefix+date.
+def _next_run_sequence(
+    run_dir: Path, prefix: str, material_slug: str, *, ensemble: bool,
+) -> int:
+    """Smallest 3-digit sequence not yet used in ``run_dir``.
 
-    Scans ``material_dir`` for entries matching
-    ``{prefix}_{date_part}_NNN`` and returns ``max(NNN) + 1``; returns
-    ``1`` when the directory doesn't exist or has no matching entries.
+    Scans ``run_dir`` for entries matching the active naming pattern
+    and returns ``max(NNN) + 1``; returns ``1`` when the directory
+    doesn't exist or has no matching entries.
+
+    Parameters
+    ----------
+    run_dir : Path
+        The ``single_seed/`` or ``ensemble/`` sub-directory under the
+        material root.  Each scope has an independent counter.
+    prefix : str
+        Method prefix (``JCPINN`` / ``JCFIT``).
+    material_slug : str
+        Material slug — used to disambiguate sibling materials that
+        share a directory tree (only this material's prefix should
+        contribute to the counter).
+    ensemble : bool
+        ``True`` to match ``{prefix}_{material}_Ensemble_NNN`` style
+        names; ``False`` to match ``{prefix}_{material}_NNN``.
+
+    Notes
+    -----
     The 999-run ceiling is intentional — the format reserves three
-    digits so the directory listing stays aligned.
+    digits so the directory listing stays aligned.  Independent
+    allocation per the user's explicit preference: a new ensemble run
+    doesn't need to coordinate with any concurrent single-seed run
+    (single-process wizard, no race window).
     """
-    if not material_dir.exists():
+    if not run_dir.exists():
         return 1
     used: set[int] = set()
-    for entry in material_dir.iterdir():
+    for entry in run_dir.iterdir():
         if not entry.is_dir():
             continue
         m = _RUN_NAME_RE.match(entry.name)
         if m is None:
             continue
-        if m.group("prefix") != prefix or m.group("date") != date_part:
+        if m.group("prefix") != prefix:
+            continue
+        if m.group("material") != material_slug:
+            continue
+        # An ``_Ensemble`` segment is allowed only for ensemble scans
+        # and required only there.  The two scopes use independent
+        # counters and must not bleed across.
+        has_ensemble = m.group("ensemble") is not None
+        if has_ensemble != ensemble:
             continue
         used.add(int(m.group("seq")))
     return (max(used) + 1) if used else 1
@@ -190,6 +260,7 @@ def _next_run_sequence(material_dir: Path, prefix: str, date_part: str) -> int:
 def prepare_calibration_artefacts(
     state: "CalibrationState",
     ontology_manager: "OntologyManager",
+    destination: Path | str | None = None,
 ) -> Path:
     """Write the calibration TTL + JSON into ``state.output_dir`` (no copy).
 
@@ -200,10 +271,12 @@ def prepare_calibration_artefacts(
     conforming verdict — never ship a TTL that fails SHACL.
 
     Single-seed runs land three files in ``state.output_dir``
-    (``calibration_activity.ttl``, ``parameter_card.ttl``,
-    ``training_card.json``).  Ensemble runs no-op here — the
-    :class:`EnsembleRunner` already wrote per-seed TTL + JSON during
-    training, so the temp area is the validate-ready artefact set.
+    (``<run>_calibration_activity.ttl``, ``<run>_parameter_card.ttl``,
+    ``<run>_training_card.json`` where ``<run>`` is the destination
+    folder name, e.g. ``JCPINN_A356_001``).  Ensemble runs no-op here
+    — the :class:`EnsembleRunner` already wrote per-seed TTL + JSON
+    during training, so the temp area is the validate-ready artefact
+    set.
 
     Parameters
     ----------
@@ -214,6 +287,21 @@ def prepare_calibration_artefacts(
     ontology_manager : OntologyManager
         Required by :class:`CalibrationTTLWriter` for namespace
         resolution + graph prefix binding.
+    destination : pathlib.Path or str or None, default None
+        User-facing destination the artefacts will be copied to by
+        :func:`finalize_calibration_export`.  The folder's basename is
+        used as the per-file prefix and as the activity / card URI
+        local name (e.g. destination
+        ``…/JCPINN_A356_001/`` → activity URI
+        ``dyn:JCPINN_A356_001_CalibActivity``, parameter card URI
+        ``dyn:JCPINN_A356_001_CalibCard``, files
+        ``JCPINN_A356_001_calibration_activity.ttl`` etc.).  When
+        ``None`` the function falls back to
+        :func:`resolve_calibration_destination` — convenient for
+        callers that don't preallocate, at the cost of a counter
+        re-scan and a moment of race-window risk if two callers
+        export concurrently.  The wizard's Export page always passes
+        the destination explicitly.
 
     Returns
     -------
@@ -238,8 +326,12 @@ def prepare_calibration_artefacts(
             "(tempdir cleaned up?); re-run training to recreate artefacts."
         )
 
+    if destination is None:
+        destination = resolve_calibration_destination(state)
+    run_name = Path(destination).name
+
     if not state.is_ensemble():
-        _write_single_seed_artefacts(state, ontology_manager)
+        _write_single_seed_artefacts(state, ontology_manager, run_name=run_name)
     else:
         logger.info(
             "Ensemble export — runner already wrote TTL + JSON; "
@@ -286,7 +378,10 @@ def finalize_calibration_export(
         raise ValueError("state.output_dir is unset; cannot finalize export.")
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
+    run_name = destination.name
     _copy_tree(Path(state.output_dir), destination)
+    if not state.is_ensemble():
+        _prefix_top_level_files(destination, run_name)
     state.exported_file_path = destination
     logger.info("Calibration session exported to %s", destination)
     return destination
@@ -317,7 +412,7 @@ def export_calibration_session(
     pathlib.Path
         Same as :func:`finalize_calibration_export`.
     """
-    prepare_calibration_artefacts(state, ontology_manager)
+    prepare_calibration_artefacts(state, ontology_manager, destination=destination)
     return finalize_calibration_export(state, destination)
 
 
@@ -328,15 +423,24 @@ def export_calibration_session(
 def _write_single_seed_artefacts(
     state: "CalibrationState",
     ontology_manager: "OntologyManager",
+    *,
+    run_name: str,
 ) -> None:
     """Write the three single-seed artefacts into ``state.output_dir``.
 
     Mirrors the shape of :func:`dynamat.models.JC_fit.io.writer.write_outputs`.
-    Three files land in ``state.output_dir``:
+    Three files land in ``state.output_dir``, all prefixed by the
+    destination ``run_name`` so the staged file names match what the
+    user-facing destination will see post-copy:
 
-    - ``calibration_activity.ttl`` — :class:`dyn:JCCalibrationActivity`.
-    - ``parameter_card.ttl`` — :class:`dyn:JCParameterCard`.
-    - ``training_card.json`` — pure-JSON reproducibility record.
+    - ``<run_name>_calibration_activity.ttl`` — :class:`dyn:JCCalibrationActivity`.
+    - ``<run_name>_parameter_card.ttl`` — :class:`dyn:JCParameterCard`.
+    - ``<run_name>_training_card.json`` — pure-JSON reproducibility record.
+
+    Activity + card URI local names are derived from the same
+    ``run_name`` (``dyn:<run_name>_CalibActivity`` /
+    ``dyn:<run_name>_CalibCard``) so the URI scheme matches the
+    folder + file scheme.
     """
     from dynamat.models.calibration_io.json_writer import TrainingCardWriter
     from dynamat.models.calibration_io.ttl_writer import CalibrationTTLWriter
@@ -344,10 +448,8 @@ def _write_single_seed_artefacts(
     output_dir = Path(state.output_dir)
     method_label = _resolve_method_label(state)
     timestamp = datetime.now().isoformat()
-    material_name = (state.material_name or "unknown").replace(" ", "_")
-    timestamp_short = datetime.now().strftime("%Y%m%dT%H%M%S")
-    activity_id = f"CalibActivity_{material_name}_{timestamp_short}"
-    card_id = f"CalibCard_{material_name}_{timestamp_short}"
+    activity_id = f"{run_name}_CalibActivity"
+    card_id = f"{run_name}_CalibCard"
 
     activity_data = _build_activity_data(
         state=state,
@@ -356,6 +458,7 @@ def _write_single_seed_artefacts(
         method_label=method_label,
         timestamp=timestamp,
         output_dir=output_dir,
+        run_name=run_name,
     )
     card_data = _build_card_data(
         state=state,
@@ -364,8 +467,12 @@ def _write_single_seed_artefacts(
     )
 
     writer = CalibrationTTLWriter(ontology_manager)
-    writer.write_activity(activity_data, output_dir / "calibration_activity.ttl")
-    writer.write_parameter_card(card_data, output_dir / "parameter_card.ttl")
+    writer.write_activity(
+        activity_data, output_dir / f"{run_name}_calibration_activity.ttl",
+    )
+    writer.write_parameter_card(
+        card_data, output_dir / f"{run_name}_parameter_card.ttl",
+    )
 
     json_writer = TrainingCardWriter()
     json_data = _build_json_data(
@@ -408,8 +515,17 @@ def _build_activity_data(
     method_label: str,
     timestamp: str,
     output_dir: Path,
+    run_name: str | None = None,
 ) -> dict[str, Any]:
-    """Assemble the activity_data dict ``CalibrationTTLWriter.write_activity`` expects."""
+    """Assemble the activity_data dict ``CalibrationTTLWriter.write_activity`` expects.
+
+    ``run_name`` is the destination folder's basename
+    (e.g. ``"JCPINN_A356_001"``) used to prefix the AnalysisFile
+    paths so they resolve correctly after the temp → destination
+    copy.  When ``None`` the AnalysisFile paths use bare names —
+    legacy path retained for callers that haven't migrated to the
+    folder-name URI scheme yet.
+    """
     dataset = state.dataset
     bounds_uri = ""
     if dataset is not None and hasattr(dataset, "jc_bounds"):
@@ -428,7 +544,9 @@ def _build_activity_data(
         "card_uri": f"dyn:{card_id}",
         "bounds_uri": bounds_uri,
         "config": state.calibration_config_form_data or {},
-        "analysis_files": _build_analysis_files(activity_id, output_dir),
+        "analysis_files": _build_analysis_files(
+            activity_id, output_dir, run_name=run_name,
+        ),
         "timestamp": timestamp,
     }
     if state.training_config is not None:
@@ -615,39 +733,94 @@ def _build_applicability(dataset) -> list[dict[str, Any]]:
     return conditions
 
 
-def _build_analysis_files(activity_id: str, output_dir: Path) -> list[dict[str, str]]:
-    """Build the three :class:`dyn:AnalysisFile` reference dicts.
+def _build_analysis_files(
+    activity_id: str,
+    output_dir: Path,
+    *,
+    run_name: str | None = None,
+) -> list[dict[str, str]]:
+    """Build the AnalysisFile reference dicts for the calibration activity.
 
-    These reference the TTL + JSON files this helper is about to write.
-    The writer attaches them to the activity with ``prov:generated`` +
-    ``dyn:hasFilePath`` triples.
+    Two flavours of entry land on the activity:
+
+    1. **Top-level deliverables** — one :class:`dyn:AnalysisFile` per
+       consumable artefact (parameter card TTL, training card JSON,
+       ``checkpoint_final.pt``).  These are the things a downstream
+       consumer (LS-DYNA, re-load tooling) reads directly.
+    2. **Sub-folder pointers** — one :class:`dyn:AnalysisFile` per
+       intermediate sub-folder (``surfaces/``, ``logs/``,
+       ``assessment/``, ``checkpoints/``, ``mat224/``).  These let an
+       audit consumer follow the folder for full reproducibility
+       material without bloating the activity TTL with one triple per
+       checkpoint file.
+
+    Paths are **relative** to the destination folder so the TTL
+    stays portable — the temp-area absolute path that previously
+    leaked through (``C:\\Users\\…\\Temp\\jcpinn_<hash>\\…``) was a
+    direct consequence of using ``str(output_dir / ...)`` here.  Now
+    the writer emits ``"<run_name>_calibration_activity.ttl"`` etc.,
+    relative to wherever the TTL ends up living.
+
+    ``run_name`` prefixes top-level deliverable filenames so they
+    match the destination layout the user sees.  When ``None``
+    (legacy callers), bare names are used.
+
+    The writer derives ``vis_type`` / ``format`` from the file
+    extension via its ``_FORMAT_BY_EXT`` / ``_DEFAULT_VIS_BY_EXT``
+    tables, so no explicit tag is needed here.  TTL + JSON both
+    map to ``gui:VisualizationType_JSON`` (collapsible tree viewer)
+    — kept that mapping since the user wants visualization
+    annotations preserved for an eventual native TTL viewer.
     """
-    # No ``vis_type`` / ``format`` here — the writer derives both
-    # from the file extension via its ``_FORMAT_BY_EXT`` /
-    # ``_DEFAULT_VIS_BY_EXT`` tables.  TTL + JSON both land on
-    # ``gui:VisualizationType_JSON`` (collapsible tree viewer), which
-    # is the closest fit for metadata files in the canonical
-    # individuals list.  The earlier ``"metadata"`` tag failed SHACL
-    # validation: the shape requires ``gui:hasVisualizationType`` to
-    # be a ``gui:VisualizationType`` individual URI (``sh:nodeKind
-    # sh:IRI``), not a string literal.
-    return [
+    prefix = f"{run_name}_" if run_name else ""
+
+    # Top-level deliverables — read by downstream consumers directly.
+    files: list[dict[str, str]] = [
         {
             "uri": f"{activity_id}_ActivityTTL",
             "label": "Calibration activity (TTL)",
-            "path": str(output_dir / "calibration_activity.ttl"),
+            "path": f"{prefix}calibration_activity.ttl",
         },
         {
             "uri": f"{activity_id}_ParameterCard",
             "label": "Parameter card (TTL)",
-            "path": str(output_dir / "parameter_card.ttl"),
+            "path": f"{prefix}parameter_card.ttl",
         },
         {
             "uri": f"{activity_id}_TrainingCard",
             "label": "Training card (JSON)",
-            "path": str(output_dir / "training_card.json"),
+            "path": f"{prefix}training_card.json",
+        },
+        {
+            "uri": f"{activity_id}_CheckpointFinal",
+            "label": "Final trained checkpoint",
+            "path": f"{prefix}checkpoint_final.pt",
         },
     ]
+
+    # Sub-folder pointers — one AnalysisFile per folder so audit
+    # consumers can walk down without the activity TTL listing every
+    # file.  Trailing slash makes the entry obviously a directory in
+    # file managers + downstream code that string-checks.
+    sub_folders = (
+        ("Surfaces",   "Out-of-distribution surface CSVs"),
+        ("Logs",       "Training epoch logs + diagnostics"),
+        ("Assessment", "Per-test metrics + material summary"),
+        ("Mat224",     "LS-DYNA MAT_224 tabulated load curves"),
+    )
+    for camel, label in sub_folders:
+        folder_name = camel.lower()
+        # ``checkpoints/`` is intentionally omitted: the trainer keeps
+        # checkpoint files at the run-folder top level (flat layout),
+        # not under a ``checkpoints/`` subdir.  If that ever changes
+        # the entry slots in here trivially.
+        files.append({
+            "uri":   f"{activity_id}_{camel}Folder",
+            "label": label,
+            "path":  f"{folder_name}/",
+        })
+
+    return files
 
 
 def _derive_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
@@ -683,3 +856,56 @@ def _copy_tree(src: Path, dest: Path) -> None:
     (the source basename is not preserved as a subfolder).
     """
     shutil.copytree(src, dest, dirs_exist_ok=True)
+
+
+def _prefix_top_level_files(destination: Path, run_name: str) -> None:
+    """Rename top-level files under ``destination`` to use ``run_name`` as prefix.
+
+    Walks the immediate children of ``destination`` (no recursion)
+    and renames every regular file to ``<run_name>_<original>`` so
+    the on-disk filenames match what the activity TTL's
+    AnalysisFile triples reference.  Sub-folders (``surfaces/``,
+    ``logs/``, etc.) are intentionally left untouched — their
+    contents are referenced as a folder pointer in the activity TTL,
+    not file-by-file, so the per-file names stay stable.
+
+    Idempotent: files already starting with ``<run_name>_`` are
+    skipped so a re-finalize (e.g. after the user cancels and
+    re-exports) doesn't end up with double-prefixed names.  The TTL
+    activity + parameter card files written by
+    :func:`_write_single_seed_artefacts` already carry the prefix;
+    this helper picks up the trainer-written files (checkpoints,
+    JSON cards, etc.) that arrive un-prefixed.
+
+    Parameters
+    ----------
+    destination : Path
+        The user-facing destination directory (already populated by
+        :func:`_copy_tree`).
+    run_name : str
+        Destination folder basename — used as the prefix.
+
+    Notes
+    -----
+    Single-seed only.  The ensemble path (next commit, 2b) handles
+    per-seed renaming differently because its temp tree carries
+    seed_NN/ subdirectories that need to be reorganised into
+    sibling destination folders.
+    """
+    prefix = f"{run_name}_"
+    for entry in destination.iterdir():
+        if not entry.is_file():
+            continue
+        if entry.name.startswith(prefix):
+            continue
+        target = entry.with_name(f"{prefix}{entry.name}")
+        if target.exists():
+            # Defensive: a collision is unexpected (the temp tree is
+            # supposed to be unique) but renaming over an existing
+            # file would silently lose data.  Log and skip.
+            logger.warning(
+                "Skipping rename %s -> %s: target already exists.",
+                entry.name, target.name,
+            )
+            continue
+        entry.rename(target)
