@@ -15,13 +15,23 @@ Post-training fit-quality + JC-adequacy assessment.  Given a trained
   lag-1 autocorrelation ρ_r.
 - **Aggregate**: median ± IQR across all tests for every metric.
 
-Outputs three CSV families under ``output_dir/assessment/``:
+Outputs two CSV families under ``output_dir/assessment/``:
 
 - ``per_test_metrics.csv`` — one row per test with 9 numeric metrics
   + 4 identifier / count columns.
 - ``material_summary.csv`` — single-row aggregate (median + IQR).
-- ``residuals/{test_id}_residual.csv`` — per-test residual time series
-  (one row per time sample) for diagnostic plotting.
+
+A third family — ``residuals/{test_id}_residual.csv`` per-test
+time-series CSVs — is **opt-in** via the ``write_residuals=True``
+constructor flag (default ``False``).  When the flag is off the
+per-test arrays are still computed and returned on the
+:class:`AssessmentResult` ``per_test_arrays`` field so the GUI's
+Residual Overlay page (and other downstream consumers) can render
+them in-memory without paying the per-test CSV cost on every run.
+Persisting them is reserved for users who want post-hoc disk-backed
+audit access and is opted into at Export time via a checkbox; the
+notebook caller flips the flag explicitly because its post-run cells
+read the CSVs back from disk.
 
 Ontology Terms
 --------------
@@ -99,11 +109,44 @@ class TestMetrics(TypedDict):
     rho_r: float
 
 
+class PerTestArrays(TypedDict):
+    """Per-test array bundle returned on :class:`AssessmentResult`.
+
+    Mirrors the column layout of the per-test residual CSV
+    (:attr:`ModelAssessor.RESIDUAL_COLS`) one-for-one so the GUI's
+    Residual Overlay page can render the overlay directly from arrays
+    in memory rather than re-parsing a freshly-written CSV — same
+    semantic contract, just RAM-resident.  Held for every test
+    regardless of the ``write_residuals`` flag; persistence to disk is
+    opt-in (Export-page checkbox) while the in-memory cache is
+    always-on so the wizard's drill-down works without I/O.
+    """
+
+    time: np.ndarray
+    strain: np.ndarray
+    strain_rate: np.ndarray
+    T_star: np.ndarray
+    sigma_obs: np.ndarray
+    sigma_nn: np.ndarray
+    sigma_jc: np.ndarray
+    residual_data: np.ndarray
+    residual_adequacy: np.ndarray
+    in_window: np.ndarray
+
+
 class AssessmentResult(TypedDict):
-    """Shape of the dict returned by :meth:`ModelAssessor.assess`."""
+    """Shape of the dict returned by :meth:`ModelAssessor.assess`.
+
+    ``per_test_arrays`` was added when residual-CSV emission became
+    opt-in: downstream consumers (the wizard's Residual Overlay page)
+    used to read the per-test CSVs from disk, but now read from this
+    dict directly — keyed by ``test_id`` (raw, not slugged) — so the
+    wizard works whether or not ``write_residuals=True`` was passed.
+    """
 
     per_test: list[TestMetrics]
     summary: dict[str, float | int | None]
+    per_test_arrays: dict[str, PerTestArrays]
 
 
 class ModelAssessor:
@@ -130,13 +173,28 @@ class ModelAssessor:
         JC predictions are capped at the elastic limit
         ``E·max(ε, 0)`` — keeps the NN from drawing beyond the
         physical yield surface during the sub-elastic regime.
+    write_residuals : bool, default False
+        Whether to persist ``residuals/{test_id}_residual.csv`` for
+        each test.  Off by default — the wizard renders the overlay
+        directly from the :class:`AssessmentResult` ``per_test_arrays``
+        dict and only writes the CSVs when the user opts in at Export
+        time.  Notebook callers that read the CSVs back from disk
+        should pass ``True`` explicitly.  The arrays are computed and
+        returned either way; only the disk write is gated.
 
     Attributes
     ----------
     assessment_dir, residuals_dir : Path
-        Resolved output subdirectories; created on construction.
+        Resolved output subdirectories.  ``assessment_dir`` is created
+        unconditionally (``per_test_metrics.csv`` + ``material_summary.csv``
+        always land there).  ``residuals_dir`` is created only when
+        ``write_residuals=True`` so default runs leave the destination
+        tree free of empty stubs.
     E_mpa : float or None
         Stored elastic modulus (alias).
+    write_residuals : bool
+        Stored flag — read by :meth:`assess` to gate
+        :meth:`_write_residual_csv`.
 
     Notes
     -----
@@ -170,6 +228,7 @@ class ModelAssessor:
         output_dir: Path | str,
         device: str = "cpu",
         elastic_modulus: float | None = None,
+        write_residuals: bool = False,
     ) -> None:
         self.network = network
         self.jc_layer = jc_layer
@@ -177,34 +236,51 @@ class ModelAssessor:
         self.output_dir = Path(output_dir)
         self.device = torch.device(device)
         self.E_mpa = elastic_modulus  # MPa or None
+        self.write_residuals = write_residuals
 
         self.assessment_dir = self.output_dir / "assessment"
         self.residuals_dir = self.assessment_dir / "residuals"
-        self.residuals_dir.mkdir(parents=True, exist_ok=True)
+        # ``assessment_dir`` always exists because the per_test_metrics
+        # + material_summary CSVs land there; ``residuals_dir`` is only
+        # created when the opt-in flag is set so default runs leave the
+        # destination tree free of empty residuals/ stubs.
+        self.assessment_dir.mkdir(parents=True, exist_ok=True)
+        if self.write_residuals:
+            self.residuals_dir.mkdir(parents=True, exist_ok=True)
 
     @torch.no_grad()
     def assess(self) -> AssessmentResult:
         """Run full assessment and write CSV outputs.
 
         Iterates every test in the dataset, computes fit-quality + JC
-        adequacy metrics, writes per-test residual CSVs, then
-        aggregates median ± IQR across tests and writes the two
-        summary CSVs.
+        adequacy metrics, optionally writes per-test residual CSVs
+        (gated by :attr:`write_residuals`), then aggregates median ±
+        IQR across tests and writes the two summary CSVs.
+
+        The per-test array bundles are always collected on the
+        returned :class:`AssessmentResult` so downstream consumers can
+        render the per-test overlay without round-tripping through
+        disk; the CSV write is the only behaviour gated by
+        :attr:`write_residuals`.
 
         Returns
         -------
         AssessmentResult
-            ``{"per_test": list[TestMetrics], "summary": dict}``.
-            Each ``per_test`` row carries 9 numeric metrics + 4
-            identifier / count columns (``test_id``, ``specimen_id``,
+            ``{"per_test": list[TestMetrics], "summary": dict,
+            "per_test_arrays": dict[str, PerTestArrays]}``.
+            ``per_test`` rows carry 9 numeric metrics + 4 identifier /
+            count columns (``test_id``, ``specimen_id``,
             ``n_points``, ``strain_rate_mean``).  ``summary`` carries
             ``{key}_median`` + ``{key}_iqr`` for every numeric metric
-            plus ``n_tests``.
+            plus ``n_tests``.  ``per_test_arrays`` is keyed by raw
+            ``test_id`` and mirrors the residual CSV column layout
+            one-for-one — see :class:`PerTestArrays`.
         """
         self.network.eval()
         self.jc_layer.eval()
 
         per_test = []
+        per_test_arrays: dict[str, PerTestArrays] = {}
         for test in self.dataset.tests:
             eps = torch.tensor(test.strain, dtype=torch.float32, device=self.device)
             edot = torch.tensor(test.strain_rate, dtype=torch.float32, device=self.device)
@@ -268,8 +344,25 @@ class ModelAssessor:
             }
             per_test.append(metrics)
 
-            # Write per-test residual CSV
-            self._write_residual_csv(test, sigma_nn, sigma_jc, mask)
+            # In-memory array bundle — always built so the wizard's
+            # Residual Overlay page can render without disk I/O.  Same
+            # 10-column contract as :attr:`RESIDUAL_COLS`; the CSV
+            # writer just dumps these arrays row-wise when enabled.
+            per_test_arrays[test.test_id] = {
+                "time": np.asarray(test.time),
+                "strain": np.asarray(test.strain),
+                "strain_rate": np.asarray(test.strain_rate),
+                "T_star": np.asarray(test.T_star),
+                "sigma_obs": np.asarray(sigma_obs),
+                "sigma_nn": np.asarray(sigma_nn),
+                "sigma_jc": np.asarray(sigma_jc),
+                "residual_data": np.asarray(sigma_nn) - np.asarray(sigma_obs),
+                "residual_adequacy": np.asarray(sigma_nn) - np.asarray(sigma_jc),
+                "in_window": mask.astype(int),
+            }
+
+            if self.write_residuals:
+                self._write_residual_csv(test, sigma_nn, sigma_jc, mask)
 
         # Aggregate: median ± IQR
         summary = self._aggregate(per_test)
@@ -279,12 +372,16 @@ class ModelAssessor:
         self._write_summary_csv(summary)
 
         logger.info(
-            "Assessed %d tests → %s/{per_test_metrics,material_summary}.csv "
-            "+ %d residual CSVs",
-            len(per_test), self.assessment_dir, len(per_test),
+            "Assessed %d tests → %s/{per_test_metrics,material_summary}.csv%s",
+            len(per_test), self.assessment_dir,
+            f" + {len(per_test)} residual CSVs" if self.write_residuals else "",
         )
 
-        return {"per_test": per_test, "summary": summary}
+        return {
+            "per_test": per_test,
+            "summary": summary,
+            "per_test_arrays": per_test_arrays,
+        }
 
     # ------------------------------------------------------------------
     # Aggregation
