@@ -19,13 +19,18 @@ Data flow:
 - Per-test metrics table is populated from ``state.assessment``
   (ensemble runs fall back to the median seed's per-seed assessment,
   same pattern as Pages 4 and 5).
-- Each row corresponds to a per-test residual CSV the assessor wrote
-  during training at
-  ``<artefact_dir>/assessment/residuals/<test_id_slug>_residual.csv``
-  with columns ``strain`` / ``sigma_obs`` / ``sigma_nn`` / ``sigma_jc`` /
-  ``in_window`` (plus a few extras).  Slug rule matches
-  :meth:`ModelAssessor._write_residual_csv`:
-  ``test_id.replace("-", "_").replace(" ", "_")``.
+- Each row's overlay is rendered from the in-memory
+  ``per_test_arrays`` dict on the same :class:`AssessmentResult`
+  (keyed by raw ``test_id``).  The assessor builds these arrays
+  every run regardless of whether the user opted into per-test CSV
+  persistence at Export time — so this page works without any disk
+  artefacts in the trainer tree.  Pre-2026-05-19 versions of this
+  page parsed the per-test CSVs back from
+  ``<artefact_dir>/assessment/residuals/<slug>_residual.csv``;
+  switched to in-memory after the assessor's ``write_residuals``
+  flag landed (commit 3d40ed1 — gated the CSV write off by default
+  to keep the destination tree free of diagnostic-only artefacts
+  that N-scale by tests × ensemble seeds).
 - Row selection → plot reload.  The plot widget has no portable
   ``axvspan`` API across the matplotlib / plotly backends, so the
   loading window is marked with two vertical reference lines instead
@@ -47,9 +52,10 @@ Related Modules
   surface this page reads.  The two tables are independent widget
   instances populated from the same source so the data view stays
   consistent across both pages.
-- :mod:`dynamat.models.JC_PINN.assessment.model_assessor` — writes
-  ``<assessment_dir>/residuals/<slug>_residual.csv`` per test; this
-  page consumes those files.
+- :mod:`dynamat.models.JC_PINN.assessment.model_assessor` — produces
+  the per-test arrays this page renders from.  The assessor's
+  ``per_test_arrays`` field is the source of truth; its on-disk
+  CSV family is opt-in and not consulted here.
 
 Public API
 ----------
@@ -59,18 +65,18 @@ Public API
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QLabel, QSplitter, QTableWidget,
+    QAbstractItemView, QLabel, QSplitter, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
-from ....plotting import plot_residual_overlay, residual_csv_path_for
+from ....plotting import plot_residual_overlay_arrays
 
 logger = logging.getLogger(__name__)
 
@@ -228,32 +234,6 @@ class ResidualOverlayPage(BaseWizardPage):
             return None
         return getattr(median_sr, "assessment", None)
 
-    def _resolve_artefact_dir(self) -> Path | None:
-        """Pick the directory under which assessor artefacts live.
-
-        Single-seed runs write into ``state.output_dir`` directly;
-        ensemble runs write per-seed under ``<output_dir>/<seed_label>``
-        and the median seed is the representative single view.  Same
-        heuristic as :meth:`EvaluationPage._resolve_artefact_dir`.
-        """
-        if not self.state.output_dir:
-            return None
-        root = self.state.output_dir
-        if (root / "assessment" / "per_test_metrics.csv").exists():
-            return root
-        # Fall back: the per-seed assessor wrote per_test_metrics.csv
-        # under the seed dir for ensemble runs.
-        result = self.state.training_result
-        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
-            try:
-                return result.seed_results[result.median_seed_index].output_dir
-            except (IndexError, AttributeError):
-                return None
-        # Final fallback — return root anyway; per-test CSVs may still
-        # exist there even if the manifest CSV doesn't (e.g. a
-        # truncated ensemble where the seed dirs are populated).
-        return root
-
     def _populate_table(self, per_test: list[dict]) -> None:
         """Fill the table from a per-test metric list.
 
@@ -399,33 +379,50 @@ class ResidualOverlayPage(BaseWizardPage):
         self._selection_label.setStyleSheet("color: white; padding: 4px;")
 
     def _render_overlay(self, metrics: dict) -> None:
-        """Load the selected test's residual CSV and render the overlay.
+        """Render the selected test's overlay from in-memory arrays.
 
-        Delegates the parse + draw to
-        :func:`dynamat.gui.widgets.plotting.plot_residual_overlay` so
-        Page 7 (Checkpoint Progression) and any future consumer share
-        the same rendering primitive.  This page owns the row-selection
-        logic, title composition, and missing-file fallback only.
+        Pulls the per-test array bundle from the active
+        :class:`AssessmentResult` (single-seed: ``state.assessment``;
+        ensemble: median seed's wrapped assessment, via
+        :meth:`_resolve_assessment`).  The arrays are keyed by raw
+        ``test_id`` — no slug rewrite — so the lookup is a direct
+        dict hit.  Delegates the actual draw to
+        :func:`dynamat.gui.widgets.plotting.plot_residual_overlay_arrays`
+        so Page 7 (Checkpoint Progression) and any future consumer
+        share the same rendering primitive.
+
+        Empty-state fallback: when the assessment dict, its
+        ``per_test_arrays`` field, or the matching test entry is
+        missing, the plot is cleared and a title breadcrumb explains
+        the gap — same UX as the older missing-CSV path.
         """
         if self._plot is None:
             return
 
-        artefact_dir = self._resolve_artefact_dir()
-        if artefact_dir is None:
-            self._plot.clear()
-            self._plot.refresh()
-            return
-
         test_id = metrics.get("test_id", "")
-        csv_path = residual_csv_path_for(artefact_dir, test_id)
         ccc = metrics.get("CCC")
         title = test_id if ccc is None else f"{test_id}  ·  CCC={ccc:.3f}"
 
-        ok = plot_residual_overlay(self._plot, csv_path, title=title)
+        assessment = self._resolve_assessment()
+        arrays = (assessment or {}).get("per_test_arrays", {}).get(test_id)
+        if arrays is None:
+            self._plot.clear()
+            self._plot.set_title(f"Residual arrays not available for {test_id}")
+            self._plot.refresh()
+            return
+
+        in_window = arrays.get("in_window")
+        ok = plot_residual_overlay_arrays(
+            self._plot,
+            strain=np.asarray(arrays["strain"]),
+            sigma_obs=np.asarray(arrays["sigma_obs"]),
+            sigma_nn=np.asarray(arrays["sigma_nn"]),
+            sigma_jc=np.asarray(arrays["sigma_jc"]),
+            in_window=np.asarray(in_window) if in_window is not None else None,
+            title=title,
+        )
         if not ok:
-            # Helper already logged the cause.  Leave a user-facing
-            # breadcrumb in the title so the empty pane is explained.
-            self._plot.set_title(f"Residual CSV not found for {test_id}")
+            self._plot.set_title(f"Residual arrays empty for {test_id}")
             self._plot.refresh()
 
     # ------------------------------------------------------------------
