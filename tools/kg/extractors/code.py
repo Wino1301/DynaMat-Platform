@@ -23,8 +23,25 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SRC_DIR = PROJECT_ROOT / "src" / "dynamat"
+TESTS_DIR = PROJECT_ROOT / "tests"
 
 EXCLUDE_DIRS = {"__pycache__", ".git", "graphify-out", "ref"}
+
+
+def _origin_for_path(filepath: Path) -> str:
+    """Tag a file as ``production`` (under ``src/``) or ``test`` (under ``tests/``).
+
+    Drives the ``code_origin`` field on every node — lets ``/kg
+    who-uses`` and downstream queries filter by origin without having
+    to re-parse the path.  Files outside both trees default to
+    ``production`` so the helper is total; the caller ensures only
+    files under ``SRC_DIR`` or ``TESTS_DIR`` ever reach it.
+    """
+    try:
+        filepath.relative_to(TESTS_DIR)
+        return "test"
+    except ValueError:
+        return "production"
 
 
 def get_git_sha() -> str:
@@ -43,7 +60,19 @@ def _rel_path(filepath: Path) -> str:
 
 
 def _module_from_path(filepath: Path) -> str:
-    rel = filepath.relative_to(PROJECT_ROOT / "src")
+    """Module dotted-name from a source path.
+
+    Anchors at ``src/`` for production files (yielding ``dynamat.x.y``)
+    and at the project root for test files (yielding ``tests.x.y``).
+    Tests' top-level package is ``tests`` because that's how pytest's
+    ``--import-mode=importlib`` (set in ``pytest.ini``) addresses them.
+    """
+    try:
+        rel = filepath.relative_to(PROJECT_ROOT / "src")
+    except ValueError:
+        # Test file — anchor at PROJECT_ROOT so the dotted name is
+        # ``tests.<package>.<module>``.
+        rel = filepath.relative_to(PROJECT_ROOT)
     parts = list(rel.with_suffix("").parts)
     if parts and parts[-1] == "__init__":
         parts = parts[:-1]
@@ -69,6 +98,10 @@ class ASTExtractor:
         self.filepath = filepath
         self.rel_path = _rel_path(filepath)
         self.module = _module_from_path(filepath)
+        # ``production`` for files under src/, ``test`` for files under
+        # tests/.  Stamped onto every emitted node so downstream queries
+        # can filter by origin without re-parsing the source_file path.
+        self.origin = _origin_for_path(filepath)
         self.nodes: List[Dict[str, Any]] = []
         self.edges: List[Dict[str, Any]] = []
 
@@ -91,6 +124,7 @@ class ASTExtractor:
             "source_file": self.rel_path,
             "line": 1,
             "docstring": _first_line_of_docstring(tree),
+            "code_origin": self.origin,
         })
 
         self._walk(tree, parent_class=None)
@@ -123,6 +157,7 @@ class ASTExtractor:
             "source_file": self.rel_path,
             "line": node.lineno,
             "docstring": _first_line_of_docstring(node),
+            "code_origin": self.origin,
         })
 
         self.edges.append({
@@ -168,6 +203,7 @@ class ASTExtractor:
             "line": node.lineno,
             "docstring": _first_line_of_docstring(node),
             "signature": sig,
+            "code_origin": self.origin,
         })
 
         if parent_class:
@@ -262,20 +298,28 @@ class CodeExtractor:
     def extract(self, output_dir: Path) -> Dict[str, Any]:
         output_dir.mkdir(parents=True, exist_ok=True)
         files_scanned = 0
-
-        for py_file in sorted(SRC_DIR.rglob("*.py")):
-            if any(ex in py_file.parts for ex in EXCLUDE_DIRS):
+        # Walk both the production tree under ``src/dynamat`` and the
+        # pytest tree under ``tests/`` so the KG covers production
+        # code + test packages in a single graph.  ``_origin_for_path``
+        # tags every emitted node with ``code_origin``; queries can
+        # then filter or join across origins (e.g. "which tests
+        # import dynamat.X?").
+        for scan_root in (SRC_DIR, TESTS_DIR):
+            if not scan_root.exists():
                 continue
+            for py_file in sorted(scan_root.rglob("*.py")):
+                if any(ex in py_file.parts for ex in EXCLUDE_DIRS):
+                    continue
 
-            ext = ASTExtractor(py_file)
-            if ext.extract():
-                self.nodes.extend(ext.nodes)
-                for edge in ext.edges:
-                    if edge["relation"] == "imports":
-                        self._import_edges.append(edge)
-                    else:
-                        self.edges.append(edge)
-                files_scanned += 1
+                ext = ASTExtractor(py_file)
+                if ext.extract():
+                    self.nodes.extend(ext.nodes)
+                    for edge in ext.edges:
+                        if edge["relation"] == "imports":
+                            self._import_edges.append(edge)
+                        else:
+                            self.edges.append(edge)
+                    files_scanned += 1
 
         for node in self.nodes:
             self._index_definition(node)
@@ -310,6 +354,10 @@ class CodeExtractor:
         if ntype == "module":
             self._definitions[f"module:{label}"] = node
         elif ntype in ("class", "function"):
+            # Strip the leading anchor (``src/`` for production,
+            # nothing for ``tests/`` since the test tree's dotted name
+            # already starts with ``tests.``) so the dotted lookup key
+            # matches what ``_module_from_path`` produces.
             module_parts = source.replace("src/", "").replace(".py", "").replace("/", ".")
             if module_parts.endswith(".__init__"):
                 module_parts = module_parts[:-9]

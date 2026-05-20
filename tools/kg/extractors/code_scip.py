@@ -7,8 +7,16 @@ precise cross-module references. Requires:
   - tools/kg/proto/scip_pb2.py (compiled from scip.proto)
 
 Usage:
-    scip-python index --project-name dynamat --output tools/kg/out/index.scip src/
+    scip-python index --project-name dynamat --output tools/kg/out/index.scip src/ tests/
     python tools/kg/extractors/code_scip.py
+
+The ``tests/`` argument was added 2026-05-20 so the SCIP layer also
+covers the pytest packages.  Older index.scip files (built with just
+``src/``) keep working — they just won't carry test nodes.  When the
+SCIP index is missing tests, ``code_scip.py`` augments with an AST
+top-up pass so the test packages still land in ``code_graph.json``;
+SCIP-precision cross-references only apply to whichever trees the
+index was built against.
 """
 
 import json
@@ -29,6 +37,35 @@ logger = logging.getLogger(__name__)
 
 SRC_PREFIX = "src\\dynamat\\"
 SRC_PREFIX_FWD = "src/dynamat/"
+TESTS_PREFIX = "tests\\"
+TESTS_PREFIX_FWD = "tests/"
+
+
+def _accepts_path(rel: str) -> bool:
+    """Whether a SCIP document's relative_path is in scope.
+
+    Production files under ``src/dynamat/`` and pytest files under
+    ``tests/`` both count.  The path comes off ``scip.Document``'s
+    forward-slash convention; the backslash variants are kept for
+    Windows-built indexes that didn't normalise paths.
+    """
+    return (
+        rel.startswith(SRC_PREFIX_FWD)
+        or rel.startswith(SRC_PREFIX.replace("\\", "/"))
+        or rel.startswith(TESTS_PREFIX_FWD)
+        or rel.startswith(TESTS_PREFIX.replace("\\", "/"))
+    )
+
+
+def _origin_for_rel(rel: str) -> str:
+    """Tag a relative path as ``production`` or ``test``.
+
+    Mirrors :func:`code._origin_for_path` so the two extractors emit
+    nodes with consistent ``code_origin`` values.
+    """
+    if rel.startswith(TESTS_PREFIX_FWD) or rel.startswith(TESTS_PREFIX.replace("\\", "/")):
+        return "test"
+    return "production"
 
 # SCIP SymbolRole bit flags
 ROLE_DEFINITION = 0x1
@@ -132,11 +169,29 @@ class SCIPExtractor:
         self._pass1_definitions()
         self._pass2_references()
 
+        # AST top-up for trees the SCIP index didn't cover.  If the
+        # user's index.scip was built with only ``src/`` (the pre-
+        # 2026-05-20 command), tests would be invisible to SCIP.  The
+        # top-up runs ``CodeExtractor``'s AST pass against any tests/
+        # file that didn't land a module node above, then merges the
+        # results with the SCIP graph.  SCIP-precision cross-references
+        # only apply to trees the index covered; AST-extracted nodes
+        # carry ``confidence: EXTRACTED`` (the AST default).
+        scip_covered_files = {n["source_file"] for n in self.nodes}
+        self._ast_topup(scip_covered_files)
+
+        extractor_id = "scip"
+        if any(
+            n.get("code_origin") == "test" and "scip_symbol" not in n
+            for n in self.nodes
+        ):
+            extractor_id = "scip+ast_topup"
+
         graph_data = {
             "schema_version": "1.0",
             "built_at": datetime.now(timezone.utc).isoformat(),
             "git_sha": get_git_sha(),
-            "extractor": "scip",
+            "extractor": extractor_id,
             "source_files_scanned": len(self.idx.documents),
             "nodes": self.nodes,
             "edges": self.edges,
@@ -149,10 +204,60 @@ class SCIPExtractor:
         logger.info(f"Written to {output_path}: {len(self.nodes)} nodes, {len(self.edges)} edges")
         return graph_data
 
+    def _ast_topup(self, scip_covered_files: Set[str]):
+        """Run the AST extractor on tests/ files SCIP didn't index.
+
+        SCIP-python is run by the user with whatever directories they
+        pass on the command line; older index.scip files only cover
+        ``src/`` and we need test coverage to land in
+        ``code_graph.json`` regardless.  Walks ``TESTS_DIR``, picks
+        files whose relative path isn't already in
+        ``scip_covered_files``, and runs ``code.ASTExtractor`` against
+        them.  Imports get flagged for later resolution (the AST
+        extractor's resolver runs once the union of nodes is in
+        place).
+        """
+        from tools.kg.extractors.code import (
+            ASTExtractor,
+            EXCLUDE_DIRS,
+            TESTS_DIR,
+        )
+
+        if not TESTS_DIR.exists():
+            return
+
+        ast_nodes_added = 0
+        ast_edges_added = 0
+        for py_file in sorted(TESTS_DIR.rglob("*.py")):
+            if any(ex in py_file.parts for ex in EXCLUDE_DIRS):
+                continue
+            rel = str(py_file.relative_to(PROJECT_ROOT)).replace("\\", "/")
+            if rel in scip_covered_files:
+                continue
+            ast_ext = ASTExtractor(py_file)
+            if not ast_ext.extract():
+                continue
+            for node in ast_ext.nodes:
+                self._add_node(node)
+                ast_nodes_added += 1
+            for edge in ast_ext.edges:
+                # Imports inside the AST extractor still carry the
+                # placeholder ``import:`` target; downstream code-graph
+                # consumers tolerate the mixed-resolution shape, so
+                # we forward them verbatim.
+                self.edges.append(edge)
+                ast_edges_added += 1
+
+        if ast_nodes_added:
+            logger.info(
+                f"AST top-up: {ast_nodes_added} nodes + {ast_edges_added} edges "
+                f"from tests/ (SCIP index didn't cover this tree)"
+            )
+
     def _pass1_definitions(self):
         for doc in self.idx.documents:
             rel = _rel_path(doc.relative_path)
-            if not (rel.startswith(SRC_PREFIX_FWD) or rel.startswith(SRC_PREFIX.replace("\\", "/"))):
+            if not _accepts_path(rel):
                 continue
 
             for sym_info in doc.symbols:
@@ -191,6 +296,7 @@ class SCIPExtractor:
                 "line": line,
                 "docstring": self._symbol_doc.get(symbol, ""),
                 "scip_symbol": symbol,
+                "code_origin": _origin_for_rel(filepath),
             })
 
         logger.info(f"Pass 1: {len(self.nodes)} definition nodes")
@@ -199,7 +305,7 @@ class SCIPExtractor:
         ref_count = 0
         for doc in self.idx.documents:
             rel = _rel_path(doc.relative_path)
-            if not (rel.startswith(SRC_PREFIX_FWD) or rel.startswith(SRC_PREFIX.replace("\\", "/"))):
+            if not _accepts_path(rel):
                 continue
 
             module_id = None

@@ -22,6 +22,22 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SRC_DIR = PROJECT_ROOT / "src" / "dynamat"
+TESTS_DIR = PROJECT_ROOT / "tests"
+
+
+def _origin_for_path(filepath: Path) -> str:
+    """Tag a file as ``production`` (under ``src/``) or ``test`` (under ``tests/``).
+
+    Stamped onto every emitted bridge edge so downstream queries can
+    answer "which test files reference dyn:X" separately from "which
+    production files reference dyn:X" without re-parsing the path.
+    Files outside both trees default to ``production``.
+    """
+    try:
+        filepath.relative_to(TESTS_DIR)
+        return "test"
+    except ValueError:
+        return "production"
 
 PREFIX_TO_NS = {
     "dyn": "https://dynamat.utep.edu/ontology#",
@@ -152,13 +168,23 @@ def extract_bridge(output_dir: Path) -> Dict[str, Any]:
 
     all_edges: List[Dict[str, Any]] = []
     files_scanned = 0
-
-    for py_file in sorted(SRC_DIR.rglob("*.py")):
-        if any(ex in py_file.parts for ex in EXCLUDE_DIRS):
+    # Walk both production code and the pytest tree so the bridge
+    # captures test-side URI references (e.g. assertions that pin
+    # ``dyn:hasFoo`` literals).  Each edge is tagged with
+    # ``code_origin`` post-collection — cheaper than threading the
+    # tag through the four scan blocks inside ``scan_file``.
+    for scan_root in (SRC_DIR, TESTS_DIR):
+        if not scan_root.exists():
             continue
-        edges = scan_file(py_file, SRC_DIR)
-        all_edges.extend(edges)
-        files_scanned += 1
+        for py_file in sorted(scan_root.rglob("*.py")):
+            if any(ex in py_file.parts for ex in EXCLUDE_DIRS):
+                continue
+            edges = scan_file(py_file, scan_root)
+            origin = _origin_for_path(py_file)
+            for edge in edges:
+                edge["code_origin"] = origin
+            all_edges.extend(edges)
+            files_scanned += 1
 
     graph_data = {
         "schema_version": "1.0",
