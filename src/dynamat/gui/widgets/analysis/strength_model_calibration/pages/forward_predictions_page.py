@@ -68,6 +68,7 @@ from PyQt6.QtWidgets import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import ColormapLegend, TraceSpec
+from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,16 @@ class ForwardPredictionsPage(BaseWizardPage):
         dataset rate range to the prediction grid.
     _T0_input : QDoubleSpinBox
         Initial absolute temperature handed to the solver.
+    _n_eval_input : QSpinBox
+        Dense-output grid size handed to ``constitutive_predict`` as
+        ``n_eval``.  Drives MAT_224 row count downstream
+        (``mat224_table1.csv`` = N_rates × n_eval).  Default 1000;
+        range 50-10000 mirrors the
+        ``dyn:hasForwardEvalPoints`` SHACL shape on
+        :class:`dyn:CalibrationConfig`.  At Compute time the value
+        is pinned to ``state.calibration_config_form_data`` so the
+        TTL writer emits it on the activity for future
+        regeneration.
     _rate_range_label : QLabel
         Read-only echo of the detected rates list after Compute.
     _compute_btn : QPushButton
@@ -124,6 +135,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._target_strain_input: QDoubleSpinBox | None = None
         self._rate_step_input: QSpinBox | None = None
         self._T0_input: QDoubleSpinBox | None = None
+        self._n_eval_input: QSpinBox | None = None
         self._rate_range_label: QLabel | None = None
         self._compute_btn: QPushButton | None = None
         self._plots: dict[str, Any] = {}
@@ -169,6 +181,24 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._T0_input.setValue(293.0)
         self._T0_input.setSuffix(" K")
         pg.addRow("Initial temperature (T₀):", self._T0_input)
+
+        # dyn:hasForwardEvalPoints — dense-output grid handed to
+        # constitutive_predict.  Driver of the MAT_224 row count
+        # (mat224_table1.csv = N_rates × n_eval).  Range mirrors the
+        # SHACL shape on dyn:CalibrationConfig (50-10000); default
+        # 1000 matches the pre-widget hardcoded value so existing
+        # runs reproduce.
+        self._n_eval_input = QSpinBox()
+        self._n_eval_input.setRange(50, 10000)
+        self._n_eval_input.setSingleStep(100)
+        self._n_eval_input.setValue(1000)
+        self._n_eval_input.setToolTip(
+            "Dense-output evaluation points per rate curve.  Total "
+            "MAT_224 rows = N_rates × this value.  Pinned in the "
+            "calibration activity TTL so re-export reproduces the "
+            "same card."
+        )
+        pg.addRow("Evaluation points (n_eval):", self._n_eval_input)
         lp.addWidget(param_group)
 
         echo_group = self._create_group_box("Detected Rates")
@@ -279,6 +309,20 @@ class ForwardPredictionsPage(BaseWizardPage):
         rate_step = int(self._rate_step_input.value())
         target_strain = float(self._target_strain_input.value())
         T0 = float(self._T0_input.value())
+        n_eval = int(self._n_eval_input.value())
+
+        # Pin the ontology-backed n_eval on the form-data dict so the
+        # TTL writer emits ``dyn:hasForwardEvalPoints`` on the
+        # CalibrationConfig BNode at Export time.  Keyed by full URI
+        # to match the form-data convention every other config
+        # property uses.  Eager dict init handles the case where the
+        # config form was never filled (calibration_config_form_data
+        # may be None on a fresh wizard until Page 2 runs).
+        if self.state.calibration_config_form_data is None:
+            self.state.calibration_config_form_data = {}
+        self.state.calibration_config_form_data[
+            f"{DYN_NS}hasForwardEvalPoints"
+        ] = n_eval
 
         per_test_rates = np.array([
             float(np.mean(np.abs(t.strain_rate[t.w_point > 0])))
@@ -344,7 +388,7 @@ class ForwardPredictionsPage(BaseWizardPage):
                     material=material,
                     t_span=(0.0, t_end),
                     T0=T0,
-                    n_eval=1000,
+                    n_eval=n_eval,
                     device=device_str,
                 )
             except Exception as e:

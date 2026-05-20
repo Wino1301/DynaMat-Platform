@@ -182,6 +182,18 @@ class CalibrationTTLWriter:
         on first use.
     """
 
+    #: Datatype map for full-URI form-data keys emitted from the
+    #: ``dyn:CalibrationConfig`` BNode.  See
+    #: :meth:`_write_calibration_config` — only keys listed here are
+    #: round-tripped, so adding a new ontology property to the
+    #: CalibrationConfig schema also requires a one-line addition
+    #: below to make the writer emit it.  Keep the mapping consistent
+    #: with the ``rdfs:range`` declared in
+    #: ``class_properties/jc_calibration_class.ttl``.
+    _CFG_PROPERTY_TYPES: dict[str, URIRef] = {
+        "https://dynamat.utep.edu/ontology#hasForwardEvalPoints": XSD.integer,
+    }
+
     def __init__(self, ontology_manager: "OntologyManager") -> None:
         if ontology_manager is None:
             raise ValueError(
@@ -426,7 +438,26 @@ class CalibrationTTLWriter:
         activity_uri: URIRef,
         cfg: dict[str, Any],
     ) -> None:
-        """Attach a :class:`dyn:CalibrationConfig` BNode to the activity."""
+        """Attach a :class:`dyn:CalibrationConfig` BNode to the activity.
+
+        Emits the quality measurement / assessment criteria sub-dicts
+        (when present) plus the per-property triples for any keys in
+        ``cfg`` that match a full ``dyn:`` URI in :attr:`_CFG_PROPERTY_TYPES`.
+        Form-data values keyed by full URI flow through the typed
+        emission path — this is how the wizard's Page 9
+        ``dyn:hasForwardEvalPoints`` (Compute time) lands in the
+        TTL so re-export can reproduce the MAT_224 row count.
+
+        Datawindow properties (``hasMinStressThreshold`` /
+        ``hasMinStrainThreshold`` / ``hasStressDropFraction``) are
+        intentionally absent from :attr:`_CFG_PROPERTY_TYPES` — the
+        wizard's data-loader page doesn't currently round-trip them
+        through ``calibration_config_form_data``; that gap is older
+        than this writer (the loader consumes the values directly
+        from its widget pane and never restores them on state).
+        When the data-loader page is wired to write those URIs into
+        the dict, just add the mapping below.
+        """
         DYN = self._ns.DYN
 
         config_bnode = BNode()
@@ -450,6 +481,29 @@ class CalibrationTTLWriter:
             graph.add((crit_bnode, DYN.hasAnnotation, self._uri(ann_uri)))
             graph.add((crit_bnode, DYN.hasRequired,
                        Literal(bool(required), datatype=XSD.boolean)))
+
+        # Per-property typed literals from the form-data dict.  The
+        # dict is keyed by full URI; only entries listed in
+        # _CFG_PROPERTY_TYPES are emitted so an unrecognised key
+        # (caller mistake, future schema addition) is dropped with a
+        # debug log rather than silently flying through with a bad
+        # datatype.
+        for cfg_key, cfg_value in cfg.items():
+            if not isinstance(cfg_key, str) or not cfg_key.startswith(str(DYN)):
+                continue
+            datatype = self._CFG_PROPERTY_TYPES.get(cfg_key)
+            if datatype is None:
+                logger.debug(
+                    "CalibrationConfig form-data key %r has no datatype "
+                    "in _CFG_PROPERTY_TYPES; skipping emission.",
+                    cfg_key,
+                )
+                continue
+            graph.add((
+                config_bnode,
+                self._uri(cfg_key),
+                Literal(cfg_value, datatype=datatype),
+            ))
 
     def _write_hyperparameter_config(
         self,
