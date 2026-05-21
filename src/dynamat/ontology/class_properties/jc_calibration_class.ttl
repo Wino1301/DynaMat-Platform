@@ -228,11 +228,7 @@ dyn:hasForwardEvalPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range xsd:integer ;
     rdfs:label "Forward Evaluation Points"@en ;
-    gui:hasDisplayName "Evaluation Points per Curve" ;
-    gui:hasFormGroup "ForwardPrediction" ;
-    gui:hasGroupOrder 4 ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Number of dense-output evaluation points per forward-solver rate curve.  Drives MAT_224 row count: total rows in mat224_table1.csv = N_rates × this value.  Default 1000.  Page 10 (per-test forward validation) uses a separate hardcoded value because it only feeds plots, not on-disk artefacts."@en .
+    rdfs:comment "Number of dense-output evaluation points per forward-solver rate curve.  Drives MAT_224 row count: total rows in mat224_table1.csv = N_rates × this value.  Default 1000.  Both Page 10 (synthetic-rate sweep) and Page 11 (per-test forward validation) use this value.  GUI annotations are intentionally omitted so the CustomizableFormBuilder skips this property on the auto-built CalibrationConfig form (Page 1, DQV Setup) — n_eval is owned by Page 11's bespoke QSpinBox to keep the forward-solver knobs colocated with the per-test Compute button.  The writer's _CFG_PROPERTY_TYPES registry still emits this triple on the CalibrationConfig BNode at export time, so the round-trip survives the form-absence."@en .
 
 #################################################################
 #    Properties — JCParameterBounds
