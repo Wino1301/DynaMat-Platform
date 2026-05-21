@@ -192,7 +192,7 @@ class IndividualManagerWidget(QWidget):
         self.metadata_group: QGroupBox | None = None
         self.label_edit: QLineEdit | None = None
         self.label_lang_combo: QComboBox | None = None
-        self.comment_edit: QPlainTextEdit | None = None
+        self.comment_edit: QLineEdit | None = None
         self.comment_lang_combo: QComboBox | None = None
 
         self._setup_ui()
@@ -431,23 +431,19 @@ class IndividualManagerWidget(QWidget):
         self.label_lang_combo = self._make_language_combo()
         grid.addWidget(self.label_lang_combo, 0, 2)
 
-        # Row 1: Comment (rdfs:comment) — multi-line edit, all on one row.
-        # Row label and combo are top-aligned so they anchor at the top of
-        # the taller text area rather than floating mid-cell.
+        # Row 1: Comment (rdfs:comment) — same shape as the label row,
+        # single-line QLineEdit + combo.  Multi-line comments are rare for
+        # catalog entries; symmetry beats the extra rows.
         comment_lbl = QLabel("Comment (rdfs:comment):")
         grid.addWidget(
             comment_lbl, 1, 0,
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
         )
-        self.comment_edit = QPlainTextEdit()
-        self.comment_edit.setPlaceholderText("Optional long-form description")
-        self.comment_edit.setFixedHeight(70)
+        self.comment_edit = QLineEdit()
+        self.comment_edit.setPlaceholderText("Optional short description")
         grid.addWidget(self.comment_edit, 1, 1)
         self.comment_lang_combo = self._make_language_combo()
-        grid.addWidget(
-            self.comment_lang_combo, 1, 2,
-            Qt.AlignmentFlag.AlignTop,
-        )
+        grid.addWidget(self.comment_lang_combo, 1, 2)
 
         return group
 
@@ -484,7 +480,7 @@ class IndividualManagerWidget(QWidget):
                 (individual_ref, RDFS.label, Literal(label_text, lang=label_lang))
             )
 
-        comment_text = self.comment_edit.toPlainText().strip()
+        comment_text = self.comment_edit.text().strip()
         if comment_text:
             comment_lang = self.comment_lang_combo.currentData()
             triples.append(
@@ -535,10 +531,7 @@ class IndividualManagerWidget(QWidget):
                 if isinstance(obj, Literal):
                     text = str(obj)
                     lang = obj.language  # None for xsd:string literals.
-                    if isinstance(target_edit, QLineEdit):
-                        target_edit.setText(text)
-                    else:
-                        target_edit.setPlainText(text)
+                    target_edit.setText(text)
                     # Match the lang to a combo entry; fall back to "no tag".
                     match_index = 0
                     for i, (_label, code) in enumerate(RDF_METADATA_LANGUAGES):
