@@ -856,8 +856,38 @@ class IndividualManagerWidget(QWidget):
             )
 
     def _generate_individual_uri(self, class_uri: str, form_data: Dict[str, Any]) -> str:
-        """Generate URI for individual based on class and data"""
+        """Generate URI for individual based on class and data.
+
+        Strategy chain (first match wins):
+
+        0. **rdfs:label from the RDF Metadata band.**  Top priority so the
+           user-typed display label drives the URI for any catalog class
+           that lacks a class-specific pattern.  Sanitised to keep only
+           alphanumerics + underscore.  This is the natural identifier
+           the user is already entering, and it generalises across catalog
+           classes without per-class code.
+        1. dyn:hasName from form_data.
+        2. Class-specific patterns (User: hasFirstName+hasLastName;
+           Material: hasMaterialCode).
+        3. rdfs:label in form_data (legacy — the metadata-band path in
+           Strategy 0 makes this rarely reachable, but harmless to keep
+           for programmatic callers).
+        4. First non-empty string field.
+        5. Timestamp fallback.
+        """
+        import re
         class_name = self._get_class_name(class_uri)
+
+        # Strategy 0: rdfs:label from the hardcoded RDF Metadata band.
+        if self.label_edit and self.label_edit.text().strip():
+            raw = self.label_edit.text().strip()
+            # Sanitise: spaces -> _, hyphens -> _, drop anything else
+            # that isn't alphanumeric or underscore so the URI stays
+            # well-formed.
+            sanitised = re.sub(r"[^A-Za-z0-9_]", "_", raw.replace(" ", "_").replace("-", "_"))
+            sanitised = re.sub(r"_+", "_", sanitised).strip("_")
+            if sanitised:
+                return f"dyn:{class_name}_{sanitised}"
 
         # Strategy 1: Use dyn:hasName if available
         name_keys = [
