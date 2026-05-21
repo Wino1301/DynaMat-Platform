@@ -67,7 +67,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from rdflib import Graph, BNode, Literal, URIRef
 from rdflib.namespace import RDF, OWL
@@ -266,6 +266,8 @@ class IndividualWriter:
         individual_uri: str,
         form_data: dict[str, Any],
         output_path: Path,
+        *,
+        extra_triples: Iterable[tuple] | None = None,
     ) -> Path:
         """
         Append a new ``owl:NamedIndividual`` to *output_path*.
@@ -306,6 +308,9 @@ class IndividualWriter:
             new_graph = self.build_individual_graph(
                 class_uri, individual_uri, form_data,
             )
+            if extra_triples:
+                for triple in extra_triples:
+                    new_graph.add(triple)
             individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
 
             existing_graph = Graph()
@@ -336,6 +341,8 @@ class IndividualWriter:
         individual_uri: str,
         form_data: dict[str, Any],
         output_path: Path,
+        *,
+        extra_triples: Iterable[tuple] | None = None,
     ) -> Path:
         """
         Replace every non-type property on an existing individual.
@@ -395,6 +402,10 @@ class IndividualWriter:
                     )
                 except Exception as exc:
                     logger.warning(f"Failed to add property {prop_uri}: {exc}")
+
+            if extra_triples:
+                for triple in extra_triples:
+                    graph.add(triple)
 
             rdf_core.save_graph(graph, output_path)
 

@@ -64,9 +64,12 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFormLayout,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -77,12 +80,34 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from rdflib import Literal, URIRef
+from rdflib.namespace import RDFS
+
+from ...parsers import rdf_core
+
 from ....config import config
 from ....ontology import OntologyManager
 from ...builders import OntologyFormBuilder
 from ...parsers import IndividualWriter
 
 logger = logging.getLogger(__name__)
+
+
+# Hardcoded RDF metadata language options.  Deliberate exception to the
+# ontology-driven form pattern: rdfs:label / rdfs:comment are foreign-
+# vocabulary properties that would crash the system if annotated on every
+# class, so the widget owns this metadata band directly.  Ordering matches
+# rough usage frequency for the lab.
+RDF_METADATA_LANGUAGES: list[tuple[str, str | None]] = [
+    ("English (en)", "en"),
+    ("Spanish (es)", "es"),
+    ("French (fr)", "fr"),
+    ("German (de)", "de"),
+    ("Chinese (zh)", "zh"),
+    ("Japanese (ja)", "ja"),
+    ("Portuguese (pt)", "pt"),
+    ("No tag — xsd:string", None),
+]
 
 
 class IndividualManagerWidget(QWidget):
@@ -162,6 +187,13 @@ class IndividualManagerWidget(QWidget):
         self.current_form_widget = None
         self.current_individual_uri = None  # Set when loading existing
         self.is_edit_mode = False
+
+        # Hardcoded RDF metadata band — populated by _generate_form_for_class.
+        self.metadata_group: QGroupBox | None = None
+        self.label_edit: QLineEdit | None = None
+        self.label_lang_combo: QComboBox | None = None
+        self.comment_edit: QPlainTextEdit | None = None
+        self.comment_lang_combo: QComboBox | None = None
 
         self._setup_ui()
         self._populate_class_selector()
@@ -329,6 +361,10 @@ class IndividualManagerWidget(QWidget):
             # Clear previous form
             self._clear_form_area()
 
+            # Hardcoded "RDF Metadata" group at the top — see RDF_METADATA_LANGUAGES.
+            self.metadata_group = self._build_rdf_metadata_group()
+            self.content_layout.addWidget(self.metadata_group)
+
             # Build form using ontology form builder
             self.current_form_widget = self.form_builder.build_form(
                 class_uri,
@@ -360,6 +396,148 @@ class IndividualManagerWidget(QWidget):
                 child.widget().deleteLater()
 
         self.current_form_widget = None
+        # Drop references to the hardcoded metadata sub-widgets so save /
+        # preview don't reach into deleted Qt objects.
+        self.metadata_group = None
+        self.label_edit = None
+        self.label_lang_combo = None
+        self.comment_edit = None
+        self.comment_lang_combo = None
+
+    def _build_rdf_metadata_group(self) -> QGroupBox:
+        """Build the hardcoded 'RDF Metadata' group containing label + comment.
+
+        Lives outside the ontology-driven form by design — see the
+        module-level :data:`RDF_METADATA_LANGUAGES` comment for why.
+        Each field carries its own language dropdown so label and
+        comment can differ in locale.
+        """
+        group = QGroupBox("RDF Metadata")
+        form = QFormLayout(group)
+
+        # Label row: line edit + lang combo, packed into a horizontal cell.
+        label_row = QWidget()
+        label_row_layout = QHBoxLayout(label_row)
+        label_row_layout.setContentsMargins(0, 0, 0, 0)
+        self.label_edit = QLineEdit()
+        self.label_edit.setPlaceholderText("Human-readable display name")
+        self.label_lang_combo = self._make_language_combo()
+        label_row_layout.addWidget(self.label_edit, 1)
+        label_row_layout.addWidget(self.label_lang_combo)
+        form.addRow("Label (rdfs:label):", label_row)
+
+        # Comment row: multi-line edit + lang combo.  Comment edit sits
+        # above the lang combo so the lang stays one row to the right of
+        # the start of the text.
+        comment_row = QWidget()
+        comment_row_layout = QHBoxLayout(comment_row)
+        comment_row_layout.setContentsMargins(0, 0, 0, 0)
+        self.comment_edit = QPlainTextEdit()
+        self.comment_edit.setPlaceholderText("Optional long-form description")
+        self.comment_edit.setFixedHeight(70)
+        self.comment_lang_combo = self._make_language_combo()
+        comment_row_layout.addWidget(self.comment_edit, 1)
+        comment_row_layout.addWidget(self.comment_lang_combo, 0, Qt.AlignmentFlag.AlignTop)
+        form.addRow("Comment (rdfs:comment):", comment_row)
+
+        return group
+
+    def _make_language_combo(self) -> QComboBox:
+        """Build a language-tag QComboBox preloaded from RDF_METADATA_LANGUAGES."""
+        combo = QComboBox()
+        for label, code in RDF_METADATA_LANGUAGES:
+            combo.addItem(label, code)
+        combo.setCurrentIndex(0)  # Default to English.
+        return combo
+
+    def _rdf_metadata_triples(self, individual_uri: str) -> list[tuple]:
+        """Compute ``rdfs:label`` / ``rdfs:comment`` triples from the metadata band.
+
+        Blank fields are skipped per the append-mode convention.
+        Language codes pulled from each field's combo (``None`` selects
+        the plain ``xsd:string`` literal form).  Returns a list of
+        ``(subject, predicate, object)`` tuples ready to merge into a
+        graph or pass through ``IndividualWriter.write_individual``'s
+        ``extra_triples`` parameter.
+        """
+        if not self.label_edit or not self.comment_edit:
+            return []
+
+        individual_ref = rdf_core.resolve_uri(
+            individual_uri, self.ontology_manager.namespace_manager,
+        )
+        triples: list[tuple] = []
+
+        label_text = self.label_edit.text().strip()
+        if label_text:
+            label_lang = self.label_lang_combo.currentData()
+            triples.append(
+                (individual_ref, RDFS.label, Literal(label_text, lang=label_lang))
+            )
+
+        comment_text = self.comment_edit.toPlainText().strip()
+        if comment_text:
+            comment_lang = self.comment_lang_combo.currentData()
+            triples.append(
+                (individual_ref, RDFS.comment, Literal(comment_text, lang=comment_lang))
+            )
+
+        return triples
+
+    def _inject_rdf_metadata(self, graph, individual_uri: str) -> None:
+        """Merge RDF metadata triples into *graph* in place.
+
+        Thin wrapper over :meth:`_rdf_metadata_triples` used by the
+        preview and SHACL-validation paths.
+        """
+        for triple in self._rdf_metadata_triples(individual_uri):
+            graph.add(triple)
+
+    def _clear_rdf_metadata_band(self) -> None:
+        """Reset the hardcoded metadata band to its empty / default-language state."""
+        if self.label_edit:
+            self.label_edit.clear()
+            self.label_lang_combo.setCurrentIndex(0)
+        if self.comment_edit:
+            self.comment_edit.clear()
+            self.comment_lang_combo.setCurrentIndex(0)
+
+    def _populate_rdf_metadata(self, individual_uri: str) -> None:
+        """Populate the metadata band from existing rdfs:label / rdfs:comment triples.
+
+        Walks ``ontology_manager.graph`` directly — symmetric with
+        :meth:`IndividualWriter.read_individual_data`.  Picks the first
+        literal of each predicate (catalog individuals are not expected
+        to carry multiple labels / comments).
+        """
+        if not self.label_edit or not self.comment_edit:
+            return
+
+        individual_ref = rdf_core.resolve_uri(
+            individual_uri, self.ontology_manager.namespace_manager,
+        )
+        graph = self.ontology_manager.graph
+
+        for pred, target_edit, target_combo in (
+            (RDFS.label, self.label_edit, self.label_lang_combo),
+            (RDFS.comment, self.comment_edit, self.comment_lang_combo),
+        ):
+            for obj in graph.objects(individual_ref, pred):
+                if isinstance(obj, Literal):
+                    text = str(obj)
+                    lang = obj.language  # None for xsd:string literals.
+                    if isinstance(target_edit, QLineEdit):
+                        target_edit.setText(text)
+                    else:
+                        target_edit.setPlainText(text)
+                    # Match the lang to a combo entry; fall back to "no tag".
+                    match_index = 0
+                    for i, (_label, code) in enumerate(RDF_METADATA_LANGUAGES):
+                        if code == lang:
+                            match_index = i
+                            break
+                    target_combo.setCurrentIndex(match_index)
+                    break  # only first literal per predicate
 
     def _get_class_name(self, class_uri: str) -> str:
         """Extract class name from URI"""
@@ -381,6 +559,7 @@ class IndividualManagerWidget(QWidget):
 
         try:
             self.form_builder.clear_form(self.current_form_widget)
+            self._clear_rdf_metadata_band()
             self.current_individual_uri = None
             self.is_edit_mode = False
             self.delete_action.setVisible(False)
@@ -430,11 +609,20 @@ class IndividualManagerWidget(QWidget):
                 return
 
             self.form_builder.clear_form(self.current_form_widget)
-            ok = self.form_builder.set_form_data(self.current_form_widget, data)
+            self._clear_rdf_metadata_band()
+            # Hand the ontology-driven form only the properties it knows
+            # about; the hardcoded metadata band (rdfs:label / rdfs:comment)
+            # is populated separately from the graph below.
+            form_data = {
+                k: v for k, v in data.items()
+                if k not in (str(RDFS.label), str(RDFS.comment))
+            }
+            ok = self.form_builder.set_form_data(self.current_form_widget, form_data)
             if not ok:
                 self.logger.warning(
                     f"set_form_data reported partial population for {individual_uri}"
                 )
+            self._populate_rdf_metadata(individual_uri)
 
             self.current_individual_uri = individual_uri
             self.is_edit_mode = True
@@ -481,6 +669,7 @@ class IndividualManagerWidget(QWidget):
                 individual_uri=individual_uri,
                 form_data=data,
             )
+            self._inject_rdf_metadata(graph, individual_uri)
             ttl = graph.serialize(format="turtle")
             self.preview_edit.setPlainText(ttl)
 
@@ -534,12 +723,15 @@ class IndividualManagerWidget(QWidget):
             # Determine output path
             output_path = self._get_output_path(self.current_class_uri)
 
-            # SHACL validation against the candidate graph
+            # SHACL validation against the candidate graph (including the
+            # hardcoded RDF metadata band so violations on label/comment
+            # surface here rather than after the file write).
             candidate_graph = self.individual_writer.build_individual_graph(
                 class_uri=self.current_class_uri,
                 individual_uri=individual_uri,
                 form_data=data,
             )
+            self._inject_rdf_metadata(candidate_graph, individual_uri)
             shacl_result = self.individual_writer.validate_individual_graph(candidate_graph)
             if shacl_result.has_blocking_issues():
                 self._show_shacl_violations(shacl_result)
@@ -549,12 +741,15 @@ class IndividualManagerWidget(QWidget):
             # Save individual
             self.status_label.setText("Saving...")
 
+            rdf_metadata_triples = self._rdf_metadata_triples(individual_uri)
+
             if self.is_edit_mode and self.current_individual_uri:
                 # Update existing
                 self.individual_writer.update_individual(
                     individual_uri=self.current_individual_uri,
                     form_data=data,
-                    output_path=output_path
+                    output_path=output_path,
+                    extra_triples=rdf_metadata_triples,
                 )
                 mode_text = "updated"
             else:
@@ -563,7 +758,8 @@ class IndividualManagerWidget(QWidget):
                     class_uri=self.current_class_uri,
                     individual_uri=individual_uri,
                     form_data=data,
-                    output_path=output_path
+                    output_path=output_path,
+                    extra_triples=rdf_metadata_triples,
                 )
                 mode_text = "created"
 
