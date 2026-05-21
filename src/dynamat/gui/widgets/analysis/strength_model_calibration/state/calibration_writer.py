@@ -69,9 +69,11 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterator
 
 if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
@@ -79,6 +81,37 @@ if TYPE_CHECKING:
     from .calibration_state import CalibrationState
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def log_wall_time(label: str) -> "Iterator[None]":
+    """Log wall-clock duration of the wrapped block at DEBUG level.
+
+    Used by the calibration export pipeline to surface per-step
+    timings without adding a CLI flag — set the
+    ``dynamat.gui.widgets.analysis.strength_model_calibration``
+    logger to ``DEBUG`` to see them.  Public (no leading underscore)
+    so the Export page's SHACL-validation step can use the same
+    helper for symmetry across the three pipeline phases (prepare /
+    validate / finalize).
+
+    Always emits a single ``logger.debug`` line on exit — both on
+    success and on exception — so partial-failure timings are still
+    recorded.  Re-raises any exception unchanged.
+
+    Parameters
+    ----------
+    label : str
+        Short descriptor used in the debug message ("prepare",
+        "validate", "finalize").  Appears as
+        ``"<label> took X.XXXs"``.
+    """
+    t0 = time.monotonic()
+    try:
+        yield
+    finally:
+        dt = time.monotonic() - t0
+        logger.debug("%s took %.3fs", label, dt)
 
 # Folder-name prefixes by training method.  Mirrors the established
 # module naming (``dynamat.models.JC_PINN`` → JCPINN,
@@ -332,15 +365,16 @@ def prepare_calibration_artefacts(
         destination = resolve_calibration_destination(state)
     run_name = Path(destination).name
 
-    if not state.is_ensemble():
-        _write_single_seed_artefacts(
-            state, ontology_manager, run_name=run_name, is_active=is_active,
-        )
-    else:
-        logger.info(
-            "Ensemble export — runner already wrote TTL + JSON; "
-            "staged artefacts already in %s.", src_dir,
-        )
+    with log_wall_time("calibration_export.prepare"):
+        if not state.is_ensemble():
+            _write_single_seed_artefacts(
+                state, ontology_manager, run_name=run_name, is_active=is_active,
+            )
+        else:
+            logger.info(
+                "Ensemble export — runner already wrote TTL + JSON; "
+                "staged artefacts already in %s.", src_dir,
+            )
     return src_dir
 
 
@@ -401,21 +435,23 @@ def finalize_calibration_export(
         raise ValueError("state.output_dir is unset; cannot finalize export.")
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    if state.is_ensemble():
-        _finalize_ensemble_export(state, destination, is_active=is_active)
-    else:
-        _copy_tree(Path(state.output_dir), destination)
-        _prefix_top_level_files(destination, destination.name)
-    # Global-singleton enforcement: when the user opted in via the
-    # Export-page "Mark as active" checkbox, demote every prior
-    # active card under this material to ``dyn:isActive false`` so
-    # only the freshly-written card stays authoritative.  The freshly-
-    # written card's own ``dyn:isActive true`` triple is already on
-    # disk from the writer; the deactivation walks every *other*
-    # TTL under ``<material>/{single_seed,ensemble}/**/`` and flips
-    # its flag without touching the new card.
-    if is_active:
-        _deactivate_other_cards(state, destination)
+    with log_wall_time("calibration_export.finalize"):
+        if state.is_ensemble():
+            _finalize_ensemble_export(state, destination, is_active=is_active)
+        else:
+            _copy_tree(Path(state.output_dir), destination)
+            _prefix_top_level_files(destination, destination.name)
+        # Global-singleton enforcement: when the user opted in via
+        # the Export-page "Mark as active" checkbox, demote every
+        # prior active card under this material to
+        # ``dyn:isActive false`` so only the freshly-written card
+        # stays authoritative.  The freshly-written card's own
+        # ``dyn:isActive true`` triple is already on disk from the
+        # writer; the deactivation walks every *other* TTL under
+        # ``<material>/{single_seed,ensemble}/**/`` and flips its
+        # flag without touching the new card.
+        if is_active:
+            _deactivate_other_cards(state, destination)
     state.exported_file_path = destination
     logger.info("Calibration session exported to %s", destination)
     return destination

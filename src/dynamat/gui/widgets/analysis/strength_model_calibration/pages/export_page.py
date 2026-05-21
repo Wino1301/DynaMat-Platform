@@ -780,7 +780,9 @@ class ExportPage(BaseWizardPage):
         # the dialog and abort — the canonical destination stays
         # untouched.  Conformance must precede write.
         self.set_status("Running SHACL validation on staged artefacts …")
-        validation = self._run_shacl_validation(staged_dir)
+        from ..state.calibration_writer import log_wall_time
+        with log_wall_time("calibration_export.validate"):
+            validation = self._run_shacl_validation(staged_dir)
         self._render_validation(validation)
 
         any_blocking = any(v.violations for v in validation.values())

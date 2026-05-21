@@ -838,6 +838,51 @@ class TestRewriteUrisInTtl:
 
 
 # ============================================================================
+# log_wall_time — perf instrumentation
+# ============================================================================
+
+class TestLogWallTime:
+
+    def test_emits_debug_line_with_label(self, caplog):
+        with caplog.at_level(
+            logging.DEBUG,
+            logger="dynamat.gui.widgets.analysis.strength_model_calibration."
+                   "state.calibration_writer",
+        ):
+            with cw.log_wall_time("test_label"):
+                pass
+        msgs = [rec.message for rec in caplog.records if "test_label" in rec.message]
+        assert msgs, "no debug message emitted"
+        assert "took" in msgs[-1]
+        assert "s" in msgs[-1]  # ends in seconds
+
+    def test_emits_debug_on_exception(self, caplog):
+        with caplog.at_level(
+            logging.DEBUG,
+            logger="dynamat.gui.widgets.analysis.strength_model_calibration."
+                   "state.calibration_writer",
+        ):
+            with pytest.raises(RuntimeError):
+                with cw.log_wall_time("failing_label"):
+                    raise RuntimeError("boom")
+        msgs = [rec.message for rec in caplog.records if "failing_label" in rec.message]
+        # Single timing line emitted even on failure (the finally branch).
+        assert msgs
+
+    def test_silent_at_info_level(self, caplog):
+        with caplog.at_level(
+            logging.INFO,
+            logger="dynamat.gui.widgets.analysis.strength_model_calibration."
+                   "state.calibration_writer",
+        ):
+            with cw.log_wall_time("info_silent"):
+                pass
+        # No DEBUG records when the logger level is INFO.
+        msgs = [rec.message for rec in caplog.records if "info_silent" in rec.message]
+        assert msgs == []
+
+
+# ============================================================================
 # _set_is_active_in_ttl — toggle dyn:isActive on parameter cards
 # ============================================================================
 
