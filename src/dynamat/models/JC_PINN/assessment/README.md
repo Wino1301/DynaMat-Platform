@@ -30,7 +30,10 @@ The Hessian SE diagnostic threads `TrainingConfig.sigmoid_corridor` through `com
 |---|---|---|
 | `ModelAssessor` | class | Per-test fit-quality + JC-adequacy metrics + aggregates |
 | `TestMetrics` | TypedDict | Shape of one row in `per_test_metrics.csv` (4 identifiers + 9 numeric metrics) |
-| `AssessmentResult` | TypedDict | Shape of `ModelAssessor.assess()` return: `{per_test: list[TestMetrics], summary: dict}` |
+| `AssessmentResult` | TypedDict | Shape of `ModelAssessor.assess()` return: `{per_test: list[TestMetrics], summary: dict, per_test_arrays: dict}` |
+| `EnsembleAssessor` | class | Cross-seed aggregator — takes N per-seed `AssessmentResult` dicts and produces median + IQR per metric per test plus a test-balanced summary median.  No torch; pure data aggregation. |
+| `EnsembleTestMetrics` | TypedDict | Per-test row in the ensemble result — same identifier fields as `TestMetrics` plus `{field}_median` / `{field}_iqr` companions for each numeric metric. |
+| `EnsembleAssessmentResult` | TypedDict | Shape of `EnsembleAssessor.assess()` return: `{per_test, summary, per_test_arrays}` where `per_test_arrays` is two-deep keyed by `(test_id, seed_idx)` so the GUI's Residual Overlay page (Page 6) can overlay all N seeds for a picked test. |
 | `HessianUncertainty` | class | Gauss-Newton SE + covariance + correlation + `m` identifiability flag |
 | `UncertaintyResult` | TypedDict | Shape of `HessianUncertainty.compute()` return; same keys present in both success and failure paths |
 | `SurfaceGenerator` | class | Five constitutive-surface CSV writers (four grid-based + one trajectory-based) |

@@ -107,6 +107,7 @@ class ModelAssessorPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
+        """Build the left model-browser + summary + table pane + right 3-tab plot pane."""
         layout = self._create_base_layout()
 
         # Horizontal split mirrors Pages 2 and 4: information + controls

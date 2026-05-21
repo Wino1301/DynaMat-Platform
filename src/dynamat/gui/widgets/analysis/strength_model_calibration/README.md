@@ -90,5 +90,6 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 - `src/dynamat/models/calibration_io/README.md` — the cross-method writer package consumed at export.
 - `notebooks/JC-PINN/JC_PINN_Calibration.ipynb` / `JC_Simplified_Fit.ipynb` — the notebook precedent the GUI mirrors.
 - `memory/project_strength_model_calibration_plan.md` — pass plan + per-commit status table.
-- `memory/project_calibration_wizard_evaluation_pages.md` — build log for the eight new evaluation pages (5-12) plus the page-by-page TODO list (§8.2 SHPB solver, ensemble-aware Model Browser, top/bottom CCC highlight on Page 6, etc).
+- `src/dynamat/gui/widgets/analysis/strength_model_calibration/widgets/README.md` — shared model-browser widget used by Pages 4 / 5 / 7 / 9 / 10 / 11 on ensemble runs.
+- `memory/project_calibration_wizard_evaluation_pages.md` — build log for the eight new evaluation pages (5-12) plus the page-by-page TODO list (§8.2 SHPB solver, top/bottom CCC highlight on Page 6, etc).  The ensemble-aware Model Browser landed 2026-05-21.
 - `memory/feedback_calibration_wizard_patterns.md` — durable page-architecture conventions distilled from the 2026-05-15 → 2026-05-16 session (table-plot pair, sort toggle, white selection labels, network-device idiom, ensemble median-seed fallback, compute-button gating).

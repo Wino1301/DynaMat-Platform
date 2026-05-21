@@ -141,6 +141,7 @@ class EvaluationPage(BaseWizardPage):
         self._epoch_metrics_cache: dict[tuple[str, int], dict] = {}
 
     def _setup_ui(self) -> None:
+        """Build the left summary pane + right 7-tab diagnostic pane."""
         layout = self._create_base_layout()
 
         # Horizontal split: parameter card + assessment tables + action
@@ -846,6 +847,7 @@ class EvaluationPage(BaseWizardPage):
             self._plot_jc_trajectories_single(plot)
 
     def _plot_jc_trajectories_single(self, plot) -> None:
+        """Single-network render — one normalised trace per JC param."""
         cols = self._read_epoch_metrics()
         if cols is None or "epoch" not in cols:
             return
@@ -903,6 +905,7 @@ class EvaluationPage(BaseWizardPage):
             logger.warning("Failed to plot ensemble JC trajectories: %s", e)
 
     def _finalise_jc_trajectories_plot(self, plot) -> None:
+        """Shared axis decoration for both single + ensemble JC trajectory plots."""
         self._add_phase_reference_lines(plot)
         plot.set_xlabel("Epoch")
         plot.set_ylabel("Parameter / median (normalised)")
@@ -939,6 +942,7 @@ class EvaluationPage(BaseWizardPage):
             self._plot_rmse_tracking_single(plot)
 
     def _plot_rmse_tracking_single(self, plot) -> None:
+        """Single-network render — one trace per RMSE component on linear y."""
         cols = self._read_epoch_metrics()
         if cols is None or "epoch" not in cols:
             return
@@ -1007,6 +1011,7 @@ class EvaluationPage(BaseWizardPage):
             logger.warning("Failed to plot ensemble RMSE tracking: %s", e)
 
     def _finalise_rmse_plot(self, plot) -> None:
+        """Shared axis decoration for both single + ensemble RMSE plots."""
         self._add_phase_reference_lines(plot)
         plot.set_xlabel("Epoch")
         plot.set_ylabel("RMSE (MPa)")
@@ -1057,6 +1062,7 @@ class EvaluationPage(BaseWizardPage):
         self._finalise_param_position_plot(plot)
 
     def _param_position_single_traces(self) -> list[SignalSpec] | None:
+        """Build the 5 σ(δ) traces for the single-network render path."""
         cols = self._read_epoch_metrics()
         if cols is None or "epoch" not in cols:
             return None
