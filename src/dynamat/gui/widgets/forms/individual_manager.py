@@ -415,6 +415,13 @@ class IndividualManagerWidget(QWidget):
         """
         group = QGroupBox("RDF Metadata")
         form = QFormLayout(group)
+        # Force the form to keep label and field on the same row even when
+        # the field is tall (e.g. the comment cell).  Default policy on
+        # Windows is WrapLongRows, which pushes "Comment:" onto its own line
+        # above the text area.  Top-align labels so a short label next to a
+        # tall cell anchors at the top instead of floating mid-cell.
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
 
         # Label row: line edit + lang combo, packed into a horizontal cell.
         label_row = QWidget()
