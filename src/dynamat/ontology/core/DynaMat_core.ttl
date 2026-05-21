@@ -711,6 +711,12 @@ dyn:Structure rdf:type owl:Class ;
               rdfs:comment "Internal structure type of a specimen"@en ;
               rdfs:label "Structure"@en .
 
+###  https://dynamat.utep.edu/ontology#MonolithicStructure
+dyn:MonolithicStructure rdf:type owl:Class ;
+                         rdfs:subClassOf dyn:Structure ;
+                         rdfs:comment "Marker subclass for monolithic (no internal geometry) structure individuals. Lets GUI filter constraints exclude the Monolithic option from dropdowns when the chosen material implies a structural design (e.g. composite materials — see gui:specimen_c021)."@en ;
+                         rdfs:label "Monolithic Structure"@en .
+
 ###  https://dynamat.utep.edu/ontology#LatticeType
 dyn:LatticeType rdf:type owl:Class ;
                 rdfs:subClassOf dyn:Entity ;

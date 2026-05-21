@@ -743,12 +743,21 @@ class DependencyManager:
         """
         Return whether inverse ops should fire when the condition fails.
 
-        Inverse operations only apply for constraints that manage
-        visibility in one direction (XOR of ``show_fields`` and
-        ``hide_fields``).  Constraints with both directions are
-        "complete" — they explicitly define the visibility state on
-        both branches — so inversion is suppressed to avoid conflicts
-        on mutually exclusive constraints (e.g. shape selection).
+        Two cases qualify:
+
+        1. Visibility constraints that manage exactly one direction
+           (XOR of ``show_fields`` and ``hide_fields``).  Constraints
+           with both directions are "complete" — they explicitly
+           define the visibility state on both branches — so
+           inversion is suppressed to avoid conflicts on mutually
+           exclusive constraints (e.g. shape selection).
+        2. Filter constraints (``gui:applyToFields`` +
+           ``gui:excludeClass`` / ``gui:filterByClass``).  Without an
+           inverse, a filter applied once would persist forever — e.g.
+           dropping Monolithic from the Structure dropdown when
+           Composite is picked, then never restoring it when the
+           material switches back to a non-composite.  The inverse
+           repopulates the combo unfiltered.
 
         Parameters
         ----------
@@ -758,9 +767,12 @@ class DependencyManager:
         Returns
         -------
         bool
-            ``True`` when the constraint manages exactly one of show /
-            hide fields.
+            ``True`` when the constraint has a single-direction
+            visibility op or a filter op.
         """
+        if constraint.has_filter_op():
+            return True
+
         if not constraint.has_visibility_ops():
             return False
 
@@ -773,10 +785,16 @@ class DependencyManager:
 
     def _apply_inverse_operations(self, constraint: Constraint) -> list[str]:
         """
-        Apply inverse visibility operations when condition is not met.
+        Apply inverse operations when condition is not met.
 
-        Calculations and generations have no meaningful inverse and are
-        skipped — only show ↔ hide is swapped.
+        Two inverses are supported:
+
+        - **Visibility**: ``show`` ↔ ``hide`` (calculations and
+          generations have no meaningful inverse and are skipped).
+        - **Filter**: re-populate the ``apply_to_fields`` combos
+          unfiltered (no ``exclude_classes`` / ``filter_by_classes``),
+          so filters don't persist after their trigger condition
+          becomes false.
 
         Parameters
         ----------
@@ -786,11 +804,12 @@ class DependencyManager:
         Returns
         -------
         list of str
-            ``['visibility_inverse']`` when an inverse ran, else ``[]``.
+            Operation labels that ran (``visibility_inverse`` and/or
+            ``filter_inverse``); empty when nothing applied.
         """
         operations_performed = []
 
-        # Only invert visibility operations
+        # Invert visibility operations
         if constraint.has_visibility_ops():
             if constraint.show_fields:
                 self._action_hide_fields(constraint.show_fields)
@@ -798,7 +817,59 @@ class DependencyManager:
                 self._action_show_fields(constraint.hide_fields)
             operations_performed.append("visibility_inverse")
 
+        # Invert filter operations — repopulate combos without filters
+        if constraint.has_filter_op():
+            self._action_clear_filter(constraint)
+            operations_performed.append("filter_inverse")
+
         return operations_performed
+
+    def _action_clear_filter(self, constraint: Constraint) -> None:
+        """
+        Restore unfiltered combo population for the constraint's
+        ``apply_to_fields``.
+
+        Counterpart to :meth:`_action_filter`.  Called from
+        :meth:`_apply_inverse_operations` when the constraint's
+        condition no longer holds — e.g. the user switched from a
+        Composite material back to a monolithic material, so the
+        Structure dropdown must regain the Monolithic option.
+
+        Parameters
+        ----------
+        constraint : Constraint
+            Filter constraint whose ``apply_to_fields`` combos should
+            be repopulated from their full range class.
+        """
+        try:
+            target_fields = constraint.apply_to_fields if constraint.apply_to_fields is not None else []
+
+            for field_uri in target_fields:
+                widget_info = self.active_form.form_fields.get(field_uri)
+                if not widget_info:
+                    continue
+
+                widget = widget_info.widget
+                if not isinstance(widget, QComboBox):
+                    continue
+
+                prop_metadata = widget_info.property_metadata
+                if not prop_metadata or not hasattr(prop_metadata, 'range_class'):
+                    continue
+
+                self._repopulate_combo_with_filter(
+                    widget=widget,
+                    range_class=prop_metadata.range_class,
+                    exclude_classes=None,
+                    filter_by_classes=None,
+                    is_required=prop_metadata.is_required,
+                )
+
+                self.logger.info(f"Cleared filter on {field_uri}")
+
+        except Exception as e:
+            self.logger.error(f"Clear-filter operation failed: {e}", exc_info=True)
+            self._record_error(constraint.uri, str(e))
 
     def _action_show_fields(self, field_uris: list[str]) -> None:
         """Show every field whose URI is in *field_uris*."""

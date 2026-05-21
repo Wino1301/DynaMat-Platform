@@ -681,7 +681,17 @@ class FormDataHandler:
 
         Accepts a single item or a list of items.  Each target is
         matched against item userData first, then display text.
+
+        Unknown URIs (values whose object lives in a sibling TTL
+        rather than the catalog individuals graph — e.g.
+        ``dyn:hasSHPBCompressionTest`` test instances or
+        ``dyn:hasModel`` FEA model bundles) are injected as new list
+        items so they still render.  Without this fallback the load
+        path silently drops the value because the widget was
+        populated against an empty class catalog.
         """
+        from PyQt6.QtWidgets import QListWidgetItem
+
         widget.clearSelection()
 
         if not isinstance(value, list):
@@ -694,13 +704,23 @@ class FormDataHandler:
 
         success = False
         for val in values:
+            val_str = str(val)
+            matched = False
             for i in range(widget.count()):
                 item = widget.item(i)
                 item_data = item.data(Qt.ItemDataRole.UserRole)
-                if item_data == val or item.text() == str(val):
+                if item_data == val or str(item_data) == val_str or item.text() == val_str:
                     item.setSelected(True)
+                    matched = True
                     success = True
                     break
+            if not matched and val_str:
+                label = val_str.rsplit('#', 1)[-1].rsplit('/', 1)[-1] or val_str
+                new_item = QListWidgetItem(label)
+                new_item.setData(Qt.ItemDataRole.UserRole, val_str)
+                new_item.setSelected(True)
+                widget.addItem(new_item)
+                success = True
 
         return success
 

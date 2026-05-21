@@ -388,3 +388,19 @@ gui:specimen_c019 a gui:Constraint ;
 # specimen_model_class.ttl.
 #================================================================
 
+#================================================================
+# 7.1 Hide Monolithic Structure for Composite Materials
+#================================================================
+
+gui:specimen_c021 a gui:Constraint ;
+    rdfs:label "Hide Monolithic option for composite materials" ;
+    rdfs:comment "When the selected material is of class dyn:Composite, the Structure dropdown must not offer the Monolithic option — composite materials always come with a structural design. Implemented by excluding dyn:MonolithicStructure (the marker subclass tagged onto dyn:MonolithicMaterial) from the hasStructure picker." ;
+    dc:created "2026-05-20"^^xsd:date ;
+    gui:forClass dyn:Specimen ;
+    gui:triggers dyn:hasMaterial ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue dyn:Composite ;
+    gui:applyToFields (dyn:hasStructure) ;
+    gui:excludeClass dyn:MonolithicStructure ;
+    gui:priority 5 .
+

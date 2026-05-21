@@ -84,7 +84,7 @@ dyn:hasCompositePhaseDescription rdf:type owl:ObjectProperty, owl:FunctionalProp
     gui:hasDisplayName "Phase Description" ;
     gui:hasFormGroup "MaterialProperties" ;
     gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 1 ;
+    gui:hasDisplayOrder 3 ;
     rdfs:comment "Reference to composite phase configuration defining materials and volume fractions"@en .
 
 #################################################################
@@ -587,7 +587,13 @@ dyn:hasStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
     rdfs:range dyn:Structure ;
     rdfs:label "Structure"@en ;
-    rdfs:comment "Structural classifier of the specimen (Monolithic / Lattice / Foam / Graded). Retained for SPARQL filtering by the SHPB specimen loader; no longer rendered on the Specimen form — the geometry/topology details live on dyn:GeometryDesign reached through dyn:hasModel → dyn:SpecimenModel → prov:used."@en .
+    gui:hasDisplayName "Structure" ;
+    gui:hasFormGroup "MaterialProperties" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 2 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" ;
+    rdfs:comment "Structural classifier of the specimen (Monolithic / Lattice). Composite materials always come with a structural design — the GUI constraint gui:specimen_c021 hides the Monolithic option from the dropdown when the selected material is of class dyn:Composite. Geometry / topology details live on dyn:GeometryDesign reached through dyn:hasModel → dyn:SpecimenModel → prov:used."@en .
 
 dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range dyn:LatticeType ;

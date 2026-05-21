@@ -61,7 +61,7 @@ dyn:CubicShape rdf:type owl:NamedIndividual, dyn:Shape ;
 #    Structure Types
 #################################################################
 
-dyn:MonolithicMaterial rdf:type owl:NamedIndividual, dyn:Structure ;
+dyn:MonolithicMaterial rdf:type owl:NamedIndividual, dyn:Structure, dyn:MonolithicStructure ;
     rdfs:label "Monolithic Material"@en ;
     dyn:hasName "Monolithic"@en ;
     dyn:hasDescription "Homogeneous monolithic material structure without internal features"@en .

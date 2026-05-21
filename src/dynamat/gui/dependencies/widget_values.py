@@ -169,6 +169,24 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
             return
         value_list = value if isinstance(value, list) else [value]
         value_strs = [str(v) for v in value_list]
+        existing_uris = {
+            str(widget.item(i).data(Qt.ItemDataRole.UserRole))
+            for i in range(widget.count())
+            if widget.item(i).data(Qt.ItemDataRole.UserRole)
+        }
+        # Inject incoming URIs that aren't pre-populated (e.g. SHPB
+        # tests + FEA models that live in sibling TTL files rather
+        # than the catalog individuals graph).  Without this, the
+        # value silently fails to render because the widget has no
+        # matching item.
+        from PyQt6.QtWidgets import QListWidgetItem
+        for uri in value_strs:
+            if uri and uri not in existing_uris:
+                label = uri.rsplit('#', 1)[-1].rsplit('/', 1)[-1] or uri
+                new_item = QListWidgetItem(label)
+                new_item.setData(Qt.ItemDataRole.UserRole, uri)
+                widget.addItem(new_item)
+                existing_uris.add(uri)
         for i in range(widget.count()):
             item = widget.item(i)
             item_uri = item.data(Qt.ItemDataRole.UserRole)
