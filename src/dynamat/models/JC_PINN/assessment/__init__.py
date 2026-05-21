@@ -61,11 +61,19 @@ Public API
 - :class:`ModelAssessor`
 - :class:`TestMetrics`
 - :class:`AssessmentResult`
+- :class:`EnsembleAssessor`
+- :class:`EnsembleTestMetrics`
+- :class:`EnsembleAssessmentResult`
 - :class:`HessianUncertainty`
 - :class:`UncertaintyResult`
 - :class:`SurfaceGenerator`
 """
 
+from .ensemble_assessor import (
+    EnsembleAssessmentResult,
+    EnsembleAssessor,
+    EnsembleTestMetrics,
+)
 from .model_assessor import AssessmentResult, ModelAssessor, TestMetrics
 from .surfaces import SurfaceGenerator
 from .uncertainty import HessianUncertainty, UncertaintyResult
@@ -74,6 +82,9 @@ __all__ = [
     "ModelAssessor",
     "TestMetrics",
     "AssessmentResult",
+    "EnsembleAssessor",
+    "EnsembleTestMetrics",
+    "EnsembleAssessmentResult",
     "HessianUncertainty",
     "UncertaintyResult",
     "SurfaceGenerator",
