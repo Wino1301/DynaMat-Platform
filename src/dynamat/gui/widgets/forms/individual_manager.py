@@ -232,9 +232,10 @@ class IndividualManagerWidget(QWidget):
         preview_layout.addWidget(self.preview_edit)
         self.content_splitter.addWidget(self.preview_frame)
 
-        # Start with the preview pane collapsed; user expands by dragging or
-        # clicking Preview TTL (which un-collapses if needed).
-        self.content_splitter.setSizes([1, 0])
+        # Preview pane visible at launch with a 60/40 form/preview split so
+        # the user sees it waiting on the Preview TTL trigger.  Right side
+        # is collapsible by drag; left is not.
+        self.content_splitter.setSizes([600, 400])
         self.content_splitter.setCollapsible(0, False)
         self.content_splitter.setCollapsible(1, True)
         layout.addWidget(self.content_splitter, 1)
@@ -426,19 +427,28 @@ class IndividualManagerWidget(QWidget):
         label_row_layout.addWidget(self.label_lang_combo)
         form.addRow("Label (rdfs:label):", label_row)
 
-        # Comment row: multi-line edit + lang combo.  Comment edit sits
-        # above the lang combo so the lang stays one row to the right of
-        # the start of the text.
-        comment_row = QWidget()
-        comment_row_layout = QHBoxLayout(comment_row)
-        comment_row_layout.setContentsMargins(0, 0, 0, 0)
+        # Comment row: small right-aligned language combo on top, full-width
+        # multi-line text edit below.  Avoids the awkward arrangement of a
+        # tiny combo floating next to a tall text area.
+        comment_cell = QWidget()
+        comment_cell_layout = QVBoxLayout(comment_cell)
+        comment_cell_layout.setContentsMargins(0, 0, 0, 0)
+        comment_cell_layout.setSpacing(2)
+
+        lang_strip = QHBoxLayout()
+        lang_strip.setContentsMargins(0, 0, 0, 0)
+        lang_strip.addStretch(1)
+        lang_strip.addWidget(QLabel("Language:"))
+        self.comment_lang_combo = self._make_language_combo()
+        lang_strip.addWidget(self.comment_lang_combo)
+        comment_cell_layout.addLayout(lang_strip)
+
         self.comment_edit = QPlainTextEdit()
         self.comment_edit.setPlaceholderText("Optional long-form description")
         self.comment_edit.setFixedHeight(70)
-        self.comment_lang_combo = self._make_language_combo()
-        comment_row_layout.addWidget(self.comment_edit, 1)
-        comment_row_layout.addWidget(self.comment_lang_combo, 0, Qt.AlignmentFlag.AlignTop)
-        form.addRow("Comment (rdfs:comment):", comment_row)
+        comment_cell_layout.addWidget(self.comment_edit)
+
+        form.addRow("Comment (rdfs:comment):", comment_cell)
 
         return group
 
