@@ -446,3 +446,50 @@ class TestLoadFullInstanceData:
         assert bounds["lower_bound"] == pytest.approx(1.0)
         assert bounds["upper_bound"] == pytest.approx(5.0)
         assert "KiloGM" in bounds["unit"]
+
+    def test_repeated_predicates_collected_into_list(
+        self, query_builder, tmp_path,
+    ):
+        """Multi-valued object properties (e.g. multiple
+        ``dyn:hasManufacturingMethod`` or several
+        ``dyn:hasSHPBCompressionTest`` links on one specimen) must
+        round-trip as a list, not be truncated to the last seen value."""
+        spec_root = tmp_path / "specimens"
+        folder = spec_root / "SPN-MULTI"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / "SPN-MULTI_specimen.ttl"
+        ttl = dedent("""\
+            @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+            @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+
+            dyn:SPN-MULTI rdf:type dyn:Specimen ;
+                dyn:hasSpecimenID "SPN-MULTI" ;
+                dyn:hasManufacturingMethod dyn:3DPrinting, dyn:Machining ;
+                dyn:hasSHPBCompressionTest dyn:Test_A, dyn:Test_B, dyn:Test_C .
+            """)
+        path.write_text(ttl)
+        query_builder.scan_and_index(spec_root, SPECIMEN_CLASS)
+        data = query_builder.load_full_instance_data(
+            "https://dynamat.utep.edu/ontology#SPN-MULTI"
+        )
+
+        mfg_uri = "https://dynamat.utep.edu/ontology#hasManufacturingMethod"
+        methods = data[mfg_uri]
+        assert isinstance(methods, list)
+        assert set(methods) == {
+            "https://dynamat.utep.edu/ontology#3DPrinting",
+            "https://dynamat.utep.edu/ontology#Machining",
+        }
+
+        tests_uri = "https://dynamat.utep.edu/ontology#hasSHPBCompressionTest"
+        tests = data[tests_uri]
+        assert isinstance(tests, list)
+        assert set(tests) == {
+            "https://dynamat.utep.edu/ontology#Test_A",
+            "https://dynamat.utep.edu/ontology#Test_B",
+            "https://dynamat.utep.edu/ontology#Test_C",
+        }
+
+        # Singletons remain scalar (back-compat).
+        id_uri = "https://dynamat.utep.edu/ontology#hasSpecimenID"
+        assert data[id_uri] == "SPN-MULTI"

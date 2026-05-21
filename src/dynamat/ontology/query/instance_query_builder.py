@@ -646,6 +646,14 @@ class InstanceQueryBuilder:
         ``qudt:QuantityValue`` BNodes as :class:`QuantityValueDict`,
         bounds BNodes as their ``'bounds_quantity_value'`` dict form.
 
+        Repeated predicates (multi-valued object properties such as
+        ``dyn:hasManufacturingMethod`` or ``dyn:hasSHPBCompressionTest``
+        on a Specimen, ``dyn:hasModel`` for FEA sweeps) are collected
+        into a list; arity-1 predicates are unwrapped to scalars to
+        preserve the historical scalar shape consumed by form widgets
+        and downstream code.  The writer's ``add_value_to_graph``
+        accepts both shapes.
+
         Parameters
         ----------
         instance_uri : str
@@ -654,9 +662,12 @@ class InstanceQueryBuilder:
         Returns
         -------
         dict
-            Property URI → value.  Empty dict if the file is missing,
-            unreadable, or the instance is not in the index.
+            Property URI → value (scalar for arity 1, list for arity ≥ 2).
+            Empty dict if the file is missing, unreadable, or the
+            instance is not in the index.
         """
+        from collections import defaultdict
+
         try:
             # Get file path from index
             file_path = self.get_instance_file_path(instance_uri)
@@ -669,22 +680,28 @@ class InstanceQueryBuilder:
             graph = Graph()
             graph.parse(file_path, format="turtle")
 
-            # Extract all properties
+            # Extract all properties, collecting repeated predicates
+            # into lists so multi-valued links survive.  Single-value
+            # predicates are unwrapped to scalars below.
             instance_ref = URIRef(instance_uri)
-            data: Dict[str, Any] = {}
+            raw: Dict[str, List[Any]] = defaultdict(list)
 
             for pred, obj in graph.predicate_objects(instance_ref):
                 pred_str = str(pred)
 
-                # Convert RDF value to Python value
                 if isinstance(obj, Literal):
-                    data[pred_str] = obj.toPython()
+                    raw[pred_str].append(obj.toPython())
                 elif isinstance(obj, URIRef):
-                    data[pred_str] = str(obj)
+                    raw[pred_str].append(str(obj))
                 elif isinstance(obj, BNode) and (obj, RDF.type, QUDT.QuantityValue) in graph:
-                    data[pred_str] = self._extract_quantity_value(graph, obj)
+                    raw[pred_str].append(self._extract_quantity_value(graph, obj))
                 elif isinstance(obj, BNode) and self._is_bounds_bnode(graph, obj):
-                    data[pred_str] = self._extract_bounds_quantity_value(graph, obj)
+                    raw[pred_str].append(self._extract_bounds_quantity_value(graph, obj))
+
+            data: Dict[str, Any] = {
+                pred: values[0] if len(values) == 1 else values
+                for pred, values in raw.items()
+            }
 
             self.logger.info(f"Loaded {len(data)} properties for {instance_uri}")
             return data
