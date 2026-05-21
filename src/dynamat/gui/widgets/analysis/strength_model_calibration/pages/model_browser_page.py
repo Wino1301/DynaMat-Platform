@@ -1,53 +1,65 @@
-"""Model Browser Page — per-model table linked to checkpoint progression plots.
+"""Model Evolution Page — checkpoint progression for a selected model.
 
 Role
 ----
-Page 7 of the JC-PINN Calibration Wizard.  Acts as the gateway into
-per-model analysis: the left pane lists one row per trained model
-(1 row for a single-run :class:`TrainingResult`, N rows for an
-:class:`EnsembleResult.seed_results`) carrying model label + the five
-JC parameters + the three assessment-summary medians.  Selecting a row
-scopes the right pane — a test selector, a JC-params-by-checkpoint
-strip, and four tabbed σ_obs / σ_NN / σ_JC overlays — to that
-specific model's training artefacts.
+Page 7 of the JC-PINN Calibration Wizard.  Originally a per-model
+browsing table; now the dedicated **checkpoint-progression** view for
+a single picked model.  The model-picking responsibility moved out
+into the shared :class:`ModelBrowserWidget` (now embedded on the left
+panel for ensemble runs; omitted on single-seed runs since there's
+only one model to look at).  The right pane keeps its unique
+contribution: four side-by-side σ_obs / σ_NN / σ_JC overlays — one
+per training checkpoint (Phase 1 end → Phase 2 mid → Phase 3 start →
+Final) — letting the user see how the model converged across the
+PINN curriculum.
 
-For now the workflow is tuned for single runs; ensembles use the same
-table (one row per seed) but the cross-model fit-quality view that
-used to live on this page has been deferred to a future multi-model
-analysis page.  Top / bottom CCC seeds remain tinted green / red so
-the user can still pick a "best" or "worst" seed to drill into.
+Layout — two halves of the same idiom that's used across pages 4-11:
 
-The four checkpoint overlay tabs mirror notebook cell ``10`` of
-``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb`` and reuse
-:func:`dynamat.gui.widgets.plotting.plot_residual_overlay_arrays` —
-the same primitive Page 6 uses for the CSV-driven single-test view,
-here driven by arrays produced at plot time from each loaded
-checkpoint.
+- **Left**: model-browser widget (ensemble only) + test selector +
+  Compute button + JC-params-by-checkpoint strip.
+- **Right**: four-tab checkpoint overlay pane.
+
+Model selection semantics:
+
+- **Single-seed run**: no model-browser widget; checkpoints come from
+  ``state.output_dir`` directly.
+- **Ensemble + seed row selected**: checkpoints from the seed's
+  per-seed ``output_dir``.
+- **Ensemble + Ensemble (median) row selected**: checkpoints from
+  the median seed's ``output_dir`` (since the "ensemble" doesn't
+  have a single checkpoint trajectory — the median seed is the
+  canonical representative per :func:`aggregate_jc_params`'s
+  median-seed selection rule).
 
 Ontology Terms
 --------------
 None directly read or written.  Inputs come from in-memory
-dataclasses (:class:`TrainingResult` / :class:`SeedResult`) plus the
-four ``.pt`` checkpoints written alongside each run's metric CSVs.
+dataclasses (:class:`TrainingResult` / :class:`EnsembleResult`) plus
+the four ``.pt`` checkpoint files alongside each run's metric CSVs.
 
 Related Modules
 ---------------
-- :mod:`.model_assessor_page` — Page 5; cohort-wide / median-seed
-  view of the three fit-quality plots this page used to embed.
-- :mod:`.residual_overlay_page` — Page 6; same table-plot pattern,
-  per-test instead of per-model.
+- :mod:`..widgets.model_browser_widget` — shared per-model table the
+  left pane embeds for ensemble runs.  Emits ``model_selected``;
+  this page connects it to :meth:`_on_model_selected` so a row click
+  resets the right pane back to a "needs Compute" state.
+- :mod:`.model_assessor_page` — Page 5; cohort-wide / per-seed fit-
+  quality view.  Uses the same shared model browser.
+- :mod:`.residual_overlay_page` — Page 6; per-test view (no model
+  browser).
 - :mod:`dynamat.models.JC_PINN.forward.checkpoint` —
   :func:`load_constitutive_model` reconstructs each checkpoint's
   :class:`SeparableNetwork` + :class:`JCParameterLayer`.
 - :mod:`dynamat.models.JC_PINN.ensemble.runner` —
-  :class:`EnsembleResult` + :class:`SeedResult` carry the per-seed
-  data the table iterates.
+  :class:`EnsembleResult.seed_results` carries the per-seed
+  ``output_dir`` fields the active-seed resolver indexes into.
 - :mod:`dynamat.gui.widgets.plotting.residual_overlay` — shared
   rendering primitive for the four checkpoint overlays.
 
 Public API
 ----------
-- :class:`ModelBrowserPage`
+- :class:`ModelBrowserPage` — class name kept for wizard-registration
+  + import stability; the user-facing title is "Model Evolution".
 """
 
 from __future__ import annotations
@@ -57,35 +69,18 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFormLayout, QHBoxLayout, QLabel,
-    QPushButton, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSplitter,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import plot_residual_overlay_arrays
+from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
+from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)
 
-
-#: Column ordering for the per-model table.  Each entry is
-#: ``(header, key)`` where ``key`` is a dotted accessor consumed by
-#: :meth:`ModelBrowserPage._extract_cell`.  Matches the Page 4 +
-#: Page 5 vocabulary: five JC parameters then the three assessment
-#: medians the user already recognises from the summary headers.
-TABLE_COLUMNS: tuple[tuple[str, str], ...] = (
-    ("Model",          "label"),
-    ("A (MPa)",        "jc_params.A"),
-    ("B (MPa)",        "jc_params.B"),
-    ("n",              "jc_params.n"),
-    ("C",              "jc_params.C"),
-    ("m",              "jc_params.m"),
-    ("RMSE median",    "summary.RMSE_median"),
-    ("CCC median",     "summary.CCC_median"),
-    ("Adequacy med.",  "summary.adequacy_ratio_median"),
-)
 
 #: (display label, checkpoint filename) for the four progression
 #: panels.  Order matters — left-to-right tab order reflects training
@@ -100,14 +95,15 @@ CHECKPOINT_STAGES: tuple[tuple[str, str], ...] = (
 
 
 class ModelBrowserPage(BaseWizardPage):
-    """Per-model table linked to a four-checkpoint progression view.
+    """Checkpoint-progression view scoped to a selected model.
 
     Parameters
     ----------
     state : CalibrationState
         Shared wizard state.  Reads ``state.training_result`` to
-        enumerate models (single-run → one model, ensemble → one per
-        seed), ``state.dataset.tests`` for the test combobox, and
+        resolve the active seed, ``state.selected_model_id`` to
+        respect the model browser's selection, ``state.dataset.tests``
+        for the test combobox, and
         ``state.dataset.elastic_modulus`` for the σ = min(E·ε,
         σ_model) elastic cap applied to predictions.
     ontology_manager, qudt_manager, parent
@@ -115,8 +111,12 @@ class ModelBrowserPage(BaseWizardPage):
 
     Attributes
     ----------
-    _table : QTableWidget
-        Model table.  Single-row selection scopes the right pane.
+    _browser : ModelBrowserWidget or None
+        Shared model selector — instantiated only when the state is
+        an ensemble run.  ``None`` on single-seed.
+    _browser_group : QGroupBox or None
+        Wrapper around the browser widget (provides the "Available
+        Models" header).  Hidden in single-seed mode.
     _test_combo : QComboBox
         Test selector — populated from ``state.dataset.tests``.
     _compute_btn : QPushButton
@@ -132,50 +132,52 @@ class ModelBrowserPage(BaseWizardPage):
     _param_labels : dict[str, QLabel]
         Per-stage label showing ``A / B / n / C / m`` for that
         checkpoint — populated alongside the plots.
-    _model_cache : list[dict]
-        Parallel to table rows.  Each dict carries ``label`` /
-        ``jc_params`` / ``summary`` / ``output_dir`` so the row
-        handler doesn't need to walk the result objects again.
     """
 
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
 
-        self.setTitle("Model Browser")
+        self.setTitle("Model Evolution")
         self.setSubTitle(
-            "Per-model summary + checkpoint progression — pick a "
-            "model, then a test, then Compute Predictions to render "
-            "the four training-stage overlays."
+            "Per-model checkpoint progression — pick a model "
+            "(ensemble runs only), then a test, then Compute "
+            "Predictions to render the four training-stage overlays."
         )
 
-        self._table: QTableWidget | None = None
+        self._browser: ModelBrowserWidget | None = None
+        self._browser_group: Any = None
         self._test_combo: QComboBox | None = None
         self._compute_btn: QPushButton | None = None
         self._tab_widget: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
         self._param_labels: dict[str, QLabel] = {}
-        self._model_cache: list[dict] = []
 
     # ------------------------------------------------------------------
     # Layout
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
-        """Build the left model-table pane + right four-checkpoint tab pane."""
+        """Build the left model-browser + test pane + right four-checkpoint tab pane."""
         layout = self._create_base_layout()
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter, stretch=1)
 
-        # ── Left pane: model table + test selection + compute + JC strip ──
+        # ── Left pane: model browser (ensemble only) + test selection + compute + JC strip ──
         left_pane = QWidget()
         lp = QVBoxLayout(left_pane)
         lp.setContentsMargins(0, 0, 0, 0)
 
-        table_group = self._create_group_box("Available Models")
-        tg = QVBoxLayout(table_group)
-        self._build_table(tg)
-        lp.addWidget(table_group, stretch=1)
+        # Model browser widget — instantiated unconditionally so it's
+        # available when the user navigates back with a fresh
+        # ensemble training result.  Its containing group box is
+        # hidden in single-seed mode (toggled in _on_page_ready).
+        self._browser_group = self._create_group_box("Available Models")
+        bg = QVBoxLayout(self._browser_group)
+        self._browser = ModelBrowserWidget(self.state)
+        self._browser.model_selected.connect(self._on_model_selected)
+        bg.addWidget(self._browser)
+        lp.addWidget(self._browser_group, stretch=1)
 
         selector_group = self._create_group_box("Test Selection")
         sg = QFormLayout(selector_group)
@@ -193,7 +195,9 @@ class ModelBrowserPage(BaseWizardPage):
         self._compute_btn.setToolTip(
             "Load the four training checkpoints for the selected "
             "model, run the network + JC layer on the selected test, "
-            "and render each progression panel."
+            "and render each progression panel.  Ensemble (median) "
+            "row uses the median seed's checkpoints as the canonical "
+            "ensemble representative."
         )
         self._compute_btn.clicked.connect(self._on_compute_predictions)
         btn_layout.addWidget(self._compute_btn)
@@ -225,63 +229,45 @@ class ModelBrowserPage(BaseWizardPage):
 
         splitter.addWidget(right_pane)
 
-        # 40 / 60 split — the left pane now carries the table plus
-        # the test-selection / compute / JC-params strip, so it
-        # needs more breathing room than the table-only version did.
+        # 40 / 60 split — the left pane carries the browser + test
+        # selection + compute + JC-params strip, so it needs more
+        # breathing room than the table-only version did.
         splitter.setStretchFactor(0, 40)
         splitter.setStretchFactor(1, 60)
         splitter.setSizes([460, 640])
 
         self._add_status_area()
 
-    def _build_table(self, layout: QVBoxLayout) -> None:
-        """Build the per-model table — single-row selection scopes the right pane.
-
-        Sorting is *off by default* and toggled around the populate
-        loop in :meth:`_fill_table` to dodge Qt's only-1-row-survives
-        bug when ``insertRow`` triggers a resort mid-insert.  Once
-        rows are in, sorting flips back on so the user can sort
-        interactively.
-        """
-        headers = [h for h, _ in TABLE_COLUMNS]
-        self._table = QTableWidget(0, len(headers))
-        self._table.setHorizontalHeaderLabels(headers)
-        self._table.horizontalHeader().setStretchLastSection(True)
-        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self._table.setSortingEnabled(False)
-        # currentCellChanged fires for row *and* column moves; the
-        # handler filters to row changes only.
-        self._table.currentCellChanged.connect(self._on_row_changed)
-        layout.addWidget(self._table)
-
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
     def _on_page_ready(self) -> None:
-        """Populate table + test combobox on every entry.
+        """Populate browser + test combobox + auto-select on every entry.
 
         The user may navigate back to earlier pages and return with a
-        fresh dataset / training run, so the table is repopulated
-        unconditionally.  Row 0 is auto-selected to give the user
-        something useful (a JC-params strip filled in for at least
-        one model) without an extra click; the four overlay plots
-        stay empty until Compute Predictions is clicked.
+        fresh dataset / training run, so the browser is repopulated
+        unconditionally.  Single-seed runs hide the browser group
+        (one model — nothing to pick).  Ensemble runs land on the
+        Ensemble (median) row by default (the browser's auto-select
+        rule); the right pane stays empty until the user clicks
+        Compute Predictions.
         """
         if not self.state.has_training_result():
             return
-        self._populate_from_state()
+        # Hide the browser entirely in single-seed mode — there's only
+        # one model to look at and the table would just be noise.
+        if self._browser_group is not None:
+            self._browser_group.setVisible(self.state.is_ensemble())
+        if self.state.is_ensemble() and self._browser is not None:
+            self._browser.populate()
         self._populate_test_combo()
-        if self._table.rowCount() > 0:
-            self._table.setCurrentCell(0, 0)
 
     def _populate_test_combo(self) -> None:
         """Refresh the test combobox while preserving the previous selection."""
-        if not self.state.dataset:
+        if not self.state.dataset or self._test_combo is None:
             return
-        prev = self._test_combo.currentText() if self._test_combo else ""
+        prev = self._test_combo.currentText()
         self._test_combo.blockSignals(True)
         self._test_combo.clear()
         for test in self.state.dataset.tests:
@@ -292,179 +278,90 @@ class ModelBrowserPage(BaseWizardPage):
         self._test_combo.blockSignals(False)
 
     # ------------------------------------------------------------------
-    # Population
+    # Active-seed resolver — single point that maps state.selected_model_id
+    # to the concrete (seed_index, output_dir, jc_params, label) bundle the
+    # rest of the page indexes against.
     # ------------------------------------------------------------------
 
-    def _populate_from_state(self) -> None:
-        """Build the model list from state and fill the table.
+    def _resolve_active_seed(self) -> dict | None:
+        """Translate the wizard's model selection to a concrete seed record.
 
-        Single-run paths emit one entry; ensemble paths emit one entry
-        per surviving seed.  Each model record carries the
-        ``output_dir`` so the checkpoint loader knows where to look —
-        for single runs that's ``state.output_dir``; for ensembles
-        each :class:`SeedResult` has its own ``output_dir``.
+        Returns
+        -------
+        dict or None
+            ``{"label", "jc_params", "output_dir", "seed_index"}``
+            for the seed the right pane should render.  ``None`` when
+            no training result is available.  Ensemble + Ensemble
+            (median) selection → median seed (canonical
+            representative); per-seed selection → that seed.  Single-
+            seed runs collapse to the lone TrainingResult.
         """
         result = self.state.training_result
-        models: list[dict] = []
+        if result is None:
+            return None
 
-        if hasattr(result, "seed_results"):
-            # EnsembleResult — iterate per-seed.
-            for sr in result.seed_results:
-                tr = getattr(sr, "training_result", None)
-                models.append({
-                    "label": getattr(sr, "label", f"seed_{sr.seed_index}"),
-                    "jc_params": getattr(tr, "jc_params", {}) or {},
-                    "summary": (getattr(sr, "assessment", {}) or {}).get("summary", {}),
-                    "output_dir": Path(sr.output_dir) if getattr(sr, "output_dir", None) else None,
-                })
-        elif result is not None:
-            # Single TrainingResult — collapse to one row.  The
-            # cohort-wide assessment lives on state for single-run
-            # pipelines; output_dir lives on state too.
-            assessment = self.state.assessment or {}
-            models.append({
-                "label": "single_run",
-                "jc_params": getattr(result, "jc_params", {}) or {},
-                "summary": assessment.get("summary", {}),
-                "output_dir": Path(self.state.output_dir) if self.state.output_dir else None,
-            })
+        if self.state.is_ensemble():
+            seed_results = getattr(result, "seed_results", []) or []
+            if not seed_results:
+                return None
+            sel = self.state.selected_model_id
+            if sel == SELECTED_MODEL_ENSEMBLE or sel is None:
+                # Ensemble row → median seed.  This is the
+                # IQR-weighted-L1-nearest seed to the per-param median,
+                # already computed by EnsembleRunner._aggregate.
+                seed_idx = getattr(result, "median_seed_index", 0)
+            elif isinstance(sel, int) and 0 <= sel < len(seed_results):
+                seed_idx = sel
+            else:
+                seed_idx = getattr(result, "median_seed_index", 0)
+            sr = seed_results[seed_idx]
+            tr = getattr(sr, "training_result", None)
+            return {
+                "label": getattr(sr, "label", f"seed_{seed_idx + 1:02d}"),
+                "jc_params": getattr(tr, "jc_params", {}) or {},
+                "output_dir": Path(sr.output_dir) if getattr(sr, "output_dir", None) else None,
+                "seed_index": seed_idx,
+            }
 
-        self._model_cache = models
-        self._fill_table(models)
-
-    def _fill_table(self, models: list[dict]) -> None:
-        """Write the model dicts into the table widget.
-
-        Sorting toggled off during the insert loop to avoid the
-        only-1-row-survives bug noted in :meth:`_build_table`.  Once
-        rows are in, top / bottom CCC rows are tinted green / red so
-        the user can spot best- and worst-performing seeds at a
-        glance without sorting the table manually.
-        """
-        self._table.setSortingEnabled(False)
-        self._table.setRowCount(0)
-        for model in models:
-            row = self._table.rowCount()
-            self._table.insertRow(row)
-            for col, (_, key) in enumerate(TABLE_COLUMNS):
-                self._table.setItem(
-                    row, col, QTableWidgetItem(self._extract_cell(model, key)),
-                )
-        self._apply_ccc_highlights(models)
-        self._table.resizeColumnsToContents()
-        self._table.setSortingEnabled(True)
-
-    def _apply_ccc_highlights(self, models: list[dict]) -> None:
-        """Tint top / bottom CCC rows green / red for fast visual scan.
-
-        Skipped entirely when only one model is in play (single-run
-        view, or an early-aborted ensemble) since highlighting a
-        single row carries no comparative information.  For larger
-        ensembles ``k = max(1, min(3, N // 4))`` rows are tinted on
-        each end — a 12-seed run gets 3 green + 3 red, a 4-seed run
-        gets 1 each.
-        """
-        n = len(models)
-        if n < 2:
-            return
-
-        ranked = []
-        for idx, model in enumerate(models):
-            ccc = (model.get("summary") or {}).get("CCC_median")
-            if ccc is None:
-                continue
-            try:
-                ranked.append((idx, float(ccc)))
-            except (TypeError, ValueError):
-                continue
-        if len(ranked) < 2:
-            return
-
-        ranked.sort(key=lambda x: x[1])
-        k = max(1, min(3, n // 4 or 1))
-        worst = {idx for idx, _ in ranked[:k]}
-        best = {idx for idx, _ in ranked[-k:]}
-        # If best / worst overlap (very small ensemble) the green wins
-        # so the user still sees a "this is the top" signal.
-        worst -= best
-
-        green = QBrush(QColor(46, 125, 50, 80))   # subtle green tint
-        red = QBrush(QColor(198, 40, 40, 80))     # subtle red tint
-        for row in best:
-            for col in range(self._table.columnCount()):
-                item = self._table.item(row, col)
-                if item:
-                    item.setBackground(green)
-        for row in worst:
-            for col in range(self._table.columnCount()):
-                item = self._table.item(row, col)
-                if item:
-                    item.setBackground(red)
-
-    def _extract_cell(self, model: dict, key: str) -> str:
-        """Format one model attribute for table display.
-
-        Supports dotted paths (``jc_params.A`` / ``summary.RMSE_median``)
-        and applies a sensible default precision per known key.  Unknown
-        keys fall back to ``str(value)`` so adding new columns doesn't
-        require touching this routine.
-        """
-        head, _, tail = key.partition(".")
-        if tail:
-            container = model.get(head, {}) or {}
-            value = container.get(tail)
-        else:
-            value = model.get(head)
-
-        if value is None:
-            return "—"
-        if isinstance(value, str):
-            return value
-        try:
-            if key in ("jc_params.A", "jc_params.B", "summary.RMSE_median"):
-                return f"{value:.1f}"
-            if key in ("jc_params.n", "jc_params.m", "summary.adequacy_ratio_median"):
-                return f"{value:.3f}"
-            if key == "jc_params.C":
-                return f"{value:.4f}"
-            if key == "summary.CCC_median":
-                return f"{value:.4f}"
-            return f"{value:.3f}"
-        except (TypeError, ValueError):
-            return str(value)
+        # Single-seed run.
+        return {
+            "label": "single_run",
+            "jc_params": getattr(result, "jc_params", {}) or {},
+            "output_dir": Path(self.state.output_dir) if self.state.output_dir else None,
+            "seed_index": 0,
+        }
 
     # ------------------------------------------------------------------
-    # Row selection → reset the right pane to "needs compute"
+    # Model selection handler — wipe plots back to "needs compute"
     # ------------------------------------------------------------------
 
-    def _on_row_changed(
-        self,
-        current_row: int,
-        current_col: int,
-        previous_row: int,
-        previous_col: int,
-    ) -> None:
-        """Wipe the four plots + JC strip when the user picks a new model.
+    def _on_model_selected(self, model_id) -> None:
+        """Reset the right pane when the user picks a different model.
 
-        ``currentCellChanged`` fires for row *and* column moves;
-        ignore column-only moves.  Wiping (rather than auto-running
-        ``_on_compute_predictions``) keeps the heavy checkpoint-load
-        step behind an explicit click.
+        ``model_id`` is the widget's emission — either an int seed
+        index or the SELECTED_MODEL_ENSEMBLE string.  Wiping (rather
+        than auto-running ``_on_compute_predictions``) keeps the
+        heavy checkpoint-load step behind an explicit click.
         """
-        if current_row == previous_row:
-            return
-        if current_row < 0 or current_row >= len(self._model_cache):
-            return
         for plot in self._plots.values():
             if plot:
                 plot.clear()
                 plot.refresh()
         for label in self._param_labels.values():
             label.setText("—")
-        self.set_status(
-            f"Selected {self._model_cache[current_row].get('label', '?')} — "
-            "click Compute Predictions to render"
-        )
+        active = self._resolve_active_seed()
+        active_label = active.get("label", "?") if active else "?"
+        if model_id == SELECTED_MODEL_ENSEMBLE:
+            self.set_status(
+                f"Selected Ensemble (median) — uses {active_label} as "
+                "the canonical representative.  Click Compute "
+                "Predictions to render."
+            )
+        else:
+            self.set_status(
+                f"Selected {active_label} — click Compute Predictions "
+                "to render."
+            )
 
     # ------------------------------------------------------------------
     # Compute / render
@@ -474,7 +371,7 @@ class ModelBrowserPage(BaseWizardPage):
         """Load checkpoints + predict + render — one call per checkpoint.
 
         Walks :data:`CHECKPOINT_STAGES` in order, loading each
-        checkpoint from the active model's ``output_dir`` and
+        checkpoint from the active seed's ``output_dir`` and
         rendering the resulting σ_obs / σ_NN / σ_JC overlay into the
         matching tab.  Missing checkpoint files surface as a "not
         found" title on the corresponding tab; load / predict errors
@@ -487,19 +384,16 @@ class ModelBrowserPage(BaseWizardPage):
             self.show_warning("No Dataset", "Dataset not loaded.")
             return
 
-        row = self._table.currentRow() if self._table else -1
-        if row < 0 or row >= len(self._model_cache):
-            self.show_warning(
-                "No Model Selected", "Select a row in the model table first.",
-            )
+        active = self._resolve_active_seed()
+        if active is None:
+            self.show_warning("No Model", "Could not resolve a model to render.")
             return
-        model = self._model_cache[row]
-        artefact_dir = model.get("output_dir")
+        artefact_dir = active.get("output_dir")
         if artefact_dir is None or not Path(artefact_dir).exists():
             self.show_warning(
                 "No Artefacts",
                 f"Could not locate the artefact directory for "
-                f"{model.get('label', '?')}.",
+                f"{active.get('label', '?')}.",
             )
             return
 
@@ -579,7 +473,7 @@ class ModelBrowserPage(BaseWizardPage):
             except Exception as e:
                 logger.warning(
                     "Failed to render checkpoint %s for %s on %s: %s",
-                    filename, model.get("label", "?"), test.test_id, e,
+                    filename, active.get("label", "?"), test.test_id, e,
                 )
                 plot.clear()
                 plot.set_title(f"{label} — error: {e}")
@@ -587,7 +481,7 @@ class ModelBrowserPage(BaseWizardPage):
                 self._param_labels[filename].setText("(error)")
 
         self.set_status(
-            f"{model.get('label', '?')} · {test.test_id}: "
+            f"{active.get('label', '?')} · {test.test_id}: "
             f"rendered {rendered} / {len(CHECKPOINT_STAGES)} checkpoints"
         )
 
@@ -620,8 +514,8 @@ class ModelBrowserPage(BaseWizardPage):
 
     def _clear_display(self) -> None:
         """Reset every widget so a stale view doesn't linger after restart."""
-        if self._table:
-            self._table.setRowCount(0)
+        if self._browser is not None:
+            self._browser.clear()
         if self._test_combo:
             self._test_combo.clear()
         for plot in self._plots.values():
@@ -629,4 +523,3 @@ class ModelBrowserPage(BaseWizardPage):
                 plot.clear()
         for label in self._param_labels.values():
             label.setText("—")
-        self._model_cache = []
