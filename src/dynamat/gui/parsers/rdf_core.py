@@ -693,6 +693,81 @@ def create_quality_certificate(
 
 # ──────────────────── BNode Removal ───────────────────────────
 
+def rewrite_uri_fragments_in_ttl(
+    ttl_path: Path,
+    namespace: str,
+    fragment_map: dict[str, str],
+) -> None:
+    """Rewrite URI fragments inside a single TTL file in place.
+
+    Parses ``ttl_path`` with rdflib, walks every triple, and rebuilds
+    the graph with subjects / predicates / objects whose URI local
+    names start with any key in ``fragment_map`` substituted to use
+    the matching replacement prefix.  URIs outside ``namespace`` pass
+    through unchanged.  Re-serialises to the same path preserving
+    the original prefix bindings (so ``dyn:Foo`` stays prefixed
+    rather than expanding to its full form).
+
+    Why a graph rewrite instead of a text-level ``str.replace``: the
+    TTL serializer may have abbreviated full URIs to prefixed forms
+    in some triples and used full URIs in others (e.g. inside SHACL
+    blank nodes that bypass prefix expansion); both shapes resolve
+    to the same :class:`rdflib.URIRef` after parse, so a graph-level
+    rewrite catches both uniformly.
+
+    Parameters
+    ----------
+    ttl_path : Path
+        TTL file to mutate in place.
+    namespace : str
+        Full namespace URI to scope the rewrite (e.g.
+        ``str(NamespaceManager.DYN)`` →
+        ``"https://dynamat.utep.edu/ontology#"``).  Only URIs that
+        start with this string are candidates for rewriting; PROV /
+        QUDT / RDFS / other-namespace URIs pass through.
+    fragment_map : dict[str, str]
+        ``{old_prefix: new_prefix}`` substitutions on the local name
+        only.  A URI ``<namespace><old_prefix><tail>`` becomes
+        ``<namespace><new_prefix><tail>``.  First matching key wins;
+        order across keys is undefined (the iteration order of
+        ``dict.items()`` is insertion-order in CPython, but callers
+        shouldn't depend on it — keep keys disjoint).
+
+    Used by the calibration export pipeline to substitute placeholder
+    URI fragments (e.g. ``"_seed_<N>_"`` →
+    ``"JCPINN_<material>_<NNN>_"``) at finalize time.  The function
+    is generic and can be reused by any platform flow that needs to
+    rename or migrate URIs across a TTL — see
+    ``gui/widgets/.../calibration_writer.py::_finalize_ensemble_export``
+    for the primary call pattern.
+    """
+    g = Graph()
+    g.parse(str(ttl_path), format="turtle")
+
+    def _rewrite(node):
+        if not isinstance(node, URIRef):
+            return node
+        s = str(node)
+        if not s.startswith(namespace):
+            return node
+        local = s[len(namespace):]
+        for old_prefix, new_prefix in fragment_map.items():
+            if local.startswith(old_prefix):
+                new_local = new_prefix + local[len(old_prefix):]
+                return URIRef(namespace + new_local)
+        return node
+
+    new_graph = Graph()
+    # Preserve namespace bindings so the serialised output keeps the
+    # same prefix forms (``dyn:`` etc.) the original had.
+    for prefix, ns in g.namespaces():
+        new_graph.bind(prefix, ns, replace=True)
+    for s, p, o in g:
+        new_graph.add((_rewrite(s), _rewrite(p), _rewrite(o)))
+
+    new_graph.serialize(destination=str(ttl_path), format="turtle")
+
+
 def remove_bnode_tree(graph: Graph, bnode: BNode) -> None:
     """
     Remove *bnode* and any nested BNodes recursively from *graph*.

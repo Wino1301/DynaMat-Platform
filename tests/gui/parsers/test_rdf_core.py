@@ -449,6 +449,88 @@ class TestRemoveBnodeTree:
         assert len(list(graph.triples((sibling, None, None)))) == 1
 
 
+# ── rewrite_uri_fragments_in_ttl ──
+
+class TestRewriteUriFragmentsInTtl:
+    """Generic URI-fragment rewrite for in-place TTL migration / rename flows."""
+
+    _DYN_NS = "https://dynamat.utep.edu/ontology#"
+
+    @staticmethod
+    def _write_ttl(path: Path, body: str) -> None:
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "\n" + body,
+            encoding="utf-8",
+        )
+
+    def test_rewrites_single_fragment(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        self._write_ttl(ttl,
+            "dyn:_seed_1_Card rdf:type dyn:JCParameterCard ;\n"
+            "    prov:wasGeneratedBy dyn:_seed_1_Activity .\n")
+        rdf_core.rewrite_uri_fragments_in_ttl(
+            ttl, self._DYN_NS, {"_seed_1_": "JCPINN_A356_001_"},
+        )
+        text = ttl.read_text(encoding="utf-8")
+        assert "_seed_1_" not in text
+        assert "JCPINN_A356_001_Card" in text
+        assert "JCPINN_A356_001_Activity" in text
+
+    def test_preserves_other_namespaces(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        self._write_ttl(ttl,
+            "dyn:_seed_1_Card prov:wasGeneratedBy dyn:_seed_1_Activity .\n")
+        rdf_core.rewrite_uri_fragments_in_ttl(
+            ttl, self._DYN_NS, {"_seed_1_": "JCPINN_A356_001_"},
+        )
+        text = ttl.read_text(encoding="utf-8")
+        # prov:wasGeneratedBy survives (not in the DYN namespace).
+        assert "prov:" in text or "http://www.w3.org/ns/prov#" in text
+
+    def test_multiple_fragments_in_one_pass(self, tmp_path):
+        ttl = tmp_path / "ensemble.ttl"
+        self._write_ttl(ttl,
+            "dyn:_ensemble_Card rdf:type dyn:EnsembleParameterCard .\n"
+            "dyn:_seed_1_Card rdf:type dyn:JCParameterCard .\n"
+            "dyn:_seed_2_Card rdf:type dyn:JCParameterCard .\n")
+        rdf_core.rewrite_uri_fragments_in_ttl(ttl, self._DYN_NS, {
+            "_ensemble_": "JCPINN_A356_Ensemble_001_",
+            "_seed_1_":   "JCPINN_A356_001_",
+            "_seed_2_":   "JCPINN_A356_002_",
+        })
+        text = ttl.read_text(encoding="utf-8")
+        assert "_seed_" not in text
+        assert "_ensemble_" not in text
+        assert "JCPINN_A356_Ensemble_001_Card" in text
+        assert "JCPINN_A356_001_Card" in text
+        assert "JCPINN_A356_002_Card" in text
+
+    def test_no_match_leaves_file_semantically_unchanged(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        self._write_ttl(ttl, "dyn:Card_X rdf:type dyn:JCParameterCard .\n")
+        rdf_core.rewrite_uri_fragments_in_ttl(
+            ttl, self._DYN_NS, {"_other_": "Something_"},
+        )
+        text = ttl.read_text(encoding="utf-8")
+        assert "Card_X" in text  # original URI preserved
+
+    def test_preserves_prefix_bindings(self, tmp_path):
+        """The rewriter must keep ``dyn:`` prefixed (not expand to full URI)."""
+        ttl = tmp_path / "card.ttl"
+        self._write_ttl(ttl, "dyn:_seed_1_Card rdf:type dyn:JCParameterCard .\n")
+        rdf_core.rewrite_uri_fragments_in_ttl(
+            ttl, self._DYN_NS, {"_seed_1_": "renamed_"},
+        )
+        text = ttl.read_text(encoding="utf-8")
+        # dyn: prefix declaration retained.
+        assert "@prefix dyn:" in text
+        # Rewritten URI uses the short form, not the full URI.
+        assert "dyn:renamed_Card" in text
+
+
 # ── get_quantity_kind_for_property + get_default_unit_for_property ──
 
 class TestPropertyAnnotationLookups:

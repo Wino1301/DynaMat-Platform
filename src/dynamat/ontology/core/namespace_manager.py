@@ -53,6 +53,19 @@ from rdflib.namespace import RDF, RDFS, OWL, XSD
 logger = logging.getLogger(__name__)
 
 
+#: Canonical base URI for the DynaMat ontology.  Single source of
+#: truth — :meth:`NamespaceManager._setup_namespace_uris` constructs
+#: ``self.DYN`` from this; downstream helpers that need the raw
+#: string (e.g. URI-rewrite passes that can't instantiate a
+#: NamespaceManager) read this module-level constant directly.
+DYN_NAMESPACE_URI: str = "https://dynamat.utep.edu/ontology#"
+
+#: Canonical base URI for the GUI annotation vocabulary
+#: (constraints + form-display annotations, merged from the legacy
+#: ``gui/constraints#`` namespace per commit ``cbe5b94``).
+GUI_NAMESPACE_URI: str = "https://dynamat.utep.edu/ontology/gui#"
+
+
 class NamespaceManager:
     """
     Registry of platform-wide RDF namespaces with binding and resolution helpers.
@@ -96,8 +109,8 @@ class NamespaceManager:
     def _setup_namespace_uris(self):
         """Populate the prefix → Namespace registry and mirror onto attributes."""
         # Core DynaMat namespace
-        self.DYN = Namespace("https://dynamat.utep.edu/ontology#")
-        self.GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
+        self.DYN = Namespace(DYN_NAMESPACE_URI)
+        self.GUI = Namespace(GUI_NAMESPACE_URI)
 
         # External vocabularies
         self.QUDT = Namespace("http://qudt.org/schema/qudt/")

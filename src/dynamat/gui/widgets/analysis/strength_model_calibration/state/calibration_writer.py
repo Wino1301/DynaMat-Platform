@@ -75,7 +75,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
-from dynamat.ontology.core.namespace_manager import NamespaceManager
+from dynamat.ontology.core.namespace_manager import (
+    DYN_NAMESPACE_URI,
+    NamespaceManager,
+)
 
 if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
@@ -1106,13 +1109,11 @@ def _prefix_top_level_files(destination: Path, run_name: str) -> None:
 # Ensemble finalize — per-seed reorg + URI rewrite
 # ----------------------------------------------------------------------
 #
-# DynaMat ontology namespace — used to recognise / rewrite the
-# placeholder URIs the runner emits (``dyn:_seed_<N>_*`` and
-# ``dyn:_ensemble_*``).  Defined here rather than imported from
-# ``NamespaceManager`` because this helper runs without an
-# OntologyManager instance and the string is canonical (locked by the
-# DynaMat ontology's @prefix declaration).
-_DYN_NAMESPACE = "https://dynamat.utep.edu/ontology#"
+# Local alias for the DynaMat ontology namespace string (used by the
+# URI-rewrite + isActive-flip passes below).  Read from the canonical
+# :data:`namespace_manager.DYN_NAMESPACE_URI` so the constant tracks
+# the platform's namespace declaration — no hand-rolled literal here.
+_DYN_NAMESPACE = DYN_NAMESPACE_URI
 
 
 def _finalize_ensemble_export(
@@ -1529,54 +1530,13 @@ def _rewrite_uris_in_ttl(
 ) -> None:
     """Rewrite placeholder URI fragments in a single TTL file in place.
 
-    Parses ``ttl_path`` with rdflib, walks every triple, and rebuilds
-    a new graph with subjects / predicates / objects rewritten where
-    their string matches a known placeholder prefix.
-
-    Why a graph rewrite instead of a text-level ``str.replace``: the
-    TTL serializer may have abbreviated full URIs to prefixed forms
-    (``dyn:_seed_1_CalibCard``) AND used full URIs in some contexts
-    (e.g. inside SHACL blank nodes that bypass prefix expansion);
-    both shapes resolve to the same :class:`rdflib.URIRef` after
-    parse, so a graph-level rewrite catches both uniformly.  The
-    text-level approach would also be sensitive to whitespace and
-    prefix declarations.
-
-    Parameters
-    ----------
-    ttl_path : Path
-        TTL file to rewrite in place.  Re-serialised to the same
-        path with the same Turtle formatting (rdflib default).
-    uri_map : dict[str, str]
-        Placeholder-fragment substitutions.  Each key is a fragment
-        prefix (e.g. ``"_seed_1_"``); each value is the replacement
-        prefix (``"JCPINN_A356_001_"``).  URIs whose local-name part
-        starts with any key get that prefix substituted; others pass
-        through unchanged.
+    Thin wrapper that scopes the rewrite to the DynaMat ontology
+    namespace and delegates to
+    :func:`dynamat.gui.parsers.rdf_core.rewrite_uri_fragments_in_ttl`
+    for the graph-level work.  ``uri_map`` keys are fragment
+    prefixes (e.g. ``"_seed_1_"``); each value is the replacement
+    prefix (``"JCPINN_A356_001_"``).  URIs outside the DynaMat
+    namespace pass through unchanged.
     """
-    from rdflib import Graph, URIRef
-    g = Graph()
-    g.parse(str(ttl_path), format="turtle")
-
-    def _rewrite(node):
-        if not isinstance(node, URIRef):
-            return node
-        s = str(node)
-        if not s.startswith(_DYN_NAMESPACE):
-            return node
-        local = s[len(_DYN_NAMESPACE):]
-        for old_prefix, new_prefix in uri_map.items():
-            if local.startswith(old_prefix):
-                new_local = new_prefix + local[len(old_prefix):]
-                return URIRef(_DYN_NAMESPACE + new_local)
-        return node
-
-    new_graph = Graph()
-    # Preserve namespace bindings so the serialised output keeps
-    # the same prefix forms (``dyn:`` etc.) the original had.
-    for prefix, ns in g.namespaces():
-        new_graph.bind(prefix, ns, replace=True)
-    for s, p, o in g:
-        new_graph.add((_rewrite(s), _rewrite(p), _rewrite(o)))
-
-    new_graph.serialize(destination=str(ttl_path), format="turtle")
+    from dynamat.gui.parsers.rdf_core import rewrite_uri_fragments_in_ttl
+    rewrite_uri_fragments_in_ttl(ttl_path, _DYN_NAMESPACE, uri_map)
