@@ -181,6 +181,7 @@ class ExportPage(BaseWizardPage):
         self._export_btn: QPushButton | None = None
         self._view_violations_btn: QPushButton | None = None
         self._save_residuals_checkbox: QCheckBox | None = None
+        self._mark_active_checkbox: QCheckBox | None = None
         self._last_validation: dict[Path, Any] | None = None
 
     # ------------------------------------------------------------------
@@ -300,6 +301,31 @@ class ExportPage(BaseWizardPage):
             lambda _state: self._populate_artefact_tree(written=False)
         )
         lp.addWidget(self._save_residuals_checkbox)
+
+        # ``dyn:isActive`` checkbox — global singleton per material.
+        # When checked, the new parameter card lands with
+        # ``dyn:isActive true`` and every other card under
+        # ``<material>/{single_seed,ensemble}/**/*.ttl`` is demoted
+        # to ``false``.  Default unchecked because a freshly-trained
+        # card is not authoritative until the user has reviewed the
+        # diagnostics and decided to promote it.  Toggling re-renders
+        # the artefact tree so the planned line reflects the choice.
+        self._mark_active_checkbox = QCheckBox(
+            "Mark this card as active (dyn:isActive = true)"
+        )
+        self._mark_active_checkbox.setChecked(False)
+        self._mark_active_checkbox.setToolTip(
+            "Set dyn:isActive=true on the freshly-written parameter "
+            "card and demote any prior active card under the same "
+            "material (across both single_seed/ and ensemble/) to "
+            "dyn:isActive=false.  Default unchecked — a freshly-"
+            "trained card is not authoritative until you have "
+            "reviewed the diagnostics and decided to promote it."
+        )
+        self._mark_active_checkbox.stateChanged.connect(
+            lambda _state: self._populate_artefact_tree(written=False)
+        )
+        lp.addWidget(self._mark_active_checkbox)
 
         self._export_btn = QPushButton("Export")
         self._export_btn.setToolTip(
@@ -725,12 +751,24 @@ class ExportPage(BaseWizardPage):
 
         self._export_btn.setEnabled(False)
 
+        # Read the "Mark as active" checkbox once and use the same
+        # value for both the writer (parameter card's dyn:isActive
+        # triple) and the global-singleton enforcement in
+        # finalize_calibration_export.  Capturing it here also
+        # avoids reading the widget state mid-flight if the user
+        # interacts with the UI during the long-running write.
+        mark_active = (
+            self._mark_active_checkbox is not None
+            and self._mark_active_checkbox.isChecked()
+        )
+
         # 1) Write TTL/JSON into the temp area beside the trainer
         # artefacts.  Nothing leaves temp yet.
         try:
             self.set_status("Staging artefacts for validation …")
             staged_dir = prepare_calibration_artefacts(
-                self.state, self.ontology_manager, destination=destination,
+                self.state, self.ontology_manager,
+                destination=destination, is_active=mark_active,
             )
         except Exception as e:
             self.show_error("Staging Failed", str(e))
@@ -760,7 +798,9 @@ class ExportPage(BaseWizardPage):
         # then emit MAT_224 CSVs that piggy-back on the same tree.
         try:
             self.set_status(f"Validation passed — copying to {destination} …")
-            exported = finalize_calibration_export(self.state, destination)
+            exported = finalize_calibration_export(
+                self.state, destination, is_active=mark_active,
+            )
         except Exception as e:
             self.show_error("Finalize Failed", str(e))
             self._export_btn.setEnabled(True)

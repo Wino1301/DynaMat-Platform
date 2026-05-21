@@ -261,6 +261,8 @@ def prepare_calibration_artefacts(
     state: "CalibrationState",
     ontology_manager: "OntologyManager",
     destination: Path | str | None = None,
+    *,
+    is_active: bool = False,
 ) -> Path:
     """Write the calibration TTL + JSON into ``state.output_dir`` (no copy).
 
@@ -331,7 +333,9 @@ def prepare_calibration_artefacts(
     run_name = Path(destination).name
 
     if not state.is_ensemble():
-        _write_single_seed_artefacts(state, ontology_manager, run_name=run_name)
+        _write_single_seed_artefacts(
+            state, ontology_manager, run_name=run_name, is_active=is_active,
+        )
     else:
         logger.info(
             "Ensemble export — runner already wrote TTL + JSON; "
@@ -343,6 +347,8 @@ def prepare_calibration_artefacts(
 def finalize_calibration_export(
     state: "CalibrationState",
     destination: Path | str,
+    *,
+    is_active: bool = False,
 ) -> Path:
     """Copy the staged calibration tree to the user-facing ``destination``.
 
@@ -396,10 +402,20 @@ def finalize_calibration_export(
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     if state.is_ensemble():
-        _finalize_ensemble_export(state, destination)
+        _finalize_ensemble_export(state, destination, is_active=is_active)
     else:
         _copy_tree(Path(state.output_dir), destination)
         _prefix_top_level_files(destination, destination.name)
+    # Global-singleton enforcement: when the user opted in via the
+    # Export-page "Mark as active" checkbox, demote every prior
+    # active card under this material to ``dyn:isActive false`` so
+    # only the freshly-written card stays authoritative.  The freshly-
+    # written card's own ``dyn:isActive true`` triple is already on
+    # disk from the writer; the deactivation walks every *other*
+    # TTL under ``<material>/{single_seed,ensemble}/**/`` and flips
+    # its flag without touching the new card.
+    if is_active:
+        _deactivate_other_cards(state, destination)
     state.exported_file_path = destination
     logger.info("Calibration session exported to %s", destination)
     return destination
@@ -409,6 +425,8 @@ def export_calibration_session(
     state: "CalibrationState",
     ontology_manager: "OntologyManager",
     destination: Path | str,
+    *,
+    is_active: bool = False,
 ) -> Path:
     """Write + copy calibration artefacts in one call (no validation gate).
 
@@ -424,14 +442,20 @@ def export_calibration_session(
     state : CalibrationState
     ontology_manager : OntologyManager
     destination : pathlib.Path or str
+    is_active : bool, default False
+        Forwarded to both inner primitives.  ``True`` writes the
+        new card with ``dyn:isActive true`` and deactivates every
+        prior active card under the same material.
 
     Returns
     -------
     pathlib.Path
         Same as :func:`finalize_calibration_export`.
     """
-    prepare_calibration_artefacts(state, ontology_manager, destination=destination)
-    return finalize_calibration_export(state, destination)
+    prepare_calibration_artefacts(
+        state, ontology_manager, destination=destination, is_active=is_active,
+    )
+    return finalize_calibration_export(state, destination, is_active=is_active)
 
 
 # ----------------------------------------------------------------------
@@ -443,6 +467,7 @@ def _write_single_seed_artefacts(
     ontology_manager: "OntologyManager",
     *,
     run_name: str,
+    is_active: bool = False,
 ) -> None:
     """Write the three single-seed artefacts into ``state.output_dir``.
 
@@ -482,6 +507,7 @@ def _write_single_seed_artefacts(
         state=state,
         activity_id=activity_id,
         card_id=card_id,
+        is_active=is_active,
     )
 
     writer = CalibrationTTLWriter(ontology_manager)
@@ -576,8 +602,17 @@ def _build_card_data(
     state: "CalibrationState",
     activity_id: str,
     card_id: str,
+    is_active: bool = False,
 ) -> dict[str, Any]:
-    """Assemble the card_data dict ``CalibrationTTLWriter.write_parameter_card`` expects."""
+    """Assemble the card_data dict ``CalibrationTTLWriter.write_parameter_card`` expects.
+
+    ``is_active`` defaults to ``False`` — the user explicitly opts
+    in to marking a card as active via the Export page checkbox.
+    The previous default ``True`` produced the now-deprecated
+    "every freshly-written card is active" behaviour, which broke
+    the global-singleton invariant whenever the user re-exported
+    after a parameter rework.
+    """
     jc_params = state.get_jc_params() or {}
     se = state.get_standard_errors() or {}
     unc = state.uncertainty or {}
@@ -592,7 +627,7 @@ def _build_card_data(
         "material_uri": state.material_uri or "",
         "activity_uri": f"dyn:{activity_id}",
         "seed": _resolve_seed(state),
-        "is_active": True,
+        "is_active": bool(is_active),
         "jc_params": jc_params,
         "standard_errors": se,
         "applicability": _build_applicability(state.dataset),
@@ -987,6 +1022,8 @@ _DYN_NAMESPACE = "https://dynamat.utep.edu/ontology#"
 def _finalize_ensemble_export(
     state: "CalibrationState",
     destination: Path,
+    *,
+    is_active: bool = False,
 ) -> None:
     """Promote the staged ensemble tree to ``destination`` + sibling seed slots.
 
@@ -1114,12 +1151,159 @@ def _finalize_ensemble_export(
     _prefix_top_level_files(destination, ensemble_run_name)
     _rewrite_uris_in_folder(destination, uri_map)
 
+    # The runner hard-codes ``is_active=True`` on the ensemble
+    # parameter card (see ``runner._write_ensemble_ttl``).  Override
+    # the on-disk value to honor the user's checkbox choice; the
+    # global-singleton enforcement (deactivating other cards) is
+    # handled by ``finalize_calibration_export`` after this returns.
+    card_ttl = destination / f"{ensemble_run_name}_parameter_card.ttl"
+    if card_ttl.exists():
+        _set_is_active_in_ttl(card_ttl, is_active)
+
 
 # Match the runner's ``seed_NN`` / ``seed_NNN`` / ``run_NN`` folder
 # naming (set in :data:`EnsembleConfig.labels`).  Capture the integer
 # index so :func:`_finalize_ensemble_export` can read it from the
 # folder name without having to consult the runner result.
 _SEED_DIR_RE = re.compile(r"^(?:seed|run)_(?P<idx>\d+)$")
+
+
+def _deactivate_other_cards(
+    state: "CalibrationState",
+    destination: Path,
+) -> None:
+    """Demote every prior active card under this material to ``dyn:isActive false``.
+
+    Enforces the global-singleton invariant: only one
+    :class:`dyn:JCParameterCard` per material carries
+    ``dyn:isActive true`` at any moment.  Scans every TTL under
+    ``<material>/{single_seed,ensemble}/**/*.ttl`` and flips any
+    matching triple to ``false`` — except inside ``destination``
+    itself, which holds the freshly-written card the user wants to
+    promote.
+
+    A scan-and-rewrite pass beats SHACL ``sh:maxCount 1`` because
+    SHACL would require the constraint to be expressed across all
+    instances of ``dyn:JCParameterCard`` for one material, which
+    needs a SPARQL constraint (``sh:sparql``) to scope properly —
+    too much surface for the modest reward.  In-code enforcement
+    runs in a tight, auditable loop with logged before/after
+    counts.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Wizard state — only ``state.material_name`` is consulted
+        (drives the slug for the directory walk).
+    destination : pathlib.Path
+        Freshly-written destination folder.  Any TTL inside this
+        directory tree is **left alone** — that's the new card.
+    """
+    if not state.material_name:
+        return
+    material_slug = _material_slug(state.material_name)
+    material_root = destination.parent.parent
+    # Defensive: only proceed when ``destination.parent.parent`` is
+    # actually the material slug folder.  If a caller hands in an
+    # unexpected layout, we'd rather skip the scan than corrupt an
+    # unrelated tree.
+    if material_root.name != material_slug:
+        logger.debug(
+            "Skipping deactivation scan: destination.parent.parent (%s) "
+            "is not the expected material slug (%s).",
+            material_root.name, material_slug,
+        )
+        return
+
+    try:
+        destination_resolved = destination.resolve()
+    except OSError:
+        destination_resolved = destination
+
+    demoted = 0
+    for sub in (_SINGLE_SEED_SUBDIR, _ENSEMBLE_SUBDIR):
+        sub_root = material_root / sub
+        if not sub_root.exists():
+            continue
+        for ttl in sub_root.rglob("*.ttl"):
+            try:
+                if ttl.resolve().is_relative_to(destination_resolved):
+                    continue
+            except (OSError, AttributeError):
+                # is_relative_to landed in Python 3.9; the AttributeError
+                # branch is defensive for unusual filesystems.  Fall
+                # back to string-prefix comparison.
+                if str(ttl).startswith(str(destination)):
+                    continue
+            if _set_is_active_in_ttl(ttl, False, only_if_currently_true=True):
+                demoted += 1
+    if demoted:
+        logger.info(
+            "Deactivated %d prior parameter card(s) under %s.",
+            demoted, material_root,
+        )
+
+
+def _set_is_active_in_ttl(
+    ttl_path: Path,
+    value: bool,
+    *,
+    only_if_currently_true: bool = False,
+) -> bool:
+    """Set ``dyn:isActive`` on every parameter card in ``ttl_path``.
+
+    Parses ``ttl_path`` with rdflib, finds every subject carrying a
+    ``dyn:isActive`` triple, and rewrites the literal to ``value``.
+    Re-serialises to the same path with the same Turtle formatting.
+
+    Parameters
+    ----------
+    ttl_path : Path
+        TTL file to mutate in place.
+    value : bool
+        Target ``xsd:boolean`` value for ``dyn:isActive``.
+    only_if_currently_true : bool, default False
+        When ``True``, skip subjects whose current value is already
+        ``False`` — avoids re-serialising files that already have
+        the right state.  Used by :func:`_deactivate_other_cards`
+        to scope the rewrite to actually-active cards.
+
+    Returns
+    -------
+    bool
+        ``True`` when at least one triple was rewritten; ``False``
+        when the file had no ``dyn:isActive`` triples (or none
+        matched the ``only_if_currently_true`` filter).
+    """
+    from rdflib import Graph, Literal, URIRef
+    from rdflib.namespace import XSD
+
+    is_active_pred = URIRef(_DYN_NAMESPACE + "isActive")
+
+    g = Graph()
+    g.parse(str(ttl_path), format="turtle")
+
+    rewrites: list[tuple] = []
+    for s, _p, o in g.triples((None, is_active_pred, None)):
+        if only_if_currently_true:
+            try:
+                current = bool(o.toPython())
+            except (AttributeError, ValueError):
+                current = bool(str(o).lower() == "true")
+            if not current:
+                continue
+        rewrites.append((s, o))
+
+    if not rewrites:
+        return False
+
+    new_literal = Literal(value, datatype=XSD.boolean)
+    for s, old_obj in rewrites:
+        g.remove((s, is_active_pred, old_obj))
+        g.add((s, is_active_pred, new_literal))
+
+    g.serialize(destination=str(ttl_path), format="turtle")
+    return True
 
 
 def _rewrite_uris_in_folder(folder: Path, uri_map: dict[str, str]) -> None:

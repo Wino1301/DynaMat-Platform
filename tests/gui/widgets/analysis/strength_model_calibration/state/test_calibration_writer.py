@@ -630,7 +630,7 @@ class TestBuildCardData:
             assessment={"summary": {"RMSE_median": 12.5}},
         )
         data = cw._build_card_data(
-            state=s, activity_id="Act_X", card_id="Card_X",
+            state=s, activity_id="Act_X", card_id="Card_X", is_active=True,
         )
         assert data["card_id"] == "Card_X"
         assert data["material_uri"] == DYN_NS + "SS316"
@@ -639,6 +639,20 @@ class TestBuildCardData:
         assert data["jc_params"] == {"A": 350.0}
         assert data["standard_errors"] == {"A": 5.0}
         assert data["identifiability_flag_m"] == "weak"
+
+    def test_is_active_defaults_to_false(self):
+        s = CalibrationState(
+            material_uri=DYN_NS + "SS316",
+            method_uri=METHOD_PINN,
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+        )
+        data = cw._build_card_data(
+            state=s, activity_id="Act_X", card_id="Card_X",
+        )
+        # New default — user must opt in via the Export-page
+        # "Mark as active" checkbox.  A freshly-trained card is not
+        # authoritative until the user has reviewed diagnostics.
+        assert data["is_active"] is False
 
     def test_dqv_metrics_derived_from_summary(self):
         # Assessment has no pre-shaped dqv_metrics — derived from summary
@@ -821,6 +835,147 @@ class TestRewriteUrisInTtl:
         text = ttl.read_text(encoding="utf-8")
         # Placeholders unchanged.
         assert "_seed_1_CalibActivity" in text
+
+
+# ============================================================================
+# _set_is_active_in_ttl — toggle dyn:isActive on parameter cards
+# ============================================================================
+
+class TestSetIsActiveInTtl:
+
+    @staticmethod
+    def _write_card_ttl(path: Path, *, is_active: bool) -> None:
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+            "\n"
+            "dyn:Card_X rdf:type dyn:JCParameterCard ;\n"
+            f"    dyn:isActive \"{str(is_active).lower()}\"^^xsd:boolean .\n",
+            encoding="utf-8",
+        )
+
+    def test_flips_true_to_false(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        self._write_card_ttl(ttl, is_active=True)
+        changed = cw._set_is_active_in_ttl(ttl, False)
+        assert changed is True
+        text = ttl.read_text(encoding="utf-8")
+        assert "true" not in text.lower().split("isactive ")[-1].split("\n")[0]
+
+    def test_flips_false_to_true(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        self._write_card_ttl(ttl, is_active=False)
+        changed = cw._set_is_active_in_ttl(ttl, True)
+        assert changed is True
+
+    def test_only_if_currently_true_skips_already_false(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        self._write_card_ttl(ttl, is_active=False)
+        original = ttl.read_text(encoding="utf-8")
+        changed = cw._set_is_active_in_ttl(
+            ttl, False, only_if_currently_true=True,
+        )
+        assert changed is False
+        # File untouched (no re-serialise).
+        assert ttl.read_text(encoding="utf-8") == original
+
+    def test_no_is_active_triple_returns_false(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        ttl.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "\n"
+            "dyn:Card_Y rdf:type dyn:JCParameterCard .\n",
+            encoding="utf-8",
+        )
+        assert cw._set_is_active_in_ttl(ttl, False) is False
+
+
+# ============================================================================
+# _deactivate_other_cards — global-singleton sweep
+# ============================================================================
+
+class TestDeactivateOtherCards:
+
+    @staticmethod
+    def _write_active_card(path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+            "\n"
+            "dyn:Card_X rdf:type dyn:JCParameterCard ;\n"
+            "    dyn:isActive \"true\"^^xsd:boolean .\n",
+            encoding="utf-8",
+        )
+
+    @staticmethod
+    def _is_active_in_ttl(path: Path) -> bool:
+        text = path.read_text(encoding="utf-8").lower()
+        # Find the line with isactive; check for true literal.
+        for line in text.splitlines():
+            if "isactive" in line:
+                return "true" in line
+        return False
+
+    def test_demotes_prior_cards_in_other_slots(self, tmp_path):
+        # Layout: <material>/{single_seed,ensemble}/...
+        mat_root = tmp_path / "A356"
+        old_single = mat_root / "single_seed" / "JCPINN_A356_001"
+        old_ensemble = mat_root / "ensemble" / "JCPINN_A356_Ensemble_001"
+        new_destination = mat_root / "single_seed" / "JCPINN_A356_002"
+        for slot in (old_single, old_ensemble, new_destination):
+            slot.mkdir(parents=True)
+            self._write_active_card(slot / "card.ttl")
+
+        state = CalibrationState(material_name="A356")
+        cw._deactivate_other_cards(state, new_destination)
+
+        # New destination's card stays active.
+        assert self._is_active_in_ttl(new_destination / "card.ttl") is True
+        # Prior cards demoted.
+        assert self._is_active_in_ttl(old_single / "card.ttl") is False
+        assert self._is_active_in_ttl(old_ensemble / "card.ttl") is False
+
+    def test_no_op_when_no_other_active_cards(self, tmp_path):
+        mat_root = tmp_path / "A356"
+        new_destination = mat_root / "single_seed" / "JCPINN_A356_001"
+        new_destination.mkdir(parents=True)
+        self._write_active_card(new_destination / "card.ttl")
+
+        state = CalibrationState(material_name="A356")
+        cw._deactivate_other_cards(state, new_destination)
+        assert self._is_active_in_ttl(new_destination / "card.ttl") is True
+
+    def test_no_material_name_short_circuits(self, tmp_path):
+        # Defensive: missing material name should NOT walk arbitrary trees.
+        new_destination = tmp_path / "single_seed" / "JCPINN_A356_001"
+        new_destination.mkdir(parents=True)
+        self._write_active_card(new_destination / "card.ttl")
+
+        state = CalibrationState()  # material_name = None
+        cw._deactivate_other_cards(state, new_destination)
+        # No-op: the new card's flag stays as written.
+        assert self._is_active_in_ttl(new_destination / "card.ttl") is True
+
+    def test_unexpected_layout_skips_scan(self, tmp_path, caplog):
+        # destination.parent.parent.name != material_slug → skip.
+        weird_destination = tmp_path / "unrelated_tree" / "subdir" / "JCPINN_X_001"
+        weird_destination.mkdir(parents=True)
+        self._write_active_card(weird_destination / "card.ttl")
+
+        # A potential foreign tree under the unexpected layout that we
+        # should NOT touch.
+        foreign = tmp_path / "unrelated_tree" / "subdir" / "other_card.ttl"
+        self._write_active_card(foreign)
+
+        state = CalibrationState(material_name="A356")  # mismatch with "subdir"
+        with caplog.at_level(logging.DEBUG, logger="dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer"):
+            cw._deactivate_other_cards(state, weird_destination)
+        # No demotions because the layout didn't match.
+        assert self._is_active_in_ttl(foreign) is True
 
 
 # ============================================================================
