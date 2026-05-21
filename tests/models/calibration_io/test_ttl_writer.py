@@ -617,6 +617,76 @@ class TestWriteParameterCard:
         flag = list(g.objects(card_uri, DYN.hasIdentifiabilityFlag_M))[0]
         assert str(flag) == "High"
 
+    def test_mat224_tables_emit_typed_link(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "TestCard_M",
+            "material_uri": "dyn:A356",
+            "mat224_tables": [
+                {
+                    "uri": "TestCard_M_MAT224_1000s",
+                    "label": "MAT_224 load curve at 1000/s",
+                    "path": "mat224/load_curve_1000s.csv",
+                },
+                {
+                    "uri": "TestCard_M_MAT224_Table1",
+                    "label": "MAT_224 consolidated table",
+                    "path": "mat224/mat224_table1.csv",
+                },
+            ],
+        }
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["TestCard_M"]
+
+        # Card → MAT224Table individuals via dyn:hasMAT224Table.
+        mat_uris = sorted(str(u) for u in g.objects(card_uri, DYN.hasMAT224Table))
+        assert len(mat_uris) == 2
+
+        # Each is typed as dyn:MAT224Table + owl:NamedIndividual.
+        for uri_str in mat_uris:
+            mat = type(card_uri)(uri_str)
+            assert (mat, RDF.type, DYN.MAT224Table) in g
+            assert (mat, RDF.type, OWL.NamedIndividual) in g
+            # File path triple present.
+            paths = list(g.objects(mat, DYN.hasFilePath))
+            assert len(paths) == 1
+            # File format auto-derived from extension.
+            fmts = list(g.objects(mat, DYN.hasFileFormat))
+            assert len(fmts) == 1
+            assert str(fmts[0]) == "csv"
+
+    def test_mat224_tables_empty_emits_no_triples(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "TestCard_NoMat",
+            "material_uri": "dyn:A356",
+            "mat224_tables": [],
+        }
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["TestCard_NoMat"]
+        # No hasMAT224Table edges when the list is empty.
+        assert list(g.objects(card_uri, DYN.hasMAT224Table)) == []
+
+    def test_mat224_tables_default_to_empty_when_omitted(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        # No "mat224_tables" key at all — writer must default to empty.
+        data = {"card_id": "TestCard_Default", "material_uri": "dyn:A356"}
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["TestCard_Default"]
+        assert list(g.objects(card_uri, DYN.hasMAT224Table)) == []
+
 
 # ============================================================================
 # write_activity — end-to-end (no training_config to stay torch-free)

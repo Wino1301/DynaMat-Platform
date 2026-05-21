@@ -163,6 +163,12 @@ dyn:supersedes rdf:type owl:ObjectProperty ;
     gui:isReadOnly true ;
     rdfs:comment "Links to the parameter card that this card replaces (versioning chain)."@en .
 
+dyn:hasMAT224Table rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:JCParameterCard ;
+    rdfs:range dyn:MAT224Table ;
+    rdfs:label "MAT_224 Table"@en ;
+    rdfs:comment "Typed link to an LS-DYNA MAT_224 tabulated load-curve file produced by this calibration run. One link per emitted file: each per-rate load_curve_<RATE>s.csv plus the consolidated mat224_table1.csv. Downstream tooling (LS-DYNA card generators, sensitivity sweeps) discovers the on-disk MAT_224 inputs via SPARQL on this typed predicate, instead of guessing from generic dyn:hasAnalysisFile + path heuristics."@en .
+
 #################################################################
 #    Properties — CalibrationConfig
 #################################################################

@@ -46,6 +46,13 @@ dyn:ProcessedDataFile rdf:type owl:Class ;
     rdfs:label "Processed Data File"@en .
 
 
+###  https://dynamat.utep.edu/ontology#MAT224Table
+dyn:MAT224Table rdf:type owl:Class ;
+    rdfs:subClassOf dyn:AnalysisFile ;
+    rdfs:comment "LS-DYNA MAT_224 tabulated load curve file. Either a per-rate load_curve_<RATE>s.csv (effective_plastic_strain / effective_stress_MPa / T_star) or the consolidated mat224_table1.csv aggregating every rate's curve. Emitted by JC-PINN calibration runs; referenced from JCParameterCard via dyn:hasMAT224Table for typed downstream discovery (LS-DYNA card generation, sweep tooling)."@en ;
+    rdfs:label "MAT_224 Table"@en .
+
+
 ###  https://dynamat.utep.edu/ontology#ColumnSeparator
 dyn:ColumnSeparator rdf:type owl:Class ;
     rdfs:comment "Column delimiter type for tabular data files. Individuals represent specific separator characters."@en ;

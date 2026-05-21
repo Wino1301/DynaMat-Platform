@@ -598,6 +598,7 @@ def _build_card_data(
         "applicability": _build_applicability(state.dataset),
         "dqv_metrics": dqv_metrics,
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
+        "mat224_tables": _build_mat224_tables(state, card_id),
     }
 
 
@@ -749,6 +750,54 @@ def _build_applicability(dataset) -> list[dict[str, Any]]:
             "unit": "unit:UNITLESS",
         })
     return conditions
+
+
+def _build_mat224_tables(
+    state: "CalibrationState",
+    card_id: str,
+) -> list[dict[str, str]]:
+    """Build the ``dyn:hasMAT224Table`` entries for the parameter card.
+
+    Materialises one entry per cached forward-prediction rate (each
+    becomes a ``load_curve_<RATE>s.csv``) plus one for the
+    consolidated ``mat224_table1.csv``.  Returns an empty list when
+    Page 10's forward solver wasn't run — the typed property is
+    optional on the SHACL shape, so an empty MAT_224 set is the
+    valid "no LS-DYNA artefacts yet" state.
+
+    Paths are written **relative to the parameter card's destination
+    folder** as ``mat224/<filename>`` — these resolve correctly
+    after :func:`finalize_calibration_export` copies the MAT_224
+    tree alongside the TTL.  URIs are derived from ``card_id`` so
+    they don't collide across runs.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Wizard state.  ``state.forward_predictions`` (rate → pred)
+        drives entry generation.
+    card_id : str
+        Local-name of the parent :class:`dyn:JCParameterCard`
+        individual.  Used as the URI prefix for the MAT_224
+        individuals (``<card_id>_MAT224_<RATE>s`` /
+        ``<card_id>_MAT224_Table1``).
+    """
+    predictions = state.forward_predictions or {}
+    if not predictions:
+        return []
+    entries: list[dict[str, str]] = []
+    for rate in sorted(predictions.keys()):
+        entries.append({
+            "uri":   f"{card_id}_MAT224_{rate}s",
+            "label": f"MAT_224 load curve at {rate}/s",
+            "path":  f"mat224/load_curve_{rate}s.csv",
+        })
+    entries.append({
+        "uri":   f"{card_id}_MAT224_Table1",
+        "label": "MAT_224 consolidated table",
+        "path":  "mat224/mat224_table1.csv",
+    })
+    return entries
 
 
 def _build_analysis_files(

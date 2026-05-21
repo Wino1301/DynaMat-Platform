@@ -655,6 +655,69 @@ class TestBuildCardData:
 
 
 # ============================================================================
+# _build_mat224_tables
+# ============================================================================
+
+class TestBuildMat224Tables:
+
+    def test_empty_predictions_returns_empty(self):
+        s = CalibrationState(forward_predictions=None)
+        assert cw._build_mat224_tables(s, "CardX") == []
+
+    def test_empty_dict_returns_empty(self):
+        s = CalibrationState(forward_predictions={})
+        assert cw._build_mat224_tables(s, "CardX") == []
+
+    def test_one_entry_per_rate_plus_table1(self):
+        s = CalibrationState(forward_predictions={1000: "p1", 5000: "p2"})
+        entries = cw._build_mat224_tables(s, "Card_A356_001")
+        # 2 per-rate + 1 consolidated.
+        assert len(entries) == 3
+        paths = [e["path"] for e in entries]
+        assert "mat224/load_curve_1000s.csv" in paths
+        assert "mat224/load_curve_5000s.csv" in paths
+        assert "mat224/mat224_table1.csv" in paths
+
+    def test_uris_prefixed_with_card_id(self):
+        s = CalibrationState(forward_predictions={1000: "p1"})
+        entries = cw._build_mat224_tables(s, "Card_X")
+        uris = [e["uri"] for e in entries]
+        assert "Card_X_MAT224_1000s" in uris
+        assert "Card_X_MAT224_Table1" in uris
+
+    def test_rates_sorted_ascending(self):
+        s = CalibrationState(forward_predictions={5000: "p2", 1000: "p1", 3000: "p3"})
+        entries = cw._build_mat224_tables(s, "Card_X")
+        # Per-rate entries first (sorted), then consolidated table.
+        rate_paths = [e["path"] for e in entries[:-1]]
+        assert rate_paths == [
+            "mat224/load_curve_1000s.csv",
+            "mat224/load_curve_3000s.csv",
+            "mat224/load_curve_5000s.csv",
+        ]
+
+    def test_card_data_includes_mat224_tables_when_predictions_present(self):
+        s = CalibrationState(
+            material_uri=DYN_NS + "A356",
+            method_uri=METHOD_PINN,
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            forward_predictions={1000: "p1"},
+        )
+        data = cw._build_card_data(state=s, activity_id="Act", card_id="Card")
+        assert "mat224_tables" in data
+        assert len(data["mat224_tables"]) == 2
+
+    def test_card_data_mat224_tables_empty_without_predictions(self):
+        s = CalibrationState(
+            material_uri=DYN_NS + "A356",
+            method_uri=METHOD_PINN,
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+        )
+        data = cw._build_card_data(state=s, activity_id="Act", card_id="Card")
+        assert data["mat224_tables"] == []
+
+
+# ============================================================================
 # _copy_tree
 # ============================================================================
 

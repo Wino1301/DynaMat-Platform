@@ -392,9 +392,71 @@ class CalibrationTTLWriter:
             g.add((card_uri, DYN.hasIdentifiabilityFlag_M,
                    Literal(data["identifiability_flag_m"], datatype=XSD.string)))
 
+        # MAT_224 typed links — one per emitted load-curve file.  Each
+        # entry materialises a ``dyn:MAT224Table`` individual carrying
+        # path + format triples, linked back to the card via
+        # ``dyn:hasMAT224Table``.  Skipped when the caller didn't emit
+        # MAT_224 (no forward predictions cached on Page 10).
+        self._write_mat224_tables(g, card_uri, data.get("mat224_tables", []))
+
         g.serialize(destination=str(path), format="turtle")
         logger.info("Wrote parameter card TTL: %s", path)
         return path
+
+    def _write_mat224_tables(
+        self,
+        graph: Graph,
+        card_uri: URIRef,
+        mat224_tables: list[dict[str, str]],
+    ) -> None:
+        """Attach ``dyn:MAT224Table`` individuals to a parameter card URI.
+
+        Mirrors :meth:`_write_analysis_files`'s structure for
+        :class:`dyn:AnalysisFile` — same path / format / label triple
+        pattern — but uses the typed ``dyn:MAT224Table`` class +
+        ``dyn:hasMAT224Table`` predicate so downstream LS-DYNA
+        tooling can find the load curves by SPARQL on a single typed
+        edge instead of regex-matching :meth:`_write_analysis_files`'s
+        generic file list.
+
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            Graph to mutate.
+        card_uri : URIRef
+            Parent :class:`dyn:JCParameterCard` URI.
+        mat224_tables : list[dict[str, str]]
+            One dict per emitted file with keys ``uri`` (local name;
+            required), ``label`` (optional ``rdfs:label@en``), and
+            ``path`` (optional ``dyn:hasFilePath``).  Format is
+            auto-derived from the path extension via
+            :attr:`_FORMAT_BY_EXT`; the property is required by
+            :class:`dyn:AnalysisFileShape` (MAT224Table inherits the
+            same minCount constraint).
+        """
+        DYN = self._ns.DYN
+        for entry in mat224_tables:
+            mat_uri = DYN[entry["uri"]]
+            graph.add((card_uri, DYN.hasMAT224Table, mat_uri))
+            graph.add((mat_uri, RDF.type, DYN.MAT224Table))
+            graph.add((mat_uri, RDF.type, OWL.NamedIndividual))
+
+            label = entry.get("label")
+            if label:
+                graph.add((mat_uri, RDFS.label, Literal(label, lang="en")))
+
+            path_str = entry.get("path")
+            if path_str:
+                graph.add((mat_uri, DYN.hasFilePath,
+                           Literal(path_str, datatype=XSD.string)))
+                from pathlib import PurePosixPath
+                ext = PurePosixPath(path_str.replace("\\", "/")).suffix.lower()
+            else:
+                ext = ""
+
+            fmt = entry.get("format") or self._FORMAT_BY_EXT.get(ext, "unknown")
+            graph.add((mat_uri, DYN.hasFileFormat,
+                       Literal(fmt, datatype=XSD.string)))
 
     # ------------------------------------------------------------------
     # Helpers

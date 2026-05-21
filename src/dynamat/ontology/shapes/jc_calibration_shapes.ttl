@@ -156,6 +156,17 @@ dyn:JCParameterCardShape a sh:NodeShape ;
         sh:minCount 1 ;
         sh:name "Quality Measurements" ;
         sh:description "At least one DQV quality measurement must be attached" ;
+    ] ;
+
+    # Optional typed link to MAT_224 tabulated load curves emitted
+    # by the calibration run.  No minCount — single-seed runs that
+    # never ran Page 10's forward solver carry no MAT_224 entries.
+    # When present, each value must be a dyn:MAT224Table instance.
+    sh:property [
+        sh:path dyn:hasMAT224Table ;
+        sh:class dyn:MAT224Table ;
+        sh:name "MAT_224 Tables" ;
+        sh:description "Typed link to LS-DYNA MAT_224 load-curve files produced by this calibration run" ;
     ] .
 
 
