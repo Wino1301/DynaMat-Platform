@@ -906,9 +906,24 @@ class IndividualManagerWidget(QWidget):
         return f"dyn:{class_name}_{timestamp}"
 
     def _get_output_path(self, class_uri: str) -> Path:
-        """Determine output file path for class"""
-        class_name = self._get_class_name(class_uri).lower()
-        return config.USER_INDIVIDUALS_DIR / f"{class_name}_individuals.ttl"
+        """Determine output file path for class.
+
+        Filenames follow the platform's snake_case convention so
+        ``dyn:StrainGauge`` lands in ``strain_gauge_individuals.ttl``
+        rather than ``straingauge_individuals.ttl``.  The legacy
+        ``class_name.lower()`` shape was producing single-word names
+        for multi-word classes; this regex inserts an underscore
+        before each internal uppercase letter before lowercasing.
+        """
+        import re
+        class_name = self._get_class_name(class_uri)
+        # Two-pass CamelCase -> snake_case so acronym runs survive:
+        # "DAQChannelConfig" -> "daq_channel_config".  Pass 1 splits
+        # acronym/word boundaries (DAQChannel -> DAQ_Channel); pass 2
+        # splits lower-to-upper transitions.
+        step1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", class_name)
+        snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", step1).lower()
+        return config.USER_INDIVIDUALS_DIR / f"{snake}_individuals.ttl"
 
     def _show_shacl_violations(self, result):
         """Surface SHACL violations from a ValidationResult to the user."""

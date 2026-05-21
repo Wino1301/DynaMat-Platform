@@ -362,6 +362,13 @@ class IndividualWriter:
             individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
 
             existing_graph = Graph()
+            # Bind the platform's canonical prefixes onto the output graph
+            # so freshly-created files serialise with dyn:/qudt:/rdfs:
+            # rather than rdflib's ns1:/ns2: fallbacks.  Parsing an
+            # existing file populates its embedded prefixes too; this
+            # call re-asserts the platform registry on top for
+            # consistency across both paths.
+            rdf_core.setup_namespaces(existing_graph, self.ns_manager)
             if output_path.exists():
                 existing_graph.parse(output_path, format='turtle')
                 if (individual_ref, RDF.type, OWL.NamedIndividual) in existing_graph:
@@ -429,6 +436,11 @@ class IndividualWriter:
                 raise FileNotFoundError(f"File not found: {output_path}")
 
             graph = Graph()
+            # Re-assert canonical prefixes before parsing so the
+            # serialised output stays on dyn:/qudt:/rdfs: even when the
+            # source file was historically written with rdflib's
+            # ns1:/ns2: fallbacks.
+            rdf_core.setup_namespaces(graph, self.ns_manager)
             graph.parse(output_path, format='turtle')
 
             individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
@@ -500,6 +512,11 @@ class IndividualWriter:
                 raise FileNotFoundError(f"File not found: {output_path}")
 
             graph = Graph()
+            # Re-assert canonical prefixes before parsing so the
+            # serialised output stays on dyn:/qudt:/rdfs: even when the
+            # source file was historically written with rdflib's
+            # ns1:/ns2: fallbacks.
+            rdf_core.setup_namespaces(graph, self.ns_manager)
             graph.parse(output_path, format='turtle')
 
             individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
