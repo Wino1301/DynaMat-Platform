@@ -80,9 +80,12 @@ class TestConstruction:
         assert page.subTitle().strip() != ""
 
     def test_widget_slots_none(self, page):
+        # n_eval moved to Page 11 (forward_validation_page); this
+        # page reads the value from state at Compute time, no widget
+        # slot here anymore.
         for attr in [
             "_target_strain_input", "_rate_step_input", "_T0_input",
-            "_n_eval_input", "_rate_range_label", "_compute_btn",
+            "_rate_range_label", "_compute_btn",
         ]:
             assert getattr(page, attr) is None, f"{attr} not None"
 
@@ -90,6 +93,39 @@ class TestConstruction:
         assert page._plots == {}
         assert page._legends == {}
         assert page._predictions == {}
+
+
+# ============================================================================
+# _resolve_n_eval
+# ============================================================================
+
+class TestResolveNEval:
+
+    def test_returns_default_when_form_data_none(self, page):
+        page.state.calibration_config_form_data = None
+        assert page._resolve_n_eval() == 1000
+
+    def test_returns_default_when_key_missing(self, page):
+        page.state.calibration_config_form_data = {}
+        assert page._resolve_n_eval() == 1000
+
+    def test_returns_pinned_value(self, page):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            DYN_NS,
+        )
+        page.state.calibration_config_form_data = {
+            f"{DYN_NS}hasForwardEvalPoints": 2500,
+        }
+        assert page._resolve_n_eval() == 2500
+
+    def test_returns_default_on_unparseable_value(self, page):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            DYN_NS,
+        )
+        page.state.calibration_config_form_data = {
+            f"{DYN_NS}hasForwardEvalPoints": "not a number",
+        }
+        assert page._resolve_n_eval() == 1000
 
 
 # ============================================================================
