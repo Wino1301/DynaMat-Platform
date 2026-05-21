@@ -625,7 +625,9 @@ def _build_activity_data(
         "bounds_uri": bounds_uri,
         "config": state.calibration_config_form_data or {},
         "analysis_files": _build_analysis_files(
-            activity_id, output_dir, run_name=run_name,
+            activity_id, output_dir,
+            run_name=run_name,
+            forward_predictions=state.forward_predictions,
         ),
         "timestamp": timestamp,
     }
@@ -876,89 +878,158 @@ def _build_analysis_files(
     output_dir: Path,
     *,
     run_name: str | None = None,
+    forward_predictions: dict[int, Any] | None = None,
 ) -> list[dict[str, str]]:
     """Build the AnalysisFile reference dicts for the calibration activity.
 
-    Two flavours of entry land on the activity:
+    One :class:`dyn:AnalysisFile` per concrete on-disk file — no
+    folder pointers, no self-reference back to the activity TTL.
+    Per-file enumeration lets the writer's
+    ``_DEFAULT_VIS_BY_EXT`` map each entry to the most precise
+    ``gui:VisualizationType`` for its extension (CSVs render as
+    tables, JSON as a tree, checkpoints as binary, etc.) — folder
+    pointers couldn't carry that precision because they had no
+    extension.
 
-    1. **Top-level deliverables** — one :class:`dyn:AnalysisFile` per
-       consumable artefact (parameter card TTL, training card JSON,
-       ``checkpoint_final.pt``).  These are the things a downstream
-       consumer (LS-DYNA, re-load tooling) reads directly.
-    2. **Sub-folder pointers** — one :class:`dyn:AnalysisFile` per
-       intermediate sub-folder (``surfaces/``, ``logs/``,
-       ``assessment/``, ``checkpoints/``, ``mat224/``).  These let an
-       audit consumer follow the folder for full reproducibility
-       material without bloating the activity TTL with one triple per
-       checkpoint file.
+    Categories of entries (in this order):
+
+    1. **Top-level deliverables** — parameter card TTL, training
+       card JSON, and every ``*.pt`` checkpoint the trainer
+       emitted (final + best_data / best_phys / phase snapshots).
+       The activity TTL itself is **not** listed — a card referring
+       to itself via ``dyn:hasAnalysisFile`` was the previous bug
+       and made the graph harder to audit.
+    2. **Sub-folder contents** — every file directly inside
+       ``logs/``, ``assessment/``, and ``surfaces/`` (one level deep,
+       no recursion into ``residuals/`` or other diagnostic-only
+       trees that may not exist).
+    3. **MAT_224 planned files** — when ``forward_predictions`` is
+       non-empty, one entry per ``mat224/load_curve_<RATE>s.csv``
+       plus the consolidated ``mat224/mat224_table1.csv``.  These
+       are emitted before the actual CSVs exist on disk because
+       the activity TTL is written by ``prepare_calibration_artefacts``
+       while MAT_224 writes happen after SHACL passes in the
+       export page; planned-path entries keep the activity
+       self-consistent across the write timeline.
 
     Paths are **relative** to the destination folder so the TTL
-    stays portable — the temp-area absolute path that previously
-    leaked through (``C:\\Users\\…\\Temp\\jcpinn_<hash>\\…``) was a
-    direct consequence of using ``str(output_dir / ...)`` here.  Now
-    the writer emits ``"<run_name>_calibration_activity.ttl"`` etc.,
-    relative to wherever the TTL ends up living.
+    stays portable.  Top-level files carry the ``<run_name>_``
+    prefix to match the destination layout; sub-folder contents
+    keep their bare filenames (folder names are stable).  URIs
+    are slugified from the relative path so each file maps to a
+    unique ``dyn:AnalysisFile`` individual.
 
-    ``run_name`` prefixes top-level deliverable filenames so they
-    match the destination layout the user sees.  When ``None``
-    (legacy callers), bare names are used.
-
-    The writer derives ``vis_type`` / ``format`` from the file
-    extension via its ``_FORMAT_BY_EXT`` / ``_DEFAULT_VIS_BY_EXT``
-    tables, so no explicit tag is needed here.  TTL + JSON both
-    map to ``gui:VisualizationType_JSON`` (collapsible tree viewer)
-    — kept that mapping since the user wants visualization
-    annotations preserved for an eventual native TTL viewer.
+    Parameters
+    ----------
+    activity_id : str
+        Local-name of the parent :class:`dyn:JCCalibrationActivity`
+        individual.  Used as the URI prefix for every AnalysisFile.
+    output_dir : Path
+        Trainer's output directory — the temp tree the AnalysisFile
+        scan walks.  At the time this helper runs (during
+        ``prepare_calibration_artefacts``), it contains the
+        trainer's writes (logs/, assessment/, surfaces/, *.pt
+        checkpoints, training_card.json) but NOT yet the MAT_224
+        CSVs (those land in the export-page write step).
+    run_name : str or None
+        Destination folder basename.  Prefixes the top-level
+        deliverable filenames; sub-folder contents and MAT_224
+        entries are unprefixed.  Legacy ``None`` means bare
+        top-level names (kept for backwards-compat with callers
+        that haven't migrated to the folder-name URI scheme).
+    forward_predictions : dict[int, Any] or None
+        Page 10's cached predictions (rate → result).  When set,
+        the planned MAT_224 files are listed.  When ``None`` /
+        empty, MAT_224 entries are skipped — the user-running-export
+        flow handles a "no MAT_224 ever computed" state cleanly.
     """
     prefix = f"{run_name}_" if run_name else ""
+    files: list[dict[str, str]] = []
 
-    # Top-level deliverables — read by downstream consumers directly.
-    files: list[dict[str, str]] = [
-        {
-            "uri": f"{activity_id}_ActivityTTL",
-            "label": "Calibration activity (TTL)",
-            "path": f"{prefix}calibration_activity.ttl",
-        },
-        {
-            "uri": f"{activity_id}_ParameterCard",
-            "label": "Parameter card (TTL)",
-            "path": f"{prefix}parameter_card.ttl",
-        },
-        {
-            "uri": f"{activity_id}_TrainingCard",
-            "label": "Training card (JSON)",
-            "path": f"{prefix}training_card.json",
-        },
-        {
-            "uri": f"{activity_id}_CheckpointFinal",
-            "label": "Final trained checkpoint",
-            "path": f"{prefix}checkpoint_final.pt",
-        },
-    ]
+    # ── 1. Top-level deliverables ─────────────────────────────────
+    files.append({
+        "uri":   f"{activity_id}_ParameterCard",
+        "label": "Parameter card (TTL)",
+        "path":  f"{prefix}parameter_card.ttl",
+    })
+    files.append({
+        "uri":   f"{activity_id}_TrainingCard",
+        "label": "Training card (JSON)",
+        "path":  f"{prefix}training_card.json",
+    })
+    # Checkpoint files — scan for every ``*.pt`` at the temp-tree
+    # root.  Trainer keeps checkpoint_final.pt + best_data /
+    # best_phys / phase snapshots at the top level (flat layout);
+    # picking them up dynamically catches whatever the trainer
+    # actually emitted without hardcoding the snapshot list.
+    if output_dir.exists():
+        for ckpt in sorted(output_dir.glob("*.pt")):
+            files.append({
+                "uri":   f"{activity_id}_{_uri_slug(ckpt.stem)}",
+                "label": f"Checkpoint: {ckpt.stem}",
+                "path":  f"{prefix}{ckpt.name}",
+            })
 
-    # Sub-folder pointers — one AnalysisFile per folder so audit
-    # consumers can walk down without the activity TTL listing every
-    # file.  Trailing slash makes the entry obviously a directory in
-    # file managers + downstream code that string-checks.
-    sub_folders = (
-        ("Surfaces",   "Out-of-distribution surface CSVs"),
-        ("Logs",       "Training epoch logs + diagnostics"),
-        ("Assessment", "Per-test metrics + material summary"),
-        ("Mat224",     "LS-DYNA MAT_224 tabulated load curves"),
+    # ── 2. Sub-folder contents ────────────────────────────────────
+    # One entry per actual file in logs/ / assessment/ / surfaces/.
+    # Recursion intentionally one level deep — diagnostic sub-trees
+    # like ``residuals/`` are opt-in (Export page checkbox) and
+    # wouldn't exist at activity-write time anyway.
+    sub_folder_specs = (
+        ("logs",       "Log"),
+        ("assessment", "Assess"),
+        ("surfaces",   "Surface"),
     )
-    for camel, label in sub_folders:
-        folder_name = camel.lower()
-        # ``checkpoints/`` is intentionally omitted: the trainer keeps
-        # checkpoint files at the run-folder top level (flat layout),
-        # not under a ``checkpoints/`` subdir.  If that ever changes
-        # the entry slots in here trivially.
+    if output_dir.exists():
+        for folder_name, uri_kind in sub_folder_specs:
+            folder = output_dir / folder_name
+            if not folder.exists():
+                continue
+            for entry in sorted(folder.iterdir()):
+                if not entry.is_file():
+                    continue
+                rel_path = f"{folder_name}/{entry.name}"
+                files.append({
+                    "uri":   f"{activity_id}_{uri_kind}_{_uri_slug(entry.stem)}",
+                    "label": f"{folder_name}/{entry.name}",
+                    "path":  rel_path,
+                })
+
+    # ── 3. MAT_224 planned files ─────────────────────────────────
+    # Page 10's forward predictions become a per-rate
+    # ``load_curve_<RATE>s.csv`` plus one consolidated
+    # ``mat224_table1.csv``.  These files don't exist yet at write
+    # time — they get written by the export page after SHACL
+    # passes — but enumerating them on the activity ahead of time
+    # keeps the TTL accurate to what the destination tree will hold.
+    predictions = forward_predictions or {}
+    if predictions:
+        for rate in sorted(predictions.keys()):
+            files.append({
+                "uri":   f"{activity_id}_MAT224_{rate}s",
+                "label": f"MAT_224 load curve at {rate}/s",
+                "path":  f"mat224/load_curve_{rate}s.csv",
+            })
         files.append({
-            "uri":   f"{activity_id}_{camel}Folder",
-            "label": label,
-            "path":  f"{folder_name}/",
+            "uri":   f"{activity_id}_MAT224_Table1",
+            "label": "MAT_224 consolidated table",
+            "path":  "mat224/mat224_table1.csv",
         })
 
     return files
+
+
+def _uri_slug(name: str) -> str:
+    """Build a URI-safe slug from a free-form name.
+
+    Replaces any non-alphanumeric character with an underscore and
+    collapses repeated underscores so two filenames that differ only
+    in punctuation don't collide.  Used to mint per-file URI local
+    names from filesystem paths (``epoch_metrics`` →
+    ``epoch_metrics``; ``per-test_metrics`` → ``per_test_metrics``).
+    """
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")
+    return cleaned or "file"
 
 
 def _derive_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:

@@ -116,50 +116,91 @@ DEFAULT_SEEDS = [42, 123, 256, 512, 789]
 ADEQUACY_RHO_R_THRESHOLD: float = 0.3
 
 
-def _seed_analysis_files(activity_id: str) -> list[dict[str, str]]:
-    """Per-seed activity AnalysisFile entries — mirror the single-seed shape.
+def _uri_slug(name: str) -> str:
+    """URI-safe slug for filenames (mirror of calibration_writer._uri_slug).
 
-    Mirrors the structure produced by
+    Replaces non-alphanumerics with underscores; collapses runs;
+    falls back to ``"file"`` when input slugifies to empty.
+    Duplicates the GUI-side helper rather than importing across
+    module boundaries (``models.JC_PINN`` must not depend on
+    ``gui.widgets``).
+    """
+    import re
+    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")
+    return cleaned or "file"
+
+
+def _seed_analysis_files(
+    activity_id: str, seed_dir: Path,
+) -> list[dict[str, str]]:
+    """Per-seed activity AnalysisFile entries — one per concrete file.
+
+    Mirrors the per-file enumeration shape in
     :func:`dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer._build_analysis_files`
-    so that per-seed TTL files are symmetric with single-seed runs
-    after the finalize-time copy into ``single_seed/<run_name>/``.
-    Paths are intentionally bare (no run-name prefix) — they get
-    prefixed at finalize time by
-    :func:`_prefix_top_level_files` so the per-seed slot looks
-    identical to a standalone single-seed run on disk.
+    so per-seed TTL files match the single-seed layout after the
+    finalize-time copy into ``single_seed/<run_name>/``.  Lists
+    every concrete file (no folder pointers, no self-reference back
+    to the seed's own activity TTL) so the writer's
+    ``_DEFAULT_VIS_BY_EXT`` table can pick the most precise
+    ``gui:VisualizationType`` per file.
 
-    Sub-folder pointers reference ``logs/``, ``assessment/``,
-    ``surfaces/``.  ``mat224/`` is intentionally omitted from
-    per-seed entries — MAT_224 export is an aggregate output that
-    lands under the ensemble folder, not each seed.
+    Categories:
+
+    1. Top-level deliverables: parameter card TTL, training card
+       JSON, any ``*.pt`` checkpoint at the seed-dir root.  The
+       seed's own activity TTL is intentionally **not** listed
+       (self-reference dropped).
+    2. Sub-folder contents: every file inside ``logs/``,
+       ``assessment/``, ``surfaces/`` (one level deep).
+
+    Paths are bare (no run-name prefix) — the finalize step
+    renames top-level files to ``<seed_run_name>_<...>`` once the
+    slot is allocated.
+
+    ``mat224/`` is intentionally omitted from per-seed entries —
+    MAT_224 export is an aggregate output that lands under the
+    ensemble folder, not each seed.
     """
     files: list[dict[str, str]] = [
         {
-            "uri": f"{activity_id}_ActivityTTL",
-            "label": "Calibration activity (TTL)",
-            "path": "calibration_activity.ttl",
-        },
-        {
-            "uri": f"{activity_id}_ParameterCard",
+            "uri":   f"{activity_id}_ParameterCard",
             "label": "Parameter card (TTL)",
-            "path": "parameter_card.ttl",
+            "path":  "parameter_card.ttl",
         },
         {
-            "uri": f"{activity_id}_TrainingCard",
+            "uri":   f"{activity_id}_TrainingCard",
             "label": "Training card (JSON)",
-            "path": "training_card.json",
+            "path":  "training_card.json",
         },
     ]
-    for camel, label in (
-        ("Logs",       "Training epoch logs + diagnostics"),
-        ("Assessment", "Per-test metrics + material summary"),
-        ("Surfaces",   "Out-of-distribution surface CSVs"),
-    ):
-        files.append({
-            "uri": f"{activity_id}_{camel}Folder",
-            "label": label,
-            "path": f"{camel.lower()}/",
-        })
+    # Top-level checkpoints (scan; trainer's snapshot set varies).
+    if seed_dir.exists():
+        for ckpt in sorted(seed_dir.glob("*.pt")):
+            files.append({
+                "uri":   f"{activity_id}_{_uri_slug(ckpt.stem)}",
+                "label": f"Checkpoint: {ckpt.stem}",
+                "path":  ckpt.name,
+            })
+
+    # Sub-folder contents — one entry per concrete file.
+    sub_folder_specs = (
+        ("logs",       "Log"),
+        ("assessment", "Assess"),
+        ("surfaces",   "Surface"),
+    )
+    if seed_dir.exists():
+        for folder_name, uri_kind in sub_folder_specs:
+            folder = seed_dir / folder_name
+            if not folder.exists():
+                continue
+            for entry in sorted(folder.iterdir()):
+                if not entry.is_file():
+                    continue
+                files.append({
+                    "uri":   f"{activity_id}_{uri_kind}_{_uri_slug(entry.stem)}",
+                    "label": f"{folder_name}/{entry.name}",
+                    "path":  f"{folder_name}/{entry.name}",
+                })
     return files
 
 
@@ -610,7 +651,7 @@ class EnsembleRunner:
             "test_uris": [t.test_uri for t in self.dataset.tests],
             "card_uri": f"dyn:{card_id}",
             "config": {},
-            "analysis_files": _seed_analysis_files(activity_id),
+            "analysis_files": _seed_analysis_files(activity_id, seed_dir),
             "timestamp": timestamp,
         }, seed_dir / "calibration_activity.ttl")
 

@@ -375,76 +375,129 @@ class TestBuildApplicability:
 # ============================================================================
 
 class TestBuildAnalysisFiles:
-    """Returns top-level deliverables + sub-folder pointers.
+    """One AnalysisFile entry per concrete on-disk file.
 
-    Post-folder-restructure: the activity carries
-    - 4 per-file deliverables (activity TTL, parameter card TTL,
-      training card JSON, checkpoint_final.pt)
-    - 4 sub-folder pointers (surfaces/, logs/, assessment/, mat224/)
-    Paths are relative (not absolute) so the TTL survives the
-    temp → destination copy.
+    Post-refactor: folder pointers and the activity-self-reference
+    are gone.  Entries break down as:
+
+    - Top-level deliverables: parameter card TTL, training card
+      JSON, every ``*.pt`` checkpoint scanned from ``output_dir``.
+      Activity TTL itself is NOT listed (self-reference dropped).
+    - Sub-folder contents: every actual file inside ``logs/``,
+      ``assessment/``, ``surfaces/`` (one level deep).
+    - MAT_224 planned files: per-rate + consolidated, only when
+      ``forward_predictions`` is non-empty.
     """
 
-    def test_returns_eight_entries(self, tmp_path):
-        result = cw._build_analysis_files("Activity_X", tmp_path)
-        assert len(result) == 8
-
-    def test_top_level_deliverables_present_with_legacy_no_prefix(self, tmp_path):
-        # Without ``run_name`` the helper falls back to bare names
-        # (legacy path retained for callers that haven't migrated).
+    def test_minimum_entries_when_temp_empty(self, tmp_path):
+        # Empty temp: only the two static top-level deliverables
+        # (parameter card TTL + training card JSON).  No checkpoints
+        # to scan, no sub-folder files, no MAT_224 entries.
         result = cw._build_analysis_files("Activity_X", tmp_path)
         paths = [d["path"] for d in result]
-        assert "calibration_activity.ttl" in paths
         assert "parameter_card.ttl" in paths
         assert "training_card.json" in paths
-        assert "checkpoint_final.pt" in paths
+        # Self-reference dropped.
+        assert "calibration_activity.ttl" not in paths
 
-    def test_sub_folder_pointers_present(self, tmp_path):
+    def test_no_folder_pointers(self, tmp_path):
+        # Folders aren't listed as standalone entries — only their
+        # individual file contents are.
         result = cw._build_analysis_files("Activity_X", tmp_path)
         paths = [d["path"] for d in result]
-        assert "surfaces/" in paths
-        assert "logs/" in paths
-        assert "assessment/" in paths
-        assert "mat224/" in paths
+        assert not any(p.endswith("/") for p in paths)
+
+    def test_checkpoint_pt_files_scanned_from_output_dir(self, tmp_path):
+        (tmp_path / "checkpoint_final.pt").write_bytes(b"\x00")
+        (tmp_path / "checkpoint_best_data.pt").write_bytes(b"\x00")
+        result = cw._build_analysis_files(
+            "Activity_X", tmp_path, run_name="JCPINN_SS316_001",
+        )
+        paths = {d["path"] for d in result}
+        assert "JCPINN_SS316_001_checkpoint_final.pt" in paths
+        assert "JCPINN_SS316_001_checkpoint_best_data.pt" in paths
+
+    def test_subfolder_files_enumerated(self, tmp_path):
+        (tmp_path / "logs").mkdir()
+        (tmp_path / "logs" / "epoch_metrics.csv").write_text("epoch,loss\n0,1.0\n")
+        (tmp_path / "assessment").mkdir()
+        (tmp_path / "assessment" / "per_test_metrics.csv").write_text("id\n")
+        (tmp_path / "surfaces").mkdir()
+        (tmp_path / "surfaces" / "sigma_vs_eps.csv").write_text("e,s\n")
+
+        result = cw._build_analysis_files("Activity_X", tmp_path)
+        paths = {d["path"] for d in result}
+        assert "logs/epoch_metrics.csv" in paths
+        assert "assessment/per_test_metrics.csv" in paths
+        assert "surfaces/sigma_vs_eps.csv" in paths
+
+    def test_mat224_entries_when_predictions_cached(self, tmp_path):
+        result = cw._build_analysis_files(
+            "Activity_X", tmp_path,
+            forward_predictions={1000: "p1", 5000: "p2"},
+        )
+        paths = {d["path"] for d in result}
+        assert "mat224/load_curve_1000s.csv" in paths
+        assert "mat224/load_curve_5000s.csv" in paths
+        assert "mat224/mat224_table1.csv" in paths
+
+    def test_mat224_skipped_without_predictions(self, tmp_path):
+        result = cw._build_analysis_files("Activity_X", tmp_path)
+        paths = [d["path"] for d in result]
+        assert not any(p.startswith("mat224/") for p in paths)
 
     def test_run_name_prefixes_top_level_files_only(self, tmp_path):
+        (tmp_path / "checkpoint_final.pt").write_bytes(b"\x00")
+        (tmp_path / "logs").mkdir()
+        (tmp_path / "logs" / "epoch_metrics.csv").write_text("x\n")
         result = cw._build_analysis_files(
             "Activity_X", tmp_path, run_name="JCPINN_SS316_001",
         )
         paths = {d["path"] for d in result}
         # Top-level files get the prefix.
-        assert "JCPINN_SS316_001_calibration_activity.ttl" in paths
         assert "JCPINN_SS316_001_parameter_card.ttl" in paths
         assert "JCPINN_SS316_001_training_card.json" in paths
         assert "JCPINN_SS316_001_checkpoint_final.pt" in paths
-        # Sub-folder pointers stay un-prefixed — folder names are
-        # stable across all runs in the material's tree.
-        assert "surfaces/" in paths
-        assert "logs/" in paths
+        # Sub-folder file contents stay un-prefixed — folder names
+        # are stable across all runs in the material's tree.
+        assert "logs/epoch_metrics.csv" in paths
 
     def test_paths_are_relative(self, tmp_path):
-        result = cw._build_analysis_files("Activity_X", tmp_path)
-        # No entry should be an absolute path — they're written as
-        # plain strings relative to wherever the TTL lives.
+        (tmp_path / "checkpoint_final.pt").write_bytes(b"\x00")
+        (tmp_path / "logs").mkdir()
+        (tmp_path / "logs" / "metrics.csv").write_text("x\n")
+        result = cw._build_analysis_files(
+            "Activity_X", tmp_path,
+            forward_predictions={1000: "p1"},
+        )
         for d in result:
             assert not Path(d["path"]).is_absolute(), (
                 f"AnalysisFile path leaked absolute: {d['path']}"
             )
 
     def test_activity_id_propagates_to_uris(self, tmp_path):
+        (tmp_path / "checkpoint_final.pt").write_bytes(b"\x00")
         result = cw._build_analysis_files("Act123", tmp_path)
         uris = [d["uri"] for d in result]
         assert all(uri.startswith("Act123_") for uri in uris)
 
     def test_dict_keys_are_uri_label_path_only(self, tmp_path):
-        # Post-0fb43e5: vis_type / format are intentionally omitted.
-        # The writer derives both from the file extension via its
-        # _FORMAT_BY_EXT / _DEFAULT_VIS_BY_EXT tables; the earlier
-        # "metadata" string tag failed SHACL (gui:hasVisualizationType
-        # requires an IRI, not a literal).
+        (tmp_path / "checkpoint_final.pt").write_bytes(b"\x00")
         result = cw._build_analysis_files("Act", tmp_path)
         for d in result:
             assert set(d.keys()) == {"uri", "label", "path"}
+
+    def test_no_activity_self_reference(self, tmp_path):
+        """Regression: activity TTL is no longer listed as an AnalysisFile."""
+        result = cw._build_analysis_files(
+            "Activity_X", tmp_path, run_name="JCPINN_SS316_001",
+        )
+        paths = [d["path"] for d in result]
+        labels = [d["label"] for d in result]
+        assert "JCPINN_SS316_001_calibration_activity.ttl" not in paths
+        assert "calibration_activity.ttl" not in paths
+        assert not any("activity" in label.lower() and "calibration" in label.lower()
+                       for label in labels)
 
 
 # ============================================================================
