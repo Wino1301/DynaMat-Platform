@@ -380,3 +380,39 @@ class TestLooksLikeUri:
     def test_none_is_false(self):
         # Guarded by ``if not value`` — None matches and returns False
         assert NamespaceManager.looks_like_uri(None) is False
+
+
+# ============================================================================
+# uri_slug (static)
+# ============================================================================
+
+class TestUriSlug:
+
+    def test_alphanumeric_passthrough(self):
+        assert NamespaceManager.uri_slug("epoch_metrics") == "epoch_metrics"
+
+    def test_dash_becomes_underscore(self):
+        assert NamespaceManager.uri_slug("per-test_metrics") == "per_test_metrics"
+
+    def test_dot_becomes_underscore(self):
+        assert NamespaceManager.uri_slug("checkpoint.final") == "checkpoint_final"
+
+    def test_runs_collapsed(self):
+        """Multiple non-alphanumerics collapse to a single underscore."""
+        assert NamespaceManager.uri_slug("foo---bar") == "foo_bar"
+
+    def test_leading_trailing_underscores_trimmed(self):
+        assert NamespaceManager.uri_slug("-foo-") == "foo"
+
+    def test_empty_input_returns_fallback(self):
+        assert NamespaceManager.uri_slug("") == "file"
+
+    def test_all_punctuation_returns_fallback(self):
+        """Input that slugifies to empty falls back to the ``"file"`` sentinel."""
+        assert NamespaceManager.uri_slug("---") == "file"
+        assert NamespaceManager.uri_slug("...") == "file"
+        assert NamespaceManager.uri_slug("___") == "file"
+
+    def test_numbers_preserved(self):
+        assert NamespaceManager.uri_slug("3500s") == "3500s"
+        assert NamespaceManager.uri_slug("load_curve_3500s") == "load_curve_3500s"

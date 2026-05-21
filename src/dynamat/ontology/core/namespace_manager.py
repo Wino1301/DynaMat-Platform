@@ -345,3 +345,45 @@ class NamespaceManager:
         if not value:
             return False
         return "#" in value or "/" in value
+
+    @staticmethod
+    def uri_slug(name: str) -> str:
+        """Build a URI-safe local-name slug from a free-form string.
+
+        Replaces any non-alphanumeric character with an underscore and
+        collapses repeated underscores so two filenames that differ
+        only in punctuation don't collide on the URI local name.
+        Falls back to ``"file"`` when the input slugifies to empty.
+
+        Used to mint per-file ``dyn:AnalysisFile`` URI fragments from
+        filesystem paths inside the calibration export pipeline (and
+        the JC-PINN ensemble runner, which can't import from
+        :mod:`gui.parsers` due to the GUI→models architectural
+        boundary — this static method lives in the lower-level
+        ontology layer that both can call).
+
+        Parameters
+        ----------
+        name : str
+            Free-form filename / label.
+
+        Returns
+        -------
+        str
+            Local-name slug.  Alphanumerics + underscores only;
+            trimmed of leading / trailing underscores.
+
+        Examples
+        --------
+        >>> NamespaceManager.uri_slug("epoch_metrics")
+        'epoch_metrics'
+        >>> NamespaceManager.uri_slug("per-test_metrics")
+        'per_test_metrics'
+        >>> NamespaceManager.uri_slug("checkpoint.final")
+        'checkpoint_final'
+        >>> NamespaceManager.uri_slug("---")
+        'file'
+        """
+        import re
+        cleaned = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")
+        return cleaned or "file"

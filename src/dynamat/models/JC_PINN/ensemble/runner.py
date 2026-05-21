@@ -90,6 +90,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from dynamat.ontology.core.namespace_manager import NamespaceManager
+
 from ..core.config import TrainingConfig
 from ._aggregation import PARAM_NAMES, aggregate_jc_params
 
@@ -114,20 +116,6 @@ DEFAULT_SEEDS = [42, 123, 256, 512, 789]
 # surface well).  0.3 is the conventional cutoff used in the
 # calibration audit notes.
 ADEQUACY_RHO_R_THRESHOLD: float = 0.3
-
-
-def _uri_slug(name: str) -> str:
-    """URI-safe slug for filenames (mirror of calibration_writer._uri_slug).
-
-    Replaces non-alphanumerics with underscores; collapses runs;
-    falls back to ``"file"`` when input slugifies to empty.
-    Duplicates the GUI-side helper rather than importing across
-    module boundaries (``models.JC_PINN`` must not depend on
-    ``gui.widgets``).
-    """
-    import re
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")
-    return cleaned or "file"
 
 
 def _seed_analysis_files(
@@ -177,7 +165,7 @@ def _seed_analysis_files(
     if seed_dir.exists():
         for ckpt in sorted(seed_dir.glob("*.pt")):
             files.append({
-                "uri":   f"{activity_id}_{_uri_slug(ckpt.stem)}",
+                "uri":   f"{activity_id}_{NamespaceManager.uri_slug(ckpt.stem)}",
                 "label": f"Checkpoint: {ckpt.stem}",
                 "path":  ckpt.name,
             })
@@ -197,7 +185,7 @@ def _seed_analysis_files(
                 if not entry.is_file():
                     continue
                 files.append({
-                    "uri":   f"{activity_id}_{uri_kind}_{_uri_slug(entry.stem)}",
+                    "uri":   f"{activity_id}_{uri_kind}_{NamespaceManager.uri_slug(entry.stem)}",
                     "label": f"{folder_name}/{entry.name}",
                     "path":  f"{folder_name}/{entry.name}",
                 })

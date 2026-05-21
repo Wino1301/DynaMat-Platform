@@ -75,6 +75,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
+from dynamat.ontology.core.namespace_manager import NamespaceManager
+
 if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
 
@@ -965,7 +967,7 @@ def _build_analysis_files(
     if output_dir.exists():
         for ckpt in sorted(output_dir.glob("*.pt")):
             files.append({
-                "uri":   f"{activity_id}_{_uri_slug(ckpt.stem)}",
+                "uri":   f"{activity_id}_{NamespaceManager.uri_slug(ckpt.stem)}",
                 "label": f"Checkpoint: {ckpt.stem}",
                 "path":  f"{prefix}{ckpt.name}",
             })
@@ -990,7 +992,7 @@ def _build_analysis_files(
                     continue
                 rel_path = f"{folder_name}/{entry.name}"
                 files.append({
-                    "uri":   f"{activity_id}_{uri_kind}_{_uri_slug(entry.stem)}",
+                    "uri":   f"{activity_id}_{uri_kind}_{NamespaceManager.uri_slug(entry.stem)}",
                     "label": f"{folder_name}/{entry.name}",
                     "path":  rel_path,
                 })
@@ -1017,19 +1019,6 @@ def _build_analysis_files(
         })
 
     return files
-
-
-def _uri_slug(name: str) -> str:
-    """Build a URI-safe slug from a free-form name.
-
-    Replaces any non-alphanumeric character with an underscore and
-    collapses repeated underscores so two filenames that differ only
-    in punctuation don't collide.  Used to mint per-file URI local
-    names from filesystem paths (``epoch_metrics`` →
-    ``epoch_metrics``; ``per-test_metrics`` → ``per_test_metrics``).
-    """
-    cleaned = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_")
-    return cleaned or "file"
 
 
 def _derive_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
