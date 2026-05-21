@@ -630,9 +630,7 @@ def _build_activity_data(
         "bounds_uri": bounds_uri,
         "config": state.calibration_config_form_data or {},
         "analysis_files": _build_analysis_files(
-            activity_id, output_dir,
-            run_name=run_name,
-            forward_predictions=state.forward_predictions,
+            activity_id, output_dir, run_name=run_name,
         ),
         "timestamp": timestamp,
     }
@@ -883,18 +881,15 @@ def _build_analysis_files(
     output_dir: Path,
     *,
     run_name: str | None = None,
-    forward_predictions: dict[int, Any] | None = None,
 ) -> list[dict[str, str]]:
     """Build the AnalysisFile reference dicts for the calibration activity.
 
-    One :class:`dyn:AnalysisFile` per concrete on-disk file — no
-    folder pointers, no self-reference back to the activity TTL.
-    Per-file enumeration lets the writer's
+    One :class:`dyn:AnalysisFile` per concrete on-disk training-time
+    artefact — no folder pointers, no self-reference back to the
+    activity TTL.  Per-file enumeration lets the writer's
     ``_DEFAULT_VIS_BY_EXT`` map each entry to the most precise
     ``gui:VisualizationType`` for its extension (CSVs render as
-    tables, JSON as a tree, checkpoints as binary, etc.) — folder
-    pointers couldn't carry that precision because they had no
-    extension.
+    tables, JSON as a tree, checkpoints as binary, etc.).
 
     Categories of entries (in this order):
 
@@ -902,27 +897,26 @@ def _build_analysis_files(
        card JSON, and every ``*.pt`` checkpoint the trainer
        emitted (final + best_data / best_phys / phase snapshots).
        The activity TTL itself is **not** listed — a card referring
-       to itself via ``dyn:hasAnalysisFile`` was the previous bug
-       and made the graph harder to audit.
+       to itself via ``dyn:hasAnalysisFile`` was a previous bug.
     2. **Sub-folder contents** — every file directly inside
        ``logs/``, ``assessment/``, and ``surfaces/`` (one level deep,
        no recursion into ``residuals/`` or other diagnostic-only
        trees that may not exist).
-    3. **MAT_224 planned files** — when ``forward_predictions`` is
-       non-empty, one entry per ``mat224/load_curve_<RATE>s.csv``
-       plus the consolidated ``mat224/mat224_table1.csv``.  These
-       are emitted before the actual CSVs exist on disk because
-       the activity TTL is written by ``prepare_calibration_artefacts``
-       while MAT_224 writes happen after SHACL passes in the
-       export page; planned-path entries keep the activity
-       self-consistent across the write timeline.
+
+    MAT_224 CSVs are owned by the parameter card via the typed
+    :data:`dyn:hasMAT224Table` predicate (see
+    :meth:`CalibrationTTLWriter._write_mat224_tables`); listing them
+    here too would double the URI inventory under two families for
+    the same physical files.  Anything LS-DYNA-bound should query
+    ``?card dyn:hasMAT224Table ?file`` instead of walking
+    ``dyn:hasAnalysisFile``.
 
     Paths are **relative** to the destination folder so the TTL
     stays portable.  Top-level files carry the ``<run_name>_``
     prefix to match the destination layout; sub-folder contents
-    keep their bare filenames (folder names are stable).  URIs
-    are slugified from the relative path so each file maps to a
-    unique ``dyn:AnalysisFile`` individual.
+    keep their bare filenames (folder names are stable).  URIs are
+    slugified from the relative path so each file maps to a unique
+    :class:`dyn:AnalysisFile` individual.
 
     Parameters
     ----------
@@ -931,22 +925,13 @@ def _build_analysis_files(
         individual.  Used as the URI prefix for every AnalysisFile.
     output_dir : Path
         Trainer's output directory — the temp tree the AnalysisFile
-        scan walks.  At the time this helper runs (during
-        ``prepare_calibration_artefacts``), it contains the
-        trainer's writes (logs/, assessment/, surfaces/, *.pt
-        checkpoints, training_card.json) but NOT yet the MAT_224
-        CSVs (those land in the export-page write step).
+        scan walks.  Contains the trainer's writes (logs/,
+        assessment/, surfaces/, ``*.pt`` checkpoints,
+        training_card.json) at activity-write time.
     run_name : str or None
         Destination folder basename.  Prefixes the top-level
-        deliverable filenames; sub-folder contents and MAT_224
-        entries are unprefixed.  Legacy ``None`` means bare
-        top-level names (kept for backwards-compat with callers
-        that haven't migrated to the folder-name URI scheme).
-    forward_predictions : dict[int, Any] or None
-        Page 10's cached predictions (rate → result).  When set,
-        the planned MAT_224 files are listed.  When ``None`` /
-        empty, MAT_224 entries are skipped — the user-running-export
-        flow handles a "no MAT_224 ever computed" state cleanly.
+        deliverable filenames; sub-folder contents keep bare names.
+        Legacy ``None`` means bare top-level names.
     """
     prefix = f"{run_name}_" if run_name else ""
     files: list[dict[str, str]] = []
@@ -999,27 +984,6 @@ def _build_analysis_files(
                     "label": f"{folder_name}/{entry.name}",
                     "path":  rel_path,
                 })
-
-    # ── 3. MAT_224 planned files ─────────────────────────────────
-    # Page 10's forward predictions become a per-rate
-    # ``load_curve_<RATE>s.csv`` plus one consolidated
-    # ``mat224_table1.csv``.  These files don't exist yet at write
-    # time — they get written by the export page after SHACL
-    # passes — but enumerating them on the activity ahead of time
-    # keeps the TTL accurate to what the destination tree will hold.
-    predictions = forward_predictions or {}
-    if predictions:
-        for rate in sorted(predictions.keys()):
-            files.append({
-                "uri":   f"{activity_id}_MAT224_{rate}s",
-                "label": f"MAT_224 load curve at {rate}/s",
-                "path":  f"mat224/load_curve_{rate}s.csv",
-            })
-        files.append({
-            "uri":   f"{activity_id}_MAT224_Table1",
-            "label": "MAT_224 consolidated table",
-            "path":  "mat224/mat224_table1.csv",
-        })
 
     return files
 

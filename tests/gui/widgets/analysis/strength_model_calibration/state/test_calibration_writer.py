@@ -385,8 +385,8 @@ class TestBuildAnalysisFiles:
       Activity TTL itself is NOT listed (self-reference dropped).
     - Sub-folder contents: every actual file inside ``logs/``,
       ``assessment/``, ``surfaces/`` (one level deep).
-    - MAT_224 planned files: per-rate + consolidated, only when
-      ``forward_predictions`` is non-empty.
+    - MAT_224 CSVs are NOT listed here — the parameter card owns
+      them via ``dyn:hasMAT224Table`` typed predicate.
     """
 
     def test_minimum_entries_when_temp_empty(self, tmp_path):
@@ -431,20 +431,17 @@ class TestBuildAnalysisFiles:
         assert "assessment/per_test_metrics.csv" in paths
         assert "surfaces/sigma_vs_eps.csv" in paths
 
-    def test_mat224_entries_when_predictions_cached(self, tmp_path):
-        result = cw._build_analysis_files(
-            "Activity_X", tmp_path,
-            forward_predictions={1000: "p1", 5000: "p2"},
-        )
-        paths = {d["path"] for d in result}
-        assert "mat224/load_curve_1000s.csv" in paths
-        assert "mat224/load_curve_5000s.csv" in paths
-        assert "mat224/mat224_table1.csv" in paths
-
-    def test_mat224_skipped_without_predictions(self, tmp_path):
+    def test_mat224_never_listed_on_activity(self, tmp_path):
+        """MAT_224 files are owned by the parameter card via the typed
+        ``dyn:hasMAT224Table`` predicate.  The activity's
+        ``dyn:hasAnalysisFile`` list intentionally excludes them so
+        the URI inventory has one family per file, not two.
+        """
         result = cw._build_analysis_files("Activity_X", tmp_path)
         paths = [d["path"] for d in result]
         assert not any(p.startswith("mat224/") for p in paths)
+        assert not any(uri.startswith("Activity_X_MAT224")
+                       for uri in (d["uri"] for d in result))
 
     def test_run_name_prefixes_top_level_files_only(self, tmp_path):
         (tmp_path / "checkpoint_final.pt").write_bytes(b"\x00")
@@ -466,10 +463,7 @@ class TestBuildAnalysisFiles:
         (tmp_path / "checkpoint_final.pt").write_bytes(b"\x00")
         (tmp_path / "logs").mkdir()
         (tmp_path / "logs" / "metrics.csv").write_text("x\n")
-        result = cw._build_analysis_files(
-            "Activity_X", tmp_path,
-            forward_predictions={1000: "p1"},
-        )
+        result = cw._build_analysis_files("Activity_X", tmp_path)
         for d in result:
             assert not Path(d["path"]).is_absolute(), (
                 f"AnalysisFile path leaked absolute: {d['path']}"

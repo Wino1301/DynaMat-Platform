@@ -127,10 +127,9 @@ dyn:JCParameterCardShape a sh:NodeShape ;
     sh:property [
         sh:path dyn:hasSeed ;
         sh:datatype xsd:integer ;
-        sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Random Seed" ;
-        sh:description "Random seed for reproducibility" ;
+        sh:description "Random seed for reproducibility — informational on per-seed JCParameterCard.  Optional (no minCount) so the EnsembleParameterCard subclass, which has no single seed, validates cleanly under SHACL subclass-targeting." ;
     ] ;
 
     sh:property [
