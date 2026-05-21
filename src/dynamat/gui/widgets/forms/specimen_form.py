@@ -51,6 +51,7 @@ from typing import Any, Dict, Optional
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -494,6 +495,10 @@ class SpecimenFormWidget(QWidget):
 
         try:
             self.form_builder.clear_form(self.form_widget)
+            # Release the load-time read-only lock; ontology-pinned
+            # read-only fields (gui:isReadOnly true, e.g. dyn:hasModel)
+            # keep their lock via _set_group_read_only.
+            self._set_group_read_only(self._LOCKED_GROUPS_ON_LOAD, False)
             self.current_specimen_uri = None
             self.is_modified = False
             self.original_data = self.form_builder.get_form_data(self.form_widget)
@@ -905,6 +910,47 @@ class SpecimenFormWidget(QWidget):
                 "manually if needed.",
             )
 
+    # Groups locked read-only when a saved specimen is loaded.  The
+    # underlying test / model records are owned by their respective
+    # writers (SHPB wizard, FEAModelDialog); the Specimen form is a
+    # viewer for these links, never an editor.
+    _LOCKED_GROUPS_ON_LOAD: tuple[str, ...] = ("TestHistory", "GeometryModels")
+
+    def _set_group_read_only(self, group_names: tuple[str, ...], read_only: bool) -> None:
+        """Toggle read-only state on every form field belonging to *group_names*.
+
+        Mirrors :meth:`WidgetFactory._apply_common_properties`' dispatch
+        so widgets that don't expose ``setReadOnly`` (combo boxes,
+        QLabel surrogates) still end up effectively non-interactive.
+        Permanent ontology-driven read-only fields (``gui:isReadOnly
+        true``) keep their lock regardless of the *read_only* flag.
+        """
+        if not self.form_widget or not hasattr(self.form_widget, "form_fields"):
+            return
+
+        wanted = set(group_names)
+        for field in self.form_widget.form_fields.values():
+            if field.group_name not in wanted:
+                continue
+            widget = field.widget
+            permanently_locked = getattr(
+                field.property_metadata, "is_read_only", False,
+            )
+            effective = read_only or permanently_locked
+
+            if isinstance(widget, QLabel):
+                continue  # naturally read-only
+            if hasattr(widget, "setReadOnly"):
+                widget.setReadOnly(effective)
+            elif isinstance(widget, QComboBox):
+                widget.setEditable(False)
+                widget.setFocusPolicy(
+                    Qt.FocusPolicy.NoFocus if effective
+                    else Qt.FocusPolicy.StrongFocus,
+                )
+            else:
+                widget.setEnabled(not effective)
+
     def load_specimen_data(self, data: Dict[str, Any]):
         """Load specimen data into form"""
         try:
@@ -931,6 +977,10 @@ class SpecimenFormWidget(QWidget):
             # - Visibility constraints already ran during loading to show/hide appropriate fields
 
             if success:
+                # Lock TestHistory / GeometryModels — those records are
+                # owned by the SHPB wizard / FEAModelDialog, not this form.
+                self._set_group_read_only(self._LOCKED_GROUPS_ON_LOAD, True)
+
                 self.original_data = data.copy()
                 self.is_modified = False
                 self.status_label.setText("Specimen data loaded")

@@ -36,7 +36,7 @@ from unittest.mock import MagicMock
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import QLabel, QMessageBox, QToolBar
+from PyQt6.QtWidgets import QComboBox, QLabel, QMessageBox, QToolBar
 
 from dynamat.gui.widgets.forms.specimen_form import SpecimenFormWidget
 
@@ -419,3 +419,90 @@ class TestValidateForm:
         with qtbot.waitSignal(widget.validation_error, timeout=1000) as blocker:
             widget.validate_form()
         assert "Required field" in blocker.args[0]
+
+
+# ============================================================================
+# Read-only lock on TestHistory / GeometryModels groups
+# ============================================================================
+
+class TestReadOnlyLockOnLoad:
+    """``load_specimen_data`` must lock the TestHistory + GeometryModels
+    groups (test records and model bundles are owned by other writers);
+    ``new_specimen`` must release the lock so a fresh form is editable."""
+
+    def _stub_form(self, widget, *, group_widgets):
+        """Wire a minimal ``form_widget`` carrying a ``form_fields`` map
+        keyed by URI with ``widget`` + ``group_name`` + ``property_metadata``
+        attributes — enough for ``_set_group_read_only`` to dispatch.
+
+        ``group_widgets`` is ``{group_name: [(uri, widget, is_read_only), ...]}``.
+        """
+        from types import SimpleNamespace
+        fields: dict[str, SimpleNamespace] = {}
+        for grp, entries in group_widgets.items():
+            for uri, w, ro in entries:
+                fields[uri] = SimpleNamespace(
+                    widget=w,
+                    group_name=grp,
+                    property_metadata=SimpleNamespace(is_read_only=ro),
+                )
+        widget.form_widget = SimpleNamespace(form_fields=fields)
+
+    def test_load_locks_test_history_and_geometry_models(self, widget):
+        from PyQt6.QtWidgets import QLineEdit
+        sample_test = QLineEdit()
+        sample_model = QLineEdit()
+        sample_other = QLineEdit()
+        self._stub_form(widget, group_widgets={
+            "TestHistory": [(_DYN + "hasSHPBCompressionTest", sample_test, False)],
+            "GeometryModels": [(_DYN + "hasModel", sample_model, True)],
+            "Identification": [(_DYN + "hasSpecimenID", sample_other, False)],
+        })
+        widget.form_builder = MagicMock()
+        widget.form_builder.set_form_data.return_value = True
+
+        widget.load_specimen_data({_DYN + "hasSpecimenID": "DYNML-X-1"})
+
+        assert sample_test.isReadOnly() is True
+        assert sample_model.isReadOnly() is True
+        # Outside the locked groups stays editable.
+        assert sample_other.isReadOnly() is False
+
+    def test_new_specimen_releases_lock_but_keeps_ontology_locked(self, widget):
+        from PyQt6.QtWidgets import QLineEdit
+        sample_test = QLineEdit()
+        sample_model = QLineEdit()
+        # Pre-lock both as load would.
+        sample_test.setReadOnly(True)
+        sample_model.setReadOnly(True)
+        self._stub_form(widget, group_widgets={
+            "TestHistory": [(_DYN + "hasSHPBCompressionTest", sample_test, False)],
+            # hasModel carries gui:isReadOnly true in the ontology, so
+            # property_metadata.is_read_only is True — it must STAY locked.
+            "GeometryModels": [(_DYN + "hasModel", sample_model, True)],
+        })
+        widget.form_builder = MagicMock()
+        widget.form_builder.get_form_data.return_value = {}
+
+        widget.new_specimen()
+
+        # TestHistory unlocks for a fresh form.
+        assert sample_test.isReadOnly() is False
+        # hasModel stays locked — ontology pins it.
+        assert sample_model.isReadOnly() is True
+
+    def test_combo_falls_back_to_focus_policy(self, widget):
+        from PyQt6.QtCore import Qt
+        combo = QComboBox()
+        combo.addItems(["a", "b"])
+        combo.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._stub_form(widget, group_widgets={
+            "TestHistory": [(_DYN + "hasSHPBCompressionTest", combo, False)],
+        })
+        widget.form_builder = MagicMock()
+        widget.form_builder.set_form_data.return_value = True
+
+        widget.load_specimen_data({})
+
+        assert combo.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert combo.isEditable() is False
