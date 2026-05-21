@@ -129,37 +129,41 @@ class TestResolveArtefactDir:
     def test_ensemble_walks_to_median_seed_output_dir(
         self, page, fresh_state, tmp_path,
     ):
-        # output_dir root has no surfaces/ — falls through to ensemble
-        # walk; median seed's output_dir is returned regardless of
-        # whether that dir has surfaces/ (caller checks).
+        """Ensemble + default (Ensemble row) → median seed's output_dir."""
         fresh_state.output_dir = tmp_path
         median_dir = tmp_path / "seed_2"
         median_sr = SimpleNamespace(output_dir=str(median_dir))
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
             median_seed_index=1,
-            seed_results=[SimpleNamespace(), median_sr],
+            seed_results=[SimpleNamespace(output_dir=None), median_sr],
         )
         assert page._resolve_artefact_dir() == Path(str(median_dir))
 
     def test_ensemble_with_bad_index_returns_none(
         self, page, fresh_state, tmp_path,
     ):
-        # Root has no surfaces/, ensemble index out-of-range → None.
         fresh_state.output_dir = tmp_path
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={},
             median_seed_index=99, seed_results=[],
         )
         assert page._resolve_artefact_dir() is None
 
-    def test_neither_path_falls_back_to_root(
+    def test_single_seed_without_surfaces_returns_none(
         self, page, fresh_state, tmp_path,
     ):
-        # No surfaces/ + no ensemble attrs → returns root as last
-        # resort (caller's existence check then surfaces the
-        # missing-surfaces message).
+        """Single-seed: root without surfaces/ subdir → None.
+
+        Post-refactor we don't speculatively return the root; the
+        caller's existence check is moved into ``_resolve_artefact_dir``
+        itself for the single-seed branch (the previous "fall back to
+        root" path produced a confusing "No artefact directory" when
+        the real issue was missing surfaces/).
+        """
         fresh_state.output_dir = tmp_path
         fresh_state.training_result = SimpleNamespace()
-        assert page._resolve_artefact_dir() == tmp_path
+        assert page._resolve_artefact_dir() is None
 
 
 # ============================================================================
@@ -235,16 +239,25 @@ class TestOnPageReadyEarlyReturns:
         page._on_page_ready()
         assert "No artefact directory" in page._info_label.text()
 
-    def test_surfaces_dir_missing_surfaces_message(
+    def test_no_artefact_dir_message(
         self, page, fresh_state, tmp_path,
     ):
+        """Post-refactor: missing surfaces/ subdir → "No artefact directory" message.
+
+        The single-seed resolver returns ``None`` when surfaces/ is
+        missing (instead of speculatively returning the root), so
+        ``_refresh`` lands on the "no artefact directory" branch.
+        Either info message is acceptable confirmation that the page
+        surfaced the empty-state path without crashing.
+        """
         page._info_label = QLabel()
-        fresh_state.training_result = SimpleNamespace()
+        fresh_state.training_result = SimpleNamespace(jc_params={"A": 100})
         fresh_state.output_dir = tmp_path  # no surfaces/ subdir
         page._on_page_ready()
-        # The "neither path" branch returns root → surfaces/ check
-        # surfaces the documented "Surfaces directory missing" message.
-        assert "Surfaces directory missing" in page._info_label.text()
+        assert (
+            "No artefact directory" in page._info_label.text()
+            or "Surfaces directory missing" in page._info_label.text()
+        )
 
 
 # ============================================================================

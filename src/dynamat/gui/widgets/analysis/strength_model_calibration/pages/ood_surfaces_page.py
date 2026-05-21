@@ -62,12 +62,15 @@ from typing import Any
 
 import numpy as np
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QLabel, QTabWidget, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QSplitter, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import ColormapLegend, TraceSpec
+from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
+from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)
 
@@ -120,23 +123,54 @@ class OODSurfacesPage(BaseWizardPage):
         # cleanup stacked colorbars and squeezed the main axes into
         # ever-thinner slivers (the "three heatmaps" artefact).
         self._residual_cbar = None
+        # Shared model browser — hidden on single-seed runs.  Drives
+        # each tab's source via the model_selected signal.
+        self._browser: ModelBrowserWidget | None = None
+        self._browser_group: Any = None
 
     # ------------------------------------------------------------------
     # Layout
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
-        """Build the info strip + four tabbed surface plots."""
+        """Build the left model-browser pane + right four-tab surface pane."""
         layout = self._create_base_layout()
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        layout.addWidget(splitter, stretch=1)
+
+        # ── Left pane: model browser (ensemble) + info strip ──
+        left_pane = QWidget()
+        lp = QVBoxLayout(left_pane)
+        lp.setContentsMargins(0, 0, 0, 0)
+
+        self._browser_group = self._create_group_box("Available Models")
+        bg = QVBoxLayout(self._browser_group)
+        self._browser = ModelBrowserWidget(self.state)
+        self._browser.model_selected.connect(self._on_model_selected)
+        bg.addWidget(self._browser)
+        lp.addWidget(self._browser_group, stretch=1)
 
         self._info_label = QLabel("Artefacts not located yet.")
         self._info_label.setStyleSheet(
             "color: #cccccc; font-style: italic; padding: 4px;"
         )
-        layout.addWidget(self._info_label)
+        self._info_label.setWordWrap(True)
+        lp.addWidget(self._info_label)
 
+        splitter.addWidget(left_pane)
+
+        # ── Right pane: four tabbed surface plots ──
+        right_pane = QWidget()
+        rp = QVBoxLayout(right_pane)
+        rp.setContentsMargins(0, 0, 0, 0)
         self._tab_widget = QTabWidget()
-        layout.addWidget(self._tab_widget, stretch=1)
+        rp.addWidget(self._tab_widget, stretch=1)
+        splitter.addWidget(right_pane)
+
+        splitter.setStretchFactor(0, 30)
+        splitter.setStretchFactor(1, 70)
+        splitter.setSizes([340, 760])
 
         # ── Tab 1: σ vs ε (rate-coded, plasma) ──
         tab_eps = QWidget()
@@ -195,15 +229,25 @@ class OODSurfacesPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _on_page_ready(self) -> None:
-        """Locate the surfaces directory and render all three tabs.
-
-        Each render method handles its own CSV-missing fallback so a
-        partial surface-generator run (one CSV missing, two present)
-        still produces two useful tabs and a clearly-titled empty
-        third tab.
-        """
+        """Toggle browser visibility + populate; render flows through model_selected."""
         if not self.state.has_training_result():
             return
+        if self._browser_group is not None:
+            self._browser_group.setVisible(self.state.is_ensemble())
+        if self.state.is_ensemble() and self._browser is not None:
+            # populate() triggers the default Ensemble (median) row
+            # selection, which fires model_selected → _refresh.
+            self._browser.populate()
+        else:
+            self._refresh()
+
+    def _on_model_selected(self, model_id) -> None:
+        """Re-render every tab when the user picks a different model."""
+        del model_id  # state.selected_model_id is the read source
+        self._refresh()
+
+    def _refresh(self) -> None:
+        """Locate the active model's surfaces dir and render all four tabs."""
         artefact_dir = self._resolve_artefact_dir()
         if artefact_dir is None:
             self._info_label.setText(
@@ -217,27 +261,68 @@ class OODSurfacesPage(BaseWizardPage):
                 "training with surfaces enabled."
             )
             return
-        self._info_label.setText(f"Reading surfaces from: {surf_dir}")
+        self._info_label.setText(self._info_text(surf_dir))
 
         self._plot_sigma_vs_eps(surf_dir)
         self._plot_sigma_vs_edot(surf_dir)
         self._plot_residual_heatmap(surf_dir)
         self._plot_strain_hardening(surf_dir)
 
+    def _info_text(self, surf_dir: Path) -> str:
+        """Selection-aware breadcrumb for the info strip."""
+        if not self.state.is_ensemble():
+            return f"Reading surfaces from: {surf_dir}"
+        sel = self.state.selected_model_id
+        if sel == SELECTED_MODEL_ENSEMBLE or sel is None:
+            return (
+                f"Ensemble (median seed) — reading surfaces from {surf_dir}.  "
+                "Cross-seed surface aggregation is a planned follow-up; "
+                "the median seed is the canonical representative for now."
+            )
+        return f"Per-seed view (seed {sel + 1:02d}) — surfaces from {surf_dir}"
+
     def _resolve_artefact_dir(self) -> Path | None:
-        """Same fallback as Pages 5 / 6 / 7 / 8 — single-seed root or median seed."""
-        if not self.state.output_dir:
-            return None
-        root = Path(self.state.output_dir)
-        if (root / "surfaces").exists():
-            return root
-        result = self.state.training_result
-        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
-            try:
-                return Path(result.seed_results[result.median_seed_index].output_dir)
-            except (IndexError, AttributeError):
+        """Pick the right artefact directory for the active model.
+
+        Selection-aware:
+        - Single-seed: ``state.output_dir`` when it carries a
+          ``surfaces/`` subdirectory.
+        - Ensemble + per-seed row: that seed's ``output_dir``.
+        - Ensemble + Ensemble (median) row: median seed's ``output_dir``
+          (canonical representative — true cross-seed surface
+          aggregation is parked for a follow-up).
+        """
+        if not self.state.is_ensemble():
+            if not self.state.output_dir:
                 return None
-        return root
+            root = Path(self.state.output_dir)
+            return root if (root / "surfaces").exists() else None
+        result = self.state.training_result
+        if result is None:
+            return None
+        seed_idx = self._active_seed_index()
+        if seed_idx is None:
+            return None
+        try:
+            seed_dir = result.seed_results[seed_idx].output_dir
+            return Path(seed_dir) if seed_dir else None
+        except (IndexError, AttributeError):
+            return None
+
+    def _active_seed_index(self) -> int | None:
+        """Per-seed index for the surfaces read.
+
+        Ensemble row → median seed; per-seed selection → that seed;
+        ``None`` for non-ensemble runs (no seed concept).
+        """
+        if not self.state.is_ensemble():
+            return None
+        sel = self.state.selected_model_id
+        if isinstance(sel, int):
+            seed_results = getattr(self.state.training_result, "seed_results", []) or []
+            if 0 <= sel < len(seed_results):
+                return sel
+        return getattr(self.state.training_result, "median_seed_index", 0)
 
     # ------------------------------------------------------------------
     # σ vs ε (rate-coded)
@@ -619,6 +704,8 @@ class OODSurfacesPage(BaseWizardPage):
 
     def _clear_display(self) -> None:
         """Reset every plot + the info strip after a restart."""
+        if self._browser is not None:
+            self._browser.clear()
         if self._info_label:
             self._info_label.setText("Artefacts not located yet.")
         # Drop the heatmap colorbar before clearing axes — see the
