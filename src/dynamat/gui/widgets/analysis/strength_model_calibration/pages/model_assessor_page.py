@@ -64,6 +64,8 @@ from PyQt6.QtWidgets import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
+from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
+from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +96,10 @@ class ModelAssessorPage(BaseWizardPage):
         self._compute_btn: QPushButton | None = None
         self._viz_tabs: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
+        # Shared model browser — hidden on single-seed runs.  Drives
+        # the assessment + table + plots via model_selected.
+        self._browser: ModelBrowserWidget | None = None
+        self._browser_group: Any = None
 
     # ------------------------------------------------------------------
     # Layout
@@ -107,10 +113,18 @@ class ModelAssessorPage(BaseWizardPage):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter, stretch=1)
 
-        # ── Left pane: summary header + table + buttons ──
+        # ── Left pane: model browser + summary + table + buttons ──
         left_pane = QWidget()
         lp = QVBoxLayout(left_pane)
         lp.setContentsMargins(0, 0, 0, 0)
+
+        # Model browser — first on the left.  Hidden on single-seed.
+        self._browser_group = self._create_group_box("Available Models")
+        bg = QVBoxLayout(self._browser_group)
+        self._browser = ModelBrowserWidget(self.state)
+        self._browser.model_selected.connect(self._on_model_selected)
+        bg.addWidget(self._browser)
+        lp.addWidget(self._browser_group)
 
         summary_group = self._create_group_box("Assessment Summary")
         sg_layout = QGridLayout(summary_group)
@@ -210,18 +224,26 @@ class ModelAssessorPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _on_page_ready(self) -> None:
-        """Populate everything from ``state.assessment`` on page entry.
-
-        Summary medians, per-test table, and the three fit-quality
-        plots all derive from the same in-memory assessment dict, so
-        gating the table behind the Compute Metrics button left the
-        page in an inconsistent half-rendered state (plots filled,
-        table empty).  The button is now a refresh affordance only —
-        useful after navigating back to an earlier page and forward
-        again — not a gate on initial population.
-        """
+        """Populate browser + auto-refresh from the active model's assessment."""
         if not self.state.has_training_result():
             return
+        # Toggle the browser based on run type.  Populate triggers
+        # model_selected → _refresh, so single entry path covers
+        # everything for ensemble runs.
+        if self._browser_group is not None:
+            self._browser_group.setVisible(self.state.is_ensemble())
+        if self.state.is_ensemble() and self._browser is not None:
+            self._browser.populate()
+        else:
+            self._refresh()
+
+    def _on_model_selected(self, model_id) -> None:
+        """Re-render summary + table + plots on model change."""
+        del model_id  # state.selected_model_id is the read source
+        self._refresh()
+
+    def _refresh(self) -> None:
+        """Re-pull the active assessment and re-render every view."""
         assessment = self._resolve_assessment()
         if not assessment:
             return
@@ -231,13 +253,7 @@ class ModelAssessorPage(BaseWizardPage):
         self._render_plots(per_test)
 
     def _on_compute_metrics(self) -> None:
-        """Fill the per-test table and re-render the three figures.
-
-        Pulls from ``state.assessment`` (single-seed) or the ensemble
-        median seed's assessment.  Idempotent — repeated clicks
-        re-pull state, useful after navigating back to an earlier
-        page and forward again.
-        """
+        """Refresh button — re-pull assessment for the active model."""
         if not self.state.has_training_result():
             self.show_warning(
                 "No Results", "No training results in state yet.",
@@ -252,41 +268,45 @@ class ModelAssessorPage(BaseWizardPage):
             )
             return
         per_test = assessment.get("per_test", [])
-        summary = assessment.get("summary", {})
-        self._populate_summary(summary)
+        self._populate_summary(assessment.get("summary", {}))
         self._populate_assessment(per_test)
         self._render_plots(per_test)
-        self.set_status(
-            f"Computed metrics for {len(per_test)} tests"
-        )
+        self.set_status(f"Computed metrics for {len(per_test)} tests")
 
     # ------------------------------------------------------------------
     # Population
     # ------------------------------------------------------------------
 
-    def _resolve_assessment(self) -> dict | None:
-        """Pick the active assessment dict, falling back to the median seed.
+    def _is_ensemble_row_selected(self) -> bool:
+        """``True`` when the ensemble aggregate row is the active model."""
+        if not self.state.is_ensemble():
+            return False
+        sel = self.state.selected_model_id
+        return sel is None or sel == SELECTED_MODEL_ENSEMBLE
 
-        Same logic as
-        :meth:`EvaluationPage._ensemble_assessment_fallback` so the
-        two pages always agree on which run's data is being shown.
-        Returns ``None`` when neither path resolves — typically only
-        during a stop-early run where the per-seed assessor never
-        completed.
+    def _resolve_assessment(self) -> dict | None:
+        """Selection-aware: ensemble row → EnsembleAssessor; per-seed → seed; else state.
+
+        - Single-seed: ``state.assessment``.
+        - Ensemble + per-seed row: that seed's assessment.
+        - Ensemble + Ensemble (median) row: cross-seed median + IQR
+          from :class:`EnsembleAssessor` via
+          ``state.get_ensemble_assessment()``.
+
+        Returns ``None`` when no usable assessment is reachable.
         """
-        if self.state.assessment:
+        if not self.state.is_ensemble():
             return self.state.assessment
-        result = self.state.training_result
-        if not (
-            hasattr(result, "median_seed_index")
-            and hasattr(result, "seed_results")
-        ):
-            return None
+        if self._is_ensemble_row_selected():
+            return self.state.get_ensemble_assessment()
+        sel = self.state.selected_model_id
+        if not isinstance(sel, int):
+            return self.state.get_ensemble_assessment()
         try:
-            median_sr = result.seed_results[result.median_seed_index]
+            sr = self.state.training_result.seed_results[sel]
         except (IndexError, AttributeError):
             return None
-        return getattr(median_sr, "assessment", None)
+        return getattr(sr, "assessment", None)
 
     def _populate_summary(self, summary: dict) -> None:
         """Update the three median labels (mirror of Page 4's summary)."""
@@ -301,42 +321,93 @@ class ModelAssessorPage(BaseWizardPage):
             f"{summary.get('adequacy_ratio_median', 0):.3f}"
         )
 
+    #: Per-test table column → ``(metric_field, fmt)`` mapping.  The
+    #: ensemble-row path uses ``{field}_median`` / ``{field}_iqr`` for
+    #: a ``"value ± iqr"`` cell; per-seed / single-seed uses ``field``
+    #: directly.  Single source of truth so both render branches stay
+    #: aligned on column ordering + precision.
+    _TABLE_METRICS: tuple[tuple[str, str], ...] = (
+        ("RMSE",            "{:.2f}"),
+        ("NRMSE",           "{:.4f}"),
+        ("CCC",             "{:.4f}"),
+        ("mean_bias",       "{:.2f}"),
+        ("rho_e",           "{:.3f}"),
+        ("adequacy_ratio",  "{:.3f}"),
+    )
+
     def _populate_assessment(self, per_test: list[dict]) -> None:
         """Fill the per-test table from a list of metric dicts.
 
-        Sorting is disabled during the populate loop (see
-        :meth:`_build_assessment_table` for the only-1-row-survives
-        bug this guards against) and re-enabled afterwards.
+        Two cell styles based on the active model:
+
+        - **Single-seed / per-seed row**: ``"<value>"`` with the
+          documented per-metric precision.
+        - **Ensemble row**: ``"<median> ± <iqr>"`` per cell, sourced
+          from :class:`EnsembleAssessor`'s
+          ``{field}_median`` / ``{field}_iqr`` pair.
+
+        Sorting toggled around the insert loop to dodge Qt's
+        only-1-row-survives bug (same as ``_build_assessment_table``).
         """
         self._assessment_table.setSortingEnabled(False)
         self._assessment_table.setRowCount(0)
+        ensemble_mode = self._is_ensemble_row_selected()
         for test_metrics in per_test:
             row = self._assessment_table.rowCount()
             self._assessment_table.insertRow(row)
             self._assessment_table.setItem(
-                row, 0, QTableWidgetItem(test_metrics.get("test_id", ""))
+                row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
             )
-            self._assessment_table.setItem(
-                row, 1, QTableWidgetItem(f"{test_metrics.get('RMSE', 0):.2f}")
-            )
-            self._assessment_table.setItem(
-                row, 2, QTableWidgetItem(f"{test_metrics.get('NRMSE', 0):.4f}")
-            )
-            self._assessment_table.setItem(
-                row, 3, QTableWidgetItem(f"{test_metrics.get('CCC', 0):.4f}")
-            )
-            self._assessment_table.setItem(
-                row, 4, QTableWidgetItem(f"{test_metrics.get('mean_bias', 0):.2f}")
-            )
-            self._assessment_table.setItem(
-                row, 5, QTableWidgetItem(f"{test_metrics.get('rho_e', 0):.3f}")
-            )
-            self._assessment_table.setItem(
-                row, 6,
-                QTableWidgetItem(f"{test_metrics.get('adequacy_ratio', 0):.3f}"),
-            )
+            for col_offset, (field, fmt) in enumerate(self._TABLE_METRICS):
+                cell_text = self._format_metric_cell(
+                    test_metrics, field, fmt, ensemble_mode,
+                )
+                self._assessment_table.setItem(
+                    row, col_offset + 1, QTableWidgetItem(cell_text),
+                )
         self._assessment_table.resizeColumnsToContents()
         self._assessment_table.setSortingEnabled(True)
+
+    @staticmethod
+    def _format_metric_cell(
+        row: dict, field: str, fmt: str, ensemble_mode: bool,
+    ) -> str:
+        """Render one cell, picking median±IQR (ensemble) or bare value.
+
+        Looks up ``{field}_median`` first when ``ensemble_mode`` is
+        True; falls back to the bare ``field`` for single-seed /
+        per-seed rows.  Missing values render as ``"—"``.
+        """
+        if ensemble_mode:
+            median = row.get(f"{field}_median")
+            iqr = row.get(f"{field}_iqr")
+            if median is None:
+                return "—"
+            base = fmt.format(median)
+            if iqr is not None:
+                return f"{base} ± {fmt.format(iqr)}"
+            return base
+        value = row.get(field)
+        if value is None:
+            return "—"
+        return fmt.format(value)
+
+    @staticmethod
+    def _row_central_value(row: dict, field: str) -> float | None:
+        """Pick the right central value for a per-test field.
+
+        Ensemble rows expose ``{field}_median``; per-seed / single-seed
+        rows expose the bare ``field``.  Single accessor keeps the
+        three plotting methods agnostic of the underlying schema.
+        """
+        if f"{field}_median" in row:
+            v = row.get(f"{field}_median")
+        else:
+            v = row.get(field)
+        try:
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
 
     # ------------------------------------------------------------------
     # Plots
@@ -357,6 +428,10 @@ class ModelAssessorPage(BaseWizardPage):
         suggest a trend.  A dashed horizontal line at the median RMSE
         gives the user a quick "how does this test compare to the
         cohort?" reference.
+
+        On the ensemble row the per-test points are the
+        cross-seed median per test, plotted with no error-bar
+        decoration (the table cell shows ``median ± IQR`` already).
         """
         plot = self._plots.get("rmse_vs_rate")
         if plot is None:
@@ -371,7 +446,10 @@ class ModelAssessorPage(BaseWizardPage):
             rates = np.asarray([
                 float(t.get("strain_rate_mean", 0.0)) for t in per_test
             ])
-            rmses = np.asarray([float(t.get("RMSE", 0.0)) for t in per_test])
+            rmses = np.asarray([
+                v if (v := self._row_central_value(t, "RMSE")) is not None else 0.0
+                for t in per_test
+            ])
             median_rmse = float(np.median(rmses))
 
             # TraceSpec direct — SignalSpec has no marker field; the
@@ -423,7 +501,10 @@ class ModelAssessorPage(BaseWizardPage):
             rates = np.asarray([
                 float(t.get("strain_rate_mean", 0.0)) for t in per_test
             ])
-            cccs = np.asarray([float(t.get("CCC", 0.0)) for t in per_test])
+            cccs = np.asarray([
+                v if (v := self._row_central_value(t, "CCC")) is not None else 0.0
+                for t in per_test
+            ])
 
             specs = [
                 TraceSpec(
@@ -474,7 +555,8 @@ class ModelAssessorPage(BaseWizardPage):
 
         try:
             values = np.asarray([
-                float(t.get("adequacy_ratio", 0.0)) for t in per_test
+                v if (v := self._row_central_value(t, "adequacy_ratio")) is not None else 0.0
+                for t in per_test
             ])
             if len(values) == 0:
                 return
@@ -527,6 +609,8 @@ class ModelAssessorPage(BaseWizardPage):
 
     def _clear_display(self) -> None:
         """Reset every widget so a stale view doesn't linger after restart."""
+        if self._browser is not None:
+            self._browser.clear()
         for label in self._summary_labels.values():
             label.setText("—")
         if self._assessment_table:

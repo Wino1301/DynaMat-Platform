@@ -136,15 +136,21 @@ class TestResolveAssessment:
         assert fresh_state.training_result is None
         assert page._resolve_assessment() is None
 
-    def test_ensemble_returns_median_seed_assessment(self, page, fresh_state):
-        median_a = {"per_test": [{"test_id": "M1"}]}
-        median_sr = SimpleNamespace(assessment=median_a)
-        other_sr = SimpleNamespace(assessment={"per_test": [{"test_id": "X"}]})
+    def test_ensemble_per_seed_selection_returns_that_seed_assessment(
+        self, page, fresh_state,
+    ):
+        """Per-seed row selection → that seed's assessment dict."""
+        seed_a = {"per_test": [{"test_id": "M1"}]}
+        other = {"per_test": [{"test_id": "X"}]}
+        sr0 = SimpleNamespace(assessment=other)
+        sr1 = SimpleNamespace(assessment=seed_a)
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},
             median_seed_index=1,
-            seed_results=[other_sr, median_sr, other_sr],
+            seed_results=[sr0, sr1],
         )
-        assert page._resolve_assessment() is median_a
+        fresh_state.selected_model_id = 1  # per-seed row
+        assert page._resolve_assessment() is seed_a
 
     def test_training_result_missing_ensemble_attrs_returns_none(
         self, page, fresh_state,
@@ -240,12 +246,20 @@ class TestPopulateAssessment:
         assert page._assessment_table.item(0, 5).text() == "0.876"
         assert page._assessment_table.item(0, 6).text() == "1.000"
 
-    def test_missing_keys_default_to_zero(self, page):
+    def test_missing_keys_render_em_dash(self, page):
+        """Post-refactor: missing metric values render as ``"—"``.
+
+        Pre-refactor the page used ``dict.get(key, 0.0)`` which
+        rendered 0.00 / 0.0000 / 0.000 placeholders.  The new
+        ``_format_metric_cell`` distinguishes missing-value (em-dash)
+        from real zero — cleaner for both per-seed and ensemble-row
+        renderings.
+        """
         _seed_assessment_table(page)
         page._populate_assessment([{"test_id": "X"}])
-        assert page._assessment_table.item(0, 1).text() == "0.00"
-        assert page._assessment_table.item(0, 3).text() == "0.0000"
-        assert page._assessment_table.item(0, 6).text() == "0.000"
+        assert page._assessment_table.item(0, 1).text() == "—"
+        assert page._assessment_table.item(0, 3).text() == "—"
+        assert page._assessment_table.item(0, 6).text() == "—"
 
     def test_sorting_enabled_after_populate(self, page):
         _seed_assessment_table(page)
