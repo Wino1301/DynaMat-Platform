@@ -6,6 +6,10 @@ src/dynamat/lattice_generation/ref/
 .claude/
 CLAUDE.md
 
+# Runtime artefacts
+logs/
+*.stackdump
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
