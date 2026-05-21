@@ -685,6 +685,281 @@ class TestCopyTree:
 # export_calibration_session — failure paths
 # ============================================================================
 
+# ============================================================================
+# _rewrite_uris_in_ttl — placeholder rewrite
+# ============================================================================
+
+class TestRewriteUrisInTtl:
+
+    @staticmethod
+    def _write_placeholder_ttl(path: Path) -> None:
+        """Write a TTL with placeholder URIs the runner produces."""
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "\n"
+            "dyn:_seed_1_CalibActivity rdf:type dyn:JCCalibrationActivity ;\n"
+            "    prov:generated dyn:_seed_1_CalibCard .\n"
+            "\n"
+            "dyn:_seed_1_CalibCard rdf:type dyn:JCParameterCard ;\n"
+            "    prov:wasGeneratedBy dyn:_seed_1_CalibActivity .\n",
+            encoding="utf-8",
+        )
+
+    def test_rewrites_seed_placeholder_uris(self, tmp_path):
+        ttl = tmp_path / "test.ttl"
+        self._write_placeholder_ttl(ttl)
+        cw._rewrite_uris_in_ttl(
+            ttl, {"_seed_1_": "JCPINN_A356_001_"},
+        )
+        text = ttl.read_text(encoding="utf-8")
+        assert "_seed_1_" not in text
+        assert "JCPINN_A356_001_CalibActivity" in text
+        assert "JCPINN_A356_001_CalibCard" in text
+
+    def test_preserves_non_dynamat_uris(self, tmp_path):
+        ttl = tmp_path / "test.ttl"
+        self._write_placeholder_ttl(ttl)
+        cw._rewrite_uris_in_ttl(
+            ttl, {"_seed_1_": "JCPINN_A356_001_"},
+        )
+        text = ttl.read_text(encoding="utf-8")
+        # PROV-O URIs preserved.
+        assert "prov:" in text or "http://www.w3.org/ns/prov#" in text
+
+    def test_multiple_placeholders_in_one_pass(self, tmp_path):
+        ttl = tmp_path / "test.ttl"
+        ttl.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "\n"
+            "dyn:_ensemble_CalibCard rdf:type dyn:EnsembleParameterCard ;\n"
+            "    prov:hadMember dyn:_seed_1_CalibCard , dyn:_seed_2_CalibCard .\n",
+            encoding="utf-8",
+        )
+        cw._rewrite_uris_in_ttl(ttl, {
+            "_ensemble_": "JCPINN_A356_Ensemble_001_",
+            "_seed_1_":   "JCPINN_A356_001_",
+            "_seed_2_":   "JCPINN_A356_002_",
+        })
+        text = ttl.read_text(encoding="utf-8")
+        assert "_seed_" not in text
+        assert "_ensemble_" not in text
+        assert "JCPINN_A356_Ensemble_001_CalibCard" in text
+        assert "JCPINN_A356_001_CalibCard" in text
+        assert "JCPINN_A356_002_CalibCard" in text
+
+    def test_no_match_leaves_file_unchanged_semantically(self, tmp_path):
+        ttl = tmp_path / "test.ttl"
+        self._write_placeholder_ttl(ttl)
+        cw._rewrite_uris_in_ttl(ttl, {"_other_": "Something_"})
+        text = ttl.read_text(encoding="utf-8")
+        # Placeholders unchanged.
+        assert "_seed_1_CalibActivity" in text
+
+
+# ============================================================================
+# _finalize_ensemble_export — end-to-end folder reorg + URI rewrite
+# ============================================================================
+
+class TestFinalizeEnsembleExport:
+
+    @staticmethod
+    def _stage_ensemble_temp(temp: Path, *, n_seeds: int = 2) -> None:
+        """Build a fake temp tree mimicking what EnsembleRunner emits.
+
+        Layout:
+        ``<temp>/calibration_activity.ttl`` — ensemble (placeholder URIs)
+        ``<temp>/parameter_card.ttl``       — ensemble
+        ``<temp>/training_card.json``       — ensemble
+        ``<temp>/ensemble_summary/param_spread.csv``
+        ``<temp>/seed_NN/calibration_activity.ttl`` — per-seed (placeholder URIs)
+        ``<temp>/seed_NN/parameter_card.ttl``
+        ``<temp>/seed_NN/training_card.json``
+        ``<temp>/seed_NN/logs/epoch_metrics.csv``
+        """
+        # Ensemble root files
+        seed_card_refs = " , ".join(
+            f"dyn:_seed_{i}_CalibCard" for i in range(1, n_seeds + 1)
+        )
+        seed_activity_refs = " , ".join(
+            f"dyn:_seed_{i}_CalibActivity" for i in range(1, n_seeds + 1)
+        )
+        (temp / "calibration_activity.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "\n"
+            "dyn:_ensemble_CalibActivity rdf:type dyn:EnsembleCalibrationActivity ;\n"
+            f"    prov:wasInformedBy {seed_activity_refs} ;\n"
+            "    prov:generated dyn:_ensemble_CalibCard .\n",
+            encoding="utf-8",
+        )
+        (temp / "parameter_card.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "\n"
+            "dyn:_ensemble_CalibCard rdf:type dyn:EnsembleParameterCard ;\n"
+            f"    prov:hadMember {seed_card_refs} .\n",
+            encoding="utf-8",
+        )
+        (temp / "training_card.json").write_text("{}", encoding="utf-8")
+
+        ensemble_summary = temp / "ensemble_summary"
+        ensemble_summary.mkdir()
+        (ensemble_summary / "param_spread.csv").write_text(
+            "param,median,iqr\nA,350.0,5.0\n", encoding="utf-8",
+        )
+
+        # Per-seed folders
+        for i in range(1, n_seeds + 1):
+            sd = temp / f"seed_{i:02d}"
+            sd.mkdir()
+            (sd / "calibration_activity.ttl").write_text(
+                "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+                "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+                "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+                "\n"
+                f"dyn:_seed_{i}_CalibActivity rdf:type dyn:JCCalibrationActivity ;\n"
+                f"    prov:generated dyn:_seed_{i}_CalibCard .\n",
+                encoding="utf-8",
+            )
+            (sd / "parameter_card.ttl").write_text(
+                "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+                "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+                "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+                "\n"
+                f"dyn:_seed_{i}_CalibCard rdf:type dyn:JCParameterCard ;\n"
+                f"    prov:wasGeneratedBy dyn:_seed_{i}_CalibActivity .\n",
+                encoding="utf-8",
+            )
+            (sd / "training_card.json").write_text("{}", encoding="utf-8")
+            (sd / "logs").mkdir()
+            (sd / "logs" / "epoch_metrics.csv").write_text(
+                "epoch,loss\n0,1.0\n", encoding="utf-8",
+            )
+
+    @staticmethod
+    def _make_state(temp: Path, *, n_seeds: int = 2) -> CalibrationState:
+        return CalibrationState(
+            material_name="A356",
+            method_uri=METHOD_PINN,
+            output_dir=temp,
+            ensemble_enabled=True,
+            ensemble_size=n_seeds,
+            training_result=SimpleNamespace(
+                seed_results=[SimpleNamespace() for _ in range(n_seeds)],
+            ),
+        )
+
+    def test_per_seed_slots_allocated_under_single_seed(self, tmp_path):
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        self._stage_ensemble_temp(temp, n_seeds=2)
+        state = self._make_state(temp, n_seeds=2)
+
+        # Material root layout: <material>/ensemble/<run>/
+        material_root = tmp_path / "calibration" / "A356"
+        ensemble_dest = material_root / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest.mkdir(parents=True)
+
+        cw._finalize_ensemble_export(state, ensemble_dest)
+
+        # Two single_seed slots allocated and populated.
+        seed_slots = sorted((material_root / "single_seed").iterdir())
+        assert len(seed_slots) == 2
+        for slot in seed_slots:
+            assert slot.name.startswith("JCPINN_A356_")
+            assert (slot / f"{slot.name}_calibration_activity.ttl").exists()
+            assert (slot / f"{slot.name}_parameter_card.ttl").exists()
+            assert (slot / "logs" / "epoch_metrics.csv").exists()
+
+    def test_ensemble_root_files_copied_and_prefix_renamed(self, tmp_path):
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        self._stage_ensemble_temp(temp, n_seeds=2)
+        state = self._make_state(temp, n_seeds=2)
+
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest.mkdir(parents=True)
+        cw._finalize_ensemble_export(state, ensemble_dest)
+
+        run = ensemble_dest.name
+        assert (ensemble_dest / f"{run}_calibration_activity.ttl").exists()
+        assert (ensemble_dest / f"{run}_parameter_card.ttl").exists()
+        assert (ensemble_dest / f"{run}_training_card.json").exists()
+        # Sub-folder content preserved.
+        assert (ensemble_dest / "ensemble_summary" / "param_spread.csv").exists()
+
+    def test_seed_directories_not_in_ensemble_dest(self, tmp_path):
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        self._stage_ensemble_temp(temp, n_seeds=2)
+        state = self._make_state(temp, n_seeds=2)
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest.mkdir(parents=True)
+
+        cw._finalize_ensemble_export(state, ensemble_dest)
+        # The seed_NN/ subdirs do NOT bleed into the ensemble folder.
+        for entry in ensemble_dest.iterdir():
+            assert not entry.name.startswith("seed_"), entry
+
+    def test_uri_rewrite_in_ensemble_ttls(self, tmp_path):
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        self._stage_ensemble_temp(temp, n_seeds=2)
+        state = self._make_state(temp, n_seeds=2)
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest.mkdir(parents=True)
+
+        cw._finalize_ensemble_export(state, ensemble_dest)
+        run = ensemble_dest.name
+
+        activity_ttl = (ensemble_dest / f"{run}_calibration_activity.ttl").read_text(
+            encoding="utf-8",
+        )
+        assert "_ensemble_CalibActivity" not in activity_ttl
+        assert "_seed_1_CalibActivity" not in activity_ttl
+        assert f"{run}_CalibActivity" in activity_ttl
+        # prov:wasInformedBy references the allocated seed URIs.
+        for slot in (tmp_path / "calibration" / "A356" / "single_seed").iterdir():
+            assert f"{slot.name}_CalibActivity" in activity_ttl
+
+    def test_uri_rewrite_in_seed_ttls(self, tmp_path):
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        self._stage_ensemble_temp(temp, n_seeds=2)
+        state = self._make_state(temp, n_seeds=2)
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest.mkdir(parents=True)
+
+        cw._finalize_ensemble_export(state, ensemble_dest)
+
+        for slot in (tmp_path / "calibration" / "A356" / "single_seed").iterdir():
+            activity = (slot / f"{slot.name}_calibration_activity.ttl").read_text(
+                encoding="utf-8",
+            )
+            assert "_seed_" not in activity
+            assert f"{slot.name}_CalibActivity" in activity
+            assert f"{slot.name}_CalibCard" in activity
+
+    def test_finalize_with_no_seed_subdirs_raises(self, tmp_path):
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        # Only root ensemble files, no seed_NN folders.
+        (temp / "calibration_activity.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n", encoding="utf-8",
+        )
+        state = self._make_state(temp, n_seeds=0)
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest.mkdir(parents=True)
+        with pytest.raises(ValueError, match="No seed_NN"):
+            cw._finalize_ensemble_export(state, ensemble_dest)
+
+
 class TestExportFailures:
 
     def test_no_training_result_raises(self, tmp_path):

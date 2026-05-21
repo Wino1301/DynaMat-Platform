@@ -116,6 +116,53 @@ DEFAULT_SEEDS = [42, 123, 256, 512, 789]
 ADEQUACY_RHO_R_THRESHOLD: float = 0.3
 
 
+def _seed_analysis_files(activity_id: str) -> list[dict[str, str]]:
+    """Per-seed activity AnalysisFile entries — mirror the single-seed shape.
+
+    Mirrors the structure produced by
+    :func:`dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer._build_analysis_files`
+    so that per-seed TTL files are symmetric with single-seed runs
+    after the finalize-time copy into ``single_seed/<run_name>/``.
+    Paths are intentionally bare (no run-name prefix) — they get
+    prefixed at finalize time by
+    :func:`_prefix_top_level_files` so the per-seed slot looks
+    identical to a standalone single-seed run on disk.
+
+    Sub-folder pointers reference ``logs/``, ``assessment/``,
+    ``surfaces/``.  ``mat224/`` is intentionally omitted from
+    per-seed entries — MAT_224 export is an aggregate output that
+    lands under the ensemble folder, not each seed.
+    """
+    files: list[dict[str, str]] = [
+        {
+            "uri": f"{activity_id}_ActivityTTL",
+            "label": "Calibration activity (TTL)",
+            "path": "calibration_activity.ttl",
+        },
+        {
+            "uri": f"{activity_id}_ParameterCard",
+            "label": "Parameter card (TTL)",
+            "path": "parameter_card.ttl",
+        },
+        {
+            "uri": f"{activity_id}_TrainingCard",
+            "label": "Training card (JSON)",
+            "path": "training_card.json",
+        },
+    ]
+    for camel, label in (
+        ("Logs",       "Training epoch logs + diagnostics"),
+        ("Assessment", "Per-test metrics + material summary"),
+        ("Surfaces",   "Out-of-distribution surface CSVs"),
+    ):
+        files.append({
+            "uri": f"{activity_id}_{camel}Folder",
+            "label": label,
+            "path": f"{camel.lower()}/",
+        })
+    return files
+
+
 # ------------------------------------------------------------------
 # Dataclasses
 # ------------------------------------------------------------------
@@ -480,8 +527,15 @@ class EnsembleRunner:
         seed_dir = self.output_dir / label
         seed_dir.mkdir(parents=True, exist_ok=True)
 
-        activity_id = f"CALIB_{self._mat_name}_s{seed_index}"
-        card_id = f"PARAM_{self._mat_name}_s{seed_index}"
+        # Placeholder URIs — rewritten to ``<seed_run_name>_*`` at
+        # :func:`finalize_calibration_export` time once the destination
+        # ``single_seed/`` slot is allocated.  Leading underscore marks
+        # the URI as a temp-area placeholder so the finalize-time
+        # URI-rewrite pass can target only the placeholders without
+        # collateral damage to ontology URIs that happen to share a
+        # prefix.
+        activity_id = f"_seed_{seed_index}_CalibActivity"
+        card_id = f"_seed_{seed_index}_CalibCard"
 
         t0 = time.time()
 
@@ -556,7 +610,7 @@ class EnsembleRunner:
             "test_uris": [t.test_uri for t in self.dataset.tests],
             "card_uri": f"dyn:{card_id}",
             "config": {},
-            "analysis_files": [],
+            "analysis_files": _seed_analysis_files(activity_id),
             "timestamp": timestamp,
         }, seed_dir / "calibration_activity.ttl")
 
@@ -659,9 +713,14 @@ class EnsembleRunner:
         # Adequacy concordance
         adequacy_concordance = self._compute_adequacy_concordance(seed_results)
 
-        # IDs
-        activity_id = f"ENSEMBLE_{self._mat_name}"
-        card_id = f"EPARAMS_{self._mat_name}"
+        # Placeholder URIs — rewritten to ``<run_name>_CalibActivity``
+        # / ``<run_name>_CalibCard`` at finalize time, where
+        # ``run_name`` is the destination ensemble folder's basename
+        # (e.g. ``JCPINN_A356_Ensemble_001``).  See the matching
+        # placeholder scheme for per-seed URIs in
+        # :meth:`_run_single_seed`.
+        activity_id = "_ensemble_CalibActivity"
+        card_id = "_ensemble_CalibCard"
 
         return (
             EnsembleResult(

@@ -400,21 +400,27 @@ class TestPlannedArtefacts:
     def test_ensemble_groups(self, page, fresh_state, monkeypatch):
         monkeypatch.setattr(
             page, "_resolve_destination",
-            lambda: Path("JCPINN_A356_001"),
+            lambda: Path("JCPINN_A356_Ensemble_001"),
         )
         # consensus_params marks is_ensemble() True.
         fresh_state.training_result = SimpleNamespace(
-            seed_results=[SimpleNamespace()],
+            seed_results=[SimpleNamespace(), SimpleNamespace()],
             consensus_params={"A": 100},
         )
         groups = page._planned_artefacts()
         names = [g[0] for g in groups]
-        # Ensemble layout swaps "Calibration TTL" for "Ensemble TTL".
-        assert "Ensemble TTL" in names
+        # Ensemble layout shows the ensemble folder + a sibling
+        # single_seed/ per-seed slot pattern (allocated at finalize).
+        assert "Ensemble TTL (this folder)" in names
+        assert "Per-seed slots (sibling single_seed/)" in names
+        ensemble_files = dict(groups)["Ensemble TTL (this folder)"]
         # Files within the ensemble group carry the run-name prefix.
-        ensemble_files = dict(groups)["Ensemble TTL"]
-        assert any("ensemble_activity.ttl" in f for f in ensemble_files)
-        assert any("ensemble_parameter_card.ttl" in f for f in ensemble_files)
+        assert any("calibration_activity.ttl" in f for f in ensemble_files)
+        assert any("parameter_card.ttl" in f for f in ensemble_files)
+        # The per-seed group shows the slot pattern + count of seeds.
+        seed_slot_files = dict(groups)["Per-seed slots (sibling single_seed/)"]
+        assert any("single_seed/" in f for f in seed_slot_files)
+        assert any("×2" in f for f in seed_slot_files)
 
     def test_mat224_lists_cached_rates_when_present(
         self, page, fresh_state, monkeypatch,

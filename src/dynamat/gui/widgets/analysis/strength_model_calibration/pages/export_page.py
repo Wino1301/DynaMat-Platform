@@ -534,18 +534,33 @@ class ExportPage(BaseWizardPage):
         prefix = f"{run_name}_"
 
         if self.state.is_ensemble():
-            # Ensemble layout (current code, pending commit 2b): the
-            # runner writes top-level ensemble cards into the temp
-            # tree; per-seed seed_NN/ subdirectories carry the
-            # individual seed artefacts.  After commit 2b each seed
-            # will land in its own single_seed/ folder; this string
-            # will be updated then.
+            # Ensemble layout: top-level cards land in the ensemble
+            # destination; each per-seed slot lands under
+            # ``single_seed/<JCPINN_<material>_<NNN>>/`` (allocated by
+            # ``_finalize_ensemble_export`` at copy time).  Per-seed
+            # slot names aren't known until finalize, so the planned
+            # tree shows a count + the layout pattern instead of
+            # enumerating them.
+            from ..state.calibration_writer import (
+                _material_slug, _method_prefix,
+            )
+            n_seeds = self._count_planned_seeds()
             ensemble_files = [
-                f"{prefix}ensemble_activity.ttl",
-                f"{prefix}ensemble_parameter_card.ttl",
-                "(per-seed seed_*/ subdirectories — already on disk)",
+                f"{prefix}calibration_activity.ttl",
+                f"{prefix}parameter_card.ttl",
+                f"{prefix}training_card.json",
+                "ensemble_summary/ (param_spread + surface_uncertainty + "
+                "adequacy_concordance CSVs)",
             ]
-            groups.append(("Ensemble TTL", ensemble_files))
+            groups.append(("Ensemble TTL (this folder)", ensemble_files))
+            slot_pattern = (
+                f"single_seed/{_method_prefix(self.state)}_"
+                f"{_material_slug(self.state.material_name)}_<NNN>/"
+            )
+            groups.append((
+                "Per-seed slots (sibling single_seed/)",
+                [f"{slot_pattern}   ×{n_seeds}"],
+            ))
         else:
             groups.append(("Calibration TTL", [
                 f"{prefix}calibration_activity.ttl",
@@ -582,6 +597,22 @@ class ExportPage(BaseWizardPage):
             ]))
 
         return groups
+
+    def _count_planned_seeds(self) -> int:
+        """Number of per-seed slots :meth:`_planned_artefacts` will preview.
+
+        Returns the count of *successful* seeds carried on
+        ``state.training_result.seed_results`` so the planned-tree
+        label tracks the actual slot count that
+        :func:`_finalize_ensemble_export` will allocate.  ``0`` when
+        not an ensemble run or the result is missing — the planned
+        line degrades to ``×0`` rather than misreporting.
+        """
+        if not self.state.is_ensemble():
+            return 0
+        result = self.state.training_result
+        seed_results = getattr(result, "seed_results", None) or []
+        return len(seed_results)
 
     def _count_residual_files_planned(self) -> int:
         """Total residual CSVs that the opt-in save would emit.

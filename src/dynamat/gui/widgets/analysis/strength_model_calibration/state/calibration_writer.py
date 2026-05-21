@@ -353,6 +353,21 @@ def finalize_calibration_export(
     user-facing destination is never polluted with non-conforming
     TTL.
 
+    Two layouts by run type:
+
+    - **Single-seed**: temp tree is copied flat into ``destination``;
+      top-level files are prefix-renamed by
+      :func:`_prefix_top_level_files`.  The destination is the only
+      folder touched.
+    - **Ensemble**: each ``seed_NN/`` subdir of the temp tree is
+      copied to a freshly-allocated ``single_seed/<run_name>/``
+      sibling under the same material root as ``destination``; the
+      remaining temp-root files (ensemble cards + ensemble_summary/)
+      land in ``destination`` itself.  Every TTL has its placeholder
+      URIs (``_seed_<N>_*`` / ``_ensemble_*``) rewritten to the
+      final ``<run_name>_*`` form so the on-disk URIs match the
+      destination folder names.  See :func:`_finalize_ensemble_export`.
+
     Parameters
     ----------
     state : CalibrationState
@@ -360,7 +375,9 @@ def finalize_calibration_export(
     destination : pathlib.Path or str
         User-chosen output directory.  Created if missing.  Existing
         contents are preserved; only files inside the source tree
-        get added or overwritten.
+        get added or overwritten.  For ensemble runs the destination
+        is the ensemble-folder slot (``ensemble/<run_name>/``); the
+        per-seed slots are allocated by this function.
 
     Returns
     -------
@@ -378,10 +395,11 @@ def finalize_calibration_export(
         raise ValueError("state.output_dir is unset; cannot finalize export.")
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
-    run_name = destination.name
-    _copy_tree(Path(state.output_dir), destination)
-    if not state.is_ensemble():
-        _prefix_top_level_files(destination, run_name)
+    if state.is_ensemble():
+        _finalize_ensemble_export(state, destination)
+    else:
+        _copy_tree(Path(state.output_dir), destination)
+        _prefix_top_level_files(destination, destination.name)
     state.exported_file_path = destination
     logger.info("Calibration session exported to %s", destination)
     return destination
@@ -884,13 +902,6 @@ def _prefix_top_level_files(destination: Path, run_name: str) -> None:
         :func:`_copy_tree`).
     run_name : str
         Destination folder basename — used as the prefix.
-
-    Notes
-    -----
-    Single-seed only.  The ensemble path (next commit, 2b) handles
-    per-seed renaming differently because its temp tree carries
-    seed_NN/ subdirectories that need to be reorganised into
-    sibling destination folders.
     """
     prefix = f"{run_name}_"
     for entry in destination.iterdir():
@@ -909,3 +920,225 @@ def _prefix_top_level_files(destination: Path, run_name: str) -> None:
             )
             continue
         entry.rename(target)
+
+
+# ----------------------------------------------------------------------
+# Ensemble finalize — per-seed reorg + URI rewrite
+# ----------------------------------------------------------------------
+#
+# DynaMat ontology namespace — used to recognise / rewrite the
+# placeholder URIs the runner emits (``dyn:_seed_<N>_*`` and
+# ``dyn:_ensemble_*``).  Defined here rather than imported from
+# ``NamespaceManager`` because this helper runs without an
+# OntologyManager instance and the string is canonical (locked by the
+# DynaMat ontology's @prefix declaration).
+_DYN_NAMESPACE = "https://dynamat.utep.edu/ontology#"
+
+
+def _finalize_ensemble_export(
+    state: "CalibrationState",
+    destination: Path,
+) -> None:
+    """Promote the staged ensemble tree to ``destination`` + sibling seed slots.
+
+    Layout transformation (temp → user-facing destination):
+
+    - ``<temp>/seed_NN/``  →  ``<material>/single_seed/<seed_run_name>/``
+      for a freshly-allocated ``<seed_run_name>`` per seed.  Seeds
+      may not land in contiguous slots if a sibling single-seed run
+      was completed between the ensemble's training start and this
+      finalize call.
+    - ``<temp>/<everything else>``  →  ``destination/`` (which is
+      ``<material>/ensemble/<run_name>/`` — already preallocated by
+      the caller via :func:`resolve_calibration_destination`).
+
+    URI rewriting (every TTL in every freshly-populated folder):
+
+    - ``dyn:_seed_<N>_CalibActivity`` → ``dyn:<seed_run_name>_CalibActivity``
+    - ``dyn:_seed_<N>_CalibCard``     → ``dyn:<seed_run_name>_CalibCard``
+    - ``dyn:_seed_<N>_*`` (any other fragment with this prefix —
+      e.g. the per-seed AnalysisFile URIs ``_seed_<N>_ActivityTTL``,
+      ``_seed_<N>_LogsFolder``, etc.) — rewritten by suffix-preserving
+      substitution so any future AnalysisFile-style URI scheme keeps
+      working without code changes here.
+    - ``dyn:_ensemble_CalibActivity`` → ``dyn:<run_name>_CalibActivity``
+    - ``dyn:_ensemble_CalibCard``     → ``dyn:<run_name>_CalibCard``
+
+    The rewrite is graph-aware (uses :mod:`rdflib`) so it correctly
+    updates subjects, predicates, and objects — including cross-TTL
+    references in the ensemble's ``prov:hadMember`` /
+    ``prov:wasInformedBy`` links pointing into the freshly-allocated
+    per-seed URIs.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Wizard state.  ``state.output_dir`` is the temp tree;
+        ``state.material_name`` drives single-seed slot allocation.
+    destination : pathlib.Path
+        Preallocated ensemble destination
+        (``<material>/ensemble/<run_name>/``).  Already created by
+        :func:`finalize_calibration_export`.
+
+    Raises
+    ------
+    ValueError
+        If the temp tree contains no ``seed_NN/`` subdirectories —
+        the ensemble runner is expected to have written at least one
+        seed before this function is invoked.
+    """
+    src = Path(state.output_dir)
+    ensemble_run_name = destination.name
+
+    # Per-seed reorg: find every seed_NN/ subdir, allocate a
+    # single_seed/<seed_run_name>/ for it, copy, build URI map.
+    seed_dirs = sorted(
+        d for d in src.iterdir() if d.is_dir() and _SEED_DIR_RE.match(d.name)
+    )
+    if not seed_dirs:
+        raise ValueError(
+            f"No seed_NN/ subdirectories found under {src}; "
+            "ensemble runner must complete at least one seed before "
+            "finalize."
+        )
+
+    material_slug = _material_slug(state.material_name)
+    method_prefix = _method_prefix(state)
+    # ``destination.parent.parent`` is the material root (the
+    # ``ensemble/`` directory's parent); the single_seed allocation
+    # lives in the sibling ``single_seed/`` directory under the same
+    # material slug.
+    single_seed_dir = destination.parent.parent / _SINGLE_SEED_SUBDIR
+
+    uri_map: dict[str, str] = {}
+    seed_slots: list[tuple[Path, Path, str, int]] = []
+    # ``seed_slots`` tracks (src_seed_dir, dst_seed_dir, seed_run_name,
+    # seed_index).  Materialised before any copy so we can build the
+    # URI map up front and then iterate the copy + rewrite in one
+    # pass per destination.
+
+    for seed_dir in seed_dirs:
+        match = _SEED_DIR_RE.match(seed_dir.name)
+        if match is None:
+            continue  # defensive — filtered above
+        seed_index = int(match.group("idx"))
+        seq = _next_run_sequence(
+            single_seed_dir, method_prefix, material_slug, ensemble=False,
+        )
+        seed_run_name = f"{method_prefix}_{material_slug}_{seq:03d}"
+        dst_seed_dir = single_seed_dir / seed_run_name
+        # Reserve the slot now (empty mkdir) so that subsequent seeds
+        # in the same loop don't collide on ``_next_run_sequence``.
+        dst_seed_dir.mkdir(parents=True, exist_ok=True)
+        seed_slots.append((seed_dir, dst_seed_dir, seed_run_name, seed_index))
+
+        # URI map entries — placeholder fragment → final fragment.
+        # The suffix-preserving form ``_seed_<N>_`` → ``<seed_run_name>_``
+        # catches every URI fragment that uses the runner's
+        # convention (``_seed_<N>_CalibActivity``,
+        # ``_seed_<N>_CalibCard``, plus any AnalysisFile-style
+        # ``_seed_<N>_*Folder`` / ``_seed_<N>_*TTL``).  The map is
+        # keyed on the prefix string so the rewriter can do a single
+        # string substitution per URI.
+        uri_map[f"_seed_{seed_index}_"] = f"{seed_run_name}_"
+
+    # Ensemble placeholder → destination run name.  Same suffix-
+    # preserving substitution pattern as per-seed entries.
+    uri_map["_ensemble_"] = f"{ensemble_run_name}_"
+
+    # Copy + rewrite each seed folder.
+    for src_seed, dst_seed, seed_run_name, _ in seed_slots:
+        _copy_tree(src_seed, dst_seed)
+        _prefix_top_level_files(dst_seed, seed_run_name)
+        _rewrite_uris_in_folder(dst_seed, uri_map)
+
+    # Copy the ensemble root (everything outside seed_NN/) to the
+    # destination, then rewrite + prefix-rename.  The ensemble
+    # ``shutil.copytree`` with ``ignore`` skips the per-seed dirs so
+    # we don't carry stale temp copies into the ensemble folder.
+    seed_dir_names = {sd.name for sd in seed_dirs}
+
+    def _skip_seed_dirs(_src: str, names: list[str]) -> list[str]:
+        return [n for n in names if n in seed_dir_names]
+
+    shutil.copytree(src, destination, ignore=_skip_seed_dirs, dirs_exist_ok=True)
+    _prefix_top_level_files(destination, ensemble_run_name)
+    _rewrite_uris_in_folder(destination, uri_map)
+
+
+# Match the runner's ``seed_NN`` / ``seed_NNN`` / ``run_NN`` folder
+# naming (set in :data:`EnsembleConfig.labels`).  Capture the integer
+# index so :func:`_finalize_ensemble_export` can read it from the
+# folder name without having to consult the runner result.
+_SEED_DIR_RE = re.compile(r"^(?:seed|run)_(?P<idx>\d+)$")
+
+
+def _rewrite_uris_in_folder(folder: Path, uri_map: dict[str, str]) -> None:
+    """Apply :func:`_rewrite_uris_in_ttl` to every ``*.ttl`` in ``folder``.
+
+    Walks ``folder`` non-recursively for ``*.ttl`` files (per-seed
+    and ensemble TTLs land at the top level of their respective
+    destination folders; sub-folders carry CSVs / JSON / checkpoints
+    that don't need URI rewriting).
+    """
+    for ttl in folder.glob("*.ttl"):
+        _rewrite_uris_in_ttl(ttl, uri_map)
+
+
+def _rewrite_uris_in_ttl(
+    ttl_path: Path,
+    uri_map: dict[str, str],
+) -> None:
+    """Rewrite placeholder URI fragments in a single TTL file in place.
+
+    Parses ``ttl_path`` with rdflib, walks every triple, and rebuilds
+    a new graph with subjects / predicates / objects rewritten where
+    their string matches a known placeholder prefix.
+
+    Why a graph rewrite instead of a text-level ``str.replace``: the
+    TTL serializer may have abbreviated full URIs to prefixed forms
+    (``dyn:_seed_1_CalibCard``) AND used full URIs in some contexts
+    (e.g. inside SHACL blank nodes that bypass prefix expansion);
+    both shapes resolve to the same :class:`rdflib.URIRef` after
+    parse, so a graph-level rewrite catches both uniformly.  The
+    text-level approach would also be sensitive to whitespace and
+    prefix declarations.
+
+    Parameters
+    ----------
+    ttl_path : Path
+        TTL file to rewrite in place.  Re-serialised to the same
+        path with the same Turtle formatting (rdflib default).
+    uri_map : dict[str, str]
+        Placeholder-fragment substitutions.  Each key is a fragment
+        prefix (e.g. ``"_seed_1_"``); each value is the replacement
+        prefix (``"JCPINN_A356_001_"``).  URIs whose local-name part
+        starts with any key get that prefix substituted; others pass
+        through unchanged.
+    """
+    from rdflib import Graph, URIRef
+    g = Graph()
+    g.parse(str(ttl_path), format="turtle")
+
+    def _rewrite(node):
+        if not isinstance(node, URIRef):
+            return node
+        s = str(node)
+        if not s.startswith(_DYN_NAMESPACE):
+            return node
+        local = s[len(_DYN_NAMESPACE):]
+        for old_prefix, new_prefix in uri_map.items():
+            if local.startswith(old_prefix):
+                new_local = new_prefix + local[len(old_prefix):]
+                return URIRef(_DYN_NAMESPACE + new_local)
+        return node
+
+    new_graph = Graph()
+    # Preserve namespace bindings so the serialised output keeps
+    # the same prefix forms (``dyn:`` etc.) the original had.
+    for prefix, ns in g.namespaces():
+        new_graph.bind(prefix, ns, replace=True)
+    for s, p, o in g:
+        new_graph.add((_rewrite(s), _rewrite(p), _rewrite(o)))
+
+    new_graph.serialize(destination=str(ttl_path), format="turtle")
