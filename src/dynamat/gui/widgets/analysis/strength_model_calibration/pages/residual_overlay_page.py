@@ -459,7 +459,7 @@ class ResidualOverlayPage(BaseWizardPage):
             return
 
         try:
-            import matplotlib.cm as cm
+            import matplotlib
 
             ax = self._plot.get_axes()
             ax.clear()
@@ -483,14 +483,18 @@ class ResidualOverlayPage(BaseWizardPage):
                 for idx in seed_bundles
             }
             valid = {idx: c for idx, c in cccs.items() if c is not None}
-            cmap = cm.get_cmap("RdYlGn")
+            cmap = matplotlib.colormaps["RdYlGn"]
             if valid:
                 lo = min(valid.values())
                 hi = max(valid.values())
                 spread = (hi - lo) or 1.0
-                norm = lambda c: (c - lo) / spread
+
+                def norm(c: float) -> float:
+                    return (c - lo) / spread
             else:
-                norm = lambda _c: 0.5  # neutral color when no CCC available
+                def norm(_c: float) -> float:
+                    # Neutral mid-palette color when no CCC available.
+                    return 0.5
 
             for idx in sorted(seed_bundles.keys()):
                 bundle = seed_bundles[idx]

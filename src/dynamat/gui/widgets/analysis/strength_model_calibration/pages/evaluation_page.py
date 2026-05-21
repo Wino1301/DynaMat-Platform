@@ -134,6 +134,11 @@ class EvaluationPage(BaseWizardPage):
         # every plot via the ``model_selected`` signal.
         self._browser: ModelBrowserWidget | None = None
         self._browser_group: Any = None
+        # Keyed by ``(absolute_path, mtime_ns)`` so live-CSV updates
+        # during training auto-invalidate, but identical-file reads
+        # across the 4 diagnostic-plot methods within a single
+        # render hit the cache.  See :meth:`_load_epoch_metrics_cached`.
+        self._epoch_metrics_cache: dict[tuple[str, int], dict] = {}
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
@@ -541,7 +546,11 @@ class EvaluationPage(BaseWizardPage):
 
         Per-seed CSVs may have slightly different epoch counts if a
         seed converged early — the aggregator clips to the shortest
-        common length so columns line up.
+        common length so columns line up.  Each per-seed read goes
+        through :meth:`_load_epoch_metrics_cached` so refresh-time
+        re-reads of identical files are served from the per-mtime
+        cache (Page 4 calls this once per render — 4 plot methods
+        all hit the same dict).
         """
         if not self.state.is_ensemble():
             return None
@@ -554,20 +563,43 @@ class EvaluationPage(BaseWizardPage):
             if not seed_dir:
                 continue
             csv_path = Path(seed_dir) / "logs" / "epoch_metrics.csv"
-            if not csv_path.exists():
-                continue
-            cols = self._parse_epoch_metrics_csv(csv_path)
+            cols = self._load_epoch_metrics_cached(csv_path)
             if cols is not None and "epoch" in cols:
                 out.append(cols)
         return out or None
+
+    def _load_epoch_metrics_cached(self, csv_path: Path) -> dict | None:
+        """Cached parser — ``(path, mtime)`` key, dict-of-arrays value.
+
+        Page 4 calls into the CSV reader 4× per refresh (one per
+        diagnostic-plot method).  Without caching, ensemble runs hit
+        disk 4 × N times per ``_refresh_all_views``.  With this
+        single-entry-per-path memo, repeated reads of an unchanged
+        file serve from the cache.  Invalidates automatically when
+        the file's ``mtime`` changes (e.g. live-CSV watching during
+        training).
+        """
+        try:
+            stat = csv_path.stat()
+        except OSError:
+            return None
+        key = (str(csv_path), stat.st_mtime_ns)
+        cached = self._epoch_metrics_cache.get(key)
+        if cached is not None:
+            return cached
+        parsed = self._parse_epoch_metrics_csv(csv_path)
+        if parsed is not None:
+            self._epoch_metrics_cache[key] = parsed
+        return parsed
 
     @staticmethod
     def _parse_epoch_metrics_csv(csv_path: Path) -> dict | None:
         """Parse one ``epoch_metrics.csv`` into numpy column arrays.
 
-        Lifted out of :meth:`_read_epoch_metrics` so the cross-seed
-        aggregator can reuse the same parser.  Returns ``None`` on
-        any read / parse error so callers can skip the seed cleanly.
+        Returns ``None`` on any read / parse error so callers can
+        skip the file cleanly.  Single source of truth for the CSV
+        layout — both the single-seed reader and the cross-seed
+        aggregator delegate here through :meth:`_load_epoch_metrics_cached`.
         """
         try:
             import numpy as np
@@ -590,80 +622,20 @@ class EvaluationPage(BaseWizardPage):
             return None
 
     def _read_epoch_metrics(self) -> dict | None:
-        """Read every column of ``epoch_metrics.csv`` into numpy arrays.
+        """Read the active model's ``epoch_metrics.csv``.
 
-        Returns
-        -------
-        dict or None
-            ``{column_name: np.ndarray}`` covering every numeric
-            column in the CSV, or ``None`` when the file isn't
-            present (no training yet, or
-            :meth:`_resolve_artefact_dir` couldn't find a usable
-            directory).  All four diagnostic-plot methods share this
-            reader so the file is parsed once per page render rather
-            than four times.
-
-        Notes
-        -----
-        Verbose INFO-level logging on every branch is intentional
-        instrumentation — the user has been hitting an empty-plot
-        symptom and the application logger truncates per launch
-        (see ``__main__.setup_logging``), so one launch + one paste
-        of ``logs/dynamat.log`` is enough to pinpoint exactly which
-        step bailed.  When the symptom is resolved this can be
-        demoted to ``logger.debug``.
+        Resolves the active artefact directory via
+        :meth:`_resolve_artefact_dir`, then delegates to
+        :meth:`_load_epoch_metrics_cached`.  All four diagnostic
+        plots share the cache so the file is parsed once per
+        refresh — invalidated automatically when the file's
+        ``mtime`` changes (live-CSV watching during training).
         """
-        if not self.state.output_dir:
-            logger.info(
-                "Page 4 plot data: state.output_dir is None; "
-                "training result not yet stashed on the state."
-            )
-            return None
         artefact_dir = self._resolve_artefact_dir()
         if artefact_dir is None:
-            logger.info(
-                "Page 4 plot data: _resolve_artefact_dir returned None "
-                "(state.output_dir=%s, output_dir/logs/epoch_metrics.csv "
-                "exists=%s, training_result type=%s)",
-                self.state.output_dir,
-                (self.state.output_dir / "logs" / "epoch_metrics.csv").exists(),
-                type(self.state.training_result).__name__,
-            )
             return None
         csv_path = artefact_dir / "logs" / "epoch_metrics.csv"
-        logger.info(
-            "Page 4 plot data: reading %s (exists=%s)",
-            csv_path, csv_path.exists(),
-        )
-        if not csv_path.exists():
-            return None
-        try:
-            import numpy as np
-
-            columns: dict[str, list] = {}
-            with open(csv_path, "r", newline="") as f:
-                reader = csv.DictReader(f)
-                header = reader.fieldnames or []
-                for row in reader:
-                    for k, v in row.items():
-                        if k is None:
-                            continue
-                        try:
-                            value: float | int = float(v)
-                        except (TypeError, ValueError):
-                            continue
-                        columns.setdefault(k, []).append(value)
-            result = {k: np.asarray(v) for k, v in columns.items()}
-            n_rows = len(result.get("epoch", []))
-            logger.info(
-                "Page 4 plot data: parsed %d epochs, columns=%s "
-                "(CSV header had %d cols)",
-                n_rows, sorted(result.keys()), len(header),
-            )
-            return result
-        except Exception as e:
-            logger.warning("Failed to read epoch_metrics.csv: %s", e)
-            return None
+        return self._load_epoch_metrics_cached(csv_path)
 
     def _phase_boundary_epochs(self) -> tuple[int | None, int | None]:
         """Return ``(phase1_epochs, phase3_start)`` from the live config.
@@ -1558,3 +1530,9 @@ class EvaluationPage(BaseWizardPage):
         for plot in self._plots.values():
             if plot:
                 plot.clear()
+        # Drop the parsed-CSV cache + the tracked colorbar handle so a
+        # re-trained run doesn't serve stale data.  mtime-keyed cache
+        # would self-invalidate, but clearing on full restart keeps
+        # the in-memory footprint bounded.
+        self._epoch_metrics_cache.clear()
+        self._param_correlation_cbar = None

@@ -489,14 +489,15 @@ class ForwardPredictionsPage(BaseWizardPage):
                 plot.clear()
                 plot.refresh()
         sel = self.state.selected_model_id
-        if sel == SELECTED_MODEL_ENSEMBLE:
+        if isinstance(sel, int):
             self._rate_range_label.setText(
-                "Ensemble (median seed) selected — click Compute "
+                f"Seed {sel + 1:02d} selected — click Compute "
                 "Predictions to re-run the forward solver."
             )
         else:
+            # Sentinel (``"ensemble"``) or None default → ensemble row.
             self._rate_range_label.setText(
-                f"Seed {sel + 1:02d} selected — click Compute "
+                "Ensemble (median seed) selected — click Compute "
                 "Predictions to re-run the forward solver."
             )
 
