@@ -219,55 +219,23 @@ class TestPopulateAssessment:
         assert page._summary_labels["ccc"].text() == "0.9234"
         assert page._summary_labels["adequacy"].text() == "1.234"
 
-    def test_falls_back_to_ensemble_median(self, page, fresh_state):
+    def test_ensemble_per_seed_selection_uses_that_seed_assessment(
+        self, page, fresh_state,
+    ):
+        """Per-seed row → that seed's assessment populates the summary."""
         _seed_summary(page)
-        median_sr = SimpleNamespace(
-            assessment={"summary": {"RMSE_median": 5.0, "RMSE_iqr": 0.5,
-                                     "CCC_median": 0.99,
-                                     "adequacy_ratio_median": 1.0}},
-        )
+        seed_a = {"summary": {"RMSE_median": 5.0, "RMSE_iqr": 0.5,
+                              "CCC_median": 0.99,
+                              "adequacy_ratio_median": 1.0}}
+        seed_sr = SimpleNamespace(assessment=seed_a)
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
             median_seed_index=0,
-            seed_results=[median_sr],
+            seed_results=[seed_sr],
         )
+        fresh_state.selected_model_id = 0  # pick seed 0 explicitly
         page._populate_assessment()
         assert page._summary_labels["rmse"].text() == "5.00 ± 0.50"
-
-
-# ============================================================================
-# _ensemble_assessment_fallback
-# ============================================================================
-
-class TestEnsembleAssessmentFallback:
-
-    def test_single_seed_returns_none(self, page, fresh_state):
-        fresh_state.training_result = SimpleNamespace(jc_params={})
-        assert page._ensemble_assessment_fallback() is None
-
-    def test_no_training_result_returns_none(self, page, fresh_state):
-        assert page._ensemble_assessment_fallback() is None
-
-    def test_ensemble_returns_median_seed_assessment(self, page, fresh_state):
-        median_a = {"per_test": [], "summary": {}}
-        median_sr = SimpleNamespace(assessment=median_a)
-        fresh_state.training_result = SimpleNamespace(
-            median_seed_index=0,
-            seed_results=[median_sr],
-        )
-        assert page._ensemble_assessment_fallback() is median_a
-
-    def test_index_out_of_range_returns_none(self, page, fresh_state):
-        fresh_state.training_result = SimpleNamespace(
-            median_seed_index=99, seed_results=[],
-        )
-        assert page._ensemble_assessment_fallback() is None
-
-    def test_seed_without_assessment_returns_none(self, page, fresh_state):
-        fresh_state.training_result = SimpleNamespace(
-            median_seed_index=0,
-            seed_results=[SimpleNamespace()],
-        )
-        assert page._ensemble_assessment_fallback() is None
 
 
 # ============================================================================
@@ -291,10 +259,11 @@ class TestResolveArtefactDir:
     def test_ensemble_falls_back_to_median_seed_output_dir(
         self, page, fresh_state, tmp_path,
     ):
-        # Root has no logs/ → ensemble walk → median seed's output_dir.
+        # Ensemble row (default) selection → median seed's output_dir.
         fresh_state.output_dir = tmp_path
         median_dir = tmp_path / "seed_2"
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
             median_seed_index=0,
             seed_results=[SimpleNamespace(output_dir=median_dir)],
         )
@@ -303,6 +272,7 @@ class TestResolveArtefactDir:
     def test_ensemble_bad_index_returns_none(self, page, fresh_state, tmp_path):
         fresh_state.output_dir = tmp_path
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={},
             median_seed_index=99, seed_results=[],
         )
         assert page._resolve_artefact_dir() is None
@@ -387,6 +357,7 @@ class TestResolveActiveRun:
         )
         median_sr = SimpleNamespace(training_result=median_tr)
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
             median_seed_index=0,
             seed_results=[median_sr],
         )
@@ -398,6 +369,7 @@ class TestResolveActiveRun:
         self, page, fresh_state,
     ):
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={},
             median_seed_index=0,
             seed_results=[SimpleNamespace()],
         )
@@ -417,25 +389,20 @@ class TestResolveUncertainty:
     def test_no_result_returns_none(self, page, fresh_state):
         assert page._resolve_uncertainty() is None
 
-    def test_ensemble_walks_to_median_training_result_uncertainty(
+    def test_ensemble_reads_seed_wrapper_uncertainty(
         self, page, fresh_state,
     ):
-        unc = {"covariance_matrix": [[1, 0], [0, 1]]}
-        median_tr = SimpleNamespace(uncertainty=unc)
-        median_sr = SimpleNamespace(training_result=median_tr)
-        fresh_state.training_result = SimpleNamespace(
-            median_seed_index=0,
-            seed_results=[median_sr],
-        )
-        assert page._resolve_uncertainty() is unc
+        """Ensemble path reads uncertainty off the SeedResult wrapper.
 
-    def test_ensemble_falls_back_to_seed_uncertainty(self, page, fresh_state):
-        # Some pipelines stash uncertainty on the seed wrapper itself.
-        unc = {"x": 1}
-        median_sr = SimpleNamespace(
-            training_result=None, uncertainty=unc,
-        )
+        Runner stashes per-seed UncertaintyResult on
+        ``SeedResult.uncertainty`` (not nested under
+        ``SeedResult.training_result``).  The resolver reads from the
+        wrapper directly post-refactor.
+        """
+        unc = {"covariance_matrix": [[1, 0], [0, 1]]}
+        median_sr = SimpleNamespace(uncertainty=unc)
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
             median_seed_index=0,
             seed_results=[median_sr],
         )
@@ -443,6 +410,7 @@ class TestResolveUncertainty:
 
     def test_ensemble_bad_index_returns_none(self, page, fresh_state):
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={},
             median_seed_index=99, seed_results=[],
         )
         assert page._resolve_uncertainty() is None

@@ -55,11 +55,52 @@ from PyQt6.QtCore import Qt
 
 from ....base.base_wizard_page import BaseWizardPage
 from ...shared.components import SignalSpec, multi_signal_specs
+from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
+from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)
 
 JC_PARAM_NAMES = ["A", "B", "n", "C", "m"]
 JC_PARAM_UNITS = ["MPa", "MPa", "—", "—", "—"]
+
+
+def _stack_seed_column(
+    all_seeds: list[dict],
+    column: str,
+) -> tuple[Any, Any] | None:
+    """Stack one column from N per-seed CSV dicts into a 2-D array.
+
+    Returns ``(epochs, values)`` where ``epochs`` is the common
+    epoch axis (clipped to the shortest seed's length) and
+    ``values`` is a ``(n_seeds, n_epochs)`` numpy array with one
+    row per seed.  ``None`` if the column is missing on every
+    seed or the seed list is empty.
+
+    The clipping handles seeds that converged early — the shortest
+    seed defines the longest common epoch range so per-epoch
+    aggregation (median, mean, IQR) operates on consistent slices.
+    """
+    import numpy as np
+
+    rows: list[Any] = []
+    epoch_lengths: list[int] = []
+    for cols in all_seeds:
+        arr = cols.get(column)
+        epochs = cols.get("epoch")
+        if arr is None or epochs is None:
+            continue
+        rows.append(arr)
+        epoch_lengths.append(len(epochs))
+    if not rows:
+        return None
+    n_epochs = min(epoch_lengths)
+    if n_epochs == 0:
+        return None
+    stacked = np.array([r[:n_epochs] for r in rows], dtype=float)
+    # Take the first seed's epoch axis (every seed agrees on the
+    # epoch numbering for the common prefix).
+    epochs_axis = all_seeds[0]["epoch"][:n_epochs]
+    return epochs_axis, stacked
 
 
 class EvaluationPage(BaseWizardPage):
@@ -89,6 +130,11 @@ class EvaluationPage(BaseWizardPage):
         # colorbar and stack them (see commit 0fb43e5 — same bug pattern
         # as the OOD Surfaces page).
         self._param_correlation_cbar = None
+        # Shared model browser — instantiated for ensemble runs, the
+        # left pane hides its containing group on single-seed.  Drives
+        # every plot via the ``model_selected`` signal.
+        self._browser: ModelBrowserWidget | None = None
+        self._browser_group: Any = None
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
@@ -101,10 +147,22 @@ class EvaluationPage(BaseWizardPage):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter, stretch=1)
 
-        # ── Left pane: parameter card + summary + per-test table + buttons ──
+        # ── Left pane: model browser + parameter card + summary ──
         left_pane = QWidget()
         lp = QVBoxLayout(left_pane)
         lp.setContentsMargins(0, 0, 0, 0)
+
+        # Model browser — first on the left panel.  Visibility is
+        # toggled in ``_on_page_ready`` based on
+        # ``state.is_ensemble()``: ensemble runs show the per-model
+        # table + Ensemble (median) row; single-seed runs hide the
+        # group entirely.
+        self._browser_group = self._create_group_box("Available Models")
+        bg = QVBoxLayout(self._browser_group)
+        self._browser = ModelBrowserWidget(self.state)
+        self._browser.model_selected.connect(self._on_model_selected)
+        bg.addWidget(self._browser)
+        lp.addWidget(self._browser_group)
 
         param_group = self._create_group_box("JC Parameter Card")
         param_layout = QVBoxLayout(param_group)
@@ -221,13 +279,14 @@ class EvaluationPage(BaseWizardPage):
         )
 
     def _on_page_ready(self) -> None:
-        """Populate the parameter card, summary header, and four diagnostic plots.
+        """Populate browser + parameter card + summary header + plots.
 
-        Read-only auto-population — no buttons to click.  The
-        per-test metrics table that used to live on this page
-        (button-driven) moved to :class:`ModelAssessorPage`; only the
-        summary header (RMSE / CCC / Adequacy medians) is kept here as
-        a quick reference while reviewing the training diagnostics.
+        Read-only auto-population — no buttons to click.  Browser
+        widget is shown only for ensemble runs (single-seed has
+        nothing to pick); populating the browser triggers
+        ``model_selected`` which in turn fires
+        :meth:`_refresh_all_views` so the rest of the page renders
+        once at the default selection (Ensemble (median) row).
         """
         logger.info(
             "Page 4 entering _on_page_ready: has_training_result=%s, "
@@ -239,6 +298,33 @@ class EvaluationPage(BaseWizardPage):
         if not self.state.has_training_result():
             return
 
+        # Toggle the model browser group based on run type.
+        if self._browser_group is not None:
+            self._browser_group.setVisible(self.state.is_ensemble())
+
+        if self.state.is_ensemble() and self._browser is not None:
+            # populate() drives setCurrentCell → fires model_selected
+            # → fires _refresh_all_views; one entry path covers
+            # everything.
+            self._browser.populate()
+        else:
+            # Single-seed run — no browser to drive the refresh, do it
+            # directly.
+            self._refresh_all_views()
+
+    def _on_model_selected(self, model_id) -> None:
+        """Re-render every view when the user picks a different model.
+
+        ``model_id`` is the widget's emission — int seed index or the
+        SELECTED_MODEL_ENSEMBLE sentinel.  Each downstream helper
+        reads ``state.selected_model_id`` (which the widget has
+        already written) so the model_id arg here is informational.
+        """
+        del model_id  # state.selected_model_id is the read source
+        self._refresh_all_views()
+
+    def _refresh_all_views(self) -> None:
+        """Re-populate the parameter card, summary, and all 7 plot tabs."""
         self._populate_param_card()
         self._populate_assessment()
         self._plot_losses()
@@ -249,66 +335,191 @@ class EvaluationPage(BaseWizardPage):
         self._plot_parameter_uncertainty()
         self._plot_parameter_correlation()
 
+    # ------------------------------------------------------------------
+    # Selection-aware resolvers — translate state.selected_model_id to
+    # concrete data sources for the plot methods.
+    # ------------------------------------------------------------------
+
+    def _is_ensemble_row_selected(self) -> bool:
+        """``True`` when the user has the aggregate row selected.
+
+        ``None`` (initial, no-selection-yet) also counts as ensemble
+        for ensemble runs because the wizard defaults to the
+        aggregate view.  Single-seed runs always return ``False``.
+        """
+        if not self.state.is_ensemble():
+            return False
+        sel = self.state.selected_model_id
+        return sel is None or sel == SELECTED_MODEL_ENSEMBLE
+
+    def _active_jc_params(self) -> dict[str, float] | None:
+        """JC params for the active model — selection-aware.
+
+        - Single-seed: ``state.training_result.jc_params``.
+        - Ensemble + Ensemble (median) row: ``consensus_params`` (the
+          median across seeds — what ``state.get_jc_params`` returns
+          by default for ensembles).
+        - Ensemble + per-seed row: that seed's ``jc_params``.
+        """
+        if not self.state.is_ensemble():
+            return self.state.get_jc_params()
+        if self._is_ensemble_row_selected():
+            return getattr(self.state.training_result, "consensus_params", None)
+        seed_idx = self._active_seed_index()
+        if seed_idx is None:
+            return None
+        try:
+            sr = self.state.training_result.seed_results[seed_idx]
+        except (IndexError, AttributeError):
+            return None
+        tr = getattr(sr, "training_result", None)
+        return getattr(tr, "jc_params", None) if tr is not None else None
+
+    def _active_standard_errors(self) -> dict[str, float] | None:
+        """SEs for the active model — selection-aware mirror of ``_active_jc_params``."""
+        unc = self._resolve_uncertainty()
+        if unc is None:
+            return None
+        if isinstance(unc, dict):
+            return unc.get("standard_errors")
+        return getattr(unc, "standard_errors", None)
+
+    def _active_assessment(self) -> dict | None:
+        """Assessment dict for the active model — selection-aware.
+
+        - Single-seed: ``state.assessment``.
+        - Ensemble + per-seed: that seed's assessment.
+        - Ensemble + Ensemble (median) row: ``state.get_ensemble_assessment()``
+          — the cross-seed median + IQR aggregation from
+          :class:`EnsembleAssessor`.
+        """
+        if not self.state.is_ensemble():
+            return self.state.assessment
+        if self._is_ensemble_row_selected():
+            return self.state.get_ensemble_assessment()
+        seed_idx = self._active_seed_index()
+        if seed_idx is None:
+            return None
+        try:
+            sr = self.state.training_result.seed_results[seed_idx]
+        except (IndexError, AttributeError):
+            return None
+        return getattr(sr, "assessment", None)
+
+    def _active_seed_index(self) -> int | None:
+        """Resolve the active per-seed index for non-ensemble-row views.
+
+        Returns:
+        - ``None`` for single-seed runs (no seed concept).
+        - The selected seed index for ensemble + per-seed selection.
+        - The median seed index for ensemble + ensemble-row selection
+          (the canonical fallback for views that can't render an
+          aggregate, like the Hessian uncertainty bars).
+        """
+        if not self.state.is_ensemble():
+            return None
+        sel = self.state.selected_model_id
+        if isinstance(sel, int):
+            seed_results = getattr(self.state.training_result, "seed_results", []) or []
+            if 0 <= sel < len(seed_results):
+                return sel
+        # Ensemble row or unresolved → median seed.
+        return getattr(self.state.training_result, "median_seed_index", 0)
+
     def _populate_param_card(self) -> None:
-        """Fill parameter card table."""
-        jc = self.state.get_jc_params()
+        """Fill the parameter card from the active model's data.
+
+        Reads :meth:`_active_jc_params` + :meth:`_active_standard_errors`
+        so per-seed selection shows that seed's parameters and the
+        Ensemble (median) row shows the consensus median.  IQR column
+        shows up only on the ensemble row (where IQR is meaningful);
+        per-seed rows drop it.
+        """
+        jc = self._active_jc_params()
         if not jc:
             return
 
-        se = self.state.get_standard_errors() or {}
-        sigmoid = {}
-        result = self.state.training_result
-        if hasattr(result, 'sigmoid_values'):
-            sigmoid = result.sigmoid_values or {}
+        se = self._active_standard_errors() or {}
+        sigmoid: dict = {}
+        if self.state.is_ensemble():
+            seed_idx = self._active_seed_index()
+            if seed_idx is not None:
+                try:
+                    sr = self.state.training_result.seed_results[seed_idx]
+                    tr = getattr(sr, "training_result", None)
+                    sigmoid = getattr(tr, "sigmoid_values", None) or {}
+                except (IndexError, AttributeError):
+                    sigmoid = {}
+        else:
+            result = self.state.training_result
+            if hasattr(result, "sigmoid_values"):
+                sigmoid = result.sigmoid_values or {}
 
-        for row, name in enumerate(JC_PARAM_NAMES):
-            val = jc.get(name, 0.0)
-            self._param_table.setItem(row, 1, QTableWidgetItem(f"{val:.4g}"))
+        # Toggle IQR column on/off based on whether the ensemble row is
+        # selected.  Per-seed rows don't have a meaningful IQR.
+        show_iqr = self._is_ensemble_row_selected() and hasattr(
+            self.state.training_result, "param_iqr",
+        )
+        if show_iqr:
+            self._param_table.setColumnCount(5)
+            self._param_table.setHorizontalHeaderLabels(
+                ["Parameter", "Median", "± SE", "Sigmoid", "IQR"],
+            )
+        else:
+            self._param_table.setColumnCount(4)
+            self._param_table.setHorizontalHeaderLabels(
+                ["Parameter", "Value", "± SE", "Sigmoid"],
+            )
 
+        for row, (name, unit) in enumerate(zip(JC_PARAM_NAMES, JC_PARAM_UNITS)):
+            label = f"{name} ({unit})" if unit != "—" else name
+            self._param_table.setItem(row, 0, QTableWidgetItem(label))
+            val = jc.get(name)
+            self._param_table.setItem(
+                row, 1, QTableWidgetItem(f"{val:.4g}" if val is not None else "—"),
+            )
             se_val = se.get(name)
-            se_text = f"± {se_val:.4g}" if se_val is not None else "—"
-            self._param_table.setItem(row, 2, QTableWidgetItem(se_text))
-
+            self._param_table.setItem(
+                row, 2,
+                QTableWidgetItem(f"± {se_val:.4g}" if se_val is not None else "—"),
+            )
             sig_val = sigmoid.get(name)
-            sig_text = f"{sig_val:.3f}" if sig_val is not None else "—"
-            self._param_table.setItem(row, 3, QTableWidgetItem(sig_text))
+            self._param_table.setItem(
+                row, 3,
+                QTableWidgetItem(f"{sig_val:.3f}" if sig_val is not None else "—"),
+            )
+            if show_iqr:
+                iqr_val = self.state.training_result.param_iqr.get(name)
+                self._param_table.setItem(
+                    row, 4,
+                    QTableWidgetItem(f"{iqr_val:.4g}" if iqr_val is not None else "—"),
+                )
 
         self._param_table.resizeColumnsToContents()
 
-        # Identifiability flag
-        unc = self.state.uncertainty or {}
-        flag = unc.get("identifiability_flag_m", "")
+        # Identifiability flag — from the active model's uncertainty.
+        unc = self._resolve_uncertainty() or {}
+        flag = unc.get("identifiability_flag_m", "") if isinstance(unc, dict) else ""
         if flag:
             color = "#2e7d32" if flag == "identified" else "#c62828"
             self._ident_label.setText(f"Thermal softening (m): {flag}")
             self._ident_label.setStyleSheet(f"color: {color}; font-weight: bold;")
-
-        # Ensemble IQR
-        if self.state.is_ensemble() and hasattr(result, 'param_iqr'):
-            # Add IQR column for ensemble
-            self._param_table.setColumnCount(5)
-            self._param_table.setHorizontalHeaderLabels(
-                ["Parameter", "Median", "± SE", "Sigmoid", "IQR"]
-            )
-            for row, name in enumerate(JC_PARAM_NAMES):
-                iqr_val = result.param_iqr.get(name, 0.0)
-                self._param_table.setItem(row, 4, QTableWidgetItem(f"{iqr_val:.4g}"))
+        else:
+            self._ident_label.setText("")
+            self._ident_label.setStyleSheet("")
 
     def _populate_assessment(self) -> None:
-        """Fill the Assessment Summary header from state.
+        """Fill the Assessment Summary header from the active model's assessment.
 
-        Sets the three median labels (RMSE, CCC, Adequacy) from
-        ``state.assessment`` for single-seed runs, falling back to the
-        ensemble's median seed via :meth:`_ensemble_assessment_fallback`
-        when the worker left ``state.assessment`` empty (ensemble runs
-        keep per-seed assessments on each :class:`SeedResult`).  The
-        per-test table that used to be populated alongside has moved
-        to :class:`ModelAssessorPage`; the same fallback runs there.
+        Reads :meth:`_active_assessment` which respects the model
+        browser's selection — Ensemble (median) row → cross-seed
+        median + IQR from :class:`EnsembleAssessor`; per-seed row →
+        that seed's per-test summary; single-seed → ``state.assessment``.
         """
-        assessment = self.state.assessment
+        assessment = self._active_assessment()
         if not assessment:
-            assessment = self._ensemble_assessment_fallback()
-        if not assessment:
+            for label in self._summary_labels.values():
+                label.setText("—")
             return
 
         summary = assessment.get("summary", {})
@@ -322,52 +533,94 @@ class EvaluationPage(BaseWizardPage):
             f"{summary.get('adequacy_ratio_median', 0):.3f}"
         )
 
-    def _ensemble_assessment_fallback(self) -> dict | None:
-        """Pick the median seed's assessment for ensemble runs.
-
-        Returns the same dict shape ``state.assessment`` would carry
-        (``{"per_test": [...], "summary": {...}}``), or ``None`` when
-        the training result isn't an ensemble or the median seed isn't
-        resolvable.  Used to populate the per-test table for ensemble
-        runs — the actual median consensus parameters land on the
-        parameter card separately via :meth:`_populate_param_card`.
-        """
-        result = self.state.training_result
-        if not (
-            hasattr(result, "median_seed_index")
-            and hasattr(result, "seed_results")
-        ):
-            return None
-        try:
-            median_sr = result.seed_results[result.median_seed_index]
-        except (IndexError, AttributeError):
-            return None
-        return getattr(median_sr, "assessment", None)
-
     def _resolve_artefact_dir(self) -> Path | None:
-        """Pick the right directory under which trainer/assessor artefacts live.
+        """Pick the right artefact directory for the active model.
 
-        Single-seed runs write directly into ``state.output_dir``;
-        ensemble runs write per-seed CSVs under
-        ``state.output_dir / <seed_label>`` and the most representative
-        single view is the median-seed directory.  Returns ``None`` when
-        no usable directory is found so callers can no-op cleanly.
+        - Single-seed run: ``state.output_dir`` (where the trainer
+          + assessor wrote).
+        - Ensemble + per-seed row selected: that seed's per-seed
+          ``output_dir`` under ``state.output_dir / <seed_label>``.
+        - Ensemble + Ensemble (median) row selected: median seed's
+          ``output_dir`` (canonical fallback — the only single
+          directory that's representative; aggregate views handle
+          the cross-seed read themselves via
+          :meth:`_read_all_seed_epoch_metrics`).
+
+        Returns ``None`` when nothing's resolvable so callers no-op.
         """
         if not self.state.output_dir:
             return None
         root = self.state.output_dir
-        # Heuristic: if a single-seed artefact exists at the root,
-        # we're in single-seed mode.  Otherwise fall back to the
-        # median seed directory exposed on the EnsembleResult.
-        if (root / "logs" / "epoch_metrics.csv").exists():
-            return root
-        result = self.state.training_result
-        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
-            try:
-                return result.seed_results[result.median_seed_index].output_dir
-            except (IndexError, AttributeError):
-                return None
-        return None
+        if not self.state.is_ensemble():
+            return root if (root / "logs" / "epoch_metrics.csv").exists() else None
+        seed_idx = self._active_seed_index()
+        if seed_idx is None:
+            return None
+        try:
+            seed_dir = self.state.training_result.seed_results[seed_idx].output_dir
+            return Path(seed_dir) if seed_dir else None
+        except (IndexError, AttributeError):
+            return None
+
+    def _read_all_seed_epoch_metrics(self) -> list[dict] | None:
+        """Read ``epoch_metrics.csv`` from every seed's output_dir.
+
+        Used by the time-series plots when the ensemble row is
+        selected: each plot aggregates across seeds (median + IQR
+        band for losses + RMSE; mean line for JC trajectories +
+        parameter position).  Returns a list of column-dicts in
+        seed-index order; ``None`` when not ensemble or no seed
+        produced a parseable CSV.
+
+        Per-seed CSVs may have slightly different epoch counts if a
+        seed converged early — the aggregator clips to the shortest
+        common length so columns line up.
+        """
+        if not self.state.is_ensemble():
+            return None
+        seed_results = getattr(self.state.training_result, "seed_results", []) or []
+        if not seed_results:
+            return None
+        out: list[dict] = []
+        for sr in seed_results:
+            seed_dir = getattr(sr, "output_dir", None)
+            if not seed_dir:
+                continue
+            csv_path = Path(seed_dir) / "logs" / "epoch_metrics.csv"
+            if not csv_path.exists():
+                continue
+            cols = self._parse_epoch_metrics_csv(csv_path)
+            if cols is not None and "epoch" in cols:
+                out.append(cols)
+        return out or None
+
+    @staticmethod
+    def _parse_epoch_metrics_csv(csv_path: Path) -> dict | None:
+        """Parse one ``epoch_metrics.csv`` into numpy column arrays.
+
+        Lifted out of :meth:`_read_epoch_metrics` so the cross-seed
+        aggregator can reuse the same parser.  Returns ``None`` on
+        any read / parse error so callers can skip the seed cleanly.
+        """
+        try:
+            import numpy as np
+
+            columns: dict[str, list] = {}
+            with open(csv_path, "r", newline="") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    for k, v in row.items():
+                        if k is None:
+                            continue
+                        try:
+                            value: float | int = float(v)
+                        except (TypeError, ValueError):
+                            continue
+                        columns.setdefault(k, []).append(value)
+            return {k: np.asarray(v) for k, v in columns.items()}
+        except Exception as e:
+            logger.warning("Failed to parse %s: %s", csv_path, e)
+            return None
 
     def _read_epoch_metrics(self) -> dict | None:
         """Read every column of ``epoch_metrics.csv`` into numpy arrays.
@@ -489,44 +742,57 @@ class EvaluationPage(BaseWizardPage):
             except Exception:
                 pass
 
-    def _plot_losses(self) -> None:
-        """Loss curves on a log y-axis: L_data, L_phys, L_jc_direct, L_energy.
+    #: Loss-column metadata shared by ``_plot_losses`` single-seed and
+    #: ensemble paths — keeps the column / label / color mapping in
+    #: one place.
+    _LOSS_SPECS: tuple[tuple[str, str, str], ...] = (
+        ("L_data_raw",      "L_data (NN)",          "#1f77b4"),
+        ("L_phys_raw",      "L_phys (NN↔JC)",       "#d62728"),
+        ("L_jc_direct_raw", "L_jc_direct (JC→data)", "#ff7f0e"),
+        ("L_phys_off_raw",  "L_phys_off (off-traj)", "#9467bd"),
+        ("L_bound_raw",     "L_bound (soft-wall)",   "#2ca02c"),
+    )
 
-        Mirrors the top-left panel of the notebook's convergence
-        figure (cell ``32bd5925``).  Reads the raw (un-normalised)
-        loss columns from ``epoch_metrics.csv`` so the absolute
-        magnitudes are comparable across runs; only positive values
-        are plotted because the log scale otherwise drops them.
-        Phase boundaries are overlaid as vertical reference lines.
+    def _plot_losses(self) -> None:
+        """Loss curves on a log y-axis: L_data, L_phys, L_jc_direct, etc.
+
+        Two render modes:
+
+        - **Single-seed / per-seed row**: single trace per loss type,
+          mirrors the notebook's convergence figure (cell ``32bd5925``).
+        - **Ensemble row**: median trace + IQR band per loss type
+          across N seeds.  Median over mean because individual seeds
+          can diverge wildly on losses (especially physics) early in
+          training; median + IQR is the robust summary.
+
+        Reads the raw (un-normalised) loss columns from
+        ``epoch_metrics.csv`` so absolute magnitudes are comparable
+        across runs; only positive values are plotted because the log
+        scale drops zero / negative values silently.
         """
         plot = self._plots.get("losses")
         if not plot:
             return
         plot.clear()
 
+        if self._is_ensemble_row_selected():
+            self._plot_losses_ensemble(plot)
+        else:
+            self._plot_losses_single(plot)
+
+    def _plot_losses_single(self, plot) -> None:
+        """Single-trace render — used for per-seed and single-seed runs."""
         cols = self._read_epoch_metrics()
         if cols is None or "epoch" not in cols:
             return
         epochs = cols["epoch"]
 
         try:
-            import numpy as np
-
-            loss_specs = [
-                ("L_data_raw",      "L_data (NN)",          "#1f77b4"),
-                ("L_phys_raw",      "L_phys (NN↔JC)",       "#d62728"),
-                ("L_jc_direct_raw", "L_jc_direct (JC→data)", "#ff7f0e"),
-                ("L_phys_off_raw",  "L_phys_off (off-traj)", "#9467bd"),
-                ("L_bound_raw",     "L_bound (soft-wall)",   "#2ca02c"),
-            ]
             signals: list[SignalSpec] = []
-            for col, label, color in loss_specs:
+            for col, label, color in self._LOSS_SPECS:
                 arr = cols.get(col)
                 if arr is None:
                     continue
-                # Log scale drops zero / negative values silently —
-                # filter to positives so the trace doesn't render as
-                # phantom flatlines along the bottom.
                 mask = arr > 0
                 if not mask.any():
                     continue
@@ -539,103 +805,208 @@ class EvaluationPage(BaseWizardPage):
             if not signals:
                 return
             plot.plot_traces(multi_signal_specs(signals))
-            if hasattr(plot, "set_yscale"):
-                try:
-                    plot.set_yscale("log")
-                except Exception:
-                    pass
-            self._add_phase_reference_lines(plot)
-            plot.set_xlabel("Epoch")
-            plot.set_ylabel("Loss (log scale)")
-            plot.enable_grid()
-            plot.refresh()
+            self._finalise_loss_plot(plot)
         except Exception as e:
             logger.warning("Failed to plot loss curves: %s", e)
+
+    def _plot_losses_ensemble(self, plot) -> None:
+        """Median trace + IQR band per loss type across seeds.
+
+        Falls back to matplotlib's ``fill_between`` for the bands —
+        the plot widget's ``plot_traces`` doesn't expose a ribbon
+        API.  When the backend isn't matplotlib (rare in this
+        wizard), the bands are skipped and only the median traces
+        render.
+        """
+        all_seeds = self._read_all_seed_epoch_metrics()
+        if not all_seeds:
+            return
+        try:
+            import numpy as np
+
+            ax = plot.get_axes() if hasattr(plot, "get_axes") else None
+            for col, label, color in self._LOSS_SPECS:
+                stacked = _stack_seed_column(all_seeds, col)
+                if stacked is None:
+                    continue
+                epochs, values = stacked
+                # Per-epoch median + IQR across seeds.  Mask to
+                # positive medians for log scale.
+                with np.errstate(invalid="ignore"):
+                    median = np.nanmedian(values, axis=0)
+                    q1 = np.nanpercentile(values, 25, axis=0)
+                    q3 = np.nanpercentile(values, 75, axis=0)
+                mask = median > 0
+                if not mask.any():
+                    continue
+                if ax is not None:
+                    ax.fill_between(
+                        epochs[mask], q1[mask], q3[mask],
+                        color=color, alpha=0.18,
+                    )
+                    ax.plot(
+                        epochs[mask], median[mask],
+                        color=color, linewidth=1.1, label=f"{label} (median)",
+                    )
+                else:
+                    # Non-matplotlib backend — single trace only.
+                    plot.plot_traces(multi_signal_specs([SignalSpec(
+                        label=f"{label} (median)",
+                        x=epochs[mask], y=median[mask],
+                        color=color, linewidth=1.1,
+                    )]))
+            if ax is not None:
+                ax.set_yscale("log")
+                ax.legend()
+            self._finalise_loss_plot(plot)
+        except Exception as e:
+            logger.warning("Failed to plot ensemble loss curves: %s", e)
+
+    def _finalise_loss_plot(self, plot) -> None:
+        """Common axis decoration for both single + ensemble loss plots."""
+        if hasattr(plot, "set_yscale"):
+            try:
+                plot.set_yscale("log")
+            except Exception:
+                pass
+        self._add_phase_reference_lines(plot)
+        plot.set_xlabel("Epoch")
+        plot.set_ylabel("Loss (log scale)")
+        plot.enable_grid()
+        plot.refresh()
+
+    #: JC param → trace color, shared by single + ensemble paths.
+    _JC_PARAM_COLORS: dict[str, str] = {
+        "A": "#1f77b4", "B": "#d62728", "n": "#2ca02c",
+        "C": "#9467bd", "m": "#000000",
+    }
 
     def _plot_jc_trajectories(self) -> None:
         """JC parameter trajectories vs epoch — A, B, n, C, m.
 
-        Mirrors the top-right panel of the notebook figure.  The
-        notebook uses a twin-axis layout because A/B (MPa, 100s) and
-        n/C/m (dimensionless, <1) have wildly different scales; the
-        platform plot widgets don't expose a portable twinx API, so
-        we normalise each parameter by its midpoint range — every
-        trace ends up on a comparable y-scale showing relative
-        motion rather than absolute value.  The parameter card up
-        top carries the absolute values for users who need them.
+        Two render modes:
+
+        - **Single-seed / per-seed row**: one trace per param, each
+          normalised by its median absolute value so all five fit on
+          one axis.  Mirrors the notebook's twin-axis convergence panel.
+        - **Ensemble row**: **mean line** per param across seeds (no
+          IQR band — user request).  Per-epoch parameter values are
+          smooth and seed-to-seed variance is small after the early
+          phase, so the mean is the right central tendency here
+          (matches the time-series-mean rule the wizard uses for
+          loss curves' per-epoch view in other contexts).
         """
         plot = self._plots.get("jc_trajectories")
         if not plot:
             return
         plot.clear()
 
+        if self._is_ensemble_row_selected():
+            self._plot_jc_trajectories_ensemble(plot)
+        else:
+            self._plot_jc_trajectories_single(plot)
+
+    def _plot_jc_trajectories_single(self, plot) -> None:
         cols = self._read_epoch_metrics()
         if cols is None or "epoch" not in cols:
             return
         epochs = cols["epoch"]
-
         try:
             import numpy as np
 
-            param_colors = {
-                "A": "#1f77b4", "B": "#d62728", "n": "#2ca02c",
-                "C": "#9467bd", "m": "#000000",
-            }
             signals: list[SignalSpec] = []
-            for name, color in param_colors.items():
+            for name, color in self._JC_PARAM_COLORS.items():
                 arr = cols.get(name)
                 if arr is None or len(arr) == 0:
                     continue
-                # Normalise so all five fit on one axis; mean ≈ 1.
                 mid = np.median(np.abs(arr)) or 1.0
                 signals.append(SignalSpec(
                     label=name,
                     x=epochs, y=arr / mid,
                     color=color, linewidth=0.9,
                 ))
-
             if not signals:
                 return
             plot.plot_traces(multi_signal_specs(signals))
-            self._add_phase_reference_lines(plot)
-            plot.set_xlabel("Epoch")
-            plot.set_ylabel("Parameter / median (normalised)")
-            plot.enable_grid()
-            plot.refresh()
+            self._finalise_jc_trajectories_plot(plot)
         except Exception as e:
             logger.warning("Failed to plot JC trajectories: %s", e)
 
-    def _plot_rmse_tracking(self) -> None:
-        """RMSE tracking for all four stress-domain losses.
+    def _plot_jc_trajectories_ensemble(self, plot) -> None:
+        """Mean line per JC param across seeds (no IQR band)."""
+        all_seeds = self._read_all_seed_epoch_metrics()
+        if not all_seeds:
+            return
+        try:
+            import numpy as np
 
-        Mirrors the bottom-left panel of the notebook figure.  Shows
-        RMSE_NN (data fit), RMSE_JC (JC-only fit), RMSE_PHYS
-        (on-trajectory physics), and RMSE_PHYS_OFF (off-trajectory
-        physics) on a linear y-axis in MPa.  Zero-valued curves
-        (typical for off-trajectory loss in phase 1) are dropped so
-        the y-axis isn't crushed by the eventual large values.
+            signals: list[SignalSpec] = []
+            for name, color in self._JC_PARAM_COLORS.items():
+                stacked = _stack_seed_column(all_seeds, name)
+                if stacked is None:
+                    continue
+                epochs, values = stacked
+                with np.errstate(invalid="ignore"):
+                    mean = np.nanmean(values, axis=0)
+                # Normalise by per-param median-abs-mean (consistent
+                # with single-seed path) so all five fit on one axis.
+                mid = float(np.median(np.abs(mean))) or 1.0
+                signals.append(SignalSpec(
+                    label=f"{name} (mean)",
+                    x=epochs, y=mean / mid,
+                    color=color, linewidth=1.1,
+                ))
+            if not signals:
+                return
+            plot.plot_traces(multi_signal_specs(signals))
+            self._finalise_jc_trajectories_plot(plot)
+        except Exception as e:
+            logger.warning("Failed to plot ensemble JC trajectories: %s", e)
+
+    def _finalise_jc_trajectories_plot(self, plot) -> None:
+        self._add_phase_reference_lines(plot)
+        plot.set_xlabel("Epoch")
+        plot.set_ylabel("Parameter / median (normalised)")
+        plot.enable_grid()
+        plot.refresh()
+
+    #: RMSE tracking column → label / color mapping.  Shared by
+    #: single + ensemble render paths.
+    _RMSE_SPECS: tuple[tuple[str, str, str], ...] = (
+        ("RMSE_NN",       "RMSE_NN",   "#1f77b4"),
+        ("RMSE_JC",       "RMSE_JC",   "#ff7f0e"),
+        ("RMSE_PHYS",     "RMSE_PHYS", "#d62728"),
+        ("RMSE_PHYS_OFF", "RMSE_OFF",  "#9467bd"),
+    )
+
+    def _plot_rmse_tracking(self) -> None:
+        """RMSE tracking for the four stress-domain losses.
+
+        Two render modes:
+        - **Single-seed / per-seed**: one trace per RMSE type (linear
+          MPa y-axis).
+        - **Ensemble row**: median trace + IQR band per RMSE type
+          across seeds — same robust-summary convention as the loss
+          curves.
         """
         plot = self._plots.get("rmse_tracking")
         if not plot:
             return
         plot.clear()
 
+        if self._is_ensemble_row_selected():
+            self._plot_rmse_tracking_ensemble(plot)
+        else:
+            self._plot_rmse_tracking_single(plot)
+
+    def _plot_rmse_tracking_single(self, plot) -> None:
         cols = self._read_epoch_metrics()
         if cols is None or "epoch" not in cols:
             return
         epochs = cols["epoch"]
-
         try:
-            import numpy as np
-
-            rmse_specs = [
-                ("RMSE_NN",       "RMSE_NN",   "#1f77b4"),
-                ("RMSE_JC",       "RMSE_JC",   "#ff7f0e"),
-                ("RMSE_PHYS",     "RMSE_PHYS", "#d62728"),
-                ("RMSE_PHYS_OFF", "RMSE_OFF",  "#9467bd"),
-            ]
             signals: list[SignalSpec] = []
-            for col, label, color in rmse_specs:
+            for col, label, color in self._RMSE_SPECS:
                 arr = cols.get(col)
                 if arr is None:
                     continue
@@ -647,106 +1018,204 @@ class EvaluationPage(BaseWizardPage):
                     x=epochs[mask], y=arr[mask],
                     color=color, linewidth=0.9,
                 ))
-
             if not signals:
                 return
             plot.plot_traces(multi_signal_specs(signals))
-            self._add_phase_reference_lines(plot)
-            plot.set_xlabel("Epoch")
-            plot.set_ylabel("RMSE (MPa)")
-            plot.enable_grid()
-            plot.refresh()
+            self._finalise_rmse_plot(plot)
         except Exception as e:
             logger.warning("Failed to plot RMSE tracking: %s", e)
 
-    def _plot_parameter_position(self) -> None:
-        """Parameter position in their sigmoid bounds, with the soft-wall corridor.
+    def _plot_rmse_tracking_ensemble(self, plot) -> None:
+        """Median + IQR band per RMSE type across seeds."""
+        all_seeds = self._read_all_seed_epoch_metrics()
+        if not all_seeds:
+            return
+        try:
+            import numpy as np
 
-        Mirrors the bottom-right panel of the notebook figure.  Each
-        JC parameter is constrained between fixed bounds by a sigmoid
-        over the raw ``delta_i`` value; this plot shows
-        ``sigmoid(delta_i) ∈ [0, 1]`` against epoch so the user can
-        see whether any parameter is saturating against its bound.
-        The two horizontal dashed lines mark the configured
-        sigmoid-corridor — values outside the band trigger the
-        prior-dominated identifiability flag.
+            ax = plot.get_axes() if hasattr(plot, "get_axes") else None
+            for col, label, color in self._RMSE_SPECS:
+                stacked = _stack_seed_column(all_seeds, col)
+                if stacked is None:
+                    continue
+                epochs, values = stacked
+                with np.errstate(invalid="ignore"):
+                    median = np.nanmedian(values, axis=0)
+                    q1 = np.nanpercentile(values, 25, axis=0)
+                    q3 = np.nanpercentile(values, 75, axis=0)
+                mask = median > 0
+                if not mask.any():
+                    continue
+                if ax is not None:
+                    ax.fill_between(
+                        epochs[mask], q1[mask], q3[mask],
+                        color=color, alpha=0.18,
+                    )
+                    ax.plot(
+                        epochs[mask], median[mask],
+                        color=color, linewidth=1.1, label=f"{label} (median)",
+                    )
+                else:
+                    plot.plot_traces(multi_signal_specs([SignalSpec(
+                        label=f"{label} (median)",
+                        x=epochs[mask], y=median[mask],
+                        color=color, linewidth=1.1,
+                    )]))
+            if ax is not None:
+                ax.legend()
+            self._finalise_rmse_plot(plot)
+        except Exception as e:
+            logger.warning("Failed to plot ensemble RMSE tracking: %s", e)
+
+    def _finalise_rmse_plot(self, plot) -> None:
+        self._add_phase_reference_lines(plot)
+        plot.set_xlabel("Epoch")
+        plot.set_ylabel("RMSE (MPa)")
+        plot.enable_grid()
+        plot.refresh()
+
+    #: Parameter Position column → label / color mapping.
+    _PARAM_POSITION_SPECS: tuple[tuple[str, str, str], ...] = (
+        ("delta_0", "A", "#1f77b4"),
+        ("delta_1", "B", "#d62728"),
+        ("delta_2", "n", "#2ca02c"),
+        ("delta_3", "C", "#9467bd"),
+        ("delta_4", "m", "#000000"),
+    )
+
+    def _plot_parameter_position(self) -> None:
+        """Parameter position in sigmoid bounds vs epoch.
+
+        Two render modes:
+        - **Single-seed / per-seed**: one trace per param.
+        - **Ensemble row**: mean trace per param across seeds (same
+          mean-line convention as JC Trajectories — per-epoch values
+          are smooth + low-variance).
+
+        σ(δ) = 1 / (1 + e^{-δ}) maps the unconstrained raw parameter
+        to the [0, 1] bound fraction the trainer's soft-wall penalty
+        acts on.  Two horizontal dashed lines mark the configured
+        sigmoid-corridor — values outside trigger the prior-dominated
+        identifiability flag.
         """
         plot = self._plots.get("param_position")
         if not plot:
             return
         plot.clear()
 
+        if self._is_ensemble_row_selected():
+            traces = self._param_position_ensemble_traces(plot)
+        else:
+            traces = self._param_position_single_traces()
+        if traces is None:
+            return
+
+        try:
+            plot.plot_traces(multi_signal_specs(traces))
+        except Exception as e:
+            logger.warning("Failed to plot parameter position: %s", e)
+            return
+        self._finalise_param_position_plot(plot)
+
+    def _param_position_single_traces(self) -> list[SignalSpec] | None:
         cols = self._read_epoch_metrics()
         if cols is None or "epoch" not in cols:
-            return
+            return None
         epochs = cols["epoch"]
-
         try:
             import numpy as np
 
-            param_specs = [
-                ("delta_0", "A", "#1f77b4"),
-                ("delta_1", "B", "#d62728"),
-                ("delta_2", "n", "#2ca02c"),
-                ("delta_3", "C", "#9467bd"),
-                ("delta_4", "m", "#000000"),
-            ]
             signals: list[SignalSpec] = []
-            for col, label, color in param_specs:
+            for col, label, color in self._PARAM_POSITION_SPECS:
                 arr = cols.get(col)
                 if arr is None:
                     continue
-                # σ(δ) = 1 / (1 + e^{-δ}); maps the unconstrained
-                # raw parameter to the [0, 1] bound fraction the
-                # trainer's soft-wall penalty acts on.
                 sig = 1.0 / (1.0 + np.exp(-arr))
                 signals.append(SignalSpec(
                     label=label,
                     x=epochs, y=sig,
                     color=color, linewidth=0.9,
                 ))
-
-            if not signals:
-                return
-            plot.plot_traces(multi_signal_specs(signals))
-
-            cfg = self.state.training_config
-            corridor = getattr(cfg, "sigmoid_corridor", None) if cfg else None
-            if corridor and hasattr(plot, "add_reference_line"):
-                lo, hi = corridor
-                try:
-                    plot.add_reference_line(
-                        "h", lo, color="orange", linestyle="--",
-                        alpha=0.6, label=f"Corridor [{lo:.2f}, {hi:.2f}]",
-                    )
-                    plot.add_reference_line(
-                        "h", hi, color="orange", linestyle="--", alpha=0.6,
-                    )
-                except Exception:
-                    pass
-
-            self._add_phase_reference_lines(plot)
-            plot.set_xlabel("Epoch")
-            plot.set_ylabel("σ(δ) — bound fraction")
-            plot.enable_grid()
-            plot.refresh()
+            return signals or None
         except Exception as e:
-            logger.warning("Failed to plot parameter position: %s", e)
+            logger.warning("Failed to compute parameter position traces: %s", e)
+            return None
+
+    def _param_position_ensemble_traces(
+        self, plot,
+    ) -> list[SignalSpec] | None:
+        """Mean σ(δ) trace per param across seeds."""
+        del plot  # render is handled by the caller
+        all_seeds = self._read_all_seed_epoch_metrics()
+        if not all_seeds:
+            return None
+        try:
+            import numpy as np
+
+            signals: list[SignalSpec] = []
+            for col, label, color in self._PARAM_POSITION_SPECS:
+                stacked = _stack_seed_column(all_seeds, col)
+                if stacked is None:
+                    continue
+                epochs, deltas = stacked
+                sigmas = 1.0 / (1.0 + np.exp(-deltas))
+                with np.errstate(invalid="ignore"):
+                    mean = np.nanmean(sigmas, axis=0)
+                signals.append(SignalSpec(
+                    label=f"{label} (mean)",
+                    x=epochs, y=mean,
+                    color=color, linewidth=1.1,
+                ))
+            return signals or None
+        except Exception as e:
+            logger.warning("Failed to compute ensemble parameter position: %s", e)
+            return None
+
+    def _finalise_param_position_plot(self, plot) -> None:
+        """Common axis decoration + corridor markers for parameter position.
+
+        Overlays the two horizontal corridor lines (orange dashed)
+        marking the soft-wall band, plus the phase boundary
+        verticals.  Same decoration for both single + ensemble
+        render paths so the corridor visual stays anchored
+        regardless of trace style.
+        """
+        cfg = self.state.training_config
+        corridor = getattr(cfg, "sigmoid_corridor", None) if cfg else None
+        if corridor and hasattr(plot, "add_reference_line"):
+            lo, hi = corridor
+            try:
+                plot.add_reference_line(
+                    "h", lo, color="orange", linestyle="--",
+                    alpha=0.6, label=f"Corridor [{lo:.2f}, {hi:.2f}]",
+                )
+                plot.add_reference_line(
+                    "h", hi, color="orange", linestyle="--", alpha=0.6,
+                )
+            except Exception:
+                pass
+
+        self._add_phase_reference_lines(plot)
+        plot.set_xlabel("Epoch")
+        plot.set_ylabel("σ(δ) — bound fraction")
+        plot.enable_grid()
+        plot.refresh()
 
     # ------------------------------------------------------------------
     # End-of-training snapshot plots (notebook parity)
     # ------------------------------------------------------------------
 
     def _resolve_active_run(self):
-        """Return ``(network, jc_layer, sigmoid_values)`` for the active run.
+        """Return ``(network, jc_layer, sigmoid_values)`` for the active model.
 
-        Single-run pipelines stash the trained models directly on
-        :class:`TrainingResult`.  Ensemble pipelines hand back an
-        :class:`EnsembleResult` with no top-level network — we fall
-        back to the median seed's :class:`TrainingResult` to stay
-        consistent with how Pages 5 / 6 / 7 pick a representative run
-        for ensemble views.  Returns ``(None, None, None)`` when no
-        run is in scope.
+        Selection-aware:
+        - Single-seed run: lone TrainingResult.
+        - Ensemble + per-seed row: that seed's TrainingResult.
+        - Ensemble + Ensemble (median) row: median seed's
+          TrainingResult (canonical representative; Page 4's
+          Aggregate σ-ε / Parameter Uncertainty / Correlation views
+          all collapse to a single network for plotting, so the
+          median seed is the right scalar fallback).
         """
         result = self.state.training_result
         if result is None:
@@ -757,22 +1226,23 @@ class EvaluationPage(BaseWizardPage):
                 result.jc_layer,
                 getattr(result, "sigmoid_values", None),
             )
-        # Ensemble path — median seed is the canonical single-view
-        # fallback throughout the wizard.
-        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
-            try:
-                sr = result.seed_results[result.median_seed_index]
-            except (IndexError, AttributeError):
-                return None, None, None
-            tr = getattr(sr, "training_result", None)
-            if tr is None:
-                return None, None, None
-            return (
-                getattr(tr, "network", None),
-                getattr(tr, "jc_layer", None),
-                getattr(tr, "sigmoid_values", None),
-            )
-        return None, None, None
+        # Ensemble — honor the active-seed-index resolver (per-seed
+        # selection → that seed; ensemble row → median seed).
+        seed_idx = self._active_seed_index()
+        if seed_idx is None:
+            return None, None, None
+        try:
+            sr = result.seed_results[seed_idx]
+        except (IndexError, AttributeError):
+            return None, None, None
+        tr = getattr(sr, "training_result", None)
+        if tr is None:
+            return None, None, None
+        return (
+            getattr(tr, "network", None),
+            getattr(tr, "jc_layer", None),
+            getattr(tr, "sigmoid_values", None),
+        )
 
     def _plot_aggregate_stress_strain(self) -> None:
         """Aggregate σ(ε) — nanmean ± std across tests with NN / JC overlay.
@@ -988,34 +1458,31 @@ class EvaluationPage(BaseWizardPage):
             logger.warning("Failed to plot parameter uncertainty: %s", e)
 
     def _resolve_uncertainty(self):
-        """Return the active run's ``UncertaintyResult`` dict or ``None``.
+        """Return the active model's ``UncertaintyResult`` dict or ``None``.
 
-        Single-run pipelines populate ``state.uncertainty`` directly.
-        Ensemble pipelines leave it unset and stash per-seed
-        uncertainty on the median seed's
-        :class:`TrainingResult` — mirrors the median-seed fallback
-        used by :meth:`_resolve_active_run` so every snapshot tab
-        agrees on which run it is rendering.  Returns ``None`` when
-        no uncertainty dict is reachable.
+        Selection-aware:
+        - Single-seed: ``state.uncertainty``.
+        - Ensemble + per-seed: that seed's uncertainty (or seed-
+          wrapper fallback when nested).
+        - Ensemble + Ensemble (median) row: median seed's
+          uncertainty — the Hessian-derived covariance / correlation
+          matrices are per-network; aggregating them across seeds
+          isn't well-defined statistically, so the median seed's
+          values are the canonical representative.
         """
-        unc = self.state.uncertainty
-        if unc is not None:
-            return unc
+        if not self.state.is_ensemble():
+            return self.state.uncertainty
         result = self.state.training_result
         if result is None:
             return None
-        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
-            try:
-                sr = result.seed_results[result.median_seed_index]
-            except (IndexError, AttributeError):
-                return None
-            tr = getattr(sr, "training_result", None)
-            if tr is None:
-                # Some pipelines stash uncertainty on the seed-result
-                # wrapper itself rather than its nested training_result.
-                return getattr(sr, "uncertainty", None)
-            return getattr(tr, "uncertainty", None) or getattr(sr, "uncertainty", None)
-        return None
+        seed_idx = self._active_seed_index()
+        if seed_idx is None:
+            return None
+        try:
+            sr = result.seed_results[seed_idx]
+        except (IndexError, AttributeError):
+            return None
+        return getattr(sr, "uncertainty", None)
 
     def _plot_parameter_correlation(self) -> None:
         """5×5 JC parameter correlation heatmap (A, B, n, C, m).
@@ -1110,14 +1577,9 @@ class EvaluationPage(BaseWizardPage):
         return True
 
     def _clear_display(self) -> None:
-        """Reset all displays.
-
-        Per-test table reset no longer happens here — it lives on
-        :class:`ModelAssessorPage`.  Param card, summary labels,
-        identifiability marker, and the four diagnostic plots all
-        clear in lockstep so a stale view doesn't linger when the
-        page reopens after a new training run.
-        """
+        """Reset every display so stale state doesn't linger on re-entry."""
+        if self._browser is not None:
+            self._browser.clear()
         if self._param_table:
             for row in range(5):
                 for col in range(1, self._param_table.columnCount()):
