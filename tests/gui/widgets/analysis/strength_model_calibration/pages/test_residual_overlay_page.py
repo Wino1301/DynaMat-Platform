@@ -183,49 +183,35 @@ class TestResolveAssessment:
         assert fresh_state.training_result is None
         assert page._resolve_assessment() is None
 
-    def test_ensemble_returns_median_seed_assessment(self, page, fresh_state):
-        # Documented ensemble path: training_result has
-        # median_seed_index + seed_results; the median seed's wrapped
-        # assessment is the surface to render.
-        median_assessment = {"per_test": [{"test_id": "M1"}]}
-        median_sr = SimpleNamespace(assessment=median_assessment)
-        other_sr = SimpleNamespace(assessment={"per_test": [{"test_id": "X"}]})
+    def test_ensemble_returns_ensemble_assessor_output(self, page, fresh_state):
+        """Ensemble runs route through state.get_ensemble_assessment().
+
+        Post-refactor Page 6 always shows the aggregate view (no
+        model browser widget on this page).  The ensemble assessment
+        carries per-test medians + IQR via EnsembleAssessor.
+        """
+        seed_a = {"per_test": [
+            {"test_id": "T1", "RMSE": 10.0, "CCC": 0.9, "NRMSE": 0.1,
+             "mean_bias": 0.5, "rho_e": 0.95, "adequacy_ratio": 1.2,
+             "RMSE_r": 4.0, "max_abs_error": 25.0},
+        ], "per_test_arrays": {}}
+        seed_b = {"per_test": [
+            {"test_id": "T1", "RMSE": 20.0, "CCC": 0.8, "NRMSE": 0.2,
+             "mean_bias": 1.5, "rho_e": 0.85, "adequacy_ratio": 1.5,
+             "RMSE_r": 6.0, "max_abs_error": 30.0},
+        ], "per_test_arrays": {}}
+        sr_a = SimpleNamespace(assessment=seed_a)
+        sr_b = SimpleNamespace(assessment=seed_b)
         fresh_state.training_result = SimpleNamespace(
-            median_seed_index=1,
-            seed_results=[other_sr, median_sr, other_sr],
+            consensus_params={"A": 200.0},
+            median_seed_index=0,
+            seed_results=[sr_a, sr_b],
         )
         result = page._resolve_assessment()
-        assert result is median_assessment
-
-    def test_training_result_missing_ensemble_attrs_returns_none(
-        self, page, fresh_state,
-    ):
-        # Single-seed training_result lacks median_seed_index +
-        # seed_results — the dual-hasattr guard returns None instead
-        # of raising AttributeError.
-        fresh_state.training_result = SimpleNamespace(jc_params={"A": 100})
-        assert page._resolve_assessment() is None
-
-    def test_median_seed_index_out_of_range_returns_none(
-        self, page, fresh_state,
-    ):
-        # Defensive against malformed ensemble results — IndexError
-        # is caught and converted to None.
-        fresh_state.training_result = SimpleNamespace(
-            median_seed_index=99, seed_results=[],
-        )
-        assert page._resolve_assessment() is None
-
-    def test_median_seed_without_assessment_returns_none(
-        self, page, fresh_state,
-    ):
-        # getattr(median_sr, "assessment", None) returns None when the
-        # seed wrapper exists but the assessment attr is absent.
-        fresh_state.training_result = SimpleNamespace(
-            median_seed_index=0,
-            seed_results=[SimpleNamespace()],  # no .assessment
-        )
-        assert page._resolve_assessment() is None
+        # EnsembleAssessor adds median + IQR per metric across seeds.
+        assert result is not None
+        assert "per_test" in result
+        assert result["per_test"][0]["RMSE_median"] == 15.0  # median of [10, 20]
 
 
 # ============================================================================
@@ -276,15 +262,18 @@ class TestPopulateTable:
         assert page._table.item(0, 5).text() == "0.876"
         assert page._table.item(0, 6).text() == "1.000"
 
-    def test_missing_keys_default_to_zero(self, page):
-        # Every numeric column uses ``.get(key, 0)`` — missing keys
-        # render as zero rather than raising KeyError.
+    def test_missing_keys_render_em_dash(self, page):
+        """Post-refactor: missing metric values render as ``"—"``.
+
+        The shared cell formatter distinguishes missing-value (em-
+        dash) from real zero — same change as Page 5.
+        """
         _make_table(page)
         page._populate_table([{"test_id": "X"}])
         assert page._table.item(0, 0).text() == "X"
-        assert page._table.item(0, 1).text() == "0.00"  # RMSE
-        assert page._table.item(0, 2).text() == "0.0000"  # NRMSE
-        assert page._table.item(0, 3).text() == "0.0000"  # CCC
+        assert page._table.item(0, 1).text() == "—"  # RMSE
+        assert page._table.item(0, 2).text() == "—"  # NRMSE
+        assert page._table.item(0, 3).text() == "—"  # CCC
 
 
 # ============================================================================

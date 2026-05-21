@@ -213,75 +213,88 @@ class ResidualOverlayPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _resolve_assessment(self) -> dict | None:
-        """Same single-seed → ensemble median-seed fallback as Pages 4 and 5.
+        """Single-seed → ``state.assessment``; ensemble → cross-seed assessor.
 
-        Kept inline rather than imported from Page 5 so each page
-        stays self-contained; the logic is small and copying it
-        avoids cross-page coupling that would break if Page 5's
-        internals change.
+        Page 6 doesn't host a model browser widget (per UX call —
+        the page's value is comparing seeds visually, not picking
+        one).  The ensemble path always routes through
+        :class:`EnsembleAssessor` via
+        ``state.get_ensemble_assessment()`` so the per-test table
+        shows cross-seed medians and the overlay reads the
+        per-(test, seed) array bundles.
+
+        Returns ``None`` when no assessment is reachable.
         """
-        if self.state.assessment:
+        if not self.state.is_ensemble():
             return self.state.assessment
-        result = self.state.training_result
-        if not (
-            hasattr(result, "median_seed_index")
-            and hasattr(result, "seed_results")
-        ):
-            return None
-        try:
-            median_sr = result.seed_results[result.median_seed_index]
-        except (IndexError, AttributeError):
-            return None
-        return getattr(median_sr, "assessment", None)
+        return self.state.get_ensemble_assessment()
+
+    #: Per-test table column ordering.  Same schema as Pages 5 / 7
+    #: so the data view stays recognisable across pages.  Ensemble
+    #: runs fill each cell with ``"<median> ± <iqr>"``; single-seed
+    #: + per-seed rows show the bare value.
+    _TABLE_METRICS: tuple[tuple[str, str], ...] = (
+        ("RMSE",            "{:.2f}"),
+        ("NRMSE",           "{:.4f}"),
+        ("CCC",             "{:.4f}"),
+        ("mean_bias",       "{:.2f}"),
+        ("rho_e",           "{:.3f}"),
+        ("adequacy_ratio",  "{:.3f}"),
+    )
 
     def _populate_table(self, per_test: list[dict]) -> None:
-        """Fill the table from a per-test metric list.
+        """Fill the table — cells switch shape based on assessment source.
 
-        Caches the list on ``self._per_test_cache`` parallel to the
-        table rows so the selection handler can look up the active
-        test's dict by row index — saves re-parsing cell text and
-        guarantees the plot and label always agree about which test
-        is selected even if the user sorts the table.
-
-        Sorting is disabled during the insert loop (Qt resorts on
-        every ``insertRow`` — with sorting on mid-insert only the row
-        at the current sort position survives) and re-enabled
-        afterwards.  Top / bottom CCC rows are tinted via
-        :meth:`_apply_ccc_highlights` once all rows are inserted; the
-        tint lives on the items themselves so it follows the row
-        when the user sorts interactively.
+        Caches the per-test list on ``self._per_test_cache`` parallel
+        to row index for the selection handler.  Sorting is disabled
+        during insert (Qt resorts on every ``insertRow``) and
+        re-enabled afterwards.  CCC highlights run after the rows
+        land; ensemble path uses ``CCC_median`` for the ranking.
         """
         self._per_test_cache = list(per_test)
         self._table.setSortingEnabled(False)
         self._table.setRowCount(0)
+        ensemble_mode = self.state.is_ensemble()
         for test_metrics in per_test:
             row = self._table.rowCount()
             self._table.insertRow(row)
             self._table.setItem(
-                row, 0, QTableWidgetItem(test_metrics.get("test_id", ""))
+                row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
             )
-            self._table.setItem(
-                row, 1, QTableWidgetItem(f"{test_metrics.get('RMSE', 0):.2f}")
-            )
-            self._table.setItem(
-                row, 2, QTableWidgetItem(f"{test_metrics.get('NRMSE', 0):.4f}")
-            )
-            self._table.setItem(
-                row, 3, QTableWidgetItem(f"{test_metrics.get('CCC', 0):.4f}")
-            )
-            self._table.setItem(
-                row, 4, QTableWidgetItem(f"{test_metrics.get('mean_bias', 0):.2f}")
-            )
-            self._table.setItem(
-                row, 5, QTableWidgetItem(f"{test_metrics.get('rho_e', 0):.3f}")
-            )
-            self._table.setItem(
-                row, 6,
-                QTableWidgetItem(f"{test_metrics.get('adequacy_ratio', 0):.3f}"),
-            )
+            for col_offset, (field, fmt) in enumerate(self._TABLE_METRICS):
+                cell_text = self._format_metric_cell(
+                    test_metrics, field, fmt, ensemble_mode,
+                )
+                self._table.setItem(
+                    row, col_offset + 1, QTableWidgetItem(cell_text),
+                )
         self._apply_ccc_highlights(per_test)
         self._table.resizeColumnsToContents()
         self._table.setSortingEnabled(True)
+
+    @staticmethod
+    def _format_metric_cell(
+        row: dict, field: str, fmt: str, ensemble_mode: bool,
+    ) -> str:
+        """Pick median±IQR or bare value cell text; ``"—"`` when missing.
+
+        Mirrors :meth:`ModelAssessorPage._format_metric_cell` byte-
+        for-byte so the two pages render identical tables for the
+        same assessment dict.
+        """
+        if ensemble_mode:
+            median = row.get(f"{field}_median")
+            iqr = row.get(f"{field}_iqr")
+            if median is None:
+                return "—"
+            base = fmt.format(median)
+            if iqr is not None:
+                return f"{base} ± {fmt.format(iqr)}"
+            return base
+        value = row.get(field)
+        if value is None:
+            return "—"
+        return fmt.format(value)
 
     def _apply_ccc_highlights(self, per_test: list[dict]) -> None:
         """Tint top / bottom CCC rows green / red for fast visual scan.
@@ -300,7 +313,9 @@ class ResidualOverlayPage(BaseWizardPage):
 
         ranked: list[tuple[int, float]] = []
         for idx, metrics in enumerate(per_test):
-            ccc = metrics.get("CCC")
+            # Ensemble rows expose ``CCC_median``; single-seed /
+            # per-seed rows expose bare ``CCC``.
+            ccc = metrics.get("CCC_median", metrics.get("CCC"))
             if ccc is None:
                 continue
             try:
@@ -361,11 +376,18 @@ class ResidualOverlayPage(BaseWizardPage):
         self._render_overlay(metrics)
 
     def _update_selection_label(self, metrics: dict) -> None:
-        """Update the info strip with the active test's headline numbers."""
+        """Update the info strip with the active test's headline numbers.
+
+        Reads ensemble medians (``CCC_median``) when present and
+        falls back to bare ``CCC`` otherwise so a single label
+        formatter handles both ensemble + single-seed views.
+        """
         test_id = metrics.get("test_id", "?")
-        ccc = metrics.get("CCC")
-        rmse = metrics.get("RMSE")
-        adequacy = metrics.get("adequacy_ratio")
+        ccc = metrics.get("CCC_median", metrics.get("CCC"))
+        rmse = metrics.get("RMSE_median", metrics.get("RMSE"))
+        adequacy = metrics.get(
+            "adequacy_ratio_median", metrics.get("adequacy_ratio"),
+        )
         bits = [f"Selected: {test_id}"]
         if ccc is not None:
             bits.append(f"CCC={ccc:.3f}")
@@ -374,43 +396,52 @@ class ResidualOverlayPage(BaseWizardPage):
         if adequacy is not None:
             bits.append(f"Adequacy={adequacy:.3f}")
         self._selection_label.setText("  ·  ".join(bits))
-        # White font — selection-info strip sits on the wizard's dark
-        # status panel where the default black/gray washes out.
         self._selection_label.setStyleSheet("color: white; padding: 4px;")
 
     def _render_overlay(self, metrics: dict) -> None:
         """Render the selected test's overlay from in-memory arrays.
 
-        Pulls the per-test array bundle from the active
-        :class:`AssessmentResult` (single-seed: ``state.assessment``;
-        ensemble: median seed's wrapped assessment, via
-        :meth:`_resolve_assessment`).  The arrays are keyed by raw
-        ``test_id`` — no slug rewrite — so the lookup is a direct
-        dict hit.  Delegates the actual draw to
-        :func:`dynamat.gui.widgets.plotting.plot_residual_overlay_arrays`
-        so Page 7 (Checkpoint Progression) and any future consumer
-        share the same rendering primitive.
+        Two render modes:
 
-        Empty-state fallback: when the assessment dict, its
-        ``per_test_arrays`` field, or the matching test entry is
-        missing, the plot is cleared and a title breadcrumb explains
-        the gap — same UX as the older missing-CSV path.
+        - **Single-seed**: single observed / NN / JC trace from the
+          state's lone assessment — delegates to the shared
+          :func:`plot_residual_overlay_arrays` helper.
+        - **Ensemble**: observed line + N seed NN traces overlaid,
+          each colored by that seed's CCC (RdYlGn colormap, green=
+          high CCC, red=low) so the user can see which seeds track
+          the data.  JC traces are intentionally **dropped** — the
+          parameter card already shows the median JC fit and N JC
+          traces would just noise the canvas.  Per-seed arrays come
+          from :attr:`EnsembleAssessmentResult.per_test_arrays`'s
+          two-deep ``test_id → seed_idx → bundle`` keying.
+
+        Empty-state fallback: when the assessment dict / its arrays
+        section / the matching test entry is missing, the plot is
+        cleared with a title breadcrumb.
         """
         if self._plot is None:
             return
 
         test_id = metrics.get("test_id", "")
-        ccc = metrics.get("CCC")
+        ccc = metrics.get("CCC_median", metrics.get("CCC"))
         title = test_id if ccc is None else f"{test_id}  ·  CCC={ccc:.3f}"
 
         assessment = self._resolve_assessment()
-        arrays = (assessment or {}).get("per_test_arrays", {}).get(test_id)
-        if arrays is None:
+        arrays_section = (assessment or {}).get("per_test_arrays", {})
+        bundle = arrays_section.get(test_id)
+        if bundle is None:
             self._plot.clear()
             self._plot.set_title(f"Residual arrays not available for {test_id}")
             self._plot.refresh()
             return
 
+        if self.state.is_ensemble():
+            self._render_ensemble_overlay(test_id, bundle, title)
+        else:
+            self._render_single_overlay(bundle, title)
+
+    def _render_single_overlay(self, arrays: dict, title: str) -> None:
+        """Single-seed render — observed / NN / JC traces + window markers."""
         in_window = arrays.get("in_window")
         ok = plot_residual_overlay_arrays(
             self._plot,
@@ -422,8 +453,139 @@ class ResidualOverlayPage(BaseWizardPage):
             title=title,
         )
         if not ok:
-            self._plot.set_title(f"Residual arrays empty for {test_id}")
+            self._plot.set_title(
+                f"Residual arrays empty for {title.split(' ')[0]}",
+            )
             self._plot.refresh()
+
+    def _render_ensemble_overlay(
+        self,
+        test_id: str,
+        seed_bundles: dict[int, dict],
+        title: str,
+    ) -> None:
+        """Overlay all N seed NN traces for one test, colored by per-seed CCC.
+
+        ``seed_bundles`` is the ``test_id → seed_idx → PerTestArrays``
+        slice from :class:`EnsembleAssessor`.  The observed curve is
+        identical across seeds (same measured data), so we draw it
+        once from the lowest-indexed seed's bundle.  NN traces are
+        drawn one per seed; per-seed CCC is looked up via
+        :meth:`_per_seed_ccc` and mapped to a RdYlGn color
+        (matplotlib's ``RdYlGn`` reversed — high CCC → green, low
+        CCC → red).  Window markers come from the same first bundle.
+        """
+        if not seed_bundles:
+            self._plot.clear()
+            self._plot.set_title(f"No per-seed arrays for {test_id}")
+            self._plot.refresh()
+            return
+
+        if not hasattr(self._plot, "get_axes"):
+            # Non-matplotlib backend — fall back to the median-seed
+            # single overlay so something renders.
+            median_idx = min(seed_bundles.keys())
+            self._render_single_overlay(seed_bundles[median_idx], title)
+            return
+
+        try:
+            import matplotlib.cm as cm
+
+            ax = self._plot.get_axes()
+            ax.clear()
+
+            # Observed line — same across seeds, draw once.
+            first_bundle = seed_bundles[min(seed_bundles.keys())]
+            strain = np.asarray(first_bundle["strain"])
+            sigma_obs = np.asarray(first_bundle["sigma_obs"])
+            ax.plot(
+                strain, sigma_obs,
+                color="black", linewidth=1.4, label="Observed",
+            )
+
+            # Per-seed NN traces — color by per-seed CCC.  RdYlGn
+            # maps high-CCC seeds to green, low-CCC seeds to red; we
+            # normalise across the seeds present in the bundle so the
+            # color spread uses the full palette regardless of the
+            # absolute CCC values.
+            cccs = {
+                idx: self._per_seed_ccc(idx, test_id)
+                for idx in seed_bundles
+            }
+            valid = {idx: c for idx, c in cccs.items() if c is not None}
+            cmap = cm.get_cmap("RdYlGn")
+            if valid:
+                lo = min(valid.values())
+                hi = max(valid.values())
+                spread = (hi - lo) or 1.0
+                norm = lambda c: (c - lo) / spread
+            else:
+                norm = lambda _c: 0.5  # neutral color when no CCC available
+
+            for idx in sorted(seed_bundles.keys()):
+                bundle = seed_bundles[idx]
+                ccc = cccs.get(idx)
+                color = cmap(norm(ccc) if ccc is not None else 0.5)
+                ccc_str = f"{ccc:.3f}" if ccc is not None else "—"
+                ax.plot(
+                    np.asarray(bundle["strain"]),
+                    np.asarray(bundle["sigma_nn"]),
+                    color=color, linewidth=0.9, alpha=0.85,
+                    label=f"seed {idx + 1:02d} · CCC={ccc_str}",
+                )
+
+            # Window markers from the first bundle — assessment
+            # window is dataset-defined, identical across seeds.
+            in_window = first_bundle.get("in_window")
+            if in_window is not None:
+                mask = np.asarray(in_window).astype(bool)
+                if mask.any():
+                    strain_arr = np.asarray(first_bundle["strain"])
+                    on_idx = np.flatnonzero(mask)
+                    if on_idx.size > 0:
+                        ax.axvline(
+                            strain_arr[on_idx[0]],
+                            color="gray", linestyle="--", alpha=0.5,
+                        )
+                        ax.axvline(
+                            strain_arr[on_idx[-1]],
+                            color="gray", linestyle="--", alpha=0.5,
+                        )
+
+            ax.set_xlabel("Strain")
+            ax.set_ylabel("Stress (MPa)")
+            ax.set_title(title)
+            ax.legend(loc="best", fontsize="small")
+            ax.grid(True, alpha=0.3)
+            self._plot.refresh()
+        except Exception as e:
+            logger.warning("Failed to render ensemble overlay: %s", e)
+
+    def _per_seed_ccc(self, seed_idx: int, test_id: str) -> float | None:
+        """Look up one seed's CCC for one test from its per-seed assessment.
+
+        EnsembleAssessor's summary carries cross-seed medians but
+        not the per-seed CCC values needed for the color-by-CCC
+        overlay — those live on each
+        :attr:`SeedResult.assessment["per_test"]` row directly.
+        Returns ``None`` when the lookup fails (missing seed, missing
+        test, non-numeric CCC).
+        """
+        result = self.state.training_result
+        if result is None:
+            return None
+        try:
+            sr = result.seed_results[seed_idx]
+        except (IndexError, AttributeError):
+            return None
+        per_test = (getattr(sr, "assessment", None) or {}).get("per_test", [])
+        for row in per_test:
+            if row.get("test_id") == test_id:
+                try:
+                    return float(row.get("CCC"))
+                except (TypeError, ValueError):
+                    return None
+        return None
 
     # ------------------------------------------------------------------
     # BaseWizardPage hooks
