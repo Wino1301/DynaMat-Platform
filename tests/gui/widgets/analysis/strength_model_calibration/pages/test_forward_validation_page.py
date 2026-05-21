@@ -161,14 +161,19 @@ class TestResolveAssessment:
     def test_no_data_returns_none(self, page, fresh_state):
         assert page._resolve_assessment() is None
 
-    def test_ensemble_returns_median_seed_assessment(self, page, fresh_state):
-        median_a = {"per_test": [{"test_id": "M1"}]}
-        median_sr = SimpleNamespace(assessment=median_a)
+    def test_ensemble_per_seed_selection_returns_that_assessment(
+        self, page, fresh_state,
+    ):
+        """Per-seed row → that seed's assessment dict."""
+        seed_a = {"per_test": [{"test_id": "M1"}]}
+        sr = SimpleNamespace(assessment=seed_a)
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
             median_seed_index=0,
-            seed_results=[median_sr],
+            seed_results=[sr],
         )
-        assert page._resolve_assessment() is median_a
+        fresh_state.selected_model_id = 0
+        assert page._resolve_assessment() is seed_a
 
     def test_missing_ensemble_attrs_returns_none(self, page, fresh_state):
         fresh_state.training_result = SimpleNamespace(jc_params={})
@@ -176,8 +181,10 @@ class TestResolveAssessment:
 
     def test_index_out_of_range_returns_none(self, page, fresh_state):
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={},
             median_seed_index=99, seed_results=[],
         )
+        fresh_state.selected_model_id = 0
         assert page._resolve_assessment() is None
 
 
@@ -196,10 +203,12 @@ class TestResolveNetwork:
         assert page._resolve_network() is net
 
     def test_ensemble_walks_to_median_seed_network(self, page, fresh_state):
+        """Ensemble + default (Ensemble row) → median seed network."""
         net = object()
         median_tr = SimpleNamespace(network=net)
         median_sr = SimpleNamespace(training_result=median_tr)
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
             median_seed_index=0,
             seed_results=[median_sr],
         )
@@ -209,6 +218,7 @@ class TestResolveNetwork:
         self, page, fresh_state,
     ):
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={},
             median_seed_index=0,
             seed_results=[SimpleNamespace()],
         )

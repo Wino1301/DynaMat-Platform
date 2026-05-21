@@ -56,6 +56,8 @@ from PyQt6.QtWidgets import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
+from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
+from ..widgets.model_browser_widget import ModelBrowserWidget
 
 # Per-test forward-solver dense-output grid size.  Hardcoded
 # constant — the per-test forward solve is a plot-only consumer
@@ -129,6 +131,11 @@ class ForwardValidationPage(BaseWizardPage):
         # Compute clicks; persists for the page's lifetime.  See
         # class docstring for the invalidation rule.
         self._prediction_cache: dict[str, Any] = {}
+        # Shared model browser — hidden on single-seed runs.  Picking
+        # a different model wipes the prediction cache so the per-test
+        # ODE solve runs against the active model.
+        self._browser: ModelBrowserWidget | None = None
+        self._browser_group: Any = None
 
     # ------------------------------------------------------------------
     # Layout
@@ -141,10 +148,20 @@ class ForwardValidationPage(BaseWizardPage):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter, stretch=1)
 
-        # ── Left pane: per-test table + selection strip ──
+        # ── Left pane: model browser + per-test table + selection strip ──
         left_pane = QWidget()
         lp = QVBoxLayout(left_pane)
         lp.setContentsMargins(0, 0, 0, 0)
+
+        # Model browser — first on the left for ensemble runs.
+        # Picking a different model wipes the prediction cache so
+        # the next Compute runs against the freshly-selected network.
+        self._browser_group = self._create_group_box("Available Models")
+        bg = QVBoxLayout(self._browser_group)
+        self._browser = ModelBrowserWidget(self.state)
+        self._browser.model_selected.connect(self._on_model_selected)
+        bg.addWidget(self._browser)
+        lp.addWidget(self._browser_group)
 
         table_group = self._create_group_box("Per-Test Metrics")
         tg = QVBoxLayout(table_group)
@@ -234,7 +251,7 @@ class ForwardValidationPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _on_page_ready(self) -> None:
-        """Populate the table from state and auto-select row 0.
+        """Toggle browser visibility + populate the table.
 
         Auto-selecting row 0 only highlights the row — it does NOT
         trigger a solve.  The user clicks Compute when they're
@@ -242,6 +259,10 @@ class ForwardValidationPage(BaseWizardPage):
         """
         if not self.state.has_training_result():
             return
+        if self._browser_group is not None:
+            self._browser_group.setVisible(self.state.is_ensemble())
+        if self.state.is_ensemble() and self._browser is not None:
+            self._browser.populate()
         assessment = self._resolve_assessment()
         if not assessment:
             return
@@ -250,78 +271,150 @@ class ForwardValidationPage(BaseWizardPage):
         if per_test:
             self._table.setCurrentCell(0, 0)
 
+    def _on_model_selected(self, model_id) -> None:
+        """Wipe per-test prediction cache + plots on model change.
+
+        ODE solves are too heavy to fire on row click — clearing the
+        cache forces the next Compute to re-run against the
+        freshly-selected network instead of serving stale results
+        from a different seed.
+        """
+        del model_id  # state.selected_model_id is the read source
+        self._prediction_cache = {}
+        for plot in (self._sigma_plot, self._tstar_plot):
+            if plot:
+                plot.clear()
+                plot.refresh()
+
     def _resolve_assessment(self) -> dict | None:
-        """Single-seed → ensemble median-seed fallback, same as Pages 5 / 6 / 8."""
-        if self.state.assessment:
+        """Selection-aware: ensemble row → EnsembleAssessor; per-seed → seed.
+
+        - Single-seed: ``state.assessment``.
+        - Ensemble + per-seed row: that seed's assessment.
+        - Ensemble + Ensemble (median) row: cross-seed median + IQR
+          from :class:`EnsembleAssessor`.
+        """
+        if not self.state.is_ensemble():
             return self.state.assessment
-        result = self.state.training_result
-        if not (
-            hasattr(result, "median_seed_index")
-            and hasattr(result, "seed_results")
-        ):
-            return None
-        try:
-            return result.seed_results[result.median_seed_index].assessment
-        except (IndexError, AttributeError):
-            return None
+        sel = self.state.selected_model_id
+        if sel == SELECTED_MODEL_ENSEMBLE or sel is None:
+            return self.state.get_ensemble_assessment()
+        if isinstance(sel, int):
+            try:
+                return self.state.training_result.seed_results[sel].assessment
+            except (IndexError, AttributeError):
+                return None
+        return self.state.get_ensemble_assessment()
 
     def _resolve_network(self):
-        """Single-run → ensemble median-seed fallback for the network."""
+        """Selection-aware network resolver for the per-test ODE solve.
+
+        - Single-seed: lone ``TrainingResult.network``.
+        - Ensemble + per-seed row: that seed's network.
+        - Ensemble + Ensemble (median) row: median seed's network
+          (canonical representative — true cross-seed forward via
+          :class:`EnsemblePredictor` is parked as a follow-up).
+        """
         result = self.state.training_result
         if result is None:
             return None
-        if hasattr(result, "network"):
-            return result.network
-        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
-            try:
-                sr = result.seed_results[result.median_seed_index]
-            except (IndexError, AttributeError):
-                return None
-            tr = getattr(sr, "training_result", None)
-            return getattr(tr, "network", None) if tr else None
-        return None
+        if not self.state.is_ensemble():
+            return getattr(result, "network", None)
+        seed_idx = self._active_seed_index()
+        if seed_idx is None:
+            return None
+        try:
+            sr = result.seed_results[seed_idx]
+        except (IndexError, AttributeError):
+            return None
+        tr = getattr(sr, "training_result", None)
+        return getattr(tr, "network", None) if tr else None
+
+    def _active_seed_index(self) -> int | None:
+        """Per-seed index for ``_resolve_network``."""
+        if not self.state.is_ensemble():
+            return None
+        sel = self.state.selected_model_id
+        if isinstance(sel, int):
+            seed_results = getattr(self.state.training_result, "seed_results", []) or []
+            if 0 <= sel < len(seed_results):
+                return sel
+        return getattr(self.state.training_result, "median_seed_index", 0)
 
     # ------------------------------------------------------------------
     # Population
     # ------------------------------------------------------------------
 
-    def _populate_table(self, per_test: list[dict]) -> None:
-        """Fill the table from a per-test metric list.
+    #: Per-test table column → format spec.  Cells switch between
+    #: bare value and ``"<median> ± <iqr>"`` depending on whether the
+    #: active assessment is from EnsembleAssessor (ensemble row) or a
+    #: single-network ModelAssessor (single-seed / per-seed row).
+    _TABLE_METRICS: tuple[tuple[str, str], ...] = (
+        ("RMSE",            "{:.2f}"),
+        ("NRMSE",           "{:.4f}"),
+        ("CCC",             "{:.4f}"),
+        ("mean_bias",       "{:.2f}"),
+        ("rho_e",           "{:.3f}"),
+        ("adequacy_ratio",  "{:.3f}"),
+    )
 
-        Caches the list on ``self._per_test_cache`` parallel to the
-        rows so the selection handler can look up the active test's
-        dict by row index — same idiom as Pages 6 and 8.
+    def _populate_table(self, per_test: list[dict]) -> None:
+        """Fill the table — cells switch shape based on assessment source.
+
+        Caches the per-test list parallel to the rows.  Ensemble runs
+        format each cell as ``"<median> ± <iqr>"`` from
+        ``{field}_median`` / ``{field}_iqr``; single-seed / per-seed
+        runs use the bare ``field`` with documented precision.
+        Missing values render as em-dash.
         """
         self._per_test_cache = list(per_test)
         self._table.setSortingEnabled(False)
         self._table.setRowCount(0)
+        ensemble_mode = (
+            self.state.is_ensemble()
+            and (
+                self.state.selected_model_id == SELECTED_MODEL_ENSEMBLE
+                or self.state.selected_model_id is None
+            )
+        )
         for test_metrics in per_test:
             row = self._table.rowCount()
             self._table.insertRow(row)
             self._table.setItem(
-                row, 0, QTableWidgetItem(test_metrics.get("test_id", ""))
+                row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
             )
-            self._table.setItem(
-                row, 1, QTableWidgetItem(f"{test_metrics.get('RMSE', 0):.2f}")
-            )
-            self._table.setItem(
-                row, 2, QTableWidgetItem(f"{test_metrics.get('NRMSE', 0):.4f}")
-            )
-            self._table.setItem(
-                row, 3, QTableWidgetItem(f"{test_metrics.get('CCC', 0):.4f}")
-            )
-            self._table.setItem(
-                row, 4, QTableWidgetItem(f"{test_metrics.get('mean_bias', 0):.2f}")
-            )
-            self._table.setItem(
-                row, 5, QTableWidgetItem(f"{test_metrics.get('rho_e', 0):.3f}")
-            )
-            self._table.setItem(
-                row, 6,
-                QTableWidgetItem(f"{test_metrics.get('adequacy_ratio', 0):.3f}"),
-            )
+            for col_offset, (field, fmt) in enumerate(self._TABLE_METRICS):
+                self._table.setItem(
+                    row, col_offset + 1,
+                    QTableWidgetItem(self._format_metric_cell(
+                        test_metrics, field, fmt, ensemble_mode,
+                    )),
+                )
         self._table.resizeColumnsToContents()
         self._table.setSortingEnabled(True)
+
+    @staticmethod
+    def _format_metric_cell(
+        row: dict, field: str, fmt: str, ensemble_mode: bool,
+    ) -> str:
+        """Mirror of Pages 5 / 6 — choose median±IQR or bare value.
+
+        Single source of truth duplicated rather than imported so
+        each page stays self-contained; the formatter is small.
+        """
+        if ensemble_mode:
+            median = row.get(f"{field}_median")
+            iqr = row.get(f"{field}_iqr")
+            if median is None:
+                return "—"
+            base = fmt.format(median)
+            if iqr is not None:
+                return f"{base} ± {fmt.format(iqr)}"
+            return base
+        value = row.get(field)
+        if value is None:
+            return "—"
+        return fmt.format(value)
 
     # ------------------------------------------------------------------
     # Selection → solve + render
@@ -611,6 +704,8 @@ class ForwardValidationPage(BaseWizardPage):
 
     def _clear_display(self) -> None:
         """Reset table, label, button, plots, and caches after a restart."""
+        if self._browser is not None:
+            self._browser.clear()
         if self._table:
             self._table.setRowCount(0)
         if self._selection_label:
