@@ -29,7 +29,7 @@ Properties:
 ## Public API
 
 - `SpecimenFormWidget` — full-screen specimen editor with toolbar actions for New / Load Existing / Validate / Save
-- `IndividualManagerWidget` — generic catalog-individual editor with class selector + New / Load Existing / Save / Delete toolbar
+- `IndividualManagerWidget` — generic catalog-individual editor with class selector + New / Load Existing / Preview TTL / Save / Delete toolbar; the form sits in a horizontal `QSplitter` with a collapsible right-side TTL preview pane
 
 Re-exported through `dynamat.gui.widgets` (top-level convenience).
 
@@ -69,7 +69,7 @@ Saved files land at:
   - `dynamat.ontology.query.instance_query` — `InstanceQueryBuilder` for the specimen index
   - `dynamat.gui.builders` — `OntologyFormBuilder` consumed by both forms
   - `dynamat.gui.parsers` — `InstanceWriter` (specimens) + `IndividualWriter` (catalog individuals)
-  - `dynamat.gui.widgets.base.entity_selector` — modal picker for "Load Existing"
+  - `dynamat.gui.widgets.base.entity_selector` — modal picker for "Load Existing" in `SpecimenFormWidget`.  `IndividualManagerWidget` uses its own internal `LoadIndividualDialog` instead, scoped to the currently selected catalog class
   - `dynamat.gui.widgets.validation_results_dialog` — surfaces SHACL outcomes
   - `dynamat.config` — `Config.SPECIMENS_DIR`, `Config.USER_INDIVIDUALS_DIR`, `Config.VERSION`
 - **Downstream**:
@@ -82,6 +82,9 @@ Saved files land at:
 - **Provenance metadata is stamped automatically.** New specimen saves get `dyn:hasCreatedBy` / `dyn:hasCreatedDate` / `dyn:hasAppVersion`. Edit saves preserve original creation metadata (loaded from the existing TTL) and add `dyn:hasModifiedBy` / `dyn:hasModifiedDate`. Failure to read existing metadata falls back to treating the save as new.
 - **Loading toggles a special form-builder mode.** `set_form_data` enables "loading mode" automatically so generation constraints don't overwrite the loaded specimen ID; visibility and calculation constraints still run normally so the form reflows correctly. After load, the original-data snapshot is replaced for modification tracking.
 - **`IndividualManagerWidget` triggers a full ontology reload after every save.** Necessary so the new individual appears in dropdowns elsewhere; expensive on large ontologies. Future opportunity to do an incremental graph patch instead.
+- **Save runs SHACL against the candidate graph before any file write.** Form-level validation (required/type/range) is followed by `IndividualWriter.validate_individual_graph`; blocking violations surface in a dialog and the save aborts.  Today the User shape carries no `sh:minCount` constraints so empty saves succeed — when shapes are added the existing wiring picks them up automatically.
+- **Preview TTL renders through the same graph-builder as save.** The toolbar action calls `IndividualWriter.build_individual_graph` (the shared seam) and serialises through `rdflib.Graph.serialize`, so what the user previews matches what gets written byte-for-byte.  No validation is run on preview — the form may be partially filled.
+- **Catalog individuals aren't in the specimen file index.** `LoadIndividualDialog` queries `om.domain_queries.get_instances_of_class` for the listing, and the form is populated via `IndividualWriter.read_individual_data`, which walks the in-memory ontology graph directly.  `InstanceQueryBuilder.load_full_instance_data` is **not** used for catalog flows.
 - **URI generation is best-effort.** `IndividualManagerWidget._generate_individual_uri` falls through five strategies before resorting to a timestamp. Callers wanting deterministic URIs should fill `dyn:hasName` or the class-specific code property.
 - **Logging:** enable debug visibility with `logging.getLogger("dynamat.gui.widgets.forms").setLevel(logging.DEBUG)`.
 

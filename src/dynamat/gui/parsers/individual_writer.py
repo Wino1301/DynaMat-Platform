@@ -4,13 +4,25 @@ Persist reusable catalog individuals to TTL in append mode.
 Role
 ----
 Thin workflow layer for writing :class:`owl:NamedIndividual` entries
-to the shared catalog TTL files under ``user_data/individuals/`` and
-``src/dynamat/ontology/class_individuals/``.  Unlike the specimen /
-test flow — which writes one instance per file through
-:class:`~dynamat.gui.parsers.instance_writer.InstanceWriter` — catalog
-files accumulate many individuals of the same class (users, materials,
-equipment) and must be appended, updated, or deleted in place.  Every
-RDF primitive is delegated to :mod:`dynamat.gui.parsers.rdf_core`.
+to the shared catalog TTL files under ``user_data/individuals/``
+(:data:`Config.USER_INDIVIDUALS_DIR`).  Lab-curated catalog data
+(users, materials, strain gauges, …) lives in the per-user data
+directory; ``src/dynamat/ontology/class_individuals/`` retains only
+system-fixture individuals referenced by code paths (data series,
+pulse detection, metrics, JC calibration, …).
+
+Unlike the specimen / test flow — which writes one instance per file
+through :class:`~dynamat.gui.parsers.instance_writer.InstanceWriter` —
+catalog files accumulate many individuals of the same class and must
+be appended, updated, or deleted in place.  Alongside the
+file-mutating methods this writer exposes three pure helpers that the
+:class:`~dynamat.gui.widgets.forms.individual_manager.IndividualManagerWidget`
+relies on directly: :meth:`build_individual_graph` (TTL preview +
+SHACL candidate construction), :meth:`validate_individual_graph`
+(thin :func:`rdf_core.validate_graph` wrapper), and
+:meth:`read_individual_data` (load-existing flow; walks the in-memory
+ontology graph rather than the per-specimen file index).  Every RDF
+primitive is delegated to :mod:`dynamat.gui.parsers.rdf_core`.
 
 Ontology Terms
 --------------
@@ -57,7 +69,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from rdflib import Graph, BNode
+from rdflib import Graph, BNode, Literal, URIRef
 from rdflib.namespace import RDF, OWL
 
 from . import rdf_core
@@ -68,13 +80,22 @@ logger = logging.getLogger(__name__)
 
 class IndividualWriter:
     """
-    Append, update, or delete ``owl:NamedIndividual`` rows in catalog TTL files.
+    Build, validate, read, append, update, or delete ``owl:NamedIndividual``
+    rows in catalog TTL files.
 
     Workflow orchestrator on top of :mod:`dynamat.gui.parsers.rdf_core`.
-    Each public method parses the target file, mutates the graph via
-    :func:`rdf_core.add_value_to_graph` / :func:`rdf_core.remove_bnode_tree`,
-    and re-serialises through :func:`rdf_core.save_graph` for consistent
-    ``xsd:double`` typing on numeric literals.
+    Each file-mutating method parses the target file, mutates the graph
+    via :func:`rdf_core.add_value_to_graph` /
+    :func:`rdf_core.remove_bnode_tree`, and re-serialises through
+    :func:`rdf_core.save_graph` for consistent ``xsd:double`` typing on
+    numeric literals.
+
+    The pure-helper trio — :meth:`build_individual_graph`,
+    :meth:`validate_individual_graph`, and :meth:`read_individual_data`
+    — is shared with the
+    :class:`~dynamat.gui.widgets.forms.individual_manager.IndividualManagerWidget`
+    so the TTL preview, SHACL pre-save check, and load-existing flow
+    all use the same code paths as the eventual disk write.
 
     Parameters
     ----------
@@ -103,6 +124,139 @@ class IndividualWriter:
     def __init__(self, ontology_manager: OntologyManager):
         self.ontology_manager = ontology_manager
         self.ns_manager = ontology_manager.namespace_manager
+
+    # ── Validation ────────────────────────────────────────────
+
+    def validate_individual_graph(self, graph: Graph, *, skip_validation: bool = False):
+        """
+        Run SHACL validation against a candidate individual graph.
+
+        Thin wrapper around :func:`rdf_core.validate_graph` matching the
+        pattern in :class:`InstanceWriter`.  Consumers should check
+        :meth:`ValidationResult.has_blocking_issues` to decide whether
+        to proceed with the write.
+
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            Candidate graph, typically built by
+            :meth:`build_individual_graph`.
+        skip_validation : bool, optional
+            When ``True``, returns a conforming stub without invoking
+            pyshacl.  Used by ad-hoc preview / migration flows.
+
+        Returns
+        -------
+        ValidationResult
+            Severity-bucketed outcome with ``violations``, ``warnings``,
+            ``infos``, and ``raw_report``.
+        """
+        return rdf_core.validate_graph(
+            graph, self.ontology_manager, skip_validation=skip_validation,
+        )
+
+    # ── Graph builder (shared seam) ───────────────────────────
+
+    def build_individual_graph(
+        self,
+        class_uri: str,
+        individual_uri: str,
+        form_data: dict[str, Any],
+    ) -> Graph:
+        """
+        Build an in-memory graph for one catalog individual.
+
+        Pure helper with no I/O and no validation.  Shared by
+        :meth:`write_individual`, :meth:`update_individual`, and the
+        :class:`~dynamat.gui.widgets.forms.individual_manager.IndividualManagerWidget`
+        TTL preview button so that what the user previews is byte-for-byte
+        what gets written.
+
+        Parameters
+        ----------
+        class_uri : str
+            Prefixed or full class URI.
+        individual_uri : str
+            Prefixed or full URI for the individual to build.
+        form_data : dict
+            Property URI → value mapping.  Blank values (``None`` or
+            empty string) are skipped per append-mode convention.
+
+        Returns
+        -------
+        rdflib.Graph
+            Graph containing ``rdf:type`` triples and all non-blank
+            property values, with namespace bindings applied via
+            :func:`rdf_core.setup_namespaces`.
+        """
+        new_graph = Graph()
+        rdf_core.setup_namespaces(new_graph, self.ns_manager)
+
+        individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
+        class_ref = rdf_core.resolve_uri(class_uri, self.ns_manager)
+
+        new_graph.add((individual_ref, RDF.type, OWL.NamedIndividual))
+        new_graph.add((individual_ref, RDF.type, class_ref))
+
+        ont_graph = self.ontology_manager.graph
+        for prop_uri, value in form_data.items():
+            if value is None or value == "":
+                continue
+            try:
+                rdf_core.add_value_to_graph(
+                    new_graph, individual_ref, prop_uri, value,
+                    ont_graph, self.ns_manager,
+                )
+            except Exception as exc:
+                logger.warning(f"Failed to add property {prop_uri}: {exc}")
+
+        return new_graph
+
+    def read_individual_data(self, individual_uri: str) -> dict[str, Any]:
+        """
+        Read every property of *individual_uri* from the loaded ontology graph.
+
+        Used by the load-existing flow in the
+        :class:`~dynamat.gui.widgets.forms.individual_manager.IndividualManagerWidget`
+        to populate the form with an existing catalog entry's values.
+        Walks the in-memory ``ontology_manager.graph`` directly rather
+        than going through
+        :meth:`~dynamat.ontology.query.instance_query_builder.InstanceQueryBuilder.load_full_instance_data`,
+        which is keyed on the per-specimen file index and does not see
+        catalog individuals under ``user_data/individuals/``.
+
+        Parameters
+        ----------
+        individual_uri : str
+            Prefixed or full URI of the catalog individual to read.
+
+        Returns
+        -------
+        dict
+            Property URI → Python value.  Literals are converted via
+            :meth:`rdflib.Literal.toPython`; URI references are returned
+            as strings.  ``rdf:type`` triples are omitted (the form
+            doesn't edit them).  BNodes (e.g. ``qudt:QuantityValue``)
+            are not yet supported on catalog individuals — users,
+            materials, and strain gauges use flat literal properties
+            for the moment.
+        """
+        individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
+        graph = self.ontology_manager.graph
+        data: dict[str, Any] = {}
+
+        for pred, obj in graph.predicate_objects(individual_ref):
+            if pred == RDF.type:
+                continue
+            pred_str = str(pred)
+            if isinstance(obj, Literal):
+                data[pred_str] = obj.toPython()
+            elif isinstance(obj, URIRef):
+                data[pred_str] = str(obj)
+            # BNode shapes (QV / bounds) not currently emitted by catalog
+            # writers; revisit if material properties with units land here.
+
+        return data
 
     # ── Workflow methods ──────────────────────────────────────
 
@@ -149,26 +303,10 @@ class IndividualWriter:
         try:
             logger.info(f"Writing individual {individual_uri} to {output_path}")
 
-            new_graph = Graph()
-            rdf_core.setup_namespaces(new_graph, self.ns_manager)
-
+            new_graph = self.build_individual_graph(
+                class_uri, individual_uri, form_data,
+            )
             individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
-            class_ref = rdf_core.resolve_uri(class_uri, self.ns_manager)
-
-            new_graph.add((individual_ref, RDF.type, OWL.NamedIndividual))
-            new_graph.add((individual_ref, RDF.type, class_ref))
-
-            ont_graph = self.ontology_manager.graph
-            for prop_uri, value in form_data.items():
-                if value is None or value == "":
-                    continue
-                try:
-                    rdf_core.add_value_to_graph(
-                        new_graph, individual_ref, prop_uri, value,
-                        ont_graph, self.ns_manager,
-                    )
-                except Exception as exc:
-                    logger.warning(f"Failed to add property {prop_uri}: {exc}")
 
             existing_graph = Graph()
             if output_path.exists():

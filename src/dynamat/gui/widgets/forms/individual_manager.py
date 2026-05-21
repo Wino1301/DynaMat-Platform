@@ -5,12 +5,29 @@ Role
 ----
 The application's "create or edit a catalog individual" surface for
 any ontology class that has individuals (anything returned by
-:meth:`OntologyManager.get_classes_with_individuals`). Class selector
+:meth:`OntologyManager.get_classes_with_individuals`).  Class selector
 populates dynamically; the form regenerates per selected class via
-:class:`OntologyFormBuilder`. Saves route through
+:class:`OntologyFormBuilder`.  Saves route through
 :class:`IndividualWriter` to ``Config.USER_INDIVIDUALS_DIR /
 {class_name}_individuals.ttl`` and trigger an ontology reload so the
 new individual appears in dropdowns elsewhere immediately.
+
+Layout is a horizontal :class:`QSplitter` with the generated form on
+the left and a read-only TTL preview pane on the right.  The preview
+starts collapsed; the toolbar **Preview TTL** action renders the
+current form state through
+:meth:`IndividualWriter.build_individual_graph` and un-collapses the
+pane.  What the user previews is byte-for-byte what gets written.
+
+Save flow is form-validate → ``build_individual_graph`` →
+:meth:`IndividualWriter.validate_individual_graph` (SHACL) → write +
+reload.  Blocking SHACL violations are surfaced through
+:meth:`_show_shacl_violations` before any file write.
+
+Load-existing flow opens :class:`LoadIndividualDialog` (scoped to the
+current class), reads the chosen individual's properties via
+:meth:`IndividualWriter.read_individual_data`, and populates the form
+through :meth:`OntologyFormBuilder.set_form_data`.
 
 URI generation for new individuals follows a small priority chain:
 ``dyn:hasName`` if present, then class-specific patterns (User: first
@@ -30,7 +47,8 @@ Related Modules
 - :mod:`dynamat.gui.builders.ontology_form_builder` — supplies
   :class:`OntologyFormBuilder`
 - :mod:`dynamat.gui.parsers.individual_writer` — supplies
-  :class:`IndividualWriter` (append / update / delete)
+  :class:`IndividualWriter` (build / read / validate / append / update
+  / delete)
 - :mod:`dynamat.ontology.manager` — supplies
   :meth:`get_classes_with_individuals` for the dropdown population
   and :meth:`reload_ontology` triggered after each save
@@ -41,13 +59,19 @@ from pathlib import Path
 from typing import Any, Dict
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QAction
+from PyQt6.QtGui import QAction, QFont
 from PyQt6.QtWidgets import (
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
+    QPlainTextEdit,
+    QSplitter,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -153,11 +177,35 @@ class IndividualManagerWidget(QWidget):
         # Create toolbar
         self._create_toolbar(layout)
 
-        # Create main content area
+        # Main content: form (left) | TTL preview (right), via collapsible splitter
+        self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
+
         self.content_frame = QFrame()
         self.content_layout = QVBoxLayout(self.content_frame)
         self.content_layout.setContentsMargins(10, 10, 10, 10)
-        layout.addWidget(self.content_frame)
+        self.content_splitter.addWidget(self.content_frame)
+
+        self.preview_frame = QFrame()
+        preview_layout = QVBoxLayout(self.preview_frame)
+        preview_layout.setContentsMargins(10, 10, 10, 10)
+        preview_layout.addWidget(QLabel("TTL Preview"))
+        self.preview_edit = QPlainTextEdit()
+        self.preview_edit.setReadOnly(True)
+        mono = QFont("Consolas")
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        self.preview_edit.setFont(mono)
+        self.preview_edit.setPlaceholderText(
+            "Click 'Preview TTL' on the toolbar to render the current form state."
+        )
+        preview_layout.addWidget(self.preview_edit)
+        self.content_splitter.addWidget(self.preview_frame)
+
+        # Start with the preview pane collapsed; user expands by dragging or
+        # clicking Preview TTL (which un-collapses if needed).
+        self.content_splitter.setSizes([1, 0])
+        self.content_splitter.setCollapsible(0, False)
+        self.content_splitter.setCollapsible(1, True)
+        layout.addWidget(self.content_splitter, 1)
 
         # Create status bar
         self._create_status_bar(layout)
@@ -192,6 +240,12 @@ class IndividualManagerWidget(QWidget):
         toolbar.addAction(load_action)
 
         toolbar.addSeparator()
+
+        # Preview TTL action
+        preview_action = QAction("Preview TTL", self)
+        preview_action.setShortcut("Ctrl+P")
+        preview_action.triggered.connect(self.preview_ttl)
+        toolbar.addAction(preview_action)
 
         # Save action
         save_action = QAction("Save", self)
@@ -341,19 +395,109 @@ class IndividualManagerWidget(QWidget):
             QMessageBox.critical(self, "Error", f"Failed to clear form: {str(e)}")
 
     def load_existing_individual(self):
-        """Load existing individual for editing"""
-        if not self.current_class_uri:
+        """Load existing individual for editing.
+
+        Opens :class:`LoadIndividualDialog` scoped to the current class,
+        reads the chosen individual's properties via
+        :meth:`IndividualWriter.read_individual_data`, populates the
+        form through :meth:`OntologyFormBuilder.set_form_data`, and
+        flips the widget into edit mode (Delete action becomes visible,
+        Save will call ``update_individual``).
+        """
+        if not self.current_class_uri or not self.current_form_widget:
             QMessageBox.warning(
                 self, "No Class Selected",
                 "Please select a class first."
             )
             return
 
-        QMessageBox.information(
-            self, "Not Yet Implemented",
-            "Loading existing individuals will be implemented in the next phase.\n\n"
-            "For now, you can create new individuals."
+        dialog = LoadIndividualDialog(
+            class_uri=self.current_class_uri,
+            ontology_manager=self.ontology_manager,
+            parent=self,
         )
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.selected_uri:
+            return
+
+        individual_uri = dialog.selected_uri
+        try:
+            data = self.individual_writer.read_individual_data(individual_uri)
+            if not data:
+                QMessageBox.warning(
+                    self, "No Data",
+                    f"No properties found for {individual_uri}."
+                )
+                return
+
+            self.form_builder.clear_form(self.current_form_widget)
+            ok = self.form_builder.set_form_data(self.current_form_widget, data)
+            if not ok:
+                self.logger.warning(
+                    f"set_form_data reported partial population for {individual_uri}"
+                )
+
+            self.current_individual_uri = individual_uri
+            self.is_edit_mode = True
+            self.delete_action.setVisible(True)
+
+            local = individual_uri.split("#")[-1]
+            self.status_label.setText(f"Editing {local}")
+            self.individual_loaded.emit(self.current_class_uri, data)
+            self.logger.info(f"Loaded individual {individual_uri} for editing")
+
+        except Exception as e:
+            self.logger.error(f"Failed to load individual: {e}", exc_info=True)
+            QMessageBox.critical(
+                self, "Load Error",
+                f"Failed to load individual:\n\n{str(e)}"
+            )
+
+    def preview_ttl(self):
+        """Render the current form state as TTL in the right-side pane.
+
+        Builds a candidate graph via
+        :meth:`IndividualWriter.build_individual_graph` so the preview
+        matches byte-for-byte what would be written.  Uses the same URI
+        the save path would generate.  No validation is run — the user
+        can preview a partially-filled form to inspect serialisation.
+        """
+        if not self.current_class_uri or not self.current_form_widget:
+            QMessageBox.warning(
+                self, "No Form",
+                "Please select a class first."
+            )
+            return
+
+        try:
+            data = self.form_builder.get_form_data(self.current_form_widget)
+            individual_uri = (
+                self.current_individual_uri
+                if self.is_edit_mode and self.current_individual_uri
+                else self._generate_individual_uri(self.current_class_uri, data)
+            )
+
+            graph = self.individual_writer.build_individual_graph(
+                class_uri=self.current_class_uri,
+                individual_uri=individual_uri,
+                form_data=data,
+            )
+            ttl = graph.serialize(format="turtle")
+            self.preview_edit.setPlainText(ttl)
+
+            # Un-collapse the preview pane if it was hidden.
+            sizes = self.content_splitter.sizes()
+            if sizes[1] == 0:
+                total = sum(sizes) or self.content_splitter.width()
+                self.content_splitter.setSizes([total * 3 // 5, total * 2 // 5])
+
+            self.logger.info(f"Rendered TTL preview for {individual_uri}")
+
+        except Exception as e:
+            self.logger.error(f"Failed to render preview: {e}", exc_info=True)
+            QMessageBox.critical(
+                self, "Preview Error",
+                f"Failed to render TTL preview:\n\n{str(e)}"
+            )
 
     def save_individual(self):
         """Save individual to TTL file"""
@@ -382,10 +526,25 @@ class IndividualManagerWidget(QWidget):
                 return
 
             # Generate URI
-            individual_uri = self._generate_individual_uri(self.current_class_uri, data)
+            if self.is_edit_mode and self.current_individual_uri:
+                individual_uri = self.current_individual_uri
+            else:
+                individual_uri = self._generate_individual_uri(self.current_class_uri, data)
 
             # Determine output path
             output_path = self._get_output_path(self.current_class_uri)
+
+            # SHACL validation against the candidate graph
+            candidate_graph = self.individual_writer.build_individual_graph(
+                class_uri=self.current_class_uri,
+                individual_uri=individual_uri,
+                form_data=data,
+            )
+            shacl_result = self.individual_writer.validate_individual_graph(candidate_graph)
+            if shacl_result.has_blocking_issues():
+                self._show_shacl_violations(shacl_result)
+                self.status_label.setText("SHACL validation failed")
+                return
 
             # Save individual
             self.status_label.setText("Saving...")
@@ -553,6 +712,15 @@ class IndividualManagerWidget(QWidget):
         class_name = self._get_class_name(class_uri).lower()
         return config.USER_INDIVIDUALS_DIR / f"{class_name}_individuals.ttl"
 
+    def _show_shacl_violations(self, result):
+        """Surface SHACL violations from a ValidationResult to the user."""
+        lines = ["SHACL validation found issues that block save:\n"]
+        for issue in result.violations[:20]:
+            lines.append(f"• {issue.get_display_message()}")
+        if len(result.violations) > 20:
+            lines.append(f"... and {len(result.violations) - 20} more")
+        QMessageBox.warning(self, "SHACL Validation Failed", "\n".join(lines))
+
     def _show_validation_errors(self, errors: Dict[str, list]):
         """Show validation errors to user"""
         error_msg = "Please fix the following errors:\n\n"
@@ -573,3 +741,84 @@ class IndividualManagerWidget(QWidget):
 
         QMessageBox.warning(self, "Validation Errors", error_msg)
         self.status_label.setText("Validation failed")
+
+
+class LoadIndividualDialog(QDialog):
+    """
+    Modal picker listing every existing individual of one ontology class.
+
+    Populated from
+    :meth:`OntologyManager.domain_queries.get_instances_of_class` using
+    the full class URI; rows show ``label (local-name)`` and store the
+    full individual URI as item data.  The accepted URI is exposed via
+    :attr:`selected_uri`.
+
+    Parameters
+    ----------
+    class_uri : str
+        Prefixed or full URI of the class to list instances of.
+    ontology_manager : OntologyManager
+        Active manager; provides namespace resolution and the SPARQL
+        domain-query surface.
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    selected_uri : str or None
+        Full URI of the chosen individual after :meth:`accept`; ``None``
+        until the user accepts.
+    """
+
+    def __init__(self, class_uri: str, ontology_manager: OntologyManager, parent=None):
+        super().__init__(parent)
+        self.ontology_manager = ontology_manager
+        self.class_uri = class_uri
+        self.selected_uri: str | None = None
+
+        class_local = class_uri.split("#")[-1].split(":")[-1]
+        self.setWindowTitle(f"Load Existing {class_local}")
+        self.resize(420, 360)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(f"Select a {class_local} to load:"))
+
+        self.list_widget = QListWidget()
+        self.list_widget.itemDoubleClicked.connect(self._on_double_click)
+        layout.addWidget(self.list_widget, 1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._populate()
+
+    def _populate(self):
+        full_class_uri = str(
+            self.ontology_manager.namespace_manager.resolve_prefixed_uri(self.class_uri)
+        )
+        instances = self.ontology_manager.domain_queries.get_instances_of_class(
+            full_class_uri
+        )
+        for inst in instances:
+            uri = inst["uri"]
+            local = uri.split("#")[-1]
+            display = f"{inst['name']}  ({local})" if inst.get("name") else local
+            item = QListWidgetItem(display)
+            item.setData(Qt.ItemDataRole.UserRole, uri)
+            self.list_widget.addItem(item)
+
+        if self.list_widget.count() > 0:
+            self.list_widget.setCurrentRow(0)
+
+    def _on_double_click(self, _item):
+        self.accept()
+
+    def accept(self):
+        item = self.list_widget.currentItem()
+        if item is not None:
+            self.selected_uri = item.data(Qt.ItemDataRole.UserRole)
+        super().accept()
