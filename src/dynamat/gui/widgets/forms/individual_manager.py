@@ -64,8 +64,8 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFormLayout,
     QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -414,47 +414,40 @@ class IndividualManagerWidget(QWidget):
         comment can differ in locale.
         """
         group = QGroupBox("RDF Metadata")
-        form = QFormLayout(group)
-        # Force the form to keep label and field on the same row even when
-        # the field is tall (e.g. the comment cell).  Default policy on
-        # Windows is WrapLongRows, which pushes "Comment:" onto its own line
-        # above the text area.  Top-align labels so a short label next to a
-        # tall cell anchors at the top instead of floating mid-cell.
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
+        grid = QGridLayout(group)
+        grid.setColumnStretch(1, 1)  # middle column (inputs) expands
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
 
-        # Label row: line edit + lang combo, packed into a horizontal cell.
-        label_row = QWidget()
-        label_row_layout = QHBoxLayout(label_row)
-        label_row_layout.setContentsMargins(0, 0, 0, 0)
+        # Row 0: Label (rdfs:label) — single-line edit + combo, all on one row.
+        label_lbl = QLabel("Label (rdfs:label):")
+        grid.addWidget(
+            label_lbl, 0, 0,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
         self.label_edit = QLineEdit()
         self.label_edit.setPlaceholderText("Human-readable display name")
+        grid.addWidget(self.label_edit, 0, 1)
         self.label_lang_combo = self._make_language_combo()
-        label_row_layout.addWidget(self.label_edit, 1)
-        label_row_layout.addWidget(self.label_lang_combo)
-        form.addRow("Label (rdfs:label):", label_row)
+        grid.addWidget(self.label_lang_combo, 0, 2)
 
-        # Comment row: small right-aligned language combo on top, full-width
-        # multi-line text edit below.  Avoids the awkward arrangement of a
-        # tiny combo floating next to a tall text area.
-        comment_cell = QWidget()
-        comment_cell_layout = QVBoxLayout(comment_cell)
-        comment_cell_layout.setContentsMargins(0, 0, 0, 0)
-        comment_cell_layout.setSpacing(2)
-
-        lang_strip = QHBoxLayout()
-        lang_strip.setContentsMargins(0, 0, 0, 0)
-        lang_strip.addStretch(1)
-        self.comment_lang_combo = self._make_language_combo()
-        lang_strip.addWidget(self.comment_lang_combo)
-        comment_cell_layout.addLayout(lang_strip)
-
+        # Row 1: Comment (rdfs:comment) — multi-line edit, all on one row.
+        # Row label and combo are top-aligned so they anchor at the top of
+        # the taller text area rather than floating mid-cell.
+        comment_lbl = QLabel("Comment (rdfs:comment):")
+        grid.addWidget(
+            comment_lbl, 1, 0,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop,
+        )
         self.comment_edit = QPlainTextEdit()
         self.comment_edit.setPlaceholderText("Optional long-form description")
         self.comment_edit.setFixedHeight(70)
-        comment_cell_layout.addWidget(self.comment_edit)
-
-        form.addRow("Comment (rdfs:comment):", comment_cell)
+        grid.addWidget(self.comment_edit, 1, 1)
+        self.comment_lang_combo = self._make_language_combo()
+        grid.addWidget(
+            self.comment_lang_combo, 1, 2,
+            Qt.AlignmentFlag.AlignTop,
+        )
 
         return group
 
