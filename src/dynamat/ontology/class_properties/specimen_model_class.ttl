@@ -74,10 +74,16 @@ dyn:SymmetryMode rdf:type owl:Class ;
 #################################################################
 
 dyn:hasModel rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:Specimen ;
+    rdfs:domain dyn:SpecimenBatchID ;
     rdfs:range dyn:SpecimenModel ;
     rdfs:label "Has Model"@en ;
-    gui:hasDisplayName "Geometry Model" ;
-    rdfs:comment "Links a Specimen (multi-valued, supports FEA sensitivity sweeps) or a SpecimenBatchID (single manufacturing model per batch) to its SpecimenModel instance. The object's class disambiguates purpose (manufacturing vs FEA) and family (lattice vs monolithic). Domain-free; SHACL enforces per-class cardinality."@en .
+    gui:hasDisplayName "Geometry Models (FEA)" ;
+    gui:hasFormGroup "GeometryModels" ;
+    gui:hasGroupOrder 98 ;
+    gui:hasDisplayOrder 1 ;
+    gui:isReadOnly true ;
+    rdfs:comment "Links a Specimen (multi-valued, supports FEA sensitivity sweeps) or a SpecimenBatchID (single manufacturing model per batch) to its SpecimenModel instance. The object's class disambiguates purpose (manufacturing vs FEA) and family (lattice vs monolithic). SHACL enforces per-class cardinality. The Specimen form renders this group as a read-only summary — the 'Add FEA Model' toolbar action is the authoring path."@en .
 
 dyn:usedDesign rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;

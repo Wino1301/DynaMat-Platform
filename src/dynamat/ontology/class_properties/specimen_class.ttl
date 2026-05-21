@@ -563,20 +563,31 @@ dyn:hasSurfaceRoughness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 
 #################################################################
 #    9. Structure Information Properties
+#
+#    Specimen-side geometry/structure is now expressed via dyn:hasModel
+#    pointing at a dyn:SpecimenModel (FEA instances; see
+#    specimen_model_class.ttl) which prov:used a dyn:GeometryDesign
+#    (see geometry_design_class.ttl).  The legacy per-specimen lattice
+#    properties (cells, struts, Nx/Ny/Nz, node radius) had their
+#    rdfs:domain dropped during the lattice-ontology pass 2026-05-20 —
+#    they are no longer rendered on the Specimen form.  Any orphan
+#    triples in legacy user TTLs disappear on the next save through
+#    the GUI.
+#
+#    dyn:hasStructure is retained domain-Specimen for SPARQL filtering
+#    (consumed by mechanical/shpb/io/specimen_loader.py) but its GUI
+#    annotations were stripped so it no longer appears on the form.
+#    dyn:hasLatticeType, dyn:hasVoxelSize, and dyn:hasLatticeRingThickness
+#    remain domain-free and live on dyn:LatticeDesign /
+#    dyn:SpecimenModel forms (see geometry_design_class.ttl and
+#    specimen_model_class.ttl).
 #################################################################
 
-# Structure and geometry relationships
 dyn:hasStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
     rdfs:range dyn:Structure ;
     rdfs:label "Structure"@en ;
-    gui:hasDisplayName "Structure Type" ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 1 ;
-    gui:hasSelectorRole "column" ;
-    gui:hasSelectorRole "detail" ;
-    rdfs:comment "Structural configuration of the specimen"@en .
+    rdfs:comment "Structural classifier of the specimen (Monolithic / Lattice / Foam / Graded). Retained for SPARQL filtering by the SHPB specimen loader; no longer rendered on the Specimen form — the geometry/topology details live on dyn:GeometryDesign reached through dyn:hasModel → dyn:SpecimenModel → prov:used."@en .
 
 dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range dyn:LatticeType ;
@@ -585,37 +596,7 @@ dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Topology" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Type of lattice topology (gyroid, simple cubic, etc.). Domain-free as of the lattice-ontology-pass (2026-05-14): used on dyn:LatticeDesign for new lattice runs; legacy usage on dyn:Specimen remains valid via deferred migration. SHACL enforces per-class."@en .
-
-dyn:hasLatticeCellsX rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range xsd:integer ;
-    rdfs:label "Lattice Cells X"@en ;
-    gui:hasDisplayName "Lattice Cells X" ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 3 ;
-    rdfs:comment "Number of unit cells in X direction"@en .
-
-dyn:hasLatticeCellsY rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range xsd:integer ;
-    rdfs:label "Lattice Cells Y"@en ;
-    gui:hasDisplayName "Lattice Cells Y" ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 4 ;
-    rdfs:comment "Number of unit cells in Y direction"@en .
-
-dyn:hasLatticeCellsZ rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range xsd:integer ;
-    rdfs:label "Lattice Cells Z"@en ;
-    gui:hasDisplayName "Lattice Cells Z" ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 5 ;
-    rdfs:comment "Number of unit cells in Z direction"@en .
+    rdfs:comment "Type of lattice topology (gyroid, simple cubic, etc.). Domain-free as of the lattice-ontology-pass (2026-05-14): used on dyn:LatticeDesign for new lattice runs. SHACL enforces per-class."@en .
 
 dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range qudt:QuantityValue ;
@@ -626,123 +607,7 @@ dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Per-axis voxel pitch (mm) used to discretise the lattice / monolithic grid. Domain-free as of the lattice-ontology-pass (2026-05-14): used on dyn:SpecimenModel subclasses for new runs; legacy usage on dyn:Specimen remains valid via deferred migration. SHACL enforces per-class."@en .
-
-dyn:hasLatticeNodeRadius rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:Length ;
-    rdfs:label "Lattice Node Radius"@en ;
-    gui:hasDisplayName "Node Radius " ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 7 ;
-    dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Radius of spherical nodes in lattice structure"@en .
-
-# Strut thickness - Min and Max for each direction (for graded density structures)
-dyn:hasLatticeStrutMinX rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:Length ;
-    rdfs:label "Lattice Strut Min X"@en ;
-    gui:hasDisplayName "Min Strut Thickness X" ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 8 ;
-    dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Minimum strut thickness in X direction"@en .
-
-dyn:hasLatticeStrutMaxX rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:Length ;
-    rdfs:label "Lattice Strut Max X"@en ;
-    gui:hasDisplayName "Max Strut Thickness X " ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 9 ;
-    dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Maximum strut thickness in X direction"@en .
-
-dyn:hasLatticeStrutMinY rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:Length ;
-    rdfs:label "Lattice Strut Min Y"@en ;
-    gui:hasDisplayName "Min Strut Thickness Y " ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 10 ;
-    dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Minimum strut thickness in Y direction"@en .
-
-dyn:hasLatticeStrutMaxY rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:Length ;
-    rdfs:label "Lattice Strut Max Y"@en ;
-    gui:hasDisplayName "Max Strut Thickness Y " ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 11 ;
-    dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Maximum strut thickness in Y direction"@en .
-
-dyn:hasLatticeStrutMinZ rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:Length ;
-    rdfs:label "Lattice Strut Min Z"@en ;
-    gui:hasDisplayName "Min Strut Thickness Z " ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 12 ;
-    dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Minimum strut thickness in Z direction"@en .
-
-dyn:hasLatticeStrutMaxZ rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range qudt:QuantityValue ;
-    qudt:hasQuantityKind qkdv:Length ;
-    rdfs:label "Lattice Strut Max Z"@en ;
-    gui:hasDisplayName "Max Strut Thickness Z " ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 13 ;
-    dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Maximum strut thickness in Z direction"@en .
-
-# Resolution points for lattice generation
-dyn:hasLatticeNx rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range xsd:integer ;
-    rdfs:label "Lattice Nx"@en ;
-    gui:hasDisplayName "Resolution Points X" ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 14 ;
-    rdfs:comment "Number of resolution points in X direction"@en .
-
-dyn:hasLatticeNy rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range xsd:integer ;
-    rdfs:label "Lattice Ny"@en ;
-    gui:hasDisplayName "Resolution Points Y" ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 15 ;
-    rdfs:comment "Number of resolution points in Y direction"@en .
-
-dyn:hasLatticeNz rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
-    rdfs:range xsd:integer ;
-    rdfs:label "Lattice Nz"@en ;
-    gui:hasDisplayName "Resolution Points Z" ;
-    gui:hasFormGroup "StructureParameters" ;
-    gui:hasGroupOrder 11 ;
-    gui:hasDisplayOrder 16 ;
-    rdfs:comment "Number of resolution points in Z direction"@en .
+    rdfs:comment "Per-axis voxel pitch (mm) used to discretise the lattice / monolithic grid. Domain-free as of the lattice-ontology-pass (2026-05-14): used on dyn:SpecimenModel subclasses for new runs. SHACL enforces per-class."@en .
 
 dyn:hasLatticeRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range qudt:QuantityValue ;
@@ -753,4 +618,4 @@ dyn:hasLatticeRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Outer-ring lateral band thickness (mm). Reused on dyn:LatticeManufacturingInstance for the structural ring around the lattice region. Domain-free as of the lattice-ontology-pass (2026-05-14); legacy usage on dyn:Specimen remains valid via deferred migration."@en .
+    rdfs:comment "Outer-ring lateral band thickness (mm). Reused on dyn:LatticeManufacturingInstance for the structural ring around the lattice region. Domain-free as of the lattice-ontology-pass (2026-05-14)."@en .

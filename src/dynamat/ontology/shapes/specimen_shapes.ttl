@@ -124,22 +124,11 @@ dyn:SpecimenShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasFinalGritSize ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:hasSurfaceRoughness ; sh:maxCount 1 ] ;
 
-    # Data Properties - Lattice Structure
-    sh:property [ sh:path dyn:hasLatticeCellsX ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeCellsY ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeCellsZ ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasVoxelSize ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeNodeRadius ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeStrutMinX ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeStrutMaxX ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeStrutMinY ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeStrutMaxY ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeStrutMinZ ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeStrutMaxZ ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeNx ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeNy ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeNz ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:hasLatticeRingThickness ; sh:maxCount 1 ] .
+    # Data Properties - Geometry Model link (FEA instances; multi-valued
+    # for sensitivity sweeps).  Lattice geometry details now live on
+    # dyn:LatticeDesign / dyn:SpecimenModel (see geometry_design_class.ttl
+    # and specimen_model_class.ttl), reached through dyn:hasModel.
+    sh:property [ sh:path dyn:hasModel ; sh:nodeKind sh:IRI ] .
 
 
 #################################################################
@@ -218,50 +207,6 @@ dyn:TestSpecimenShapeRequirement a sh:NodeShape ;
                     ?this dyn:hasSpecimenRole dyn:CalibrationSpecimen .
                 }
                 FILTER NOT EXISTS { ?this dyn:hasShape ?shape }
-            }
-        """ ;
-    ] .
-
-# -----------------------------------------------------------------------------
-# Strut Thickness Constraint (max >= min)
-# -----------------------------------------------------------------------------
-dyn:StrutThicknessConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Specimen ;
-    sh:severity sh:Violation ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Maximum strut thickness must be greater than or equal to minimum strut thickness in each direction" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ] ;
-            sh:declare [
-                sh:prefix "qudt" ;
-                sh:namespace "http://qudt.org/schema/qudt/"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            SELECT ?this WHERE {
-                {
-                    ?this dyn:hasLatticeStrutMinX/qudt:numericValue ?minX .
-                    ?this dyn:hasLatticeStrutMaxX/qudt:numericValue ?maxX .
-                    FILTER(?maxX < ?minX)
-                } UNION {
-                    ?this dyn:hasLatticeStrutMinY/qudt:numericValue ?minY .
-                    ?this dyn:hasLatticeStrutMaxY/qudt:numericValue ?maxY .
-                    FILTER(?maxY < ?minY)
-                } UNION {
-                    ?this dyn:hasLatticeStrutMinZ/qudt:numericValue ?minZ .
-                    ?this dyn:hasLatticeStrutMaxZ/qudt:numericValue ?maxZ .
-                    FILTER(?maxZ < ?minZ)
-                }
             }
         """ ;
     ] .
@@ -376,68 +321,6 @@ dyn:DogboneSpecimenConstraint a sh:NodeShape ;
                 } UNION {
                     ?this dyn:hasOriginalHeight ?height .
                 }
-            }
-        """ ;
-    ] .
-
-# -----------------------------------------------------------------------------
-# Lattice Properties Constraint (only for lattice structures)
-# -----------------------------------------------------------------------------
-dyn:LatticePropertiesConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Specimen ;
-    sh:severity sh:Warning ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Lattice properties should only be specified for specimens with lattice structure" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            # Query description: Lattice properties should only exist when structure is LatticeStructure
-            SELECT ?this WHERE {
-                FILTER NOT EXISTS { ?this dyn:hasStructure dyn:LatticeStructure }
-                {
-                    ?this dyn:hasLatticeCellsX ?cellsX .
-                } UNION {
-                    ?this dyn:hasLatticeCellsY ?cellsY .
-                } UNION {
-                    ?this dyn:hasLatticeCellsZ ?cellsZ .
-                } UNION {
-                    ?this dyn:hasVoxelSize ?voxelSize .
-                } UNION {
-                    ?this dyn:hasLatticeNodeRadius ?nodeRadius .
-                } UNION {
-                    ?this dyn:hasLatticeRingThickness ?ringThickness .
-                } UNION {
-                    ?this dyn:hasLatticeType ?latticeType .
-                }
-            }
-        """ ;
-    ] .
-
-# -----------------------------------------------------------------------------
-# Lattice Type Required (for lattice structures)
-# -----------------------------------------------------------------------------
-dyn:LatticeTypeRequired a sh:NodeShape ;
-    sh:targetClass dyn:Specimen ;
-    sh:severity sh:Violation ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Lattice structures require a lattice type to be specified (e.g., Gyroid, Simple Cubic)" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            # Query description: Specimens with lattice structure must have a lattice type specified
-            SELECT ?this WHERE {
-                ?this dyn:hasStructure dyn:LatticeStructure .
-                FILTER NOT EXISTS { ?this dyn:hasLatticeType ?latticeType }
             }
         """ ;
     ] .
