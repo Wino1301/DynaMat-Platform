@@ -50,14 +50,21 @@ import numpy as np
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QFormLayout, QHBoxLayout, QLabel, QPushButton,
-    QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
-    QVBoxLayout, QWidget,
+    QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QSplitter,
+    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
-from ..constants import DYN_NS
+
+# Per-test forward-solver dense-output grid size.  Hardcoded
+# constant — the per-test forward solve is a plot-only consumer
+# (no on-disk artefacts to reproduce), so it doesn't need an
+# ontology-pinned QSpinBox like Page 10's synthetic-rate sweep
+# does.  500 is the historical value tuned to render smooth σ-ε
+# / T* curves without dragging the per-row Compute click out
+# beyond a couple of seconds on CPU.
+_PER_TEST_N_EVAL: int = 500
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +121,6 @@ class ForwardValidationPage(BaseWizardPage):
         self._table: QTableWidget | None = None
         self._selection_label: QLabel | None = None
         self._compute_btn = None
-        self._n_eval_input: QSpinBox | None = None
         self._tab_widget: QTabWidget | None = None
         self._sigma_plot = None
         self._tstar_plot = None
@@ -154,34 +160,6 @@ class ForwardValidationPage(BaseWizardPage):
         )
         self._selection_label.setWordWrap(True)
         lp.addWidget(self._selection_label)
-
-        # Forward-solver knobs.  ``n_eval`` is the canonical source of
-        # truth for the dense-output grid size across BOTH forward
-        # workflows — the per-test solve here AND the synthetic-rate
-        # solve on Page 10.  Page 10 reads the value back out of
-        # ``state.calibration_config_form_data`` at Compute time (the
-        # form-data dict is the wizard-wide bus for ontology-backed
-        # config knobs).  Pinned via ``dyn:hasForwardEvalPoints`` in
-        # the activity TTL so re-export reproduces the same dense-
-        # output grid.
-        param_group = self._create_group_box("Forward Solver Parameters")
-        pg = QFormLayout(param_group)
-        self._n_eval_input = QSpinBox()
-        self._n_eval_input.setRange(50, 10000)
-        self._n_eval_input.setSingleStep(100)
-        self._n_eval_input.setValue(1000)
-        self._n_eval_input.setToolTip(
-            "Dense-output evaluation points per forward-solver run.  "
-            "Used by this page's per-test solve AND by Page 10's "
-            "synthetic-rate sweep.  Total MAT_224 rows in "
-            "mat224_table1.csv = N_rates × this value.  Pinned in "
-            "the calibration activity TTL via "
-            "dyn:hasForwardEvalPoints so re-export reproduces the "
-            "same card."
-        )
-        self._n_eval_input.valueChanged.connect(self._on_n_eval_changed)
-        pg.addRow("Evaluation points (n_eval):", self._n_eval_input)
-        lp.addWidget(param_group)
 
         # Compute button — explicit gesture for the ODE solve.  Same
         # pattern as Pages 7 (Model Browser) and 10 (Forward
@@ -262,10 +240,6 @@ class ForwardValidationPage(BaseWizardPage):
         trigger a solve.  The user clicks Compute when they're
         ready to wait on the ODE integration.
         """
-        # Restore n_eval from state if a prior visit (or Page 10's
-        # legacy path) already pinned a value — keeps the widget
-        # consistent with what the activity TTL will emit.
-        self._restore_n_eval_from_state()
         if not self.state.has_training_result():
             return
         assessment = self._resolve_assessment()
@@ -275,48 +249,6 @@ class ForwardValidationPage(BaseWizardPage):
         self._populate_table(per_test)
         if per_test:
             self._table.setCurrentCell(0, 0)
-
-    def _restore_n_eval_from_state(self) -> None:
-        """Sync the QSpinBox with any value already on state.
-
-        ``state.calibration_config_form_data[…#hasForwardEvalPoints]``
-        is the wizard-wide source of truth for the dense-output
-        grid size.  When a prior page (or a re-entered Export flow)
-        already wrote a value there, mirror it into the widget so
-        the user doesn't see the default ``1000`` after revisiting
-        with a different value pinned.
-        """
-        if self._n_eval_input is None:
-            return
-        cfg = self.state.calibration_config_form_data
-        if not cfg:
-            return
-        key = f"{DYN_NS}hasForwardEvalPoints"
-        value = cfg.get(key)
-        if value is None:
-            return
-        try:
-            ival = int(value)
-        except (TypeError, ValueError):
-            return
-        # ``setValue`` clamps silently to ``setRange`` — defensive
-        # against out-of-range values from corrupt state.
-        self._n_eval_input.setValue(ival)
-
-    def _on_n_eval_changed(self, value: int) -> None:
-        """Mirror the QSpinBox value into ``state.calibration_config_form_data``.
-
-        Keeps the form-data dict in lock-step with the widget so
-        Page 10's Compute button (and the activity TTL writer's
-        ``dyn:hasForwardEvalPoints`` emission) always sees the
-        latest value, no matter which page the user is on.  Eager
-        dict init handles the case where the form was never filled.
-        """
-        if self.state.calibration_config_form_data is None:
-            self.state.calibration_config_form_data = {}
-        self.state.calibration_config_form_data[
-            f"{DYN_NS}hasForwardEvalPoints"
-        ] = int(value)
 
     def _resolve_assessment(self) -> dict | None:
         """Single-seed → ensemble median-seed fallback, same as Pages 5 / 6 / 8."""
@@ -541,14 +473,13 @@ class ForwardValidationPage(BaseWizardPage):
             network.eval()
 
             self.set_status(f"{test_id}: solving forward ODE …")
-            n_eval = int(self._n_eval_input.value()) if self._n_eval_input else 1000
             pred = constitutive_predict(
                 network=network,
                 strain_rate_profile=edot_fn,
                 material=material,
                 t_span=(t_start, t_end),
                 T0=float(material.T_room),
-                n_eval=n_eval,
+                n_eval=_PER_TEST_N_EVAL,
                 device=device_str,
             )
         except Exception as e:

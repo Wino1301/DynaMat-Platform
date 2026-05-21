@@ -88,69 +88,39 @@ def _make_table(page):
 
 
 # ============================================================================
-# n_eval — moved from forward_predictions_page (Page 10) to here (Page 11)
+# Per-test n_eval — hardcoded module constant (no widget, no TTL link)
 # ============================================================================
 
-class TestNEvalWidget:
+class TestPerTestNEval:
 
-    def test_n_eval_input_initialised(self, page):
-        page._setup_ui()
-        assert page._n_eval_input is not None
-        assert page._n_eval_input.value() == 1000
-        # SHACL range mirrors dyn:hasForwardEvalPoints (50-10000).
-        assert page._n_eval_input.minimum() == 50
-        assert page._n_eval_input.maximum() == 10000
+    def test_per_test_n_eval_is_module_constant(self):
+        """Page 11 uses a hardcoded n_eval — plot-only, no ontology pin."""
+        from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
+            forward_validation_page as mod,
+        )
+        assert isinstance(mod._PER_TEST_N_EVAL, int)
+        assert 50 <= mod._PER_TEST_N_EVAL <= 10000
 
-    def test_on_n_eval_changed_writes_to_state(self, page):
-        page._setup_ui()
+    def test_page_does_not_pin_n_eval_to_state(self, page):
+        """Per-test page must not mutate the RDF-linked form-data key.
+
+        Page 10 owns ``dyn:hasForwardEvalPoints``.  This page is a
+        plot-only consumer, so visiting it (or running its solver)
+        must leave ``state.calibration_config_form_data`` untouched
+        — otherwise the per-test value would shadow Page 10's pin.
+        """
         from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
             DYN_NS,
         )
-        page._on_n_eval_changed(2500)
-        assert page.state.calibration_config_form_data[
-            f"{DYN_NS}hasForwardEvalPoints"
-        ] == 2500
-
-    def test_on_n_eval_changed_eager_init_form_data(self, page):
-        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
-            DYN_NS,
-        )
-        page.state.calibration_config_form_data = None
-        page._on_n_eval_changed(750)
-        assert page.state.calibration_config_form_data is not None
-        assert page.state.calibration_config_form_data[
-            f"{DYN_NS}hasForwardEvalPoints"
-        ] == 750
-
-    def test_widget_change_mirrors_to_state(self, page):
-        """End-to-end: changing the widget value triggers the signal handler."""
-        page._setup_ui()
-        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
-            DYN_NS,
-        )
-        page._n_eval_input.setValue(3000)
-        assert page.state.calibration_config_form_data[
-            f"{DYN_NS}hasForwardEvalPoints"
-        ] == 3000
-
-    def test_restore_n_eval_from_state_syncs_widget(self, page):
-        """When state already has a pinned value, widget reflects it on page-ready."""
-        page._setup_ui()
-        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
-            DYN_NS,
-        )
+        # Even after _on_page_ready (which used to call
+        # _restore_n_eval_from_state), the form data must be unchanged.
         page.state.calibration_config_form_data = {
             f"{DYN_NS}hasForwardEvalPoints": 2200,
         }
-        page._restore_n_eval_from_state()
-        assert page._n_eval_input.value() == 2200
-
-    def test_restore_n_eval_no_op_when_state_empty(self, page):
-        page._setup_ui()
-        page.state.calibration_config_form_data = None
-        page._restore_n_eval_from_state()
-        # Widget keeps its default — no exception.
-        assert page._n_eval_input.value() == 1000
+        page._on_page_ready()
+        assert page.state.calibration_config_form_data[
+            f"{DYN_NS}hasForwardEvalPoints"
+        ] == 2200
 
 
 # ============================================================================
