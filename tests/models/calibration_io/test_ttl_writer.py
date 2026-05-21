@@ -732,7 +732,15 @@ class TestWriteActivity:
         assert isinstance(method, URIRef)
         assert str(method) == str(DYN.JCPINN)
 
-    def test_seed_emits_typed_literal(self, writer, tmp_path):
+    def test_seed_NOT_emitted_on_activity(self, writer, tmp_path):
+        """dyn:hasSeed lives on card + hyperparameter config, never on activity.
+
+        Three-place repetition was redundant — the activity's role is
+        provenance, not config storage.  Card carries the seed
+        informationally (which seed produced this card) and the
+        PINNHyperparameterConfig BNode carries it for reproducibility
+        (the trainer reads it back from there).
+        """
         out = tmp_path / "activity.ttl"
         data = {"activity_id": "TestActivity_4", "method": "JCPINN", "seed": 17}
         writer.write_activity(data, out)
@@ -741,8 +749,7 @@ class TestWriteActivity:
         g.parse(str(out), format="turtle")
         DYN = writer._ns.DYN
         act = DYN["TestActivity_4"]
-        seed = list(g.objects(act, DYN.hasSeed))[0]
-        assert int(seed) == 17
+        assert list(g.objects(act, DYN.hasSeed)) == []
 
     def test_test_uris_emit_as_prov_used(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"

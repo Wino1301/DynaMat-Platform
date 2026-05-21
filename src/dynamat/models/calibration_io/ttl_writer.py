@@ -34,8 +34,11 @@ Writes:
   ``dyn:CalibrationConfig`` /
   ``dyn:PINNHyperparameterConfig`` (BNodes) /
   ``owl:NamedIndividual``.
-- ``dyn:hasMethod`` / ``dyn:hasSeed`` / ``dyn:isActive`` /
-  ``dyn:forMaterial`` / ``dyn:hasIdentifiabilityFlag_M``.
+- ``dyn:hasMethod`` / ``dyn:isActive`` / ``dyn:forMaterial`` /
+  ``dyn:hasIdentifiabilityFlag_M``.
+- ``dyn:hasSeed`` — emitted on the parameter card (informational)
+  and the PINNHyperparameterConfig BNode (reproducibility); not on
+  the activity (was a redundant third copy).
 - ``dyn:usedJCBounds`` / ``dyn:hasCalibrationConfig`` /
   ``dyn:hasHyperparameterConfig`` / ``dyn:hasMeasurementCriterion``
   / ``dyn:hasAssessmentCriterion`` / ``dyn:hasMetric`` /
@@ -266,8 +269,14 @@ class CalibrationTTLWriter:
         # in ``class_individuals/jc_calibration_individuals.ttl``.
         method = data.get("method", "JCPINN")
         g.add((activity_uri, DYN.hasMethod, DYN[method]))
-        g.add((activity_uri, DYN.hasSeed,
-               Literal(data.get("seed", 42), datatype=XSD.integer)))
+        # ``dyn:hasSeed`` is intentionally NOT emitted on the activity.
+        # The seed lives on the PINNHyperparameterConfig BNode (where
+        # it's reproducibility-load-bearing — re-running the trainer
+        # consumes it from there) and on the JCParameterCard (where
+        # it's informational, marking which seed produced this card).
+        # Repeating it on the activity was redundant — the activity's
+        # role is provenance (used tests, generated card, started/ended
+        # at), not config storage.
 
         # PROV-O timestamps (SHACL requires prov:startedAtTime)
         ts = data.get("timestamp", datetime.now().isoformat())
