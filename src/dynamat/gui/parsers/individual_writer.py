@@ -70,7 +70,15 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from rdflib import Graph, BNode, Literal, URIRef
-from rdflib.namespace import RDF, OWL
+from rdflib.namespace import RDF, OWL, DC
+
+from rdflib.namespace import Namespace
+
+# QUDT + PROV namespaces — bound here for the QV BNode reader.  Local
+# binding avoids importing from rdflib.namespace where these aren't
+# pre-defined.
+_QUDT = Namespace("http://qudt.org/schema/qudt/")
+_PROV = Namespace("http://www.w3.org/ns/prov#")
 
 from . import rdf_core
 from ...ontology import OntologyManager
@@ -235,11 +243,14 @@ class IndividualWriter:
         dict
             Property URI → Python value.  Literals are converted via
             :meth:`rdflib.Literal.toPython`; URI references are returned
-            as strings.  ``rdf:type`` triples are omitted (the form
-            doesn't edit them).  BNodes (e.g. ``qudt:QuantityValue``)
-            are not yet supported on catalog individuals — users,
-            materials, and strain gauges use flat literal properties
-            for the moment.
+            as strings.  ``qudt:QuantityValue`` BNodes are unpacked
+            into the ``QuantityValueDict`` shape consumed by
+            :class:`UnitValueWidget` — keys ``value``, ``unit``,
+            ``quantity_kind``, optional ``uncertainty``, ``source``,
+            ``activity``, tagged ``'pattern': 'quantity_value'``.
+            ``rdf:type`` triples are omitted (the form doesn't edit
+            them).  Bounds BNodes and other non-QV blank-node shapes
+            are not yet supported on catalog individuals.
         """
         individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
         graph = self.ontology_manager.graph
@@ -253,10 +264,47 @@ class IndividualWriter:
                 data[pred_str] = obj.toPython()
             elif isinstance(obj, URIRef):
                 data[pred_str] = str(obj)
-            # BNode shapes (QV / bounds) not currently emitted by catalog
-            # writers; revisit if material properties with units land here.
+            elif isinstance(obj, BNode) and (obj, RDF.type, _QUDT.QuantityValue) in graph:
+                data[pred_str] = self._extract_quantity_value(graph, obj)
+            # Other BNode shapes (bounds, etc.) not yet emitted by
+            # catalog writers; revisit when materials land.
 
         return data
+
+    @staticmethod
+    def _extract_quantity_value(graph: Graph, bnode: BNode) -> dict[str, Any]:
+        """Return a ``QuantityValueDict`` from a ``qudt:QuantityValue`` BNode.
+
+        Mirrors :meth:`InstanceQueryBuilder._extract_quantity_value` so the
+        widget consumes the same dict shape regardless of whether the
+        individual was loaded through the specimen index or the catalog
+        editor's direct-graph reader.  Reads ``qudt:numericValue``,
+        ``qudt:unit``, ``qudt:hasQuantityKind``, ``qudt:standardUncertainty``,
+        ``dc:source``, and ``prov:wasGeneratedBy``.
+        """
+        result: dict[str, Any] = {'pattern': 'quantity_value'}
+        for obj in graph.objects(bnode, _QUDT.numericValue):
+            if isinstance(obj, Literal):
+                result['value'] = float(obj.toPython())
+                break
+        for obj in graph.objects(bnode, _QUDT.unit):
+            result['unit'] = str(obj)
+            result['reference_unit'] = str(obj)
+            break
+        for obj in graph.objects(bnode, _QUDT.hasQuantityKind):
+            result['quantity_kind'] = str(obj)
+            break
+        for obj in graph.objects(bnode, _QUDT.standardUncertainty):
+            if isinstance(obj, Literal):
+                result['uncertainty'] = float(obj.toPython())
+            break
+        for obj in graph.objects(bnode, DC.source):
+            result['source'] = str(obj)
+            break
+        for obj in graph.objects(bnode, _PROV.wasGeneratedBy):
+            result['activity'] = str(obj)
+            break
+        return result
 
     # ── Workflow methods ──────────────────────────────────────
 

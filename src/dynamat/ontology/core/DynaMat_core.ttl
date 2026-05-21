@@ -625,7 +625,8 @@ dyn:SteelAlloy rdf:type owl:Class ;
 dyn:StrainGauge rdf:type owl:Class ;
                 rdfs:subClassOf dyn:MeasurementEquipment ;
                 rdfs:comment "Strain measurement sensor"@en ;
-                rdfs:label "Strain Gauge"@en .
+                rdfs:label "Strain Gauge"@en ;
+                gui:allowsUserCreation true .
 
 
 ###  https://dynamat.utep.edu/ontology#TensileTest

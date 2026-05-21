@@ -30,6 +30,8 @@ dyn:hasGaugeFactor rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     dyn:hasUnit "unit:NUM" ;
     rdfs:label "Gauge Factor"@en ;
     gui:hasDisplayName "Gauge Factor" ;
+    gui:hasFormGroup "Mechanical" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
     rdfs:comment "Strain gauge sensitivity coefficient (dimensionless). Manufacturer tolerance (typically +/-0.3%) should be recorded as qudt:standardUncertainty on the QuantityValue blank node."@en .
 
@@ -42,6 +44,8 @@ dyn:hasGaugeResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     dyn:hasUnit "unit:OHM" ;
     rdfs:label "Gauge Resistance"@en ;
     gui:hasDisplayName "Gauge Resistance" ;
+    gui:hasFormGroup "Mechanical" ;
+    gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Nominal resistance of strain gauge"@en .
 
@@ -54,7 +58,9 @@ dyn:hasCalibrationVoltage rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     dyn:hasUnit "unit:V" ;
     rdfs:label "Calibration Voltage"@en ;
     gui:hasDisplayName "Calibration Voltage" ;
-    gui:hasDisplayOrder 3 ;
+    gui:hasFormGroup "Calibration" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 1 ;
     rdfs:comment "Voltage used for strain gauge shunt calibration"@en .
 
 
@@ -66,7 +72,9 @@ dyn:hasCalibrationResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty
     dyn:hasUnit "unit:OHM" ;
     rdfs:label "Calibration Resistance"@en ;
     gui:hasDisplayName "Calibration Resistance" ;
-    gui:hasDisplayOrder 4 ;
+    gui:hasFormGroup "Calibration" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 2 ;
     rdfs:comment "Resistance of shunt calibration resistor"@en .
 
 
@@ -78,8 +86,22 @@ dyn:hasDistanceFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     dyn:hasUnit "unit:MilliM" ;
     rdfs:label "Distance from Specimen"@en ;
     gui:hasDisplayName "Distance from Specimen" ;
-    gui:hasDisplayOrder 5 ;
+    gui:hasFormGroup "Mechanical" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 3 ;
     rdfs:comment "Distance from strain gauge to specimen interface on the bar"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasInstallationDate
+dyn:hasInstallationDate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:StrainGauge ;
+    rdfs:range xsd:date ;
+    rdfs:label "Installation Date"@en ;
+    gui:hasDisplayName "Installation Date" ;
+    gui:hasFormGroup "Maintenance" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Date the strain gauge was installed or last replaced on the bar"@en .
 
 
 ### DAQ / ADC properties (hasADCFullScale, hasADCBits, hasTriggerThreshold) moved
