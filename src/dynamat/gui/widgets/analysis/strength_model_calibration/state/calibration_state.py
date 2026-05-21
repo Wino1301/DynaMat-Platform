@@ -57,12 +57,22 @@ if TYPE_CHECKING:
     from rdflib import Graph
 
     from dynamat.models.JC_fit.core.fit import FitResult, JCFitConfig
+    from dynamat.models.JC_PINN.assessment.ensemble_assessor import (
+        EnsembleAssessmentResult,
+    )
     from dynamat.models.JC_PINN.assessment.model_assessor import AssessmentResult
     from dynamat.models.JC_PINN.assessment.uncertainty import UncertaintyResult
     from dynamat.models.JC_PINN.core.config import TrainingConfig
     from dynamat.models.JC_PINN.core.training import TrainingResult
     from dynamat.models.JC_PINN.ensemble.runner import EnsembleResult
     from dynamat.ontology.query.calibration_experiment_loader import CalibrationDataset
+
+
+#: Sentinel value used in ``CalibrationState.selected_model_id`` to mean
+#: "the ensemble aggregate row" (as opposed to an integer seed index).
+#: Exported here so consumer pages can compare without re-spelling the
+#: string literal — typo-resistant + grep-able.
+SELECTED_MODEL_ENSEMBLE: str = "ensemble"
 
 
 @dataclass
@@ -158,6 +168,33 @@ class CalibrationState:
 
     page_graphs: dict[str, "Graph"] = field(default_factory=dict)
 
+    # ── Model-browser selection state (ensemble runs only) ──
+    #
+    # ``selected_model_id`` carries the active model the wizard pages
+    # render against.  For ensemble runs the model browser widget on
+    # Pages 4/5/7/9/10/11 writes one of:
+    #
+    # - ``SELECTED_MODEL_ENSEMBLE`` (the string ``"ensemble"``) — the
+    #   aggregate row, drives ensemble-style rendering (median + IQR
+    #   band, mean traces, ensemble-assessor metrics, EnsemblePredictor
+    #   forward solves).
+    # - ``int`` — 0-based seed index into ``EnsembleResult.seed_results``,
+    #   drives single-seed-style rendering using only that seed's data.
+    #
+    # ``None`` means no selection yet (initial state, single-seed run).
+    # Single-seed runs leave this ``None`` and pages read from
+    # ``training_result`` / ``assessment`` directly without a browser
+    # widget.  Default for ensemble runs (set by the widget on populate)
+    # is ``SELECTED_MODEL_ENSEMBLE``.
+    selected_model_id: int | str | None = None
+
+    # Lazily-computed cache of :class:`EnsembleAssessor` output —
+    # populated on first read via :meth:`get_ensemble_assessment`.
+    # Re-set to ``None`` on training reset so a re-trained run doesn't
+    # serve stale metrics.  Shared across pages (4/5/6/9/10/11) so we
+    # don't recompute the cross-seed aggregation per page visit.
+    ensemble_assessment: "EnsembleAssessmentResult | None" = None
+
     def get_config_value(self, property_name: str) -> Any:
         """Read a value from the :class:`dyn:CalibrationConfig` form body.
 
@@ -246,4 +283,36 @@ class CalibrationState:
         self.output_dir = None
         self.forward_predictions = None
         self.exported_file_path = None
+        self.selected_model_id = None
+        self.ensemble_assessment = None
         self.page_graphs.pop("results", None)
+
+    def get_ensemble_assessment(self) -> "EnsembleAssessmentResult | None":
+        """Lazily compute (and cache) the cross-seed assessment aggregation.
+
+        Returns ``None`` for non-ensemble runs (or before training
+        completes).  Calls
+        :meth:`dynamat.models.JC_PINN.assessment.EnsembleAssessor.assess`
+        on first read, stores the result on
+        :attr:`ensemble_assessment`, and returns the cached value on
+        subsequent reads.  :meth:`reset_from_training` clears the cache
+        so a re-trained run doesn't serve stale metrics.
+
+        The cache is shared across every wizard page that needs it —
+        Pages 4 / 5 / 6 / 9 / 10 / 11 — so the cross-seed median + IQR
+        computation runs at most once per training session.
+        """
+        if not self.is_ensemble():
+            return None
+        if self.ensemble_assessment is not None:
+            return self.ensemble_assessment
+        seed_results = getattr(self.training_result, "seed_results", None) or []
+        per_seed_assessments = [
+            getattr(sr, "assessment", None) for sr in seed_results
+            if getattr(sr, "assessment", None) is not None
+        ]
+        if not per_seed_assessments:
+            return None
+        from dynamat.models.JC_PINN.assessment import EnsembleAssessor
+        self.ensemble_assessment = EnsembleAssessor(per_seed_assessments).assess()
+        return self.ensemble_assessment
