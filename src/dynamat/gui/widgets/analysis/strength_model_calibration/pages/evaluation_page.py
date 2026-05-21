@@ -124,10 +124,10 @@ class EvaluationPage(BaseWizardPage):
         self._viz_tabs: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
         # Tracked matplotlib colorbar reference for the Parameter
-        # Correlation heatmap.  Colorbar axes live outside the tracked-
-        # axes list, so each re-render would otherwise append a fresh
-        # colorbar and stack them (see commit 0fb43e5 — same bug pattern
-        # as the OOD Surfaces page).
+        # Correlation heatmap.  Colorbar axes live outside the
+        # plot widget's tracked-axes list, so each re-render would
+        # otherwise append a fresh colorbar and stack them — same
+        # pattern handled on the OOD Surfaces page.
         self._param_correlation_cbar = None
         # Shared model browser — instantiated for ensemble runs, the
         # left pane hides its containing group on single-seed.  Drives
@@ -1048,7 +1048,7 @@ class EvaluationPage(BaseWizardPage):
         plot.clear()
 
         if self.state.is_ensemble_row_selected():
-            traces = self._param_position_ensemble_traces(plot)
+            traces = self._param_position_ensemble_traces()
         else:
             traces = self._param_position_single_traces()
         if traces is None:
@@ -1086,11 +1086,8 @@ class EvaluationPage(BaseWizardPage):
             logger.warning("Failed to compute parameter position traces: %s", e)
             return None
 
-    def _param_position_ensemble_traces(
-        self, plot,
-    ) -> list[SignalSpec] | None:
-        """Mean σ(δ) trace per param across seeds."""
-        del plot  # render is handled by the caller
+    def _param_position_ensemble_traces(self) -> list[SignalSpec] | None:
+        """Mean σ(δ) trace per param across seeds (caller renders)."""
         all_seeds = self._read_all_seed_epoch_metrics()
         if not all_seeds:
             return None
@@ -1453,8 +1450,8 @@ class EvaluationPage(BaseWizardPage):
 
         # Drop any stale colorbar before redrawing — colorbar axes
         # are not tracked by the plot widget's clear(), so each
-        # invocation would otherwise stack a fresh colorbar (see
-        # commit 0fb43e5 — OOD Surfaces page same fix).
+        # invocation would otherwise stack a fresh colorbar (same
+        # pattern handled on the OOD Surfaces page).
         if self._param_correlation_cbar is not None:
             try:
                 self._param_correlation_cbar.remove()

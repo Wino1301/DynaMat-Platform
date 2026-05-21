@@ -233,10 +233,11 @@ class EnsembleAssessor:
             for row in per_test:
                 tid = row.get("test_id", "")
                 by_test.setdefault(tid, []).append(row)
-                # First seed wins for identifier copy; later seeds
-                # should match.  We don't enforce that because the
-                # loader pipeline guarantees identical test sets, but
-                # we log on mismatch as a defensive trace.
+                # First seed wins for identifier copy; later seeds are
+                # assumed to agree because the loader pipeline enforces
+                # identical test sets per seed.  Mismatches would
+                # silently take the first seed's identifiers — caller
+                # responsibility to guarantee a consistent dataset.
                 if tid not in identifier_by_test:
                     identifier_by_test[tid] = {
                         "test_id": tid,
@@ -250,8 +251,8 @@ class EnsembleAssessor:
         for tid, rows in by_test.items():
             entry: EnsembleTestMetrics = dict(identifier_by_test[tid])  # type: ignore[assignment]
             entry["n_seeds"] = len(rows)
-            for field in _NUMERIC_METRIC_FIELDS:
-                values = [r.get(field) for r in rows]
+            for metric in _NUMERIC_METRIC_FIELDS:
+                values = [r.get(metric) for r in rows]
                 # Filter out None + NaN before percentile — np.percentile
                 # propagates NaN otherwise.  An all-None metric is left
                 # absent from the dict (TypedDict total=False permits).
@@ -261,8 +262,8 @@ class EnsembleAssessor:
                 )
                 if clean.size == 0:
                     continue
-                entry[f"{field}_median"] = float(np.median(clean))
-                entry[f"{field}_iqr"] = float(
+                entry[f"{metric}_median"] = float(np.median(clean))
+                entry[f"{metric}_iqr"] = float(
                     np.percentile(clean, 75) - np.percentile(clean, 25)
                 )
             per_test_aggregated.append(entry)
@@ -274,19 +275,19 @@ class EnsembleAssessor:
             "n_tests": len(per_test_aggregated),
             "n_seeds": self.n_seeds,
         }
-        for field in _NUMERIC_METRIC_FIELDS:
+        for metric in _NUMERIC_METRIC_FIELDS:
             medians = [
-                entry[f"{field}_median"]
+                entry[f"{metric}_median"]
                 for entry in per_test_aggregated
-                if f"{field}_median" in entry
+                if f"{metric}_median" in entry
             ]
             if not medians:
-                summary[f"{field}_median"] = None
-                summary[f"{field}_iqr"] = None
+                summary[f"{metric}_median"] = None
+                summary[f"{metric}_iqr"] = None
                 continue
             arr = np.array(medians, dtype=float)
-            summary[f"{field}_median"] = float(np.median(arr))
-            summary[f"{field}_iqr"] = float(
+            summary[f"{metric}_median"] = float(np.median(arr))
+            summary[f"{metric}_iqr"] = float(
                 np.percentile(arr, 75) - np.percentile(arr, 25)
             )
 
