@@ -464,7 +464,7 @@ class ForwardPredictionsPage(BaseWizardPage):
             return None
         if not self.state.is_ensemble():
             return getattr(result, "network", None)
-        seed_idx = self._active_seed_index()
+        seed_idx = self.state.active_seed_index()
         if seed_idx is None:
             return None
         try:
@@ -473,21 +473,6 @@ class ForwardPredictionsPage(BaseWizardPage):
             return None
         tr = getattr(sr, "training_result", None)
         return getattr(tr, "network", None) if tr else None
-
-    def _active_seed_index(self) -> int | None:
-        """Per-seed index for ``_resolve_network``.
-
-        Ensemble row → median seed; per-seed selection → that seed;
-        ``None`` for non-ensemble runs.
-        """
-        if not self.state.is_ensemble():
-            return None
-        sel = self.state.selected_model_id
-        if isinstance(sel, int):
-            seed_results = getattr(self.state.training_result, "seed_results", []) or []
-            if 0 <= sel < len(seed_results):
-                return sel
-        return getattr(self.state.training_result, "median_seed_index", 0)
 
     def _on_model_selected(self, model_id) -> None:
         """Reset the cached predictions when the user picks a different model.

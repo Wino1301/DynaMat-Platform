@@ -287,6 +287,53 @@ class CalibrationState:
         self.ensemble_assessment = None
         self.page_graphs.pop("results", None)
 
+    def is_ensemble_row_selected(self) -> bool:
+        """``True`` when the model browser's ensemble-aggregate row is active.
+
+        Single-seed runs always return ``False``.  Ensemble runs return
+        ``True`` when ``selected_model_id`` is the sentinel
+        :data:`SELECTED_MODEL_ENSEMBLE` or ``None`` (initial, default-
+        to-aggregate semantics).  Per-seed integer selections return
+        ``False``.
+
+        Used by Pages 4 / 5 / 6 / 11 to switch between median±IQR cell
+        rendering (ensemble row) and bare-value cell rendering
+        (per-seed / single-seed).  Hoisted onto state so the rule
+        stays consistent across pages — previously inlined three
+        different ways with subtle semantic drift on Page 6.
+        """
+        if not self.is_ensemble():
+            return False
+        sel = self.selected_model_id
+        return sel is None or sel == SELECTED_MODEL_ENSEMBLE
+
+    def active_seed_index(self) -> int | None:
+        """Translate ``selected_model_id`` to a concrete seed index.
+
+        Returns
+        -------
+        int or None
+            - ``None`` for single-seed runs (no seed concept).
+            - The integer ``selected_model_id`` when it's a valid
+              per-seed selection (0-based, in range).
+            - The median seed index for ensemble + Ensemble-row
+              selection (the canonical representative — pages that
+              can't render an aggregate view fall back here).
+
+        Used by every page (4 / 9 / 10 / 11) that needs a concrete
+        per-seed pick for views that don't aggregate across seeds
+        (single-network forward solves, Hessian uncertainty bars,
+        per-seed surfaces CSV reads).
+        """
+        if not self.is_ensemble():
+            return None
+        sel = self.selected_model_id
+        if isinstance(sel, int):
+            seed_results = getattr(self.training_result, "seed_results", []) or []
+            if 0 <= sel < len(seed_results):
+                return sel
+        return getattr(self.training_result, "median_seed_index", 0)
+
     def get_ensemble_assessment(self) -> "EnsembleAssessmentResult | None":
         """Lazily compute (and cache) the cross-seed assessment aggregation.
 

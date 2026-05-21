@@ -323,3 +323,106 @@ class TestResetFromTraining:
         # Should not raise
         s.reset_from_training()
         assert "other" in s.page_graphs
+
+
+# ============================================================================
+# is_ensemble_row_selected — hoisted from per-page helpers
+# ============================================================================
+
+class TestIsEnsembleRowSelected:
+
+    def test_false_for_single_seed(self):
+        s = CalibrationState(
+            training_result=SimpleNamespace(jc_params={"A": 1.0}),
+        )
+        assert s.is_ensemble_row_selected() is False
+
+    def test_true_for_ensemble_with_sentinel(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+            SELECTED_MODEL_ENSEMBLE,
+        )
+        s = CalibrationState(
+            training_result=SimpleNamespace(
+                consensus_params={"A": 200.0}, seed_results=[],
+            ),
+            selected_model_id=SELECTED_MODEL_ENSEMBLE,
+        )
+        assert s.is_ensemble_row_selected() is True
+
+    def test_true_for_ensemble_with_none_default(self):
+        s = CalibrationState(
+            training_result=SimpleNamespace(
+                consensus_params={"A": 200.0}, seed_results=[],
+            ),
+            selected_model_id=None,
+        )
+        assert s.is_ensemble_row_selected() is True
+
+    def test_false_for_ensemble_per_seed_selection(self):
+        s = CalibrationState(
+            training_result=SimpleNamespace(
+                consensus_params={"A": 200.0},
+                seed_results=[SimpleNamespace(), SimpleNamespace()],
+            ),
+            selected_model_id=1,
+        )
+        assert s.is_ensemble_row_selected() is False
+
+
+# ============================================================================
+# active_seed_index — hoisted from per-page helpers
+# ============================================================================
+
+class TestActiveSeedIndex:
+
+    def test_none_for_single_seed(self):
+        s = CalibrationState(
+            training_result=SimpleNamespace(jc_params={"A": 1.0}),
+        )
+        assert s.active_seed_index() is None
+
+    def test_returns_int_selection_when_in_range(self):
+        s = CalibrationState(
+            training_result=SimpleNamespace(
+                consensus_params={"A": 200.0},
+                median_seed_index=0,
+                seed_results=[SimpleNamespace(), SimpleNamespace(), SimpleNamespace()],
+            ),
+            selected_model_id=2,
+        )
+        assert s.active_seed_index() == 2
+
+    def test_falls_back_to_median_for_ensemble_row(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+            SELECTED_MODEL_ENSEMBLE,
+        )
+        s = CalibrationState(
+            training_result=SimpleNamespace(
+                consensus_params={"A": 200.0},
+                median_seed_index=1,
+                seed_results=[SimpleNamespace(), SimpleNamespace(), SimpleNamespace()],
+            ),
+            selected_model_id=SELECTED_MODEL_ENSEMBLE,
+        )
+        assert s.active_seed_index() == 1
+
+    def test_falls_back_to_median_for_out_of_range_int(self):
+        s = CalibrationState(
+            training_result=SimpleNamespace(
+                consensus_params={"A": 200.0},
+                median_seed_index=0,
+                seed_results=[SimpleNamespace()],
+            ),
+            selected_model_id=99,
+        )
+        assert s.active_seed_index() == 0
+
+    def test_falls_back_to_zero_when_no_median_attr(self):
+        s = CalibrationState(
+            training_result=SimpleNamespace(
+                consensus_params={"A": 200.0},
+                seed_results=[SimpleNamespace()],
+            ),
+            selected_model_id=None,
+        )
+        assert s.active_seed_index() == 0

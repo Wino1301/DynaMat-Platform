@@ -55,7 +55,6 @@ from PyQt6.QtCore import Qt
 
 from ....base.base_wizard_page import BaseWizardPage
 from ...shared.components import SignalSpec, multi_signal_specs
-from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)
@@ -340,18 +339,6 @@ class EvaluationPage(BaseWizardPage):
     # concrete data sources for the plot methods.
     # ------------------------------------------------------------------
 
-    def _is_ensemble_row_selected(self) -> bool:
-        """``True`` when the user has the aggregate row selected.
-
-        ``None`` (initial, no-selection-yet) also counts as ensemble
-        for ensemble runs because the wizard defaults to the
-        aggregate view.  Single-seed runs always return ``False``.
-        """
-        if not self.state.is_ensemble():
-            return False
-        sel = self.state.selected_model_id
-        return sel is None or sel == SELECTED_MODEL_ENSEMBLE
-
     def _active_jc_params(self) -> dict[str, float] | None:
         """JC params for the active model — selection-aware.
 
@@ -363,9 +350,9 @@ class EvaluationPage(BaseWizardPage):
         """
         if not self.state.is_ensemble():
             return self.state.get_jc_params()
-        if self._is_ensemble_row_selected():
+        if self.state.is_ensemble_row_selected():
             return getattr(self.state.training_result, "consensus_params", None)
-        seed_idx = self._active_seed_index()
+        seed_idx = self.state.active_seed_index()
         if seed_idx is None:
             return None
         try:
@@ -395,9 +382,9 @@ class EvaluationPage(BaseWizardPage):
         """
         if not self.state.is_ensemble():
             return self.state.assessment
-        if self._is_ensemble_row_selected():
+        if self.state.is_ensemble_row_selected():
             return self.state.get_ensemble_assessment()
-        seed_idx = self._active_seed_index()
+        seed_idx = self.state.active_seed_index()
         if seed_idx is None:
             return None
         try:
@@ -405,26 +392,6 @@ class EvaluationPage(BaseWizardPage):
         except (IndexError, AttributeError):
             return None
         return getattr(sr, "assessment", None)
-
-    def _active_seed_index(self) -> int | None:
-        """Resolve the active per-seed index for non-ensemble-row views.
-
-        Returns:
-        - ``None`` for single-seed runs (no seed concept).
-        - The selected seed index for ensemble + per-seed selection.
-        - The median seed index for ensemble + ensemble-row selection
-          (the canonical fallback for views that can't render an
-          aggregate, like the Hessian uncertainty bars).
-        """
-        if not self.state.is_ensemble():
-            return None
-        sel = self.state.selected_model_id
-        if isinstance(sel, int):
-            seed_results = getattr(self.state.training_result, "seed_results", []) or []
-            if 0 <= sel < len(seed_results):
-                return sel
-        # Ensemble row or unresolved → median seed.
-        return getattr(self.state.training_result, "median_seed_index", 0)
 
     def _populate_param_card(self) -> None:
         """Fill the parameter card from the active model's data.
@@ -442,7 +409,7 @@ class EvaluationPage(BaseWizardPage):
         se = self._active_standard_errors() or {}
         sigmoid: dict = {}
         if self.state.is_ensemble():
-            seed_idx = self._active_seed_index()
+            seed_idx = self.state.active_seed_index()
             if seed_idx is not None:
                 try:
                     sr = self.state.training_result.seed_results[seed_idx]
@@ -457,7 +424,7 @@ class EvaluationPage(BaseWizardPage):
 
         # Toggle IQR column on/off based on whether the ensemble row is
         # selected.  Per-seed rows don't have a meaningful IQR.
-        show_iqr = self._is_ensemble_row_selected() and hasattr(
+        show_iqr = self.state.is_ensemble_row_selected() and hasattr(
             self.state.training_result, "param_iqr",
         )
         if show_iqr:
@@ -553,7 +520,7 @@ class EvaluationPage(BaseWizardPage):
         root = self.state.output_dir
         if not self.state.is_ensemble():
             return root if (root / "logs" / "epoch_metrics.csv").exists() else None
-        seed_idx = self._active_seed_index()
+        seed_idx = self.state.active_seed_index()
         if seed_idx is None:
             return None
         try:
@@ -775,7 +742,7 @@ class EvaluationPage(BaseWizardPage):
             return
         plot.clear()
 
-        if self._is_ensemble_row_selected():
+        if self.state.is_ensemble_row_selected():
             self._plot_losses_ensemble(plot)
         else:
             self._plot_losses_single(plot)
@@ -901,7 +868,7 @@ class EvaluationPage(BaseWizardPage):
             return
         plot.clear()
 
-        if self._is_ensemble_row_selected():
+        if self.state.is_ensemble_row_selected():
             self._plot_jc_trajectories_ensemble(plot)
         else:
             self._plot_jc_trajectories_single(plot)
@@ -994,7 +961,7 @@ class EvaluationPage(BaseWizardPage):
             return
         plot.clear()
 
-        if self._is_ensemble_row_selected():
+        if self.state.is_ensemble_row_selected():
             self._plot_rmse_tracking_ensemble(plot)
         else:
             self._plot_rmse_tracking_single(plot)
@@ -1103,7 +1070,7 @@ class EvaluationPage(BaseWizardPage):
             return
         plot.clear()
 
-        if self._is_ensemble_row_selected():
+        if self.state.is_ensemble_row_selected():
             traces = self._param_position_ensemble_traces(plot)
         else:
             traces = self._param_position_single_traces()
@@ -1228,7 +1195,7 @@ class EvaluationPage(BaseWizardPage):
             )
         # Ensemble — honor the active-seed-index resolver (per-seed
         # selection → that seed; ensemble row → median seed).
-        seed_idx = self._active_seed_index()
+        seed_idx = self.state.active_seed_index()
         if seed_idx is None:
             return None, None, None
         try:
@@ -1475,7 +1442,7 @@ class EvaluationPage(BaseWizardPage):
         result = self.state.training_result
         if result is None:
             return None
-        seed_idx = self._active_seed_index()
+        seed_idx = self.state.active_seed_index()
         if seed_idx is None:
             return None
         try:

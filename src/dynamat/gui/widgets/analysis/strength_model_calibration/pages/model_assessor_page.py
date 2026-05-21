@@ -66,6 +66,7 @@ from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
 from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
+from ._metric_table import TABLE_METRICS, format_metric_cell
 
 logger = logging.getLogger(__name__)
 
@@ -277,13 +278,6 @@ class ModelAssessorPage(BaseWizardPage):
     # Population
     # ------------------------------------------------------------------
 
-    def _is_ensemble_row_selected(self) -> bool:
-        """``True`` when the ensemble aggregate row is the active model."""
-        if not self.state.is_ensemble():
-            return False
-        sel = self.state.selected_model_id
-        return sel is None or sel == SELECTED_MODEL_ENSEMBLE
-
     def _resolve_assessment(self) -> dict | None:
         """Selection-aware: ensemble row → EnsembleAssessor; per-seed → seed; else state.
 
@@ -297,7 +291,7 @@ class ModelAssessorPage(BaseWizardPage):
         """
         if not self.state.is_ensemble():
             return self.state.assessment
-        if self._is_ensemble_row_selected():
+        if self.state.is_ensemble_row_selected():
             return self.state.get_ensemble_assessment()
         sel = self.state.selected_model_id
         if not isinstance(sel, int):
@@ -321,45 +315,27 @@ class ModelAssessorPage(BaseWizardPage):
             f"{summary.get('adequacy_ratio_median', 0):.3f}"
         )
 
-    #: Per-test table column → ``(metric_field, fmt)`` mapping.  The
-    #: ensemble-row path uses ``{field}_median`` / ``{field}_iqr`` for
-    #: a ``"value ± iqr"`` cell; per-seed / single-seed uses ``field``
-    #: directly.  Single source of truth so both render branches stay
-    #: aligned on column ordering + precision.
-    _TABLE_METRICS: tuple[tuple[str, str], ...] = (
-        ("RMSE",            "{:.2f}"),
-        ("NRMSE",           "{:.4f}"),
-        ("CCC",             "{:.4f}"),
-        ("mean_bias",       "{:.2f}"),
-        ("rho_e",           "{:.3f}"),
-        ("adequacy_ratio",  "{:.3f}"),
-    )
-
     def _populate_assessment(self, per_test: list[dict]) -> None:
         """Fill the per-test table from a list of metric dicts.
 
-        Two cell styles based on the active model:
-
-        - **Single-seed / per-seed row**: ``"<value>"`` with the
-          documented per-metric precision.
-        - **Ensemble row**: ``"<median> ± <iqr>"`` per cell, sourced
-          from :class:`EnsembleAssessor`'s
-          ``{field}_median`` / ``{field}_iqr`` pair.
-
-        Sorting toggled around the insert loop to dodge Qt's
-        only-1-row-survives bug (same as ``_build_assessment_table``).
+        Cell schema + format spec come from :data:`TABLE_METRICS`
+        in :mod:`._metric_table` (shared with Pages 6 / 11).
+        Ensemble-row selections render ``"<median> ± <iqr>"`` per
+        numeric cell via :func:`format_metric_cell`; single-seed /
+        per-seed rows render bare values.  Sorting is toggled around
+        the insert loop to dodge Qt's only-1-row-survives bug.
         """
         self._assessment_table.setSortingEnabled(False)
         self._assessment_table.setRowCount(0)
-        ensemble_mode = self._is_ensemble_row_selected()
+        ensemble_mode = self.state.is_ensemble_row_selected()
         for test_metrics in per_test:
             row = self._assessment_table.rowCount()
             self._assessment_table.insertRow(row)
             self._assessment_table.setItem(
                 row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
             )
-            for col_offset, (field, fmt) in enumerate(self._TABLE_METRICS):
-                cell_text = self._format_metric_cell(
+            for col_offset, (field, fmt) in enumerate(TABLE_METRICS):
+                cell_text = format_metric_cell(
                     test_metrics, field, fmt, ensemble_mode,
                 )
                 self._assessment_table.setItem(
@@ -367,30 +343,6 @@ class ModelAssessorPage(BaseWizardPage):
                 )
         self._assessment_table.resizeColumnsToContents()
         self._assessment_table.setSortingEnabled(True)
-
-    @staticmethod
-    def _format_metric_cell(
-        row: dict, field: str, fmt: str, ensemble_mode: bool,
-    ) -> str:
-        """Render one cell, picking median±IQR (ensemble) or bare value.
-
-        Looks up ``{field}_median`` first when ``ensemble_mode`` is
-        True; falls back to the bare ``field`` for single-seed /
-        per-seed rows.  Missing values render as ``"—"``.
-        """
-        if ensemble_mode:
-            median = row.get(f"{field}_median")
-            iqr = row.get(f"{field}_iqr")
-            if median is None:
-                return "—"
-            base = fmt.format(median)
-            if iqr is not None:
-                return f"{base} ± {fmt.format(iqr)}"
-            return base
-        value = row.get(field)
-        if value is None:
-            return "—"
-        return fmt.format(value)
 
     @staticmethod
     def _row_central_value(row: dict, field: str) -> float | None:

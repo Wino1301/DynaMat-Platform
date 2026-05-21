@@ -300,7 +300,7 @@ class OODSurfacesPage(BaseWizardPage):
         result = self.state.training_result
         if result is None:
             return None
-        seed_idx = self._active_seed_index()
+        seed_idx = self.state.active_seed_index()
         if seed_idx is None:
             return None
         try:
@@ -308,21 +308,6 @@ class OODSurfacesPage(BaseWizardPage):
             return Path(seed_dir) if seed_dir else None
         except (IndexError, AttributeError):
             return None
-
-    def _active_seed_index(self) -> int | None:
-        """Per-seed index for the surfaces read.
-
-        Ensemble row → median seed; per-seed selection → that seed;
-        ``None`` for non-ensemble runs (no seed concept).
-        """
-        if not self.state.is_ensemble():
-            return None
-        sel = self.state.selected_model_id
-        if isinstance(sel, int):
-            seed_results = getattr(self.state.training_result, "seed_results", []) or []
-            if 0 <= sel < len(seed_results):
-                return sel
-        return getattr(self.state.training_result, "median_seed_index", 0)
 
     # ------------------------------------------------------------------
     # σ vs ε (rate-coded)

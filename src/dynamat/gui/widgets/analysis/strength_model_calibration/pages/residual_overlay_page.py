@@ -77,6 +77,7 @@ from PyQt6.QtWidgets import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import plot_residual_overlay_arrays
+from ._metric_table import TABLE_METRICS, format_metric_cell
 
 logger = logging.getLogger(__name__)
 
@@ -229,19 +230,6 @@ class ResidualOverlayPage(BaseWizardPage):
             return self.state.assessment
         return self.state.get_ensemble_assessment()
 
-    #: Per-test table column ordering.  Same schema as Pages 5 / 7
-    #: so the data view stays recognisable across pages.  Ensemble
-    #: runs fill each cell with ``"<median> ± <iqr>"``; single-seed
-    #: + per-seed rows show the bare value.
-    _TABLE_METRICS: tuple[tuple[str, str], ...] = (
-        ("RMSE",            "{:.2f}"),
-        ("NRMSE",           "{:.4f}"),
-        ("CCC",             "{:.4f}"),
-        ("mean_bias",       "{:.2f}"),
-        ("rho_e",           "{:.3f}"),
-        ("adequacy_ratio",  "{:.3f}"),
-    )
-
     def _populate_table(self, per_test: list[dict]) -> None:
         """Fill the table — cells switch shape based on assessment source.
 
@@ -250,6 +238,12 @@ class ResidualOverlayPage(BaseWizardPage):
         during insert (Qt resorts on every ``insertRow``) and
         re-enabled afterwards.  CCC highlights run after the rows
         land; ensemble path uses ``CCC_median`` for the ranking.
+
+        Page 6 doesn't host a model browser (per UX call — the page's
+        value is comparing seeds visually).  ``ensemble_mode`` is True
+        whenever the active run is an ensemble — every cell uses
+        median±IQR regardless of per-seed inspection elsewhere.
+        Cell schema + format dispatch live in :mod:`._metric_table`.
         """
         self._per_test_cache = list(per_test)
         self._table.setSortingEnabled(False)
@@ -261,8 +255,8 @@ class ResidualOverlayPage(BaseWizardPage):
             self._table.setItem(
                 row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
             )
-            for col_offset, (field, fmt) in enumerate(self._TABLE_METRICS):
-                cell_text = self._format_metric_cell(
+            for col_offset, (field, fmt) in enumerate(TABLE_METRICS):
+                cell_text = format_metric_cell(
                     test_metrics, field, fmt, ensemble_mode,
                 )
                 self._table.setItem(
@@ -271,30 +265,6 @@ class ResidualOverlayPage(BaseWizardPage):
         self._apply_ccc_highlights(per_test)
         self._table.resizeColumnsToContents()
         self._table.setSortingEnabled(True)
-
-    @staticmethod
-    def _format_metric_cell(
-        row: dict, field: str, fmt: str, ensemble_mode: bool,
-    ) -> str:
-        """Pick median±IQR or bare value cell text; ``"—"`` when missing.
-
-        Mirrors :meth:`ModelAssessorPage._format_metric_cell` byte-
-        for-byte so the two pages render identical tables for the
-        same assessment dict.
-        """
-        if ensemble_mode:
-            median = row.get(f"{field}_median")
-            iqr = row.get(f"{field}_iqr")
-            if median is None:
-                return "—"
-            base = fmt.format(median)
-            if iqr is not None:
-                return f"{base} ± {fmt.format(iqr)}"
-            return base
-        value = row.get(field)
-        if value is None:
-            return "—"
-        return fmt.format(value)
 
     def _apply_ccc_highlights(self, per_test: list[dict]) -> None:
         """Tint top / bottom CCC rows green / red for fast visual scan.

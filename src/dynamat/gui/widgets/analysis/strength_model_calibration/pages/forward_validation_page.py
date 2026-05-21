@@ -58,6 +58,7 @@ from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
 from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
 from ..widgets.model_browser_widget import ModelBrowserWidget
+from ._metric_table import TABLE_METRICS, format_metric_cell
 
 # Per-test forward-solver dense-output grid size.  Hardcoded
 # constant — the per-test forward solve is a plot-only consumer
@@ -314,13 +315,16 @@ class ForwardValidationPage(BaseWizardPage):
         - Ensemble + Ensemble (median) row: median seed's network
           (canonical representative — true cross-seed forward via
           :class:`EnsemblePredictor` is parked as a follow-up).
+
+        Active-seed resolution delegates to
+        :meth:`CalibrationState.active_seed_index`.
         """
         result = self.state.training_result
         if result is None:
             return None
         if not self.state.is_ensemble():
             return getattr(result, "network", None)
-        seed_idx = self._active_seed_index()
+        seed_idx = self.state.active_seed_index()
         if seed_idx is None:
             return None
         try:
@@ -330,91 +334,38 @@ class ForwardValidationPage(BaseWizardPage):
         tr = getattr(sr, "training_result", None)
         return getattr(tr, "network", None) if tr else None
 
-    def _active_seed_index(self) -> int | None:
-        """Per-seed index for ``_resolve_network``."""
-        if not self.state.is_ensemble():
-            return None
-        sel = self.state.selected_model_id
-        if isinstance(sel, int):
-            seed_results = getattr(self.state.training_result, "seed_results", []) or []
-            if 0 <= sel < len(seed_results):
-                return sel
-        return getattr(self.state.training_result, "median_seed_index", 0)
-
     # ------------------------------------------------------------------
     # Population
     # ------------------------------------------------------------------
 
-    #: Per-test table column → format spec.  Cells switch between
-    #: bare value and ``"<median> ± <iqr>"`` depending on whether the
-    #: active assessment is from EnsembleAssessor (ensemble row) or a
-    #: single-network ModelAssessor (single-seed / per-seed row).
-    _TABLE_METRICS: tuple[tuple[str, str], ...] = (
-        ("RMSE",            "{:.2f}"),
-        ("NRMSE",           "{:.4f}"),
-        ("CCC",             "{:.4f}"),
-        ("mean_bias",       "{:.2f}"),
-        ("rho_e",           "{:.3f}"),
-        ("adequacy_ratio",  "{:.3f}"),
-    )
-
     def _populate_table(self, per_test: list[dict]) -> None:
         """Fill the table — cells switch shape based on assessment source.
 
-        Caches the per-test list parallel to the rows.  Ensemble runs
-        format each cell as ``"<median> ± <iqr>"`` from
-        ``{field}_median`` / ``{field}_iqr``; single-seed / per-seed
-        runs use the bare ``field`` with documented precision.
-        Missing values render as em-dash.
+        Caches the per-test list parallel to the rows.  Ensemble +
+        Ensemble-row selection formats each cell as
+        ``"<median> ± <iqr>"``; single-seed / per-seed rows use
+        bare values.  Cell schema + format dispatch live in
+        :mod:`._metric_table` (shared with Pages 5 / 6).
         """
         self._per_test_cache = list(per_test)
         self._table.setSortingEnabled(False)
         self._table.setRowCount(0)
-        ensemble_mode = (
-            self.state.is_ensemble()
-            and (
-                self.state.selected_model_id == SELECTED_MODEL_ENSEMBLE
-                or self.state.selected_model_id is None
-            )
-        )
+        ensemble_mode = self.state.is_ensemble_row_selected()
         for test_metrics in per_test:
             row = self._table.rowCount()
             self._table.insertRow(row)
             self._table.setItem(
                 row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
             )
-            for col_offset, (field, fmt) in enumerate(self._TABLE_METRICS):
+            for col_offset, (field, fmt) in enumerate(TABLE_METRICS):
                 self._table.setItem(
                     row, col_offset + 1,
-                    QTableWidgetItem(self._format_metric_cell(
+                    QTableWidgetItem(format_metric_cell(
                         test_metrics, field, fmt, ensemble_mode,
                     )),
                 )
         self._table.resizeColumnsToContents()
         self._table.setSortingEnabled(True)
-
-    @staticmethod
-    def _format_metric_cell(
-        row: dict, field: str, fmt: str, ensemble_mode: bool,
-    ) -> str:
-        """Mirror of Pages 5 / 6 — choose median±IQR or bare value.
-
-        Single source of truth duplicated rather than imported so
-        each page stays self-contained; the formatter is small.
-        """
-        if ensemble_mode:
-            median = row.get(f"{field}_median")
-            iqr = row.get(f"{field}_iqr")
-            if median is None:
-                return "—"
-            base = fmt.format(median)
-            if iqr is not None:
-                return f"{base} ± {fmt.format(iqr)}"
-            return base
-        value = row.get(field)
-        if value is None:
-            return "—"
-        return fmt.format(value)
 
     # ------------------------------------------------------------------
     # Selection → solve + render
