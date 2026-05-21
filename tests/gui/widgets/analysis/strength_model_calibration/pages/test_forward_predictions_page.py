@@ -108,15 +108,13 @@ class TestResolveNetwork:
         assert page._resolve_network() is net
 
     def test_ensemble_walks_to_median_seed_network(self, page, fresh_state):
-        # Ensemble path: result has median_seed_index + seed_results;
-        # each seed wraps a training_result that holds the network.
+        """Ensemble + default (Ensemble row) selection → median seed network."""
         net = object()
         median_tr = SimpleNamespace(network=net)
         median_sr = SimpleNamespace(training_result=median_tr)
         other_sr = SimpleNamespace(training_result=SimpleNamespace(network=object()))
-        # Note: no .network attr directly on the ensemble result —
-        # forces the hasattr branch to fall through to seed walking.
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={"A": 200.0},  # marks is_ensemble True
             median_seed_index=1,
             seed_results=[other_sr, median_sr, other_sr],
         )
@@ -125,10 +123,8 @@ class TestResolveNetwork:
     def test_ensemble_seed_without_training_result_returns_none(
         self, page, fresh_state,
     ):
-        # Seed exists but its training_result attr is missing — the
-        # getattr-default returns None which the page surfaces upstream
-        # as a warning.
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={},
             median_seed_index=0,
             seed_results=[SimpleNamespace()],  # no .training_result
         )
@@ -136,6 +132,7 @@ class TestResolveNetwork:
 
     def test_ensemble_index_out_of_range_returns_none(self, page, fresh_state):
         fresh_state.training_result = SimpleNamespace(
+            consensus_params={},
             median_seed_index=99, seed_results=[],
         )
         assert page._resolve_network() is None

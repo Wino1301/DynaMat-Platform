@@ -69,6 +69,8 @@ from PyQt6.QtWidgets import (
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import ColormapLegend, TraceSpec
 from ..constants import DYN_NS
+from ..state.calibration_state import SELECTED_MODEL_ENSEMBLE
+from ..widgets.model_browser_widget import ModelBrowserWidget
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +145,12 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._plots: dict[str, Any] = {}
         self._legends: dict[str, ColormapLegend] = {}
         self._predictions: dict[int, Any] = {}
+        # Shared model browser — hidden on single-seed runs.  Drives
+        # ``_resolve_network`` and the status breadcrumb above the
+        # plots; clicking Compute re-runs the solver against the
+        # currently-selected model.
+        self._browser: ModelBrowserWidget | None = None
+        self._browser_group: Any = None
 
     # ------------------------------------------------------------------
     # Layout
@@ -155,10 +163,20 @@ class ForwardPredictionsPage(BaseWizardPage):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         layout.addWidget(splitter, stretch=1)
 
-        # ── Left pane: parameters + buttons + rate echo ──
+        # ── Left pane: model browser + parameters + buttons + rate echo ──
         left_pane = QWidget()
         lp = QVBoxLayout(left_pane)
         lp.setContentsMargins(0, 0, 0, 0)
+
+        # Model browser — first on the left for ensemble runs.
+        # Clicking a row updates ``state.selected_model_id`` which the
+        # Compute handler reads via ``_resolve_network``.
+        self._browser_group = self._create_group_box("Available Models")
+        bg = QVBoxLayout(self._browser_group)
+        self._browser = ModelBrowserWidget(self.state)
+        self._browser.model_selected.connect(self._on_model_selected)
+        bg.addWidget(self._browser)
+        lp.addWidget(self._browser_group)
 
         param_group = self._create_group_box("Solver Parameters")
         pg = QFormLayout(param_group)
@@ -431,20 +449,71 @@ class ForwardPredictionsPage(BaseWizardPage):
         )
 
     def _resolve_network(self):
-        """Single-run → ensemble median-seed fallback for the network."""
+        """Selection-aware network resolver.
+
+        - Single-seed: lone ``TrainingResult.network``.
+        - Ensemble + per-seed row: that seed's network.
+        - Ensemble + Ensemble (median) row: median seed's network
+          (canonical representative — true ensemble-aggregated
+          forward solves via :class:`EnsemblePredictor` are parked
+          as a follow-up; the median seed gives a good first cut
+          without rewriting the per-rate ODE loop).
+        """
         result = self.state.training_result
         if result is None:
             return None
-        if hasattr(result, "network"):
-            return result.network
-        if hasattr(result, "median_seed_index") and hasattr(result, "seed_results"):
-            try:
-                sr = result.seed_results[result.median_seed_index]
-            except (IndexError, AttributeError):
-                return None
-            tr = getattr(sr, "training_result", None)
-            return getattr(tr, "network", None) if tr else None
-        return None
+        if not self.state.is_ensemble():
+            return getattr(result, "network", None)
+        seed_idx = self._active_seed_index()
+        if seed_idx is None:
+            return None
+        try:
+            sr = result.seed_results[seed_idx]
+        except (IndexError, AttributeError):
+            return None
+        tr = getattr(sr, "training_result", None)
+        return getattr(tr, "network", None) if tr else None
+
+    def _active_seed_index(self) -> int | None:
+        """Per-seed index for ``_resolve_network``.
+
+        Ensemble row → median seed; per-seed selection → that seed;
+        ``None`` for non-ensemble runs.
+        """
+        if not self.state.is_ensemble():
+            return None
+        sel = self.state.selected_model_id
+        if isinstance(sel, int):
+            seed_results = getattr(self.state.training_result, "seed_results", []) or []
+            if 0 <= sel < len(seed_results):
+                return sel
+        return getattr(self.state.training_result, "median_seed_index", 0)
+
+    def _on_model_selected(self, model_id) -> None:
+        """Reset the cached predictions when the user picks a different model.
+
+        We don't auto-recompute — the ODE solve is too heavy to fire
+        on every row click.  Instead we clear the plots + a status
+        breadcrumb tells the user to click Compute Predictions again.
+        """
+        del model_id  # state.selected_model_id is the read source
+        self._predictions = {}
+        self.state.forward_predictions = None
+        for plot in self._plots.values():
+            if plot:
+                plot.clear()
+                plot.refresh()
+        sel = self.state.selected_model_id
+        if sel == SELECTED_MODEL_ENSEMBLE:
+            self._rate_range_label.setText(
+                "Ensemble (median seed) selected — click Compute "
+                "Predictions to re-run the forward solver."
+            )
+        else:
+            self._rate_range_label.setText(
+                f"Seed {sel + 1:02d} selected — click Compute "
+                "Predictions to re-run the forward solver."
+            )
 
     # ------------------------------------------------------------------
     # Render
@@ -552,12 +621,27 @@ class ForwardPredictionsPage(BaseWizardPage):
     # BaseWizardPage hooks
     # ------------------------------------------------------------------
 
+    def _on_page_ready(self) -> None:
+        """Toggle browser visibility + populate; Compute stays user-gated.
+
+        The forward solve is heavy (one ODE integration per rate);
+        we don't auto-run it on page entry.  The browser populates
+        so the user sees the model picker on ensemble runs; clicking
+        Compute fires the solve against whatever model is selected.
+        """
+        if self._browser_group is not None:
+            self._browser_group.setVisible(self.state.is_ensemble())
+        if self.state.is_ensemble() and self._browser is not None:
+            self._browser.populate()
+
     def validatePage(self) -> bool:
         """Informational page — always allow advancing."""
         return True
 
     def _clear_display(self) -> None:
         """Reset plots + cached predictions after a restart."""
+        if self._browser is not None:
+            self._browser.clear()
         for plot in self._plots.values():
             if plot:
                 plot.clear()
