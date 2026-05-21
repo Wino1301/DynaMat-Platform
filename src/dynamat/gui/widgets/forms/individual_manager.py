@@ -445,7 +445,6 @@ class IndividualManagerWidget(QWidget):
         lang_strip = QHBoxLayout()
         lang_strip.setContentsMargins(0, 0, 0, 0)
         lang_strip.addStretch(1)
-        lang_strip.addWidget(QLabel("Language:"))
         self.comment_lang_combo = self._make_language_combo()
         lang_strip.addWidget(self.comment_lang_combo)
         comment_cell_layout.addLayout(lang_strip)
