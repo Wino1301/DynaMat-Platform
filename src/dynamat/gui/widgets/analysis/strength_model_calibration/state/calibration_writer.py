@@ -1196,6 +1196,24 @@ def _finalize_ensemble_export(
     if card_ttl.exists():
         _set_is_active_in_ttl(card_ttl, is_active)
 
+    # Inject MAT_224 typed links post-finalize.  Runner runs during
+    # training (before Page 10 caches forward predictions), so the
+    # ensemble parameter card it emitted carried no
+    # ``dyn:hasMAT224Table`` triples.  By Export time the user has
+    # (optionally) run the forward solver and the predictions live
+    # on ``state.forward_predictions``; this step adds the typed
+    # links symmetrically with the single-seed path's
+    # ``_build_card_data`` integration.  No-op when no predictions
+    # are cached.
+    if card_ttl.exists():
+        mat224_tables = _build_mat224_tables(
+            state, f"{ensemble_run_name}_CalibCard",
+        )
+        if mat224_tables:
+            _inject_mat224_tables_into_card(
+                card_ttl, f"{ensemble_run_name}_CalibCard", mat224_tables,
+            )
+
 
 # Match the runner's ``seed_NN`` / ``seed_NNN`` / ``run_NN`` folder
 # naming (set in :data:`EnsembleConfig.labels`).  Capture the integer
@@ -1340,6 +1358,97 @@ def _set_is_active_in_ttl(
 
     g.serialize(destination=str(ttl_path), format="turtle")
     return True
+
+
+def _inject_mat224_tables_into_card(
+    card_ttl_path: Path,
+    card_id: str,
+    mat224_tables: list[dict[str, str]],
+) -> None:
+    """Add ``dyn:hasMAT224Table`` triples to an existing parameter card TTL.
+
+    Mirrors :meth:`CalibrationTTLWriter._write_mat224_tables`
+    byte-for-byte so the ensemble post-finalize injection produces
+    the same triple shape as the single-seed path's card-write-time
+    emission.  Used only on the ensemble parameter card — single-
+    seed runs get MAT_224 links via
+    :func:`_build_mat224_tables` plumbed through
+    :func:`_build_card_data` into the writer's first emission.
+
+    Parameters
+    ----------
+    card_ttl_path : Path
+        TTL file to mutate in place.  Re-serialised to the same
+        path with the same Turtle formatting.
+    card_id : str
+        Local-name fragment of the parent
+        :class:`dyn:JCParameterCard` URI (``<run_name>_CalibCard``).
+        Used to locate the subject the new triples attach to.
+    mat224_tables : list[dict[str, str]]
+        Output of :func:`_build_mat224_tables` — one dict per
+        emitted file with keys ``uri`` (local name), ``label``
+        (optional), ``path`` (optional).  Format derived from the
+        path extension.
+
+    Notes
+    -----
+    Idempotent against re-runs: if a ``dyn:hasMAT224Table`` triple
+    for a given MAT_224 individual already exists, the rdflib
+    ``Graph.add`` is a set-insertion no-op.  Safe to call on a
+    card that already has MAT_224 links.
+    """
+    if not mat224_tables:
+        return
+    from rdflib import Graph, Literal, URIRef
+    from rdflib.namespace import RDF, RDFS, XSD
+
+    DYN_NS = _DYN_NAMESPACE
+    OWL_NAMED = URIRef("http://www.w3.org/2002/07/owl#NamedIndividual")
+    has_mat = URIRef(DYN_NS + "hasMAT224Table")
+    mat_class = URIRef(DYN_NS + "MAT224Table")
+    has_path = URIRef(DYN_NS + "hasFilePath")
+    has_format = URIRef(DYN_NS + "hasFileFormat")
+
+    # Format-by-extension table (mirrors ttl_writer._FORMAT_BY_EXT).
+    fmt_by_ext = {
+        ".csv": "csv",
+        ".tsv": "tsv",
+        ".json": "json",
+        ".ttl": "turtle",
+        ".txt": "text",
+        ".parquet": "binary",
+        ".pt": "binary",
+        ".npz": "binary",
+    }
+
+    g = Graph()
+    g.parse(str(card_ttl_path), format="turtle")
+    card_uri = URIRef(DYN_NS + card_id)
+
+    for entry in mat224_tables:
+        mat_uri = URIRef(DYN_NS + entry["uri"])
+        g.add((card_uri, has_mat, mat_uri))
+        g.add((mat_uri, RDF.type, mat_class))
+        g.add((mat_uri, RDF.type, OWL_NAMED))
+
+        label = entry.get("label")
+        if label:
+            g.add((mat_uri, RDFS.label, Literal(label, lang="en")))
+
+        path_str = entry.get("path")
+        if path_str:
+            g.add((mat_uri, has_path,
+                   Literal(path_str, datatype=XSD.string)))
+            from pathlib import PurePosixPath
+            ext = PurePosixPath(path_str.replace("\\", "/")).suffix.lower()
+        else:
+            ext = ""
+
+        fmt = entry.get("format") or fmt_by_ext.get(ext, "unknown")
+        g.add((mat_uri, has_format,
+               Literal(fmt, datatype=XSD.string)))
+
+    g.serialize(destination=str(card_ttl_path), format="turtle")
 
 
 def _rewrite_uris_in_folder(folder: Path, uri_map: dict[str, str]) -> None:

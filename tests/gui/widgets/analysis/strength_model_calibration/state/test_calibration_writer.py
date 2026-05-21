@@ -883,6 +883,73 @@ class TestLogWallTime:
 
 
 # ============================================================================
+# _inject_mat224_tables_into_card — post-finalize MAT_224 injection
+# ============================================================================
+
+class TestInjectMat224TablesIntoCard:
+
+    @staticmethod
+    def _write_card_ttl(path: Path, card_local: str = "Card_X") -> None:
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n"
+            "\n"
+            f"dyn:{card_local} rdf:type dyn:JCParameterCard .\n",
+            encoding="utf-8",
+        )
+
+    def test_empty_list_no_op(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        self._write_card_ttl(ttl)
+        original = ttl.read_text(encoding="utf-8")
+        cw._inject_mat224_tables_into_card(ttl, "Card_X", [])
+        # File untouched (early-return).
+        assert ttl.read_text(encoding="utf-8") == original
+
+    def test_adds_typed_links_to_card(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        self._write_card_ttl(ttl, "Card_X")
+        entries = [
+            {
+                "uri": "Card_X_MAT224_1000s",
+                "label": "MAT_224 at 1000/s",
+                "path": "mat224/load_curve_1000s.csv",
+            },
+            {
+                "uri": "Card_X_MAT224_Table1",
+                "label": "MAT_224 consolidated",
+                "path": "mat224/mat224_table1.csv",
+            },
+        ]
+        cw._inject_mat224_tables_into_card(ttl, "Card_X", entries)
+        text = ttl.read_text(encoding="utf-8")
+        assert "hasMAT224Table" in text
+        assert "Card_X_MAT224_1000s" in text
+        assert "Card_X_MAT224_Table1" in text
+        assert "MAT224Table" in text
+        assert "csv" in text  # format auto-derived from .csv
+
+    def test_idempotent_on_rerun(self, tmp_path):
+        ttl = tmp_path / "card.ttl"
+        self._write_card_ttl(ttl, "Card_X")
+        entries = [
+            {
+                "uri": "Card_X_MAT224_1000s",
+                "label": "MAT_224 at 1000/s",
+                "path": "mat224/load_curve_1000s.csv",
+            },
+        ]
+        cw._inject_mat224_tables_into_card(ttl, "Card_X", entries)
+        first = ttl.read_text(encoding="utf-8")
+        # Run again — should not duplicate triples (rdflib's
+        # set-insertion guarantees this at the graph level).
+        cw._inject_mat224_tables_into_card(ttl, "Card_X", entries)
+        second = ttl.read_text(encoding="utf-8")
+        # Same triple count both times; graph-level identical.
+        assert first.count("hasMAT224Table") == second.count("hasMAT224Table")
+
+
+# ============================================================================
 # _set_is_active_in_ttl — toggle dyn:isActive on parameter cards
 # ============================================================================
 
@@ -1208,6 +1275,66 @@ class TestFinalizeEnsembleExport:
             assert "_seed_" not in activity
             assert f"{slot.name}_CalibActivity" in activity
             assert f"{slot.name}_CalibCard" in activity
+
+    def test_ensemble_card_gets_mat224_links_when_predictions_cached(self, tmp_path):
+        """Ensemble parameter card carries dyn:hasMAT224Table post-finalize.
+
+        Runner writes the ensemble card before forward predictions
+        exist, so the post-finalize injection in
+        ``_finalize_ensemble_export`` is the only place these
+        triples can land on the ensemble side.
+        """
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        self._stage_ensemble_temp(temp, n_seeds=2)
+        state = self._make_state(temp, n_seeds=2)
+        # Page 10 forward predictions cached on state — drives
+        # MAT_224 emission.
+        state.forward_predictions = {1000: "p1", 5000: "p2"}
+
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest.mkdir(parents=True)
+        cw._finalize_ensemble_export(state, ensemble_dest)
+
+        run = ensemble_dest.name
+        card_path = ensemble_dest / f"{run}_parameter_card.ttl"
+        card_text = card_path.read_text(encoding="utf-8")
+        # Two per-rate + one consolidated → 3 typed links.  Turtle
+        # may collapse them under a single `dyn:hasMAT224Table` with
+        # comma-separated objects, so count edges at the graph
+        # level instead of via text.
+        from rdflib import Graph, URIRef
+        g = Graph()
+        g.parse(str(card_path), format="turtle")
+        card_uri = URIRef(f"https://dynamat.utep.edu/ontology#{run}_CalibCard")
+        has_mat = URIRef("https://dynamat.utep.edu/ontology#hasMAT224Table")
+        mat_uris = sorted(str(u) for u in g.objects(card_uri, has_mat))
+        assert len(mat_uris) == 3
+        assert f"{run}_CalibCard_MAT224_1000s" in card_text
+        assert f"{run}_CalibCard_MAT224_5000s" in card_text
+        assert f"{run}_CalibCard_MAT224_Table1" in card_text
+        # MAT224Table type triples + file paths.
+        assert "MAT224Table" in card_text
+        assert "mat224/load_curve_1000s.csv" in card_text
+        assert "mat224/mat224_table1.csv" in card_text
+
+    def test_ensemble_card_no_mat224_links_without_predictions(self, tmp_path):
+        """No-op when forward predictions never cached on state."""
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        self._stage_ensemble_temp(temp, n_seeds=2)
+        state = self._make_state(temp, n_seeds=2)
+        # state.forward_predictions left None.
+
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest.mkdir(parents=True)
+        cw._finalize_ensemble_export(state, ensemble_dest)
+
+        run = ensemble_dest.name
+        card_ttl = (ensemble_dest / f"{run}_parameter_card.ttl").read_text(
+            encoding="utf-8",
+        )
+        assert "hasMAT224Table" not in card_ttl
 
     def test_finalize_with_no_seed_subdirs_raises(self, tmp_path):
         temp = tmp_path / "temp"
