@@ -51,25 +51,21 @@ dyn:hasPhase1VolumeFraction rdf:type owl:DatatypeProperty, owl:FunctionalPropert
     rdfs:domain dyn:Specimen ;
     rdfs:domain dyn:LatticeDesign ;
     rdfs:range xsd:double ;
-    qudt:hasQuantityKind qkdv:VolumeRatio ;
-    dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Phase 1 Volume Fraction"@en ;
     gui:hasDisplayName "Phase 1 Volume Fraction" ;
     gui:hasFormGroup "MaterialProperties" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 6 ;
-    rdfs:comment "Volume fraction of phase 1 material as a decimal in [0, 1] (e.g., 0.60 for 60%). User-specified for composites (mandatory) and lattices (optional — emergent from topology + cell geometry for rasterised lattices, so this field can be left empty for lattice designs and computed at realisation time). Populated read-only from the selected PhaseDescription on both forms."@en .
+    rdfs:comment "Volume fraction of phase 1 material as a decimal in [0, 1] (e.g., 0.60 for 60%). User-specified for composites (mandatory) and lattices (optional — emergent from topology + cell geometry for rasterised lattices). Plain xsd:double — no qudt:hasQuantityKind / dyn:hasUnit annotations so the form-builder renders a simple spinbox instead of a UnitValueWidget (the SHACL shape requires xsd:double literal, not a qudt:QuantityValue BNode). Populated read-only from the selected PhaseDescription on both forms."@en .
 
 dyn:hasPhase2VolumeFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PhaseDescription ;
     rdfs:domain dyn:Specimen ;
     rdfs:domain dyn:LatticeDesign ;
     rdfs:range xsd:double ;
-    qudt:hasQuantityKind qkdv:VolumeRatio ;
-    dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Phase 2 Volume Fraction"@en ;
     gui:hasDisplayName "Phase 2 Volume Fraction" ;
     gui:hasFormGroup "MaterialProperties" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 7 ;
-    rdfs:comment "Volume fraction of phase 2 material as a decimal in [0, 1] (e.g., 0.40 for 40%). Optional — see hasPhase1VolumeFraction for the composite/lattice distinction."@en .
+    rdfs:comment "Volume fraction of phase 2 material as a decimal in [0, 1] (e.g., 0.40 for 40%). Plain xsd:double — see hasPhase1VolumeFraction for the rationale and the composite/lattice distinction."@en .

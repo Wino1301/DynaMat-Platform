@@ -346,22 +346,18 @@ def lattice_design_form_data(config, ontology_graph) -> dict[str, Any]:
     if config.topology_type in ("monoclinic_p", "monoclinic_c"):
         form["dyn:hasMonoclinicAngle"] = qv(config.beta_deg, "unit:DEG", "qkdv:Angle")
 
-    # Optional: Miller indices — emit when any is non-zero
-    if config.orientation_hkl is not None:
-        h, k, l = config.orientation_hkl
-        if (h, k, l) != (0, 0, 0):
-            form["dyn:hasOrientationH"] = int(h)
-            form["dyn:hasOrientationK"] = int(k)
-            form["dyn:hasOrientationL"] = int(l)
+    # Miller indices — always emitted (downstream consumers need explicit defaults).
+    # ``orientation_hkl=None`` is treated as (0, 0, 0) — the canonical "no rotation".
+    h, k, l = config.orientation_hkl if config.orientation_hkl is not None else (0, 0, 0)
+    form["dyn:hasOrientationH"] = int(h)
+    form["dyn:hasOrientationK"] = int(k)
+    form["dyn:hasOrientationL"] = int(l)
 
-    # Optional: origin offset — emit only when non-zero
+    # Origin offset — always emitted, defaulting to 0.0 per axis.
     ox, oy, oz = config.origin_offset_frac
-    if ox != 0.0:
-        form["dyn:hasOriginOffsetFracX"] = float(ox)
-    if oy != 0.0:
-        form["dyn:hasOriginOffsetFracY"] = float(oy)
-    if oz != 0.0:
-        form["dyn:hasOriginOffsetFracZ"] = float(oz)
+    form["dyn:hasOriginOffsetFracX"] = float(ox)
+    form["dyn:hasOriginOffsetFracY"] = float(oy)
+    form["dyn:hasOriginOffsetFracZ"] = float(oz)
 
     # Topology-family-specific parameters
     tpms_topologies = {"gyroid", "schwarz_p", "bcc", "fcc"}

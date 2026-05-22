@@ -332,6 +332,14 @@ class LatticeDesignFormWidget(QWidget):
                 QMessageBox.warning(self, "Missing Name", "Please enter a design name.")
                 return
 
+            # Provenance — require a current user before any write. Mirrors
+            # the SpecimenFormWidget save guard: hasCreatedBy is mandatory
+            # for FAIR data, and blocking here keeps unattributed designs
+            # off disk.
+            metadata = self._build_creation_metadata()
+            if metadata is None:
+                return  # Helper already showed a warning popup.
+
             output_dir = app_config.USER_DATA_DIR / "lattice_designs"
             output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -352,9 +360,9 @@ class LatticeDesignFormWidget(QWidget):
                     return
 
             if sub is self.lattice_form:
-                self._save_lattice(sub, name, output_dir)
+                self._save_lattice(sub, name, output_dir, metadata)
             else:
-                self._save_monolithic(sub, name, output_dir)
+                self._save_monolithic(sub, name, output_dir, metadata)
 
         except Exception as exc:
             self.logger.error("Save failed: %s", exc, exc_info=True)
@@ -362,8 +370,43 @@ class LatticeDesignFormWidget(QWidget):
             if self.status_label is not None:
                 self.status_label.setText(f"Save failed: {exc}")
 
+    def _build_creation_metadata(self) -> dict[str, str] | None:
+        """
+        Build the ``hasCreatedBy / hasCreatedDate / hasAppVersion`` triple set.
+
+        Reads the active user via ``main_window.get_current_user()``
+        (same surface SpecimenFormWidget uses), and returns ``None``
+        plus a blocking warning popup if no user is selected — designs
+        are FAIR-tracked artefacts, an unattributed save should not hit
+        disk. ``Load Existing`` is not yet wired on this widget, so only
+        the creation-metadata branch is implemented; when Load Existing
+        lands, mirror the SpecimenFormWidget pattern and add a
+        modification-metadata branch that preserves the original
+        hasCreatedBy / hasCreatedDate.
+        """
+        from datetime import datetime
+
+        current_user = None
+        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
+            current_user = self.main_window.get_current_user()
+        if not current_user:
+            QMessageBox.warning(
+                self, "No User Selected",
+                "Please select a user in the action panel before saving a "
+                "design. Designs are FAIR-tracked artefacts and require a "
+                "creator (dyn:hasCreatedBy) on save.",
+            )
+            return None
+
+        return {
+            "dyn:hasCreatedBy": str(current_user),
+            "dyn:hasCreatedDate": datetime.now().isoformat(),
+            "dyn:hasAppVersion": app_config.VERSION,
+        }
+
     def _save_lattice(
         self, sub: _DesignSubForm, name: str, output_dir: Path,
+        metadata: dict[str, str],
     ) -> None:
         """Branch for lattice designs — pulls the selected PhaseDescription and form data."""
         form_data = sub.get_form_data()
@@ -387,6 +430,9 @@ class LatticeDesignFormWidget(QWidget):
             )
             return
 
+        # Inject creation metadata; the writer's form_data loop stamps each.
+        form_data.update(metadata)
+
         path = self.writer.write_lattice_design_from_form_data(
             form_data=form_data,
             name=name,
@@ -402,6 +448,7 @@ class LatticeDesignFormWidget(QWidget):
 
     def _save_monolithic(
         self, sub: _DesignSubForm, name: str, output_dir: Path,
+        metadata: dict[str, str],
     ) -> None:
         """Branch for monolithic designs — pulls the single material URI."""
         form_data = sub.get_form_data()
@@ -418,6 +465,7 @@ class LatticeDesignFormWidget(QWidget):
             name=name,
             material_uri=str(material_uri),
             output_dir=output_dir,
+            extra_metadata=metadata,
         )
         if self.status_label is not None:
             self.status_label.setText(f"Saved: {path.name}")

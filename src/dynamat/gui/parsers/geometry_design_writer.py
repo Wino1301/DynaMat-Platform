@@ -242,6 +242,26 @@ class GeometryDesignWriter:
             phase_description_uri
         )
 
+        # Lattice rotation / translation are *always* emitted, even at
+        # zero. Downstream consumers (FEA writer, manufacturing writer,
+        # notebook reloads) need explicit defaults rather than absent
+        # triples — a missing hasOrientationH is ambiguous (no rotation
+        # specified vs "not applicable to this topology"), but an
+        # explicit 0 is unambiguous. Fill any missing keys here so the
+        # writer emits them regardless of whether the form-builder
+        # dropped zero-valued widgets.
+        _DYN = "https://dynamat.utep.edu/ontology#"
+        for prop, default in (
+            (_DYN + "hasOrientationH", 0),
+            (_DYN + "hasOrientationK", 0),
+            (_DYN + "hasOrientationL", 0),
+            (_DYN + "hasOriginOffsetFracX", 0.0),
+            (_DYN + "hasOriginOffsetFracY", 0.0),
+            (_DYN + "hasOriginOffsetFracZ", 0.0),
+        ):
+            if form_data.get(prop) in (None, ""):
+                form_data[prop] = default
+
         return self._finalise_lattice_design(
             graph=graph, design_ref=design_ref,
             form_data=form_data, name=name, output_dir=output_dir,
@@ -300,6 +320,7 @@ class GeometryDesignWriter:
         name: str,
         material_uri: str,
         output_dir: Path,
+        extra_metadata: dict | None = None,
         skip_validation: bool = False,
     ) -> Path:
         """
@@ -315,6 +336,15 @@ class GeometryDesignWriter:
             :class:`dyn:Material`.
         output_dir : Path
             Target directory. Created if missing.
+        extra_metadata : dict, optional
+            Additional ``{property_uri: value}`` triples to stamp on
+            the design — used by the GUI form to attach creation
+            provenance (``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate``
+            / ``dyn:hasAppVersion``). Each entry flows through
+            :func:`rdf_core.add_value_to_graph` so prefixed URIs and
+            ISO date strings resolve correctly.
+        skip_validation : bool, optional
+            Bypass SHACL — debug only.
 
         Returns
         -------
@@ -332,6 +362,8 @@ class GeometryDesignWriter:
         ))
 
         form = monolithic_design_form_data(material_uri)
+        if extra_metadata:
+            form.update(extra_metadata)
         for prop, value in form.items():
             rdf_core.add_value_to_graph(
                 graph, design_ref, prop, value,
