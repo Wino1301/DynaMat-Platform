@@ -84,9 +84,13 @@ def _raise_on_blocking(validation_result, *, context: str) -> None:
     coupling.
     """
     if validation_result.has_blocking_issues():
+        bullets = "\n".join(
+            f"  - {issue.get_display_message()}"
+            for issue in validation_result.violations
+        )
         raise ValueError(
             f"SHACL validation blocked save of {context}: "
-            f"{validation_result.get_summary()}"
+            f"{validation_result.get_summary()}\n{bullets}"
         )
 
 

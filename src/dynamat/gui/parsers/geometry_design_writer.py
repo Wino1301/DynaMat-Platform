@@ -52,12 +52,19 @@ def _raise_on_blocking(validation_result, *, context: str) -> None:
     Shared error-handling helper for the lattice writers — keeps the
     ``ValidationResult`` opaque to the writer surface (the GUI dialog
     handles surfacing via its existing try/except → critical message
-    box flow) while still attaching a human-readable summary.
+    box flow) while still attaching a human-readable summary AND a
+    bullet list of the per-violation ``[property] message (value: …)``
+    lines so the popup tells the user which fields actually failed
+    instead of only the count.
     """
     if validation_result.has_blocking_issues():
+        bullets = "\n".join(
+            f"  - {issue.get_display_message()}"
+            for issue in validation_result.violations
+        )
         raise ValueError(
             f"SHACL validation blocked save of {context}: "
-            f"{validation_result.get_summary()}"
+            f"{validation_result.get_summary()}\n{bullets}"
         )
 
 
