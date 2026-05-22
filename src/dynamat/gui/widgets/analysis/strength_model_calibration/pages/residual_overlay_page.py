@@ -71,8 +71,8 @@ import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QLabel, QSplitter, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QLabel, QPushButton, QSplitter,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ....base.base_wizard_page import BaseWizardPage
@@ -102,6 +102,7 @@ class ResidualOverlayPage(BaseWizardPage):
         self._table: QTableWidget | None = None
         self._selection_label: QLabel | None = None
         self._plot = None
+        self._regen_btn: QPushButton | None = None
         # Cached per_test list parallel to table rows so the selection
         # handler can look up the metrics row by index without
         # re-parsing the table cells.
@@ -140,6 +141,25 @@ class ResidualOverlayPage(BaseWizardPage):
         )
         self._selection_label.setWordWrap(True)
         lp.addWidget(self._selection_label)
+
+        # Regenerate button — rebuilds the per-test array bundles from
+        # the loaded network + dataset.  Loaded runs drop the arrays at
+        # load time because they aren't persisted on disk (the
+        # assessor's per-test CSV writes are opt-in and don't capture
+        # the full bundle anyway); this button is the manual rebuild
+        # path.  Stays interactive in view mode by design — it mutates
+        # only in-memory state, never the on-disk run.
+        self._regen_btn = QPushButton("Regenerate Residual Arrays")
+        self._regen_btn.setToolTip(
+            "Re-run the model assessor on the loaded run's network + "
+            "dataset to rebuild the per-test array bundles needed for "
+            "this overlay.  Safe in read-only mode — writes only to a "
+            "tempdir and updates in-memory state, not the loaded run "
+            "folder."
+        )
+        self._regen_btn.clicked.connect(self._on_regenerate_clicked)
+        self._regen_btn.setEnabled(False)
+        lp.addWidget(self._regen_btn)
 
         splitter.addWidget(left_pane)
 
@@ -198,9 +218,11 @@ class ResidualOverlayPage(BaseWizardPage):
         the user something useful on arrival.
         """
         if not self.state.has_training_result():
+            self._update_regenerate_enabled()
             return
         assessment = self._resolve_assessment()
         if not assessment:
+            self._update_regenerate_enabled()
             return
         per_test = assessment.get("per_test", [])
         self._populate_table(per_test)
@@ -209,6 +231,7 @@ class ResidualOverlayPage(BaseWizardPage):
             # test.  setCurrentCell fires currentCellChanged with
             # (0, 0, -1, -1).
             self._table.setCurrentCell(0, 0)
+        self._update_regenerate_enabled()
 
     # ------------------------------------------------------------------
     # Population
@@ -402,7 +425,10 @@ class ResidualOverlayPage(BaseWizardPage):
         bundle = arrays_section.get(test_id)
         if bundle is None:
             self._plot.clear()
-            self._plot.set_title(f"Residual arrays not available for {test_id}")
+            self._plot.set_title(
+                f"Residual arrays not available for {test_id} — "
+                f"click 'Regenerate Residual Arrays' to rebuild"
+            )
             self._plot.refresh()
             return
 
@@ -584,3 +610,142 @@ class ResidualOverlayPage(BaseWizardPage):
         if self._plot:
             self._plot.clear()
         self._per_test_cache = []
+
+    # ------------------------------------------------------------------
+    # Regenerate residual arrays
+    # ------------------------------------------------------------------
+
+    def _update_regenerate_enabled(self) -> None:
+        """Enable the regenerate button only when there's work to do.
+
+        Disabled when no training result is loaded (nothing to assess)
+        or when the active assessment already carries ``per_test_arrays``
+        (the live training path; nothing to rebuild).  Enabled when the
+        Load action just dropped us into a run whose arrays are missing
+        — the common "loaded a saved run, want to see overlays" path.
+        """
+        if self._regen_btn is None:
+            return
+        if not self.state.has_training_result():
+            self._regen_btn.setEnabled(False)
+            return
+        if getattr(self.state, "dataset", None) is None:
+            self._regen_btn.setEnabled(False)
+            return
+        assessment = self._resolve_assessment()
+        has_arrays = bool(assessment and assessment.get("per_test_arrays"))
+        self._regen_btn.setEnabled(not has_arrays)
+
+    def _on_regenerate_clicked(self) -> None:
+        """Re-run :class:`ModelAssessor` on the loaded run and refresh.
+
+        Writes only to a tempdir so the loaded read-only run stays
+        untouched on disk; the assessor's per-test array bundles are
+        transplanted into the existing ``state.assessment`` dict
+        in-place (or into each ``sr.assessment`` for ensemble runs).
+        Ensemble runs also clear ``state.ensemble_assessment`` so the
+        next ``get_ensemble_assessment()`` call re-aggregates from the
+        freshly-arrayed per-seed assessments.
+
+        The whole pass runs on the GUI thread under a wait cursor —
+        ``ModelAssessor.assess`` is forward-pass-only under
+        ``torch.no_grad`` so it completes in seconds even for an
+        ensemble with multiple seeds + a dozen tests.
+        """
+        if not self.state.has_training_result():
+            self.show_warning("No Model", "No training result loaded to assess.")
+            return
+        if getattr(self.state, "dataset", None) is None:
+            self.show_warning(
+                "No Dataset",
+                "Dataset not available — cannot recompute per-test arrays.",
+            )
+            return
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            n_regenerated = self._regenerate_arrays()
+        except Exception as exc:
+            logger.error("Regenerate failed: %s", exc, exc_info=True)
+            QApplication.restoreOverrideCursor()
+            self.show_error(
+                "Regenerate Failed",
+                f"Could not rebuild per-test arrays: {exc}",
+                details=str(exc),
+            )
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        self.set_status(
+            f"Rebuilt residual arrays for {n_regenerated} "
+            f"{'seed' if n_regenerated == 1 else 'seeds'}."
+        )
+        # Re-render with the fresh arrays in place.
+        self._on_page_ready()
+
+    def _regenerate_arrays(self) -> int:
+        """Rebuild per_test_arrays for single-seed or every ensemble seed.
+
+        Returns the number of (network, jc_layer) pairs assessed —
+        ``1`` for single-seed, ``len(seed_results)`` for ensemble.
+        """
+        import tempfile
+        from pathlib import Path
+        from dynamat.models.JC_PINN.assessment import ModelAssessor
+
+        E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
+        device = "cpu"
+
+        with tempfile.TemporaryDirectory(prefix="dynamat_regen_") as td:
+            scratch = Path(td)
+            if self.state.is_ensemble():
+                seed_results = getattr(
+                    self.state.training_result, "seed_results", None,
+                ) or []
+                n = 0
+                for idx, sr in enumerate(seed_results):
+                    network = getattr(sr, "network", None)
+                    jc_layer = getattr(sr, "jc_layer", None)
+                    if network is None or jc_layer is None:
+                        logger.warning(
+                            "Seed %d missing network or jc_layer; skipping.", idx,
+                        )
+                        continue
+                    seed_scratch = scratch / f"seed_{idx:03d}"
+                    seed_scratch.mkdir(parents=True, exist_ok=True)
+                    result = ModelAssessor(
+                        network, jc_layer, self.state.dataset,
+                        seed_scratch, device, elastic_modulus=E_mpa,
+                    ).assess()
+                    if sr.assessment is None:
+                        sr.assessment = result
+                    else:
+                        sr.assessment["per_test_arrays"] = result.get(
+                            "per_test_arrays", {},
+                        )
+                    n += 1
+                # Invalidate the cross-seed aggregate so the next read
+                # rebuilds it with the new arrays.
+                self.state.ensemble_assessment = None
+                return n
+
+            # Single-seed
+            tr = self.state.training_result
+            network = getattr(tr, "network", None)
+            jc_layer = getattr(tr, "jc_layer", None)
+            if network is None or jc_layer is None:
+                raise ValueError(
+                    "Loaded training result has no network / jc_layer to assess.",
+                )
+            result = ModelAssessor(
+                network, jc_layer, self.state.dataset,
+                scratch, device, elastic_modulus=E_mpa,
+            ).assess()
+            if self.state.assessment is None:
+                self.state.assessment = result
+            else:
+                self.state.assessment["per_test_arrays"] = result.get(
+                    "per_test_arrays", {},
+                )
+            return 1
