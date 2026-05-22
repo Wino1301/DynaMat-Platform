@@ -570,11 +570,14 @@ class MainWindow(QMainWindow):
             try:
                 logger.info("Creating Calibration Wizard")
                 from .widgets.analysis.strength_model_calibration import CalibrationWizard
+                from ..ontology.query import CalibrationBrowseQueries
 
+                browse_queries = CalibrationBrowseQueries(self.ontology_manager)
                 wizard = CalibrationWizard(
                     self.ontology_manager,
                     main_window=self,
                     parent=None,
+                    query_fn=browse_queries.list_runs_for_material,
                 )
                 wizard.calibration_completed.connect(self._on_calibration_completed)
                 wizard.calibration_cancelled.connect(self._on_calibration_cancelled)

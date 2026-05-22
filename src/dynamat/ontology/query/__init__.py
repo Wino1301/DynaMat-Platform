@@ -21,8 +21,11 @@ Submodules
   to ``float``.
 - :mod:`.calibration_experiment_loader` — assemble JC-PINN-ready
   datasets from SHPB tests.
+- :mod:`.calibration_browse_queries` — discover past calibration
+  runs on disk for the Model Browser launcher.
 """
 
+from .calibration_browse_queries import CalibrationBrowseQueries
 from .calibration_experiment_loader import (
     CalibrationDataset,
     CalibrationExperimentLoader,
@@ -54,4 +57,6 @@ __all__ = [
     "TestData",
     "TestManifestEntry",
     "JCBounds",
+    # Calibration browse / discovery
+    "CalibrationBrowseQueries",
 ]
