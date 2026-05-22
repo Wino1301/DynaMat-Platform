@@ -10,9 +10,12 @@ without the wizard ever having opened the originating session.
 Single-seed vs ensemble dispatch is by which top-level activity TTL
 the run folder carries:
 
-- ``*_calibration_activity.ttl``  -> single-seed reconstruction.
-- ``*_ensemble_activity.ttl``     -> ensemble reconstruction (recurses
-  through the per-seed ``single_seed/<seed_run>/`` siblings under the
+- ``*_calibration_activity.ttl``  -> single-seed or ensemble.  The
+  writer emits this suffix for both run kinds; ensemble shape is
+  detected by parsing the graph and probing for an
+  :class:`dyn:EnsembleCalibrationActivity` subject — when present, the
+  loader recurses through the per-seed ``single_seed/<seed_run>/``
+  siblings under the
   same material root).
 
 Lives next to :mod:`calibration_state` so the factory entry-point on
@@ -134,30 +137,36 @@ def load_run_folder(
 def _locate_activity_ttl(run_dir: Path) -> tuple[Path, bool]:
     """Find the activity TTL in ``run_dir`` and return (path, is_ensemble).
 
-    Search order:
-
-    1. ``*_ensemble_activity.ttl`` -- ensemble shape.
-    2. ``*_calibration_activity.ttl`` -- single-seed shape.
+    Both single-seed and ensemble runs land their activity TTL as
+    ``*_calibration_activity.ttl`` — the ensemble runner writes
+    ``calibration_activity.ttl`` and the GUI finalize step prefix-renames
+    to ``<run_name>_calibration_activity.ttl``, same suffix as
+    single-seed.  Ensemble shape is determined by parsing the graph's
+    ``rdf:type`` rather than the filename: presence of an
+    :class:`dyn:EnsembleCalibrationActivity` subject promotes the run
+    to ensemble.
 
     Raises
     ------
     FileNotFoundError
-        When neither pattern matches.  The error message lists both
-        patterns + the directory contents so an on-disk repair can
+        When no ``*_calibration_activity.ttl`` is present.  The error
+        message lists the directory contents so an on-disk repair can
         proceed without further digging.
     """
-    ensemble_candidates = sorted(run_dir.glob("*_ensemble_activity.ttl"))
-    if ensemble_candidates:
-        return ensemble_candidates[0], True
-    single_candidates = sorted(run_dir.glob("*_calibration_activity.ttl"))
-    if single_candidates:
-        return single_candidates[0], False
-    contents = sorted(p.name for p in run_dir.iterdir())
-    raise FileNotFoundError(
-        f"No activity TTL found in {run_dir}; expected one of "
-        f"*_ensemble_activity.ttl or *_calibration_activity.ttl.  "
-        f"Directory contents: {contents}",
-    )
+    candidates = sorted(run_dir.glob("*_calibration_activity.ttl"))
+    if not candidates:
+        contents = sorted(p.name for p in run_dir.iterdir())
+        raise FileNotFoundError(
+            f"No activity TTL found in {run_dir}; expected "
+            f"*_calibration_activity.ttl.  "
+            f"Directory contents: {contents}",
+        )
+    activity_path = candidates[0]
+    probe = Graph()
+    probe.parse(str(activity_path), format="turtle")
+    ensemble_type = URIRef(f"{_DYN}EnsembleCalibrationActivity")
+    is_ensemble = any(probe.subjects(RDF.type, ensemble_type))
+    return activity_path, is_ensemble
 
 
 def _locate_parameter_card(run_dir: Path, is_ensemble: bool) -> Path:

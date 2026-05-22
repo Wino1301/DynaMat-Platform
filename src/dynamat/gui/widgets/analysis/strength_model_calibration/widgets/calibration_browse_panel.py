@@ -141,6 +141,15 @@ class CalibrationRunSummary:
     activity_uri : str
         Calibration-activity URI; same downstream consumer as
         ``card_uri``.
+    log_csv_path : Path or None
+        Pre-resolved epoch-metrics CSV for the thumbnail.  For
+        single-seed runs this is ``<run_dir>/logs/epoch_metrics.csv``
+        when present.  For ensemble runs the run folder has no
+        ``logs/`` of its own (each constituent seed carries its own
+        log under the sibling ``single_seed/`` tree); the browse query
+        resolves the median seed's log path so the thumbnail shows
+        the cohort's representative training trajectory.  ``None``
+        when no log can be located.
     """
 
     run_dir: Path
@@ -155,6 +164,7 @@ class CalibrationRunSummary:
     timestamp: str = ""
     card_uri: str = ""
     activity_uri: str = ""
+    log_csv_path: Path | None = None
 
 
 class _NumericTableItem(QTableWidgetItem):
@@ -277,9 +287,14 @@ class _LogThumbnail(QWidget):
     def _read_loss_curve(csv_path: Path) -> tuple[list[int], list[float]]:
         """Pull (epochs, loss-curve) out of a per-epoch metrics CSV.
 
-        Picks the first column matching ``loss`` / ``total_loss``
-        case-insensitively; falls back to the first numeric column
-        that is not named ``epoch``.  Non-numeric rows are skipped.
+        Picks the first column matching the JC-PINN trainer's total-loss
+        column (``L_total``), then JC_fit's ``loss`` / ``total_loss`` /
+        ``train_loss``.  Falls back to the first numeric column that is
+        not in the well-known non-loss column set (``epoch`` / ``phase``
+        / ``lr`` / ``converged``) — otherwise the JC-PINN log's first
+        non-epoch column is ``phase``, a 1→2→3 curriculum integer that
+        renders as a tiny rising staircase and tricks the eye into
+        thinking training diverged.  Non-numeric rows are skipped.
 
         Returns
         -------
@@ -297,13 +312,14 @@ class _LogThumbnail(QWidget):
             header_lc = [h.strip().lower() for h in header]
 
             loss_idx: int | None = None
-            for candidate in ("loss", "total_loss", "train_loss"):
+            for candidate in ("l_total", "loss", "total_loss", "train_loss"):
                 if candidate in header_lc:
                     loss_idx = header_lc.index(candidate)
                     break
             if loss_idx is None:
+                _NON_LOSS = {"epoch", "phase", "lr", "converged"}
                 for idx, name in enumerate(header_lc):
-                    if name != "epoch":
+                    if name not in _NON_LOSS:
                         loss_idx = idx
                         break
             if loss_idx is None:
@@ -658,8 +674,13 @@ class CalibrationBrowsePanel(QWidget):
 
     def _populate_detail(self, summary: CalibrationRunSummary) -> None:
         """Load TTL + epoch-log thumbnail for ``summary``."""
-        ttl_path = Path(summary.run_dir) / "parameter_card.ttl"
-        if ttl_path.is_file():
+        # Writer emits ``<run_name>_parameter_card.ttl`` (e.g.
+        # ``JCPINN_A356_005_parameter_card.ttl``); match by glob so
+        # the launcher stays agnostic to the run-name slug rule.
+        run_dir = Path(summary.run_dir)
+        ttl_matches = sorted(run_dir.glob("*_parameter_card.ttl"))
+        if ttl_matches:
+            ttl_path = ttl_matches[0]
             try:
                 self._ttl_preview.setPlainText(
                     ttl_path.read_text(encoding="utf-8")
@@ -671,12 +692,17 @@ class CalibrationBrowsePanel(QWidget):
                 )
         else:
             self._ttl_preview.setPlainText(
-                f"# parameter_card.ttl not found at {ttl_path}"
+                f"# *_parameter_card.ttl not found under {run_dir}"
             )
 
-        log_path = Path(summary.run_dir) / "logs" / "epoch_metrics.csv"
-        if log_path.is_file():
-            self._log_thumb.show_log(log_path)
+        log_path = summary.log_csv_path
+        if log_path is None:
+            # Back-compat path for callers that didn't populate the
+            # field (e.g. older tests / stubs).  Single-seed runs
+            # store the log under ``<run_dir>/logs/epoch_metrics.csv``.
+            log_path = Path(summary.run_dir) / "logs" / "epoch_metrics.csv"
+        if log_path is not None and Path(log_path).is_file():
+            self._log_thumb.show_log(Path(log_path))
         else:
             self._log_thumb.show_placeholder("No training log available.")
 

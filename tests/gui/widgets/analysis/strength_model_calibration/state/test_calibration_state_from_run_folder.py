@@ -560,7 +560,7 @@ def ensemble_run_folder(tmp_path):
         seed_activity_uris.append(f"{DYN_NS}{seed_name}_CalibActivity")
 
     _build_ensemble_activity_ttl(
-        ensemble_dir / f"{ensemble_run_name}_ensemble_activity.ttl",
+        ensemble_dir / f"{ensemble_run_name}_calibration_activity.ttl",
         run_name=ensemble_run_name, ensemble_size=3,
         seed_activities=seed_activity_uris,
     )

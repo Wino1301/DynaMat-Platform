@@ -266,7 +266,7 @@ class TestDetailPane:
 
     def test_ttl_loaded_when_present(self, qtbot, tmp_path):
         ttl = "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
-        (tmp_path / "parameter_card.ttl").write_text(ttl, encoding="utf-8")
+        (tmp_path / "RUN_parameter_card.ttl").write_text(ttl, encoding="utf-8")
         summary = CalibrationRunSummary(
             run_dir=tmp_path,
             run_name="r",

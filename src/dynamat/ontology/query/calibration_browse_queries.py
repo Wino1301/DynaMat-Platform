@@ -253,10 +253,13 @@ def _parse_run(
         CalibrationRunSummary,
     )
 
-    activity_pattern = (
-        "*_ensemble_activity.ttl" if is_ensemble else "*_calibration_activity.ttl"
-    )
-    activity_files = sorted(run_dir.glob(activity_pattern))
+    # Both single-seed and ensemble runs use ``*_calibration_activity.ttl``
+    # on disk — the ensemble runner emits ``calibration_activity.ttl``
+    # and the GUI finalize step prefix-renames to
+    # ``<run_name>_calibration_activity.ttl``.  Dispatch is by the
+    # parent directory (``single_seed/`` vs ``ensemble/``), not the
+    # filename suffix.
+    activity_files = sorted(run_dir.glob("*_calibration_activity.ttl"))
     card_files = sorted(run_dir.glob("*_parameter_card.ttl"))
     if not activity_files or not card_files:
         return None
@@ -332,8 +335,11 @@ def _parse_run(
 
     if is_ensemble:
         mean_ccc = _ensemble_cohort_ccc(card_graph, card_uri, run_dir)
+        log_csv_path = _ensemble_median_seed_log(card_graph, card_uri, run_dir)
     else:
         mean_ccc = _read_dqv_metric(card_graph, card_uri, DYN.CCCMetric)
+        candidate_log = run_dir / "logs" / "epoch_metrics.csv"
+        log_csv_path = candidate_log if candidate_log.is_file() else None
 
     return CalibrationRunSummary(
         run_dir=run_dir,
@@ -348,6 +354,7 @@ def _parse_run(
         timestamp=timestamp,
         card_uri=str(card_uri),
         activity_uri=str(activity_uri) if activity_uri is not None else "",
+        log_csv_path=log_csv_path,
     )
 
 
@@ -434,6 +441,56 @@ def _ensemble_cohort_ccc(
     if len(ccc_values) % 2 == 1:
         return ccc_values[mid]
     return 0.5 * (ccc_values[mid - 1] + ccc_values[mid])
+
+
+def _ensemble_median_seed_log(
+    card_graph: Graph,
+    card_uri: URIRef,
+    ensemble_run_dir: Path,
+) -> Path | None:
+    """Resolve the median seed's epoch-metrics CSV for an ensemble run.
+
+    Ensemble run folders do not carry a ``logs/`` directory of their
+    own — each constituent seed writes its log under the sibling
+    ``single_seed/<seed_run>/logs/epoch_metrics.csv``.  This walks
+    ``prov:hadMember`` on the ensemble card to recover the seed-card
+    URIs, locates each seed-card TTL by URI-local-name match under
+    the sibling ``single_seed/`` tree, sorts the resolved seed-run
+    directories, and returns the median element's
+    ``logs/epoch_metrics.csv`` — the cohort's representative
+    training trajectory.  Returns ``None`` when no seed directory
+    resolves or none carries the expected log file.
+    """
+    seed_local_names: set[str] = set()
+    for obj in card_graph.objects(card_uri, PROV.hadMember):
+        if isinstance(obj, URIRef):
+            seed_local_names.add(NamespaceManager.extract_local_name(str(obj)))
+    if not seed_local_names:
+        return None
+
+    single_seed_root = ensemble_run_dir.parent.parent / "single_seed"
+    if not single_seed_root.is_dir():
+        return None
+
+    seed_run_dirs: list[Path] = []
+    for seed_card_ttl in single_seed_root.glob("*/*_parameter_card.ttl"):
+        try:
+            g = Graph().parse(seed_card_ttl, format="turtle")
+        except Exception as exc:
+            logger.debug("Skip seed card %s: %s", seed_card_ttl, exc)
+            continue
+        seed_card_uri = _first_subject_of_type(g, DYN.JCParameterCard)
+        if seed_card_uri is None:
+            continue
+        if NamespaceManager.extract_local_name(str(seed_card_uri)) in seed_local_names:
+            seed_run_dirs.append(seed_card_ttl.parent)
+    if not seed_run_dirs:
+        return None
+
+    seed_run_dirs.sort()
+    median_seed_dir = seed_run_dirs[len(seed_run_dirs) // 2]
+    candidate = median_seed_dir / "logs" / "epoch_metrics.csv"
+    return candidate if candidate.is_file() else None
 
 
 def _first_subject_of_type(graph: Graph, type_uri: URIRef) -> URIRef | None:

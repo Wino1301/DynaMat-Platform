@@ -409,9 +409,10 @@ class CalibrationState:
         The Model Browser Load action consumes this factory: pick a
         previous run folder on disk, and the wizard's Pages 4-11
         render against the past run.  Single-seed and ensemble runs
-        are both supported — dispatch is by which top-level activity
-        TTL is present (``calibration_activity.ttl`` vs
-        ``ensemble_activity.ttl``).
+        are both supported — both kinds land their activity TTL as
+        ``*_calibration_activity.ttl``; ensemble shape is detected by
+        parsing the graph and probing for an
+        :class:`dyn:EnsembleCalibrationActivity` subject.
 
         Reconstructed fields:
 
@@ -496,11 +497,11 @@ class CalibrationState:
         Parameters
         ----------
         run_dir : pathlib.Path or str
-            Calibration run folder.  Must contain either a
-            ``*_calibration_activity.ttl`` (single-seed) or
-            ``*_ensemble_activity.ttl`` (ensemble).  The file's
-            location (single-seed shape vs ensemble shape) is
-            inferred from which TTL is present.
+            Calibration run folder.  Must contain a
+            ``*_calibration_activity.ttl`` (the suffix the writer uses
+            for both single-seed and ensemble shapes).  Ensemble shape
+            is detected by parsing the graph and probing for an
+            :class:`dyn:EnsembleCalibrationActivity` subject.
         ontology_manager : OntologyManager
             Used to resolve URIs, read material labels, and feed
             :class:`CalibrationExperimentLoader`.
