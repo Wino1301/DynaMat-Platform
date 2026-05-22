@@ -315,11 +315,62 @@ class CalibrationLauncherPage(BaseWizardPage):
         wizard.next()
 
     def _on_fork_clicked(self) -> None:
-        self.set_status("Fork action — not yet wired (Wave 3.5)")
-        logger.info(
-            "CalibrationLauncherPage: Fork action (skeleton); selected=%s",
-            getattr(self._selected_summary, "run_dir", None),
+        """Derive a new calibration from the selected run.
+
+        Loads the parent's state via
+        :meth:`CalibrationState.from_run_folder` to pre-populate Pages
+        1-3 (material + DQV gates + calibration config +
+        hyperparameters), clears the past run's training outputs so
+        the new session re-trains from scratch, records the parent's
+        card URI for the eventual ``prov:wasDerivedFrom`` triple on
+        the new card (emitted by the Export writer), and advances to
+        :data:`PAGE_DQV_SETUP` in editable mode.
+        """
+        if self._selected_summary is None:
+            return
+        wizard = self.wizard()
+        if wizard is None:
+            return
+        try:
+            new_state = CalibrationState.from_run_folder(
+                self._selected_summary.run_dir, self.ontology_manager,
+            )
+        except Exception as e:
+            logger.error("Fork failed for %s: %s", self._selected_summary.run_dir, e)
+            self.show_error(
+                "Fork failed",
+                f"Could not load parent run: {e}",
+                details=str(self._selected_summary.run_dir),
+            )
+            return
+        # Clear the parent's training outputs — Fork pre-populates
+        # config only.  Pages 4-11 will re-render once the user
+        # re-trains on Page 3.
+        new_state.training_result = None
+        new_state.assessment = None
+        new_state.uncertainty = None
+        new_state.forward_predictions = None
+        new_state.ensemble_assessment = None
+        new_state.output_dir = None
+        new_state.exported_file_path = None
+        new_state.selected_model_id = None
+        new_state.workflow_mode = "fork"
+        new_state.parent_card_uri = self._selected_summary.card_uri
+        new_state.parent_activity_uri = self._selected_summary.activity_uri
+        wizard.state = new_state
+        self.state = wizard.state
+        wizard._propagate_state_to_pages()
+        wizard._apply_view_mode_all_pages(False)
+        self._next_target_id = PAGE_DQV_SETUP
+        self.set_status(
+            f"Forking from {self._selected_summary.run_name}…",
         )
+        logger.info(
+            "CalibrationLauncherPage: Fork %s (parent_card=%s) → PAGE_DQV_SETUP",
+            self._selected_summary.run_dir,
+            self._selected_summary.card_uri,
+        )
+        wizard.next()
 
     def _on_continue_clicked(self) -> None:
         self.set_status("Continue Training action — not yet wired (Wave 3.6)")

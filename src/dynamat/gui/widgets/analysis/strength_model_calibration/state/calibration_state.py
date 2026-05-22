@@ -195,6 +195,30 @@ class CalibrationState:
     # don't recompute the cross-seed aggregation per page visit.
     ensemble_assessment: "EnsembleAssessmentResult | None" = None
 
+    # ── Workflow mode (set by the launcher's action buttons) ──
+    #
+    # ``workflow_mode`` records which launcher action seeded the
+    # current state, which the Export writer reads to decide whether
+    # to emit ``prov:wasDerivedFrom`` (fork + continue) and
+    # ``prov:wasInformedBy`` (continue only) on the new card / activity.
+    # ``parent_card_uri`` and ``parent_activity_uri`` are the URIs of
+    # the parent run's parameter card and calibration activity,
+    # populated from the selected ``CalibrationRunSummary`` at
+    # action-click time.  Both stay ``None`` for the ``"new"`` mode.
+    #
+    # Allowed ``workflow_mode`` values:
+    # - ``"new"`` — fresh calibration (default, also the New action's
+    #   target).  No prov triples emitted.
+    # - ``"fork"`` — derived from an existing run via the Fork action.
+    #   ``prov:wasDerivedFrom <parent_card_uri>`` on the new card.
+    # - ``"continue"`` — warm-started continuation via the Continue
+    #   Training action.  ``prov:wasDerivedFrom <parent_card_uri>`` on
+    #   the new card AND ``prov:wasInformedBy <parent_activity_uri>``
+    #   on the new activity.
+    workflow_mode: str = "new"
+    parent_card_uri: str | None = None
+    parent_activity_uri: str | None = None
+
     def get_config_value(self, property_name: str) -> Any:
         """Read a value from the :class:`dyn:CalibrationConfig` form body.
 

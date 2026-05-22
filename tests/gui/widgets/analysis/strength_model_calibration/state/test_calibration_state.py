@@ -93,6 +93,12 @@ class TestConstructionDefaults:
         assert s.forward_predictions is None
         assert s.exported_file_path is None
 
+    def test_workflow_mode_defaults_to_new(self):
+        s = CalibrationState()
+        assert s.workflow_mode == "new"
+        assert s.parent_card_uri is None
+        assert s.parent_activity_uri is None
+
 
 # ============================================================================
 # get_config_value

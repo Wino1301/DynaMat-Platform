@@ -688,6 +688,36 @@ class TestWriteParameterCard:
         assert list(g.objects(card_uri, DYN.hasMAT224Table)) == []
 
 
+class TestWriteParameterCardParentLink:
+
+    def test_parent_card_uri_emits_was_derived_from(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "TestCard_Fork",
+            "material_uri": "dyn:A356",
+            "parent_card_uri": "dyn:TestCard_Parent",
+        }
+        writer.write_parameter_card(data, out)
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        card = DYN["TestCard_Fork"]
+        parents = list(g.objects(card, PROV.wasDerivedFrom))
+        assert len(parents) == 1
+        assert str(parents[0]) == str(DYN["TestCard_Parent"])
+
+    def test_no_parent_card_uri_no_was_derived_from(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {"card_id": "TestCard_Fresh", "material_uri": "dyn:A356"}
+        writer.write_parameter_card(data, out)
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        assert list(g.objects(DYN["TestCard_Fresh"], PROV.wasDerivedFrom)) == []
+
+
 # ============================================================================
 # write_activity — end-to-end (no training_config to stay torch-free)
 # ============================================================================
@@ -817,3 +847,36 @@ class TestWriteActivity:
         act = DYN["TestActivity_8"]
         bounds = list(g.objects(act, DYN.usedJCBounds))[0]
         assert str(bounds).endswith("Bounds_A356_L2")
+
+
+class TestWriteActivityParentLink:
+
+    def test_parent_activity_uri_emits_was_informed_by(self, writer, tmp_path):
+        out = tmp_path / "activity.ttl"
+        data = {
+            "activity_id": "TestActivity_Continue",
+            "method": "JCPINN",
+            "parent_activity_uri": "dyn:TestActivity_Parent",
+        }
+        writer.write_activity(data, out)
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        act = DYN["TestActivity_Continue"]
+        parents = list(g.objects(act, PROV.wasInformedBy))
+        assert len(parents) == 1
+        assert str(parents[0]) == str(DYN["TestActivity_Parent"])
+
+    def test_no_parent_activity_uri_no_was_informed_by(self, writer, tmp_path):
+        out = tmp_path / "activity.ttl"
+        data = {
+            "activity_id": "TestActivity_Fresh",
+            "method": "JCPINN",
+        }
+        writer.write_activity(data, out)
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        PROV = writer._ns.PROV
+        assert list(g.objects(DYN["TestActivity_Fresh"], PROV.wasInformedBy)) == []

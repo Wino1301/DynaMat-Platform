@@ -294,6 +294,15 @@ class CalibrationTTLWriter:
         if "card_uri" in data:
             g.add((activity_uri, PROV.generated, self._uri(data["card_uri"])))
 
+        # PROV-O: wasInformedBy — populated by the wizard's launcher
+        # Continue Training action so the warm-start activity links to
+        # the parent run's activity (the "this session continues that
+        # session" provenance).  Stays absent for fresh starts and Fork
+        # (Fork uses prov:wasDerivedFrom on the card instead).
+        parent_activity_uri = data.get("parent_activity_uri")
+        if parent_activity_uri:
+            g.add((activity_uri, PROV.wasInformedBy, self._uri(parent_activity_uri)))
+
         # Bounds
         if "bounds_uri" in data:
             g.add((activity_uri, DYN.usedJCBounds, self._uri(data["bounds_uri"])))
@@ -377,6 +386,13 @@ class CalibrationTTLWriter:
         # PROV-O: wasGeneratedBy link back to activity
         if "activity_uri" in data:
             g.add((card_uri, PROV.wasGeneratedBy, self._uri(data["activity_uri"])))
+
+        # PROV-O: wasDerivedFrom — populated by the wizard's launcher
+        # Fork and Continue Training actions so the new card links back
+        # to the parent run's card.  Stays absent for fresh starts.
+        parent_card_uri = data.get("parent_card_uri")
+        if parent_card_uri:
+            g.add((card_uri, PROV.wasDerivedFrom, self._uri(parent_card_uri)))
 
         # JC parameters as QuantityValue BNodes with uncertainty
         jc_params = data.get("jc_params", {})

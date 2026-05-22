@@ -153,15 +153,7 @@ class TestValidatePage:
         assert page.validatePage() is True
 
 
-class TestForkContinueSkeletonBodies:
-
-    def test_fork_action_logs_selection(self, page, caplog):
-        page._setup_ui()
-        page._on_run_selected(_make_summary("forktest"))
-        import logging
-        with caplog.at_level(logging.INFO):
-            page._on_fork_clicked()
-        assert any("forktest" in r.message for r in caplog.records)
+class TestContinueSkeletonBody:
 
     def test_continue_action_logs_selection(self, page, caplog):
         page._setup_ui()
@@ -332,3 +324,90 @@ class TestNextIdOverride:
         assert page.nextId() == PAGE_DQV_SETUP
         page._next_target_id = PAGE_EVALUATION
         assert page.nextId() == PAGE_EVALUATION
+
+
+class TestForkAction:
+
+    def test_requires_selection(self, page_with_stub_wizard):
+        page, stub = page_with_stub_wizard
+        page._on_fork_clicked()
+        assert stub.next_calls == 0
+
+    def test_marks_workflow_mode_fork(self, page_with_stub_wizard, monkeypatch):
+        page, stub = page_with_stub_wizard
+        summary = _make_summary("parent_run")
+        page._on_run_selected(summary)
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: CalibrationState()),
+        )
+        page._on_fork_clicked()
+        assert stub.state.workflow_mode == "fork"
+
+    def test_sets_parent_uris_from_summary(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        page, stub = page_with_stub_wizard
+        summary = _make_summary("parent_run")
+        page._on_run_selected(summary)
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: CalibrationState()),
+        )
+        page._on_fork_clicked()
+        assert stub.state.parent_card_uri == summary.card_uri
+        assert stub.state.parent_activity_uri == summary.activity_uri
+
+    def test_clears_parent_training_outputs(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        page, stub = page_with_stub_wizard
+        page._on_run_selected(_make_summary())
+
+        loaded = CalibrationState()
+        loaded.training_result = object()
+        loaded.assessment = {"summary": {}}
+        loaded.uncertainty = {"covariance_matrix": [[1]]}
+        loaded.forward_predictions = {1000: object()}
+
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: loaded),
+        )
+        page._on_fork_clicked()
+        assert stub.state.training_result is None
+        assert stub.state.assessment is None
+        assert stub.state.uncertainty is None
+        assert stub.state.forward_predictions is None
+
+    def test_fork_navigates_to_dqv_setup_in_edit_mode(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            PAGE_DQV_SETUP,
+        )
+        page, stub = page_with_stub_wizard
+        page._on_run_selected(_make_summary())
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: CalibrationState()),
+        )
+        page._on_fork_clicked()
+        assert page._next_target_id == PAGE_DQV_SETUP
+        assert stub.view_mode_calls == [False]
+        assert stub.next_calls == 1
+
+    def test_fork_from_run_folder_failure_aborts(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        page, stub = page_with_stub_wizard
+        page._on_run_selected(_make_summary())
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: (_ for _ in ()).throw(
+                FileNotFoundError("synthetic"),
+            )),
+        )
+        monkeypatch.setattr(page, "show_error", lambda *a, **kw: None)
+        page._on_fork_clicked()
+        assert stub.next_calls == 0

@@ -636,6 +636,11 @@ def _build_activity_data(
     }
     if state.training_config is not None:
         activity_data["training_config"] = state.training_config
+    # Parent activity URI for prov:wasInformedBy — populated by the
+    # launcher's Continue Training action; ``None`` for fresh starts
+    # and Fork (Fork uses prov:wasDerivedFrom on the card instead).
+    if state.workflow_mode == "continue" and state.parent_activity_uri:
+        activity_data["parent_activity_uri"] = state.parent_activity_uri
     return activity_data
 
 
@@ -663,7 +668,7 @@ def _build_card_data(
         or _derive_dqv_metrics(assessment.get("summary") or {})
     )
 
-    return {
+    card_data: dict[str, Any] = {
         "card_id": card_id,
         "material_uri": state.material_uri or "",
         "activity_uri": f"dyn:{activity_id}",
@@ -676,6 +681,12 @@ def _build_card_data(
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
         "mat224_tables": _build_mat224_tables(state, card_id),
     }
+    # Parent card URI for prov:wasDerivedFrom — populated by the
+    # launcher's Fork and Continue Training actions.  Stays absent
+    # for fresh starts.
+    if state.workflow_mode in ("fork", "continue") and state.parent_card_uri:
+        card_data["parent_card_uri"] = state.parent_card_uri
+    return card_data
 
 
 def _build_json_data(
