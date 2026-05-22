@@ -104,6 +104,12 @@ gui:hasSelectorRole rdf:type owl:AnnotationProperty ;
                     rdfs:label "Selector Role"@en ;
                     rdfs:range xsd:string .
 
+###  https://dynamat.utep.edu/ontology/gui#requiresProvenance
+gui:requiresProvenance rdf:type owl:AnnotationProperty ;
+                       rdfs:comment "Marks a qudt:QuantityValue property whose form input should capture provenance (dc:source category, dc:bibliographicCitation, dc:contributor, dc:created). Triggers ProvenancedQuantityValueWidget dispatch in the widget factory. Currently used on catalog classes (Material, StrainGauge); experimental/derived values acquire provenance automatically through wizard flows rather than form annotation."@en ;
+                       rdfs:label "Requires Provenance"@en ;
+                       rdfs:range xsd:boolean .
+
 #################################################################
 #    3. Measurement Annotations - Units and Quantities
 #################################################################

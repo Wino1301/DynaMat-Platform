@@ -20,6 +20,8 @@ Ontology Terms
   this annotation are filtered out of forms)
 - ``gui:hasDisplayOrder`` / ``gui:hasGroupOrder`` — widget ordering
 - ``gui:isReadOnly`` — renders the widget as read-only
+- ``gui:requiresProvenance`` — routes the widget factory to the
+  ProvenancedQuantityValueWidget for catalog-class measurements
 - ``gui:hasDefaultValue`` — initial widget value
 - ``gui:hasSelectorRole`` — column / detail / filter role in selector dialogs
 - ``dyn:isRequired`` / ``dyn:hasMinValue`` / ``dyn:hasMaxValue`` /
@@ -395,6 +397,7 @@ class GUISchemaBuilder:
         query = f"""
         SELECT DISTINCT ?property ?propertyName ?label ?displayName ?description
                         ?formGroup ?range ?displayOrder ?groupOrder ?required ?isReadOnly
+                        ?requiresProvenance
                         ?defaultUnit ?quantityKind ?minValue ?maxValue ?widgetType ?defaultValue WHERE {{
             {{
                 ?property rdfs:domain {class_ref} .
@@ -415,6 +418,7 @@ class GUISchemaBuilder:
             OPTIONAL {{ ?property gui:hasDisplayOrder ?displayOrder . }}
             OPTIONAL {{ ?property dyn:isRequired ?required . }}
             OPTIONAL {{ ?property gui:isReadOnly ?isReadOnly . }}
+            OPTIONAL {{ ?property gui:requiresProvenance ?requiresProvenance . }}
 
             # Measurement properties
             OPTIONAL {{ ?property dyn:hasUnit ?defaultUnit . }}
@@ -465,6 +469,7 @@ class GUISchemaBuilder:
                 is_functional=self._is_functional_property(result['property']),
                 is_required=bool(result.get('required', False)),
                 is_read_only=bool(result.get('isReadOnly', False)),
+                requires_provenance=bool(result.get('requiresProvenance', False)),
                 valid_values=self._get_valid_values_for_property(result['property']),
                 default_unit=result.get('defaultUnit'),
                 quantity_kind=result.get('quantityKind'),

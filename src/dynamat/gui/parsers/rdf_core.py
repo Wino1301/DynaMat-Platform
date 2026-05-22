@@ -27,8 +27,9 @@ Ontology Terms
 - ``dqv:QualityCertificate``, ``oa:hasTarget``, ``oa:hasBody``,
   ``oa:motivatedBy`` — annotation pattern built by
   :func:`create_quality_certificate`.
-- ``dce:source``, ``prov:wasGeneratedBy`` — provenance predicates
-  optionally attached to QV blank nodes.
+- ``dc:source``, ``prov:wasGeneratedBy`` — provenance predicates
+  optionally attached to QV blank nodes.  ``dc:`` here is DCMI Terms
+  (``http://purl.org/dc/terms/``), not DC Elements 1.1.
 
 Related Modules
 ---------------
@@ -108,6 +109,12 @@ _FALLBACK_NS: dict[str, Namespace] = {
     'unit': Namespace("http://qudt.org/vocab/unit/"),
     'qkdv': Namespace("http://qudt.org/vocab/quantitykind/"),
     'prov': Namespace("http://www.w3.org/ns/prov#"),
+    # DCMI Terms — matches the platform `dc` binding (NamespaceManager
+    # binds dc -> http://purl.org/dc/terms/) and the @prefix dc: line at
+    # the top of every catalog TTL.  DC Elements 1.1 ('dce') is retained
+    # below for any legacy caller, but the platform's own provenance
+    # triples (dc:source on QV BNodes) live under DC Terms.
+    'dc': Namespace("http://purl.org/dc/terms/"),
     'dce': Namespace("http://purl.org/dc/elements/1.1/"),
     'dqv': Namespace("http://www.w3.org/ns/dqv#"),
     'oa': Namespace("http://www.w3.org/ns/oa#"),
@@ -504,7 +511,13 @@ def create_quantity_value(
                 )
 
     qudt = _ns('qudt', ns_manager)
-    dce = _ns('dce', ns_manager)
+    # DCMI Terms (http://purl.org/dc/terms/) — the platform's `dc` binding
+    # and the prefix declared at the top of every catalog TTL file.  Was
+    # historically resolved to `dce` (DC Elements 1.1) here, which is a
+    # different namespace; the readers looked under DC Terms (via the
+    # @prefix dc: directive in the source TTL) and silently dropped the
+    # provenance triples.  See architecture_individual_manager_v2.md.
+    dc = _ns('dc', ns_manager)
     prov = _ns('prov', ns_manager)
 
     bnode = BNode()
@@ -524,7 +537,7 @@ def create_quantity_value(
 
     source = value_dict.get('source')
     if source:
-        graph.add((bnode, dce.source,
+        graph.add((bnode, dc.source,
                    Literal(str(source), datatype=XSD.string)))
 
     activity = value_dict.get('activity')
@@ -868,27 +881,39 @@ def build_validation_graph(
     data_graph: Graph, ontology_graph: Graph | None = None,
 ) -> Graph:
     """
-    Copy *data_graph* and inject ``rdf:type`` triples for every referenced URI.
+    Copy *data_graph* and inline every triple about each referenced URI.
 
-    SHACL validation needs the target shapes to know the type of each
-    instance referenced in *data_graph*.  This helper copies the data
-    graph and, for every URIRef appearing as an object, adds every
-    ``rdf:type`` triple the ontology declares for that URI.  The input
-    *data_graph* is **not** mutated.
+    SHACL validation needs the target shapes to know both the type and
+    the property triples of every individual referenced in *data_graph*.
+    This helper copies the data graph and, for every ``URIRef`` appearing
+    as an object, adds every triple the ontology declares with that URI
+    as its subject (``rdf:type`` + every property the catalog stamped
+    on the individual).  The input *data_graph* is **not** mutated.
+
+    The full-property inlining (added 2026-05-22) is what makes a
+    ``sh:targetClass`` shape pass on referenced catalog individuals.
+    Previously this function only injected ``rdf:type``, which was
+    enough to satisfy ``sh:class`` checks but not enough for
+    ``sh:targetClass`` traversal — pyshacl saw the typed node, applied
+    the shape's ``sh:minCount`` constraints, and reported false
+    positives because the catalog properties were absent from the
+    validation graph (e.g., ``PhaseDescriptionShape`` complaining that
+    a referenced ``PhaseDescription_*`` individual had no
+    ``hasPhase1Material`` triple).
 
     Parameters
     ----------
     data_graph : rdflib.Graph
         Graph containing the instance triples to validate.
     ontology_graph : rdflib.Graph, optional
-        Ontology graph to pull ``rdf:type`` declarations from.  When
-        ``None`` the original *data_graph* is returned unchanged.
+        Ontology graph to pull triples from.  When ``None`` the original
+        *data_graph* is returned unchanged.
 
     Returns
     -------
     rdflib.Graph
-        A fresh graph containing the union of *data_graph* and the
-        injected type triples.
+        A fresh graph containing the union of *data_graph* and every
+        triple about each referenced URI.
     """
     if ontology_graph is None:
         return data_graph
@@ -897,10 +922,12 @@ def build_validation_graph(
     for triple in data_graph:
         val_graph.add(triple)
 
+    seen_subjects: set = set()
     for _s, _p, o in data_graph:
-        if isinstance(o, URIRef):
-            for _, _, type_uri in ontology_graph.triples((o, RDF.type, None)):
-                val_graph.add((o, RDF.type, type_uri))
+        if isinstance(o, URIRef) and o not in seen_subjects:
+            seen_subjects.add(o)
+            for triple in ontology_graph.triples((o, None, None)):
+                val_graph.add(triple)
 
     return val_graph
 

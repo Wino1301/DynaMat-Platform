@@ -152,6 +152,13 @@ class PropertyMetadata:
         ``gui:hasGroupOrder`` — ordering of the group the property sits in.
     is_read_only : bool
         ``True`` if ``gui:isReadOnly`` is asserted.
+    requires_provenance : bool
+        ``True`` if ``gui:requiresProvenance`` is asserted.  Dispatches
+        the widget factory to :class:`ProvenancedQuantityValueWidget`
+        instead of the plain :class:`QuantityValueWidget`.  Used on
+        catalog-class measurement properties (Material, StrainGauge,
+        future PhaseDescriptor) where the user authors values and must
+        record source / citation / contributor up-front.
     quantity_kind : str or None
         ``qudt:hasQuantityKind`` URI for measurement properties.
     compatible_units : list of UnitInfo or None
@@ -185,6 +192,7 @@ class PropertyMetadata:
     pattern: str | None = None
     group_order: int | None = None
     is_read_only: bool = False
+    requires_provenance: bool = False
 
     # Unit-related fields
     quantity_kind: str | None = None

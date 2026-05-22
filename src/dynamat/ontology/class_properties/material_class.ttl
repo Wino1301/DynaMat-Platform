@@ -24,12 +24,14 @@
 #################################################################
 
 dyn:hasElasticModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Elastic Modulus"@en ;
     gui:hasDisplayName "Elastic Modulus" ;
     gui:hasFormGroup "ElasticProperties" ;
     gui:hasDisplayOrder 1 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:comment "Young's modulus of elasticity"@en .
 
@@ -40,29 +42,35 @@ dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Poisson's Ratio" ;
     gui:hasFormGroup "ElasticProperties" ;
     gui:hasDisplayOrder 2 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Poisson's ratio"@en .
 
 dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Yield Strength"@en ;
     gui:hasDisplayName "Yield Strength" ;
     gui:hasFormGroup "JohnsonCookParameters" ;
     gui:hasDisplayOrder 1 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:comment "Yield strength (Johnson-Cook A parameter)"@en .
 
 dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Hardening Constant"@en ;
     gui:hasDisplayName "Hardening Constant" ;
     gui:hasFormGroup "JohnsonCookParameters" ;
     gui:hasDisplayOrder 2 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:comment "Hardening constant (Johnson-Cook B parameter)"@en .
 
 dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
@@ -70,9 +78,11 @@ dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Hardening Exponent" ;
     gui:hasFormGroup "JohnsonCookParameters" ;
     gui:hasDisplayOrder 3 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Hardening exponent (Johnson-Cook n parameter)"@en .
 
 dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
@@ -80,9 +90,11 @@ dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty
     gui:hasDisplayName "Strain Rate Coefficient" ;
     gui:hasFormGroup "JohnsonCookParameters" ;
     gui:hasDisplayOrder 4 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Strain rate coefficient (Johnson-Cook C parameter)"@en .
 
 dyn:hasThermalSofteningCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
@@ -90,9 +102,11 @@ dyn:hasThermalSofteningCoefficient rdf:type owl:ObjectProperty, owl:FunctionalPr
     gui:hasDisplayName "Thermal Softening Coefficient" ;
     gui:hasFormGroup "JohnsonCookParameters" ;
     gui:hasDisplayOrder 5 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Thermal softening coefficient (Johnson-Cook m parameter)"@en .
 
 dyn:hasTaylorQuinneyCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
@@ -100,6 +114,7 @@ dyn:hasTaylorQuinneyCoefficient rdf:type owl:ObjectProperty, owl:FunctionalPrope
     gui:hasDisplayName "Taylor-Quinney Coefficient (β)" ;
     gui:hasFormGroup "ThermalProperties" ;
     gui:hasDisplayOrder 4 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Fraction of plastic work converted to heat (typically 0.9 for metals)"@en .
 
 #################################################################
@@ -193,22 +208,26 @@ dyn:hasDescription rdfs:domain dyn:Material .
 #################################################################
 
 dyn:hasDensity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Density ;
     rdfs:label "Density"@en ;
     gui:hasDisplayName "Density" ;
     gui:hasFormGroup "PhysicalProperties" ;
     gui:hasDisplayOrder 1 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:GM-PER-CentiM3" ;
     rdfs:comment "Material density"@en .
 
 dyn:hasMeltingPoint rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:MeltingPoint ;
     rdfs:label "Melting Point"@en ;
     gui:hasDisplayName "Melting Point (°C)" ;
     gui:hasFormGroup "ThermalProperties" ;
     gui:hasDisplayOrder 1 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:DEG_C" ;
     rdfs:comment "Melting temperature of the material"@en .
 
@@ -220,16 +239,19 @@ dyn:hasThermalConductivity rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Thermal Conductivity (W/m·K)" ;
     gui:hasFormGroup "ThermalProperties" ;
     gui:hasDisplayOrder 2 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:W-PER-M-K" ;
     rdfs:comment "Thermal conductivity coefficient"@en .
 
 dyn:hasSpecificHeat rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:SpecificHeatCapacity ;
     rdfs:label "Specific Heat"@en ;
     gui:hasDisplayName "Specific Heat (J/kg·K)" ;
     gui:hasFormGroup "ThermalProperties" ;
     gui:hasDisplayOrder 3 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:J-PER-KiloGM-K" ;
     rdfs:comment "Specific heat capacity"@en .
 
@@ -241,6 +263,7 @@ dyn:hasWaveSpeed rdf:type owl:ObjectProperty ;
     gui:hasDisplayName "Elastic Wave Speed (m/s)" ;
     gui:hasFormGroup "MechanicalProperties" ;
     gui:hasDisplayOrder 4 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:M-PER-SEC" ;
     rdfs:comment "Elastic wave propagation speed in material, calculated as C_bar = sqrt(E/ρ). Critical for SHPB bar characterization and pulse timing calculations."@en .
 

@@ -77,9 +77,13 @@ if TYPE_CHECKING:
 # Fixed external namespaces used only for blank-node decoding.
 # These are independent of NamespaceManager because the index graph
 # can be built without a fully-initialised OntologyManager.
+# DC here is DCMI Terms (http://purl.org/dc/terms/), matching the
+# platform's `dc` prefix binding and the @prefix dc: line at the top of
+# every catalog TTL.  Previously bound to DC Elements 1.1, which silently
+# dropped dc:source triples on every read.
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
-DC = Namespace("http://purl.org/dc/elements/1.1/")
+DC = Namespace("http://purl.org/dc/terms/")
 
 logger = logging.getLogger(__name__)
 

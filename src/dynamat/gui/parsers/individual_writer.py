@@ -71,15 +71,19 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from rdflib import Graph, BNode, Literal, URIRef
-from rdflib.namespace import RDF, OWL, DC
+from rdflib.namespace import RDF, OWL
 
 from rdflib.namespace import Namespace
 
-# QUDT + PROV namespaces — bound here for the QV BNode reader.  Local
-# binding avoids importing from rdflib.namespace where these aren't
-# pre-defined.
+# QUDT + PROV + DC Terms namespaces — bound here for the QV BNode reader.
+# Local binding avoids importing from rdflib.namespace where these aren't
+# pre-defined.  ``_DC`` is DCMI Terms (``http://purl.org/dc/terms/``),
+# matching the platform's `dc` prefix binding and the @prefix dc: line at
+# the top of every catalog TTL — NOT rdflib's `DC` import which resolves
+# to the legacy DC Elements 1.1 namespace.
 _QUDT = Namespace("http://qudt.org/schema/qudt/")
 _PROV = Namespace("http://www.w3.org/ns/prov#")
+_DC = Namespace("http://purl.org/dc/terms/")
 
 from . import rdf_core
 from ...ontology import OntologyManager
@@ -308,7 +312,7 @@ class IndividualWriter:
             if isinstance(obj, Literal):
                 result['uncertainty'] = float(obj.toPython())
             break
-        for obj in graph.objects(bnode, DC.source):
+        for obj in graph.objects(bnode, _DC.source):
             result['source'] = str(obj)
             break
         for obj in graph.objects(bnode, _PROV.wasGeneratedBy):

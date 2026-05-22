@@ -33,6 +33,7 @@ dyn:hasGaugeFactor rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Mechanical" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Strain gauge sensitivity coefficient (dimensionless). Manufacturer tolerance (typically +/-0.3%) should be recorded as qudt:standardUncertainty on the QuantityValue blank node."@en .
 
 
@@ -47,6 +48,7 @@ dyn:hasGaugeResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Mechanical" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Nominal resistance of strain gauge"@en .
 
 
@@ -61,6 +63,7 @@ dyn:hasCalibrationVoltage rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Calibration" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Voltage used for strain gauge shunt calibration"@en .
 
 
@@ -75,6 +78,7 @@ dyn:hasCalibrationResistance rdf:type owl:ObjectProperty, owl:FunctionalProperty
     gui:hasFormGroup "Calibration" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 2 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Resistance of shunt calibration resistor"@en .
 
 
@@ -89,6 +93,7 @@ dyn:hasDistanceFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     gui:hasFormGroup "Mechanical" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
+    gui:requiresProvenance true ;
     rdfs:comment "Distance from strain gauge to specimen interface on the bar"@en .
 
 
