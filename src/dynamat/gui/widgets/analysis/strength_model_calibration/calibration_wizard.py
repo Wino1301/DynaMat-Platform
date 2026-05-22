@@ -203,9 +203,11 @@ class CalibrationWizard(QWizard):
         )
         self.setPage(PAGE_MODEL_BROWSER, self.model_browser_page)
 
-        # Page ID 7 (formerly SurfacesPage) consolidated into Page 6
-        # (Residual Overlay) — both surfaced the same observed/NN/JC
-        # data from parallel CSVs.  See constants.PAGE_OOD_SURFACES
+        # Page ID 8 (formerly SurfacesPage at 7 pre-launcher) is
+        # intentionally vacant — the in-distribution trajectory-
+        # predictions surfaces page was consolidated into
+        # PAGE_RESIDUAL_OVERLAY (both surfaced the same observed/NN/JC
+        # data from parallel CSVs).  See constants.PAGE_OOD_SURFACES
         # comment for the stable-IDs convention.
         self.ood_surfaces_page = OODSurfacesPage(
             self.state, self.ontology_manager, self.qudt_manager, self,

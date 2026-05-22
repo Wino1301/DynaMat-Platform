@@ -217,24 +217,27 @@ class TestPageIdConstants:
         }
         assert len(ids) == 11
 
-    def test_id_7_not_used(self):
-        # 7 was PAGE_SURFACES before the trajectory-predictions page
-        # got folded into Page 6 (Residual Overlay).  Kept vacant so
-        # downstream integer constants stay stable.
+    def test_id_8_not_used(self):
+        # 8 was PAGE_SURFACES before the launcher insertion shifted
+        # every ID by +1; the trajectory-predictions page itself was
+        # consolidated into PAGE_RESIDUAL_OVERLAY (=6 post-shift, =5
+        # pre-shift).  Kept vacant so downstream integers stay stable.
         ids = {
             PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
             PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
             PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
             PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
         }
-        assert 7 not in ids
+        assert 8 not in ids
 
-    def test_ids_span_zero_through_eleven(self):
-        # The contract: contiguous 0..11 except for the 7 hole.
+    def test_ids_span_one_through_twelve(self):
+        # Post-launcher contract: contiguous 1..12 except for the 8
+        # hole (PAGE_LAUNCHER itself sits at 0, tested separately in
+        # test_constants.py::test_launcher_is_page_zero).
         ids = sorted([
             PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
             PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
             PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
             PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
         ])
-        assert ids == [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+        assert ids == [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]

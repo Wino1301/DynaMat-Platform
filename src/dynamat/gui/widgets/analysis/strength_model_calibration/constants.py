@@ -3,7 +3,7 @@
 Role
 ----
 Single source of truth for the ``dyn:`` URIs the wizard threads
-through every page, plus the four page-id integers QWizard uses to
+through every page, plus the page-id integers QWizard uses to
 register and navigate between pages.
 
 Ontology Terms
@@ -32,6 +32,7 @@ Public API
 - :data:`MATERIAL_URI`
 - :data:`METHOD_PINN`
 - :data:`METHOD_SIMPLIFIED_FIT`
+- :data:`PAGE_LAUNCHER`
 - :data:`PAGE_DQV_SETUP`
 - :data:`PAGE_DATASET_EXPLORATION`
 - :data:`PAGE_TRAINING_CONFIG`
@@ -63,24 +64,31 @@ MATERIAL_URI = f"{DYN_NS}Material"
 METHOD_PINN = f"{DYN_NS}JCPINN"
 METHOD_SIMPLIFIED_FIT = f"{DYN_NS}SimplifiedFit"
 
-# Page IDs.  The wizard is expanding past its original 4 pages into a
-# longer evaluation workflow that mirrors
-# ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``; new page IDs append
-# rather than reshuffle to keep the integer values stable for any
-# external consumer that hardcoded them.
-PAGE_DQV_SETUP = 0
-PAGE_DATASET_EXPLORATION = 1
-PAGE_TRAINING_CONFIG = 2
-PAGE_EVALUATION = 3
-PAGE_MODEL_ASSESSOR = 4
-PAGE_RESIDUAL_OVERLAY = 5
-PAGE_MODEL_BROWSER = 6
-# Page ID 7 (formerly PAGE_SURFACES) is intentionally vacant —
-# the in-distribution trajectory-predictions page was consolidated
-# into Page 6 (Residual Overlay) since both surfaced the same
-# observed/NN/JC data.  Downstream IDs preserved so external
-# consumers that hardcoded them keep working.
-PAGE_OOD_SURFACES = 8
-PAGE_FORWARD_PREDICTIONS = 9
-PAGE_FORWARD_VALIDATION = 10
-PAGE_EXPORT = 11
+# Page IDs.  Page 0 is the Model Browser launcher (CalibrationLauncherPage)
+# that offers four workflows — New, Load (Read-Only), Fork, Continue
+# Training — for picking between a fresh calibration and reopening one
+# of the prior runs on disk.  When the wizard is constructed without
+# ``initial_run_dir`` it starts on PAGE_LAUNCHER; with an ``initial_run_dir``
+# it auto-selects the matching row and advances directly to
+# PAGE_MODEL_ASSESSOR in view-only mode.
+#
+# The 2026-05-22 launcher insertion shifted every downstream ID by +1.
+# Page 7 stays vacant (formerly PAGE_SURFACES, consolidated into Page 6
+# Residual Overlay); the vacant slot moved from old-7 to new-8.
+PAGE_LAUNCHER = 0
+PAGE_DQV_SETUP = 1
+PAGE_DATASET_EXPLORATION = 2
+PAGE_TRAINING_CONFIG = 3
+PAGE_EVALUATION = 4
+PAGE_MODEL_ASSESSOR = 5
+PAGE_RESIDUAL_OVERLAY = 6
+PAGE_MODEL_BROWSER = 7
+# Page ID 8 (formerly PAGE_SURFACES at 7 pre-launcher) is intentionally
+# vacant — the in-distribution trajectory-predictions page was
+# consolidated into PAGE_RESIDUAL_OVERLAY since both surfaced the same
+# observed/NN/JC data.  Downstream IDs continue past the gap so they
+# match the user-facing page numbering.
+PAGE_OOD_SURFACES = 9
+PAGE_FORWARD_PREDICTIONS = 10
+PAGE_FORWARD_VALIDATION = 11
+PAGE_EXPORT = 12

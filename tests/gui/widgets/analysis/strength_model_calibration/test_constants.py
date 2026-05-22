@@ -11,8 +11,9 @@ Validates that:
 - Method individual URIs ``METHOD_PINN`` and
   ``METHOD_SIMPLIFIED_FIT`` resolve to the documented
   ``dyn:JCPINN`` / ``dyn:SimplifiedFit`` URIs.
-- Page-id constants are stable integers 0..11 in the documented
-  workflow order (no gaps, no overlaps).
+- Page-id constants follow the post-launcher numbering 0..12 with
+  ``PAGE_LAUNCHER = 0`` and a vacant 8 (formerly PAGE_SURFACES at 7
+  pre-launcher; the gap shifted +1 along with everything else).
 """
 
 from __future__ import annotations
@@ -61,11 +62,8 @@ class TestUris:
 class TestPageIds:
 
     def test_page_ids_are_integers(self):
-        # PAGE_SURFACES (=7) intentionally absent — the SurfacesPage
-        # was consolidated into Page 6 (Residual Overlay).  The
-        # integer 7 is left vacant in constants.py to keep downstream
-        # IDs stable for external consumers.
         for name in (
+            "PAGE_LAUNCHER",
             "PAGE_DQV_SETUP", "PAGE_DATASET_EXPLORATION", "PAGE_TRAINING_CONFIG",
             "PAGE_EVALUATION", "PAGE_MODEL_ASSESSOR", "PAGE_RESIDUAL_OVERLAY",
             "PAGE_MODEL_BROWSER", "PAGE_OOD_SURFACES",
@@ -74,21 +72,24 @@ class TestPageIds:
             assert isinstance(getattr(C, name), int)
 
     def test_workflow_order(self):
-        # The wizard's documented page order — pinned because external
-        # consumers may have hardcoded these integers.  Eleven IDs after
-        # the SurfacesPage consolidation, with a vacant 7 between
-        # MODEL_BROWSER (6) and OOD_SURFACES (8).
+        # Twelve IDs after the 2026-05-22 launcher insertion: PAGE_LAUNCHER
+        # at 0, every old ID shifted by +1, vacant 8 (formerly PAGE_SURFACES
+        # at 7 pre-launcher).
         ordered = [
+            C.PAGE_LAUNCHER,
             C.PAGE_DQV_SETUP, C.PAGE_DATASET_EXPLORATION, C.PAGE_TRAINING_CONFIG,
             C.PAGE_EVALUATION, C.PAGE_MODEL_ASSESSOR, C.PAGE_RESIDUAL_OVERLAY,
             C.PAGE_MODEL_BROWSER, C.PAGE_OOD_SURFACES,
             C.PAGE_FORWARD_PREDICTIONS, C.PAGE_FORWARD_VALIDATION, C.PAGE_EXPORT,
         ]
-        # Vacant 7 → sequence is 0..6, 8..11 (skip 7).
-        assert ordered == [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+        assert ordered == [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
+
+    def test_launcher_is_page_zero(self):
+        assert C.PAGE_LAUNCHER == 0
 
     def test_no_duplicate_page_ids(self):
         ids = [
+            C.PAGE_LAUNCHER,
             C.PAGE_DQV_SETUP, C.PAGE_DATASET_EXPLORATION, C.PAGE_TRAINING_CONFIG,
             C.PAGE_EVALUATION, C.PAGE_MODEL_ASSESSOR, C.PAGE_RESIDUAL_OVERLAY,
             C.PAGE_MODEL_BROWSER, C.PAGE_OOD_SURFACES,

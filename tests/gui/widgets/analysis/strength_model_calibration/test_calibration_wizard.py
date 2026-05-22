@@ -155,12 +155,14 @@ class TestConstruction:
 
 class TestPageRegistration:
 
-    def test_eleven_pages_registered_with_id_7_vacant(self, wizard):
-        # Page ID 7 (formerly PAGE_SURFACES) is intentionally vacant
-        # per constants.py — the in-distribution trajectory-predictions
-        # page was consolidated into Page 6 (Residual Overlay) in
-        # commit 0fb43e5.  Downstream IDs preserved to keep external
-        # consumers that hardcoded them working.
+    def test_eleven_pages_registered_with_id_8_vacant(self, wizard):
+        # Page ID 8 (formerly PAGE_SURFACES at 7 pre-launcher) is
+        # intentionally vacant per constants.py — the trajectory-
+        # predictions page was consolidated into PAGE_RESIDUAL_OVERLAY.
+        # The launcher insertion (Wave 3.1) shifted every ID +1 so the
+        # vacant slot moved from 7 to 8.  PAGE_LAUNCHER (=0) is added
+        # to the wizard by Wave 3.2; until then the wizard still has
+        # 11 pages registered.
         ids = sorted(wizard.pageIds())
         assert ids == [
             PAGE_DQV_SETUP,
@@ -175,7 +177,7 @@ class TestPageRegistration:
             PAGE_FORWARD_VALIDATION,
             PAGE_EXPORT,
         ]
-        assert 7 not in ids
+        assert 8 not in ids
 
     def test_documented_page_id_mapping(self, wizard):
         # Eleven IDs after the SurfacesPage consolidation (former
