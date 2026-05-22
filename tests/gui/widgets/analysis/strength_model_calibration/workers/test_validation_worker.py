@@ -205,11 +205,10 @@ class TestRunHappyPath:
             try:
                 with qtbot.waitSignal(w.finished_ok, timeout=5000):
                     w.run()
-                assert len(received_progress) == 3
-                # completed counts must be strictly increasing; total fixed at 3
-                for idx, (completed, total) in enumerate(received_progress, start=1):
-                    assert completed == idx
-                    assert total == 3
+                # Merged validation emits start (0/N) and end (N/N) only —
+                # per-file progress isn't meaningful when all files are
+                # validated in one pyshacl pass.
+                assert received_progress == [(0, 3), (3, 3)]
             finally:
                 if w.isRunning():
                     w.quit()

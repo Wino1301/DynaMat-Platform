@@ -105,105 +105,140 @@ class ValidationWorker(QThread):
         destination: Path,
         ontology_manager: Any,
     ) -> dict[Path, Any]:
-        """Run per-file SHACL validation with cross-reference closure.
+        """Merge every staged TTL into one graph, validate once, attribute back.
 
-        Mirrors :meth:`ExportPage._run_shacl_validation` so the logic
-        lives in one place; the Export page calls this via the worker
-        instead of calling the method directly on the GUI thread.
+        Earlier per-file validation with type-only cross-reference
+        augmentation produced phantom-target violations on ensemble
+        exports: the type index injected ``rdf:type`` stubs for
+        cross-file references (e.g. ``dyn:_seed_1_CalibCard`` referenced
+        from the ensemble activity), which made the placeholder URIs
+        into SHACL targets without their actual property triples —
+        every ``sh:minCount 1`` check on those types then fired,
+        producing hundreds of spurious violations and pushing a 3-seed
+        export from ~3 minutes to 30 minutes.
 
-        Parameters
-        ----------
-        destination : Path
-            The staged export directory populated by
-            :func:`prepare_calibration_artefacts`.
-        ontology_manager : OntologyManager
-            Loaded ontology manager; passed through to
-            :func:`get_cached_contract`.
+        Merging all staged TTLs into one graph fixes both correctness
+        (cross-references resolve to fully-populated subjects) and
+        speed (one pyshacl pass amortises shape-graph build over all
+        files).  Local profiling: 8-file export validates in ~1.1 s
+        on the merged graph; it's also the only path that gives a
+        correct verdict on ensemble cross-references at all.
 
-        Returns
-        -------
-        dict[Path, Any]
-            Per-file :class:`ValidationResult` objects.  Empty when no
-            TTL files are found.
+        Per-file attribution is done by lookup: each file's URI
+        subjects + BNodes are captured at parse time, then violations
+        whose focus_node matches a file's subject set are attributed
+        there.  Unattributable violations (catalog individuals from
+        the ontology graph) are dropped — the
+        :meth:`InputContract.validate_graph` ``scope_to_data`` filter
+        already drops most of those, but the safety net catches the
+        rest.
         """
+        from rdflib import BNode, URIRef
+
         from dynamat.gui.core import ValidationIssue, ValidationResult
         from dynamat.gui.core.form_validator import ValidationSeverity
-        from dynamat.gui.widgets.analysis.strength_model_calibration.pages.export_page import (
-            _augment_with_cross_refs,
-            _build_type_index,
-        )
 
         t_parse = time.perf_counter()
-        per_file_graphs: dict[Path, Graph] = {}
+        per_file_subjects: dict[Path, set[URIRef]] = {}
+        per_file_bnodes: dict[Path, set[str]] = {}
+        merged = Graph()
+        file_order: list[Path] = []
+
         for ttl in sorted(destination.rglob("*.ttl")):
             try:
                 g = Graph()
                 g.parse(str(ttl), format="turtle")
-                per_file_graphs[ttl] = g
             except Exception as e:
                 logger.warning("Could not parse %s: %s", ttl, e)
+                continue
+            per_file_subjects[ttl] = {
+                s for s in g.subjects() if isinstance(s, URIRef)
+            }
+            # BNodes captured as strings so focus_node string compares
+            # work without ambiguity (pyshacl returns focus_node as str).
+            per_file_bnodes[ttl] = (
+                {str(s) for s in g.subjects() if isinstance(s, BNode)}
+                | {str(o) for o in g.objects() if isinstance(o, BNode)}
+            )
+            merged += g
+            file_order.append(ttl)
         logger.info(
-            "ValidationWorker: parsed %d TTL files in %.2fs",
-            len(per_file_graphs), time.perf_counter() - t_parse,
+            "ValidationWorker: parsed + merged %d files in %.2fs (%d triples)",
+            len(file_order), time.perf_counter() - t_parse, len(merged),
         )
 
-        if not per_file_graphs:
+        if not file_order:
             return {}
 
-        t_idx = time.perf_counter()
-        type_index = _build_type_index(per_file_graphs)
         contract = get_cached_contract(ontology_manager)
+        # Emit a start-of-pass progress so the status bar updates
+        # before the blocking validate call.  Per-file progress isn't
+        # meaningful with merged validation, so we only signal
+        # start (0/N) and end (N/N).
+        self.progress.emit(0, len(file_order))
+
+        t_val = time.perf_counter()
+        report = contract.validate_graph(merged)
         logger.info(
-            "ValidationWorker: built type index + contract in %.2fs",
-            time.perf_counter() - t_idx,
+            "ValidationWorker: validate_graph (merged) in %.2fs "
+            "(%d violations, %d warnings, %d infos)",
+            time.perf_counter() - t_val,
+            len(report.errors), len(report.warnings), len(report.infos),
         )
-        total = len(per_file_graphs)
 
-        results: dict[Path, Any] = {}
-        for completed, (path, file_graph) in enumerate(per_file_graphs.items(), start=1):
-            t_file = time.perf_counter()
-            augmented = _augment_with_cross_refs(file_graph, type_index)
-            t_aug = time.perf_counter() - t_file
+        results: dict[Path, ValidationResult] = {
+            p: ValidationResult(
+                conforms=True, violations=[], warnings=[], infos=[],
+            )
+            for p in file_order
+        }
+
+        def attribute(focus_str: str) -> Path | None:
+            """Find which file owns ``focus_str`` as a subject."""
+            if not focus_str:
+                return None
             try:
-                t_val = time.perf_counter()
-                report = contract.validate_graph(augmented)
-                t_val = time.perf_counter() - t_val
-            except Exception as e:
-                logger.warning(
-                    "SHACL validation crashed on %s: %s", path.name, e,
-                )
-                results[path] = ValidationResult(
-                    conforms=True, violations=[], warnings=[], infos=[],
-                )
-                self.progress.emit(completed, total)
+                focus_uri = URIRef(focus_str)
+            except Exception:
+                focus_uri = None
+            for p in file_order:
+                if focus_uri is not None and focus_uri in per_file_subjects[p]:
+                    return p
+                if focus_str in per_file_bnodes[p]:
+                    return p
+            return None
+
+        def _as_issue(v, severity):
+            return ValidationIssue(
+                severity=severity,
+                message=v.message,
+                focus_node=v.focus_node or None,
+                result_path=v.path,
+                source_shape=v.source_shape,
+            )
+
+        for v in report.errors:
+            owner = attribute(v.focus_node)
+            if owner is None:
                 continue
-            logger.info(
-                "ValidationWorker: %s — augment %.2fs, validate %.2fs "
-                "(%d triples, %d violations)",
-                path.name, t_aug, t_val, len(augmented), len(report.errors),
+            results[owner].violations.append(
+                _as_issue(v, ValidationSeverity.VIOLATION),
+            )
+            results[owner].conforms = False
+        for v in report.warnings:
+            owner = attribute(v.focus_node)
+            if owner is None:
+                continue
+            results[owner].warnings.append(
+                _as_issue(v, ValidationSeverity.WARNING),
+            )
+        for v in report.infos:
+            owner = attribute(v.focus_node)
+            if owner is None:
+                continue
+            results[owner].infos.append(
+                _as_issue(v, ValidationSeverity.INFO),
             )
 
-            def _as_issue(v, severity):
-                return ValidationIssue(
-                    severity=severity,
-                    message=v.message,
-                    focus_node=v.focus_node or None,
-                    result_path=v.path,
-                    source_shape=v.source_shape,
-                )
-
-            results[path] = ValidationResult(
-                conforms=report.conforms,
-                violations=[
-                    _as_issue(v, ValidationSeverity.VIOLATION) for v in report.errors
-                ],
-                warnings=[
-                    _as_issue(v, ValidationSeverity.WARNING) for v in report.warnings
-                ],
-                infos=[
-                    _as_issue(v, ValidationSeverity.INFO) for v in report.infos
-                ],
-            )
-            self.progress.emit(completed, total)
-
+        self.progress.emit(len(file_order), len(file_order))
         return results
