@@ -475,17 +475,26 @@ class CalibrationLauncherPage(BaseWizardPage):
         non-aggregable views).  Returns ``None`` when no checkpoint
         is found at any of the expected locations.
         """
-        direct = summary.run_dir / "checkpoint_final.pt"
-        if direct.exists():
+        from ..state._run_folder_loader import resolve_run_artefact
+        direct = resolve_run_artefact(summary.run_dir, "checkpoint_final.pt")
+        if direct is not None:
             return direct
         if summary.is_ensemble:
-            single_seed_root = summary.run_dir / "single_seed"
-            if single_seed_root.exists():
+            # Ensemble runs themselves have no checkpoint; fall back to
+            # the median constituent seed under the sibling
+            # ``single_seed/`` tree.  Note the layout: the ensemble
+            # ``run_dir`` is ``<material>/ensemble/<run_name>/`` and
+            # the seeds live in ``<material>/single_seed/<seed_run>/``
+            # — so the lookup root is two levels up + ``single_seed``.
+            single_seed_root = summary.run_dir.parent.parent / "single_seed"
+            if single_seed_root.is_dir():
                 seed_dirs = sorted(p for p in single_seed_root.iterdir() if p.is_dir())
                 if seed_dirs:
                     median_idx = max(0, len(seed_dirs) // 2)
-                    candidate = seed_dirs[median_idx] / "checkpoint_final.pt"
-                    if candidate.exists():
+                    candidate = resolve_run_artefact(
+                        seed_dirs[median_idx], "checkpoint_final.pt",
+                    )
+                    if candidate is not None:
                         return candidate
         return None
 

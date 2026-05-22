@@ -434,12 +434,13 @@ class ModelBrowserPage(BaseWizardPage):
         E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
 
         rendered = 0
+        from ..state._run_folder_loader import resolve_run_artefact
         for label, filename in CHECKPOINT_STAGES:
             plot = self._plots.get(filename)
             if plot is None:
                 continue
-            ckpt_path = artefact_dir / filename
-            if not ckpt_path.exists():
+            ckpt_path = resolve_run_artefact(Path(artefact_dir), filename)
+            if ckpt_path is None:
                 plot.clear()
                 plot.set_title(f"{label} — not found")
                 plot.refresh()

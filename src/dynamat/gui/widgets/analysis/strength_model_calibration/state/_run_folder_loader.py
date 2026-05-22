@@ -823,8 +823,8 @@ def _reconstruct_training_result(run_dir, training_config, method_uri, json_data
     """Rebuild TrainingResult (PINN) or return None (SimplifiedFit)."""
     if method_uri == METHOD_SIMPLIFIED_FIT:
         return None
-    checkpoint_path = run_dir / "checkpoint_final.pt"
-    if not checkpoint_path.exists():
+    checkpoint_path = resolve_run_artefact(run_dir, "checkpoint_final.pt")
+    if checkpoint_path is None:
         raise FileNotFoundError(
             f"PINN run {run_dir} missing checkpoint_final.pt -- cannot "
             "reconstruct TrainingResult."
@@ -934,16 +934,36 @@ def _reconstruct_uncertainty(json_data):
 
 def _locate_training_card_json(run_dir):
     """Find the training card JSON in run_dir."""
-    for candidate in (
-        run_dir / f"{run_dir.name}_training_card.json",
-        run_dir / "training_card.json",
-    ):
-        if candidate.exists():
-            return candidate
-    matches = sorted(run_dir.glob("*training_card.json"))
-    if matches:
-        return matches[0]
-    return None
+    return resolve_run_artefact(run_dir, "training_card.json")
+
+
+def resolve_run_artefact(run_dir: Path, basename: str) -> Path | None:
+    """Locate a top-level run-artefact file by base name.
+
+    The GUI finalize step prefix-renames every top-level file in a
+    finalized run to ``<run_name>_<basename>`` (e.g.
+    ``JCPINN_A356_001_checkpoint_final.pt``); freshly trained runs
+    that have not yet been promoted to the user-facing destination
+    still carry the bare ``<basename>`` form (e.g. the test fixtures,
+    and a tempdir mid-training).  Both forms should resolve.
+
+    Search order: ``<run_dir>/<run_dir.name>_<basename>`` first, then
+    ``<run_dir>/<basename>``, then a ``*<basename>`` glob as a last
+    resort.  Returns the first hit, or ``None`` when nothing matches.
+
+    Public (no leading underscore) so consumers in the ``pages/``
+    package can share the resolution rule — currently
+    :class:`CalibrationLauncherPage._resolve_parent_checkpoint` and
+    :class:`ModelBrowserPage._render_progression`.
+    """
+    prefixed = run_dir / f"{run_dir.name}_{basename}"
+    if prefixed.is_file():
+        return prefixed
+    bare = run_dir / basename
+    if bare.is_file():
+        return bare
+    matches = sorted(run_dir.glob(f"*{basename}"))
+    return matches[0] if matches else None
 
 
 def _read_json(path):

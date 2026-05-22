@@ -279,16 +279,24 @@ class TestResolveParentCheckpoint:
         assert CalibrationLauncherPage._resolve_parent_checkpoint(summary) == ckpt
 
     def test_ensemble_median_seed_fallback(self, tmp_path):
-        single_seed = tmp_path / "single_seed"
+        # Mirror the real on-disk layout: the ensemble run_dir lives at
+        # ``<material>/ensemble/<run_name>/`` and the constituent seeds
+        # live at ``<material>/single_seed/<seed_run>/`` — siblings two
+        # levels up from the ensemble run, not nested inside it.
+        material_root = tmp_path / "A356"
+        ensemble_run = material_root / "ensemble" / "ens_001"
+        ensemble_run.mkdir(parents=True)
+        single_seed = material_root / "single_seed"
         single_seed.mkdir()
         for i in range(5):
             seed_dir = single_seed / f"seed{i:03d}"
             seed_dir.mkdir()
             (seed_dir / "checkpoint_final.pt").write_bytes(b"stub")
         summary = CalibrationRunSummary(
-            run_dir=tmp_path, run_name="ens", method="JCPINN", is_ensemble=True,
-            n_seeds=5, jc_params={}, mean_ccc=None, n_tests=0,
-            is_active=False, timestamp="", card_uri="", activity_uri="",
+            run_dir=ensemble_run, run_name="ens_001", method="JCPINN",
+            is_ensemble=True, n_seeds=5, jc_params={}, mean_ccc=None,
+            n_tests=0, is_active=False, timestamp="", card_uri="",
+            activity_uri="",
         )
         result = CalibrationLauncherPage._resolve_parent_checkpoint(summary)
         # Median index = 5 // 2 = 2 -> seed002
