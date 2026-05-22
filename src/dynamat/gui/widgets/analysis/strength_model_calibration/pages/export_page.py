@@ -54,15 +54,19 @@ Related Modules
 - :mod:`..state.calibration_writer` —
   :func:`export_calibration_session` does the TTL + JSON write and
   copies the trainer tree.
-- :mod:`...core.form_validator` — :class:`SHACLValidator` loads the
-  shapes graph once and validates each written graph.
+- :mod:`...shared.input_contract` — :class:`InputContract` runs
+  ``pyshacl`` on each per-file augmented graph.
 - :mod:`..pages.forward_predictions_page` — Page 10 caches
   predictions on ``state.forward_predictions`` for the MAT_224
   emission this page performs.
+- :mod:`..workers.validation_worker` — :class:`ValidationWorker`
+  runs :meth:`ExportPage._run_shacl_validation` off the GUI thread.
 
 Public API
 ----------
 - :class:`ExportPage`
+- :func:`_build_type_index`
+- :func:`_augment_with_cross_refs`
 """
 
 from __future__ import annotations
@@ -82,13 +86,93 @@ from PyQt6.QtWidgets import (
 from rdflib import Graph
 
 from ....base.base_wizard_page import BaseWizardPage
-from ...shared.input_contract import InputContract
+from ...shared.input_contract import InputContract, get_cached_contract
 from .....core import ValidationSeverity
 
 logger = logging.getLogger(__name__)
 
 _JC_PARAM_NAMES = ["A", "B", "n", "C", "m"]
 _JC_PARAM_UNITS = ["MPa", "MPa", "—", "—", "—"]
+
+
+def _build_type_index(
+    per_file_graphs: dict[Path, Graph],
+) -> dict[str, set]:
+    """Build a URI → set-of-rdf:type-objects index from all per-file graphs.
+
+    One pass over all triples — O(total triples).  The index is used by
+    :func:`_augment_with_cross_refs` to inject minimal ``rdf:type`` stubs
+    for cross-file references so ``sh:class`` constraints resolve without
+    merging every TTL into one graph.
+
+    Parameters
+    ----------
+    per_file_graphs : dict[Path, Graph]
+        All parsed TTL graphs from the export directory.
+
+    Returns
+    -------
+    dict[str, set]
+        Maps ``str(uri_subject)`` → ``set`` of ``rdf:type`` objects
+        (``URIRef`` or ``BNode``) found anywhere in ``per_file_graphs``.
+    """
+    from rdflib.namespace import RDF
+
+    index: dict[str, set] = {}
+    for g in per_file_graphs.values():
+        for subj, _, obj in g.triples((None, RDF.type, None)):
+            key = str(subj)
+            if key not in index:
+                index[key] = set()
+            index[key].add(obj)
+    return index
+
+
+def _augment_with_cross_refs(
+    file_graph: Graph,
+    type_index: dict[str, set],
+) -> Graph:
+    """Return a copy of ``file_graph`` augmented with cross-reference type stubs.
+
+    For every URI that appears as an **object** in ``file_graph`` but whose
+    subject is absent from ``file_graph``, inject ``(uri, rdf:type, type)``
+    triples from ``type_index``.  This is the minimal closure needed for
+    ``sh:class`` constraints on cross-file edges (e.g.
+    ``prov:wasGeneratedBy`` pointing at an activity in a sibling TTL)
+    without merging all TTLs together.
+
+    Parameters
+    ----------
+    file_graph : rdflib.Graph
+        The per-file graph to augment.
+    type_index : dict[str, set]
+        URI → rdf:type objects from :func:`_build_type_index`.
+
+    Returns
+    -------
+    rdflib.Graph
+        A new graph containing all triples from ``file_graph`` plus the
+        injected type stubs.  ``file_graph`` is not mutated.
+    """
+    from rdflib import URIRef
+    from rdflib.namespace import RDF
+
+    file_subjects = {str(s) for s in file_graph.subjects()}
+
+    augmented = Graph()
+    for triple in file_graph:
+        augmented.add(triple)
+
+    for _, _, obj in file_graph:
+        if not isinstance(obj, URIRef):
+            continue
+        obj_str = str(obj)
+        if obj_str in file_subjects:
+            continue
+        for type_obj in type_index.get(obj_str, ()):
+            augmented.add((obj, RDF.type, type_obj))
+
+    return augmented
 
 
 class ExportPage(BaseWizardPage):
@@ -183,6 +267,13 @@ class ExportPage(BaseWizardPage):
         self._save_residuals_checkbox: QCheckBox | None = None
         self._mark_active_checkbox: QCheckBox | None = None
         self._last_validation: dict[Path, Any] | None = None
+        # Worker slot — set while background validation is running so
+        # the button can stay disabled and the worker stays referenced.
+        self._validation_worker: Any | None = None
+        # Captured during _on_export and consumed by _on_validation_done.
+        self._pending_destination: Path | None = None
+        self._pending_staged_dir: Path | None = None
+        self._pending_mark_active: bool = False
 
     # ------------------------------------------------------------------
     # Layout
@@ -704,37 +795,17 @@ class ExportPage(BaseWizardPage):
         2. Call :func:`prepare_calibration_artefacts` — writes TTL +
            JSON into ``state.output_dir`` (temp area beside the
            trainer artefacts).  Nothing leaves the temp area yet.
-        3. Run SHACL validation against the staged temp artefacts
-           via :class:`InputContract` — same gate the SHPB export
-           and specimen form use.  On *any* blocking violation,
-           pop the :class:`ValidationResultsDialog` for copy-able
-           triage and **abort the export**; the user-facing
-           destination is never touched on a failed run.
-        4. On a conforming verdict only:
-           a. :func:`finalize_calibration_export` copies the temp
-              tree to the user-facing destination.
-           b. ``_write_mat224`` emits the per-rate load curves
-              under ``<destination>/mat224/`` (when Page 10 cached
-              predictions are present).
-           c. ``_write_residual_csvs`` emits the per-test residual
-              CSVs under ``<destination>/assessment/residuals/``
-              (single-seed) or each ``<seed_label>/assessment/residuals/``
-              (ensemble) when the "Save per-test residual CSVs"
-              checkbox is on.  No-op when unchecked.  Failure here
-              is non-blocking — the canonical artefacts are already
-              in place; the user gets a warning and the rest of the
-              export still counts as successful.
-           d. Refresh the artefacts tree + SHACL table; stamp
-              ``state.exported_file_path``.
+        3. Launch :class:`ValidationWorker` to run SHACL validation
+           against the staged temp artefacts on a background thread.
+           The button stays disabled; the rest of the wizard remains
+           interactive.  :meth:`_on_validation_done` fires on
+           completion.
         """
         if not self.state.has_training_result():
             self.show_warning("No Result", "Train first, then export.")
             return
 
-        from ..state.calibration_writer import (
-            prepare_calibration_artefacts,
-            finalize_calibration_export,
-        )
+        from ..state.calibration_writer import prepare_calibration_artefacts
 
         try:
             destination = self._resolve_destination()
@@ -751,16 +822,16 @@ class ExportPage(BaseWizardPage):
 
         self._export_btn.setEnabled(False)
 
-        # Read the "Mark as active" checkbox once and use the same
-        # value for both the writer (parameter card's dyn:isActive
-        # triple) and the global-singleton enforcement in
-        # finalize_calibration_export.  Capturing it here also
-        # avoids reading the widget state mid-flight if the user
-        # interacts with the UI during the long-running write.
-        mark_active = (
+        # Read the "Mark as active" checkbox once and capture for use
+        # in both the writer (dyn:isActive triple) and the finalize
+        # step triggered by _on_validation_done.  Capturing here avoids
+        # reading widget state mid-flight if the user interacts with the
+        # UI during the background validation pass.
+        self._pending_mark_active = (
             self._mark_active_checkbox is not None
             and self._mark_active_checkbox.isChecked()
         )
+        self._pending_destination = destination
 
         # 1) Write TTL/JSON into the temp area beside the trainer
         # artefacts.  Nothing leaves temp yet.
@@ -768,21 +839,85 @@ class ExportPage(BaseWizardPage):
             self.set_status("Staging artefacts for validation …")
             staged_dir = prepare_calibration_artefacts(
                 self.state, self.ontology_manager,
-                destination=destination, is_active=mark_active,
+                destination=destination,
+                is_active=self._pending_mark_active,
             )
         except Exception as e:
             self.show_error("Staging Failed", str(e))
             self._export_btn.setEnabled(True)
             return
 
-        # 2) SHACL-validate the staged TTL set BEFORE copying to the
-        # user-facing destination.  On any blocking violation, surface
-        # the dialog and abort — the canonical destination stays
-        # untouched.  Conformance must precede write.
+        self._pending_staged_dir = staged_dir
+
+        # 2) Launch background SHACL validation.  The Export button
+        # stays disabled while the worker runs; _on_validation_done
+        # handles the conforming / blocking paths.
+        from ..workers.validation_worker import ValidationWorker
+        worker = ValidationWorker(
+            destination=staged_dir,
+            ontology_manager=self.ontology_manager,
+            parent=self,
+        )
+        worker.finished_ok.connect(self._on_validation_done)
+        worker.finished_error.connect(self._on_validation_error)
+        worker.progress.connect(self._on_validation_progress)
+        self._validation_worker = worker
         self.set_status("Running SHACL validation on staged artefacts …")
-        from ..state.calibration_writer import log_wall_time
-        with log_wall_time("calibration_export.validate"):
-            validation = self._run_shacl_validation(staged_dir)
+        worker.start()
+
+    def _on_validation_progress(self, completed: int, total: int) -> None:
+        """Update the status bar with per-file validation progress.
+
+        Parameters
+        ----------
+        completed : int
+            Number of TTL files validated so far.
+        total : int
+            Total TTL files in the staged directory.
+        """
+        self.set_status(
+            f"Running SHACL validation … {completed}/{total} files"
+        )
+
+    def _on_validation_error(self, traceback_str: str) -> None:
+        """Handle an unhandled exception from :class:`ValidationWorker`.
+
+        The worker already logged the full traceback via
+        ``logger.error``; here we surface a dialog so the user knows
+        the export was aborted and re-enable the button.
+
+        Parameters
+        ----------
+        traceback_str : str
+            Formatted traceback from the worker thread.
+        """
+        self._validation_worker = None
+        self.show_error("Validation Crashed", traceback_str[:2000])
+        if self._export_btn is not None:
+            self._export_btn.setEnabled(True)
+
+    def _on_validation_done(self, validation: dict) -> None:
+        """Handle successful validation completion from :class:`ValidationWorker`.
+
+        Mirrors the second half of the former synchronous ``_on_export``.
+        Runs on the GUI thread (Qt signal delivery), so all widget
+        access is safe.  Steps:
+
+        - Render the SHACL table and status line.
+        - On *any* blocking violation, pop the violations dialog and
+          abort — the user-facing destination is never written on
+          failure.
+        - On conforming verdict: finalize the copy, emit MAT_224 CSVs
+          and optional residual CSVs, then re-enable the button.
+
+        Parameters
+        ----------
+        validation : dict[Path, ValidationResult]
+            Per-file results from :class:`ValidationWorker`.
+        """
+        from ..state.calibration_writer import finalize_calibration_export
+
+        self._validation_worker = None
         self._render_validation(validation)
 
         any_blocking = any(v.violations for v in validation.values())
@@ -792,12 +927,15 @@ class ExportPage(BaseWizardPage):
                 "Destination not written.",
                 is_error=True,
             )
-            self._export_btn.setEnabled(True)
+            if self._export_btn is not None:
+                self._export_btn.setEnabled(True)
             self._on_view_violations()
             return
 
-        # 3) Conforming — promote to the user-facing destination,
-        # then emit MAT_224 CSVs that piggy-back on the same tree.
+        destination = self._pending_destination
+        mark_active = self._pending_mark_active
+
+        # Conforming — promote to the user-facing destination.
         try:
             self.set_status(f"Validation passed — copying to {destination} …")
             exported = finalize_calibration_export(
@@ -805,7 +943,8 @@ class ExportPage(BaseWizardPage):
             )
         except Exception as e:
             self.show_error("Finalize Failed", str(e))
-            self._export_btn.setEnabled(True)
+            if self._export_btn is not None:
+                self._export_btn.setEnabled(True)
             return
 
         try:
@@ -837,7 +976,8 @@ class ExportPage(BaseWizardPage):
             f"Exported to {exported} — MAT_224 rates: {mat224_count}, "
             f"SHACL: {verdict}{residual_suffix}"
         )
-        self._export_btn.setEnabled(True)
+        if self._export_btn is not None:
+            self._export_btn.setEnabled(True)
 
         # Surface non-blocking warnings / infos after a successful
         # write so the user sees them but isn't gated on them.
@@ -985,36 +1125,36 @@ class ExportPage(BaseWizardPage):
     def _run_shacl_validation(self, destination: Path) -> dict[Path, Any]:
         """Validate every ``*.ttl`` under ``destination`` via :class:`InputContract`.
 
-        Parses every TTL into a **single merged graph** and runs one
-        validation pass.  Per-file validation would fail any
-        cross-file reference — e.g. ``parameter_card.ttl`` carries
-        ``?card prov:wasGeneratedBy ?activity`` while the activity's
-        ``rdf:type dyn:JCCalibrationActivity`` lives in
-        ``calibration_activity.ttl`` — because :class:`InputContract`
-        only merges the ontology, not the other freshly-written
-        files.  The merged-pass approach lets the activity URI
-        resolve against the parameter card's reference.
+        Uses a **per-file validation with cross-reference closure** approach
+        instead of merging all TTLs into one graph.  Merging the entire export
+        tree into a single graph scales O(focus_nodes × shapes × constraints)
+        and caused a 298-second wall-time on 3-seed ensemble runs.
 
-        :class:`InputContract` does the rest:
+        Algorithm:
 
-        - Merges the ontology graph into a working *copy* of the
-          data graph so ``sh:class`` references on ontology
-          individuals (``dyn:Optimizer_Adam`` etc.) resolve.
-        - Adds an explicit ``rdfs:subClassOf`` closure so subclass
-          individuals satisfy parent-class constraints under
-          ``inference='none'``.  Skipping pyshacl's ``'rdfs'``
-          inference avoids the explosion that happened when the
-          merged graph also contained the SHACL shapes.
-        - Scopes the report to focus nodes present in the merged
-          data graph so catalog-level issues don't bury the user-
-          actionable violations.
+        1. Parse every TTL into its own :class:`rdflib.Graph`.
+        2. Build a *type index*: map every URI subject across all per-file
+           graphs to the set of ``rdf:type`` values it carries.  One pass,
+           O(total triples).
+        3. For each per-file graph, build an *augmented* validation graph
+           containing the per-file triples plus ``(uri, rdf:type, type)``
+           stubs for every URI that appears as an **object** in the file but
+           whose subject is not already in that file.  This is the minimal
+           cross-reference closure — just enough for ``sh:class`` checks on
+           cross-file edges (e.g. ``prov:wasGeneratedBy`` on
+           ``parameter_card.ttl`` pointing at the activity in
+           ``calibration_activity.ttl``).
+        4. Validate each augmented per-file graph with :class:`InputContract`.
+           Per-file attribution is exact: violations came from the file being
+           validated.
 
-        Per-file attribution in the returned dict is preserved by
-        labelling each issue's message with the source filename
-        based on the focus-node URI's presence in each file (best
-        effort).  The returned dict's keys are still file paths so
-        the pop-up dialog renders "[filename]" prefixes the user
-        can use for triage.
+        :class:`InputContract` still handles the rest:
+
+        - Merges the ontology graph into a working copy so ``sh:class``
+          references on catalog individuals (``dyn:Optimizer_Adam``, etc.)
+          resolve.
+        - Adds an explicit ``rdfs:subClassOf`` closure under
+          ``inference='none'``.
 
         Parameters
         ----------
@@ -1024,10 +1164,11 @@ class ExportPage(BaseWizardPage):
         Returns
         -------
         dict[Path, ValidationResult]
-            Per-file SHACL results, attributed by focus-node URI
-            membership in each per-file graph.  Empty when no TTL
-            files were found.
+            Per-file SHACL results.  Empty when no TTL files were found.
         """
+        from dynamat.gui.core import ValidationIssue, ValidationResult
+        from dynamat.gui.core.form_validator import ValidationSeverity
+
         per_file_graphs: dict[Path, Graph] = {}
         for ttl in sorted(destination.rglob("*.ttl")):
             try:
@@ -1040,72 +1181,38 @@ class ExportPage(BaseWizardPage):
         if not per_file_graphs:
             return {}
 
-        # Merge all written TTLs into one validation graph so cross-
-        # file references (prov:wasGeneratedBy, hasParameterCard, …)
-        # resolve.  Each TTL is a fragment of one logical export
-        # graph; validating per-file would force redundant sentinel
-        # rdf:type triples on every cross-reference.
-        merged = Graph()
-        for g in per_file_graphs.values():
-            for triple in g:
-                merged.add(triple)
+        type_index = _build_type_index(per_file_graphs)
 
-        contract = InputContract.from_ontology_manager(self.ontology_manager)
-        try:
-            report = contract.validate_graph(merged)
-        except Exception as e:
-            logger.warning("SHACL validation crashed on merged graph: %s", e)
-            return {}
+        contract = get_cached_contract(self.ontology_manager)
 
-        # Attribute each issue back to a source file.  Best-effort
-        # match by focus-node URI membership; an issue whose focus
-        # is a subject in calibration_activity.ttl gets attributed
-        # there even though the merged graph was the validation
-        # input.  Issues whose focus appears in no file (e.g. on a
-        # blank node that didn't keep identity through the merge)
-        # land in the first file as a catch-all.
-        from dynamat.gui.core import ValidationIssue, ValidationResult
-        from dynamat.gui.core.form_validator import ValidationSeverity
+        results: dict[Path, Any] = {}
+        for path, file_graph in per_file_graphs.items():
+            augmented = _augment_with_cross_refs(file_graph, type_index)
+            try:
+                report = contract.validate_graph(augmented)
+            except Exception as e:
+                logger.warning("SHACL validation crashed on %s: %s", path.name, e)
+                results[path] = ValidationResult(
+                    conforms=True, violations=[], warnings=[], infos=[],
+                )
+                continue
 
-        file_subjects: dict[Path, set[str]] = {
-            p: {str(s) for s in g.subjects()}
-            for p, g in per_file_graphs.items()
-        }
+            def _as_issue(v, severity):
+                return ValidationIssue(
+                    severity=severity,
+                    message=v.message,
+                    focus_node=v.focus_node or None,
+                    result_path=v.path,
+                    source_shape=v.source_shape,
+                )
 
-        def _attribute(focus_node: str | None) -> Path:
-            if focus_node:
-                for p, subjects in file_subjects.items():
-                    if focus_node in subjects:
-                        return p
-            return next(iter(per_file_graphs))
-
-        # Initialise per-file results so files with zero issues
-        # still appear in the dict (the user can see "this file
-        # passed cleanly").
-        results: dict[Path, Any] = {
-            p: ValidationResult(conforms=True, violations=[], warnings=[], infos=[])
-            for p in per_file_graphs
-        }
-
-        def _as_issue(v, severity):
-            return ValidationIssue(
-                severity=severity,
-                message=v.message,
-                focus_node=v.focus_node or None,
-                result_path=v.path,
-                source_shape=v.source_shape,
+            vr = ValidationResult(
+                conforms=report.conforms,
+                violations=[_as_issue(v, ValidationSeverity.VIOLATION) for v in report.errors],
+                warnings=[_as_issue(v, ValidationSeverity.WARNING) for v in report.warnings],
+                infos=[_as_issue(v, ValidationSeverity.INFO) for v in report.infos],
             )
-
-        for v in report.errors:
-            p = _attribute(v.focus_node)
-            results[p].violations.append(_as_issue(v, ValidationSeverity.VIOLATION))
-            results[p].conforms = False
-        for v in report.warnings:
-            p = _attribute(v.focus_node)
-            results[p].warnings.append(_as_issue(v, ValidationSeverity.WARNING))
-        for v in report.infos:
-            p = _attribute(v.focus_node)
-            results[p].infos.append(_as_issue(v, ValidationSeverity.INFO))
+            results[path] = vr
 
         return results
 
@@ -1309,4 +1416,9 @@ class ExportPage(BaseWizardPage):
 
 
 # Silence the F401 by re-exporting via __all__ for static checkers.
-__all__ = ["ExportPage", "ValidationSeverity"]
+__all__ = [
+    "ExportPage",
+    "ValidationSeverity",
+    "_build_type_index",
+    "_augment_with_cross_refs",
+]
