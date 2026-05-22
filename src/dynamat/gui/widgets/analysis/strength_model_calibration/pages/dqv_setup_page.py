@@ -229,6 +229,16 @@ class DQVSetupPage(BaseWizardPage):
                 self._calib_config_form, self.state.calibration_config_form_data,
             )
 
+        # Restore DQV metric + assessment gates so a Fork / Continue
+        # launch (which seeds state from the parent run) pre-populates
+        # the two gate widgets without the user having to re-tick them.
+        # Back-navigation from a later page hits the same code path —
+        # the widgets are otherwise empty on each visit.
+        if self._metric_gate is not None and self.state.quality_measurement_criteria:
+            self._metric_gate.set_criteria(self.state.quality_measurement_criteria)
+        if self._assessment_gate is not None and self.state.quality_assessment_criteria:
+            self._assessment_gate.set_criteria(self.state.quality_assessment_criteria)
+
     def _on_material_changed(self, index: int) -> None:
         """Material picked → repopulate manufacturing-method list + bounds preview."""
         uri = self._material_combo.currentData()
