@@ -182,7 +182,6 @@ DOCUMENTED_ORPHAN_PREDICATE_LOCAL_NAMES = frozenset({
     "hasCameraResolution",
     "hasCreationDate",
     "hasHashLength",
-    "hasInstallationDate",
     "hasJC_A",
     "hasJC_B",
     "hasJC_C",
