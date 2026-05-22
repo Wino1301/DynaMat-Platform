@@ -465,6 +465,8 @@ class EnsembleRunner:
         stop_event: threading.Event | None = None,
         on_seed_start: Callable[[int, int, Path], None] | None = None,
         calibration_config: dict[str, Any] | None = None,
+        parent_card_uri: str | None = None,
+        parent_activity_uri: str | None = None,
     ) -> None:
         self.dataset = dataset
         self.config = config
@@ -486,6 +488,17 @@ class EnsembleRunner:
         # BNode the single-seed path emits.  Required by
         # ``JCCalibrationActivityShape`` (sh:minCount 1).
         self.calibration_config = calibration_config or {}
+
+        # Fork / Continue Training parent URIs — threaded into the
+        # ensemble TTL writer so the new activity / card emit
+        # ``prov:wasInformedBy`` / ``prov:wasDerivedFrom`` linking back
+        # to the run that was forked from.  Caller (wizard's
+        # TrainingWorker) gates by ``state.workflow_mode`` so:
+        # - Fork: ``parent_card_uri`` set, ``parent_activity_uri`` None.
+        # - Continue: both set.
+        # - New: both None.
+        self.parent_card_uri = parent_card_uri
+        self.parent_activity_uri = parent_activity_uri
 
         # Material name for IDs
         self._mat_name = dataset.material_name.replace(" ", "").replace("-", "")
@@ -1026,7 +1039,7 @@ class EnsembleRunner:
         ttl_writer = EnsembleTTLWriter(self.om)
 
         # Ensemble activity
-        ttl_writer.write_ensemble_activity({
+        activity_payload: dict[str, Any] = {
             "activity_id": result.activity_id,
             "ensemble_size": len(result.seed_results),
             "seed_activity_uris": [f"dyn:{sr.activity_id}" for sr in result.seed_results],
@@ -1048,12 +1061,17 @@ class EnsembleRunner:
                  "label": "Adequacy concordance CSV", "path": "ensemble_summary/adequacy_concordance.csv"},
             ],
             "timestamp": timestamp,
-        }, self.output_dir / "calibration_activity.ttl")
+        }
+        if self.parent_activity_uri:
+            activity_payload["parent_activity_uri"] = self.parent_activity_uri
+        ttl_writer.write_ensemble_activity(
+            activity_payload, self.output_dir / "calibration_activity.ttl",
+        )
 
         # Ensemble parameter card
         median_sr = result.seed_results[result.median_seed_index]
 
-        ttl_writer.write_ensemble_parameter_card({
+        card_payload: dict[str, Any] = {
             "card_id": result.card_id,
             "ensemble_size": len(result.seed_results),
             "material_uri": self.dataset.material_uri,
@@ -1070,7 +1088,12 @@ class EnsembleRunner:
             ],
             "identifiability_flag_m": median_sr.uncertainty.get("identifiability_flag_m", "unknown"),
             "applicability": self._build_applicability(),
-        }, self.output_dir / "parameter_card.ttl")
+        }
+        if self.parent_card_uri:
+            card_payload["parent_card_uri"] = self.parent_card_uri
+        ttl_writer.write_ensemble_parameter_card(
+            card_payload, self.output_dir / "parameter_card.ttl",
+        )
 
     def _write_ensemble_json(self, result: EnsembleResult) -> None:
         """Write ensemble-level training_card.json."""

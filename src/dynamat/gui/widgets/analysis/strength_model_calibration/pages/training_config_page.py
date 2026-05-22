@@ -281,6 +281,23 @@ class TrainingConfigPage(BaseWizardPage):
             # _run_continued (warm-start) when set.  None for New /
             # Fork runs (cold-start).
             parent_checkpoint_path=self.state.parent_checkpoint_path,
+            # Fork / Continue parent URIs — same gating as the
+            # single-seed calibration_writer (Fork: parent_card_uri
+            # only; Continue: both; New: neither).  Only ensemble
+            # runs need these threaded through the worker because
+            # the ensemble TTL is written during training inside the
+            # runner; single-seed Fork/Continue land prov triples via
+            # calibration_writer at finalize.
+            parent_card_uri=(
+                self.state.parent_card_uri
+                if self.state.workflow_mode in ("fork", "continue")
+                else None
+            ),
+            parent_activity_uri=(
+                self.state.parent_activity_uri
+                if self.state.workflow_mode == "continue"
+                else None
+            ),
         )
         self._worker.seed_started.connect(self._on_seed_started)
         self._worker.finished_ok.connect(self._on_training_finished)

@@ -68,6 +68,8 @@ class TrainingWorker(QThread):
         parent=None,
         calibration_config: dict[str, Any] | None = None,
         parent_checkpoint_path: "Path | None" = None,
+        parent_card_uri: str | None = None,
+        parent_activity_uri: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.dataset = dataset
@@ -89,6 +91,15 @@ class TrainingWorker(QThread):
         self._parent_checkpoint_path = (
             Path(parent_checkpoint_path) if parent_checkpoint_path else None
         )
+        # Fork / Continue parent URIs — gated by workflow_mode at the
+        # call site (training_config_page) so ensemble runs emit the
+        # correct prov:wasDerivedFrom / prov:wasInformedBy triples in
+        # their activity + card TTLs.  Single-seed runs let
+        # calibration_writer handle this directly off state at
+        # finalize; ensemble runs need it during training because
+        # the runner writes the ensemble TTL inline.
+        self._parent_card_uri = parent_card_uri
+        self._parent_activity_uri = parent_activity_uri
 
         # Stop mechanism — set from GUI via stop_requested.set()
         self.stop_requested = threading.Event()
@@ -327,6 +338,8 @@ class TrainingWorker(QThread):
             stop_event=self.stop_requested,
             on_seed_start=_on_seed_start,
             calibration_config=self._calibration_config,
+            parent_card_uri=self._parent_card_uri,
+            parent_activity_uri=self._parent_activity_uri,
         )
 
         ensemble_result = runner.run()

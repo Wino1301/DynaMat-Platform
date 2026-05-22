@@ -107,6 +107,10 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             - ``analysis_files`` : list[dict].
             - ``timestamp`` : str (ISO 8601).
             - ``end_timestamp`` : str (optional).
+            - ``parent_activity_uri`` : str (optional) —
+              populated for Continue Training workflows; emits
+              ``prov:wasInformedBy <parent_activity_uri>`` on the
+              new activity.  Absent for Fork / New starts.
 
         Returns
         -------
@@ -147,6 +151,14 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         # PROV-O: wasInformedBy each seed activity
         for seed_uri in data.get("seed_activity_uris", []):
             g.add((activity_uri, PROV.wasInformedBy, self._uri(seed_uri)))
+
+        # PROV-O: wasInformedBy the forked parent activity — Continue
+        # Training workflows pass this in so the new ensemble's
+        # provenance chain reaches back to the run it warm-started
+        # from.  Fork / New starts leave it absent.
+        parent_activity_uri = data.get("parent_activity_uri")
+        if parent_activity_uri:
+            g.add((activity_uri, PROV.wasInformedBy, self._uri(parent_activity_uri)))
 
         # PROV-O: generated ensemble card
         if "card_uri" in data:
@@ -214,6 +226,11 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             - ``dqv_metrics`` : list[dict] — 3 ensemble DQV metrics.
             - ``identifiability_flag_m`` : str.
             - ``applicability`` : list[dict].
+            - ``parent_card_uri`` : str (optional) — populated for
+              Fork / Continue Training workflows; emits
+              ``prov:wasDerivedFrom <parent_card_uri>`` on the new
+              ensemble card.  Mirrors the single-seed writer
+              (commit ``964a30d``).
 
         Returns
         -------
@@ -248,6 +265,14 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         # PROV-O: wasGeneratedBy
         if "activity_uri" in data:
             g.add((card_uri, PROV.wasGeneratedBy, self._uri(data["activity_uri"])))
+
+        # PROV-O: wasDerivedFrom the parent card — Fork / Continue
+        # Training workflows populate ``parent_card_uri`` so the new
+        # ensemble card links back to its forked-from origin.  Absent
+        # for fresh New runs.
+        parent_card_uri = data.get("parent_card_uri")
+        if parent_card_uri:
+            g.add((card_uri, PROV.wasDerivedFrom, self._uri(parent_card_uri)))
 
         # prov:hadMember for each seed card
         for seed_card_uri in data.get("seed_card_uris", []):
