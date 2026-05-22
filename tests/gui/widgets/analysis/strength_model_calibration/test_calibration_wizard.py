@@ -370,6 +370,91 @@ class TestRestartForNewCalibration:
 
 
 # ============================================================================
+# initial_run_dir auto-load hook
+# ============================================================================
+
+class TestInitialRunDirHook:
+
+    def test_no_initial_run_dir_no_qtimer(
+        self, qtbot, patch_pages, ontology_manager, qudt_manager, monkeypatch,
+    ):
+        calls: list = []
+        monkeypatch.setattr(
+            QTimer, "singleShot", lambda ms, fn: calls.append(fn),
+        )
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, qudt_manager=qudt_manager,
+        )
+        qtbot.addWidget(w)
+        assert calls == []
+
+    def test_initial_run_dir_schedules_auto_load(
+        self, qtbot, patch_pages, ontology_manager, qudt_manager, monkeypatch,
+    ):
+        calls: list = []
+        monkeypatch.setattr(
+            QTimer, "singleShot", lambda ms, fn: calls.append(fn),
+        )
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, qudt_manager=qudt_manager,
+            initial_run_dir=Path("/tmp/some_run"),
+        )
+        qtbot.addWidget(w)
+        assert len(calls) == 1
+
+    def test_auto_load_calls_from_run_folder_with_path(
+        self, qtbot, patch_pages, ontology_manager, qudt_manager, monkeypatch,
+    ):
+        seen: dict = {}
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, run_dir, om: seen.update(
+                {"run_dir": run_dir, "om": om},
+            ) or CalibrationState()),
+        )
+        # Stub QTimer so the singleShot fires inline rather than waiting.
+        monkeypatch.setattr(QTimer, "singleShot", lambda ms, fn: fn())
+        # Stub .next() since the stub pages don't have a real flow.
+        monkeypatch.setattr(CalibrationWizard, "next", lambda self: None)
+
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, qudt_manager=qudt_manager,
+            initial_run_dir=Path("/tmp/run42"),
+        )
+        qtbot.addWidget(w)
+        assert seen["run_dir"] == Path("/tmp/run42")
+        assert seen["om"] is ontology_manager
+
+    def test_auto_load_failure_stays_on_launcher(
+        self, qtbot, patch_pages, ontology_manager, qudt_manager, monkeypatch,
+        caplog,
+    ):
+        def boom(cls, *_a, **_kw):
+            raise FileNotFoundError("synthetic")
+
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder", classmethod(boom),
+        )
+        next_calls: list = []
+        monkeypatch.setattr(
+            CalibrationWizard, "next",
+            lambda self: next_calls.append("next"),
+        )
+        monkeypatch.setattr(QTimer, "singleShot", lambda ms, fn: fn())
+
+        import logging
+        with caplog.at_level(logging.ERROR):
+            w = CalibrationWizard(
+                ontology_manager=ontology_manager, qudt_manager=qudt_manager,
+                initial_run_dir=Path("/tmp/missing"),
+            )
+            qtbot.addWidget(w)
+
+        assert next_calls == []  # navigation aborted
+        assert any("Auto-load failed" in r.message for r in caplog.records)
+
+
+# ============================================================================
 # get_current_user + log_message delegation
 # ============================================================================
 

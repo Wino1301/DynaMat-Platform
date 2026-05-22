@@ -99,6 +99,7 @@ class CalibrationWizard(QWizard):
         parent=None,
         *,
         query_fn: "Callable[[str], list[CalibrationRunSummary]] | None" = None,
+        initial_run_dir: Path | None = None,
     ):
         super().__init__(parent)
 
@@ -106,6 +107,13 @@ class CalibrationWizard(QWizard):
         self.main_window = main_window
         self.logger = logging.getLogger(__name__)
         self._query_fn = query_fn
+        # Optional auto-load target.  When set, the launcher page will
+        # reconstruct state from this folder and advance to
+        # PAGE_EVALUATION in view-only mode on the next event-loop
+        # tick (see ``_auto_load_initial_run``).  Mirrors the user-
+        # driven Load action but driven by the launcher's caller
+        # (e.g. a "Reopen Past Run" button on the main window).
+        self._initial_run_dir = initial_run_dir
 
         # Initialize QUDT manager if not provided
         if qudt_manager is None:
@@ -150,6 +158,45 @@ class CalibrationWizard(QWizard):
         self._connect_signals()
 
         self.logger.info("Calibration Wizard initialized")
+
+        if self._initial_run_dir is not None:
+            QTimer.singleShot(0, self._auto_load_initial_run)
+
+    def _auto_load_initial_run(self) -> None:
+        """Reconstruct state from ``_initial_run_dir`` + jump to Page 4 (view).
+
+        Runs on the first idle tick after construction so QWizard
+        finishes its own initialisation before we mutate page state
+        and call :meth:`QWizard.next`.  Mirrors the launcher's Load
+        action: rebuild state via
+        :meth:`CalibrationState.from_run_folder`, propagate to every
+        page, lock the downstream pages, and advance to
+        :data:`PAGE_EVALUATION`.
+
+        Failure modes (missing folder, malformed TTL, missing
+        checkpoint) bubble up as a logged error — the wizard remains
+        on the launcher page so the user can pick a different run or
+        start fresh.
+        """
+        if self._initial_run_dir is None:
+            return
+        try:
+            self.state = CalibrationState.from_run_folder(
+                self._initial_run_dir, self.ontology_manager,
+            )
+        except Exception as e:
+            self.logger.error(
+                "Auto-load failed for %s: %s", self._initial_run_dir, e,
+            )
+            return
+        self._propagate_state_to_pages()
+        self._apply_view_mode_all_pages(True)
+        self.launcher_page._next_target_id = PAGE_EVALUATION
+        self.logger.info(
+            "Auto-loaded %s → PAGE_EVALUATION (view mode)",
+            self._initial_run_dir,
+        )
+        self.next()
 
     def _setup_wizard(self) -> None:
         """Configure wizard appearance."""
