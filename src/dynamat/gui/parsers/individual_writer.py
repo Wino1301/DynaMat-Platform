@@ -255,8 +255,8 @@ class IndividualWriter:
             ``activity``, tagged ``'pattern': 'quantity_value'``.
             ``rdf:type`` triples are omitted (the form doesn't edit
             them).  Repeated predicates (multi-valued object properties
-            such as ``dyn:hasManufacturingMethod``, ``dyn:hasPhase``,
-            ``dyn:hasCharacterization``) are collected into lists;
+            such as ``dyn:hasManufacturingMethod`` on Specimen, or
+            ``dyn:hasManufacturer``) are collected into lists;
             arity-1 predicates are unwrapped to scalars to preserve
             the historical shape consumed by form widgets.  The
             writer's :func:`rdf_core.add_value_to_graph` accepts both

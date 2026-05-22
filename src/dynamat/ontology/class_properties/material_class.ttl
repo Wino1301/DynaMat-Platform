@@ -38,6 +38,8 @@ dyn:hasElasticModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Poisson's Ratio"@en ;
     gui:hasDisplayName "Poisson's Ratio" ;
     gui:hasFormGroup "ElasticProperties" ;
@@ -121,35 +123,23 @@ dyn:hasTaylorQuinneyCoefficient rdf:type owl:ObjectProperty, owl:FunctionalPrope
 #    Object Properties - Characterization and Phases
 #################################################################
 
-# Link to characterization tests performed on specimens of this material
+# Link to characterization tests performed on specimens of this material.
+# Intentionally form-hidden: tests link forward to specimens which link to
+# materials; authoring this backward link at material-creation time is
+# the wrong workflow direction.  Kept in the ontology for SPARQL queries
+# that walk material <- specimen -> test paths.
 dyn:hasCharacterization rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:Material ;
     rdfs:range dyn:CharacterizationTest ;
     rdfs:label "Characterization Test"@en ;
-    gui:hasDisplayName "Characterization Tests" ;
-    gui:hasFormGroup "Characterization" ;
-    gui:hasDisplayOrder 1 ;
     rdfs:comment "Links to characterization tests performed on specimens of this material"@en .
 
-# Phase relationships
-dyn:hasPhase rdf:type owl:ObjectProperty ;
-    rdfs:domain dyn:Material ;
-    rdfs:range dyn:Phase ;
-    rdfs:label "Phase"@en ;
-    gui:hasDisplayName "Material Phases" ;
-    gui:hasFormGroup "Microstructure" ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "Phases present in the material"@en .
-
-dyn:hasPrimaryPhase rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:subPropertyOf dyn:hasPhase ;
-    rdfs:domain dyn:Material ;
-    rdfs:range dyn:Phase ;
-    rdfs:label "Primary Phase"@en ;
-    gui:hasDisplayName "Primary Phase" ;
-    gui:hasFormGroup "Microstructure" ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Dominant phase in the material"@en .
+# Phase relationships intentionally removed.  Material microstructure was
+# never authored through this property pair, and the composite case is
+# handled by dyn:PhaseDescription (composite matrix + reinforcement +
+# volume fraction).  If single-phase microstructure metadata ever needs
+# to be captured, re-introduce dyn:hasPhase / dyn:hasPrimaryPhase here
+# at that point.
 
 #################################################################
 #    Data Properties - Material Identification
@@ -191,13 +181,13 @@ dyn:hasSupplier rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 4 ;
     rdfs:comment "Material supplier or source"@en .
 
+# Form-hidden: supplier-batch traceability not used by the lab.  Property
+# stays in the ontology for any future industrial-QA workflow that wants
+# to surface it; remove gui:hasFormGroup keeps it off the material editor.
 dyn:hasLotNumber rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
     rdfs:range xsd:string ;
     rdfs:label "Lot Number"@en ;
-    gui:hasDisplayName "Lot Number" ;
-    gui:hasFormGroup "Identification" ;
-    gui:hasDisplayOrder 5 ;
     rdfs:comment "Supplier lot or batch number"@en .
 
 # Extend domain of hasDescription to include Material (defined in core for Specimen)
@@ -303,14 +293,16 @@ dyn:hasChemicalComposition rdf:type owl:DatatypeProperty, owl:FunctionalProperty
 #################################################################
 #    Data Properties - Material Source and Certification
 #################################################################
+#
+# Industrial-QA / supply-chain metadata, form-hidden by design.  The
+# lab characterises material behaviour, not supplier batches; these
+# properties stay in the ontology so any future compliance / audit
+# workflow can re-surface them without re-introducing the schema.
 
 dyn:hasCertificationLevel rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
     rdfs:range xsd:string ;
     rdfs:label "Certification Level"@en ;
-    gui:hasDisplayName "Certification Level" ;
-    gui:hasFormGroup "Certification" ;
-    gui:hasDisplayOrder 1 ;
     gui:hasValidValues "Mill Test Certificate, ASTM Certified, Research Grade, Commercial Grade, Unknown" ;
     rdfs:comment "Level of material certification"@en .
 
@@ -318,16 +310,10 @@ dyn:hasCertificateNumber rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
     rdfs:range xsd:string ;
     rdfs:label "Certificate Number"@en ;
-    gui:hasDisplayName "Certificate Number" ;
-    gui:hasFormGroup "Certification" ;
-    gui:hasDisplayOrder 2 ;
     rdfs:comment "Mill test certificate or material certificate number"@en .
 
 dyn:hasReceiptDate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Material ;
     rdfs:range xsd:date ;
     rdfs:label "Receipt Date"@en ;
-    gui:hasDisplayName "Receipt Date" ;
-    gui:hasFormGroup "Certification" ;
-    gui:hasDisplayOrder 3 ;
     rdfs:comment "Date material was received"@en .

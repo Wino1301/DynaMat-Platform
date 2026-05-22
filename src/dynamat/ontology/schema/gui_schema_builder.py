@@ -566,12 +566,20 @@ class GUISchemaBuilder:
         bindings: dict = {}
         prop_ref = bind_uri(bindings, property_uri)
 
-        # Query for individuals of the range class for object properties
+        # Query for individuals of the range class for object properties.
+        # ``FILTER(!isBlank(?individual))`` skips blank nodes — when the
+        # range is ``qudt:QuantityValue`` (or any structural BNode shape),
+        # this clause otherwise pulls every measurement BNode in the
+        # graph into valid_values, producing 100+ rdflib-internal IDs
+        # like ``n240f3ec205544a029aae339550dabfa5b1``.  Discovered when
+        # ``dyn:hasPoissonsRatio`` was authored without a quantity-kind
+        # hint and the editor rendered the leaked BNode list as a combo.
         query = f"""
         SELECT DISTINCT ?individual ?label
         WHERE {{
             {prop_ref} rdfs:range ?rangeClass .
             ?individual rdf:type ?rangeClass .
+            FILTER(!isBlank(?individual))
             OPTIONAL {{ ?individual rdfs:label ?label . }}
         }}
         ORDER BY ?label

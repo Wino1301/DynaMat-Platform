@@ -105,24 +105,9 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:order 1 ;
     ] ;
 
-    sh:property [
-        sh:path dyn:hasPhase ;
-        sh:class dyn:Phase ;
-        sh:name "Material Phases" ;
-        sh:description "Phases present in the material" ;
-        sh:group "Microstructure" ;
-        sh:order 1 ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasPrimaryPhase ;
-        sh:class dyn:Phase ;
-        sh:maxCount 1 ;
-        sh:name "Primary Phase" ;
-        sh:description "Dominant phase in the material" ;
-        sh:group "Microstructure" ;
-        sh:order 2 ;
-    ] ;
+    # dyn:hasPhase / dyn:hasPrimaryPhase property shapes removed alongside
+    # the property definitions in material_class.ttl.  Composite phase
+    # structure is captured by dyn:PhaseDescription.
 
     # Data Properties - Material Identification
     sh:property [
@@ -370,25 +355,6 @@ dyn:CertificationConstraint a sh:NodeShape ;
         """ ;
     ] .
 
-# Ensure primary phase is also listed in general phases.
-# Same pyshacl sh:if/sh:then limitation as above — converted to sh:sparql.
-# The "if has primary phase" guard is implicit in the SPARQL match.
-dyn:PrimaryPhaseConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Material ;
-    sh:severity sh:Violation ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Primary phase must also be listed in the general phases" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            SELECT ?this WHERE {
-                ?this dyn:hasPrimaryPhase ?primary .
-                FILTER NOT EXISTS { ?this dyn:hasPhase ?primary }
-            }
-        """ ;
-    ] .
+# dyn:PrimaryPhaseConstraint removed alongside the dyn:hasPhase /
+# dyn:hasPrimaryPhase property pair.  Composite phase structure is
+# captured by dyn:PhaseDescription.

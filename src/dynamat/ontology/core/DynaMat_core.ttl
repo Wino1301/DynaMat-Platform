@@ -513,12 +513,9 @@ dyn:OpticalMicroscopy rdf:type owl:Class ;
                       rdfs:label "Optical Microscopy"@en .
 
 
-###  https://dynamat.utep.edu/ontology#Phase
-dyn:Phase rdf:type owl:Class ;
-          rdfs:subClassOf dyn:InformationObject ;
-          rdfs:comment "Crystallographic or microstructural phase in materials"@en ,
-                       "Crystallographic phase"@en ;
-          rdfs:label "Phase"@en .
+# dyn:Phase class removed alongside dyn:hasPhase / dyn:hasPrimaryPhase
+# property pair in material_class.ttl.  Composite phase structure lives
+# under dyn:PhaseDescription (see phase_description_class.ttl).
 
 
 ###  https://dynamat.utep.edu/ontology#PhysicalObject
