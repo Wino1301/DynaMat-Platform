@@ -12,14 +12,18 @@ two long-running operations of the calibration workflow:
   or :class:`EnsembleRunner` (multi-seed) for Page 3; exposes
   ``stop_requested`` for cooperative cancellation between epochs and
   ``active_csv_path`` so the page can poll training progress live.
+- :mod:`.validation_worker` — wraps per-file SHACL validation for
+  Page 12 (Export) so the GUI stays responsive during validation.
 
 Public API
 ----------
 - :class:`DataLoaderWorker`
 - :class:`TrainingWorker`
+- :class:`ValidationWorker`
 """
 
 from .data_loader_worker import DataLoaderWorker
 from .training_worker import TrainingWorker
+from .validation_worker import ValidationWorker
 
-__all__ = ["DataLoaderWorker", "TrainingWorker"]
+__all__ = ["DataLoaderWorker", "TrainingWorker", "ValidationWorker"]
