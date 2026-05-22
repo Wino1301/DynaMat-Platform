@@ -58,6 +58,7 @@ Public API
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from PyQt6.QtCore import Qt
@@ -373,11 +374,120 @@ class CalibrationLauncherPage(BaseWizardPage):
         wizard.next()
 
     def _on_continue_clicked(self) -> None:
-        self.set_status("Continue Training action — not yet wired (Wave 3.6)")
-        logger.info(
-            "CalibrationLauncherPage: Continue Training action (skeleton); selected=%s",
-            getattr(self._selected_summary, "run_dir", None),
+        """Warm-start a new training session from the selected run's checkpoint.
+
+        Loads the parent's state via
+        :meth:`CalibrationState.from_run_folder` to pre-populate
+        Pages 1-3, records the parent's card + activity URIs for the
+        eventual ``prov:wasDerivedFrom`` + ``prov:wasInformedBy``
+        triples (emitted by the Export writer), and resolves the
+        parent's ``checkpoint_final.pt`` so
+        :meth:`TrainingWorker._run_continued` can warm-start via
+        :meth:`JCPINNTrainer.from_checkpoint`.
+
+        Locks Pages 1-2 in view mode (the parent's material + DQV
+        gates + calibration config + dataset selection must not
+        change for warm-start to be meaningful).  Page 3 stays
+        editable so the user can bump ``max_epochs`` — the wizard
+        relies on the user not editing other hyperparameters since
+        :meth:`JCPINNTrainer.from_checkpoint` reloads the
+        :class:`TrainingConfig` from the checkpoint regardless of
+        what the form holds.  A banner on Page 3 explains the
+        contract.
+
+        Continue is single-seed only by design — ensemble continue
+        would require per-seed checkpoint paths and an ensemble-shaped
+        from_checkpoint factory.  Selecting an ensemble row falls
+        back to the per-seed median seed's checkpoint (the same
+        seed the Pages 4-11 default to via
+        :meth:`CalibrationState.active_seed_index`).
+        """
+        if self._selected_summary is None:
+            return
+        wizard = self.wizard()
+        if wizard is None:
+            return
+        try:
+            new_state = CalibrationState.from_run_folder(
+                self._selected_summary.run_dir, self.ontology_manager,
+            )
+        except Exception as e:
+            logger.error(
+                "Continue Training failed for %s: %s",
+                self._selected_summary.run_dir, e,
+            )
+            self.show_error(
+                "Continue Training failed",
+                f"Could not load parent run: {e}",
+                details=str(self._selected_summary.run_dir),
+            )
+            return
+        checkpoint_path = self._resolve_parent_checkpoint(
+            self._selected_summary,
         )
+        if checkpoint_path is None:
+            self.show_error(
+                "Continue Training failed",
+                "Parent run has no checkpoint_final.pt; warm-start needs "
+                "the trainer's final checkpoint to resume.",
+                details=str(self._selected_summary.run_dir),
+            )
+            return
+        new_state.workflow_mode = "continue"
+        new_state.parent_card_uri = self._selected_summary.card_uri
+        new_state.parent_activity_uri = self._selected_summary.activity_uri
+        new_state.parent_checkpoint_path = checkpoint_path
+        wizard.state = new_state
+        self.state = wizard.state
+        wizard._propagate_state_to_pages()
+        # Lock every downstream page first…
+        wizard._apply_view_mode_all_pages(True)
+        # …then re-unlock Page 3 so the user can bump max_epochs.
+        # The training page itself shows a banner explaining which
+        # fields are safe to edit (max_epochs / curriculum knobs).
+        training_page = getattr(wizard, "training_page", None)
+        if training_page is not None and hasattr(training_page, "set_view_mode"):
+            training_page.set_view_mode(False)
+        self._next_target_id = PAGE_TRAINING_CONFIG
+        self.set_status(
+            f"Continuing training from {self._selected_summary.run_name}…",
+        )
+        logger.info(
+            "CalibrationLauncherPage: Continue %s (parent_card=%s, "
+            "parent_activity=%s, checkpoint=%s) → PAGE_TRAINING_CONFIG",
+            self._selected_summary.run_dir,
+            self._selected_summary.card_uri,
+            self._selected_summary.activity_uri,
+            checkpoint_path,
+        )
+        wizard.next()
+
+    @staticmethod
+    def _resolve_parent_checkpoint(
+        summary: CalibrationRunSummary,
+    ) -> "Path | None":
+        """Find ``checkpoint_final.pt`` under the selected run's folder.
+
+        Single-seed runs:  ``<run_dir>/checkpoint_final.pt``.
+        Ensemble runs:  ``<run_dir>/single_seed/<seed_run>/checkpoint_final.pt``
+        for whichever seed the wizard considers the median (the same
+        fall-back :meth:`CalibrationState.active_seed_index` uses for
+        non-aggregable views).  Returns ``None`` when no checkpoint
+        is found at any of the expected locations.
+        """
+        direct = summary.run_dir / "checkpoint_final.pt"
+        if direct.exists():
+            return direct
+        if summary.is_ensemble:
+            single_seed_root = summary.run_dir / "single_seed"
+            if single_seed_root.exists():
+                seed_dirs = sorted(p for p in single_seed_root.iterdir() if p.is_dir())
+                if seed_dirs:
+                    median_idx = max(0, len(seed_dirs) // 2)
+                    candidate = seed_dirs[median_idx] / "checkpoint_final.pt"
+                    if candidate.exists():
+                        return candidate
+        return None
 
     def validatePage(self) -> bool:
         # The launcher itself never blocks navigation — the action

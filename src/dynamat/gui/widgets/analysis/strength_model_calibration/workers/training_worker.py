@@ -67,6 +67,7 @@ class TrainingWorker(QThread):
         ontology_manager=None,
         parent=None,
         calibration_config: dict[str, Any] | None = None,
+        parent_checkpoint_path: "Path | None" = None,
     ) -> None:
         super().__init__(parent)
         self.dataset = dataset
@@ -80,6 +81,14 @@ class TrainingWorker(QThread):
         # calibration_writer.py; ensemble runs need it during training
         # because per-seed TTL is emitted inside EnsembleRunner.
         self._calibration_config = calibration_config or {}
+        # Parent run's final checkpoint — when set, dispatches to
+        # _run_continued (warm-start) instead of _run_single.  Continue
+        # Training is single-seed only; ensemble continue is a future
+        # enhancement (would require per-seed checkpoint paths and an
+        # ensemble-shaped from_checkpoint factory).
+        self._parent_checkpoint_path = (
+            Path(parent_checkpoint_path) if parent_checkpoint_path else None
+        )
 
         # Stop mechanism — set from GUI via stop_requested.set()
         self.stop_requested = threading.Event()
@@ -92,7 +101,9 @@ class TrainingWorker(QThread):
             import torch
             device = "cuda" if torch.cuda.is_available() else "cpu"
 
-            if self.ensemble_enabled:
+            if self._parent_checkpoint_path is not None:
+                result = self._run_continued(device)
+            elif self.ensemble_enabled:
                 result = self._run_ensemble(device)
             else:
                 result = self._run_single(device)
@@ -187,6 +198,101 @@ class TrainingWorker(QThread):
         # Trajectory predictions removed — Page 6 (Residual Overlay)
         # reads the equivalent per-test arrays from ModelAssessor's
         # residuals/*.csv output.  See SurfaceGenerator docstring.
+        sg.generate_all()
+
+        return {
+            "training_result": training_result,
+            "assessment": assessment,
+            "uncertainty": uncertainty,
+            "output_dir": self.output_dir,
+            "stopped_early": False,
+        }
+
+    def _run_continued(self, device: str) -> dict[str, Any]:
+        """Warm-start a single-seed continuation from ``_parent_checkpoint_path``.
+
+        Mirrors :meth:`_run_single` end-to-end but instantiates the
+        trainer via :meth:`JCPINNTrainer.from_checkpoint` so the
+        network + JC layer + both optimizers + EMA + RNG state +
+        per-epoch ``_history`` all carry over from the parent run.
+        The continued ``train()`` call resumes the curriculum at the
+        cumulative epoch position captured in the checkpoint.
+
+        The user is expected to bump ``cfg.max_epochs`` on the
+        restored trainer before this method runs (Page 3's continue
+        banner explains the why); otherwise ``train()`` returns
+        immediately because ``_start_epoch == cfg.max_epochs``.
+        Assessment, uncertainty, and surfaces all re-run on the
+        continued trainer's final state so the wizard's downstream
+        pages see fresh artefacts.
+
+        Continue is single-seed only by design — ensemble continue
+        would require per-seed checkpoint paths and an ensemble-shaped
+        from_checkpoint factory; deferred until needed.
+        """
+        from dynamat.models.JC_PINN import (
+            HessianUncertainty, JCPINNTrainer, ModelAssessor, SurfaceGenerator,
+        )
+        import torch
+
+        self.seed_started.emit(1, 1)
+
+        trainer = JCPINNTrainer.from_checkpoint(
+            self._parent_checkpoint_path, self.dataset,
+            device=device, stop_event=self.stop_requested,
+        )
+        # Honour the page's max_epochs bump.  The form-bound training
+        # config still carries the user's edited value, so overlay it
+        # onto the restored trainer's cfg before training resumes.
+        if self.training_config is not None and hasattr(self.training_config, "max_epochs"):
+            trainer.cfg.max_epochs = self.training_config.max_epochs
+        # The restored trainer's logger points at the parent's logs/
+        # directory; redirect it so the continued session's
+        # epoch_metrics.csv lands in the new output_dir.  This is the
+        # one piece of trainer state from_checkpoint cannot infer from
+        # the checkpoint alone — the user picks a fresh destination.
+        trainer.output_dir = self.output_dir
+        trainer.logger = trainer.logger.__class__(self.output_dir)
+        self.active_csv_path = trainer.logger.logs_dir / "epoch_metrics.csv"
+        training_result = trainer.train()
+
+        if self.stop_requested.is_set():
+            return {
+                "training_result": training_result,
+                "assessment": None,
+                "uncertainty": None,
+                "output_dir": self.output_dir,
+                "stopped_early": True,
+            }
+
+        E_mpa: float | None = getattr(self.dataset, "elastic_modulus", None)
+        assessor = ModelAssessor(
+            training_result.network, training_result.jc_layer,
+            self.dataset, self.output_dir, device,
+            elastic_modulus=E_mpa,
+        )
+        assessment = assessor.assess()
+
+        hessian = HessianUncertainty(training_result.jc_layer, device)
+        device_t = torch.device(device)
+        eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
+        for test in self.dataset.tests:
+            mask = test.w_point > 0
+            eps_all.append(torch.tensor(test.strain[mask], dtype=torch.float32, device=device_t))
+            edot_all.append(torch.tensor(test.strain_rate[mask], dtype=torch.float32, device=device_t))
+            Tstar_all.append(torch.tensor(test.T_star[mask], dtype=torch.float32, device=device_t))
+            sigma_all.append(torch.tensor(test.stress[mask], dtype=torch.float32, device=device_t))
+
+        uncertainty = hessian.compute(
+            torch.cat(eps_all), torch.cat(edot_all),
+            torch.cat(Tstar_all), torch.cat(sigma_all),
+            sigmoid_corridor=getattr(trainer.cfg, "sigmoid_corridor", None),
+        )
+
+        sg = SurfaceGenerator(
+            training_result.network, training_result.jc_layer,
+            self.output_dir, device, elastic_modulus=E_mpa,
+        )
         sg.generate_all()
 
         return {

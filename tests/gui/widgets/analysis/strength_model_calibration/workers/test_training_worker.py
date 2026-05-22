@@ -76,8 +76,11 @@ class _StubLogger:
 class _StubTrainer:
     """Replaces JCPINNTrainer — captures construction args, returns a fixed result."""
 
+    from_checkpoint_calls: list = []
+
     def __init__(self, dataset, config, output_dir, device, stop_event=None):
         self.dataset = dataset
+        self.cfg = config
         self.config = config
         self.output_dir = output_dir
         self.device = device
@@ -91,6 +94,19 @@ class _StubTrainer:
             jc_layer=SimpleNamespace(),
             jc_params={"A": 350.0},
         )
+
+    @classmethod
+    def from_checkpoint(cls, checkpoint_path, dataset, *, device="cpu",
+                         stop_event=None):
+        cls.from_checkpoint_calls.append({
+            "checkpoint_path": checkpoint_path,
+            "dataset": dataset,
+            "device": device,
+            "stop_event": stop_event,
+        })
+        cfg = SimpleNamespace(max_epochs=999, sigmoid_corridor=None)
+        instance = cls(dataset, cfg, Path(checkpoint_path).parent, device, stop_event)
+        return instance
 
 
 class _StubAssessor:
@@ -444,6 +460,104 @@ class TestRunEnsemble:
             result = blocker.args[0]
             assert result["assessment"] is None
             assert result["uncertainty"] is None
+        finally:
+            if w.isRunning():
+                w.quit()
+                w.wait()
+
+
+# ============================================================================
+# _run_continued (warm-start)
+# ============================================================================
+
+@pytest.fixture
+def reset_from_checkpoint_log():
+    _StubTrainer.from_checkpoint_calls.clear()
+    yield
+    _StubTrainer.from_checkpoint_calls.clear()
+
+
+@torch_required
+class TestRunContinued:
+
+    def test_parent_checkpoint_path_dispatches_to_from_checkpoint(
+        self, qtbot, tmp_path, fake_dataset,
+        patch_single_seed_stack, reset_from_checkpoint_log,
+    ):
+        ckpt = tmp_path / "checkpoint_final.pt"
+        ckpt.write_bytes(b"stub")
+        w = TrainingWorker(
+            dataset=fake_dataset,
+            training_config=SimpleNamespace(max_epochs=2000, sigmoid_corridor=None),
+            output_dir=tmp_path / "out",
+            parent_checkpoint_path=ckpt,
+        )
+        try:
+            with qtbot.waitSignal(w.finished_ok, timeout=3000):
+                w.run()
+            assert len(_StubTrainer.from_checkpoint_calls) == 1
+            call = _StubTrainer.from_checkpoint_calls[0]
+            assert call["checkpoint_path"] == ckpt
+            assert call["dataset"] is fake_dataset
+            assert call["stop_event"] is w.stop_requested
+        finally:
+            if w.isRunning():
+                w.quit()
+                w.wait()
+
+    def test_no_parent_checkpoint_path_no_from_checkpoint_call(
+        self, qtbot, tmp_path, fake_dataset,
+        patch_single_seed_stack, reset_from_checkpoint_log,
+    ):
+        w = TrainingWorker(
+            dataset=fake_dataset,
+            training_config=SimpleNamespace(max_epochs=2000, sigmoid_corridor=None),
+            output_dir=tmp_path / "out",
+        )
+        try:
+            with qtbot.waitSignal(w.finished_ok, timeout=3000):
+                w.run()
+            assert _StubTrainer.from_checkpoint_calls == []
+        finally:
+            if w.isRunning():
+                w.quit()
+                w.wait()
+
+    def test_continued_overrides_max_epochs_from_form(
+        self, qtbot, tmp_path, fake_dataset,
+        patch_single_seed_stack, reset_from_checkpoint_log,
+    ):
+        # User bumped max_epochs on Page 3; worker must overlay it onto
+        # the trainer's cfg (which from_checkpoint restored from the
+        # parent's checkpoint).
+        ckpt = tmp_path / "checkpoint_final.pt"
+        ckpt.write_bytes(b"stub")
+        w = TrainingWorker(
+            dataset=fake_dataset,
+            training_config=SimpleNamespace(max_epochs=5000, sigmoid_corridor=None),
+            output_dir=tmp_path / "out",
+            parent_checkpoint_path=ckpt,
+        )
+        try:
+            # Inject a verifier that captures the trainer's cfg.max_epochs
+            # right before train() runs.
+            seen: dict = {}
+            real_run_continued = w._run_continued
+            def wrapped(device):
+                result = real_run_continued(device)
+                return result
+            # Hook into _StubTrainer's train method to capture cfg.
+            original_train = _StubTrainer.train
+            def capturing_train(self):
+                seen["max_epochs"] = self.cfg.max_epochs
+                return original_train(self)
+            _StubTrainer.train = capturing_train
+            try:
+                with qtbot.waitSignal(w.finished_ok, timeout=3000):
+                    w.run()
+                assert seen.get("max_epochs") == 5000
+            finally:
+                _StubTrainer.train = original_train
         finally:
             if w.isRunning():
                 w.quit()

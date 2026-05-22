@@ -153,15 +153,155 @@ class TestValidatePage:
         assert page.validatePage() is True
 
 
-class TestContinueSkeletonBody:
+class TestContinueAction:
 
-    def test_continue_action_logs_selection(self, page, caplog):
-        page._setup_ui()
-        page._on_run_selected(_make_summary("conttest"))
-        import logging
-        with caplog.at_level(logging.INFO):
-            page._on_continue_clicked()
-        assert any("conttest" in r.message for r in caplog.records)
+    def test_requires_selection(self, page_with_stub_wizard):
+        page, stub = page_with_stub_wizard
+        page._on_continue_clicked()
+        assert stub.next_calls == 0
+
+    def test_missing_checkpoint_aborts(
+        self, page_with_stub_wizard, monkeypatch, tmp_path,
+    ):
+        page, stub = page_with_stub_wizard
+        summary = CalibrationRunSummary(
+            run_dir=tmp_path,  # no checkpoint_final.pt
+            run_name="missing_ckpt", method="JCPINN", is_ensemble=False,
+            n_seeds=1, jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
+            mean_ccc=0.9, n_tests=10, is_active=True,
+            timestamp="2026-05-22T10:00:00",
+            card_uri="dyn:missing_ckpt_card",
+            activity_uri="dyn:missing_ckpt_activity",
+        )
+        page._on_run_selected(summary)
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: CalibrationState()),
+        )
+        monkeypatch.setattr(page, "show_error", lambda *a, **kw: None)
+        page._on_continue_clicked()
+        assert stub.next_calls == 0
+
+    def test_continue_sets_workflow_and_checkpoint(
+        self, page_with_stub_wizard, monkeypatch, tmp_path,
+    ):
+        page, stub = page_with_stub_wizard
+        ckpt = tmp_path / "checkpoint_final.pt"
+        ckpt.write_bytes(b"stub")
+        summary = CalibrationRunSummary(
+            run_dir=tmp_path, run_name="cont1", method="JCPINN",
+            is_ensemble=False, n_seeds=1,
+            jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
+            mean_ccc=0.9, n_tests=10, is_active=True,
+            timestamp="2026-05-22T10:00:00",
+            card_uri="dyn:cont1_card", activity_uri="dyn:cont1_activity",
+        )
+        page._on_run_selected(summary)
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: CalibrationState()),
+        )
+        page._on_continue_clicked()
+        assert stub.state.workflow_mode == "continue"
+        assert stub.state.parent_card_uri == "dyn:cont1_card"
+        assert stub.state.parent_activity_uri == "dyn:cont1_activity"
+        assert stub.state.parent_checkpoint_path == ckpt
+
+    def test_continue_locks_then_unlocks_page_3(
+        self, page_with_stub_wizard, monkeypatch, tmp_path,
+    ):
+        page, stub = page_with_stub_wizard
+        ckpt = tmp_path / "checkpoint_final.pt"
+        ckpt.write_bytes(b"stub")
+        summary = CalibrationRunSummary(
+            run_dir=tmp_path, run_name="cont2", method="JCPINN",
+            is_ensemble=False, n_seeds=1,
+            jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
+            mean_ccc=0.9, n_tests=10, is_active=True,
+            timestamp="2026-05-22T10:00:00",
+            card_uri="dyn:cont2_card", activity_uri="dyn:cont2_activity",
+        )
+        page._on_run_selected(summary)
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: CalibrationState()),
+        )
+
+        training_page_calls: list[bool] = []
+        class _StubTrainingPage:
+            def set_view_mode(self, v):
+                training_page_calls.append(v)
+        stub.training_page = _StubTrainingPage()
+
+        page._on_continue_clicked()
+        # _apply_view_mode_all_pages(True) for the full lock, then the
+        # explicit set_view_mode(False) on training_page to re-unlock it.
+        assert stub.view_mode_calls == [True]
+        assert training_page_calls == [False]
+
+    def test_continue_navigates_to_training_config(
+        self, page_with_stub_wizard, monkeypatch, tmp_path,
+    ):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            PAGE_TRAINING_CONFIG,
+        )
+        page, stub = page_with_stub_wizard
+        ckpt = tmp_path / "checkpoint_final.pt"
+        ckpt.write_bytes(b"stub")
+        summary = CalibrationRunSummary(
+            run_dir=tmp_path, run_name="cont3", method="JCPINN",
+            is_ensemble=False, n_seeds=1,
+            jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
+            mean_ccc=0.9, n_tests=10, is_active=True,
+            timestamp="2026-05-22T10:00:00",
+            card_uri="dyn:cont3_card", activity_uri="dyn:cont3_activity",
+        )
+        page._on_run_selected(summary)
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: CalibrationState()),
+        )
+        page._on_continue_clicked()
+        assert page._next_target_id == PAGE_TRAINING_CONFIG
+        assert stub.next_calls == 1
+
+
+class TestResolveParentCheckpoint:
+
+    def test_single_seed_direct_path(self, tmp_path):
+        ckpt = tmp_path / "checkpoint_final.pt"
+        ckpt.write_bytes(b"stub")
+        summary = CalibrationRunSummary(
+            run_dir=tmp_path, run_name="x", method="JCPINN", is_ensemble=False,
+            n_seeds=1, jc_params={}, mean_ccc=None, n_tests=0,
+            is_active=False, timestamp="", card_uri="", activity_uri="",
+        )
+        assert CalibrationLauncherPage._resolve_parent_checkpoint(summary) == ckpt
+
+    def test_ensemble_median_seed_fallback(self, tmp_path):
+        single_seed = tmp_path / "single_seed"
+        single_seed.mkdir()
+        for i in range(5):
+            seed_dir = single_seed / f"seed{i:03d}"
+            seed_dir.mkdir()
+            (seed_dir / "checkpoint_final.pt").write_bytes(b"stub")
+        summary = CalibrationRunSummary(
+            run_dir=tmp_path, run_name="ens", method="JCPINN", is_ensemble=True,
+            n_seeds=5, jc_params={}, mean_ccc=None, n_tests=0,
+            is_active=False, timestamp="", card_uri="", activity_uri="",
+        )
+        result = CalibrationLauncherPage._resolve_parent_checkpoint(summary)
+        # Median index = 5 // 2 = 2 -> seed002
+        assert result is not None
+        assert result.parent.name == "seed002"
+
+    def test_returns_none_when_no_checkpoint(self, tmp_path):
+        summary = CalibrationRunSummary(
+            run_dir=tmp_path, run_name="x", method="JCPINN", is_ensemble=False,
+            n_seeds=1, jc_params={}, mean_ccc=None, n_tests=0,
+            is_active=False, timestamp="", card_uri="", activity_uri="",
+        )
+        assert CalibrationLauncherPage._resolve_parent_checkpoint(summary) is None
 
 
 # ============================================================================

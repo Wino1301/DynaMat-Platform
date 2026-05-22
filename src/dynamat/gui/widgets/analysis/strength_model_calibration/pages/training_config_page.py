@@ -276,6 +276,11 @@ class TrainingConfigPage(BaseWizardPage):
             # runs ignore it — the wizard's calibration_writer reads
             # state.calibration_config_form_data directly at finalize.
             calibration_config=self.state.calibration_config_form_data or {},
+            # Continue Training: launcher's Continue action populates
+            # state.parent_checkpoint_path; worker dispatches to
+            # _run_continued (warm-start) when set.  None for New /
+            # Fork runs (cold-start).
+            parent_checkpoint_path=self.state.parent_checkpoint_path,
         )
         self._worker.seed_started.connect(self._on_seed_started)
         self._worker.finished_ok.connect(self._on_training_finished)

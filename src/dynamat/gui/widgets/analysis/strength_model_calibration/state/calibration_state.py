@@ -218,6 +218,12 @@ class CalibrationState:
     workflow_mode: str = "new"
     parent_card_uri: str | None = None
     parent_activity_uri: str | None = None
+    # Absolute path to the parent run's final checkpoint
+    # (``checkpoint_final.pt``).  Populated by the Continue Training
+    # action; consumed by :class:`TrainingWorker._run_continued` to
+    # call :meth:`JCPINNTrainer.from_checkpoint`.  Stays ``None`` for
+    # New and Fork modes.
+    parent_checkpoint_path: Path | None = None
 
     def get_config_value(self, property_name: str) -> Any:
         """Read a value from the :class:`dyn:CalibrationConfig` form body.
