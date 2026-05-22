@@ -203,6 +203,15 @@ class CalibrationTTLWriter:
     #: ``class_properties/jc_calibration_class.ttl``.
     _CFG_PROPERTY_TYPES: dict[str, URIRef] = {
         "https://dynamat.utep.edu/ontology#hasForwardEvalPoints": XSD.integer,
+        # Data-window knobs — set by the DQV Setup page's auto-built
+        # CalibrationConfig form, consumed by
+        # :meth:`CalibrationExperimentLoader.load` to gate
+        # ``w_point`` (min stress / min strain) and the loading-window
+        # end (drop fraction).  Round-tripping these so a loaded run
+        # can reproduce the exact data-window the user trained against.
+        "https://dynamat.utep.edu/ontology#hasMinStressThreshold": XSD.double,
+        "https://dynamat.utep.edu/ontology#hasMinStrainThreshold": XSD.double,
+        "https://dynamat.utep.edu/ontology#hasStressDropFraction": XSD.double,
     }
 
     def __init__(self, ontology_manager: "OntologyManager") -> None:
@@ -544,14 +553,13 @@ class CalibrationTTLWriter:
         TTL so re-export can reproduce the MAT_224 row count.
 
         Datawindow properties (``hasMinStressThreshold`` /
-        ``hasMinStrainThreshold`` / ``hasStressDropFraction``) are
-        intentionally absent from :attr:`_CFG_PROPERTY_TYPES` — the
-        wizard's data-loader page doesn't currently round-trip them
-        through ``calibration_config_form_data``; that gap is older
-        than this writer (the loader consumes the values directly
-        from its widget pane and never restores them on state).
-        When the data-loader page is wired to write those URIs into
-        the dict, just add the mapping below.
+        ``hasMinStrainThreshold`` / ``hasStressDropFraction``) flow
+        through :attr:`_CFG_PROPERTY_TYPES` since they round-trip
+        through the DQV Setup page's auto-built CalibrationConfig
+        form on ``state.calibration_config_form_data`` — the Dataset
+        Exploration page (Page 2) reads the same dict to thread the
+        thresholds into :class:`DataLoaderWorker`, so the TTL value
+        and the loader's actual effective window stay in sync.
         """
         DYN = self._ns.DYN
 

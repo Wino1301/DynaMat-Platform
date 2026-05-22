@@ -55,6 +55,14 @@ class DataLoaderWorker(QThread):
     stress_drop_fraction : float or None
         Loading-window stress-drop fraction; ``None`` uses the
         loader default.
+    min_stress_threshold : float or None
+        Minimum stress threshold in MPa — points below this are
+        zeroed in ``w_point``.  ``None`` uses the loader default
+        (``0.0`` = disabled).
+    min_strain_threshold : float or None
+        Minimum strain threshold — points below this are zeroed in
+        ``w_point`` (elastic regime cutoff).  ``None`` uses the
+        loader default (``0.0`` = disabled).
     batch_uris : list[str] or None
         Optional batch filter.  ``None`` = include every batch for
         the material.
@@ -90,6 +98,8 @@ class DataLoaderWorker(QThread):
         quality_measurement_criteria: dict[str, Any] | None = None,
         quality_assessment_criteria: dict[str, Any] | None = None,
         stress_drop_fraction: float | None = None,
+        min_stress_threshold: float | None = None,
+        min_strain_threshold: float | None = None,
         batch_uris: list[str] | None = None,
         parent: Any = None,
     ) -> None:
@@ -99,6 +109,8 @@ class DataLoaderWorker(QThread):
         self._qm_criteria = quality_measurement_criteria
         self._qa_criteria = quality_assessment_criteria
         self._stress_drop_fraction = stress_drop_fraction
+        self._min_stress_threshold = min_stress_threshold
+        self._min_strain_threshold = min_strain_threshold
         self._batch_uris = batch_uris
 
     def run(self) -> None:
@@ -110,13 +122,20 @@ class DataLoaderWorker(QThread):
             loader = CalibrationExperimentLoader(self._om)
 
             self.status.emit("Loading data and computing loading windows...")
-            dataset = loader.load(
-                self._material_uri,
+            load_kwargs: dict[str, Any] = dict(
                 quality_measurement_criteria=self._qm_criteria,
                 quality_assessment_criteria=self._qa_criteria,
                 batch_uris=self._batch_uris,
                 stress_drop_fraction=self._stress_drop_fraction,
             )
+            # Only thread the data-window thresholds when explicitly
+            # set; ``None`` lets ``CalibrationExperimentLoader.load``
+            # use its declared defaults (``0.0`` = disabled).
+            if self._min_stress_threshold is not None:
+                load_kwargs["min_stress_threshold"] = self._min_stress_threshold
+            if self._min_strain_threshold is not None:
+                load_kwargs["min_strain_threshold"] = self._min_strain_threshold
+            dataset = loader.load(self._material_uri, **load_kwargs)
 
             n_tests = len(dataset.tests)
             n_total = len(dataset.manifest)

@@ -216,11 +216,25 @@ class DatasetExplorationPage(BaseWizardPage):
         self.show_progress(indeterminate=True)
         self.set_status("Loading data...")
 
+        # Pull the data-window thresholds out of the DQV Setup page's
+        # CalibrationConfig form data (keyed by full ``dyn:`` URI).
+        # Falling back to ``None`` lets the loader use its declared
+        # default for each missing key — same behaviour the page had
+        # before the data-window knobs landed on Page 1.
+        cfg = self.state.calibration_config_form_data or {}
+        DYN_PREFIX = f"{DYN_NS}"
+        stress_drop = cfg.get(f"{DYN_PREFIX}hasStressDropFraction")
+        min_stress = cfg.get(f"{DYN_PREFIX}hasMinStressThreshold")
+        min_strain = cfg.get(f"{DYN_PREFIX}hasMinStrainThreshold")
+
         self._worker = DataLoaderWorker(
             self.ontology_manager,
             self.state.material_uri,
             quality_measurement_criteria=self.state.quality_measurement_criteria,
             quality_assessment_criteria=self.state.quality_assessment_criteria,
+            stress_drop_fraction=stress_drop,
+            min_stress_threshold=min_stress,
+            min_strain_threshold=min_strain,
             batch_uris=self.state.batch_uris,
             parent=self,
         )
