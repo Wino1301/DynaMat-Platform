@@ -509,8 +509,8 @@ class ConstraintManager:
         Expected TTL shape::
 
             gui:populateFields (
-                (dyn:hasMatrixMaterial "Matrix Material")
-                (dyn:hasReinforcementMaterial "Reinforcement Material")
+                (dyn:hasPhase1Material "Phase 1 Material")
+                (dyn:hasPhase2Material "Phase 2 Material")
             ) ;
 
         Inner lists must have at least 2 elements (URI + label).

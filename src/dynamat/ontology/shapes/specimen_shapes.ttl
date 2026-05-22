@@ -69,7 +69,7 @@ dyn:SpecimenShape a sh:NodeShape ;
     # GUI widgets enforce this, but SHACL provides schema-level guarantee
 
     # Object Properties
-    sh:property [ sh:path dyn:hasCompositePhaseDescription ; sh:maxCount 1 ] ;
+    sh:property [ sh:path dyn:hasPhaseDescription ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:hasStructure ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:hasLatticeType ; sh:maxCount 1 ] ;
     sh:property [ sh:path dyn:hasShape ; sh:maxCount 1 ] ;
@@ -510,7 +510,7 @@ dyn:CompositePhaseRecommendation a sh:NodeShape ;
             SELECT ?this WHERE {
                 ?this dyn:hasMaterial ?material .
                 ?material rdf:type dyn:Composite .
-                FILTER NOT EXISTS { ?this dyn:hasCompositePhaseDescription ?desc }
+                FILTER NOT EXISTS { ?this dyn:hasPhaseDescription ?desc }
             }
         """ ;
     ] .

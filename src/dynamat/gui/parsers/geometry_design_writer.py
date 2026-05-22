@@ -10,7 +10,7 @@ referenced by URI from manufacturing and FEA instance ttls; the
 design itself is purely declarative (no run, no artifacts).
 
 For lattice designs the file carries two named individuals: the
-:class:`dyn:LatticeDesign` itself and a sibling :class:`dyn:PhasePair`
+:class:`dyn:LatticeDesign` itself and a sibling :class:`dyn:PhaseDescription`
 that binds the two phase materials. Monolithic designs are
 single-individual — just the :class:`dyn:MonolithicDesign` with
 ``dyn:hasDesignMaterial`` pointing at one :class:`dyn:Material`.
@@ -19,7 +19,7 @@ Ontology Terms
 --------------
 - :class:`dyn:LatticeDesign`, :class:`dyn:MonolithicDesign` — written
   classes
-- :class:`dyn:PhasePair` — companion for lattice designs
+- :class:`dyn:PhaseDescription` — companion for lattice designs
 - :class:`dyn:Material` — phase / monolithic material range
 
 Related Modules
@@ -99,7 +99,7 @@ class GeometryDesignWriter:
         skip_validation: bool = False,
     ) -> Path:
         """
-        Write a :class:`dyn:LatticeDesign` + :class:`dyn:PhasePair` to a TTL file.
+        Write a :class:`dyn:LatticeDesign` + :class:`dyn:PhaseDescription` to a TTL file.
 
         Parameters
         ----------
@@ -126,35 +126,35 @@ class GeometryDesignWriter:
         Raises
         ------
         ValueError
-            If the two phase materials are identical (a PhasePair
+            If the two phase materials are identical (a PhaseDescription
             must bind distinct materials per SHACL).
         """
         if phase1_material_uri == phase2_material_uri:
             raise ValueError(
-                "Phase 1 and Phase 2 materials must differ in a PhasePair."
+                "Phase 1 and Phase 2 materials must differ in a PhaseDescription."
             )
 
         graph = Graph()
         rdf_core.setup_namespaces(graph, self.ns_manager)
 
-        # 1. Build the PhasePair first so we can link to it from the design.
-        phase_pair_id = f"{name}_PhasePair"
-        phase_pair_ref = rdf_core.create_instance_uri(phase_pair_id, self.ns_manager)
+        # 1. Build the PhaseDescription first so we can link to it from the design.
+        phase_description_id = f"{name}_PhaseDescription"
+        phase_description_ref = rdf_core.create_instance_uri(phase_description_id, self.ns_manager)
         graph.add((
-            phase_pair_ref,
+            phase_description_ref,
             rdf_core.resolve_uri("rdf:type", self.ns_manager),
-            rdf_core.resolve_uri("dyn:PhasePair", self.ns_manager),
+            rdf_core.resolve_uri("dyn:PhaseDescription", self.ns_manager),
         ))
         rdf_core.add_value_to_graph(
-            graph, phase_pair_ref, "dyn:hasPhase1Material",
+            graph, phase_description_ref, "dyn:hasPhase1Material",
             phase1_material_uri, self.ontology.graph, self.ns_manager,
         )
         rdf_core.add_value_to_graph(
-            graph, phase_pair_ref, "dyn:hasPhase2Material",
+            graph, phase_description_ref, "dyn:hasPhase2Material",
             phase2_material_uri, self.ontology.graph, self.ns_manager,
         )
 
-        # 2. Build the LatticeDesign and link it to the PhasePair.
+        # 2. Build the LatticeDesign and link it to the PhaseDescription.
         design_ref = rdf_core.create_instance_uri(name, self.ns_manager)
         graph.add((
             design_ref,
@@ -164,7 +164,7 @@ class GeometryDesignWriter:
 
         form = lattice_design_form_data(config, self.ontology.graph)
         return self._finalise_lattice_design(
-            graph=graph, design_ref=design_ref, phase_pair_ref=phase_pair_ref,
+            graph=graph, design_ref=design_ref, phase_description_ref=phase_description_ref,
             form_data=form, name=name, output_dir=output_dir,
             skip_validation=skip_validation,
         )
@@ -174,57 +174,51 @@ class GeometryDesignWriter:
         *,
         form_data: dict,
         name: str,
-        phase1_material_uri: str,
-        phase2_material_uri: str,
+        phase_description_uri: str,
         output_dir: Path,
         skip_validation: bool = False,
     ) -> Path:
         """
-        GUI-friendly variant: write a lattice design from a form-data dict.
+        GUI-friendly variant: write a lattice design referencing an existing PhaseDescription.
 
-        Identical output to :meth:`write_lattice_design` but accepts the
-        ``{property_uri: value}`` dict produced by
-        :class:`OntologyFormBuilder` directly instead of building it
-        from a :class:`LatticeConfig`. Use this from PyQt widgets that
-        render the design form ontologically.
+        Accepts the ``{property_uri: value}`` dict produced by
+        :class:`OntologyFormBuilder` plus the URI of an existing
+        :class:`dyn:PhaseDescription` individual (selected via the
+        ``dyn:hasPhaseDescription`` form dropdown). The lattice design
+        is written with a direct ``dyn:hasPhaseDescription`` link to
+        that individual — no inline PhaseDescription creation.
+
+        Use the :class:`LatticeConfig`-based :meth:`write_lattice_design`
+        instead when the orchestrator owns the phase materials and an
+        inline PhaseDescription needs minting (e.g. notebook flows).
 
         Parameters
         ----------
         form_data : dict
             Mapping of full property URI -> value (scalar /
             QuantityValueDict / etc.) produced by
-            :meth:`OntologyFormBuilder.get_form_data`.
-        name, phase1_material_uri, phase2_material_uri, output_dir
-            See :meth:`write_lattice_design`.
+            :meth:`OntologyFormBuilder.get_form_data`. The
+            ``dyn:hasPhaseDescription`` key is overwritten by the
+            *phase_description_uri* argument before write.
+        name : str
+            Filename stem and design URI local-name.
+        phase_description_uri : str
+            Full or prefixed URI of the catalog PhaseDescription to
+            link onto this design. Validated against the SHACL
+            PhaseDescriptionShape via the standard graph-merged
+            validation pass.
+        output_dir : Path
+            Target directory. Created if missing.
+        skip_validation : bool, optional
+            Bypass SHACL — debug only.
 
         Returns
         -------
         Path
             Path to the written ttl file.
         """
-        if phase1_material_uri == phase2_material_uri:
-            raise ValueError(
-                "Phase 1 and Phase 2 materials must differ in a PhasePair."
-            )
-
         graph = Graph()
         rdf_core.setup_namespaces(graph, self.ns_manager)
-
-        phase_pair_id = f"{name}_PhasePair"
-        phase_pair_ref = rdf_core.create_instance_uri(phase_pair_id, self.ns_manager)
-        graph.add((
-            phase_pair_ref,
-            rdf_core.resolve_uri("rdf:type", self.ns_manager),
-            rdf_core.resolve_uri("dyn:PhasePair", self.ns_manager),
-        ))
-        rdf_core.add_value_to_graph(
-            graph, phase_pair_ref, "dyn:hasPhase1Material",
-            phase1_material_uri, self.ontology.graph, self.ns_manager,
-        )
-        rdf_core.add_value_to_graph(
-            graph, phase_pair_ref, "dyn:hasPhase2Material",
-            phase2_material_uri, self.ontology.graph, self.ns_manager,
-        )
 
         design_ref = rdf_core.create_instance_uri(name, self.ns_manager)
         graph.add((
@@ -233,21 +227,35 @@ class GeometryDesignWriter:
             rdf_core.resolve_uri("dyn:LatticeDesign", self.ns_manager),
         ))
 
+        # Stamp the explicit PhaseDescription link first so it survives
+        # any form_data value at the same key — the dropdown URI is
+        # authoritative.
+        form_data = dict(form_data)
+        form_data["https://dynamat.utep.edu/ontology#hasPhaseDescription"] = (
+            phase_description_uri
+        )
+
         return self._finalise_lattice_design(
-            graph=graph, design_ref=design_ref, phase_pair_ref=phase_pair_ref,
+            graph=graph, design_ref=design_ref,
             form_data=form_data, name=name, output_dir=output_dir,
             skip_validation=skip_validation,
         )
 
     def _finalise_lattice_design(
-        self, *, graph, design_ref, phase_pair_ref, form_data, name, output_dir,
+        self, *, graph, design_ref, form_data, name, output_dir,
+        phase_description_ref=None,
         skip_validation: bool = False,
     ) -> Path:
         """
         Shared tail of the two lattice-design write entry points.
 
-        Adds the design properties to the graph, links the phase pair,
-        and saves.
+        Adds the design properties to the graph (including any
+        ``dyn:hasPhaseDescription`` link in *form_data*) and saves.
+        When the LatticeConfig-driven entry created an inline
+        PhaseDescription, *phase_description_ref* is passed and stamped
+        as the link target; the form-data entry, when supplied, takes
+        precedence and references an existing catalog individual
+        instead.
         """
         for prop, value in form_data.items():
             rdf_core.add_value_to_graph(
@@ -255,10 +263,15 @@ class GeometryDesignWriter:
                 self.ontology.graph, self.ns_manager,
             )
 
-        rdf_core.add_value_to_graph(
-            graph, design_ref, "dyn:hasPhasePair",
-            str(phase_pair_ref), self.ontology.graph, self.ns_manager,
-        )
+        if (
+            phase_description_ref is not None
+            and "https://dynamat.utep.edu/ontology#hasPhaseDescription"
+            not in form_data
+        ):
+            rdf_core.add_value_to_graph(
+                graph, design_ref, "dyn:hasPhaseDescription",
+                str(phase_description_ref), self.ontology.graph, self.ns_manager,
+            )
 
         _raise_on_blocking(
             rdf_core.validate_graph(

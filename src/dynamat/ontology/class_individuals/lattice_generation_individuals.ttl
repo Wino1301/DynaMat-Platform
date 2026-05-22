@@ -46,7 +46,7 @@ dyn:SimpleCubicLattice dyn:hasCodeName "simple_cubic" .
 
 dyn:SchwarzPLattice rdf:type owl:NamedIndividual, dyn:LatticeType ;
     rdfs:label "Schwarz P Lattice"@en ;
-    dyn:hasName "Schwarz P"@en ;
+    dyn:hasName "Schwarz P (TPMS)"@en ;
     dyn:hasCodeName "schwarz_p" ;
     dyn:hasDescription "Triply periodic minimal surface (TPMS) lattice based on the Schwarz P primitive surface — orthogonal symmetry, open-cell, simple analytic form."@en .
 

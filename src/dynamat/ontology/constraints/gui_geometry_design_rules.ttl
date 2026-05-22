@@ -87,6 +87,27 @@ gui:design_c004 a gui:Constraint ;
     gui:priority 4 .
 
 #================================================================
+# 2.5 LatticeDesign — Populate phase fields from PhaseDescription
+#================================================================
+
+gui:design_c005 a gui:Constraint ;
+    rdfs:label "Populate phase 1 / phase 2 fields from selected PhaseDescription" ;
+    rdfs:comment "When a PhaseDescription is selected on a LatticeDesign form, automatically populate hasPhase1Material / hasPhase2Material / hasPhase1VolumeFraction / hasPhase2VolumeFraction as read-only fields. Mirrors the Specimen-side gui:specimen_c003 — same populate machinery, different forClass scope, ensuring users do not accidentally edit the saved PhaseDescription individual through the lattice form." ;
+    dc:created "2026-05-22"^^xsd:date ;
+    gui:forClass dyn:LatticeDesign ;
+    gui:triggers dyn:hasPhaseDescription ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue gui:anyValue ;
+    gui:populateFields (
+        (dyn:hasPhase1Material "Phase 1 Material")
+        (dyn:hasPhase2Material "Phase 2 Material")
+        (dyn:hasPhase1VolumeFraction "Phase 1 Volume Fraction")
+        (dyn:hasPhase2VolumeFraction "Phase 2 Volume Fraction")
+    ) ;
+    gui:makeReadOnly true ;
+    gui:priority 5 .
+
+#================================================================
 # 3.0 SpecimenModel — Cylinder radius visibility (shared across subclasses)
 #================================================================
 

@@ -77,15 +77,16 @@ dyn:hasMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 #    3. Composite Properties
 #################################################################
 
-dyn:hasCompositePhaseDescription rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasPhaseDescription rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
-    rdfs:range dyn:CompositePhaseDescription ;
-    rdfs:label "Composite Phase Description"@en ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range dyn:PhaseDescription ;
+    rdfs:label "Phase Description"@en ;
     gui:hasDisplayName "Phase Description" ;
     gui:hasFormGroup "MaterialProperties" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 3 ;
-    rdfs:comment "Reference to composite phase configuration defining materials and volume fractions"@en .
+    rdfs:comment "Reference to a reusable PhaseDescription individual defining phase 1 / phase 2 materials (and, when meaningful, volume fractions). Renamed from hasCompositePhaseDescription 2026-05-22 to reflect use by both composite specimens and lattice designs."@en .
 
 #################################################################
 #    4. Geometry Dimensions Properties
@@ -577,9 +578,12 @@ dyn:hasSurfaceRoughness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 #    dyn:hasStructure is retained domain-Specimen for SPARQL filtering
 #    (consumed by mechanical/shpb/io/specimen_loader.py) but its GUI
 #    annotations were stripped so it no longer appears on the form.
-#    dyn:hasLatticeType, dyn:hasVoxelSize, and dyn:hasLatticeRingThickness
-#    remain domain-free and live on dyn:LatticeDesign /
-#    dyn:SpecimenModel forms (see geometry_design_class.ttl and
+#    dyn:hasLatticeType was re-domained onto dyn:LatticeDesign 2026-05-22
+#    so the OntologyFormBuilder picks it up as the Topology selector on
+#    the lattice-design form (form builder discovers properties via
+#    rdfs:domain — domain-free properties are invisible to it).
+#    dyn:hasVoxelSize and dyn:hasLatticeRingThickness remain domain-free
+#    and live on dyn:SpecimenModel subclass forms (see
 #    specimen_model_class.ttl).
 #################################################################
 
@@ -596,13 +600,14 @@ dyn:hasStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Structural classifier of the specimen (Monolithic / Lattice). Composite materials always come with a structural design — the GUI constraint gui:specimen_c021 hides the Monolithic option from the dropdown when the selected material is of class dyn:Composite. Geometry / topology details live on dyn:GeometryDesign reached through dyn:hasModel → dyn:SpecimenModel → prov:used."@en .
 
 dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeDesign ;
     rdfs:range dyn:LatticeType ;
-    rdfs:label "Lattice Type"@en ;
-    gui:hasDisplayName "Lattice Type" ;
+    rdfs:label "Lattice Topology"@en ;
+    gui:hasDisplayName "Lattice Topology" ;
     gui:hasFormGroup "Topology" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Type of lattice topology (gyroid, simple cubic, etc.). Domain-free as of the lattice-ontology-pass (2026-05-14): used on dyn:LatticeDesign for new lattice runs. SHACL enforces per-class."@en .
+    rdfs:comment "Unit-cell topology of the lattice design (gyroid, simple_cubic, monoclinic_p, etc.). Drives conditional visibility of TPMS vs strut parameters and the monoclinic beta angle — see gui_geometry_design_rules.ttl (design_c001–c004). Re-domained onto LatticeDesign 2026-05-22 (previously domain-free) so the OntologyFormBuilder surfaces it as the topology selector at the top of the design form."@en .
 
 dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range qudt:QuantityValue ;

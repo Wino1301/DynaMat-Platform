@@ -49,10 +49,10 @@ dyn:LatticeDesignShape a sh:NodeShape ;
         sh:maxCount 1 ;
     ] ;
 
-    # Phase pair — required
+    # Phase description — required
     sh:property [
-        sh:path dyn:hasPhasePair ;
-        sh:class dyn:PhasePair ;
+        sh:path dyn:hasPhaseDescription ;
+        sh:class dyn:PhaseDescription ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
     ] ;
@@ -69,7 +69,8 @@ dyn:LatticeDesignShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasStrutThicknessFraction ; sh:datatype xsd:double ;      sh:maxCount 1 ; sh:minExclusive 0 ; sh:maxExclusive 1 ; ] ;
     sh:property [ sh:path dyn:hasNodeRadiusFraction ;  sh:datatype xsd:double ;         sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxExclusive 1 ; ] ;
     sh:property [ sh:path dyn:hasStrutRasterizer ;     sh:class dyn:StrutRasterizer ;   sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInterfaceShellDepth ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    # hasInterfaceShellDepth moved to LatticeFEAInstance (per-realisation porosity geometry) 2026-05-22.
+    sh:property [ sh:path dyn:hasInterfaceShellDepth ; sh:maxCount 0 ; ] ;
 
     # Forbid monolithic-only fields
     sh:property [ sh:path dyn:hasDesignMaterial ; sh:maxCount 0 ; ] .
@@ -101,15 +102,18 @@ dyn:MonolithicDesignShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasNodeRadiusFraction ;     sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasStrutRasterizer ;        sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceShellDepth ;    sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasPhasePair ;              sh:maxCount 0 ; ] .
+    sh:property [ sh:path dyn:hasPhaseDescription ;       sh:maxCount 0 ; ] .
 
 #################################################################
-#    3. PhasePairShape
+#    3. PhaseDescriptionShape
+#    Renamed from PhasePairShape 2026-05-22; same constraints apply
+#    to the merged class (now backs both composite specimens and lattice
+#    designs).
 #################################################################
 
-dyn:PhasePairShape a sh:NodeShape ;
-    sh:targetClass dyn:PhasePair ;
-    rdfs:comment "Validates a PhasePair — both phase materials required and must differ." ;
+dyn:PhaseDescriptionShape a sh:NodeShape ;
+    sh:targetClass dyn:PhaseDescription ;
+    rdfs:comment "Validates a PhaseDescription — both phase materials required and must differ. Volume fractions are optional (mandatory for composite specimens via specimen-side semantics; emergent for lattice designs)." ;
 
     sh:property [
         sh:path dyn:hasPhase1Material ;
@@ -124,9 +128,25 @@ dyn:PhasePairShape a sh:NodeShape ;
         sh:maxCount 1 ;
     ] ;
 
+    # Volume fractions — optional; constrained to [0, 1] when present
+    sh:property [
+        sh:path dyn:hasPhase1VolumeFraction ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.0 ;
+        sh:maxInclusive 1.0 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasPhase2VolumeFraction ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.0 ;
+        sh:maxInclusive 1.0 ;
+    ] ;
+
     sh:sparql [
         a sh:SPARQLConstraint ;
-        sh:message "PhasePair: phase 1 and phase 2 materials must differ" ;
+        sh:message "PhaseDescription: phase 1 and phase 2 materials must differ" ;
         sh:prefixes [
             sh:declare [ sh:prefix "dyn" ; sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ]
         ] ;

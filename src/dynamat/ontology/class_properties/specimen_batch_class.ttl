@@ -17,7 +17,7 @@
 #   - dyn:hasObservedPorosity: SpecimenBatchID -> ObservedPorosityMeasurement
 #     (multi-valued; per-phase observed cast/AM porosity)
 #   - dyn:ObservedPorosityMeasurement: DQV measurement carrying the observed
-#     void fraction + which PhasePair phase (or single MonolithicDesign
+#     void fraction + which PhaseDescription phase (or single MonolithicDesign
 #     material) it applies to
 #
 # The existing batch class already owns: hasBatchID, hasMaterial,
@@ -52,7 +52,7 @@ dyn:hasObservedPorosity rdf:type owl:ObjectProperty ;
     gui:hasFormGroup "PorosityAnalysis" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Multi-valued: per-phase observed porosity measurements on this manufacturing batch. Each measurement targets one PhasePair phase (or the MonolithicDesign material). FEA instances read these via prov:wasInformedBy when populating their porosity targets."@en .
+    rdfs:comment "Multi-valued: per-phase observed porosity measurements on this manufacturing batch. Each measurement targets one PhaseDescription phase (or the MonolithicDesign material). FEA instances read these via prov:wasInformedBy when populating their porosity targets."@en .
 
 #################################################################
 #    Properties — ObservedPorosityMeasurement
@@ -66,7 +66,7 @@ dyn:appliesToPhase rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "PorosityAnalysis" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 2 ;
-    rdfs:comment "Material this porosity measurement targets. For lattice batches: equals the LatticeDesign's PhasePair.phase1 or .phase2. For monolithic batches: equals the MonolithicDesign.hasDesignMaterial. Range is dyn:Material rather than dyn:PhasePair so monolithic batches can carry observed porosity without a phase-pair indirection."@en .
+    rdfs:comment "Material this porosity measurement targets. For lattice batches: equals the LatticeDesign's PhaseDescription.phase1 or .phase2. For monolithic batches: equals the MonolithicDesign.hasDesignMaterial. Range is dyn:Material rather than dyn:PhaseDescription so monolithic batches can carry observed porosity without a phase-description indirection."@en .
 
 dyn:hasObservedVoidFraction rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:ObservedPorosityMeasurement ;

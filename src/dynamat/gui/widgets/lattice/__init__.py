@@ -21,7 +21,7 @@ the activity wiring (added alongside Phase 7A).
 Ontology Terms
 --------------
 - :class:`dyn:LatticeDesign`, :class:`dyn:MonolithicDesign`,
-  :class:`dyn:PhasePair` — target classes for the design forms
+  :class:`dyn:PhaseDescription` — target classes for the design forms
 - :class:`dyn:Material` — populated into the phase / monolithic
   material entity selectors
 

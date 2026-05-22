@@ -77,13 +77,13 @@ dyn:LatticeStructure rdf:type owl:NamedIndividual, dyn:Structure ;
 
 dyn:GyroidLattice rdf:type owl:NamedIndividual, dyn:LatticeType ;
     rdfs:label "Gyroid Lattice"@en ;
-    dyn:hasName "Gyroid"@en ;
+    dyn:hasName "Gyroid (TPMS)"@en ;
     dyn:hasDescription "Triply periodic minimal surface (TPMS) lattice with gyroid geometry"@en .
 
 dyn:SimpleCubicLattice rdf:type owl:NamedIndividual, dyn:LatticeType ;
     rdfs:label "Simple Cubic Lattice"@en ;
-    dyn:hasName "Simple Cubic"@en ;
-    dyn:hasDescription "Basic cubic lattice structure with orthogonal struts"@en .
+    dyn:hasName "Simple Cubic (Strut)"@en ;
+    dyn:hasDescription "Strut-based cubic lattice — three orthogonal struts per unit cell aligned with the a / b / c axes."@en .
 
 #################################################################
 #    Manufacturing Methods
@@ -337,26 +337,26 @@ dyn:CharGroup_Placeholder rdf:type owl:NamedIndividual, dyn:CharacterizationGrou
     dyn:hasDescription "Placeholder for testing dropdown - replace with actual groups later"@en .
 
 #################################################################
-#    Composite Phase Descriptions
+#    Phase Descriptions (renamed from CompositePhase* 2026-05-22)
 #################################################################
 
-dyn:CompositePhase_SS316_33_A356_66 rdf:type owl:NamedIndividual, dyn:CompositePhaseDescription ;
-    rdfs:label "SS316 Matrix (33%) - A356 Reinforcement (66%)"@en ;
-    dyn:hasName "SS316 Matrix - A356 Reinforcement (33/66)"@en ;
-    dyn:hasDescription "Composite phase description for testing - 33% SS316 matrix with 66% A356 reinforcement."@en ;
-    dyn:hasMatrixMaterial dyn:SS316 ;
-    dyn:hasReinforcementMaterial dyn:A356 ;
-    dyn:hasMatrixVolumeFraction 0.33 ;
-    dyn:hasReinforcementVolumeFraction 0.66 .
+dyn:PhaseDescription_SS316_33_A356_66 rdf:type owl:NamedIndividual, dyn:PhaseDescription ;
+    rdfs:label "SS316 (33%) / A356 (66%)"@en ;
+    dyn:hasName "SS316 / A356 (33/66)"@en ;
+    dyn:hasDescription "Two-phase material binding — 33% SS316 (phase 1 / matrix in composite use) with 66% A356 (phase 2 / reinforcement in composite use)."@en ;
+    dyn:hasPhase1Material dyn:SS316 ;
+    dyn:hasPhase2Material dyn:A356 ;
+    dyn:hasPhase1VolumeFraction 0.33 ;
+    dyn:hasPhase2VolumeFraction 0.66 .
 
-dyn:CompositePhase_SS316_66_A356_33 rdf:type owl:NamedIndividual, dyn:CompositePhaseDescription ;
-    rdfs:label "SS316 Matrix (66%) - A356 Reinforcement (33%)"@en ;
-    dyn:hasName "SS316 Matrix - A356 Reinforcement (66/33)"@en ;
-    dyn:hasDescription "Composite phase description for testing - 66% SS316 matrix with 33% A356 reinforcement."@en ;
-    dyn:hasMatrixMaterial dyn:SS316 ;
-    dyn:hasReinforcementMaterial dyn:A356 ;
-    dyn:hasMatrixVolumeFraction 0.66 ;
-    dyn:hasReinforcementVolumeFraction 0.33 .
+dyn:PhaseDescription_SS316_66_A356_33 rdf:type owl:NamedIndividual, dyn:PhaseDescription ;
+    rdfs:label "SS316 (66%) / A356 (33%)"@en ;
+    dyn:hasName "SS316 / A356 (66/33)"@en ;
+    dyn:hasDescription "Two-phase material binding — 66% SS316 (phase 1 / matrix in composite use) with 33% A356 (phase 2 / reinforcement in composite use)."@en ;
+    dyn:hasPhase1Material dyn:SS316 ;
+    dyn:hasPhase2Material dyn:A356 ;
+    dyn:hasPhase1VolumeFraction 0.66 ;
+    dyn:hasPhase2VolumeFraction 0.33 .
 
 #################################################################
 #    EXAMPLE SPECIMEN INSTANCE (COMMENTED FOR REFERENCE)

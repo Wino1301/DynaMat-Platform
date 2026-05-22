@@ -1,0 +1,75 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix dc: <http://purl.org/dc/terms/> .
+
+# =============================================================================
+# PHASE DESCRIPTION CLASS PROPERTIES
+# Reusable two-phase material binding. Used by both Specimen (composite
+# materials — phase 1 = matrix, phase 2 = reinforcement) and LatticeDesign
+# (multi-phase lattices — phase 1 = structural / continuous, phase 2 =
+# dispersed / inclusion). Renamed from CompositePhaseDescription /
+# matrix-reinforcement properties 2026-05-22 to reflect the broader use.
+# =============================================================================
+
+#################################################################
+#    Phase Binding Properties
+#################################################################
+
+dyn:hasPhase1Material rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PhaseDescription ;
+    rdfs:domain dyn:Specimen ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range dyn:Material ;
+    rdfs:label "Phase 1 Material"@en ;
+    gui:hasDisplayName "Phase 1 Material" ;
+    gui:hasFormGroup "MaterialProperties" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "First material slot of the two-phase binding. For composite specimens this is the matrix (continuous, structural) phase; for lattice designs this is conventionally the structural / load-bearing material assigned to voxel value 1 in the rasterised grid. Surfaced read-only on both Specimen and LatticeDesign forms — populated automatically from the selected PhaseDescription via gui:specimen_c003 / gui:design_c005."@en .
+
+dyn:hasPhase2Material rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PhaseDescription ;
+    rdfs:domain dyn:Specimen ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range dyn:Material ;
+    rdfs:label "Phase 2 Material"@en ;
+    gui:hasDisplayName "Phase 2 Material" ;
+    gui:hasFormGroup "MaterialProperties" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Second material slot of the two-phase binding. For composite specimens this is the reinforcement (dispersed) phase; for lattice designs this is conventionally the inclusion / void-filler material assigned to voxel value 2 in the rasterised grid. Surfaced read-only on both Specimen and LatticeDesign forms — populated automatically from the selected PhaseDescription."@en .
+
+dyn:hasPhase1VolumeFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PhaseDescription ;
+    rdfs:domain dyn:Specimen ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:double ;
+    qudt:hasQuantityKind qkdv:VolumeRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
+    rdfs:label "Phase 1 Volume Fraction"@en ;
+    gui:hasDisplayName "Phase 1 Volume Fraction" ;
+    gui:hasFormGroup "MaterialProperties" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 6 ;
+    rdfs:comment "Volume fraction of phase 1 material as a decimal in [0, 1] (e.g., 0.60 for 60%). User-specified for composites (mandatory) and lattices (optional — emergent from topology + cell geometry for rasterised lattices, so this field can be left empty for lattice designs and computed at realisation time). Populated read-only from the selected PhaseDescription on both forms."@en .
+
+dyn:hasPhase2VolumeFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PhaseDescription ;
+    rdfs:domain dyn:Specimen ;
+    rdfs:domain dyn:LatticeDesign ;
+    rdfs:range xsd:double ;
+    qudt:hasQuantityKind qkdv:VolumeRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
+    rdfs:label "Phase 2 Volume Fraction"@en ;
+    gui:hasDisplayName "Phase 2 Volume Fraction" ;
+    gui:hasFormGroup "MaterialProperties" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 7 ;
+    rdfs:comment "Volume fraction of phase 2 material as a decimal in [0, 1] (e.g., 0.40 for 40%). Optional — see hasPhase1VolumeFraction for the composite/lattice distinction."@en .

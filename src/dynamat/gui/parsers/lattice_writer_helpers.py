@@ -331,9 +331,9 @@ def lattice_design_form_data(config, ontology_graph) -> dict[str, Any]:
     dict
         ``{property_uri: value}`` mapping for
         :class:`InstanceWriter.create_single_instance`. Note that
-        ``dyn:hasPhasePair`` is *not* included — the caller attaches
-        the PhasePair URI separately (because it's a related instance
-        in the same graph).
+        ``dyn:hasPhaseDescription`` is *not* included — the caller
+        attaches the PhaseDescription URI separately (because it's a
+        related instance in the same graph).
     """
     form: dict[str, Any] = {
         "dyn:hasLatticeType": str(topology_to_uri(config.topology_type, ontology_graph)),
@@ -376,11 +376,8 @@ def lattice_design_form_data(config, ontology_graph) -> dict[str, Any]:
             rasterizer_to_uri(config.strut_rasterizer, ontology_graph)
         )
 
-    # Optional: interface shell depth
-    if config.interface_depth_mm > 0:
-        form["dyn:hasInterfaceShellDepth"] = qv(
-            config.interface_depth_mm, "unit:MilliM", "qkdv:Length"
-        )
+    # interface_depth_mm is per-realisation porosity geometry — written on
+    # the LatticeFEAInstance, not the design. See lattice_instance_form_data.
 
     return form
 
@@ -481,6 +478,12 @@ def lattice_instance_form_data(
                     form["dyn:hasInterfaceClusterSigma"] = float(porosity_config.interface_cluster_size)
                 if porosity_config.interface_seed is not None:
                     form["dyn:hasInterfaceSeed"] = int(porosity_config.interface_seed)
+        # Interface shell depth — strut-topology geometric band used by porosity
+        # injection. Lives on the FEA instance (per-realisation), not the design.
+        if config.interface_depth_mm > 0:
+            form["dyn:hasInterfaceShellDepth"] = qv(
+                config.interface_depth_mm, "unit:MilliM", "qkdv:Length"
+            )
             if porosity_config.bulk_fraction_phase1 > 0:
                 form["dyn:hasBulkFractionPhase1"] = float(porosity_config.bulk_fraction_phase1)
             if porosity_config.bulk_fraction_phase2 > 0:
@@ -755,10 +758,10 @@ def load_lattice_design_fields(
         if code:
             fields["strut_rasterizer"] = code
 
-    # Interface shell depth
-    interface = _read_qv_numeric(design_uri, P("hasInterfaceShellDepth"), g)
-    if interface is not None:
-        fields["interface_depth_mm"] = interface
+    # interface_depth_mm moved off LatticeDesign onto LatticeFEAInstance 2026-05-22 —
+    # it's per-realisation porosity geometry, not a topology-pattern parameter.
+    # The FEA-dialog form should source it from user input; the writer emits it
+    # under the FEA branch of lattice_instance_form_data.
 
     return fields
 

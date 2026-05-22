@@ -20,7 +20,7 @@ dialog launch).
 Classes:
 - `dyn:LatticeDesign` — reusable lattice pattern; rendered by `LatticeDesignFormWidget`
 - `dyn:MonolithicDesign` — reusable monolithic pattern; sibling of `LatticeDesign`
-- `dyn:PhasePair` — material pair attached to a lattice design
+- `dyn:PhaseDescription` — material pair attached to a lattice design (also used by composite specimens; merged from `dyn:PhasePair` 2026-05-22)
 - `dyn:Material` — populates the design/manufacturing material pickers
 - `dyn:SpecimenBatchID` — target of manufacturing runs; picked from the batch combo
 - `dyn:LatticeManufacturingInstance` — runtime form class for lattice manufacturing

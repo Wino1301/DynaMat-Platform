@@ -51,6 +51,7 @@ dyn:LatticeManufacturingInstanceShape a sh:NodeShape ;
 
     # Forbid porosity (FEA-only)
     sh:property [ sh:path dyn:hasInterfaceFraction ;     sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasInterfaceShellDepth ;   sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceWidthFraction ; sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceClusterSigma ; sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceSeed ;         sh:maxCount 0 ; ] ;
@@ -92,6 +93,7 @@ dyn:LatticeFEAInstanceShape a sh:NodeShape ;
 
     # Porosity — allowed (FEA-only)
     sh:property [ sh:path dyn:hasInterfaceFraction ;      sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
+    sh:property [ sh:path dyn:hasInterfaceShellDepth ;    sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceWidthFraction ; sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minExclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceClusterSigma ;  sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minInclusive 0.0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceSeed ;          sh:datatype xsd:integer ; sh:maxCount 1 ; ] ;
@@ -128,6 +130,7 @@ dyn:MonolithicManufacturingInstanceShape a sh:NodeShape ;
     # Forbid everything FEA-specific or ring-related
     sh:property [ sh:path dyn:wasDerivedFromSpecimen ;    sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceFraction ;      sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasInterfaceShellDepth ;    sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceWidthFraction ; sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceClusterSigma ;  sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceSeed ;          sh:maxCount 0 ; ] ;
@@ -174,6 +177,7 @@ dyn:MonolithicFEAInstanceShape a sh:NodeShape ;
 
     # Forbid lattice-only porosity branches
     sh:property [ sh:path dyn:hasInterfaceFraction ;      sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasInterfaceShellDepth ;    sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceWidthFraction ; sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceClusterSigma ;  sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceSeed ;          sh:maxCount 0 ; ] ;

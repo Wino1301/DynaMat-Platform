@@ -51,22 +51,22 @@ gui:specimen_c002 a gui:Constraint ;
     gui:priority 2 .
 
 #================================================================
-# 3.0 Composite Phase Description Population
+# 3.0 Phase Description Population
 #================================================================
 
 gui:specimen_c003 a gui:Constraint ;
-    rdfs:label "Populate composite details from phase description" ;
-    rdfs:comment "When a CompositePhaseDescription is selected, automatically populate matrix material, reinforcement material, and volume fractions as read-only fields." ;
+    rdfs:label "Populate phase 1 / phase 2 fields from PhaseDescription" ;
+    rdfs:comment "When a PhaseDescription is selected, automatically populate phase 1 / phase 2 materials and volume fractions as read-only fields. Renamed/generalised from the composite-only version 2026-05-22 — the same constraint now backs LatticeDesign phase auto-fill via the new design-side hasPhaseDescription selector." ;
     dc:created "2025-01-15"^^xsd:date ;
     gui:forClass dyn:Specimen ;
-    gui:triggers dyn:hasCompositePhaseDescription ;
+    gui:triggers dyn:hasPhaseDescription ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue gui:anyValue ;
     gui:populateFields (
-        (dyn:hasMatrixMaterial "Matrix Material")
-        (dyn:hasReinforcementMaterial "Reinforcement Material")
-        (dyn:hasMatrixVolumeFraction "Matrix Volume Fraction")
-        (dyn:hasReinforcementVolumeFraction "Reinforcement Volume Fraction")
+        (dyn:hasPhase1Material "Phase 1 Material")
+        (dyn:hasPhase2Material "Phase 2 Material")
+        (dyn:hasPhase1VolumeFraction "Phase 1 Volume Fraction")
+        (dyn:hasPhase2VolumeFraction "Phase 2 Volume Fraction")
     ) ;
     gui:makeReadOnly true ;
     gui:priority 3 .
@@ -76,18 +76,18 @@ gui:specimen_c003 a gui:Constraint ;
 #================================================================
 
 gui:specimen_c004 a gui:Constraint ;
-    rdfs:label "Show composite phase description for composite materials" ;
-    rdfs:comment "Displays composite phase description selector and nested composite property fields when selected material is of type Composite. Uses class membership check." ;
+    rdfs:label "Show phase description for composite materials" ;
+    rdfs:comment "Displays the phase description selector and nested phase 1 / phase 2 property fields when the selected material is of type Composite. Uses class membership check. Updated 2026-05-22 to reference the renamed hasPhaseDescription / hasPhase1* / hasPhase2* properties." ;
     dc:created "2025-01-15"^^xsd:date ;
     gui:forClass dyn:Specimen ;
     gui:triggers dyn:hasMaterial ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue dyn:Composite ;
-    gui:showFields (dyn:hasCompositePhaseDescription
-                    dyn:hasMatrixMaterial
-                    dyn:hasReinforcementMaterial
-                    dyn:hasMatrixVolumeFraction
-                    dyn:hasReinforcementVolumeFraction) ;
+    gui:showFields (dyn:hasPhaseDescription
+                    dyn:hasPhase1Material
+                    dyn:hasPhase2Material
+                    dyn:hasPhase1VolumeFraction
+                    dyn:hasPhase2VolumeFraction) ;
     gui:priority 4 .
 
 #================================================================

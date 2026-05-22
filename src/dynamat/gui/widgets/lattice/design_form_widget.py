@@ -6,14 +6,19 @@ Role
 Top-level widget for creating and editing reusable :class:`dyn:LatticeDesign`
 and :class:`dyn:MonolithicDesign` instances. Mirrors the pattern of
 :class:`SpecimenFormWidget`: a toolbar (New / Save) drives an
-:class:`OntologyFormBuilder`-rendered form for the chosen class, plus an
-auxiliary panel for the design-name field and (for lattice designs) the
-two phase materials that live on the sibling :class:`PhasePair` instance.
+:class:`OntologyFormBuilder`-rendered form for the chosen class, plus a
+one-line auxiliary panel for the design name. Phase 1 / Phase 2 material
+selection is delegated to the ontology form builder via the
+``dyn:hasPhaseDescription`` selector — picking a PhaseDescription fires
+``gui:design_c005`` and the phase 1 / 2 material + volume-fraction fields
+are populated read-only (so the saved PhaseDescription individual is
+never accidentally mutated through the lattice form).
 
 Save routes through :class:`GeometryDesignWriter`, which writes a TTL to
-``user_data/lattice_designs/{name}.ttl`` containing the design + (for
-lattice) its PhasePair. The writer runs SHACL against the platform shapes
-before saving and raises on blocking violations.
+``user_data/lattice_designs/{name}.ttl`` containing the design with its
+``dyn:hasPhaseDescription`` link to the selected catalog individual. The
+writer runs SHACL against the platform shapes before saving and raises
+on blocking violations.
 
 The widget composes a :class:`QTabWidget` with one tab per design class
 (Lattice / Monolithic) so the user picks the family by selecting the tab
@@ -23,11 +28,11 @@ Ontology Terms
 --------------
 - :class:`dyn:LatticeDesign`, :class:`dyn:MonolithicDesign` — primary
   classes
-- :class:`dyn:PhasePair` — sibling for lattice designs; created
-  in-band by the writer
-- :class:`dyn:Material` — range of phase / design material pickers
-- :class:`dyn:hasPhase1Material`, :class:`dyn:hasPhase2Material` —
-  read off the auxiliary selectors and passed to the writer
+- :class:`dyn:PhaseDescription` — selected by the user from the catalog
+  via the ``dyn:hasPhaseDescription`` form selector
+- :class:`dyn:hasPhaseDescription` — drives auto-population of phase
+  1 / 2 read-only fields via :data:`gui:design_c005`
+- :class:`dyn:Material` — range of monolithic design material picker
 
 Related Modules
 ---------------
@@ -50,12 +55,11 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
-    QComboBox,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -63,7 +67,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
-    QPushButton,
     QScrollArea,
     QTabWidget,
     QToolBar,
@@ -73,7 +76,6 @@ from PyQt6.QtWidgets import (
 
 from ....config import config as app_config
 from ....ontology import OntologyManager
-from ....ontology.core.namespace_manager import NamespaceManager
 from ...builders import OntologyFormBuilder
 from ...parsers import GeometryDesignWriter
 
@@ -82,17 +84,19 @@ logger = logging.getLogger(__name__)
 
 _LATTICE_DESIGN_CLASS_URI = "https://dynamat.utep.edu/ontology#LatticeDesign"
 _MONOLITHIC_DESIGN_CLASS_URI = "https://dynamat.utep.edu/ontology#MonolithicDesign"
-_MATERIAL_CLASS_URI = "https://dynamat.utep.edu/ontology#Material"
 
 
 class _DesignSubForm(QWidget):
     """
     One sub-form for a single design class (Lattice or Monolithic).
 
-    Renders the class's ontology-driven form plus an auxiliary panel
-    for design name (always) and phase 1 / phase 2 material pickers
-    (lattice only). Exposes :meth:`get_form_data` and :meth:`get_auxiliary_fields`
-    for the parent widget's save handler.
+    Renders the class's ontology-driven form plus a one-line auxiliary
+    panel for the design name. Phase 1 / Phase 2 material selection is
+    now handled entirely by the ontology form builder via the
+    ``dyn:hasPhaseDescription`` selector — picking a PhaseDescription
+    fires the ``gui:design_c005`` populate constraint that fills the
+    phase 1 / 2 material + volume-fraction fields read-only (see the
+    2026-05-22 PhasePair → PhaseDescription unification).
 
     Parameters
     ----------
@@ -101,9 +105,6 @@ class _DesignSubForm(QWidget):
         MonolithicDesign).
     ontology_manager : OntologyManager
         Loaded ontology singleton.
-    include_phase_pair : bool
-        ``True`` for lattice designs — adds the two material pickers
-        for the sibling PhasePair.
     """
 
     def __init__(
@@ -111,19 +112,15 @@ class _DesignSubForm(QWidget):
         *,
         class_uri: str,
         ontology_manager: OntologyManager,
-        include_phase_pair: bool,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
         self.class_uri = class_uri
         self.ontology_manager = ontology_manager
-        self.include_phase_pair = include_phase_pair
 
         self.form_builder = OntologyFormBuilder(ontology_manager)
         self.form_widget: QWidget | None = None
         self.name_edit: QLineEdit | None = None
-        self.phase1_combo: QComboBox | None = None
-        self.phase2_combo: QComboBox | None = None
 
         self._build_ui()
 
@@ -136,7 +133,7 @@ class _DesignSubForm(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(10)
 
-        # Auxiliary panel — design name + (optional) phase materials.
+        # One-line auxiliary panel — just the design name.
         layout.addWidget(self._build_aux_panel())
 
         # Ontology-driven form for the rest of the design properties.
@@ -154,7 +151,7 @@ class _DesignSubForm(QWidget):
         layout.addWidget(scroll, stretch=1)
 
     def _build_aux_panel(self) -> QGroupBox:
-        """Build the design-name + (optional) phase-material auxiliary panel."""
+        """Build the design-name auxiliary panel (one line)."""
         box = QGroupBox("Design Identification")
         form = QFormLayout(box)
 
@@ -168,41 +165,7 @@ class _DesignSubForm(QWidget):
         )
         form.addRow("Design Name:", self.name_edit)
 
-        if self.include_phase_pair:
-            self.phase1_combo = self._make_material_combo("Phase 1 Material")
-            self.phase2_combo = self._make_material_combo("Phase 2 Material")
-            form.addRow("Phase 1 Material:", self.phase1_combo)
-            form.addRow("Phase 2 Material:", self.phase2_combo)
-
         return box
-
-    def _make_material_combo(self, label: str) -> QComboBox:
-        """
-        Build a QComboBox populated with every :class:`dyn:Material` individual.
-
-        Matches the pattern in :class:`ActionPanelWidget` for the
-        user selector — instances loaded via ``domain_queries``, URI
-        carried as item data.
-        """
-        combo = QComboBox()
-        combo.addItem("Select Material...", None)
-        combo.setToolTip(f"Select a dyn:Material individual for {label}.")
-        try:
-            materials = (
-                self.ontology_manager.domain_queries.get_instances_of_class(
-                    _MATERIAL_CLASS_URI
-                )
-            )
-            for mat in materials or ():
-                mat_uri = mat["uri"]
-                mat_label = mat.get(
-                    "name",
-                    mat.get("label", NamespaceManager.extract_local_name(mat_uri)),
-                )
-                combo.addItem(mat_label, mat_uri)
-        except Exception as exc:
-            logger.warning("Failed to populate material combo: %s", exc)
-        return combo
 
     # ------------------------------------------------------------------
     # Public accessors used by the parent's save handler
@@ -213,18 +176,6 @@ class _DesignSubForm(QWidget):
         if self.name_edit is None:
             return ""
         return self.name_edit.text().strip()
-
-    def get_phase1_material_uri(self) -> str | None:
-        """Return the selected Phase 1 Material URI (lattice only)."""
-        if self.phase1_combo is None:
-            return None
-        return self.phase1_combo.currentData()
-
-    def get_phase2_material_uri(self) -> str | None:
-        """Return the selected Phase 2 Material URI (lattice only)."""
-        if self.phase2_combo is None:
-            return None
-        return self.phase2_combo.currentData()
 
     def get_form_data(self) -> dict[str, Any]:
         """Return the OntologyFormBuilder's form-data dict."""
@@ -238,10 +189,6 @@ class _DesignSubForm(QWidget):
             self.name_edit.clear()
         if self.form_widget is not None:
             self.form_builder.clear_form(self.form_widget)
-        if self.phase1_combo is not None:
-            self.phase1_combo.setCurrentIndex(0)
-        if self.phase2_combo is not None:
-            self.phase2_combo.setCurrentIndex(0)
 
 
 class LatticeDesignFormWidget(QWidget):
@@ -250,10 +197,10 @@ class LatticeDesignFormWidget(QWidget):
 
     Hosts a :class:`QTabWidget` with one tab per design class
     (Lattice / Monolithic). Each tab renders an
-    :class:`OntologyFormBuilder` form for that class plus an
-    auxiliary panel (design name + phase material pickers for
-    lattice). The toolbar's "Save" action reads from the active tab
-    and routes through :class:`GeometryDesignWriter`.
+    :class:`OntologyFormBuilder` form for that class plus a one-line
+    auxiliary panel for the design name. The toolbar's "Save" action
+    reads from the active tab and routes through
+    :class:`GeometryDesignWriter`.
 
     Parameters
     ----------
@@ -319,13 +266,11 @@ class LatticeDesignFormWidget(QWidget):
         self.lattice_form = _DesignSubForm(
             class_uri=_LATTICE_DESIGN_CLASS_URI,
             ontology_manager=self.ontology_manager,
-            include_phase_pair=True,
             parent=self,
         )
         self.monolithic_form = _DesignSubForm(
             class_uri=_MONOLITHIC_DESIGN_CLASS_URI,
             ontology_manager=self.ontology_manager,
-            include_phase_pair=False,
             parent=self,
         )
         self.tabs.addTab(self.lattice_form, "Lattice Design")
@@ -420,24 +365,8 @@ class LatticeDesignFormWidget(QWidget):
     def _save_lattice(
         self, sub: _DesignSubForm, name: str, output_dir: Path,
     ) -> None:
-        """Branch for lattice designs — pulls phase materials + form data."""
-        phase1 = sub.get_phase1_material_uri()
-        phase2 = sub.get_phase2_material_uri()
-        if not phase1 or not phase2:
-            QMessageBox.warning(
-                self, "Missing Phase Materials",
-                "Lattice designs require Phase 1 and Phase 2 materials.",
-            )
-            return
-        if phase1 == phase2:
-            QMessageBox.warning(
-                self, "Identical Phases",
-                "Phase 1 and Phase 2 must be different materials.",
-            )
-            return
-
+        """Branch for lattice designs — pulls the selected PhaseDescription and form data."""
         form_data = sub.get_form_data()
-        # Validate that topology is set.
         topo_uri_key = "https://dynamat.utep.edu/ontology#hasLatticeType"
         if topo_uri_key not in form_data or not form_data[topo_uri_key]:
             QMessageBox.warning(
@@ -446,11 +375,22 @@ class LatticeDesignFormWidget(QWidget):
             )
             return
 
+        pd_uri_key = "https://dynamat.utep.edu/ontology#hasPhaseDescription"
+        phase_description_uri = form_data.get(pd_uri_key)
+        if not phase_description_uri:
+            QMessageBox.warning(
+                self, "Missing Phase Description",
+                "Lattice designs require a PhaseDescription — pick one from the "
+                "dropdown. If none of the catalog entries match the material "
+                "combination you need, create a new PhaseDescription via the "
+                "Individuals editor first.",
+            )
+            return
+
         path = self.writer.write_lattice_design_from_form_data(
             form_data=form_data,
             name=name,
-            phase1_material_uri=phase1,
-            phase2_material_uri=phase2,
+            phase_description_uri=str(phase_description_uri),
             output_dir=output_dir,
         )
         if self.status_label is not None:

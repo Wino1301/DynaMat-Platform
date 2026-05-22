@@ -341,10 +341,10 @@ dyn:Composite rdf:type owl:Class ;
               rdfs:label "Composite Material"@en .
 
 
-###  https://dynamat.utep.edu/ontology#CompositePhaseDescription
-dyn:CompositePhaseDescription rdf:type owl:Class ;
-                              rdfs:comment "Reusable composite phase configuration defining matrix material, reinforcement material, and their volume fractions. Used as template for composite specimens."@en ;
-                              rdfs:label "Composite Phase Description"@en .
+###  https://dynamat.utep.edu/ontology#PhaseDescription
+dyn:PhaseDescription rdf:type owl:Class ;
+                     rdfs:comment "Reusable two-phase material binding. Identifies phase 1 / phase 2 materials and (when meaningful) their volume fractions. Used as a template for composite specimens (phase 1 = matrix, phase 2 = reinforcement) and for lattice designs (phase 1 = structural / continuous, phase 2 = dispersed / inclusion). Renamed from CompositePhaseDescription 2026-05-22."@en ;
+                     rdfs:label "Phase Description"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#SpecimenBatchID

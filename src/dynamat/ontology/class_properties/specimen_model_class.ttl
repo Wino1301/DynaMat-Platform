@@ -234,14 +234,25 @@ dyn:hasInterfaceFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 1 ;
     rdfs:comment "Target fraction of interface voxels to convert to void, in [0, 1]. Drives the Phase1/Phase2 interface debonding. 0 disables interface porosity. LatticeFEAInstance only."@en .
 
-dyn:hasInterfaceWidthFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:range xsd:double ;
-    rdfs:label "Interface Width Fraction"@en ;
-    gui:hasDisplayName "Interface Shell Width" ;
+dyn:hasInterfaceShellDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Interface Shell Depth"@en ;
+    gui:hasDisplayName "Interface Shell Depth" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 2 ;
-    rdfs:comment "Half-width of the interface shell as a fraction of the topology field's value range, in (0, 1]. LatticeFEAInstance only."@en .
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Geometric depth of the per-phase interface shell at the Phase1/Phase2 boundary (mm). 0 disables the shell. Used by strut topologies — the 3-lattice trick re-voxelises at rod_thickness ± interface_depth_mm and returns the shell exactly this thick centred on the strut surface, which the porosity injector then carves voids in. TPMS topologies use hasInterfaceWidthFraction (field-distance percentile) instead. Moved from LatticeDesign to the instance side 2026-05-22 — porosity geometry varies by realisation."@en .
+
+dyn:hasInterfaceWidthFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:range xsd:double ;
+    rdfs:label "Interface Width Fraction"@en ;
+    gui:hasDisplayName "Interface Shell Width (TPMS)" ;
+    gui:hasFormGroup "Porosity" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Half-width of the interface shell as a fraction of the topology field's value range, in (0, 1]. TPMS counterpart to hasInterfaceShellDepth (strut). LatticeFEAInstance only."@en .
 
 dyn:hasInterfaceClusterSigma rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:range xsd:double ;
@@ -249,7 +260,7 @@ dyn:hasInterfaceClusterSigma rdf:type owl:DatatypeProperty, owl:FunctionalProper
     gui:hasDisplayName "Interface Cluster Size" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
-    gui:hasDisplayOrder 3 ;
+    gui:hasDisplayOrder 4 ;
     rdfs:comment "Gaussian-blur sigma for interface void clustering, in voxels. 0 = uniform random; larger = spatially-correlated void clusters. LatticeFEAInstance only."@en .
 
 dyn:hasInterfaceSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -258,7 +269,7 @@ dyn:hasInterfaceSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Interface Seed" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
-    gui:hasDisplayOrder 4 ;
+    gui:hasDisplayOrder 5 ;
     rdfs:comment "RNG seed for interface void selection. Drives reproducibility of the stochastic realisation. LatticeFEAInstance only."@en .
 
 dyn:hasBulkFractionPhase1 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -267,7 +278,7 @@ dyn:hasBulkFractionPhase1 rdf:type owl:DatatypeProperty, owl:FunctionalProperty 
     gui:hasDisplayName "Phase 1 Bulk Void Fraction" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
-    gui:hasDisplayOrder 5 ;
+    gui:hasDisplayOrder 6 ;
     rdfs:comment "Target bulk-void fraction within phase 1 voxels, in [0, 1]. For monolithic FEA, this is the single-material bulk porosity (phase 2 unused). FEA instances only."@en .
 
 dyn:hasBulkFractionPhase2 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -276,7 +287,7 @@ dyn:hasBulkFractionPhase2 rdf:type owl:DatatypeProperty, owl:FunctionalProperty 
     gui:hasDisplayName "Phase 2 Bulk Void Fraction" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
-    gui:hasDisplayOrder 6 ;
+    gui:hasDisplayOrder 7 ;
     rdfs:comment "Target bulk-void fraction within phase 2 voxels, in [0, 1]. LatticeFEAInstance only — not used for monolithic."@en .
 
 dyn:hasBulkClusterSigma rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -285,7 +296,7 @@ dyn:hasBulkClusterSigma rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Bulk Cluster Size" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
-    gui:hasDisplayOrder 7 ;
+    gui:hasDisplayOrder 8 ;
     rdfs:comment "Gaussian-blur sigma for bulk void clustering. Shared between phase 1 and phase 2. FEA instances only."@en .
 
 dyn:hasBulkSeedPhase1 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -294,7 +305,7 @@ dyn:hasBulkSeedPhase1 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Phase 1 Bulk Seed" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
-    gui:hasDisplayOrder 8 ;
+    gui:hasDisplayOrder 9 ;
     rdfs:comment "RNG seed for phase 1 bulk-void selection. FEA instances only."@en .
 
 dyn:hasBulkSeedPhase2 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
@@ -303,7 +314,7 @@ dyn:hasBulkSeedPhase2 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Phase 2 Bulk Seed" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
-    gui:hasDisplayOrder 9 ;
+    gui:hasDisplayOrder 10 ;
     rdfs:comment "RNG seed for phase 2 bulk-void selection. LatticeFEAInstance only."@en .
 
 # Master seed: reuses existing domain-free dyn:hasSeed (from jc_calibration).
