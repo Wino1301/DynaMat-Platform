@@ -1,5 +1,4 @@
-"""
-SHACL-driven write-time validation gate for analysis wizards.
+"""SHACL-driven write-time validation gate for analysis wizards.
 
 Role
 ----
@@ -28,6 +27,13 @@ Related Modules
 - :mod:`dynamat.ontology.manager` — supplies the loaded ontology graph
 - :mod:`dynamat.gui.widgets.analysis.shared.analysis_state` — state
   whose serialised graph is fed into the gate
+
+Public API
+----------
+- :class:`InputContract`
+- :class:`ValidationReport`
+- :class:`ValidationViolation`
+- :func:`get_cached_contract`
 """
 
 from __future__ import annotations
@@ -390,3 +396,53 @@ class InputContract:
                 )
             )
         return violations
+
+
+# ----------------------------------------------------------------------
+# Cached factory
+# ----------------------------------------------------------------------
+
+# Module-level cache: (id(om), reload_count) → InputContract.
+# Mirrors FormManager._form_cache's reload_count sentinel pattern
+# (see MEMORY.md "Downstream cache invalidation").  Keyed by id(om)
+# so different OntologyManager instances (e.g. in tests) get their
+# own slots; keyed by reload_count so TTL reloads invalidate lazily
+# on the next call without an observer/listener.
+_CONTRACT_CACHE: dict[tuple[int, int], "InputContract"] = {}
+
+
+def get_cached_contract(
+    ontology_manager: "OntologyManager",
+) -> "InputContract":
+    """Return a session-cached :class:`InputContract` for ``ontology_manager``.
+
+    The first call builds the contract (cost: one graph copy +
+    ``_add_subclass_closure``).  Subsequent calls within the same
+    ontology reload cycle return the cached object at O(1).  When
+    ``ontology_manager.reload_count`` increments the stale entry is
+    evicted and a fresh contract is built.
+
+    The contract is stateless across :meth:`InputContract.validate_graph`
+    calls — ``validate_graph`` builds a new working copy of the data
+    graph on every invocation — so sharing the contract across
+    concurrent callers is safe.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        A loaded ontology manager.
+
+    Returns
+    -------
+    InputContract
+        A contract backed by ``ontology_manager.graph``, possibly from
+        cache.
+    """
+    key = (id(ontology_manager), ontology_manager.reload_count)
+    if key not in _CONTRACT_CACHE:
+        # Evict any stale entries for this manager identity before inserting.
+        stale = [k for k in _CONTRACT_CACHE if k[0] == id(ontology_manager)]
+        for k in stale:
+            del _CONTRACT_CACHE[k]
+        _CONTRACT_CACHE[key] = InputContract.from_ontology_manager(ontology_manager)
+    return _CONTRACT_CACHE[key]
