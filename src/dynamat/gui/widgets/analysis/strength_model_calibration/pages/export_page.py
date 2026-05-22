@@ -957,10 +957,20 @@ class ExportPage(BaseWizardPage):
         # artefacts.  Nothing leaves temp yet.
         try:
             self.set_status("Staging artefacts for validation …")
+            # Current user URI is stamped onto the activity + card as
+            # ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` (same
+            # provenance the specimen form lays down on every save).
+            wizard = self.wizard()
+            current_user = (
+                wizard.get_current_user()
+                if wizard is not None and hasattr(wizard, "get_current_user")
+                else None
+            )
             staged_dir = prepare_calibration_artefacts(
                 self.state, self.ontology_manager,
                 destination=destination,
                 is_active=self._pending_mark_active,
+                created_by=current_user,
             )
         except Exception as e:
             self.show_error("Staging Failed", str(e))

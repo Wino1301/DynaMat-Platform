@@ -70,6 +70,7 @@ class TrainingWorker(QThread):
         parent_checkpoint_path: "Path | None" = None,
         parent_card_uri: str | None = None,
         parent_activity_uri: str | None = None,
+        created_by: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.dataset = dataset
@@ -100,6 +101,12 @@ class TrainingWorker(QThread):
         # the runner writes the ensemble TTL inline.
         self._parent_card_uri = parent_card_uri
         self._parent_activity_uri = parent_activity_uri
+        # User URI for ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` on
+        # ensemble TTLs.  Single-seed runs let the wizard's
+        # calibration_writer stamp these at finalize via the Export
+        # page; ensemble needs it here because the runner writes the
+        # ensemble TTL inline.
+        self._created_by = created_by
 
         # Stop mechanism — set from GUI via stop_requested.set()
         self.stop_requested = threading.Event()
@@ -340,6 +347,7 @@ class TrainingWorker(QThread):
             calibration_config=self._calibration_config,
             parent_card_uri=self._parent_card_uri,
             parent_activity_uri=self._parent_activity_uri,
+            created_by=self._created_by,
         )
 
         ensemble_result = runner.run()

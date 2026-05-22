@@ -189,6 +189,9 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         # per-seed activity writer).
         self._write_analysis_files(g, activity_uri, data.get("analysis_files", []))
 
+        # Canonical ``dyn:Entity`` metadata stamps (parent helper).
+        self._write_entity_metadata(g, activity_uri, data)
+
         g.serialize(destination=str(path), format="turtle")
         logger.info("Wrote ensemble activity TTL: %s", path)
         return path
@@ -312,6 +315,9 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         if "identifiability_flag_m" in data:
             g.add((card_uri, DYN.hasIdentifiabilityFlag_M,
                    Literal(data["identifiability_flag_m"], datatype=XSD.string)))
+
+        # Canonical ``dyn:Entity`` metadata stamps (parent helper).
+        self._write_entity_metadata(g, card_uri, data)
 
         g.serialize(destination=str(path), format="turtle")
         logger.info("Wrote ensemble parameter card TTL: %s", path)

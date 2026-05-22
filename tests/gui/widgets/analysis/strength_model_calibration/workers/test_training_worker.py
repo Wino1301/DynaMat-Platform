@@ -148,7 +148,8 @@ class _StubEnsembleRunner:
     def __init__(self, dataset, config, output_dir, ontology_manager=None,
                  device=None, stop_event=None, on_seed_start=None,
                  calibration_config=None,
-                 parent_card_uri=None, parent_activity_uri=None):
+                 parent_card_uri=None, parent_activity_uri=None,
+                 created_by=None):
         self.dataset = dataset
         self.config = config
         self.output_dir = output_dir
@@ -159,6 +160,7 @@ class _StubEnsembleRunner:
         self.calibration_config = calibration_config
         self.parent_card_uri = parent_card_uri
         self.parent_activity_uri = parent_activity_uri
+        self.created_by = created_by
         _StubEnsembleRunner.instances.append(self)
 
     def run(self):

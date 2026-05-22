@@ -298,6 +298,17 @@ class TrainingConfigPage(BaseWizardPage):
                 if self.state.workflow_mode == "continue"
                 else None
             ),
+            # Current user URI is stamped onto the ensemble activity +
+            # card as ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy``
+            # (single-seed runs land these via the Export page +
+            # calibration_writer; ensemble needs it during training
+            # because the runner writes the ensemble TTL inline).
+            created_by=(
+                self.wizard().get_current_user()
+                if self.wizard() is not None
+                and hasattr(self.wizard(), "get_current_user")
+                else None
+            ),
         )
         self._worker.seed_started.connect(self._on_seed_started)
         self._worker.finished_ok.connect(self._on_training_finished)

@@ -301,6 +301,7 @@ def prepare_calibration_artefacts(
     destination: Path | str | None = None,
     *,
     is_active: bool = False,
+    created_by: str | None = None,
 ) -> Path:
     """Write the calibration TTL + JSON into ``state.output_dir`` (no copy).
 
@@ -373,7 +374,8 @@ def prepare_calibration_artefacts(
     with log_wall_time("calibration_export.prepare"):
         if not state.is_ensemble():
             _write_single_seed_artefacts(
-                state, ontology_manager, run_name=run_name, is_active=is_active,
+                state, ontology_manager, run_name=run_name,
+                is_active=is_active, created_by=created_by,
             )
         else:
             logger.info(
@@ -509,6 +511,7 @@ def _write_single_seed_artefacts(
     *,
     run_name: str,
     is_active: bool = False,
+    created_by: str | None = None,
 ) -> None:
     """Write the three single-seed artefacts into ``state.output_dir``.
 
@@ -543,12 +546,14 @@ def _write_single_seed_artefacts(
         timestamp=timestamp,
         output_dir=output_dir,
         run_name=run_name,
+        created_by=created_by,
     )
     card_data = _build_card_data(
         state=state,
         activity_id=activity_id,
         card_id=card_id,
         is_active=is_active,
+        created_by=created_by,
     )
 
     writer = CalibrationTTLWriter(ontology_manager)
@@ -601,6 +606,8 @@ def _build_activity_data(
     timestamp: str,
     output_dir: Path,
     run_name: str | None = None,
+    *,
+    created_by: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the activity_data dict ``CalibrationTTLWriter.write_activity`` expects.
 
@@ -641,6 +648,8 @@ def _build_activity_data(
     # and Fork (Fork uses prov:wasDerivedFrom on the card instead).
     if state.workflow_mode == "continue" and state.parent_activity_uri:
         activity_data["parent_activity_uri"] = state.parent_activity_uri
+    # Canonical ``dyn:Entity`` metadata stamps (writer emits when present).
+    _attach_entity_metadata(activity_data, created_by=created_by, timestamp=timestamp)
     return activity_data
 
 
@@ -649,6 +658,8 @@ def _build_card_data(
     activity_id: str,
     card_id: str,
     is_active: bool = False,
+    *,
+    created_by: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the card_data dict ``CalibrationTTLWriter.write_parameter_card`` expects.
 
@@ -686,7 +697,39 @@ def _build_card_data(
     # for fresh starts.
     if state.workflow_mode in ("fork", "continue") and state.parent_card_uri:
         card_data["parent_card_uri"] = state.parent_card_uri
+    # Canonical ``dyn:Entity`` metadata stamps (writer emits when present).
+    _attach_entity_metadata(card_data, created_by=created_by)
     return card_data
+
+
+def _attach_entity_metadata(
+    payload: dict[str, Any],
+    *,
+    created_by: str | None,
+    timestamp: str | None = None,
+) -> None:
+    """Inject ``dyn:Entity`` metadata into a writer payload.
+
+    Same five fields the specimen form stamps (commit precedent in
+    ``specimen_form.py`` line ~647): created/modified user, ISO 8601
+    timestamps, and the platform version.  ``timestamp`` defaults to
+    ``datetime.now()`` so card payloads (which don't carry a separate
+    ``prov:startedAtTime``) get the write moment; activity payloads
+    pass their existing ``prov:startedAtTime`` so the same value is
+    shared by ``hasCreatedDate`` and the PROV-O timestamp.
+    """
+    from dynamat.config import Config
+
+    if not created_by:
+        # No user selected — skip stamps rather than emit half a record.
+        # Specimen form behaves the same way (logger.warning + skip).
+        return
+    ts = timestamp or datetime.now().isoformat()
+    payload["created_by"] = created_by
+    payload["created_date"] = ts
+    payload["modified_by"] = created_by
+    payload["modified_date"] = ts
+    payload["app_version"] = Config.VERSION
 
 
 def _build_json_data(

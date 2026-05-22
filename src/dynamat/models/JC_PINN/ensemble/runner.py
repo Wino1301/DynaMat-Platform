@@ -467,6 +467,7 @@ class EnsembleRunner:
         calibration_config: dict[str, Any] | None = None,
         parent_card_uri: str | None = None,
         parent_activity_uri: str | None = None,
+        created_by: str | None = None,
     ) -> None:
         self.dataset = dataset
         self.config = config
@@ -499,6 +500,13 @@ class EnsembleRunner:
         # - New: both None.
         self.parent_card_uri = parent_card_uri
         self.parent_activity_uri = parent_activity_uri
+
+        # User URI for canonical ``dyn:hasCreatedBy`` /
+        # ``dyn:hasModifiedBy`` metadata stamps on the ensemble
+        # activity + card TTLs.  Mirrors the specimen form's
+        # provenance pattern; ``None`` skips the stamps entirely
+        # (same tolerance as the single-seed writer).
+        self.created_by = created_by
 
         # Material name for IDs
         self._mat_name = dataset.material_name.replace(" ", "").replace("-", "")
@@ -1064,6 +1072,7 @@ class EnsembleRunner:
         }
         if self.parent_activity_uri:
             activity_payload["parent_activity_uri"] = self.parent_activity_uri
+        self._attach_entity_metadata(activity_payload, timestamp)
         ttl_writer.write_ensemble_activity(
             activity_payload, self.output_dir / "calibration_activity.ttl",
         )
@@ -1091,9 +1100,32 @@ class EnsembleRunner:
         }
         if self.parent_card_uri:
             card_payload["parent_card_uri"] = self.parent_card_uri
+        self._attach_entity_metadata(card_payload, timestamp)
         ttl_writer.write_ensemble_parameter_card(
             card_payload, self.output_dir / "parameter_card.ttl",
         )
+
+    def _attach_entity_metadata(
+        self,
+        payload: dict[str, Any],
+        timestamp: str,
+    ) -> None:
+        """Stamp ``dyn:Entity`` metadata on an ensemble writer payload.
+
+        Mirrors ``calibration_writer._attach_entity_metadata`` (the
+        single-seed path's equivalent) so the same five fields land
+        on both run types.  ``timestamp`` is reused as both
+        ``created_date`` and ``modified_date`` since a fresh ensemble
+        run has identical create / modify moments.
+        """
+        if not self.created_by:
+            return
+        from dynamat.config import Config
+        payload["created_by"] = self.created_by
+        payload["created_date"] = timestamp
+        payload["modified_by"] = self.created_by
+        payload["modified_date"] = timestamp
+        payload["app_version"] = Config.VERSION
 
     def _write_ensemble_json(self, result: EnsembleResult) -> None:
         """Write ensemble-level training_card.json."""

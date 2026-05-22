@@ -336,6 +336,9 @@ class CalibrationTTLWriter:
         # Analysis files (shared helper — same shape for ensemble path)
         self._write_analysis_files(g, activity_uri, data.get("analysis_files", []))
 
+        # Canonical metadata stamps (shared with ensemble writer).
+        self._write_entity_metadata(g, activity_uri, data)
+
         g.serialize(destination=str(path), format="turtle")
         logger.info("Wrote calibration activity TTL: %s", path)
         return path
@@ -432,6 +435,9 @@ class CalibrationTTLWriter:
         # ``dyn:hasMAT224Table``.  Skipped when the caller didn't emit
         # MAT_224 (no forward predictions cached on Page 10).
         self._write_mat224_tables(g, card_uri, data.get("mat224_tables", []))
+
+        # Canonical metadata stamps (shared with ensemble writer).
+        self._write_entity_metadata(g, card_uri, data)
 
         g.serialize(destination=str(path), format="turtle")
         logger.info("Wrote parameter card TTL: %s", path)
@@ -896,6 +902,63 @@ class CalibrationTTLWriter:
         ".pt":      "binary",
         ".npz":     "binary",
     }
+
+    def _write_entity_metadata(
+        self,
+        graph: Graph,
+        subject_uri: URIRef,
+        data: dict[str, Any],
+    ) -> None:
+        """Emit canonical ``dyn:Entity`` metadata stamps on ``subject_uri``.
+
+        Mirrors the specimen-form pattern: every entity written by the
+        platform carries ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate``
+        / ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate`` /
+        ``dyn:hasAppVersion`` so FAIR provenance survives across
+        sessions.  Shared by every calibration writer entry-point
+        (activity + parameter card, single-seed + ensemble) so the
+        same five triples land regardless of which class produced
+        the file.
+
+        Each field is opt-in on the data dict:
+
+        - ``created_by`` (str URI) — user URI for ``hasCreatedBy``.
+        - ``created_date`` (str ISO-8601) — ``hasCreatedDate``.
+        - ``modified_by`` (str URI) — ``hasModifiedBy``.  Defaults
+          to ``created_by`` when missing (new run = creator is
+          also the modifier).
+        - ``modified_date`` (str ISO-8601) — ``hasModifiedDate``.
+          Defaults to ``created_date``.
+        - ``app_version`` (str) — ``hasAppVersion``.
+
+        Absent fields are silently skipped — the writer is tolerant
+        of partial metadata so ad-hoc / test callers don't have to
+        supply every stamp.
+        """
+        DYN = self._ns.DYN
+
+        created_by = data.get("created_by")
+        if created_by:
+            graph.add((subject_uri, DYN.hasCreatedBy, self._uri(created_by)))
+
+        created_date = data.get("created_date")
+        if created_date:
+            graph.add((subject_uri, DYN.hasCreatedDate,
+                       Literal(created_date, datatype=XSD.dateTime)))
+
+        modified_by = data.get("modified_by") or created_by
+        if modified_by:
+            graph.add((subject_uri, DYN.hasModifiedBy, self._uri(modified_by)))
+
+        modified_date = data.get("modified_date") or created_date
+        if modified_date:
+            graph.add((subject_uri, DYN.hasModifiedDate,
+                       Literal(modified_date, datatype=XSD.dateTime)))
+
+        app_version = data.get("app_version")
+        if app_version:
+            graph.add((subject_uri, DYN.hasAppVersion,
+                       Literal(app_version, datatype=XSD.string)))
 
     def _write_analysis_files(
         self,
