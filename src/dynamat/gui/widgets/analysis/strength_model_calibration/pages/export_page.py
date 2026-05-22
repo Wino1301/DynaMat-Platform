@@ -955,17 +955,38 @@ class ExportPage(BaseWizardPage):
 
         # 1) Write TTL/JSON into the temp area beside the trainer
         # artefacts.  Nothing leaves temp yet.
+        # Current user URI is stamped onto the activity + card as
+        # ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` (same provenance
+        # the specimen form lays down on every save).  Warn loudly if
+        # missing — the writer silently skips the stamps, so the user
+        # would only notice the gap after inspecting the post-export
+        # TTL.  Decline = proceed without stamps; same tolerance as
+        # specimen_form's "No user selected" path.
+        wizard = self.wizard()
+        current_user = (
+            wizard.get_current_user()
+            if wizard is not None and hasattr(wizard, "get_current_user")
+            else None
+        )
+        if not current_user:
+            if not self.confirm_action(
+                "No User Selected",
+                "No user is selected in the action panel — the "
+                "exported TTLs will be written without "
+                "dyn:hasCreatedBy / hasModifiedBy / hasAppVersion "
+                "provenance stamps.\n\n"
+                "Cancel to pick a user first, or proceed without "
+                "stamps.",
+            ):
+                self._export_btn.setEnabled(True)
+                return
+            logger.warning(
+                "Export started without a selected user — "
+                "dyn:Entity provenance stamps will be omitted.",
+            )
+
         try:
             self.set_status("Staging artefacts for validation …")
-            # Current user URI is stamped onto the activity + card as
-            # ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` (same
-            # provenance the specimen form lays down on every save).
-            wizard = self.wizard()
-            current_user = (
-                wizard.get_current_user()
-                if wizard is not None and hasattr(wizard, "get_current_user")
-                else None
-            )
             staged_dir = prepare_calibration_artefacts(
                 self.state, self.ontology_manager,
                 destination=destination,

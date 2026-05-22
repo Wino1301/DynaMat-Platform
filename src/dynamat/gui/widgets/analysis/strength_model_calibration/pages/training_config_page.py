@@ -238,6 +238,37 @@ class TrainingConfigPage(BaseWizardPage):
             self.show_warning("No Data", "Go back and load experiment data first.")
             return
 
+        # Surface the "no user selected" case loudly — the writer
+        # helper silently skips all 5 ``dyn:Entity`` metadata stamps
+        # (hasCreatedBy / hasCreatedDate / hasModifiedBy /
+        # hasModifiedDate / hasAppVersion) when no current user
+        # resolves.  Previously a user would only discover the missing
+        # provenance after inspecting the post-export TTLs; let them
+        # cancel and pick a user instead.  Decline = proceed without
+        # stamps (matches the specimen form's tolerance).
+        wizard = self.wizard()
+        current_user = (
+            wizard.get_current_user()
+            if wizard is not None and hasattr(wizard, "get_current_user")
+            else None
+        )
+        if not current_user:
+            if not self.confirm_action(
+                "No User Selected",
+                "No user is selected in the action panel — the "
+                "training TTLs will be written without "
+                "dyn:hasCreatedBy / hasModifiedBy / hasAppVersion "
+                "provenance stamps.\n\n"
+                "Cancel to pick a user first, or proceed without "
+                "stamps.",
+            ):
+                return
+            logger.warning(
+                "Training started without a selected user — "
+                "dyn:Entity provenance stamps will be omitted from "
+                "every emitted TTL.",
+            )
+
         # Clear previous results
         self.state.reset_from_training()
         self._log_display.clear()
