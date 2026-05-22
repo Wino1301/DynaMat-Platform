@@ -43,6 +43,7 @@ Public API
 from __future__ import annotations
 
 import logging
+import time
 import traceback
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,7 @@ class ValidationWorker(QThread):
             _build_type_index,
         )
 
+        t_parse = time.perf_counter()
         per_file_graphs: dict[Path, Graph] = {}
         for ttl in sorted(destination.rglob("*.ttl")):
             try:
@@ -140,19 +142,32 @@ class ValidationWorker(QThread):
                 per_file_graphs[ttl] = g
             except Exception as e:
                 logger.warning("Could not parse %s: %s", ttl, e)
+        logger.info(
+            "ValidationWorker: parsed %d TTL files in %.2fs",
+            len(per_file_graphs), time.perf_counter() - t_parse,
+        )
 
         if not per_file_graphs:
             return {}
 
+        t_idx = time.perf_counter()
         type_index = _build_type_index(per_file_graphs)
         contract = get_cached_contract(ontology_manager)
+        logger.info(
+            "ValidationWorker: built type index + contract in %.2fs",
+            time.perf_counter() - t_idx,
+        )
         total = len(per_file_graphs)
 
         results: dict[Path, Any] = {}
         for completed, (path, file_graph) in enumerate(per_file_graphs.items(), start=1):
+            t_file = time.perf_counter()
             augmented = _augment_with_cross_refs(file_graph, type_index)
+            t_aug = time.perf_counter() - t_file
             try:
+                t_val = time.perf_counter()
                 report = contract.validate_graph(augmented)
+                t_val = time.perf_counter() - t_val
             except Exception as e:
                 logger.warning(
                     "SHACL validation crashed on %s: %s", path.name, e,
@@ -162,6 +177,11 @@ class ValidationWorker(QThread):
                 )
                 self.progress.emit(completed, total)
                 continue
+            logger.info(
+                "ValidationWorker: %s — augment %.2fs, validate %.2fs "
+                "(%d triples, %d violations)",
+                path.name, t_aug, t_val, len(augmented), len(report.errors),
+            )
 
             def _as_issue(v, severity):
                 return ValidationIssue(

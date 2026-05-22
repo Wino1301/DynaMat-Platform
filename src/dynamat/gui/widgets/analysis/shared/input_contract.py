@@ -181,6 +181,12 @@ class InputContract:
 
     def __init__(self, ontology_graph: Graph) -> None:
         self.ontology_graph = ontology_graph
+        # ``parents_of`` is the immediate-subclass map derived from the
+        # ontology graph's ``rdfs:subClassOf`` triples — invariant
+        # across validate_graph calls.  Built lazily on first
+        # invocation so test fixtures that build minimal ontology
+        # graphs don't pay for it at construction.
+        self._parents_of: dict[URIRef, set[URIRef]] | None = None
 
     @classmethod
     def from_ontology_manager(
@@ -279,7 +285,7 @@ class InputContract:
             effective_data = Graph()
             effective_data += data_graph
             effective_data += self.ontology_graph
-            self._add_subclass_closure(effective_data)
+            self._add_subclass_closure(effective_data, parents_of=self._get_parents_of())
 
         _, results_graph, results_text = validate(
             effective_data,
@@ -314,8 +320,31 @@ class InputContract:
             raw_text=results_text or "",
         )
 
+    def _get_parents_of(self) -> dict[URIRef, set[URIRef]]:
+        """Lazy-build (and cache) the ontology's ``rdfs:subClassOf`` parent map.
+
+        The map is derived from the ontology graph alone and is
+        invariant across :meth:`validate_graph` calls — caching it on
+        the contract eliminates the redundant walk that previously
+        ran per validation (~once per TTL file in an ensemble export,
+        which dominated the per-file SHACL pass).
+        """
+        if self._parents_of is None:
+            parents: dict[URIRef, set[URIRef]] = {}
+            for child, _, parent in self.ontology_graph.triples(
+                (None, RDFS.subClassOf, None),
+            ):
+                if isinstance(child, URIRef) and isinstance(parent, URIRef):
+                    parents.setdefault(child, set()).add(parent)
+            self._parents_of = parents
+        return self._parents_of
+
     @staticmethod
-    def _add_subclass_closure(graph: Graph) -> None:
+    def _add_subclass_closure(
+        graph: Graph,
+        *,
+        parents_of: dict[URIRef, set[URIRef]] | None = None,
+    ) -> None:
         """
         Mutate ``graph`` to include ancestor ``rdf:type`` triples.
 
@@ -333,11 +362,21 @@ class InputContract:
             Graph to mutate. Typically the merged
             ``data_graph + ontology_graph`` working copy built inside
             :meth:`validate_graph`.
+        parents_of : dict[URIRef, set[URIRef]] or None, optional
+            Pre-built ``child class -> parent classes`` map.  When
+            provided, skips the per-call rebuild from
+            ``rdfs:subClassOf`` triples (the map is invariant across
+            validations of the same ontology, so
+            :meth:`_get_parents_of` caches it on the contract).  When
+            ``None``, falls back to a one-shot rebuild from
+            ``graph``'s own subClassOf triples — preserves the
+            standalone-helper contract for ad-hoc callers / tests.
         """
-        parents_of: dict[URIRef, set[URIRef]] = {}
-        for child, _, parent in graph.triples((None, RDFS.subClassOf, None)):
-            if isinstance(child, URIRef) and isinstance(parent, URIRef):
-                parents_of.setdefault(child, set()).add(parent)
+        if parents_of is None:
+            parents_of = {}
+            for child, _, parent in graph.triples((None, RDFS.subClassOf, None)):
+                if isinstance(child, URIRef) and isinstance(parent, URIRef):
+                    parents_of.setdefault(child, set()).add(parent)
 
         def ancestors(cls: URIRef, seen: set[URIRef]) -> None:
             for parent in parents_of.get(cls, set()):
