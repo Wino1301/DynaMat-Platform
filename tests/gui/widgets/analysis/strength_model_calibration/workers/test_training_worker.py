@@ -130,7 +130,8 @@ class _StubEnsembleRunner:
     instances: list["_StubEnsembleRunner"] = []
 
     def __init__(self, dataset, config, output_dir, ontology_manager=None,
-                 device=None, stop_event=None, on_seed_start=None):
+                 device=None, stop_event=None, on_seed_start=None,
+                 calibration_config=None):
         self.dataset = dataset
         self.config = config
         self.output_dir = output_dir
@@ -138,6 +139,7 @@ class _StubEnsembleRunner:
         self.device = device
         self.stop_event = stop_event
         self.on_seed_start = on_seed_start
+        self.calibration_config = calibration_config
         _StubEnsembleRunner.instances.append(self)
 
     def run(self):

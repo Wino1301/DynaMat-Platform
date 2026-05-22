@@ -263,6 +263,11 @@ class TrainingConfigPage(BaseWizardPage):
             ensemble_size=self.state.ensemble_size,
             ontology_manager=self.ontology_manager,
             parent=self,
+            # Ensemble runs need this during training (per-seed TTL is
+            # written inside EnsembleRunner, before finalize).  Single-seed
+            # runs ignore it — the wizard's calibration_writer reads
+            # state.calibration_config_form_data directly at finalize.
+            calibration_config=self.state.calibration_config_form_data or {},
         )
         self._worker.seed_started.connect(self._on_seed_started)
         self._worker.finished_ok.connect(self._on_training_finished)

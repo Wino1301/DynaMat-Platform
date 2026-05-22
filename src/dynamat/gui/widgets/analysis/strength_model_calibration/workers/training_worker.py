@@ -66,6 +66,7 @@ class TrainingWorker(QThread):
         ensemble_size: int = 5,
         ontology_manager=None,
         parent=None,
+        calibration_config: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(parent)
         self.dataset = dataset
@@ -74,6 +75,11 @@ class TrainingWorker(QThread):
         self.ensemble_enabled = ensemble_enabled
         self.ensemble_size = ensemble_size
         self._om = ontology_manager
+        # CalibrationConfig form-data dict (state.calibration_config_form_data).
+        # Single-seed runs read it from state at finalize via
+        # calibration_writer.py; ensemble runs need it during training
+        # because per-seed TTL is emitted inside EnsembleRunner.
+        self._calibration_config = calibration_config or {}
 
         # Stop mechanism — set from GUI via stop_requested.set()
         self.stop_requested = threading.Event()
@@ -214,6 +220,7 @@ class TrainingWorker(QThread):
             ontology_manager=self._om, device=device,
             stop_event=self.stop_requested,
             on_seed_start=_on_seed_start,
+            calibration_config=self._calibration_config,
         )
 
         ensemble_result = runner.run()

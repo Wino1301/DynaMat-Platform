@@ -225,6 +225,7 @@ class TestWriteEnsembleParameterCard:
         out = tmp_path / "ensemble_card.ttl"
         data = {
             "card_id": "EnsembleCard_1",
+            "ensemble_size": 3,
             "material_uri": "dyn:A356",
         }
         result = writer.write_ensemble_parameter_card(data, out)
@@ -233,7 +234,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_card_is_typed(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "EnsembleCard_2", "material_uri": "dyn:A356"}
+        data = {"card_id": "EnsembleCard_2", "ensemble_size": 3, "material_uri": "dyn:A356"}
         writer.write_ensemble_parameter_card(data, out)
 
         g = Graph()
@@ -245,7 +246,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_for_material_link_emitted(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "EnsembleCard_3", "material_uri": "dyn:A356"}
+        data = {"card_id": "EnsembleCard_3", "ensemble_size": 3, "material_uri": "dyn:A356"}
         writer.write_ensemble_parameter_card(data, out)
 
         g = Graph()
@@ -256,7 +257,7 @@ class TestWriteEnsembleParameterCard:
 
     def test_is_active_defaults_to_true(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
-        data = {"card_id": "EnsembleCard_4", "material_uri": "dyn:A356"}
+        data = {"card_id": "EnsembleCard_4", "ensemble_size": 3, "material_uri": "dyn:A356"}
         writer.write_ensemble_parameter_card(data, out)
 
         g = Graph()
@@ -269,6 +270,7 @@ class TestWriteEnsembleParameterCard:
         out = tmp_path / "card.ttl"
         data = {
             "card_id": "EnsembleCard_5",
+            "ensemble_size": 2,
             "material_uri": "dyn:A356",
             "seed_card_uris": ["dyn:SeedCard_0", "dyn:SeedCard_1"],
         }
@@ -287,6 +289,7 @@ class TestWriteEnsembleParameterCard:
         out = tmp_path / "card.ttl"
         data = {
             "card_id": "EnsembleCard_6",
+            "ensemble_size": 3,
             "material_uri": "dyn:A356",
             "jc_params": {"A": 250.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
             "standard_errors": {"A": 5.0, "B": 2.0, "n": 0.01, "C": 0.001, "m": 0.02},
@@ -315,6 +318,7 @@ class TestWriteEnsembleParameterCard:
         out = tmp_path / "card.ttl"
         data = {
             "card_id": "EnsembleCard_7",
+            "ensemble_size": 3,
             "material_uri": "dyn:A356",
             "jc_params": {"A": 250.0},
             "ensemble_iqr": {"A": math.nan},
@@ -334,6 +338,7 @@ class TestWriteEnsembleParameterCard:
         out = tmp_path / "card.ttl"
         data = {
             "card_id": "EnsembleCard_8",
+            "ensemble_size": 3,
             "material_uri": "dyn:A356",
             "jc_params": {"A": 250.0},
             "ensemble_iqr": {},
@@ -354,6 +359,7 @@ class TestWriteEnsembleParameterCard:
         out = tmp_path / "card.ttl"
         data = {
             "card_id": "EnsembleCard_9",
+            "ensemble_size": 3,
             "material_uri": "dyn:A356",
             "dqv_metrics": [
                 {"metric_uri": "dyn:Metric_ParamSpread", "value": 0.05},
@@ -375,6 +381,7 @@ class TestWriteEnsembleParameterCard:
         out = tmp_path / "card.ttl"
         data = {
             "card_id": "EnsembleCard_10",
+            "ensemble_size": 3,
             "material_uri": "dyn:A356",
             "identifiability_flag_m": "Medium",
         }
@@ -391,6 +398,7 @@ class TestWriteEnsembleParameterCard:
         out = tmp_path / "card.ttl"
         data = {
             "card_id": "EnsembleCard_11",
+            "ensemble_size": 3,
             "material_uri": "dyn:A356",
             "activity_uri": "dyn:EnsembleAct_X",
         }
