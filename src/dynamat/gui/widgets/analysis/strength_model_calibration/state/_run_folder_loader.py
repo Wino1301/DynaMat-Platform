@@ -87,6 +87,14 @@ _QUDT = "http://qudt.org/schema/qudt/"
 # picks them up.
 _CFG_PROPERTY_TYPES: dict[str, type] = {
     f"{_DYN}hasForwardEvalPoints": int,
+    # Data-window thresholds — added writer-side in commit a8b6416;
+    # mirroring here so Fork / Continue Training restore them on the
+    # DQV Setup page's auto-built CalibrationConfig form.  Writer uses
+    # xsd:double; load-side coerces to float to match the form's
+    # QDoubleSpinBox widgets.
+    f"{_DYN}hasMinStressThreshold": float,
+    f"{_DYN}hasMinStrainThreshold": float,
+    f"{_DYN}hasStressDropFraction": float,
 }
 
 # Inverse of the writer's ``_XSD_DEFAULT_PY`` mapping -- used when
