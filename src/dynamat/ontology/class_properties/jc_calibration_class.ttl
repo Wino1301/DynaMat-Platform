@@ -59,9 +59,9 @@ dyn:CalibrationConfig rdf:type owl:Class ;
     rdfs:comment "Threshold and weighting configuration for calibration quality gating. Serialized as a blank node attached to CalibrationActivity via hasCalibrationConfig."@en .
 
 dyn:EnsembleCalibrationActivity rdf:type owl:Class ;
-    rdfs:subClassOf dyn:CalibrationActivity ;
+    rdfs:subClassOf dyn:JCCalibrationActivity ;
     rdfs:label "Ensemble Calibration Activity"@en ;
-    rdfs:comment "Aggregates N single-seed JCCalibrationActivity runs into consensus parameters with robustness metrics."@en .
+    rdfs:comment "Aggregates N single-seed JCCalibrationActivity runs into consensus parameters with robustness metrics. Subclasses JCCalibrationActivity so the EnsembleParameterCard's prov:wasGeneratedBy link to the ensemble activity satisfies the sh:class constraint on JCParameterCardShape (which EnsembleParameterCard inherits via subclass targeting)."@en .
 
 dyn:EnsembleParameterCard rdf:type owl:Class ;
     rdfs:subClassOf dyn:JCParameterCard, prov:Collection ;
