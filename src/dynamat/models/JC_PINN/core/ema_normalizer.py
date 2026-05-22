@@ -99,3 +99,45 @@ class EMANormalizer:
             does not affect internal state).
         """
         return list(self.ema)
+
+    def state_dict(self) -> dict:
+        """Return a serialisable snapshot of the normalizer state.
+
+        Symmetric with ``torch.nn.Module.state_dict`` /
+        ``torch.optim.Optimizer.state_dict`` — intended to be saved
+        inside a training checkpoint and restored on warm-start so
+        that the loss balancing resumes exactly where it left off
+        (no EMA cold-start transient).
+
+        Returns
+        -------
+        dict
+            Defensive copy containing ``alpha`` (smoothing factor) and
+            ``ema`` (per-loss running averages).
+        """
+        return {"alpha": self.alpha, "ema": list(self.ema)}
+
+    def load_state_dict(self, state: dict) -> None:
+        """Restore normalizer state from a prior :meth:`state_dict`.
+
+        Parameters
+        ----------
+        state : dict
+            Dictionary produced by :meth:`state_dict`.  Must contain
+            ``alpha`` (float) and ``ema`` (list of floats whose length
+            equals the normalizer's ``n_losses``).
+
+        Raises
+        ------
+        ValueError
+            If ``ema`` length does not match the current
+            ``len(self.ema)`` (would silently desync loss-index ↔ EMA
+            mapping).
+        """
+        ema = list(state["ema"])
+        if len(ema) != len(self.ema):
+            raise ValueError(
+                f"ema length mismatch: expected {len(self.ema)}, got {len(ema)}"
+            )
+        self.alpha = float(state["alpha"])
+        self.ema = ema

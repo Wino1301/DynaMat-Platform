@@ -81,6 +81,7 @@ is plausible but warrants a separate validation pass — it changes the
 data-layout contract and the trainer's instance-state surface.
 """
 
+import dataclasses
 import logging
 import math
 import threading
@@ -338,6 +339,13 @@ class JCPINNTrainer:
         self._best_data_loss = float("inf")
         self._best_phys_loss = float("inf")
 
+        # Cumulative-epoch resume marker.  Bumped to the next epoch by
+        # ``from_checkpoint`` so :meth:`train` iterates
+        # ``range(self._start_epoch, cfg.max_epochs)`` — the curriculum
+        # phase / lambda / LR schedules all see the global epoch index.
+        # Fresh-start trainers always begin at 0.
+        self._start_epoch = 0
+
         # `self.stop_event` set in the body above from the constructor arg.
         # The train() loop polls `self.stop_event.is_set()` between epochs.
 
@@ -371,7 +379,12 @@ class JCPINNTrainer:
         converged = False
         convergence_epoch = None
 
-        for epoch in range(self.cfg.max_epochs):
+        # If a warm-started trainer has nothing to do (max_epochs already
+        # reached), surface the previous-final epoch so the result
+        # dataclass stays well-defined.
+        epoch = max(self._start_epoch - 1, 0)
+
+        for epoch in range(self._start_epoch, self.cfg.max_epochs):
             if self.stop_event is not None and self.stop_event.is_set():
                 logger.info(f"Training stopped by user at epoch {epoch}")
                 break
@@ -862,6 +875,14 @@ class JCPINNTrainer:
     def _save_checkpoint(self, tag: str, epoch: int) -> None:
         """Save model checkpoint.
 
+        The checkpoint dict contains everything required to either (a)
+        reconstruct a forward-only model (network + jc_layer state +
+        architecture metadata) or (b) resume training bit-for-bit via
+        :meth:`from_checkpoint` — both optimizers' states, the EMA
+        normaliser's running averages, the torch / CUDA / numpy RNG
+        states, the full per-epoch history, the seed, and the config
+        as a plain dict.
+
         Parameters
         ----------
         tag : str
@@ -889,7 +910,162 @@ class JCPINNTrainer:
             "coupling_dims": self.cfg.coupling_dims,
             # JC reference rate (attribute, not buffer — not in state_dict)
             "edot_ref": self.jc_layer.edot_ref,
+            # ---- Warm-start payload (consumed by from_checkpoint) ----
+            "opt_nn_state": self.opt_nn.state_dict(),
+            "opt_jc_state": self.opt_jc.state_dict(),
+            "ema_state": self.ema.state_dict(),
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": (
+                torch.cuda.get_rng_state() if torch.cuda.is_available() else None
+            ),
+            "numpy_rng": np.random.get_state(),
+            "history": list(self._history),
+            "seed": self.seed,
+            "config": dataclasses.asdict(self.cfg),
+            "best_data_loss": self._best_data_loss,
+            "best_phys_loss": self._best_phys_loss,
         }, path)
+
+    # ------------------------------------------------------------------
+    # Warm-start factory
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        checkpoint_path: Path | str,
+        dataset: "CalibrationDataset",
+        *,
+        device: str = "cpu",
+        stop_event: threading.Event | None = None,
+    ) -> "JCPINNTrainer":
+        """Reconstruct a trainer ready to continue training.
+
+        Loads the warm-start payload written by :meth:`_save_checkpoint`
+        and restores **every** piece of state needed for bit-for-bit
+        reproducible continuation (modulo CUDA non-determinism): the
+        network + JC-layer weights, both optimizer states, the EMA
+        running averages, the torch / CUDA / numpy RNG states, the
+        full per-epoch ``_history`` (so the cumulative-timeline
+        convergence check sees the prior run), the best-loss markers,
+        and the original seed.
+
+        The :class:`TrainingConfig` is reconstructed from the
+        checkpoint's ``config`` dict, so calling code does **not** need
+        to keep the original config around.  The new ``output_dir`` is
+        set to the parent directory of ``checkpoint_path`` so further
+        checkpoints land alongside the resume point.
+
+        Curriculum boundary semantics
+        -----------------------------
+        ``phase1_epochs`` / ``phase2_start`` / ``phase3_start`` /
+        ``max_epochs`` refer to **cumulative epochs** across the
+        original + continued sessions, not new-session-only.  When the
+        continued :meth:`train` runs its ``for epoch in
+        range(cfg.max_epochs)`` loop the curriculum phase, lambda
+        schedule and cosine-LR position are all evaluated against the
+        same global epoch index used in the original run — meaning a
+        warm-start that begins inside Phase 3 keeps the cosine LR
+        annealing on its original trajectory.  To extend training
+        beyond the original ``max_epochs``, bump ``max_epochs`` on the
+        restored ``trainer.cfg`` before calling :meth:`train` again.
+
+        Convergence behaviour on warm-start
+        -----------------------------------
+        The restored ``_history`` is fed straight into
+        :meth:`_check_convergence`, so convergence is judged against
+        the unified timeline (not the continued-session window in
+        isolation).  This gives free post-convergence-drift detection:
+        a model that converged at epoch K and is then pushed outside
+        tolerance at K+N by the continued run will be re-flagged as
+        non-converged.
+
+        Parameters
+        ----------
+        checkpoint_path : pathlib.Path or str
+            Path to a ``.pt`` file written by :meth:`_save_checkpoint`.
+        dataset : CalibrationDataset
+            Calibration dataset to train against.  Must be compatible
+            with the network's input normalisation (the easiest
+            guarantee is to pass the same dataset used in the prior
+            session).
+        device : str, default "cpu"
+            Torch device identifier for the restored trainer.
+        stop_event : threading.Event or None, default None
+            Optional cancellation hook for the continued
+            :meth:`train` call.
+
+        Returns
+        -------
+        JCPINNTrainer
+            Trainer instance with every piece of state restored;
+            calling :meth:`train` resumes the curriculum from the
+            checkpoint's cumulative epoch position.
+        """
+        path = Path(checkpoint_path)
+        # ``weights_only=False`` is required for the numpy RNG state
+        # (it's a tuple containing a numpy.ndarray that the safe loader
+        # does not allow) and for the config dict.  This call site
+        # only ever loads our own checkpoints, never untrusted ones.
+        ckpt = torch.load(path, map_location=device, weights_only=False)
+
+        cfg = TrainingConfig(**ckpt["config"])
+        seed = ckpt.get("seed", cfg.seed)
+        output_dir = path.parent
+
+        # Build a fresh trainer (this seeds RNGs to ``seed`` and
+        # initialises optimisers / EMA / history fresh).  We override
+        # every piece of mutable state below.
+        trainer = cls(
+            dataset=dataset,
+            config=cfg,
+            output_dir=output_dir,
+            device=device,
+            seed=seed,
+            stop_event=stop_event,
+            init_params=None,
+        )
+
+        # Model weights
+        trainer.network.load_state_dict(ckpt["network_state"])
+        trainer.jc_layer.load_state_dict(ckpt["jc_layer_state"])
+
+        # Optimisers — these carry Adam/SGD momentum buffers that are
+        # essential for bit-for-bit reproducible continuation.
+        trainer.opt_nn.load_state_dict(ckpt["opt_nn_state"])
+        trainer.opt_jc.load_state_dict(ckpt["opt_jc_state"])
+
+        # EMA loss balancer
+        trainer.ema.load_state_dict(ckpt["ema_state"])
+
+        # Per-epoch history (drives convergence checks on the unified
+        # cumulative timeline) + best-loss markers (drive best_data /
+        # best_phys checkpointing across the resume).
+        trainer._history = list(ckpt.get("history", []))
+        trainer._best_data_loss = ckpt.get("best_data_loss", float("inf"))
+        trainer._best_phys_loss = ckpt.get("best_phys_loss", float("inf"))
+
+        # Cumulative-epoch resume marker — train() iterates
+        # ``range(_start_epoch, cfg.max_epochs)`` so phase / lambda /
+        # LR schedules see the global epoch index.
+        #
+        # Use ``len(history)`` rather than ``ckpt["epoch"] + 1`` so an
+        # early-stop checkpoint (stop_event fired at the TOP of epoch
+        # K, before its body ran) resumes at epoch K rather than
+        # K+1.  Normal-completion checkpoints write ``epoch=K-1``
+        # with ``len(history)=K`` — same start point either way.
+        trainer._start_epoch = len(trainer._history)
+
+        # RNG states — restored LAST so the trainer's own constructor
+        # seeding above does not overwrite them.  Numpy / on-trajectory
+        # / off-trajectory resampling all rely on this for exact
+        # reproducibility of the continued session.
+        torch.set_rng_state(ckpt["torch_rng"])
+        if ckpt.get("cuda_rng") is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state(ckpt["cuda_rng"])
+        np.random.set_state(ckpt["numpy_rng"])
+
+        return trainer
 
     # ------------------------------------------------------------------
     # Convergence
