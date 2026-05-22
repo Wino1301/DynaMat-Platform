@@ -445,6 +445,23 @@ class ExportPage(BaseWizardPage):
         self._export_btn.clicked.connect(self._on_export)
         lp.addWidget(self._export_btn)
 
+        # ``_setup_ui`` runs lazily on first ``initializePage`` — so when
+        # the launcher's Load action applied view mode before the user
+        # had visited this page, ``_view_mode_protected_buttons()``
+        # returned ``[]`` (button was still None at that point) and the
+        # base class hide was a no-op.  Catch up here: if view mode is
+        # already active when ``_setup_ui`` runs, hide the mutation
+        # widgets that were just instantiated.  Same idempotency
+        # contract as the base class.
+        if self._view_mode_active:
+            for widget in (
+                self._export_btn,
+                self._save_residuals_checkbox,
+                self._mark_active_checkbox,
+            ):
+                if widget is not None:
+                    widget.setVisible(False)
+
         lp.addStretch(1)
         splitter.addWidget(left_pane)
 
@@ -551,6 +568,20 @@ class ExportPage(BaseWizardPage):
         self._refresh_destination()
         self._populate_artefact_tree(written=False)
         self._reset_validation_view()
+
+        # Loaded read-only runs already have their TTLs finalized on
+        # disk under ``state.output_dir`` (set by
+        # :meth:`CalibrationState.from_run_folder` to the loaded run
+        # folder).  Surface them in the TTL Preview tab eagerly so the
+        # user can read the graph without firing Export — which is
+        # hidden in view mode anyway, and which would mis-write into
+        # the loaded folder if it ever did fire (the destination
+        # resolver allocates a new ``_NNN`` slot but the writer stages
+        # into ``state.output_dir``).
+        if self._view_mode_active and self.state.output_dir is not None:
+            out = Path(self.state.output_dir)
+            if out.is_dir() and any(out.rglob("*.ttl")):
+                self._populate_ttl_preview(out)
 
     def _populate_run_block(self) -> None:
         """Fill material / method / ensemble labels."""
