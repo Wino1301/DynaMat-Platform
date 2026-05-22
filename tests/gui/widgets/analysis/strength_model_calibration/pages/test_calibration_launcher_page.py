@@ -1,0 +1,187 @@
+"""Unit tests for CalibrationLauncherPage (Page 0).
+
+The launcher hosts a material combo, the
+:class:`CalibrationBrowsePanel` widget, and four workflow buttons.
+Tests cover construction, the panel wiring, the action-button enable
+state (gated on selection), and the material-combo population path.
+Action bodies themselves are skeleton in Wave 3.2; full New/Load
+wiring lands in Wave 3.3 and is tested there.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages.calibration_launcher_page import (
+    CalibrationLauncherPage,
+    _empty_query_fn,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+    CalibrationState,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.widgets.calibration_browse_panel import (
+    CalibrationRunSummary,
+)
+
+
+@pytest.fixture
+def state():
+    return CalibrationState()
+
+
+@pytest.fixture
+def stub_om():
+    om = MagicMock()
+    om.domain_queries.get_instances_of_class.return_value = [
+        {"uri": "dyn:A356", "name": "A356", "label": "Al A356"},
+        {"uri": "dyn:Cu101", "name": "Cu101", "label": "Cu 101"},
+    ]
+    return om
+
+
+@pytest.fixture
+def page(qtbot, state, stub_om):
+    p = CalibrationLauncherPage(state, stub_om)
+    qtbot.addWidget(p)
+    return p
+
+
+def _make_summary(run_name="run1") -> CalibrationRunSummary:
+    return CalibrationRunSummary(
+        run_dir=Path(f"/tmp/{run_name}"),
+        run_name=run_name,
+        method="JCPINN",
+        is_ensemble=False,
+        n_seeds=1,
+        jc_params={"A": 350.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
+        mean_ccc=0.95,
+        n_tests=13,
+        is_active=True,
+        timestamp="2026-05-22T10:00:00",
+        card_uri=f"dyn:{run_name}_card",
+        activity_uri=f"dyn:{run_name}_activity",
+    )
+
+
+class TestConstruction:
+
+    def test_title_set(self, page):
+        assert page.title() == "Model Browser"
+
+    def test_browse_panel_attached(self, page):
+        # _setup_ui is called from initializePage; force it via show().
+        page._setup_ui()
+        assert page._browse_panel is not None
+
+    def test_four_action_buttons_exposed(self, page):
+        page._setup_ui()
+        for attr in ("_btn_new", "_btn_load", "_btn_fork", "_btn_continue"):
+            assert getattr(page, attr) is not None
+
+    def test_query_fn_defaults_to_empty_stub(self, qtbot, state, stub_om):
+        p = CalibrationLauncherPage(state, stub_om)
+        qtbot.addWidget(p)
+        assert p._query_fn is _empty_query_fn
+
+    def test_query_fn_override_persists(self, qtbot, state, stub_om):
+        custom_fn = lambda uri: [_make_summary()]
+        p = CalibrationLauncherPage(state, stub_om, query_fn=custom_fn)
+        qtbot.addWidget(p)
+        assert p._query_fn is custom_fn
+
+
+class TestActionButtonEnableState:
+
+    def test_no_selection_only_new_enabled(self, page):
+        page._setup_ui()
+        assert page._btn_new.isEnabled()
+        assert not page._btn_load.isEnabled()
+        assert not page._btn_fork.isEnabled()
+        assert not page._btn_continue.isEnabled()
+
+    def test_selection_enables_load_fork_continue(self, page):
+        page._setup_ui()
+        page._on_run_selected(_make_summary())
+        assert page._btn_load.isEnabled()
+        assert page._btn_fork.isEnabled()
+        assert page._btn_continue.isEnabled()
+        assert page._btn_new.isEnabled()
+
+    def test_material_change_clears_selection(self, page):
+        page._setup_ui()
+        page._on_run_selected(_make_summary())
+        assert page._btn_load.isEnabled()
+        page._on_material_changed(0)
+        assert page._selected_summary is None
+        assert not page._btn_load.isEnabled()
+
+
+class TestMaterialPopulation:
+
+    def test_initialize_page_populates_combo(self, page, stub_om):
+        page.initializePage()
+        # First entry is the "— Select Material —" sentinel; then the
+        # stubbed material instances follow.
+        assert page._material_combo.count() == 3  # sentinel + A356 + Cu101
+        assert page._material_combo.itemData(1) == "dyn:A356"
+        assert page._material_combo.itemData(2) == "dyn:Cu101"
+
+    def test_initialize_page_idempotent_population(self, page, stub_om):
+        page.initializePage()
+        page.initializePage()
+        # get_instances_of_class only called once — second initialize
+        # hits the `if not self._materials:` short-circuit.
+        assert stub_om.domain_queries.get_instances_of_class.call_count == 1
+
+
+class TestEmptyQueryFn:
+
+    def test_returns_empty_list_for_any_material(self):
+        assert _empty_query_fn("dyn:A356") == []
+        assert _empty_query_fn("dyn:Anything") == []
+
+
+class TestValidatePage:
+
+    def test_always_returns_true(self, page):
+        # Launcher never blocks navigation; action buttons drive page
+        # advancement explicitly.
+        assert page.validatePage() is True
+
+
+class TestActionSkeletonBodies:
+
+    def test_new_action_logs_and_sets_status(self, page, caplog):
+        page._setup_ui()
+        import logging
+        with caplog.at_level(logging.INFO):
+            page._on_new_clicked()
+        assert any("New action" in r.message for r in caplog.records)
+
+    def test_load_action_logs_selection(self, page, caplog):
+        page._setup_ui()
+        page._on_run_selected(_make_summary("loadtest"))
+        import logging
+        with caplog.at_level(logging.INFO):
+            page._on_load_clicked()
+        assert any("loadtest" in r.message for r in caplog.records)
+
+    def test_fork_action_logs_selection(self, page, caplog):
+        page._setup_ui()
+        page._on_run_selected(_make_summary("forktest"))
+        import logging
+        with caplog.at_level(logging.INFO):
+            page._on_fork_clicked()
+        assert any("forktest" in r.message for r in caplog.records)
+
+    def test_continue_action_logs_selection(self, page, caplog):
+        page._setup_ui()
+        page._on_run_selected(_make_summary("conttest"))
+        import logging
+        with caplog.at_level(logging.INFO):
+            page._on_continue_clicked()
+        assert any("conttest" in r.message for r in caplog.records)

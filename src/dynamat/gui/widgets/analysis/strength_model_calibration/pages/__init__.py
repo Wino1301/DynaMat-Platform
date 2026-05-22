@@ -4,9 +4,12 @@ Role
 ----
 One page per wizard stage.  The wizard is mid-expansion from its
 original 4-page core to a longer evaluation workflow mirroring
-``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``; new pages append
-rather than reshuffle so page IDs stay stable.
+``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``; the 2026-05-22
+launcher insertion shifted every downstream ID by +1.
 
+- :mod:`.calibration_launcher_page` — Page 0: Model Browser launcher.
+  Material combo + :class:`CalibrationBrowsePanel` + four workflow
+  actions (New / Load / Fork / Continue Training).
 - :mod:`.dqv_setup_page` — Page 1: material + manufacturing filter,
   DQV gates, JC bounds preview, CalibrationConfig form.
 - :mod:`.dataset_exploration_page` — Page 2: split layout — Load Data
@@ -50,6 +53,7 @@ rather than reshuffle so page IDs stay stable.
 
 Public API
 ----------
+- :class:`CalibrationLauncherPage`
 - :class:`DQVSetupPage`
 - :class:`DatasetExplorationPage`
 - :class:`TrainingConfigPage`
@@ -63,6 +67,7 @@ Public API
 - :class:`ExportPage`
 """
 
+from .calibration_launcher_page import CalibrationLauncherPage
 from .dqv_setup_page import DQVSetupPage
 from .dataset_exploration_page import DatasetExplorationPage
 from .training_config_page import TrainingConfigPage
@@ -76,6 +81,7 @@ from .forward_validation_page import ForwardValidationPage
 from .export_page import ExportPage
 
 __all__ = [
+    "CalibrationLauncherPage",
     "DQVSetupPage",
     "DatasetExplorationPage",
     "TrainingConfigPage",

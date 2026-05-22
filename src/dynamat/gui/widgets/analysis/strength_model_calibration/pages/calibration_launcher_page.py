@@ -1,0 +1,271 @@
+"""Page 0 launcher for the JC-PINN Calibration Wizard.
+
+Role
+----
+First page in the wizard.  Lets the user pick between four workflows
+for working with calibration runs:
+
+- **New** — start a fresh calibration; clears state and advances to
+  :data:`PAGE_DQV_SETUP`.
+- **Load (Read-Only)** — reopen a past run in view-only mode;
+  reconstructs :class:`CalibrationState` from the on-disk folder via
+  :meth:`CalibrationState.from_run_folder`, calls
+  :meth:`BaseWizardPage.set_view_mode` on every page, and advances to
+  :data:`PAGE_EVALUATION`.
+- **Fork** — derive a new calibration from a past run.  Pre-populates
+  Pages 1-3 with the selected run's config; the export writer emits
+  ``prov:wasDerivedFrom`` linking the new card to the parent.  All
+  pages stay editable.
+- **Continue Training** — warm-start a new training session from the
+  selected run's final checkpoint.  Pages 1+2 locked, Page 3 partially
+  locked (only ``max_epochs`` + curriculum knobs editable); the export
+  writer emits ``prov:wasInformedBy`` linking the new activity to the
+  parent.
+
+The page hosts :class:`CalibrationBrowsePanel` (Agent E's Wave 2
+widget) for the run picker and uses an injected
+``query_fn: Callable[[str], list[CalibrationRunSummary]]`` so the
+production query implementation (the user's
+``CalibrationBrowseQueries`` module) plugs in at construction.  Until
+that lands the wizard defaults to an empty-list stub — the panel
+shows the "No runs found for this material" placeholder for every
+material, and only the New action is meaningful.
+
+Ontology Terms
+--------------
+- :class:`dyn:Material` — populates the material combo via
+  ``ontology_manager.domain_queries.get_instances_of_class``.
+- ``prov:wasDerivedFrom`` — emitted by the Export writer on the new
+  parameter card when ``state.workflow_mode == "fork"`` or
+  ``"continue"`` (Wave 3.5 / 3.6).
+- ``prov:wasInformedBy`` — emitted on the new activity when
+  ``state.workflow_mode == "continue"`` (Wave 3.6).
+
+Related Modules
+---------------
+- :mod:`..widgets.calibration_browse_panel` — the embedded table +
+  detail panel.
+- :mod:`..state.calibration_state` — :meth:`from_run_folder` rebuilds
+  state for Load / Fork / Continue.
+- :mod:`...base.base_wizard_page` — :meth:`set_view_mode` is the
+  per-page read-only primitive Load uses.
+
+Public API
+----------
+- :class:`CalibrationLauncherPage`
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Callable
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+)
+
+from ....base.base_wizard_page import BaseWizardPage
+from ..constants import MATERIAL_URI
+from ..widgets.calibration_browse_panel import (
+    CalibrationBrowsePanel,
+    CalibrationRunSummary,
+)
+
+if TYPE_CHECKING:
+    from .....ontology import OntologyManager
+    from .....ontology.qudt import QUDTManager
+    from ..state.calibration_state import CalibrationState
+
+logger = logging.getLogger(__name__)
+
+
+def _empty_query_fn(material_uri: str) -> list[CalibrationRunSummary]:
+    """Default ``query_fn`` returning no runs for any material.
+
+    Placeholder until ``CalibrationBrowseQueries.list_runs_for_material``
+    is wired in.  Keeps the launcher operational (the New action
+    works regardless) but Load / Fork / Continue Training have nothing
+    to act on.
+    """
+    return []
+
+
+class CalibrationLauncherPage(BaseWizardPage):
+    """Wizard page 0 — workflow picker for new vs. existing runs.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Wizard-shared state.
+    ontology_manager : OntologyManager
+        Active ontology manager; used to populate the material combo.
+    qudt_manager : QUDTManager or None, optional
+        Forwarded to :class:`BaseWizardPage`; not used by the launcher
+        itself.
+    query_fn : Callable[[str], list[CalibrationRunSummary]] or None
+        Run-summary fetcher consumed by
+        :class:`CalibrationBrowsePanel`.  When ``None``, defaults to
+        :func:`_empty_query_fn` (the launcher renders but every
+        material shows no past runs).
+    parent : QWidget or None, optional
+        Standard Qt parent.
+
+    Attributes
+    ----------
+    _material_combo : QComboBox
+        Top-row material picker; selection drives a
+        :meth:`CalibrationBrowsePanel.set_material` call.
+    _browse_panel : CalibrationBrowsePanel
+        The embedded table + detail panel.
+    _selected_summary : CalibrationRunSummary or None
+        Latest row selection; mirrors the panel's ``run_selected``
+        signal.  ``None`` when no row is selected (the initial state
+        and after a material change).
+    """
+
+    def __init__(
+        self,
+        state: "CalibrationState",
+        ontology_manager: "OntologyManager",
+        qudt_manager: "QUDTManager | None" = None,
+        query_fn: Callable[[str], list[CalibrationRunSummary]] | None = None,
+        parent=None,
+    ):
+        super().__init__(state, ontology_manager, qudt_manager, parent)
+        self.setTitle("Model Browser")
+        self.setSubTitle(
+            "Start a new calibration or pick an existing run to load, "
+            "fork, or continue training."
+        )
+        self._query_fn = query_fn or _empty_query_fn
+        self._materials: list[dict] = []
+        self._selected_summary: CalibrationRunSummary | None = None
+        self._material_combo: QComboBox | None = None
+        self._browse_panel: CalibrationBrowsePanel | None = None
+        self._btn_new: QPushButton | None = None
+        self._btn_load: QPushButton | None = None
+        self._btn_fork: QPushButton | None = None
+        self._btn_continue: QPushButton | None = None
+
+    def _setup_ui(self) -> None:
+        layout = self._create_base_layout()
+
+        material_row = QHBoxLayout()
+        material_row.addWidget(QLabel("Material:"))
+        self._material_combo = QComboBox()
+        self._material_combo.currentIndexChanged.connect(self._on_material_changed)
+        material_row.addWidget(self._material_combo, stretch=1)
+        layout.addLayout(material_row)
+
+        self._browse_panel = CalibrationBrowsePanel(self._query_fn, self)
+        self._browse_panel.run_selected.connect(self._on_run_selected)
+        layout.addWidget(self._browse_panel, stretch=1)
+
+        actions_row = QHBoxLayout()
+        actions_row.addStretch()
+
+        self._btn_new = QPushButton("New Calibration")
+        self._btn_new.clicked.connect(self._on_new_clicked)
+        actions_row.addWidget(self._btn_new)
+
+        self._btn_load = QPushButton("Load (Read-Only)")
+        self._btn_load.clicked.connect(self._on_load_clicked)
+        actions_row.addWidget(self._btn_load)
+
+        self._btn_fork = QPushButton("Fork")
+        self._btn_fork.clicked.connect(self._on_fork_clicked)
+        actions_row.addWidget(self._btn_fork)
+
+        self._btn_continue = QPushButton("Continue Training")
+        self._btn_continue.clicked.connect(self._on_continue_clicked)
+        actions_row.addWidget(self._btn_continue)
+
+        layout.addLayout(actions_row)
+
+        self._add_status_area()
+        self._update_action_buttons()
+
+    def initializePage(self) -> None:
+        super().initializePage()
+        if not self._materials:
+            self._populate_materials()
+
+    def _populate_materials(self) -> None:
+        try:
+            instances = self.ontology_manager.domain_queries.get_instances_of_class(
+                MATERIAL_URI, include_subclasses=True,
+            )
+            self._materials = instances
+            self._material_combo.blockSignals(True)
+            self._material_combo.clear()
+            self._material_combo.addItem("— Select Material —", None)
+            for inst in instances:
+                label = (
+                    inst.get("label") or inst.get("name")
+                    or inst["uri"].split("#")[-1]
+                )
+                self._material_combo.addItem(label, inst["uri"])
+            self._material_combo.blockSignals(False)
+        except Exception as e:
+            logger.error("Failed to load materials: %s", e)
+            self.set_status(f"Error loading materials: {e}", is_error=True)
+
+    def _on_material_changed(self, _index: int) -> None:
+        material_uri = self._material_combo.currentData()
+        self._selected_summary = None
+        if material_uri:
+            self._browse_panel.set_material(material_uri)
+        self._update_action_buttons()
+
+    def _on_run_selected(self, summary: CalibrationRunSummary) -> None:
+        self._selected_summary = summary
+        self._update_action_buttons()
+
+    def _update_action_buttons(self) -> None:
+        has_selection = self._selected_summary is not None
+        if self._btn_new is not None:
+            self._btn_new.setEnabled(True)
+        if self._btn_load is not None:
+            self._btn_load.setEnabled(has_selection)
+        if self._btn_fork is not None:
+            self._btn_fork.setEnabled(has_selection)
+        if self._btn_continue is not None:
+            self._btn_continue.setEnabled(has_selection)
+
+    # Action handlers --------------------------------------------------
+
+    def _on_new_clicked(self) -> None:
+        self.set_status("New action — not yet wired (Wave 3.3)")
+        logger.info("CalibrationLauncherPage: New action (skeleton)")
+
+    def _on_load_clicked(self) -> None:
+        self.set_status("Load action — not yet wired (Wave 3.3)")
+        logger.info(
+            "CalibrationLauncherPage: Load action (skeleton); selected=%s",
+            getattr(self._selected_summary, "run_dir", None),
+        )
+
+    def _on_fork_clicked(self) -> None:
+        self.set_status("Fork action — not yet wired (Wave 3.5)")
+        logger.info(
+            "CalibrationLauncherPage: Fork action (skeleton); selected=%s",
+            getattr(self._selected_summary, "run_dir", None),
+        )
+
+    def _on_continue_clicked(self) -> None:
+        self.set_status("Continue Training action — not yet wired (Wave 3.6)")
+        logger.info(
+            "CalibrationLauncherPage: Continue Training action (skeleton); selected=%s",
+            getattr(self._selected_summary, "run_dir", None),
+        )
+
+    def validatePage(self) -> bool:
+        # The launcher itself never blocks navigation — the action
+        # buttons drive page advancement explicitly; Next on this page
+        # is equivalent to the New action.
+        return True

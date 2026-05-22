@@ -1,10 +1,12 @@
 """Unit tests for dynamat.gui.widgets.analysis.strength_model_calibration.calibration_wizard.
 
-``CalibrationWizard`` is the QWizard composer for the 11-page
-JC-PINN calibration workflow (page ID 7 intentionally vacant after
-the 0fb43e5 SurfacesPage consolidation — see ``constants.py``).
-Tests stub each page class with a lightweight QWizardPage subclass
-so the heavyweight page UI constructions never run.
+``CalibrationWizard`` is the QWizard composer for the 12-page
+JC-PINN calibration workflow — PAGE_LAUNCHER at 0 plus the original
+eleven pages shifted +1, with the historical PAGE_SURFACES slot now
+at 8 left vacant (consolidated into PAGE_RESIDUAL_OVERLAY before the
+launcher insertion).  Tests stub each page class with a lightweight
+QWizardPage subclass so the heavyweight page UI constructions never
+run.
 
 Validates that:
 - Construction wires the ontology_manager, lazily loads a
@@ -49,6 +51,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.calibration_wizard 
     CalibrationWizard,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+    PAGE_LAUNCHER,
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
@@ -64,14 +67,18 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_s
 # ============================================================================
 
 class _StubPage(QWizardPage):
-    def __init__(self, state, ontology_manager, qudt_manager, parent):
+    def __init__(self, state, ontology_manager, qudt_manager, parent=None, **kwargs):
+        # kwargs absorbs CalibrationLauncherPage's extra ``query_fn`` so
+        # one stub class covers both signatures.
         super().__init__(parent)
         self.state = state
         self.ontology_manager = ontology_manager
         self.qudt_manager = qudt_manager
+        self.extra_kwargs = kwargs
 
 
 _PAGE_CLASS_NAMES = (
+    "CalibrationLauncherPage",
     "DQVSetupPage", "DatasetExplorationPage", "TrainingConfigPage",
     "EvaluationPage", "ModelAssessorPage", "ResidualOverlayPage",
     "ModelBrowserPage", "OODSurfacesPage",
@@ -155,16 +162,16 @@ class TestConstruction:
 
 class TestPageRegistration:
 
-    def test_eleven_pages_registered_with_id_8_vacant(self, wizard):
+    def test_twelve_pages_registered_with_id_8_vacant(self, wizard):
         # Page ID 8 (formerly PAGE_SURFACES at 7 pre-launcher) is
         # intentionally vacant per constants.py — the trajectory-
         # predictions page was consolidated into PAGE_RESIDUAL_OVERLAY.
         # The launcher insertion (Wave 3.1) shifted every ID +1 so the
-        # vacant slot moved from 7 to 8.  PAGE_LAUNCHER (=0) is added
-        # to the wizard by Wave 3.2; until then the wizard still has
-        # 11 pages registered.
+        # vacant slot moved from 7 to 8.  Wave 3.2 added the launcher
+        # page itself at PAGE_LAUNCHER (=0).
         ids = sorted(wizard.pageIds())
         assert ids == [
+            PAGE_LAUNCHER,
             PAGE_DQV_SETUP,
             PAGE_DATASET_EXPLORATION,
             PAGE_TRAINING_CONFIG,
@@ -180,10 +187,11 @@ class TestPageRegistration:
         assert 8 not in ids
 
     def test_documented_page_id_mapping(self, wizard):
-        # Eleven IDs after the SurfacesPage consolidation (former
-        # PAGE_SURFACES=7 left vacant per the stable-IDs convention
+        # Twelve IDs after the 2026-05-22 launcher insertion (former
+        # PAGE_SURFACES=8 left vacant per the stable-IDs convention
         # in constants.py).
         mapping = [
+            (PAGE_LAUNCHER, "launcher_page"),
             (PAGE_DQV_SETUP, "dqv_page"),
             (PAGE_DATASET_EXPLORATION, "exploration_page"),
             (PAGE_TRAINING_CONFIG, "training_page"),

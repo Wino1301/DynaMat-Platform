@@ -104,6 +104,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_EXPORT,
     PAGE_FORWARD_PREDICTIONS,
     PAGE_FORWARD_VALIDATION,
+    PAGE_LAUNCHER,
     PAGE_MODEL_ASSESSOR,
     PAGE_MODEL_BROWSER,
     PAGE_OOD_SURFACES,
@@ -112,9 +113,10 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
 )
 
 
-# Documented set of 11 page IDs (ID 7 vacant after the 0fb43e5
-# SurfacesPage consolidation).
+# Documented set of 12 page IDs (ID 8 vacant — formerly PAGE_SURFACES
+# at 7 pre-launcher, shifted +1 by the 2026-05-22 launcher insertion).
 EXPECTED_PAGE_IDS = sorted([
+    PAGE_LAUNCHER,
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,

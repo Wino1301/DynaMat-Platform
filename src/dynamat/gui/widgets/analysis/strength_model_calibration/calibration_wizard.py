@@ -36,6 +36,7 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
 
 import logging
 from pathlib import Path
+from typing import Callable
 
 from PyQt6.QtWidgets import QWizard, QMessageBox
 from PyQt6.QtCore import pyqtSignal, QTimer
@@ -44,17 +45,20 @@ from .....ontology import OntologyManager
 from .....ontology.qudt import QUDTManager
 from .state.calibration_state import CalibrationState
 from .constants import (
+    PAGE_LAUNCHER,
     PAGE_DQV_SETUP, PAGE_DATASET_EXPLORATION, PAGE_TRAINING_CONFIG,
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
 )
 from .pages import (
+    CalibrationLauncherPage,
     DQVSetupPage, DatasetExplorationPage, TrainingConfigPage,
     EvaluationPage, ModelAssessorPage, ResidualOverlayPage,
     ModelBrowserPage, OODSurfacesPage,
     ForwardPredictionsPage, ForwardValidationPage, ExportPage,
 )
+from .widgets.calibration_browse_panel import CalibrationRunSummary
 
 logger = logging.getLogger(__name__)
 
@@ -93,12 +97,15 @@ class CalibrationWizard(QWizard):
         qudt_manager: QUDTManager | None = None,
         main_window=None,
         parent=None,
+        *,
+        query_fn: "Callable[[str], list[CalibrationRunSummary]] | None" = None,
     ):
         super().__init__(parent)
 
         self.ontology_manager = ontology_manager
         self.main_window = main_window
         self.logger = logging.getLogger(__name__)
+        self._query_fn = query_fn
 
         # Initialize QUDT manager if not provided
         if qudt_manager is None:
@@ -163,11 +170,17 @@ class CalibrationWizard(QWizard):
     def _create_pages(self) -> None:
         """Create and register the wizard pages.
 
-        Adds pages in the order they appear in the workflow.  New
-        downstream pages append here as the evaluation pipeline grows;
-        existing page IDs stay stable so external consumers that
-        navigated by integer ID don't break.
+        Adds pages in the order they appear in the workflow.  Page 0
+        is the launcher (CalibrationLauncherPage); the rest follow
+        sequentially with the historical PAGE_SURFACES slot at 8 left
+        vacant per constants.py.
         """
+        self.launcher_page = CalibrationLauncherPage(
+            self.state, self.ontology_manager, self.qudt_manager,
+            query_fn=self._query_fn, parent=self,
+        )
+        self.setPage(PAGE_LAUNCHER, self.launcher_page)
+
         self.dqv_page = DQVSetupPage(
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
@@ -252,6 +265,7 @@ class CalibrationWizard(QWizard):
     def _on_page_changed(self, page_id: int) -> None:
         """Handle page navigation."""
         page_names = {
+            PAGE_LAUNCHER: "Model Browser",
             PAGE_DQV_SETUP: "DQV Setup",
             PAGE_DATASET_EXPLORATION: "Dataset Exploration",
             PAGE_TRAINING_CONFIG: "Training Configuration",
