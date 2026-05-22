@@ -77,10 +77,12 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QPushButton, QSplitter, QTabWidget, QTableWidget,
-    QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QLabel, QPlainTextEdit, QPushButton, QSplitter, QTabWidget,
+    QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from rdflib import Graph
@@ -267,6 +269,13 @@ class ExportPage(BaseWizardPage):
         self._save_residuals_checkbox: QCheckBox | None = None
         self._mark_active_checkbox: QCheckBox | None = None
         self._last_validation: dict[Path, Any] | None = None
+        # TTL preview tab — nested QTabWidget with one per-file pane
+        # showing the staged TTL contents after Export (so the user can
+        # eyeball the graph that just landed without leaving the page).
+        # Mirrors the read-only ``QPlainTextEdit`` + monospaced font
+        # pattern from :class:`dynamat.gui.widgets.forms.IndividualManagerWidget`.
+        self._ttl_preview_tabs: QTabWidget | None = None
+        self._ttl_preview_placeholder: QLabel | None = None
         # Worker slot — set while background validation is running so
         # the button can stay disabled and the worker stays referenced.
         self._validation_worker: Any | None = None
@@ -484,6 +493,27 @@ class ExportPage(BaseWizardPage):
         self._shacl_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         stl.addWidget(self._shacl_table)
         tabs.addTab(shacl_tab, "SHACL Validation")
+
+        # TTL Preview tab — populated after the Export button stages
+        # the TTL artefacts.  Holds a nested QTabWidget with one tab
+        # per file (activity, parameter card, and the per-seed cards
+        # for ensemble runs); empty-state placeholder until the first
+        # successful stage.
+        ttl_tab = QWidget()
+        ttl_layout = QVBoxLayout(ttl_tab)
+        self._ttl_preview_placeholder = QLabel(
+            "Click Export to stage the TTL artefacts; previews will "
+            "appear here after staging."
+        )
+        self._ttl_preview_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._ttl_preview_placeholder.setStyleSheet(
+            "color: gray; font-style: italic; padding: 12px;"
+        )
+        ttl_layout.addWidget(self._ttl_preview_placeholder)
+        self._ttl_preview_tabs = QTabWidget()
+        self._ttl_preview_tabs.setVisible(False)
+        ttl_layout.addWidget(self._ttl_preview_tabs)
+        tabs.addTab(ttl_tab, "TTL Preview")
 
         rp.addWidget(tabs, stretch=1)
         splitter.addWidget(right_pane)
@@ -791,6 +821,56 @@ class ExportPage(BaseWizardPage):
                 parent.addChild(item)
             parent.setExpanded(True)
 
+    def _populate_ttl_preview(self, directory: Path) -> None:
+        """Populate the TTL Preview tab from every ``*.ttl`` under ``directory``.
+
+        Walks ``directory.rglob("*.ttl")`` and creates one nested tab
+        per file with the file's contents in a read-only monospaced
+        ``QPlainTextEdit``.  Tab labels are the path relative to the
+        directory so per-seed ensemble cards stay distinguishable
+        (e.g. ``seed_42/JCPINN_A356_001_parameter_card.ttl``).  The
+        empty-state placeholder is hidden once at least one TTL is
+        loaded.
+
+        Files that cannot be read are surfaced as a single-tab error
+        banner rather than silently dropped — a missing read is a real
+        defect the user should see.
+        """
+        if self._ttl_preview_tabs is None:
+            return
+        self._ttl_preview_tabs.clear()
+        ttl_files = sorted(Path(directory).rglob("*.ttl"))
+        if not ttl_files:
+            self._ttl_preview_tabs.setVisible(False)
+            if self._ttl_preview_placeholder is not None:
+                self._ttl_preview_placeholder.setText(
+                    f"No TTL files found under {directory}."
+                )
+                self._ttl_preview_placeholder.setVisible(True)
+            return
+
+        mono = QFont("Consolas")
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        for ttl_path in ttl_files:
+            rel = ttl_path.relative_to(directory)
+            editor = QPlainTextEdit()
+            editor.setReadOnly(True)
+            editor.setFont(mono)
+            try:
+                editor.setPlainText(ttl_path.read_text(encoding="utf-8"))
+            except OSError as exc:
+                editor.setPlainText(f"# Could not read {ttl_path}: {exc}")
+            # Short tab title — basename is usually unique enough; the
+            # relative path is on the tooltip for ensemble runs where
+            # multiple seeds share the same basename.
+            self._ttl_preview_tabs.addTab(editor, ttl_path.name)
+            self._ttl_preview_tabs.setTabToolTip(
+                self._ttl_preview_tabs.count() - 1, str(rel),
+            )
+        if self._ttl_preview_placeholder is not None:
+            self._ttl_preview_placeholder.setVisible(False)
+        self._ttl_preview_tabs.setVisible(True)
+
     # ------------------------------------------------------------------
     # Buttons
     # ------------------------------------------------------------------
@@ -857,6 +937,12 @@ class ExportPage(BaseWizardPage):
             return
 
         self._pending_staged_dir = staged_dir
+
+        # Populate the TTL Preview tab from the staged artefacts so the
+        # user can eyeball what's about to be validated.  Runs before
+        # the worker kicks off because the staged tree is stable at
+        # this point and the preview is read-only.
+        self._populate_ttl_preview(staged_dir)
 
         # 2) Launch background SHACL validation.  The Export button
         # stays disabled while the worker runs; _on_validation_done
