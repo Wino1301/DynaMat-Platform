@@ -70,7 +70,11 @@ from PyQt6.QtWidgets import (
 )
 
 from ....base.base_wizard_page import BaseWizardPage
-from ..constants import MATERIAL_URI
+from ..constants import (
+    MATERIAL_URI,
+    PAGE_DQV_SETUP, PAGE_EVALUATION, PAGE_TRAINING_CONFIG,
+)
+from ..state.calibration_state import CalibrationState
 from ..widgets.calibration_browse_panel import (
     CalibrationBrowsePanel,
     CalibrationRunSummary,
@@ -79,7 +83,6 @@ from ..widgets.calibration_browse_panel import (
 if TYPE_CHECKING:
     from .....ontology import OntologyManager
     from .....ontology.qudt import QUDTManager
-    from ..state.calibration_state import CalibrationState
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +154,12 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_load: QPushButton | None = None
         self._btn_fork: QPushButton | None = None
         self._btn_continue: QPushButton | None = None
+        # Target page for the next ``wizard().next()`` call.  Action
+        # handlers set this before navigating so the launcher's
+        # ``nextId()`` override sends the user to the right page
+        # (DQV Setup for New / Fork, Evaluation for Load, Training
+        # Config for Continue).
+        self._next_target_id: int = PAGE_DQV_SETUP
 
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
@@ -194,6 +203,14 @@ class CalibrationLauncherPage(BaseWizardPage):
         super().initializePage()
         if not self._materials:
             self._populate_materials()
+        # Restore full editability on every downstream page in case
+        # the user navigated Back from a Load-mode browsing session.
+        wizard = self.wizard()
+        if wizard is not None and hasattr(wizard, '_apply_view_mode_all_pages'):
+            wizard._apply_view_mode_all_pages(False)
+
+    def nextId(self) -> int:
+        return self._next_target_id
 
     def _populate_materials(self) -> None:
         try:
@@ -240,15 +257,62 @@ class CalibrationLauncherPage(BaseWizardPage):
     # Action handlers --------------------------------------------------
 
     def _on_new_clicked(self) -> None:
-        self.set_status("New action — not yet wired (Wave 3.3)")
-        logger.info("CalibrationLauncherPage: New action (skeleton)")
+        """Start a fresh calibration with blank state.
+
+        Replaces the shared :class:`CalibrationState` with a default
+        instance, propagates it to every page, restores full
+        editability, and advances to :data:`PAGE_DQV_SETUP`.
+        """
+        wizard = self.wizard()
+        if wizard is None:
+            logger.warning("CalibrationLauncherPage.New: no parent wizard")
+            return
+        wizard.state = CalibrationState()
+        self.state = wizard.state
+        wizard._propagate_state_to_pages()
+        wizard._apply_view_mode_all_pages(False)
+        self._next_target_id = PAGE_DQV_SETUP
+        self.set_status("Starting new calibration…")
+        logger.info("CalibrationLauncherPage: New → PAGE_DQV_SETUP")
+        wizard.next()
 
     def _on_load_clicked(self) -> None:
-        self.set_status("Load action — not yet wired (Wave 3.3)")
-        logger.info(
-            "CalibrationLauncherPage: Load action (skeleton); selected=%s",
-            getattr(self._selected_summary, "run_dir", None),
+        """Reopen the selected run in view-only mode.
+
+        Calls :meth:`CalibrationState.from_run_folder`, propagates the
+        rebuilt state, locks every downstream page via
+        :meth:`BaseWizardPage.set_view_mode`, and advances to
+        :data:`PAGE_EVALUATION`.
+        """
+        if self._selected_summary is None:
+            return
+        wizard = self.wizard()
+        if wizard is None:
+            return
+        try:
+            wizard.state = CalibrationState.from_run_folder(
+                self._selected_summary.run_dir, self.ontology_manager,
+            )
+        except Exception as e:
+            logger.error("Load failed for %s: %s", self._selected_summary.run_dir, e)
+            self.show_error(
+                "Load failed",
+                f"Could not load run: {e}",
+                details=str(self._selected_summary.run_dir),
+            )
+            return
+        self.state = wizard.state
+        wizard._propagate_state_to_pages()
+        wizard._apply_view_mode_all_pages(True)
+        self._next_target_id = PAGE_EVALUATION
+        self.set_status(
+            f"Loaded {self._selected_summary.run_name} (read-only)",
         )
+        logger.info(
+            "CalibrationLauncherPage: Load %s → PAGE_EVALUATION (view mode)",
+            self._selected_summary.run_dir,
+        )
+        wizard.next()
 
     def _on_fork_clicked(self) -> None:
         self.set_status("Fork action — not yet wired (Wave 3.5)")

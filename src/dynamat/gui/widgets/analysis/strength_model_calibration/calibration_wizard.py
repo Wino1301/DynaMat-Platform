@@ -296,15 +296,49 @@ class CalibrationWizard(QWizard):
     def _restart_for_new_calibration(self) -> None:
         """Reset state and restart wizard."""
         self.state = CalibrationState()
+        self._propagate_state_to_pages()
+        self._apply_view_mode_all_pages(False)
+        self.restart()
+        self.show()
+        self.logger.info("Calibration reset to initial state")
 
+    def _propagate_state_to_pages(self) -> None:
+        """Reassign ``self.state`` onto every page that holds a state ref.
+
+        Called from the wizard's restart path and from the launcher's
+        Load / Fork / Continue actions whenever the shared state is
+        replaced (typically by :meth:`CalibrationState.from_run_folder`).
+        Pages without a ``state`` attribute are skipped silently — Qt
+        intrinsic pages (the launcher's own internal stacked widgets,
+        for example) don't carry the wizard state.
+        """
         for page_id in self.pageIds():
             page = self.page(page_id)
             if hasattr(page, 'state'):
                 page.state = self.state
 
-        self.restart()
-        self.show()
-        self.logger.info("Calibration reset to initial state")
+    def _apply_view_mode_all_pages(self, view_only: bool) -> None:
+        """Toggle :meth:`BaseWizardPage.set_view_mode` on every editable page.
+
+        Excludes :data:`PAGE_LAUNCHER` itself — the launcher is the
+        control surface that triggers view mode and must stay
+        interactive.  Pages without a ``set_view_mode`` method are
+        skipped silently so the wizard tolerates non-BaseWizardPage
+        pages without crashing.
+
+        Parameters
+        ----------
+        view_only : bool
+            ``True`` to lock every page (Load action), ``False`` to
+            restore editability (New / Fork / Continue actions and on
+            launcher reentry from a downstream Back).
+        """
+        for page_id in self.pageIds():
+            if page_id == PAGE_LAUNCHER:
+                continue
+            page = self.page(page_id)
+            if hasattr(page, 'set_view_mode'):
+                page.set_view_mode(view_only)
 
     def get_current_user(self) -> str | None:
         """Get currently selected user from main window."""

@@ -153,22 +153,7 @@ class TestValidatePage:
         assert page.validatePage() is True
 
 
-class TestActionSkeletonBodies:
-
-    def test_new_action_logs_and_sets_status(self, page, caplog):
-        page._setup_ui()
-        import logging
-        with caplog.at_level(logging.INFO):
-            page._on_new_clicked()
-        assert any("New action" in r.message for r in caplog.records)
-
-    def test_load_action_logs_selection(self, page, caplog):
-        page._setup_ui()
-        page._on_run_selected(_make_summary("loadtest"))
-        import logging
-        with caplog.at_level(logging.INFO):
-            page._on_load_clicked()
-        assert any("loadtest" in r.message for r in caplog.records)
+class TestForkContinueSkeletonBodies:
 
     def test_fork_action_logs_selection(self, page, caplog):
         page._setup_ui()
@@ -185,3 +170,165 @@ class TestActionSkeletonBodies:
         with caplog.at_level(logging.INFO):
             page._on_continue_clicked()
         assert any("conttest" in r.message for r in caplog.records)
+
+
+# ============================================================================
+# New + Load action wiring (Wave 3.3)
+# ============================================================================
+
+class _StubWizard:
+    """Minimal wizard stand-in for action-handler tests.
+
+    Captures the calls into the wizard surface the action handlers
+    touch — state assignment, page-state propagation, view-mode
+    application, and next() advancement.  No QWizard is needed; the
+    launcher only uses the handful of attributes / methods exposed
+    here, and exercising it without a real wizard sidesteps
+    QWizard's strict page-id lifecycle.
+    """
+
+    def __init__(self):
+        self.state = None
+        self.propagate_calls = 0
+        self.view_mode_calls: list[bool] = []
+        self.next_calls = 0
+
+    def _propagate_state_to_pages(self):
+        self.propagate_calls += 1
+
+    def _apply_view_mode_all_pages(self, view_only):
+        self.view_mode_calls.append(view_only)
+
+    def next(self):
+        self.next_calls += 1
+
+
+@pytest.fixture
+def page_with_stub_wizard(qtbot, state, stub_om, monkeypatch):
+    p = CalibrationLauncherPage(state, stub_om)
+    qtbot.addWidget(p)
+    p._setup_ui()
+    stub = _StubWizard()
+    stub.state = state
+    monkeypatch.setattr(p, "wizard", lambda: stub)
+    return p, stub
+
+
+class TestNewAction:
+
+    def test_replaces_state_with_fresh_instance(self, page_with_stub_wizard):
+        page, stub = page_with_stub_wizard
+        original_state = stub.state
+        page._on_new_clicked()
+        assert isinstance(stub.state, CalibrationState)
+        assert stub.state is not original_state
+
+    def test_propagates_state_and_clears_view_mode(self, page_with_stub_wizard):
+        page, stub = page_with_stub_wizard
+        page._on_new_clicked()
+        assert stub.propagate_calls == 1
+        assert stub.view_mode_calls == [False]
+
+    def test_navigates_via_wizard_next(self, page_with_stub_wizard):
+        page, stub = page_with_stub_wizard
+        page._on_new_clicked()
+        assert stub.next_calls == 1
+
+    def test_next_target_is_dqv_setup(self, page_with_stub_wizard):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            PAGE_DQV_SETUP,
+        )
+        page, _ = page_with_stub_wizard
+        page._on_new_clicked()
+        assert page._next_target_id == PAGE_DQV_SETUP
+
+    def test_works_without_selection(self, page_with_stub_wizard):
+        page, stub = page_with_stub_wizard
+        assert page._selected_summary is None
+        page._on_new_clicked()
+        assert stub.next_calls == 1
+
+
+class TestLoadAction:
+
+    def test_requires_selection(self, page_with_stub_wizard):
+        page, stub = page_with_stub_wizard
+        assert page._selected_summary is None
+        page._on_load_clicked()
+        assert stub.next_calls == 0
+        assert stub.propagate_calls == 0
+
+    def test_calls_from_run_folder_with_run_dir(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        page, stub = page_with_stub_wizard
+        summary = _make_summary("loadrun")
+        page._on_run_selected(summary)
+
+        called_with: dict = {}
+
+        def fake_from_run_folder(run_dir, om):
+            called_with["run_dir"] = run_dir
+            called_with["om"] = om
+            return CalibrationState()
+
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, run_dir, om: fake_from_run_folder(run_dir, om)),
+        )
+        page._on_load_clicked()
+        assert called_with["run_dir"] == summary.run_dir
+        assert called_with["om"] is page.ontology_manager
+
+    def test_load_sets_view_mode_true(self, page_with_stub_wizard, monkeypatch):
+        page, stub = page_with_stub_wizard
+        page._on_run_selected(_make_summary())
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: CalibrationState()),
+        )
+        page._on_load_clicked()
+        assert stub.view_mode_calls == [True]
+
+    def test_next_target_is_evaluation(self, page_with_stub_wizard, monkeypatch):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            PAGE_EVALUATION,
+        )
+        page, _ = page_with_stub_wizard
+        page._on_run_selected(_make_summary())
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder",
+            classmethod(lambda cls, *_a, **_kw: CalibrationState()),
+        )
+        page._on_load_clicked()
+        assert page._next_target_id == PAGE_EVALUATION
+
+    def test_from_run_folder_failure_aborts_navigation(
+        self, page_with_stub_wizard, monkeypatch,
+    ):
+        page, stub = page_with_stub_wizard
+        page._on_run_selected(_make_summary())
+
+        def boom(cls, *_a, **_kw):
+            raise FileNotFoundError("synthetic")
+
+        monkeypatch.setattr(
+            CalibrationState, "from_run_folder", classmethod(boom),
+        )
+        # Suppress the show_error dialog so the test stays headless.
+        monkeypatch.setattr(page, "show_error", lambda *a, **kw: None)
+        page._on_load_clicked()
+        assert stub.next_calls == 0
+        assert stub.propagate_calls == 0
+
+
+class TestNextIdOverride:
+
+    def test_nextid_returns_target(self, page):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            PAGE_DQV_SETUP, PAGE_EVALUATION,
+        )
+        page._next_target_id = PAGE_DQV_SETUP
+        assert page.nextId() == PAGE_DQV_SETUP
+        page._next_target_id = PAGE_EVALUATION
+        assert page.nextId() == PAGE_EVALUATION
