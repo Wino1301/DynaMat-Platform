@@ -275,7 +275,11 @@ class TrainingConfigPage(BaseWizardPage):
             # written inside EnsembleRunner, before finalize).  Single-seed
             # runs ignore it — the wizard's calibration_writer reads
             # state.calibration_config_form_data directly at finalize.
-            calibration_config=self.state.calibration_config_form_data or {},
+            # Pass the fully-merged CalibrationConfig dict (form data
+            # + DQV measurement + assessment criteria) so the
+            # ensemble runner's per-seed and ensemble-level activity
+            # TTLs both carry the criteria the user set on Page 1.
+            calibration_config=self.state.build_calibration_config_dict(),
             # Continue Training: launcher's Continue action populates
             # state.parent_checkpoint_path; worker dispatches to
             # _run_continued (warm-start) when set.  None for New /

@@ -297,6 +297,48 @@ class CalibrationState:
             return self.uncertainty.get("standard_errors")
         return getattr(self.uncertainty, "standard_errors", None)
 
+    def build_calibration_config_dict(self) -> dict[str, Any]:
+        """Assemble the writer's ``config`` dict from state.
+
+        The TTL writers (single-seed + ensemble) consume one
+        ``config`` dict that mixes three different sources:
+
+        - URI-keyed entries (full ``dyn:`` URIs) — the auto-built
+          :class:`dyn:CalibrationConfig` form on the DQV Setup page
+          captures these into :attr:`calibration_config_form_data`
+          (data-window thresholds + ``hasForwardEvalPoints``).
+        - ``"quality_measurement_criteria"`` (``{metric_uri: (op,
+          threshold)}``) — DQV metric gates set by the MetricGate
+          widget; captured into
+          :attr:`quality_measurement_criteria`.
+        - ``"quality_assessment_criteria"``
+          (``{annotation_uri: bool}``) — DQV assessment flags set by
+          the AssessmentGate widget; captured into
+          :attr:`quality_assessment_criteria`.
+
+        Earlier code passed only ``calibration_config_form_data`` to
+        the writer, which silently dropped both criteria dicts —
+        user-visible effect: gates configured in the DQV Setup page
+        never appeared on the ``dyn:hasCalibrationConfig`` BNode.
+        This method merges all three sources into one dict so the
+        writer's
+        :meth:`CalibrationTTLWriter._write_calibration_config` finds
+        every key it expects under one shape.
+
+        Returns
+        -------
+        dict[str, Any]
+            Fresh dict each call — safe to mutate.  Empty when no
+            field has been populated (e.g. fresh wizard before
+            Page 1).
+        """
+        cfg: dict[str, Any] = dict(self.calibration_config_form_data or {})
+        if self.quality_measurement_criteria:
+            cfg["quality_measurement_criteria"] = dict(self.quality_measurement_criteria)
+        if self.quality_assessment_criteria:
+            cfg["quality_assessment_criteria"] = dict(self.quality_assessment_criteria)
+        return cfg
+
     def is_ensemble(self) -> bool:
         """Whether the training result was produced by the ensemble runner."""
         return (

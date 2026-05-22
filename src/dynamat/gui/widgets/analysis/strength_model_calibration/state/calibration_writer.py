@@ -635,7 +635,12 @@ def _build_activity_data(
         "test_uris": test_uris,
         "card_uri": f"dyn:{card_id}",
         "bounds_uri": bounds_uri,
-        "config": state.calibration_config_form_data or {},
+        # Merge form-data + DQV measurement / assessment criteria so
+        # the writer's ``_write_calibration_config`` finds every key
+        # it expects on one dict.  See
+        # ``CalibrationState.build_calibration_config_dict`` for the
+        # three-source merge.
+        "config": state.build_calibration_config_dict(),
         "analysis_files": _build_analysis_files(
             activity_id, output_dir, run_name=run_name,
         ),
