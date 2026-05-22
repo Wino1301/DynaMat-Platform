@@ -44,16 +44,27 @@ from typing import TYPE_CHECKING, Any
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QProgressBar,
+    QPushButton,
+    QSpinBox,
     QSplitter,
+    QTextEdit,
     QVBoxLayout,
+    QWidget,
     QWizardPage,
 )
+
+from .quantity_value_widget import QuantityValueWidget
+from ...dependencies.widget_values import set_widget_enabled
 
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
@@ -146,6 +157,14 @@ class BaseWizardPage(QWizardPage):
         self._status_label: QLabel | None = None
 
         self._initialized = False
+
+        # View-mode bookkeeping.  ``set_view_mode(True)`` captures the
+        # original (read-only, enabled, editable, visible) state of
+        # every touched widget so ``set_view_mode(False)`` can restore
+        # it exactly.  Keys are ``id(widget)``; values are dicts of
+        # restoration kwargs.  Empty when view mode is inactive.
+        self._view_mode_active: bool = False
+        self._view_mode_snapshot: dict[int, dict[str, Any]] = {}
 
     def _create_base_layout(self) -> QVBoxLayout:
         """Create the base page layout with status area.
@@ -292,6 +311,218 @@ class BaseWizardPage(QWizardPage):
             self.state, self._state_form_field,
             self.form_builder.get_form_data(self._form_widget),
         )
+
+    # ==================== VIEW MODE ====================
+
+    def _view_mode_protected_buttons(self) -> list[QPushButton]:
+        """Return the page's mutation buttons that should hide in view mode.
+
+        Subclasses with compute / save / write / start-training buttons
+        override this to return the specific :class:`QPushButton`
+        instances that lose their meaning when the user is browsing a
+        past calibration run.  Read-only buttons that simply open a
+        dialog or echo state (e.g. "View / Copy Violations…") stay
+        visible and should NOT be returned here.
+
+        The default implementation returns an empty list — pages with
+        no mutation buttons (DQV Setup, Evaluation, Residual Overlay,
+        OOD Surfaces) need no override.
+
+        Returns
+        -------
+        list of QPushButton
+            Buttons to hide on ``set_view_mode(True)``.  Order is not
+            significant; duplicates are tolerated but pointless.
+        """
+        return []
+
+    def set_view_mode(self, view_only: bool) -> None:
+        """Toggle page-wide view-only semantics for past-run browsing.
+
+        When called with ``view_only=True``, the page's widget tree is
+        walked and every editable widget is locked: text inputs become
+        read-only, spinboxes become read-only, combo boxes become
+        non-editable + disabled, checkboxes are disabled, and every
+        button returned by :meth:`_view_mode_protected_buttons` is
+        hidden.  Calling with ``view_only=False`` restores the original
+        state captured at the first ``True`` call.
+
+        The method is idempotent: calling ``set_view_mode(True)`` twice
+        is the same as once (the second call short-circuits via the
+        ``_view_mode_active`` flag).  Calling ``set_view_mode(False)``
+        when view mode is already off is also a no-op.
+
+        Read-only navigation buttons (Wizard Next / Back) are never
+        touched — those are owned by the parent wizard, not the page.
+
+        Parameters
+        ----------
+        view_only : bool
+            ``True`` to enter view mode, ``False`` to restore full
+            editability.
+
+        Notes
+        -----
+        This is called by the wizard launcher (Wave 3 model-browser
+        Load action) directly on each page after navigation.  It is
+        NOT threaded through ``state`` — the call site holds the
+        view-only flag and applies it page-by-page.
+        """
+        if view_only and self._view_mode_active:
+            return
+        if not view_only and not self._view_mode_active:
+            return
+
+        if view_only:
+            self._view_mode_snapshot.clear()
+            self._apply_view_mode_recursive(self)
+            for button in self._view_mode_protected_buttons():
+                if button is None:
+                    continue
+                # Track ``isHidden()`` rather than ``isVisible()`` —
+                # the former reflects the explicit-hide flag
+                # (``WA_WState_Hidden``) regardless of whether the
+                # parent is currently shown, the latter is the
+                # composite "actually painted" state which is False
+                # for any descendant of an unshown parent.  Using
+                # the latter would clobber the visibility on
+                # restoration for any wizard page constructed
+                # outside an active QWizard.
+                entry = self._view_mode_snapshot.setdefault(id(button), {})
+                entry["widget"] = button
+                entry["was_hidden"] = button.isHidden()
+                button.setVisible(False)
+            self._view_mode_active = True
+        else:
+            for widget_id, restoration in self._view_mode_snapshot.items():
+                widget = restoration.get("widget")
+                if widget is None:
+                    continue
+                if "read_only" in restoration:
+                    widget.setReadOnly(restoration["read_only"])
+                if "enabled" in restoration:
+                    widget.setEnabled(restoration["enabled"])
+                if "editable" in restoration:
+                    widget.setEditable(restoration["editable"])
+                if "was_hidden" in restoration:
+                    # Original was visible (was_hidden=False) →
+                    # setVisible(True).  Original was hidden →
+                    # setVisible(False) so we don't surface a
+                    # button the page had intentionally hidden.
+                    widget.setVisible(not restoration["was_hidden"])
+            self._view_mode_snapshot.clear()
+            self._view_mode_active = False
+
+    def _apply_view_mode_recursive(self, root: QWidget) -> None:
+        """Walk *root*'s widget tree and lock editable widgets.
+
+        Helper for :meth:`set_view_mode`.  Mirrors the dispatch table
+        used by :meth:`~dynamat.gui.widgets.forms.specimen_form.SpecimenForm._set_group_read_only`,
+        generalised to a recursive page-wide walk:
+
+        - ``QLineEdit`` / ``QSpinBox`` / ``QDoubleSpinBox`` /
+          ``QTextEdit`` / :class:`QuantityValueWidget` →
+          ``setReadOnly(True)`` (the QV widget already cascades to its
+          spinboxes internally).
+        - ``QComboBox`` → ``setEditable(False)`` + ``setEnabled(False)``
+          so the dropdown can't be opened.
+        - ``QCheckBox`` → ``setEnabled(False)``.
+        - ``QPushButton`` → left alone here; mutation buttons are
+          hidden by the caller via
+          :meth:`_view_mode_protected_buttons`.  This keeps wizard
+          navigation / dialog-open buttons untouched by default.
+
+        :class:`QuantityValueWidget` is checked BEFORE its child
+        spinboxes so the parent setter fires once instead of the
+        children being toggled individually (the parent setter also
+        disables the unit combo, which a spinbox-only walk would
+        miss).
+
+        Snapshots are taken via ``_view_mode_snapshot`` keyed by
+        ``id(widget)`` so :meth:`set_view_mode` can restore the
+        original state on ``False``.
+
+        Parameters
+        ----------
+        root : QWidget
+            Subtree root.  Recurses into every child via
+            ``findChildren(QWidget)``.
+        """
+        # Walk the widget subtree manually so we can prune below
+        # :class:`QuantityValueWidget`: its ``setReadOnly`` already
+        # cascades to its child spinboxes + unit combo, and visiting
+        # those children separately would snapshot the post-cascade
+        # state and break restoration.
+        stack: list[QWidget] = [root]
+        seen: set[int] = set()
+        while stack:
+            widget = stack.pop()
+            wid = id(widget)
+            if wid in seen:
+                continue
+            seen.add(wid)
+            self._lock_one_widget(widget)
+            if isinstance(widget, QuantityValueWidget):
+                # Don't descend — the QV widget owns its sub-widget
+                # lock-state via ``setReadOnly``.
+                continue
+            for child in widget.children():
+                if isinstance(child, QWidget):
+                    stack.append(child)
+
+    def _lock_one_widget(self, widget: QWidget) -> None:
+        """Apply read-only / disabled dispatch to a single widget.
+
+        Snapshots the current state into ``_view_mode_snapshot`` before
+        mutating so :meth:`set_view_mode` can restore on exit.
+        Unknown widget types are left alone — only the explicit
+        dispatch table cases are touched.
+
+        Parameters
+        ----------
+        widget : QWidget
+            The widget to inspect.  No-op when the widget's type
+            isn't in the dispatch table.
+        """
+        if isinstance(widget, QuantityValueWidget):
+            self._snapshot_read_only(widget)
+            widget.setReadOnly(True)
+            return
+        if isinstance(widget, (QLineEdit, QSpinBox, QDoubleSpinBox, QTextEdit)):
+            self._snapshot_read_only(widget)
+            widget.setReadOnly(True)
+            return
+        if isinstance(widget, QComboBox):
+            entry = self._view_mode_snapshot.setdefault(id(widget), {})
+            entry["widget"] = widget
+            entry["editable"] = widget.isEditable()
+            entry["enabled"] = widget.isEnabled()
+            widget.setEditable(False)
+            set_widget_enabled(widget, False)
+            return
+        if isinstance(widget, QCheckBox):
+            entry = self._view_mode_snapshot.setdefault(id(widget), {})
+            entry["widget"] = widget
+            entry["enabled"] = widget.isEnabled()
+            set_widget_enabled(widget, False)
+            return
+
+    def _snapshot_read_only(self, widget: QWidget) -> None:
+        """Capture *widget*'s read-only state for later restoration.
+
+        Helper for :meth:`_lock_one_widget`.  Uses ``isReadOnly``
+        rather than tracking ``isEnabled`` because the dispatch path
+        for these widget types only ever calls ``setReadOnly`` —
+        capturing the wrong flag would silently break restoration.
+
+        Parameters
+        ----------
+        widget : QWidget
+            Widget that supports ``isReadOnly`` / ``setReadOnly``.
+        """
+        entry = self._view_mode_snapshot.setdefault(id(widget), {})
+        entry["widget"] = widget
+        entry["read_only"] = widget.isReadOnly()
 
     def set_status(self, message: str, is_error: bool = False) -> None:
         """Update status message.

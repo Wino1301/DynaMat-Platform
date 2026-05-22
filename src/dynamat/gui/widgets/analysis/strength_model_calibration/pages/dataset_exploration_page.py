@@ -69,6 +69,15 @@ class DatasetExplorationPage(BaseWizardPage):
         self._legends: dict = {}
         self._worker: DataLoaderWorker | None = None
 
+    def _view_mode_protected_buttons(self) -> list[QPushButton]:
+        """Hide the Load Data button when browsing a past run.
+
+        The dataset is already materialised on ``state.dataset`` by
+        the wizard launcher before view mode engages — re-running the
+        loader would clobber it.
+        """
+        return [self._load_btn] if self._load_btn is not None else []
+
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
 

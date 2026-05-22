@@ -102,6 +102,14 @@ class ModelAssessorPage(BaseWizardPage):
         self._browser: ModelBrowserWidget | None = None
         self._browser_group: Any = None
 
+    def _view_mode_protected_buttons(self) -> list[QPushButton]:
+        """Hide the Refresh button when browsing a past run.
+
+        The per-test metrics table is rendered from the loaded
+        artefacts; recomputing would discard them.
+        """
+        return [self._compute_btn] if self._compute_btn is not None else []
+
     # ------------------------------------------------------------------
     # Layout
     # ------------------------------------------------------------------

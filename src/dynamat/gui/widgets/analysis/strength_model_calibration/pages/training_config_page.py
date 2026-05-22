@@ -61,6 +61,14 @@ class TrainingConfigPage(BaseWizardPage):
         self._last_csv_line: int = 0  # track CSV read position
         self._training_active: bool = False
 
+    def _view_mode_protected_buttons(self) -> list[QPushButton]:
+        """Hide Start / Stop training when browsing a past run.
+
+        The training has already completed on the past run; the
+        wizard is showing the artefacts, not re-running the loop.
+        """
+        return [b for b in (self._start_btn, self._stop_btn) if b is not None]
+
     def _setup_ui(self) -> None:
         layout = self._create_base_layout()
 

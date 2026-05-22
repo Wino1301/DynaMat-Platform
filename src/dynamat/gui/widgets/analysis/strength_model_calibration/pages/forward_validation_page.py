@@ -138,6 +138,15 @@ class ForwardValidationPage(BaseWizardPage):
         self._browser: ModelBrowserWidget | None = None
         self._browser_group: Any = None
 
+    def _view_mode_protected_buttons(self) -> list[QPushButton]:
+        """Hide the Compute button when browsing a past run.
+
+        Per-test forward solves are cached on the loaded artefacts;
+        recomputing along measured rate profiles would overwrite that
+        cache.
+        """
+        return [self._compute_btn] if self._compute_btn is not None else []
+
     # ------------------------------------------------------------------
     # Layout
     # ------------------------------------------------------------------

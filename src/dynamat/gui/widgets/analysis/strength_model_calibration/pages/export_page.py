@@ -275,6 +275,15 @@ class ExportPage(BaseWizardPage):
         self._pending_staged_dir: Path | None = None
         self._pending_mark_active: bool = False
 
+    def _view_mode_protected_buttons(self) -> list[QPushButton]:
+        """Hide the Export button when browsing a past run.
+
+        The run is already on disk; the View / Copy Violations…
+        button stays visible so the user can still inspect any SHACL
+        violations from the original write.
+        """
+        return [self._export_btn] if self._export_btn is not None else []
+
     # ------------------------------------------------------------------
     # Layout
     # ------------------------------------------------------------------

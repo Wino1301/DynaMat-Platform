@@ -152,6 +152,14 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._browser: ModelBrowserWidget | None = None
         self._browser_group: Any = None
 
+    def _view_mode_protected_buttons(self) -> list[QPushButton]:
+        """Hide Compute Predictions when browsing a past run.
+
+        Forward predictions are loaded from the past run's artefacts;
+        re-solving the ODE would overwrite the cached predictions.
+        """
+        return [self._compute_btn] if self._compute_btn is not None else []
+
     # ------------------------------------------------------------------
     # Layout
     # ------------------------------------------------------------------

@@ -152,6 +152,15 @@ class ModelBrowserPage(BaseWizardPage):
         self._plots: dict[str, Any] = {}
         self._param_labels: dict[str, QLabel] = {}
 
+    def _view_mode_protected_buttons(self) -> list[QPushButton]:
+        """Hide Compute Predictions when browsing a past run.
+
+        In view mode the four-checkpoint overlay is rendered from the
+        loaded artefacts directly; running fresh predictions would
+        load a different model's checkpoints.
+        """
+        return [self._compute_btn] if self._compute_btn is not None else []
+
     # ------------------------------------------------------------------
     # Layout
     # ------------------------------------------------------------------
