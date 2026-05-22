@@ -109,6 +109,14 @@ RDF_METADATA_LANGUAGES: list[tuple[str, str | None]] = [
     ("No tag — xsd:string", None),
 ]
 
+# Class names whose individuals omit the class prefix in the generated URI.
+# Matches the established convention for materials (dyn:Al6061_T6,
+# dyn:SS316) over the strain-gauge convention (dyn:StrainGauge_SG_001).
+# When the form's selector points at one of these classes, Strategy 0/1/3/4/5
+# in :meth:`IndividualManagerWidget._generate_individual_uri` drop the
+# "{ClassName}_" prefix.
+NO_CLASS_PREFIX_CLASSES = {"Material"}
+
 
 class IndividualManagerWidget(QWidget):
     """
@@ -194,6 +202,13 @@ class IndividualManagerWidget(QWidget):
         self.label_lang_combo: QComboBox | None = None
         self.comment_edit: QLineEdit | None = None
         self.comment_lang_combo: QComboBox | None = None
+
+        # Hardcoded "Class Type" band — appears only when the selected class
+        # has concrete subclasses (currently Material).  Combo selection
+        # overrides the rdf:type written; output path / form layout still
+        # follow the parent class.
+        self.class_type_group: QGroupBox | None = None
+        self.class_type_combo: QComboBox | None = None
 
         self._setup_ui()
         self._populate_class_selector()
@@ -362,6 +377,14 @@ class IndividualManagerWidget(QWidget):
             # Clear previous form
             self._clear_form_area()
 
+            # Hardcoded "Class Type" band — only renders for parent classes
+            # with concrete subclasses (e.g. Material).  Other classes leave
+            # ``self.class_type_group`` as None and the rdf:type written is
+            # the class_uri itself.
+            self.class_type_group = self._build_class_type_group(class_uri)
+            if self.class_type_group is not None:
+                self.content_layout.addWidget(self.class_type_group)
+
             # Hardcoded "RDF Metadata" group at the top — see RDF_METADATA_LANGUAGES.
             self.metadata_group = self._build_rdf_metadata_group()
             self.content_layout.addWidget(self.metadata_group)
@@ -404,6 +427,8 @@ class IndividualManagerWidget(QWidget):
         self.label_lang_combo = None
         self.comment_edit = None
         self.comment_lang_combo = None
+        self.class_type_group = None
+        self.class_type_combo = None
 
     def _build_rdf_metadata_group(self) -> QGroupBox:
         """Build the hardcoded 'RDF Metadata' group containing label + comment.
@@ -446,6 +471,135 @@ class IndividualManagerWidget(QWidget):
         grid.addWidget(self.comment_lang_combo, 1, 2)
 
         return group
+
+    def _build_class_type_group(self, class_uri: str) -> "QGroupBox | None":
+        """Build the "Class Type" subclass-picker band, or ``None``.
+
+        Returns ``None`` when *class_uri* has no concrete subclasses, in
+        which case the band stays hidden and the rdf:type written by the
+        save path is *class_uri* itself.  When subclasses exist (Material
+        → AluminiumAlloy, SteelAlloy, Composite, Metal, Polymer), they are
+        listed alphabetically by ``rdfs:label`` and the combo's selection
+        becomes the rdf:type written.  The form layout and output path
+        still follow the parent class.
+        """
+        subclasses = self._collect_concrete_subclasses(class_uri)
+        if not subclasses:
+            return None
+
+        group = QGroupBox("Class Type")
+        grid = QGridLayout(group)
+        grid.setColumnStretch(1, 1)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+
+        label = QLabel("Subclass (rdf:type):")
+        grid.addWidget(
+            label, 0, 0,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
+        combo = QComboBox()
+        for sub_label, sub_uri in subclasses:
+            combo.addItem(sub_label, sub_uri)
+        combo.setCurrentIndex(0)
+        grid.addWidget(combo, 0, 1)
+
+        self.class_type_combo = combo
+        return group
+
+    def _collect_concrete_subclasses(self, class_uri: str) -> list[tuple[str, str]]:
+        """List concrete subclasses of *class_uri* as ``(label, prefixed_uri)``.
+
+        Walks ``rdfs:subClassOf+`` transitively, then sorts by label.
+        Concrete here means "any class in the chain except *class_uri*
+        itself" — the parent is excluded so the combo never offers the
+        abstract parent as a save target (matching the user-confirmed
+        decision that Material entries must be subclass-typed).
+        """
+        from rdflib.namespace import RDFS
+
+        ns = self.ontology_manager.namespace_manager
+        full_uri = ns.resolve_prefixed_uri(class_uri)
+        if full_uri is None:
+            return []
+
+        parent_ref = URIRef(str(full_uri))
+        graph = self.ontology_manager.graph
+
+        seen: set[URIRef] = set()
+
+        def walk(current: URIRef) -> None:
+            for s, _, _ in graph.triples((None, RDFS.subClassOf, current)):
+                if isinstance(s, URIRef) and s not in seen:
+                    seen.add(s)
+                    walk(s)
+
+        walk(parent_ref)
+
+        items: list[tuple[str, str]] = []
+        dyn_ns = str(ns.DYN)
+        for sub in seen:
+            labels = list(graph.objects(sub, RDFS.label))
+            display = str(labels[0]) if labels else str(sub).split("#")[-1]
+            sub_str = str(sub)
+            prefixed = (
+                f"dyn:{sub_str[len(dyn_ns):]}"
+                if sub_str.startswith(dyn_ns)
+                else sub_str
+            )
+            items.append((display, prefixed))
+
+        items.sort(key=lambda x: x[0].lower())
+        return items
+
+    def _resolve_actual_class_uri(self) -> str:
+        """Return the rdf:type URI to write — combo selection if active.
+
+        Falls back to :attr:`current_class_uri` when the class-type band is
+        not present (i.e. for classes without concrete subclasses).
+        """
+        if self.class_type_combo is not None:
+            data = self.class_type_combo.currentData()
+            if data:
+                return str(data)
+        return self.current_class_uri
+
+    def _clear_class_type_band(self) -> None:
+        """Reset the class-type combo to its first item."""
+        if self.class_type_combo is not None:
+            self.class_type_combo.setCurrentIndex(0)
+
+    def _populate_class_type(self, individual_uri: str) -> None:
+        """Select the combo entry matching the individual's most-specific rdf:type.
+
+        Skips when the band is absent.  When the individual has multiple
+        ``rdf:type`` triples, prefers the most-specific subclass that
+        appears in the combo.  Falls back to the first item when no match
+        is found.
+        """
+        if self.class_type_combo is None:
+            return
+
+        from rdflib.namespace import RDF
+
+        ns = self.ontology_manager.namespace_manager
+        full_uri = ns.resolve_prefixed_uri(individual_uri)
+        if full_uri is None:
+            return
+
+        ind_ref = URIRef(str(full_uri))
+        types = {
+            str(o) for o in self.ontology_manager.graph.objects(ind_ref, RDF.type)
+        }
+
+        for i in range(self.class_type_combo.count()):
+            data = self.class_type_combo.itemData(i)
+            if not data:
+                continue
+            resolved = ns.resolve_prefixed_uri(str(data))
+            if resolved is not None and str(resolved) in types:
+                self.class_type_combo.setCurrentIndex(i)
+                return
 
     def _make_language_combo(self) -> QComboBox:
         """Build a language-tag QComboBox preloaded from RDF_METADATA_LANGUAGES."""
@@ -562,6 +716,7 @@ class IndividualManagerWidget(QWidget):
         try:
             self.form_builder.clear_form(self.current_form_widget)
             self._clear_rdf_metadata_band()
+            self._clear_class_type_band()
             self.current_individual_uri = None
             self.is_edit_mode = False
             self.delete_action.setVisible(False)
@@ -612,6 +767,7 @@ class IndividualManagerWidget(QWidget):
 
             self.form_builder.clear_form(self.current_form_widget)
             self._clear_rdf_metadata_band()
+            self._clear_class_type_band()
             # Hand the ontology-driven form only the properties it knows
             # about; the hardcoded metadata band (rdfs:label / rdfs:comment)
             # is populated separately from the graph below.
@@ -625,6 +781,7 @@ class IndividualManagerWidget(QWidget):
                     f"set_form_data reported partial population for {individual_uri}"
                 )
             self._populate_rdf_metadata(individual_uri)
+            self._populate_class_type(individual_uri)
 
             self.current_individual_uri = individual_uri
             self.is_edit_mode = True
@@ -667,7 +824,7 @@ class IndividualManagerWidget(QWidget):
             )
 
             graph = self.individual_writer.build_individual_graph(
-                class_uri=self.current_class_uri,
+                class_uri=self._resolve_actual_class_uri(),
                 individual_uri=individual_uri,
                 form_data=data,
             )
@@ -728,8 +885,9 @@ class IndividualManagerWidget(QWidget):
             # SHACL validation against the candidate graph (including the
             # hardcoded RDF metadata band so violations on label/comment
             # surface here rather than after the file write).
+            actual_class_uri = self._resolve_actual_class_uri()
             candidate_graph = self.individual_writer.build_individual_graph(
-                class_uri=self.current_class_uri,
+                class_uri=actual_class_uri,
                 individual_uri=individual_uri,
                 form_data=data,
             )
@@ -746,18 +904,20 @@ class IndividualManagerWidget(QWidget):
             rdf_metadata_triples = self._rdf_metadata_triples(individual_uri)
 
             if self.is_edit_mode and self.current_individual_uri:
-                # Update existing
+                # Update existing — pass the resolved class so a combo
+                # change (e.g. Metal → AluminiumAlloy) is reflected on disk.
                 self.individual_writer.update_individual(
                     individual_uri=self.current_individual_uri,
                     form_data=data,
                     output_path=output_path,
                     extra_triples=rdf_metadata_triples,
+                    class_uri=actual_class_uri,
                 )
                 mode_text = "updated"
             else:
                 # Create new
                 self.individual_writer.write_individual(
-                    class_uri=self.current_class_uri,
+                    class_uri=actual_class_uri,
                     individual_uri=individual_uri,
                     form_data=data,
                     output_path=output_path,
@@ -874,9 +1034,17 @@ class IndividualManagerWidget(QWidget):
            for programmatic callers).
         4. First non-empty string field.
         5. Timestamp fallback.
+
+        Classes listed in :data:`NO_CLASS_PREFIX_CLASSES` (Material) omit
+        the ``{ClassName}_`` URI prefix so the URI matches the existing
+        material convention (``dyn:Al6061_T6``, not
+        ``dyn:Material_Al6061_T6``).
         """
         import re
         class_name = self._get_class_name(class_uri)
+        # Strip the class prefix entirely for classes whose individuals
+        # are conventionally named after the label / code only.
+        prefix = "" if class_name in NO_CLASS_PREFIX_CLASSES else f"{class_name}_"
 
         # Strategy 0: rdfs:label from the hardcoded RDF Metadata band.
         if self.label_edit and self.label_edit.text().strip():
@@ -887,7 +1055,7 @@ class IndividualManagerWidget(QWidget):
             sanitised = re.sub(r"[^A-Za-z0-9_]", "_", raw.replace(" ", "_").replace("-", "_"))
             sanitised = re.sub(r"_+", "_", sanitised).strip("_")
             if sanitised:
-                return f"dyn:{class_name}_{sanitised}"
+                return f"dyn:{prefix}{sanitised}"
 
         # Strategy 1: Use dyn:hasName if available
         name_keys = [
@@ -898,7 +1066,7 @@ class IndividualManagerWidget(QWidget):
         for key in name_keys:
             if key in form_data and form_data[key]:
                 name = str(form_data[key]).replace(" ", "_").replace("-", "_")
-                return f"dyn:{class_name}_{name}"
+                return f"dyn:{prefix}{name}"
 
         # Strategy 2: Class-specific patterns
         if class_name == "User":
@@ -922,18 +1090,18 @@ class IndividualManagerWidget(QWidget):
         for key in label_keys:
             if key in form_data and form_data[key]:
                 label = str(form_data[key]).replace(" ", "_").replace("-", "_")
-                return f"dyn:{class_name}_{label}"
+                return f"dyn:{prefix}{label}"
 
         # Strategy 4: Generic fallback (use first non-empty field)
         for key, value in form_data.items():
             if value and isinstance(value, str) and value.strip():
                 clean_value = value.strip()[:20].replace(" ", "_").replace("-", "_")
-                return f"dyn:{class_name}_{clean_value}"
+                return f"dyn:{prefix}{clean_value}"
 
         # Last resort: use timestamp
         from datetime import datetime
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        return f"dyn:{class_name}_{timestamp}"
+        return f"dyn:{prefix}{timestamp}"
 
     def _get_output_path(self, class_uri: str) -> Path:
         """Determine output file path for class.

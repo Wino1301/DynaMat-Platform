@@ -66,6 +66,7 @@ Notes
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -249,27 +250,36 @@ class IndividualWriter:
             ``quantity_kind``, optional ``uncertainty``, ``source``,
             ``activity``, tagged ``'pattern': 'quantity_value'``.
             ``rdf:type`` triples are omitted (the form doesn't edit
-            them).  Bounds BNodes and other non-QV blank-node shapes
+            them).  Repeated predicates (multi-valued object properties
+            such as ``dyn:hasManufacturingMethod``, ``dyn:hasPhase``,
+            ``dyn:hasCharacterization``) are collected into lists;
+            arity-1 predicates are unwrapped to scalars to preserve
+            the historical shape consumed by form widgets.  The
+            writer's :func:`rdf_core.add_value_to_graph` accepts both
+            shapes.  Bounds BNodes and other non-QV blank-node shapes
             are not yet supported on catalog individuals.
         """
         individual_ref = rdf_core.resolve_uri(individual_uri, self.ns_manager)
         graph = self.ontology_manager.graph
-        data: dict[str, Any] = {}
+        raw: dict[str, list[Any]] = defaultdict(list)
 
         for pred, obj in graph.predicate_objects(individual_ref):
             if pred == RDF.type:
                 continue
             pred_str = str(pred)
             if isinstance(obj, Literal):
-                data[pred_str] = obj.toPython()
+                raw[pred_str].append(obj.toPython())
             elif isinstance(obj, URIRef):
-                data[pred_str] = str(obj)
+                raw[pred_str].append(str(obj))
             elif isinstance(obj, BNode) and (obj, RDF.type, _QUDT.QuantityValue) in graph:
-                data[pred_str] = self._extract_quantity_value(graph, obj)
+                raw[pred_str].append(self._extract_quantity_value(graph, obj))
             # Other BNode shapes (bounds, etc.) not yet emitted by
             # catalog writers; revisit when materials land.
 
-        return data
+        return {
+            pred: values[0] if len(values) == 1 else values
+            for pred, values in raw.items()
+        }
 
     @staticmethod
     def _extract_quantity_value(graph: Graph, bnode: BNode) -> dict[str, Any]:
@@ -398,6 +408,7 @@ class IndividualWriter:
         output_path: Path,
         *,
         extra_triples: Iterable[tuple] | None = None,
+        class_uri: str | None = None,
     ) -> Path:
         """
         Replace every non-type property on an existing individual.
@@ -418,6 +429,13 @@ class IndividualWriter:
             should be explicitly cleared.
         output_path : pathlib.Path
             Existing TTL file to load, mutate, and overwrite.
+        class_uri : str, optional
+            When provided, replaces every non-``owl:NamedIndividual``
+            ``rdf:type`` triple with one pointing at *class_uri*.  Used
+            by the subclass picker so an edit-save can move an
+            individual from one concrete subclass to another (e.g.
+            ``dyn:Metal`` → ``dyn:AluminiumAlloy``).  When ``None``,
+            existing ``rdf:type`` triples are preserved unchanged.
 
         Returns
         -------
@@ -450,6 +468,17 @@ class IndividualWriter:
                     if isinstance(o, BNode):
                         rdf_core.remove_bnode_tree(graph, o)
                     graph.remove((s, p, o))
+
+            if class_uri is not None:
+                # Drop every non-NamedIndividual rdf:type, then re-assert
+                # the new concrete class.  owl:NamedIndividual stays as
+                # the canonical type marker.
+                new_class_ref = rdf_core.resolve_uri(class_uri, self.ns_manager)
+                for s, p, o in list(graph.triples((individual_ref, RDF.type, None))):
+                    if o != OWL.NamedIndividual:
+                        graph.remove((s, p, o))
+                graph.add((individual_ref, RDF.type, OWL.NamedIndividual))
+                graph.add((individual_ref, RDF.type, new_class_ref))
 
             ont_graph = self.ontology_manager.graph
             for prop_uri, value in form_data.items():

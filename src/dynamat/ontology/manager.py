@@ -150,6 +150,23 @@ class OntologyManager:
         # Load ontology files
         graph = self.loader.load_ontology_files()
 
+        self._wire_graph_dependent_components(graph)
+
+        # Load QUDT data after initialization
+        logger.info("Loading QUDT units data...")
+        self.qudt_manager.load()
+        logger.info("QUDT units loaded successfully")
+
+    def _wire_graph_dependent_components(self, graph):
+        """Rebuild every component that holds a direct graph reference.
+
+        Called from :meth:`_initialize` on first construction and from
+        :meth:`reload_ontology` after the loader swaps its graph object.
+        Re-instantiating SPARQLExecutor / DomainQueries / GUISchemaBuilder
+        is required because they capture *graph* at construction time;
+        without this rewire, post-reload queries would still execute
+        against the pre-reload (stale) graph reference.
+        """
         # Setup namespaces against the loaded graph
         self.namespace_manager = NamespaceManager(graph)
         self.namespace_manager.setup_graph_namespaces(graph)
@@ -164,11 +181,6 @@ class OntologyManager:
             self.cache,
             self.qudt_manager,
         )
-
-        # Load QUDT data after initialization
-        logger.info("Loading QUDT units data...")
-        self.qudt_manager.load()
-        logger.info("QUDT units loaded successfully")
     
     # ============================================================================
     # PRIMARY INTERFACE - Used by form_builder.py
@@ -287,11 +299,19 @@ class OntologyManager:
         bindings: dict = {}
         ns_ref = bind_literal(bindings, dyn_namespace)
 
+        # Walk rdfs:subClassOf* so a class annotated gui:allowsUserCreation
+        # surfaces whenever *any* of its descendants has individuals.  This
+        # lets dyn:Material — whose individuals are typed as concrete
+        # subclasses (AluminiumAlloy, SteelAlloy, Composite, Metal, Polymer)
+        # — appear in the selector even though no individual is typed as
+        # dyn:Material directly.  Subclass dispatch in the editor itself
+        # happens via the hardcoded "Class Type" combo on the Material form.
         query = f"""
             SELECT DISTINCT ?class ?label
             WHERE {{
                 ?individual rdf:type owl:NamedIndividual ;
-                           rdf:type ?class .
+                           rdf:type ?actualType .
+                ?actualType rdfs:subClassOf* ?class .
                 ?class rdfs:label ?label ;
                        gui:allowsUserCreation true .
                 FILTER(?class != owl:NamedIndividual)
@@ -472,13 +492,24 @@ class OntologyManager:
         """
         Reload the ontology graph and invalidate every downstream cache.
 
-        Clears the metadata cache and the SPARQL executor's query cache
-        before re-running :meth:`_initialize`, so the next query hits a
-        fresh graph with no stale memoisation.  Increments
+        Discards the loader's existing graph (via
+        :meth:`OntologyLoader.reload_ontology`, which replaces
+        ``self.graph`` with a fresh :class:`rdflib.Graph` before
+        re-parsing every file), clears the metadata cache and the
+        SPARQL executor's query cache, then rewires every
+        graph-dependent component against the new graph.  Increments
         :attr:`reload_count` after the reload completes so sibling
         caches (e.g. :class:`dynamat.gui.core.FormManager`'s form
         cache) can detect staleness lazily by comparing the current
         sentinel to their own snapshot.
+
+        Prior implementation called :meth:`_initialize` which in turn
+        called :meth:`OntologyLoader.load_ontology_files` — that path
+        re-parses TTL files onto the *existing* graph object, leaving
+        triples removed since the last load (deletions via the
+        Individual Manager, for example) silently present.  Using
+        :meth:`OntologyLoader.reload_ontology` guarantees a fresh
+        graph instance every time.
         """
         logger.info("Reloading ontology...")
 
@@ -486,8 +517,9 @@ class OntologyManager:
         self.cache.clear_all_caches()
         self.sparql_executor.clear_cache()
 
-        # Reload ontology
-        self._initialize()
+        # Replace the loader's graph and re-parse every TTL file.
+        graph = self.loader.reload_ontology()
+        self._wire_graph_dependent_components(graph)
 
         self.reload_count += 1
         logger.info(f"Ontology reloaded successfully (reload_count={self.reload_count})")
