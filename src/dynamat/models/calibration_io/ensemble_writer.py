@@ -88,12 +88,22 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
 
             - ``activity_id`` : str.
             - ``ensemble_size`` : int.
+            - ``method`` : str, default ``"JCPINN"`` — required by
+              ``JCCalibrationActivityShape`` (the ensemble activity
+              subclasses :class:`dyn:JCCalibrationActivity`).
+            - ``training_config`` : TrainingConfig — shared base
+              config used for every seed; written as a single
+              :class:`dyn:PINNHyperparameterConfig` BNode.  Required
+              by ``JCCalibrationActivityShape`` (sh:minCount 1).
             - ``seed_activity_uris`` : list[str] —
               :attr:`SeedResult.activity_id`-derived URIs.
             - ``card_uri`` : str — generated ensemble card URI.
             - ``material_uri`` : str.
             - ``test_uris`` : list[str].
-            - ``config`` : dict — calibration config.
+            - ``config`` : dict — calibration config form data.
+              Threaded from the wizard's
+              ``state.calibration_config_form_data``; required by
+              ``JCCalibrationActivityShape``.
             - ``analysis_files`` : list[dict].
             - ``timestamp`` : str (ISO 8601).
             - ``end_timestamp`` : str (optional).
@@ -119,6 +129,13 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         g.add((activity_uri, DYN.hasEnsembleSize,
                Literal(data["ensemble_size"], datatype=XSD.integer)))
 
+        # dyn:hasMethod — required by JCCalibrationActivityShape now
+        # that EnsembleCalibrationActivity subclasses JCCalibrationActivity.
+        # The method label doubles as the CalibrationMethod individual
+        # local name (same dispatch as the per-seed writer).
+        method = data.get("method", "JCPINN")
+        g.add((activity_uri, DYN.hasMethod, DYN[method]))
+
         # PROV-O timestamps (SHACL requires prov:startedAtTime)
         ts = data.get("timestamp", datetime.now().isoformat())
         g.add((activity_uri, PROV.startedAtTime,
@@ -143,6 +160,18 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         cfg = data.get("config", {})
         if cfg:
             self._write_calibration_config(g, activity_uri, cfg)
+
+        # HyperparameterConfig BNode — required by
+        # JCCalibrationActivityShape (minCount 1).  Ensemble runs share
+        # one TrainingConfig across all seeds (only the random seed
+        # varies), so emitting it once on the ensemble activity is
+        # semantically correct.  Reuses the parent's schema-driven
+        # writer so the BNode shape matches the per-seed activities.
+        training_config = data.get("training_config")
+        if training_config is not None:
+            self._write_hyperparameter_config(
+                g, activity_uri, training_config, method,
+            )
 
         # Analysis files (parent-class helper — same shape as the
         # per-seed activity writer).
@@ -171,6 +200,9 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             Card fields:
 
             - ``card_id`` : str.
+            - ``ensemble_size`` : int — number of seeds aggregated.
+              Required by ``EnsembleParameterCardShape`` (``sh:minCount 1``
+              on ``dyn:hasEnsembleSize``).
             - ``material_uri`` : str.
             - ``activity_uri`` : str — back-link to ensemble activity.
             - ``is_active`` : bool.
@@ -199,6 +231,12 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         # Types
         g.add((card_uri, RDF.type, DYN.EnsembleParameterCard))
         g.add((card_uri, RDF.type, OWL.NamedIndividual))
+
+        # Ensemble size — required on the card per EnsembleParameterCardShape.
+        # Also carried on the activity (write_ensemble_activity) so the
+        # provenance graph documents the seed count from either side.
+        g.add((card_uri, DYN.hasEnsembleSize,
+               Literal(data["ensemble_size"], datatype=XSD.integer)))
 
         # Material
         g.add((card_uri, DYN.forMaterial, self._uri(data["material_uri"])))
