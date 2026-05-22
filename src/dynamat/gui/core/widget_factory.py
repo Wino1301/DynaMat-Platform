@@ -658,6 +658,9 @@ class WidgetFactory:
         """
         try:
             from ..widgets.base.quantity_value_widget import QuantityValueWidget
+            from ..widgets.base.provenanced_quantity_value_widget import (
+                ProvenancedQuantityValueWidget,
+            )
 
             compatible_units = prop.compatible_units or []
             default_unit = prop.default_unit
@@ -666,7 +669,21 @@ class WidgetFactory:
                 logger.warning(f"No compatible units for {prop.name}, falling back to double spinbox")
                 return self._create_double_spinbox_widget(prop)
 
-            widget = QuantityValueWidget(
+            # Catalog-class measurement properties (Material / StrainGauge
+            # / future PhaseDescriptor) get the provenance-aware cousin
+            # widget so source / citation / contributor / created can be
+            # captured up-front.  Selected at form-build time from the
+            # gui:requiresProvenance annotation surfaced by the schema
+            # builder; the cousin still IS-A QuantityValueWidget so every
+            # downstream isinstance dispatch in the dependency / data
+            # handler / wizard layers continues to apply.
+            widget_class = (
+                ProvenancedQuantityValueWidget
+                if prop.requires_provenance
+                else QuantityValueWidget
+            )
+
+            widget = widget_class(
                 default_unit=default_unit,
                 available_units=compatible_units,
                 property_uri=prop.uri,

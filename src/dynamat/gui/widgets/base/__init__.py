@@ -39,6 +39,10 @@ Related Modules
 
 from .base_wizard_page import BaseWizardPage
 from .quantity_value_widget import QuantityValueWidget
+from .provenanced_quantity_value_widget import (
+    ProvenancedQuantityValueWidget,
+    SOURCE_CATEGORIES,
+)
 from .property_display import PropertyDisplayConfig, PropertyDisplayWidget
 from .raw_data_loader import RawDataLoaderConfig, RawDataLoaderWidget
 
@@ -55,6 +59,8 @@ from .entity_selector import (
 __all__ = [
     "BaseWizardPage",
     "QuantityValueWidget",
+    "ProvenancedQuantityValueWidget",
+    "SOURCE_CATEGORIES",
     "PropertyDisplayConfig",
     "PropertyDisplayWidget",
     "RawDataLoaderConfig",

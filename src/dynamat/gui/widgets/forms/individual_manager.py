@@ -89,6 +89,7 @@ from ....config import config
 from ....ontology import OntologyManager
 from ...builders import OntologyFormBuilder
 from ...parsers import IndividualWriter
+from ..base.provenanced_quantity_value_widget import ProvenancedQuantityValueWidget
 
 logger = logging.getLogger(__name__)
 
@@ -569,6 +570,65 @@ class IndividualManagerWidget(QWidget):
         if self.class_type_combo is not None:
             self.class_type_combo.setCurrentIndex(0)
 
+    def _stamp_provenance_widgets(self) -> None:
+        """Stamp contributor + created on every ProvenancedQuantityValueWidget.
+
+        Walks the current form for cousin-widget instances and applies
+        the active user URI from ``main_window.get_current_user()`` as
+        ``dc:contributor`` and ``date.today()`` as ``dc:created``.
+        Missing main_window or no-selected-user yields a soft skip:
+        contributor stays empty, save proceeds.  Called from
+        :meth:`save_individual` just before form data extraction.
+        """
+        if not self.current_form_widget:
+            return
+
+        from datetime import date
+
+        contributor_uri = None
+        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
+            try:
+                contributor_uri = self.main_window.get_current_user()
+            except Exception as exc:
+                self.logger.warning(f"Failed to read active user: {exc}")
+
+        today = date.today()
+        for widget in self.current_form_widget.findChildren(
+            ProvenancedQuantityValueWidget
+        ):
+            if contributor_uri:
+                widget.setContributor(contributor_uri)
+            # Only stamp created when the widget has no prior date (load
+            # path populates _created via setData); preserves the
+            # original creation date on edit-save.
+            if widget._created is None:
+                widget._created = today
+
+    def _collect_missing_source_fields(self) -> list[str]:
+        """Return display names of provenanced widgets with empty source.
+
+        Source category is required for catalog QV entries.  Walks every
+        :class:`ProvenancedQuantityValueWidget` on the current form and
+        collects the display labels of those whose source combo is blank.
+        Empty list ⇒ form is OK to save.
+        """
+        if not self.current_form_widget:
+            return []
+
+        missing: list[str] = []
+        for widget in self.current_form_widget.findChildren(
+            ProvenancedQuantityValueWidget
+        ):
+            source = widget.source_combo.currentData()
+            if source:
+                continue
+            # Surface the property URI's local name; the form builder
+            # doesn't expose the QLabel in a queryable way, so the URI
+            # tail is the cheapest readable hint.
+            label = widget.property_uri.split("#")[-1] if widget.property_uri else "(unknown property)"
+            missing.append(label)
+        return missing
+
     def _populate_class_type(self, individual_uri: str) -> None:
         """Select the combo entry matching the individual's most-specific rdf:type.
 
@@ -861,6 +921,27 @@ class IndividualManagerWidget(QWidget):
             errors = self.form_builder.validate_form(self.current_form_widget)
             if errors:
                 self._show_validation_errors(errors)
+                return
+
+            # Provenance: stamp contributor (from active user) + created
+            # date on every cousin widget before extracting form data so
+            # the dict that flows into the writer carries the provenance
+            # metadata.  Soft-stamp: missing user yields empty contributor;
+            # save still proceeds.
+            self._stamp_provenance_widgets()
+
+            # Source-category required check.  All provenanced QV widgets
+            # must have a non-empty dc:source before save can proceed.
+            missing_sources = self._collect_missing_source_fields()
+            if missing_sources:
+                QMessageBox.warning(
+                    self, "Missing Provenance",
+                    "Source category is required for every catalog measurement.\n\n"
+                    "Please select a source (Literature / User / Consensus / "
+                    "Experimental) on the following field(s):\n\n"
+                    + "\n".join(f"  • {name}" for name in missing_sources)
+                )
+                self.status_label.setText("Provenance source required")
                 return
 
             # Get form data

@@ -752,7 +752,11 @@ class InstanceQueryBuilder:
 
         Reads ``qudt:numericValue``, ``qudt:unit``,
         ``qudt:hasQuantityKind``, ``qudt:standardUncertainty``,
-        ``dc:source``, and ``prov:wasGeneratedBy``.  Tagged with
+        ``dc:source``, ``prov:wasGeneratedBy``, and the catalog-class
+        provenance fields ``dc:bibliographicCitation`` /
+        ``dc:contributor`` / ``dc:created`` written by the
+        ProvenancedQuantityValueWidget on Material / StrainGauge /
+        future PhaseDescriptor entries.  Tagged with
         ``'pattern': 'quantity_value'``.
         """
         result: Dict[str, Any] = {'pattern': 'quantity_value'}
@@ -782,5 +786,21 @@ class InstanceQueryBuilder:
         # Optional: PROV-O activity link
         for obj in graph.objects(bnode, PROV.wasGeneratedBy):
             result['activity'] = str(obj)
+            break
+        # Optional: catalog-class provenance — citation, contributor,
+        # created.  Absent triples leave the corresponding keys out of
+        # the dict.
+        for obj in graph.objects(bnode, DC.bibliographicCitation):
+            if isinstance(obj, Literal):
+                result['citation'] = str(obj)
+            break
+        for obj in graph.objects(bnode, DC.contributor):
+            result['contributor'] = str(obj)
+            break
+        for obj in graph.objects(bnode, DC.created):
+            if isinstance(obj, Literal):
+                result['created'] = obj.toPython()
+            else:
+                result['created'] = str(obj)
             break
         return result

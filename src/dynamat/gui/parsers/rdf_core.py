@@ -545,6 +545,30 @@ def create_quantity_value(
         graph.add((bnode, prov.wasGeneratedBy,
                    resolve_uri(activity, ns_manager)))
 
+    # Catalog-class provenance fields written by the
+    # ProvenancedQuantityValueWidget on Material / StrainGauge / future
+    # PhaseDescriptor.  All three are optional; absent keys emit nothing.
+    citation = value_dict.get('citation')
+    if citation:
+        graph.add((bnode, dc.bibliographicCitation,
+                   Literal(str(citation), datatype=XSD.string)))
+
+    contributor = value_dict.get('contributor')
+    if contributor:
+        # Stored as a URI reference (a dyn:User_X individual) when
+        # routed through the active-user stamp, but tolerate string
+        # values from older callers / migrations.
+        graph.add((bnode, dc.contributor,
+                   resolve_uri(str(contributor), ns_manager)))
+
+    created = value_dict.get('created')
+    if created:
+        if isinstance(created, (date, datetime)):
+            created_lit = Literal(created.isoformat(), datatype=XSD.date)
+        else:
+            created_lit = Literal(str(created), datatype=XSD.date)
+        graph.add((bnode, dc.created, created_lit))
+
     return bnode
 
 

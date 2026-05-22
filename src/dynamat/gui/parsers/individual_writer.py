@@ -318,6 +318,22 @@ class IndividualWriter:
         for obj in graph.objects(bnode, _PROV.wasGeneratedBy):
             result['activity'] = str(obj)
             break
+        # Catalog-class provenance fields (Material, StrainGauge, future
+        # PhaseDescriptor).  Absent triples leave the corresponding keys
+        # out of the dict — symmetric with the writer's optional emit.
+        for obj in graph.objects(bnode, _DC.bibliographicCitation):
+            if isinstance(obj, Literal):
+                result['citation'] = str(obj)
+            break
+        for obj in graph.objects(bnode, _DC.contributor):
+            result['contributor'] = str(obj)
+            break
+        for obj in graph.objects(bnode, _DC.created):
+            if isinstance(obj, Literal):
+                result['created'] = obj.toPython()
+            else:
+                result['created'] = str(obj)
+            break
         return result
 
     # ── Workflow methods ──────────────────────────────────────
