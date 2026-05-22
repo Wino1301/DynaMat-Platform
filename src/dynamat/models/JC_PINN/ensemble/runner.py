@@ -80,6 +80,7 @@ Public API
 
 import csv
 import logging
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -107,7 +108,23 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SEEDS = [42, 123, 256, 512, 789]
+# Upper bound for random seed generation.  2**31 - 1 keeps seeds
+# within signed 32-bit int range, which both PyTorch and NumPy
+# RNG seeders accept without warning across platforms.
+_SEED_MAX: int = 2**31 - 1
+
+
+def _generate_random_seeds(n: int) -> list[int]:
+    """Return ``n`` cryptographically-random seeds in ``[0, 2**31)``.
+
+    Uses :mod:`secrets` (not :mod:`random`) so successive ensemble
+    runs in the same Python session get independent seed sets even
+    when nothing has reseeded the default RNG.  Each call produces a
+    fresh list — the caller is expected to log / persist the seeds
+    if reproducibility of a specific ensemble is needed (the per-seed
+    parameter card's ``dyn:hasSeed`` records each one).
+    """
+    return [secrets.randbelow(_SEED_MAX) for _ in range(n)]
 
 # Concordance threshold for "adequate" rho_r — used by
 # ``EnsembleRunner._compute_adequacy_concordance``.  A test's median
@@ -116,6 +133,39 @@ DEFAULT_SEEDS = [42, 123, 256, 512, 789]
 # surface well).  0.3 is the conventional cutoff used in the
 # calibration audit notes.
 ADEQUACY_RHO_R_THRESHOLD: float = 0.3
+
+# Per-seed DQV metric mapping — mirrors
+# `_derive_dqv_metrics` in the wizard's `calibration_writer.py` and
+# `JC_fit.assessment.diagnostics._DQV_METRIC_MAP`.  Inlined (rather
+# than imported from the GUI layer) to keep the ensemble runner
+# free of GUI dependencies.  Keys reference the assessment summary
+# field; values are the DQV metric URI emitted on the per-seed
+# JCParameterCard so each card satisfies the
+# JCParameterCardShape minCount-1 constraint on
+# `dqv:hasQualityMeasurement`.
+_PER_SEED_DQV_METRIC_MAP: tuple[tuple[str, str], ...] = (
+    ("RMSE_median",          "dyn:RMSEMetric"),
+    ("NRMSE_median",         "dyn:NRMSEMetric"),
+    ("CCC_median",           "dyn:CCCMetric"),
+    ("mean_bias_median",     "dyn:MeanBiasMetric"),
+    ("max_abs_error_median", "dyn:MaxAbsErrorMetric"),
+    ("rho_e_median",         "dyn:ResidualAutocorrDataMetric"),
+)
+
+
+def _seed_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
+    """Reshape a seed's assessment summary into a DQV metric list.
+
+    See :data:`_PER_SEED_DQV_METRIC_MAP` for the field → URI mapping.
+    Skips keys whose summary value is ``None`` so a partial summary
+    doesn't crash TTL emission.
+    """
+    out: list[dict[str, Any]] = []
+    for key, uri in _PER_SEED_DQV_METRIC_MAP:
+        val = summary.get(key)
+        if val is not None:
+            out.append({"metric_uri": uri, "value": val})
+    return out
 
 
 def _seed_analysis_files(
@@ -215,9 +265,14 @@ class EnsembleConfig:
         Number of seeds / runs.  In sweep mode this is overwritten
         by ``__post_init__`` to ``len(config_overrides)``.
     seeds : list[int] or None, default None
-        Per-run reproducibility seeds.  When ``None``, takes the
-        first ``n_seeds`` entries from
-        :data:`runner.DEFAULT_SEEDS` ``= [42, 123, 256, 512, 789]``.
+        Per-run reproducibility seeds.  When ``None``,
+        :func:`_generate_random_seeds` fills in ``n_seeds`` fresh
+        :mod:`secrets`-sourced integers in ``[0, 2**31)``.  Each
+        seed lands on the corresponding per-seed parameter card
+        (``dyn:hasSeed``) and in the JSON training card, so a
+        completed run can still be reproduced bit-for-bit; the
+        intent of the default is to keep two consecutive ensemble
+        runs from collapsing onto the same JC parameter vector.
     training_config : TrainingConfig or None, default None
         Base :class:`TrainingConfig`.  When ``None``,
         ``__post_init__`` instantiates ``TrainingConfig()`` with
@@ -244,7 +299,7 @@ class EnsembleConfig:
         if self.config_overrides:
             self.n_seeds = len(self.config_overrides)
         if self.seeds is None:
-            self.seeds = DEFAULT_SEEDS[:self.n_seeds]
+            self.seeds = _generate_random_seeds(self.n_seeds)
         if self.training_config is None:
             self.training_config = TrainingConfig()
         if self.labels is None:
@@ -409,6 +464,7 @@ class EnsembleRunner:
         device: str = "cpu",
         stop_event: threading.Event | None = None,
         on_seed_start: Callable[[int, int, Path], None] | None = None,
+        calibration_config: dict[str, Any] | None = None,
     ) -> None:
         self.dataset = dataset
         self.config = config
@@ -422,6 +478,14 @@ class EnsembleRunner:
         # JCPINNTrainer for between-epoch cancellation).
         self.stop_event = stop_event
         self.on_seed_start = on_seed_start
+
+        # CalibrationConfig form-data dict (keyed by full property URI)
+        # — threaded from the wizard's
+        # ``state.calibration_config_form_data`` so each per-seed
+        # activity TTL carries the same ``dyn:hasCalibrationConfig``
+        # BNode the single-seed path emits.  Required by
+        # ``JCCalibrationActivityShape`` (sh:minCount 1).
+        self.calibration_config = calibration_config or {}
 
         # Material name for IDs
         self._mat_name = dataset.material_name.replace(" ", "").replace("-", "")
@@ -638,7 +702,11 @@ class EnsembleRunner:
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
             "card_uri": f"dyn:{card_id}",
-            "config": {},
+            # CalibrationConfig + HyperparameterConfig BNodes —
+            # required by JCCalibrationActivityShape (minCount 1 each).
+            # Mirrors the single-seed path in calibration_writer.py.
+            "config": self.calibration_config,
+            "training_config": cfg,
             "analysis_files": _seed_analysis_files(activity_id, seed_dir),
             "timestamp": timestamp,
         }, seed_dir / "calibration_activity.ttl")
@@ -652,7 +720,11 @@ class EnsembleRunner:
             "jc_params": training_result.jc_params,
             "standard_errors": uncertainty["standard_errors"],
             "applicability": self._build_applicability(),
-            "dqv_metrics": [],
+            # Per-seed DQV — required by JCParameterCardShape
+            # (minCount 1 on dqv:hasQualityMeasurement).  Reshapes the
+            # assessor's median summary into the same metric URIs the
+            # single-seed wizard path emits via _derive_dqv_metrics.
+            "dqv_metrics": _seed_dqv_metrics(assessment.get("summary") or {}),
             "identifiability_flag_m": uncertainty.get("identifiability_flag_m", "unknown"),
         }, seed_dir / "parameter_card.ttl")
 
@@ -961,7 +1033,12 @@ class EnsembleRunner:
             "card_uri": f"dyn:{result.card_id}",
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
-            "config": {},
+            "config": self.calibration_config,
+            # Method + shared TrainingConfig — required by
+            # JCCalibrationActivityShape (minCount 1 each) now that
+            # EnsembleCalibrationActivity subclasses JCCalibrationActivity.
+            "method": "JCPINN",
+            "training_config": self.config.training_config,
             "analysis_files": [
                 {"uri": f"{result.activity_id}_param_spread",
                  "label": "Parameter spread CSV", "path": "ensemble_summary/param_spread.csv"},
@@ -978,6 +1055,7 @@ class EnsembleRunner:
 
         ttl_writer.write_ensemble_parameter_card({
             "card_id": result.card_id,
+            "ensemble_size": len(result.seed_results),
             "material_uri": self.dataset.material_uri,
             "activity_uri": f"dyn:{result.activity_id}",
             "is_active": True,
