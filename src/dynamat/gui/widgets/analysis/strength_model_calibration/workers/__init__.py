@@ -14,16 +14,27 @@ two long-running operations of the calibration workflow:
   ``active_csv_path`` so the page can poll training progress live.
 - :mod:`.validation_worker` — wraps per-file SHACL validation for
   Page 12 (Export) so the GUI stays responsive during validation.
+- :mod:`.forward_predictions_worker` — wraps per-rate
+  :func:`constitutive_predict` ODE solves with a thread pool so the
+  multi-rate MAT_224 sweep on Page 10 runs in parallel without
+  freezing the wizard.
 
 Public API
 ----------
 - :class:`DataLoaderWorker`
 - :class:`TrainingWorker`
 - :class:`ValidationWorker`
+- :class:`ForwardPredictionsWorker`
 """
 
 from .data_loader_worker import DataLoaderWorker
+from .forward_predictions_worker import ForwardPredictionsWorker
 from .training_worker import TrainingWorker
 from .validation_worker import ValidationWorker
 
-__all__ = ["DataLoaderWorker", "TrainingWorker", "ValidationWorker"]
+__all__ = [
+    "DataLoaderWorker",
+    "ForwardPredictionsWorker",
+    "TrainingWorker",
+    "ValidationWorker",
+]
