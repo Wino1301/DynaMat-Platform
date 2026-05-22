@@ -238,9 +238,25 @@ class GeometryDesignWriter:
         # any form_data value at the same key — the dropdown URI is
         # authoritative.
         form_data = dict(form_data)
-        form_data["https://dynamat.utep.edu/ontology#hasPhaseDescription"] = (
-            phase_description_uri
-        )
+        _DYN = "https://dynamat.utep.edu/ontology#"
+        form_data[_DYN + "hasPhaseDescription"] = phase_description_uri
+
+        # Drop the denormalised phase fields that the
+        # ``gui:design_c005`` populate constraint puts into the form
+        # for read-only display. They are *purely* visual confirmation
+        # for the user — the same information is reachable on read via
+        # ``dyn:hasPhaseDescription/dyn:hasPhase1Material`` (etc.). The
+        # LatticeDesign represents design intent and never carries a
+        # realised value that diverges from the catalog, so storing
+        # them here would only invite future drift if the catalog
+        # PhaseDescription is edited. (The Specimen-side composite path
+        # still denormalises, deliberately — that's a separate
+        # architectural call documented on gui:specimen_c003.)
+        for redundant in (
+            "hasPhase1Material", "hasPhase2Material",
+            "hasPhase1VolumeFraction", "hasPhase2VolumeFraction",
+        ):
+            form_data.pop(_DYN + redundant, None)
 
         # Lattice rotation / translation are *always* emitted, even at
         # zero. Downstream consumers (FEA writer, manufacturing writer,
@@ -250,7 +266,6 @@ class GeometryDesignWriter:
         # explicit 0 is unambiguous. Fill any missing keys here so the
         # writer emits them regardless of whether the form-builder
         # dropped zero-valued widgets.
-        _DYN = "https://dynamat.utep.edu/ontology#"
         for prop, default in (
             (_DYN + "hasOrientationH", 0),
             (_DYN + "hasOrientationK", 0),
