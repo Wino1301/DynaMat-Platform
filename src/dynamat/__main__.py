@@ -181,10 +181,22 @@ Examples:
     parser.add_argument('--validate', action='store_true', help='Validate ontology and exit')
     parser.add_argument('--info', action='store_true', help='Show system information and exit')
     parser.add_argument('--nogui', action='store_true', help='Run without GUI (command-line mode)')
+    parser.add_argument(
+        '--allow-power-throttling', action='store_true',
+        help=(
+            'Honour the OS default background-app throttling.  '
+            'Without this flag (the default), the app opts out of '
+            'Windows EcoQoS so calibration training keeps full clock '
+            'when the window loses focus.  No effect on non-Windows '
+            'platforms.'
+        ),
+    )
 
     args = parser.parse_args()
 
     Config.ensure_directories()
+    if args.allow_power_throttling:
+        Config.DISABLE_POWER_THROTTLING = False
     setup_logging(args.debug)
     logger = logging.getLogger(__name__)
 

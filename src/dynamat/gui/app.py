@@ -24,10 +24,100 @@ from typing import Optional
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication, QStyleFactory
 
+from ..config import Config
 from ..ontology import OntologyManager
 from .main_window import MainWindow
 
 logger = logging.getLogger(__name__)
+
+
+def _disable_power_throttling() -> None:
+    """Opt out of Windows EcoQoS / process power throttling.
+
+    By default since Windows 10 1709, processes whose foreground
+    window isn't active are aggressively throttled — CPU clock is
+    dropped and execution is migrated to efficiency cores.  For a
+    calibration wizard that runs multi-minute training in a
+    background ``QThread``, that throttling reads as "training
+    stalls whenever I alt-tab" — the thread is alive but barely
+    advancing.
+
+    The opt-out is a single ``SetProcessInformation`` call with
+    ``ProcessPowerThrottling.StateMask = 0`` (disable) under the
+    ``ProcessPowerThrottlingExecutionSpeed`` control mask.  Skipped
+    on non-Windows platforms (no equivalent throttling) and when
+    :attr:`Config.DISABLE_POWER_THROTTLING` is False (user override).
+    Failures are logged at WARNING but never raise — startup must
+    survive an old Windows build or an unexpected ABI mismatch.
+
+    See: https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setprocessinformation
+    """
+    if sys.platform != "win32":
+        return
+    if not Config.DISABLE_POWER_THROTTLING:
+        logger.info(
+            "Power throttling opt-out disabled by Config; "
+            "Windows default background throttling applies.",
+        )
+        return
+
+    import ctypes
+    from ctypes import wintypes
+
+    class _PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+        _fields_ = [
+            ("Version", wintypes.ULONG),
+            ("ControlMask", wintypes.ULONG),
+            ("StateMask", wintypes.ULONG),
+        ]
+
+    # Constants from <processthreadsapi.h>.
+    _PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1
+    _PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x00000001
+    _ProcessPowerThrottling = 4  # PROCESS_INFORMATION_CLASS enum
+
+    state = _PROCESS_POWER_THROTTLING_STATE(
+        Version=_PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask=_PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask=0,  # 0 under the execution-speed mask = opt OUT.
+    )
+
+    try:
+        # ``use_last_error`` so ``get_last_error()`` actually reports
+        # the SetProcessInformation failure code rather than always
+        # returning 0 (default ``ctypes.windll`` doesn't capture it).
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetProcessInformation.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,        # PROCESS_INFORMATION_CLASS (enum)
+            ctypes.c_void_p,     # LPVOID payload
+            wintypes.DWORD,      # payload size
+        ]
+        kernel32.SetProcessInformation.restype = wintypes.BOOL
+        ok = kernel32.SetProcessInformation(
+            kernel32.GetCurrentProcess(),
+            _ProcessPowerThrottling,
+            ctypes.byref(state),
+            ctypes.sizeof(state),
+        )
+        if ok:
+            logger.info(
+                "Disabled Windows process power throttling — "
+                "background training will not be throttled on focus loss.",
+            )
+        else:
+            err = ctypes.get_last_error()
+            logger.warning(
+                "SetProcessInformation returned 0 (Win32 error %d); "
+                "power throttling opt-out failed.  Training may slow "
+                "when the window loses focus.", err,
+            )
+    except (OSError, AttributeError) as exc:
+        logger.warning(
+            "Could not opt out of Windows power throttling: %s.  "
+            "Training may slow when the window loses focus.", exc,
+        )
 
 
 class DynaMatApp(QApplication):
@@ -62,6 +152,12 @@ class DynaMatApp(QApplication):
         self.setApplicationVersion("1.0.0")
         self.setOrganizationName("UTEP Dynamic Materials Laboratory")
         self.setOrganizationDomain("dynamat.utep.edu")
+
+        # Opt out of Windows EcoQoS / process power throttling so
+        # calibration training keeps full clock when the window
+        # loses focus.  Gated by ``Config.DISABLE_POWER_THROTTLING``;
+        # no-op on non-Windows platforms.  See ``_disable_power_throttling``.
+        _disable_power_throttling()
 
         self.ontology_manager: Optional[OntologyManager] = None
         self._init_ontology_manager()

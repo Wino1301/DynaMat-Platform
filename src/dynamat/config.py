@@ -122,6 +122,17 @@ class Config:
     USE_METADATA_CACHE: bool = True
     USE_SCHEMA_CACHE: bool = True
 
+    # Windows-only: opt out of EcoQoS / process power throttling so
+    # background calibration training doesn't get slowed to a crawl
+    # when the window loses focus.  Default ``True`` (= opt out;
+    # full speed even when minimised) matches the user expectation
+    # that a long training run keeps going while they work elsewhere.
+    # Set to ``False`` to honour Windows' default background-app
+    # throttling (saves power on battery, training visibly stalls on
+    # focus loss).  Ignored on non-Windows platforms.  Overridable
+    # from the CLI via ``dynamat --allow-power-throttling``.
+    DISABLE_POWER_THROTTLING: bool = True
+
     @classmethod
     def ensure_directories(cls) -> None:
         """
