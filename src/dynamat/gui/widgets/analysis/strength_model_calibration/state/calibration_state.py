@@ -363,3 +363,139 @@ class CalibrationState:
         from dynamat.models.JC_PINN.assessment import EnsembleAssessor
         self.ensemble_assessment = EnsembleAssessor(per_seed_assessments).assess()
         return self.ensemble_assessment
+
+    # ------------------------------------------------------------------
+    # Reconstruction from on-disk run folder
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def from_run_folder(
+        cls,
+        run_dir: "Path | str",
+        ontology_manager: Any,
+    ) -> "CalibrationState":
+        """Reconstruct a populated state from an on-disk calibration run folder.
+
+        The Model Browser Load action consumes this factory: pick a
+        previous run folder on disk, and the wizard's Pages 4-11
+        render against the past run.  Single-seed and ensemble runs
+        are both supported — dispatch is by which top-level activity
+        TTL is present (``calibration_activity.ttl`` vs
+        ``ensemble_activity.ttl``).
+
+        Reconstructed fields:
+
+        - ``material_uri`` / ``material_name`` — from the parameter
+          card's ``dyn:forMaterial`` URI + the material's ``rdfs:label``
+          via :class:`OntologyManager`.
+        - ``method_uri`` — from the activity's ``dyn:hasMethod`` URI.
+        - ``calibration_config_form_data`` — parsed from the activity
+          TTL's ``dyn:hasCalibrationConfig`` BNode (currently only
+          ``dyn:hasForwardEvalPoints`` round-trips through this dict;
+          when the BNode is missing or carries no typed literals this
+          stays at its dataclass default of ``None``).
+        - ``pinn_form_data`` / ``simplified_form_data`` — parsed from
+          the activity TTL's ``dyn:hasHyperparameterConfig`` BNode.
+          The form-data key shape mirrors what the wizard's Page 3
+          form builder produces: full ``dyn:`` URIs mapped to the
+          property's typed value (literals decoded by ``rdfs:range``;
+          enumerated-choice individuals decoded back to their
+          ``dyn:hasTorchName`` string).
+        - ``ensemble_enabled`` / ``ensemble_size`` — set when the
+          run folder is the ensemble shape.  ``ensemble_size`` is
+          read from ``dyn:hasEnsembleSize`` on the ensemble activity.
+        - ``dataset`` — loaded via
+          :class:`CalibrationExperimentLoader` using the parsed
+          material URI + the (re-decoded) calibration config form
+          data.  Re-loading is the simplest way to populate every
+          field downstream pages read (``tests``, ``jc_bounds``,
+          ``strain_range``, etc.).
+        - ``training_config`` — reconstructed
+          :class:`TrainingConfig` (PINN) or :class:`JCFitConfig`
+          (SimplifiedFit) populated from the parsed hyperparameter
+          form data.
+        - ``training_result`` —
+          - **Single-seed**: a :class:`TrainingResult` rebuilt from
+            ``checkpoint_final.pt`` (network + JC layer + the saved
+            ``jc_params`` + ``sigmoid_values`` + epoch counters).
+          - **Ensemble**: an :class:`EnsembleResult` rebuilt from
+            the per-seed run folders (each reconstructed recursively
+            as a single-seed result + assessment + uncertainty) plus
+            the ensemble card's consensus parameters + IQR + DQV
+            metrics.
+        - ``assessment`` — loaded from ``assessment/per_test_metrics.csv``
+          + ``assessment/material_summary.csv`` into the
+          :class:`AssessmentResult` dict shape.  Empty
+          ``per_test_arrays`` (Page 6 falls back to disk-side residual
+          CSVs if needed; the in-memory array cache only persists
+          across a live wizard session).
+        - ``uncertainty`` — read from the JSON training card's
+          uncertainty fields (``covariance_matrix`` / ``correlation_matrix``
+          / ``standard_errors`` / ``residual_variance`` /
+          ``identifiability_flag_m``) into the
+          :class:`UncertaintyResult` dict shape.
+        - ``output_dir`` — set to ``run_dir`` itself so downstream
+          pages reading ``state.output_dir / logs / epoch_metrics.csv``
+          (Page 4 plots) and similar paths resolve correctly.
+        - ``page_graphs`` — left empty.  These are accumulators set
+          by each page's Save action during a live session; they
+          don't need to be reconstructed for a re-render.
+
+        Fields intentionally left at dataclass defaults (because the
+        on-disk artefacts do not capture them; they're session-time
+        GUI state):
+
+        - ``selected_method_uris`` — manufacturing-method filter on
+          Page 1; the activity TTL's ``hasCalibrationConfig`` BNode
+          carries the quality-metric / quality-assessment gates but
+          not the method filter (the resolved ``batch_uris`` are
+          what feed the loader downstream).
+        - ``batch_uris`` — re-resolved by the loader from the parsed
+          config if any criteria were stored; otherwise ``None``.
+        - ``quality_measurement_criteria`` /
+          ``quality_assessment_criteria`` — re-extracted from the
+          activity TTL's ``dyn:hasCalibrationConfig`` BNode (one of
+          the few fields the writer round-trips today).
+        - ``forward_predictions`` — Page 10's cached predictions
+          (the MAT_224 CSVs on disk hold the same data but the
+          dict-shape contract is owned by Page 10's worker, not
+          this factory).
+        - ``exported_file_path`` — re-export from a loaded run
+          allocates a fresh destination via the writer's resolver.
+
+        Parameters
+        ----------
+        run_dir : pathlib.Path or str
+            Calibration run folder.  Must contain either a
+            ``*_calibration_activity.ttl`` (single-seed) or
+            ``*_ensemble_activity.ttl`` (ensemble).  The file's
+            location (single-seed shape vs ensemble shape) is
+            inferred from which TTL is present.
+        ontology_manager : OntologyManager
+            Used to resolve URIs, read material labels, and feed
+            :class:`CalibrationExperimentLoader`.
+
+        Returns
+        -------
+        CalibrationState
+            Populated state with every field listed above set.
+            Pages 4-11 can render against this state without
+            further mutation.
+
+        Raises
+        ------
+        FileNotFoundError
+            If ``run_dir`` doesn't exist or carries neither a
+            calibration activity nor an ensemble activity TTL.
+        ValueError
+            If a required field is missing from the activity or
+            parameter card TTL — the BNode + field name appear in
+            the message so the on-disk artefact can be repaired.
+        """
+        run_dir = Path(run_dir)
+        if not run_dir.exists():
+            raise FileNotFoundError(
+                f"Calibration run folder not found: {run_dir}"
+            )
+        from ._run_folder_loader import load_run_folder
+        return load_run_folder(cls, run_dir, ontology_manager)

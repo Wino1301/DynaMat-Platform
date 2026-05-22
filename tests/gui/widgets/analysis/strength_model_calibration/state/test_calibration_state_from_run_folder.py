@@ -1,0 +1,655 @@
+"""Tests for CalibrationState.from_run_folder reconstruction factory.
+
+Validates that:
+- Single-seed happy path round-trips material_uri, method_uri,
+  hyperparameter form data, calibration config form data,
+  quality criteria, training_config, training_result, assessment,
+  uncertainty, output_dir.
+- Ensemble happy path builds an EnsembleResult with the correct
+  number of seed_results and reads consensus_params + IQR from
+  the ensemble parameter card.
+- Missing activity TTL raises FileNotFoundError with the dir contents.
+- Activity TTL without hasCalibrationConfig BNode leaves the
+  calibration_config_form_data field at None (documented behaviour).
+- Missing checkpoint_final.pt on the PINN single-seed path raises
+  FileNotFoundError.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from rdflib import BNode, Graph, Literal, OWL, RDF, RDFS, URIRef
+from rdflib.namespace import XSD
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+    DYN_NS,
+    METHOD_PINN,
+)
+from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+    CalibrationState,
+)
+
+PROV = "http://www.w3.org/ns/prov#"
+QUDT = "http://qudt.org/schema/qudt/"
+DQV = "http://www.w3.org/ns/dqv#"
+
+
+# ===========================================================================
+# Fake OntologyManager + run-folder fixtures
+# ===========================================================================
+
+@pytest.fixture
+def fake_ontology_manager(monkeypatch):
+    """Light-weight OntologyManager double + stub CalibrationExperimentLoader.
+
+    The loader call would otherwise touch the real ontology + user_data;
+    we stub it to return a SimpleNamespace dataset object so the
+    from_run_folder factory completes without I/O outside the tmp
+    run folder. The graph attribute is populated with a single
+    rdfs:label triple so _resolve_material_label resolves the
+    material name we care about.
+    """
+    g = Graph()
+    material_uri = URIRef(f"{DYN_NS}A356")
+    g.add((material_uri, RDFS.label, Literal("A356", lang="en")))
+    fake_om = SimpleNamespace(graph=g)
+
+    fake_dataset = SimpleNamespace(
+        material_name="A356",
+        tests=[],
+        jc_bounds=SimpleNamespace(
+            A=(100.0, 500.0), B=(100.0, 500.0),
+            n=(0.1, 1.0), C=(0.001, 0.1), m=(0.5, 1.5),
+        ),
+    )
+
+    class FakeLoader:
+        def __init__(self, om):
+            self.om = om
+
+        def load(self, material_uri, **kwargs):
+            return fake_dataset
+
+    monkeypatch.setattr(
+        "dynamat.ontology.query.calibration_experiment_loader.CalibrationExperimentLoader",
+        FakeLoader,
+    )
+    return fake_om
+
+
+def _write_minimal_checkpoint(checkpoint_path):
+    """Write a minimal SeparableNetwork + JCParameterLayer checkpoint."""
+    pytest.importorskip("torch")
+    import torch
+    from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
+    from dynamat.models.JC_PINN.core.network import SeparableNetwork
+
+    network = SeparableNetwork(
+        branch_dims=(8, 8), coupling_dims=(8, 8),
+        activation="silu", output_activation="softplus",
+    )
+    network.set_normalization((0.0, 1.0), (1.0, 10.0), (0.0, 1.0))
+    bounds = {
+        "A": (100.0, 500.0), "B": (100.0, 500.0),
+        "n": (0.1, 1.0), "C": (0.001, 0.1), "m": (0.5, 1.5),
+    }
+    jc_layer = JCParameterLayer(bounds, edot_ref=1.0)
+
+    torch.save({
+        "network_state": network.state_dict(),
+        "jc_layer_state": jc_layer.state_dict(),
+        "branch_dims": (8, 8),
+        "coupling_dims": (8, 8),
+        "activation": "silu",
+        "output_activation": "softplus",
+        "edot_ref": 1.0,
+        "jc_params": {"A": 350.0, "B": 275.0, "n": 0.36, "C": 0.022, "m": 1.0},
+        "sigmoid_values": {"A": 0.5, "B": 0.5, "n": 0.5, "C": 0.5, "m": 0.5},
+        "epoch": 1500,
+        "converged": True,
+        "convergence_epoch": 1200,
+        "best_data_loss": 0.001,
+        "best_phys_loss": 0.005,
+        "tag": "final",
+    }, checkpoint_path)
+
+
+
+def _build_single_seed_activity_ttl(path, *, run_name, material_uri, with_calib_config=True):
+    """Hand-write a minimal single-seed activity TTL."""
+    g = Graph()
+    g.bind("dyn", DYN_NS)
+    g.bind("prov", PROV)
+
+    activity = URIRef(f"{DYN_NS}{run_name}_CalibActivity")
+    g.add((activity, RDF.type, URIRef(DYN_NS + 'JCCalibrationActivity')))
+    g.add((activity, RDF.type, OWL.NamedIndividual))
+    g.add((activity, URIRef(DYN_NS + 'hasMethod'), URIRef(DYN_NS + 'JCPINN')))
+    g.add((activity, URIRef(PROV + "startedAtTime"),
+           Literal("2026-05-15T10:00:00", datatype=XSD.dateTime)))
+
+    if with_calib_config:
+        cfg = BNode()
+        g.add((activity, URIRef(DYN_NS + 'hasCalibrationConfig'), cfg))
+        g.add((cfg, RDF.type, URIRef(DYN_NS + 'CalibrationConfig')))
+        # Forward eval points (the one CFG property the writer round-trips today)
+        g.add((cfg, URIRef(DYN_NS + 'hasForwardEvalPoints'),
+               Literal(50, datatype=XSD.integer)))
+        # Quality measurement criterion
+        crit = BNode()
+        g.add((cfg, URIRef(DYN_NS + 'hasMeasurementCriterion'), crit))
+        g.add((crit, URIRef(DYN_NS + 'hasMetric'),
+               URIRef(DYN_NS + 'Metric_FBC_Plateau')))
+        g.add((crit, URIRef(DYN_NS + "hasOperator"),
+               Literal(">=", datatype=XSD.string)))
+        g.add((crit, URIRef(DYN_NS + 'hasThreshold'),
+               Literal(0.80, datatype=XSD.double)))
+
+    # Hyperparameter config BNode (PINN)
+    hp = BNode()
+    g.add((activity, URIRef(DYN_NS + 'hasHyperparameterConfig'), hp))
+    g.add((hp, RDF.type, URIRef(DYN_NS + 'PINNHyperparameterConfig')))
+    g.add((hp, URIRef(DYN_NS + 'hasLearningRate'),
+           Literal(0.001, datatype=XSD.double)))
+    g.add((hp, URIRef(DYN_NS + 'hasMaxEpochs'),
+           Literal(2000, datatype=XSD.integer)))
+    g.add((hp, URIRef(DYN_NS + 'hasBranchDims'),
+           Literal("16,16", datatype=XSD.string)))
+    g.add((hp, URIRef(DYN_NS + 'hasSeed'),
+           Literal(42, datatype=XSD.integer)))
+
+    g.serialize(destination=str(path), format="turtle")
+
+
+def _build_single_seed_card_ttl(path, *, run_name, material_uri):
+    """Hand-write a minimal single-seed parameter card TTL."""
+    g = Graph()
+    g.bind("dyn", DYN_NS)
+    g.bind("qudt", QUDT)
+
+    card = URIRef(DYN_NS + run_name + '_CalibCard')
+    g.add((card, RDF.type, URIRef(DYN_NS + 'JCParameterCard')))
+    g.add((card, RDF.type, OWL.NamedIndividual))
+    g.add((card, URIRef(DYN_NS + 'forMaterial'), URIRef(material_uri)))
+    g.add((card, URIRef(DYN_NS + 'isActive'),
+           Literal(True, datatype=XSD.boolean)))
+    g.add((card, URIRef(DYN_NS + 'hasSeed'),
+           Literal(42, datatype=XSD.integer)))
+
+    # JC param QV BNodes
+    jc_props = [
+        ('hasYieldStrength', 350.0),
+        ('hasHardeningConstant', 275.0),
+        ('hasHardeningExponent', 0.36),
+        ('hasStrainRateCoefficient', 0.022),
+        ('hasThermalSofteningCoefficient', 1.0),
+    ]
+    for prop_local, val in jc_props:
+        qv = BNode()
+        g.add((card, URIRef(DYN_NS + prop_local), qv))
+        g.add((qv, RDF.type, URIRef(QUDT + 'QuantityValue')))
+        g.add((qv, URIRef(QUDT + 'numericValue'),
+               Literal(val, datatype=XSD.double)))
+        g.add((qv, URIRef(QUDT + 'standardUncertainty'),
+               Literal(val * 0.05, datatype=XSD.double)))
+
+    g.serialize(destination=str(path), format="turtle")
+
+
+def _build_training_card_json(path):
+    """Hand-write a minimal training_card.json."""
+    data = {
+        "method": "JCPINN",
+        "material_name": "A356",
+        "seed": 42,
+        "jc_params": {"A": 350.0, "B": 275.0, "n": 0.36, "C": 0.022, "m": 1.0},
+        "standard_errors": {"A": 17.5, "B": 13.75, "n": 0.018, "C": 0.0011, "m": 0.05},
+        "covariance_matrix": [[1.0, 0.1], [0.1, 1.0]],
+        "correlation_matrix": [[1.0, 0.0], [0.0, 1.0]],
+        "residual_variance": 0.001,
+        "identifiability_flag_m": "OK",
+    }
+    path.write_text(json.dumps(data))
+
+
+def _build_assessment_csvs(assessment_dir):
+    """Hand-write minimal per_test_metrics.csv + material_summary.csv."""
+    assessment_dir.mkdir(parents=True, exist_ok=True)
+    per_test = assessment_dir / 'per_test_metrics.csv'
+    with per_test.open('w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['test_id', 'specimen_id', 'n_points', 'RMSE', 'CCC'])
+        writer.writerow(['T001', 'S001', 100, 5.5, 0.92])
+        writer.writerow(['T002', 'S002', 110, 6.1, 0.89])
+    summary = assessment_dir / 'material_summary.csv'
+    with summary.open('w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['RMSE_median', 'RMSE_iqr', 'CCC_median', 'n_tests'])
+        writer.writerow([5.8, 0.6, 0.905, 2])
+
+
+@pytest.fixture
+def single_seed_run_folder(tmp_path):
+    """Build a minimal single-seed run folder under tmp_path."""
+    material_root = tmp_path / "A356"
+    single_seed_root = material_root / 'single_seed'
+    run_name = "JCPINN_A356_001"
+    run_dir = single_seed_root / run_name
+    run_dir.mkdir(parents=True)
+
+    material_uri = f'{DYN_NS}A356'
+    _build_single_seed_activity_ttl(
+        run_dir / f"{run_name}_calibration_activity.ttl",
+        run_name=run_name, material_uri=material_uri,
+    )
+    _build_single_seed_card_ttl(
+        run_dir / f"{run_name}_parameter_card.ttl",
+        run_name=run_name, material_uri=material_uri,
+    )
+    _build_training_card_json(run_dir / 'training_card.json')
+    _build_assessment_csvs(run_dir / 'assessment')
+
+    # Minimal checkpoint (requires torch)
+    _write_minimal_checkpoint(run_dir / 'checkpoint_final.pt')
+
+    return run_dir
+
+
+# ===========================================================================
+# Single-seed happy path
+# ===========================================================================
+
+try:
+    import torch  # noqa: F401
+    _HAS_TORCH = True
+except ImportError:
+    _HAS_TORCH = False
+
+
+@pytest.mark.skipif(not _HAS_TORCH, reason="torch required for single-seed reconstruction")
+class TestSingleSeedHappyPath:
+    """Verifies every field listed in CalibrationState.from_run_folder docstring round-trips."""
+
+    def test_material_uri_roundtrip(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.material_uri == f'{DYN_NS}A356'
+
+    def test_material_name_resolved_from_label(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.material_name == "A356"
+
+    def test_method_uri_is_jcpinn(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.method_uri == METHOD_PINN
+
+    def test_calibration_config_form_data(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.calibration_config_form_data is not None
+        assert state.calibration_config_form_data[
+            f'{DYN_NS}hasForwardEvalPoints'
+        ] == 50
+
+    def test_quality_measurement_criteria(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.quality_measurement_criteria == {
+            f'{DYN_NS}Metric_FBC_Plateau': ('>=', 0.80),
+        }
+
+    def test_pinn_form_data_populated(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.pinn_form_data is not None
+        assert state.simplified_form_data is None
+        assert state.pinn_form_data[f'{DYN_NS}hasLearningRate'] == pytest.approx(0.001)
+        assert state.pinn_form_data[f'{DYN_NS}hasMaxEpochs'] == 2000
+        assert state.pinn_form_data[f'{DYN_NS}hasSeed'] == 42
+
+    def test_output_dir_is_run_folder(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.output_dir == single_seed_run_folder
+
+    def test_dataset_populated(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.dataset is not None  # stubbed by fake_ontology_manager
+        assert state.dataset.material_name == "A356"
+
+    def test_training_config_pinn(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        from dynamat.models.JC_PINN.core.config import TrainingConfig
+        assert isinstance(state.training_config, TrainingConfig)
+        assert state.training_config.lr_initial == pytest.approx(0.001)
+        assert state.training_config.max_epochs == 2000
+        assert state.training_config.branch_dims == (16, 16)
+        assert state.training_config.seed == 42
+
+    def test_training_result_has_jc_params(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.training_result is not None
+        assert state.training_result.jc_params["A"] == pytest.approx(350.0)
+        assert state.training_result.jc_params["B"] == pytest.approx(275.0)
+        assert state.training_result.final_epoch == 1500
+        assert state.training_result.converged is True
+
+    def test_assessment_loaded(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.assessment is not None
+        assert len(state.assessment["per_test"]) == 2
+        assert state.assessment["summary"]["n_tests"] == 2
+        assert state.assessment["per_test_arrays"] == {}
+
+    def test_uncertainty_from_json(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.uncertainty is not None
+        assert state.uncertainty["standard_errors"]["A"] == pytest.approx(17.5)
+        assert state.uncertainty["identifiability_flag_m"] == "OK"
+        import numpy as np
+        assert isinstance(state.uncertainty["covariance_matrix"], np.ndarray)
+
+    def test_not_ensemble(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.ensemble_enabled is False
+        assert state.is_ensemble() is False
+
+    def test_page_graphs_empty(self, single_seed_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        assert state.page_graphs == {}
+
+
+# ===========================================================================
+# Missing-file paths
+# ===========================================================================
+
+class TestMissingFiles:
+
+    def test_missing_run_dir_raises(self, fake_ontology_manager, tmp_path):
+        missing = tmp_path / "nonexistent"
+        with pytest.raises(FileNotFoundError, match="nonexistent"):
+            CalibrationState.from_run_folder(missing, fake_ontology_manager)
+
+    def test_missing_activity_ttl_raises(self, fake_ontology_manager, tmp_path):
+        empty_dir = tmp_path / "empty_run"
+        empty_dir.mkdir()
+        (empty_dir / "stray.txt").touch()
+        with pytest.raises(FileNotFoundError, match="No activity TTL"):
+            CalibrationState.from_run_folder(empty_dir, fake_ontology_manager)
+
+    @pytest.mark.skipif(not _HAS_TORCH, reason="torch required")
+    def test_missing_checkpoint_raises(self, single_seed_run_folder, fake_ontology_manager):
+        ckpt = single_seed_run_folder / "checkpoint_final.pt"
+        ckpt.unlink()
+        with pytest.raises(FileNotFoundError, match="checkpoint_final.pt"):
+            CalibrationState.from_run_folder(
+                single_seed_run_folder, fake_ontology_manager,
+            )
+
+
+# ===========================================================================
+# Documented behaviour: missing hasCalibrationConfig BNode
+# ===========================================================================
+
+@pytest.mark.skipif(not _HAS_TORCH, reason="torch required")
+class TestMissingCalibConfig:
+    """Activity TTL without hasCalibrationConfig leaves form_data at None."""
+
+    def test_no_calib_config_leaves_form_data_none(
+        self, fake_ontology_manager, tmp_path,
+    ):
+        material_root = tmp_path / "A356"
+        run_dir = material_root / "single_seed" / "JCPINN_A356_001"
+        run_dir.mkdir(parents=True)
+
+        material_uri = f"{DYN_NS}A356"
+        _build_single_seed_activity_ttl(
+            run_dir / "JCPINN_A356_001_calibration_activity.ttl",
+            run_name="JCPINN_A356_001", material_uri=material_uri,
+            with_calib_config=False,
+        )
+        _build_single_seed_card_ttl(
+            run_dir / "JCPINN_A356_001_parameter_card.ttl",
+            run_name="JCPINN_A356_001", material_uri=material_uri,
+        )
+        _build_training_card_json(run_dir / "training_card.json")
+        _write_minimal_checkpoint(run_dir / "checkpoint_final.pt")
+
+        state = CalibrationState.from_run_folder(run_dir, fake_ontology_manager)
+        assert state.calibration_config_form_data is None
+        assert state.quality_measurement_criteria is None
+        assert state.quality_assessment_criteria is None
+        # Hyperparameter BNode is still present, so the form data lives:
+        assert state.pinn_form_data is not None
+
+
+# ===========================================================================
+# Ensemble happy path
+# ===========================================================================
+
+def _build_ensemble_activity_ttl(path, *, run_name, ensemble_size, seed_activities):
+    """Hand-write a minimal ensemble activity TTL."""
+    g = Graph()
+    g.bind("dyn", DYN_NS)
+    g.bind("prov", PROV)
+
+    activity = URIRef(f"{DYN_NS}{run_name}_CalibActivity")
+    g.add((activity, RDF.type, URIRef(DYN_NS + "EnsembleCalibrationActivity")))
+    g.add((activity, RDF.type, OWL.NamedIndividual))
+    g.add((activity, URIRef(DYN_NS + "hasEnsembleSize"),
+           Literal(ensemble_size, datatype=XSD.integer)))
+    g.add((activity, URIRef(PROV + "startedAtTime"),
+           Literal("2026-05-15T10:00:00", datatype=XSD.dateTime)))
+    for seed_activity_uri in seed_activities:
+        g.add((activity, URIRef(PROV + "wasInformedBy"),
+               URIRef(seed_activity_uri)))
+
+    g.serialize(destination=str(path), format="turtle")
+
+
+def _build_ensemble_card_ttl(path, *, run_name, material_uri, seed_card_uris):
+    """Hand-write a minimal ensemble parameter card TTL."""
+    g = Graph()
+    g.bind("dyn", DYN_NS)
+    g.bind("prov", PROV)
+    g.bind("qudt", QUDT)
+    g.bind("dqv", DQV)
+
+    card = URIRef(f"{DYN_NS}{run_name}_CalibCard")
+    g.add((card, RDF.type, URIRef(DYN_NS + "EnsembleParameterCard")))
+    g.add((card, RDF.type, OWL.NamedIndividual))
+    g.add((card, URIRef(DYN_NS + "forMaterial"), URIRef(material_uri)))
+    g.add((card, URIRef(DYN_NS + "isActive"),
+           Literal(True, datatype=XSD.boolean)))
+    for seed_card in seed_card_uris:
+        g.add((card, URIRef(PROV + "hadMember"), URIRef(seed_card)))
+
+    jc_props = [
+        ("hasYieldStrength", 350.0, 5.0),
+        ("hasHardeningConstant", 275.0, 4.0),
+        ("hasHardeningExponent", 0.36, 0.01),
+        ("hasStrainRateCoefficient", 0.022, 0.001),
+        ("hasThermalSofteningCoefficient", 1.0, 0.02),
+    ]
+    for prop_local, val, iqr_val in jc_props:
+        qv = BNode()
+        g.add((card, URIRef(DYN_NS + prop_local), qv))
+        g.add((qv, RDF.type, URIRef(QUDT + "QuantityValue")))
+        g.add((qv, URIRef(QUDT + "numericValue"),
+               Literal(val, datatype=XSD.double)))
+        g.add((qv, URIRef(QUDT + "standardUncertainty"),
+               Literal(val * 0.05, datatype=XSD.double)))
+        g.add((qv, URIRef(DYN_NS + "hasEnsembleIQR"),
+               Literal(iqr_val, datatype=XSD.double)))
+
+    for metric_local, value in (
+        ("Metric_ParamSpread", 0.05),
+        ("Metric_SurfaceUncertainty", 12.0),
+        ("Metric_AdequacyConcordance", 0.80),
+    ):
+        meas = BNode()
+        g.add((card, URIRef(DQV + "hasQualityMeasurement"), meas))
+        g.add((meas, URIRef(DQV + "isMeasurementOf"),
+               URIRef(DYN_NS + metric_local)))
+        g.add((meas, URIRef(DQV + "value"),
+               Literal(value, datatype=XSD.double)))
+
+    g.serialize(destination=str(path), format="turtle")
+
+
+@pytest.fixture
+def ensemble_run_folder(tmp_path):
+    """Build a minimal ensemble run folder with 3 seeds under tmp_path."""
+    material_root = tmp_path / "A356"
+    single_seed_root = material_root / "single_seed"
+    ensemble_root = material_root / "ensemble"
+    ensemble_run_name = "JCPINN_A356_Ensemble_001"
+    ensemble_dir = ensemble_root / ensemble_run_name
+    ensemble_dir.mkdir(parents=True)
+
+    material_uri = f"{DYN_NS}A356"
+    seed_card_uris = []
+    seed_activity_uris = []
+    seed_run_names = [
+        "JCPINN_A356_002", "JCPINN_A356_003", "JCPINN_A356_004",
+    ]
+    for seed_name in seed_run_names:
+        seed_dir = single_seed_root / seed_name
+        seed_dir.mkdir(parents=True)
+        _build_single_seed_activity_ttl(
+            seed_dir / f"{seed_name}_calibration_activity.ttl",
+            run_name=seed_name, material_uri=material_uri,
+        )
+        _build_single_seed_card_ttl(
+            seed_dir / f"{seed_name}_parameter_card.ttl",
+            run_name=seed_name, material_uri=material_uri,
+        )
+        _build_training_card_json(seed_dir / "training_card.json")
+        _build_assessment_csvs(seed_dir / "assessment")
+        _write_minimal_checkpoint(seed_dir / "checkpoint_final.pt")
+        seed_card_uris.append(f"{DYN_NS}{seed_name}_CalibCard")
+        seed_activity_uris.append(f"{DYN_NS}{seed_name}_CalibActivity")
+
+    _build_ensemble_activity_ttl(
+        ensemble_dir / f"{ensemble_run_name}_ensemble_activity.ttl",
+        run_name=ensemble_run_name, ensemble_size=3,
+        seed_activities=seed_activity_uris,
+    )
+    _build_ensemble_card_ttl(
+        ensemble_dir / f"{ensemble_run_name}_parameter_card.ttl",
+        run_name=ensemble_run_name, material_uri=material_uri,
+        seed_card_uris=seed_card_uris,
+    )
+
+    return ensemble_dir
+
+
+@pytest.mark.skipif(not _HAS_TORCH, reason="torch required for ensemble reconstruction")
+class TestEnsembleHappyPath:
+    """Verifies ensemble reconstruction builds an EnsembleResult correctly."""
+
+    def test_material_resolved(self, ensemble_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        assert state.material_uri == f"{DYN_NS}A356"
+        assert state.material_name == "A356"
+
+    def test_ensemble_flag_and_size(self, ensemble_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        assert state.ensemble_enabled is True
+        assert state.ensemble_size == 3
+        assert state.is_ensemble() is True
+
+    def test_training_result_is_ensemble(self, ensemble_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        from dynamat.models.JC_PINN.ensemble.runner import EnsembleResult
+        assert isinstance(state.training_result, EnsembleResult)
+
+    def test_seed_results_count(self, ensemble_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        assert len(state.training_result.seed_results) == 3
+
+    def test_consensus_params_from_card(self, ensemble_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        consensus = state.training_result.consensus_params
+        assert consensus["A"] == pytest.approx(350.0)
+        assert consensus["B"] == pytest.approx(275.0)
+        assert consensus["m"] == pytest.approx(1.0)
+
+    def test_param_iqr_from_card(self, ensemble_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        iqr = state.training_result.param_iqr
+        assert iqr["A"] == pytest.approx(5.0)
+        assert iqr["m"] == pytest.approx(0.02)
+
+    def test_dqv_metrics_from_card(self, ensemble_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        assert state.training_result.param_spread == pytest.approx(0.05)
+        assert state.training_result.surface_uncertainty == pytest.approx(12.0)
+        assert state.training_result.adequacy_concordance == pytest.approx(0.80)
+
+    def test_get_jc_params_returns_consensus(self, ensemble_run_folder, fake_ontology_manager):
+        """CalibrationState.get_jc_params() resolves to consensus_params for ensemble."""
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        jc = state.get_jc_params()
+        assert jc is not None
+        assert jc["A"] == pytest.approx(350.0)
+
+    def test_output_dir_is_ensemble_folder(self, ensemble_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        assert state.output_dir == ensemble_run_folder
+
+    def test_pinn_form_data_mined_from_seed(self, ensemble_run_folder, fake_ontology_manager):
+        """Hyperparameter form data is read off the first seed activity (ensemble share config)."""
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        assert state.pinn_form_data is not None
+        assert state.pinn_form_data[f"{DYN_NS}hasLearningRate"] == pytest.approx(0.001)
+

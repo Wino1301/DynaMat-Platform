@@ -1,0 +1,949 @@
+"""Reconstruction helpers for :meth:`CalibrationState.from_run_folder`.
+
+Role
+----
+Heavy lifting for the Model Browser's "Load past run" action.  Reads
+the activity TTL + parameter card TTL + training card JSON + the
+checkpoint and assembles a populated :class:`CalibrationState`
+without the wizard ever having opened the originating session.
+
+Single-seed vs ensemble dispatch is by which top-level activity TTL
+the run folder carries:
+
+- ``*_calibration_activity.ttl``  -> single-seed reconstruction.
+- ``*_ensemble_activity.ttl``     -> ensemble reconstruction (recurses
+  through the per-seed ``single_seed/<seed_run>/`` siblings under the
+  same material root).
+
+Lives next to :mod:`calibration_state` so the factory entry-point on
+``CalibrationState`` stays a thin method, but the import surface
+(rdflib, json, the model_io checkpoint loader, the calibration
+experiment loader) stays out of the dataclass module.
+
+Ontology Terms
+--------------
+Reads only -- no triples are emitted:
+
+- ``dyn:JCCalibrationActivity`` / ``dyn:EnsembleCalibrationActivity``.
+- ``dyn:JCParameterCard`` / ``dyn:EnsembleParameterCard``.
+- ``dyn:hasMethod`` / ``dyn:hasCalibrationConfig`` /
+  ``dyn:hasHyperparameterConfig`` / ``dyn:forMaterial`` /
+  ``dyn:hasEnsembleSize`` / ``dyn:hasSeed`` /
+  ``dyn:hasForwardEvalPoints`` / ``dyn:hasMeasurementCriterion`` /
+  ``dyn:hasAssessmentCriterion``.
+- ``prov:hadMember`` for ensemble->seed card linkage.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer`
+  -- the writer side of the same TTL schema this module parses back.
+- :mod:`dynamat.models.calibration_io.ttl_writer` --
+  :class:`CalibrationTTLWriter` whose ``_SCHEMA_SPECS`` registry +
+  ``JC_PARAM_MAP`` we mirror here for the inverse mapping.
+- :mod:`dynamat.ontology.query.calibration_experiment_loader` --
+  reloads the underlying dataset given the parsed material URI +
+  config criteria.
+- :mod:`dynamat.models.JC_PINN.forward.checkpoint` --
+  :func:`load_constitutive_model` rebuilds the trained
+  network + JC layer from ``checkpoint_final.pt``.
+
+Public API
+----------
+- :func:`load_run_folder`
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from rdflib import Graph, URIRef
+from rdflib.namespace import RDF, RDFS, XSD
+
+from ..constants import DYN_NS, METHOD_PINN, METHOD_SIMPLIFIED_FIT
+
+if TYPE_CHECKING:
+    from .calibration_state import CalibrationState
+
+logger = logging.getLogger(__name__)
+
+# DynaMat ontology namespace + PROV namespace as plain strings.
+# Avoids requiring a NamespaceManager-instantiating bind step on the
+# load path -- the rewriter in calibration_writer uses the same
+# canonical string.
+_DYN = DYN_NS
+_PROV = "http://www.w3.org/ns/prov#"
+_QUDT = "http://qudt.org/schema/qudt/"
+
+# Inverse of ``ttl_writer._CFG_PROPERTY_TYPES`` -- the keys that
+# round-trip through ``calibration_config_form_data``.  When the
+# writer's table grows, mirror new entries here so the load path
+# picks them up.
+_CFG_PROPERTY_TYPES: dict[str, type] = {
+    f"{_DYN}hasForwardEvalPoints": int,
+}
+
+# Inverse of the writer's ``_XSD_DEFAULT_PY`` mapping -- used when
+# parsing hyperparameter BNodes back into form-data dicts.
+_XSD_TO_PY: dict[URIRef, type] = {
+    XSD.integer: int,
+    XSD.double: float,
+    XSD.string: str,
+    XSD.boolean: bool,
+}
+
+
+def load_run_folder(
+    state_cls: type["CalibrationState"],
+    run_dir: Path,
+    ontology_manager: Any,
+) -> "CalibrationState":
+    """Reconstruct a :class:`CalibrationState` from ``run_dir``.
+
+    See :meth:`CalibrationState.from_run_folder` for the field-by-field
+    contract.  This module owns the disk + RDF parsing; the factory
+    method is a thin classmethod that delegates here.
+
+    Parameters
+    ----------
+    state_cls : type[CalibrationState]
+        Class to instantiate.  Passed in (rather than imported) so the
+        ``calibration_state`` module's import of this one stays
+        function-local (avoids a circular import at module load time).
+    run_dir : pathlib.Path
+        Existence checked by the caller.
+    ontology_manager : OntologyManager
+        Required for material-label resolution + dataset reload.
+    """
+    activity_path, is_ensemble = _locate_activity_ttl(run_dir)
+    activity_graph = Graph()
+    activity_graph.parse(str(activity_path), format="turtle")
+
+    if is_ensemble:
+        return _load_ensemble(state_cls, run_dir, activity_graph, ontology_manager)
+    return _load_single_seed(state_cls, run_dir, activity_graph, ontology_manager)
+
+
+# ----------------------------------------------------------------------
+# Dispatch helpers
+# ----------------------------------------------------------------------
+
+def _locate_activity_ttl(run_dir: Path) -> tuple[Path, bool]:
+    """Find the activity TTL in ``run_dir`` and return (path, is_ensemble).
+
+    Search order:
+
+    1. ``*_ensemble_activity.ttl`` -- ensemble shape.
+    2. ``*_calibration_activity.ttl`` -- single-seed shape.
+
+    Raises
+    ------
+    FileNotFoundError
+        When neither pattern matches.  The error message lists both
+        patterns + the directory contents so an on-disk repair can
+        proceed without further digging.
+    """
+    ensemble_candidates = sorted(run_dir.glob("*_ensemble_activity.ttl"))
+    if ensemble_candidates:
+        return ensemble_candidates[0], True
+    single_candidates = sorted(run_dir.glob("*_calibration_activity.ttl"))
+    if single_candidates:
+        return single_candidates[0], False
+    contents = sorted(p.name for p in run_dir.iterdir())
+    raise FileNotFoundError(
+        f"No activity TTL found in {run_dir}; expected one of "
+        f"*_ensemble_activity.ttl or *_calibration_activity.ttl.  "
+        f"Directory contents: {contents}",
+    )
+
+
+def _locate_parameter_card(run_dir: Path, is_ensemble: bool) -> Path:
+    """Find the parameter card TTL in ``run_dir``."""
+    pattern = "*_parameter_card.ttl"
+    candidates = sorted(run_dir.glob(pattern))
+    if not candidates:
+        raise FileNotFoundError(
+            f"No parameter card TTL ({pattern}) found in {run_dir}",
+        )
+    return candidates[0]
+
+
+# ----------------------------------------------------------------------
+# Single-seed reconstruction
+# ----------------------------------------------------------------------
+
+def _load_single_seed(
+    state_cls: type["CalibrationState"],
+    run_dir: Path,
+    activity_graph: Graph,
+    ontology_manager: Any,
+) -> "CalibrationState":
+    """Build a CalibrationState from a single-seed run folder."""
+    card_path = _locate_parameter_card(run_dir, is_ensemble=False)
+    card_graph = Graph()
+    card_graph.parse(str(card_path), format="turtle")
+
+    activity_uri = _find_subject_of_type(
+        activity_graph, URIRef(f"{_DYN}JCCalibrationActivity"),
+        ttl_path=card_path,
+    )
+    card_uri = _find_subject_of_type(
+        card_graph, URIRef(f"{_DYN}JCParameterCard"),
+        ttl_path=card_path,
+    )
+
+    method_uri = _read_method_uri(activity_graph, activity_uri)
+    material_uri = _read_material_uri(card_graph, card_uri)
+    material_name = _resolve_material_label(ontology_manager, material_uri)
+
+    config_form_data = _parse_calibration_config(activity_graph, activity_uri)
+    qm_criteria = _parse_quality_measurement_criteria(activity_graph, activity_uri)
+    qa_criteria = _parse_quality_assessment_criteria(activity_graph, activity_uri)
+    pinn_form_data, simplified_form_data = _parse_hyperparameter_config(
+        activity_graph, activity_uri, method_uri,
+    )
+
+    json_path = _locate_training_card_json(run_dir)
+    json_data = _read_json(json_path) if json_path else {}
+
+    dataset = _reload_dataset(
+        ontology_manager, material_uri, config_form_data,
+        qm_criteria, qa_criteria,
+    )
+
+    training_config = _reconstruct_training_config(
+        method_uri, pinn_form_data, simplified_form_data, json_data,
+    )
+    training_result = _reconstruct_training_result(
+        run_dir, training_config, method_uri, json_data,
+    )
+    assessment = _reconstruct_assessment(run_dir)
+    uncertainty = _reconstruct_uncertainty(json_data)
+
+    return state_cls(
+        material_uri=material_uri,
+        material_name=material_name,
+        method_uri=method_uri,
+        selected_method_uris=[],
+        quality_measurement_criteria=qm_criteria,
+        quality_assessment_criteria=qa_criteria,
+        batch_uris=None,
+        calibration_config_form_data=config_form_data,
+        dataset=dataset,
+        ensemble_enabled=False,
+        ensemble_size=5,
+        pinn_form_data=pinn_form_data,
+        simplified_form_data=simplified_form_data,
+        training_config=training_config,
+        training_result=training_result,
+        assessment=assessment,
+        uncertainty=uncertainty,
+        output_dir=run_dir,
+    )
+
+
+# ----------------------------------------------------------------------
+# Ensemble reconstruction
+# ----------------------------------------------------------------------
+
+def _load_ensemble(
+    state_cls: type["CalibrationState"],
+    run_dir: Path,
+    activity_graph: Graph,
+    ontology_manager: Any,
+) -> "CalibrationState":
+    """Build a CalibrationState from an ensemble run folder.
+
+    Ensemble runs carry the ensemble-level activity + parameter card
+    in ``run_dir`` itself, plus per-seed run folders in the sibling
+    ``<material_root>/single_seed/`` directory.  The ensemble cards
+    ``prov:hadMember`` triples link to the per-seed card URIs; we
+    resolve each member back to its folder by scanning the
+    ``single_seed/`` siblings for a TTL whose card URI matches.
+    """
+    card_path = _locate_parameter_card(run_dir, is_ensemble=True)
+    card_graph = Graph()
+    card_graph.parse(str(card_path), format="turtle")
+
+    activity_uri = _find_subject_of_type(
+        activity_graph, URIRef(f"{_DYN}EnsembleCalibrationActivity"),
+        ttl_path=card_path,
+    )
+    card_uri = _find_subject_of_type(
+        card_graph, URIRef(f"{_DYN}EnsembleParameterCard"),
+        ttl_path=card_path,
+    )
+
+    material_uri = _read_material_uri(card_graph, card_uri)
+    material_name = _resolve_material_label(ontology_manager, material_uri)
+
+    ensemble_size = _read_ensemble_size(activity_graph, activity_uri)
+    seed_card_uris = _read_seed_card_uris(card_graph, card_uri)
+
+    seed_run_dirs = _resolve_seed_run_dirs(run_dir, seed_card_uris)
+
+    method_uri = METHOD_PINN  # ensemble path only supports PINN today
+    seed_activity_graph = None
+    seed_activity_uri = None
+    if seed_run_dirs:
+        first_seed_dir = seed_run_dirs[0]
+        seed_activity_path, _ = _locate_activity_ttl(first_seed_dir)
+        seed_activity_graph = Graph()
+        seed_activity_graph.parse(str(seed_activity_path), format="turtle")
+        seed_activity_uri = _find_subject_of_type(
+            seed_activity_graph, URIRef(f"{_DYN}JCCalibrationActivity"),
+            ttl_path=seed_activity_path,
+        )
+        method_uri = _read_method_uri(seed_activity_graph, seed_activity_uri)
+
+    config_form_data = _parse_calibration_config(activity_graph, activity_uri)
+    qm_criteria = _parse_quality_measurement_criteria(activity_graph, activity_uri)
+    qa_criteria = _parse_quality_assessment_criteria(activity_graph, activity_uri)
+    pinn_form_data = None
+    simplified_form_data = None
+    if seed_activity_graph is not None and seed_activity_uri is not None:
+        pinn_form_data, simplified_form_data = _parse_hyperparameter_config(
+            seed_activity_graph, seed_activity_uri, method_uri,
+        )
+
+    dataset = _reload_dataset(
+        ontology_manager, material_uri, config_form_data,
+        qm_criteria, qa_criteria,
+    )
+
+    training_config = _reconstruct_training_config(
+        method_uri, pinn_form_data, simplified_form_data, json_data={},
+    )
+
+    seed_results = _reconstruct_seed_results(
+        seed_run_dirs, training_config, method_uri,
+    )
+    training_result = _reconstruct_ensemble_result(
+        card_graph, card_uri, run_dir, seed_results,
+    )
+
+    return state_cls(
+        material_uri=material_uri,
+        material_name=material_name,
+        method_uri=method_uri,
+        selected_method_uris=[],
+        quality_measurement_criteria=qm_criteria,
+        quality_assessment_criteria=qa_criteria,
+        batch_uris=None,
+        calibration_config_form_data=config_form_data,
+        dataset=dataset,
+        ensemble_enabled=True,
+        ensemble_size=ensemble_size or len(seed_results) or 5,
+        pinn_form_data=pinn_form_data,
+        simplified_form_data=simplified_form_data,
+        training_config=training_config,
+        training_result=training_result,
+        assessment=None,
+        uncertainty=None,
+        output_dir=run_dir,
+    )
+
+
+def _resolve_seed_run_dirs(ensemble_run_dir, seed_card_uris):
+    """Resolve each prov:hadMember URI back to its on-disk run folder.
+
+    Walks every ``*_parameter_card.ttl`` in the sibling
+    ``<material_root>/single_seed/`` directory, parses each cards
+    type + URI, and matches against ``seed_card_uris``.  Order of
+    return matches ``seed_card_uris``; URIs without a matching card
+    on disk are dropped with a warning.
+    """
+    if not seed_card_uris:
+        return []
+
+    material_root = ensemble_run_dir.parent.parent
+    single_seed_root = material_root / "single_seed"
+    if not single_seed_root.exists():
+        logger.warning(
+            "Ensemble run at %s but no sibling single_seed/ directory at %s; "
+            "per-seed reconstruction will be empty.",
+            ensemble_run_dir, single_seed_root,
+        )
+        return []
+
+    uri_to_dir = {}
+    for card_ttl in sorted(single_seed_root.glob("*/*_parameter_card.ttl")):
+        try:
+            g = Graph()
+            g.parse(str(card_ttl), format="turtle")
+            for s, _p, _o in g.triples(
+                (None, RDF.type, URIRef(f"{_DYN}JCParameterCard"))
+            ):
+                uri_to_dir[str(s)] = card_ttl.parent
+                break
+        except Exception:
+            logger.warning(
+                "Failed to parse per-seed card %s; skipping.", card_ttl,
+                exc_info=True,
+            )
+            continue
+
+    resolved = []
+    for seed_card_uri in seed_card_uris:
+        seed_dir = uri_to_dir.get(seed_card_uri)
+        if seed_dir is None:
+            logger.warning(
+                "Ensemble references seed card %s but no on-disk match "
+                "found under %s; skipping seed.",
+                seed_card_uri, single_seed_root,
+            )
+            continue
+        resolved.append(seed_dir)
+    return resolved
+
+
+def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri):
+    """Build SeedResult instances for each per-seed folder."""
+    from dynamat.models.JC_PINN.ensemble.runner import SeedResult
+
+    out = []
+    for idx, seed_dir in enumerate(seed_run_dirs):
+        try:
+            json_data = {}
+            json_path = _locate_training_card_json(seed_dir)
+            if json_path is not None:
+                json_data = _read_json(json_path)
+            tr = _reconstruct_training_result(
+                seed_dir, training_config, method_uri, json_data,
+            )
+            assessment = _reconstruct_assessment(seed_dir)
+            uncertainty = _reconstruct_uncertainty(json_data)
+            out.append(SeedResult(
+                seed=int(json_data.get("seed", 0)),
+                seed_index=idx + 1,
+                label=seed_dir.name,
+                training_result=tr,
+                assessment=assessment or {},
+                uncertainty=uncertainty or {},
+                output_dir=seed_dir,
+                activity_id=f"{seed_dir.name}_CalibActivity",
+                card_id=f"{seed_dir.name}_CalibCard",
+            ))
+        except Exception:
+            logger.warning(
+                "Failed to reconstruct seed result for %s; skipping.",
+                seed_dir, exc_info=True,
+            )
+            continue
+    return out
+
+
+def _reconstruct_ensemble_result(card_graph, card_uri, run_dir, seed_results):
+    """Build an EnsembleResult from the ensemble card + seed results."""
+    from dynamat.models.JC_PINN.ensemble.runner import EnsembleResult
+
+    consensus_params, consensus_se, param_iqr = _read_jc_params_with_iqr(
+        card_graph, card_uri,
+    )
+    dqv = _read_dqv_metrics(card_graph, card_uri)
+    return EnsembleResult(
+        seed_results=seed_results,
+        consensus_params=consensus_params,
+        consensus_se=consensus_se,
+        param_iqr=param_iqr,
+        param_spread=dqv.get("Metric_ParamSpread", 0.0),
+        surface_uncertainty=dqv.get("Metric_SurfaceUncertainty", 0.0),
+        adequacy_concordance=dqv.get("Metric_AdequacyConcordance", 0.0),
+        median_seed_index=0,
+        output_dir=run_dir,
+        activity_id=f"{run_dir.name}_CalibActivity",
+        card_id=f"{run_dir.name}_CalibCard",
+    )
+
+
+# ----------------------------------------------------------------------
+# RDF parsing primitives
+# ----------------------------------------------------------------------
+
+def _find_subject_of_type(g, type_uri, *, ttl_path):
+    """Return the first subject in g carrying rdf:type type_uri."""
+    for s, _p, _o in g.triples((None, RDF.type, type_uri)):
+        if isinstance(s, URIRef):
+            return s
+    raise ValueError(
+        f"No subject of type <{type_uri}> found in {ttl_path}",
+    )
+
+
+def _read_method_uri(g, activity_uri):
+    """Read dyn:hasMethod off an activity URI; raise on missing."""
+    obj = g.value(activity_uri, URIRef(f"{_DYN}hasMethod"))
+    if obj is None:
+        raise ValueError(
+            f"Activity {activity_uri} missing dyn:hasMethod triple",
+        )
+    return str(obj)
+
+
+def _read_material_uri(g, card_uri):
+    """Read dyn:forMaterial off a parameter card URI."""
+    obj = g.value(card_uri, URIRef(f"{_DYN}forMaterial"))
+    if obj is None:
+        raise ValueError(
+            f"Parameter card {card_uri} missing dyn:forMaterial triple",
+        )
+    return str(obj)
+
+
+def _read_ensemble_size(g, activity_uri):
+    """Read dyn:hasEnsembleSize off an ensemble activity URI."""
+    obj = g.value(activity_uri, URIRef(f"{_DYN}hasEnsembleSize"))
+    if obj is None:
+        return None
+    try:
+        return int(obj.toPython())
+    except (AttributeError, ValueError):
+        try:
+            return int(str(obj))
+        except ValueError:
+            return None
+
+
+def _read_seed_card_uris(g, card_uri):
+    """Read every prov:hadMember URI off an ensemble parameter card."""
+    uris = []
+    for _s, _p, o in g.triples((card_uri, URIRef(f"{_PROV}hadMember"), None)):
+        if isinstance(o, URIRef):
+            uris.append(str(o))
+    return uris
+
+
+def _resolve_material_label(ontology_manager, material_uri):
+    """Resolve a material URI back to its human-readable label."""
+    try:
+        graph = ontology_manager.graph
+        for _s, _p, o in graph.triples((URIRef(material_uri), RDFS.label, None)):
+            return str(o)
+    except Exception:
+        logger.debug("Failed to resolve material label for %s", material_uri,
+                     exc_info=True)
+    return material_uri.rsplit("#", 1)[-1]
+
+
+def _parse_calibration_config(g, activity_uri):
+    """Parse the activitys dyn:hasCalibrationConfig BNode."""
+    cfg_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasCalibrationConfig"))
+    if cfg_bnode is None:
+        return None
+    out = {}
+    for _s, p, o in g.triples((cfg_bnode, None, None)):
+        key = str(p)
+        if key not in _CFG_PROPERTY_TYPES:
+            continue
+        try:
+            out[key] = _CFG_PROPERTY_TYPES[key](o.toPython())
+        except (AttributeError, ValueError, TypeError):
+            try:
+                out[key] = _CFG_PROPERTY_TYPES[key](str(o))
+            except (ValueError, TypeError):
+                continue
+    return out or None
+
+
+def _parse_quality_measurement_criteria(g, activity_uri):
+    """Parse dyn:hasMeasurementCriterion BNodes into the wizards dict shape."""
+    cfg_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasCalibrationConfig"))
+    if cfg_bnode is None:
+        return None
+    out = {}
+    for _s, _p, crit in g.triples(
+        (cfg_bnode, URIRef(f"{_DYN}hasMeasurementCriterion"), None)
+    ):
+        metric = g.value(crit, URIRef(f"{_DYN}hasMetric"))
+        op = g.value(crit, URIRef(f"{_DYN}hasOperator"))
+        threshold = g.value(crit, URIRef(f"{_DYN}hasThreshold"))
+        if metric is None or op is None or threshold is None:
+            continue
+        try:
+            out[str(metric)] = (str(op), float(threshold.toPython()))
+        except (AttributeError, ValueError):
+            continue
+    return out or None
+
+
+def _parse_quality_assessment_criteria(g, activity_uri):
+    """Parse dyn:hasAssessmentCriterion BNodes into the wizards dict shape."""
+    cfg_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasCalibrationConfig"))
+    if cfg_bnode is None:
+        return None
+    out = {}
+    for _s, _p, crit in g.triples(
+        (cfg_bnode, URIRef(f"{_DYN}hasAssessmentCriterion"), None)
+    ):
+        ann = g.value(crit, URIRef(f"{_DYN}hasAnnotation"))
+        required = g.value(crit, URIRef(f"{_DYN}hasRequired"))
+        if ann is None or required is None:
+            continue
+        try:
+            out[str(ann)] = bool(required.toPython())
+        except (AttributeError, ValueError):
+            continue
+    return out or None
+
+
+def _parse_hyperparameter_config(g, activity_uri, method_uri):
+    """Parse the activitys dyn:hasHyperparameterConfig BNode."""
+    hp_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasHyperparameterConfig"))
+    if hp_bnode is None:
+        return None, None
+    form_data = {}
+    for _s, p, o in g.triples((hp_bnode, None, None)):
+        if p == RDF.type:
+            continue
+        key = str(p)
+        if isinstance(o, URIRef):
+            form_data[key] = str(o)
+            continue
+        datatype = getattr(o, "datatype", None)
+        if datatype is not None and datatype in _XSD_TO_PY:
+            try:
+                py_value = _XSD_TO_PY[datatype](o.toPython())
+            except (TypeError, ValueError):
+                py_value = str(o)
+        else:
+            py_value = o.toPython() if hasattr(o, "toPython") else str(o)
+        form_data[key] = py_value
+
+    if method_uri == METHOD_SIMPLIFIED_FIT:
+        return None, form_data
+    return form_data, None
+
+
+def _read_jc_params_with_iqr(card_graph, card_uri):
+    """Read JC parameter values + SE + IQR off a parameter cards QV BNodes."""
+    jc_param_props = {
+        "hasYieldStrength": "A",
+        "hasHardeningConstant": "B",
+        "hasHardeningExponent": "n",
+        "hasStrainRateCoefficient": "C",
+        "hasThermalSofteningCoefficient": "m",
+    }
+    params = {}
+    se = {}
+    iqr = {}
+    for prop_local, param_name in jc_param_props.items():
+        qv = card_graph.value(card_uri, URIRef(f"{_DYN}{prop_local}"))
+        if qv is None:
+            continue
+        numeric = card_graph.value(qv, URIRef(f"{_QUDT}numericValue"))
+        if numeric is not None:
+            try:
+                params[param_name] = float(numeric.toPython())
+            except (AttributeError, ValueError):
+                pass
+        std_unc = card_graph.value(qv, URIRef(f"{_QUDT}standardUncertainty"))
+        if std_unc is not None:
+            try:
+                se[param_name] = float(std_unc.toPython())
+            except (AttributeError, ValueError):
+                pass
+        ens_iqr = card_graph.value(qv, URIRef(f"{_DYN}hasEnsembleIQR"))
+        if ens_iqr is not None:
+            try:
+                iqr[param_name] = float(ens_iqr.toPython())
+            except (AttributeError, ValueError):
+                pass
+    return params, se, iqr
+
+
+def _read_dqv_metrics(g, card_uri):
+    """Read DQV quality measurement values off a card."""
+    DQV = "http://www.w3.org/ns/dqv#"
+    out = {}
+    for _s, _p, meas in g.triples(
+        (card_uri, URIRef(f"{DQV}hasQualityMeasurement"), None)
+    ):
+        metric_uri = g.value(meas, URIRef(f"{DQV}isMeasurementOf"))
+        value = g.value(meas, URIRef(f"{DQV}value"))
+        if metric_uri is None or value is None:
+            continue
+        local_name = str(metric_uri).rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+        try:
+            out[local_name] = float(value.toPython())
+        except (AttributeError, ValueError):
+            continue
+    return out
+
+
+# ----------------------------------------------------------------------
+# Result reconstruction (config / training / assessment / uncertainty)
+# ----------------------------------------------------------------------
+
+def _reload_dataset(
+    ontology_manager, material_uri, config_form_data,
+    qm_criteria, qa_criteria,
+):
+    """Reload the CalibrationDataset for material_uri."""
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationExperimentLoader,
+    )
+    loader = CalibrationExperimentLoader(ontology_manager)
+    kwargs = {}
+    if qm_criteria:
+        kwargs["quality_measurement_criteria"] = qm_criteria
+    if qa_criteria:
+        kwargs["quality_assessment_criteria"] = qa_criteria
+    return loader.load(material_uri, **kwargs)
+
+
+def _reconstruct_training_config(
+    method_uri, pinn_form_data, simplified_form_data, json_data,
+):
+    """Rebuild the TrainingConfig / JCFitConfig dataclass."""
+    if method_uri == METHOD_SIMPLIFIED_FIT:
+        return _reconstruct_jc_fit_config(simplified_form_data, json_data)
+    return _reconstruct_pinn_training_config(pinn_form_data, json_data)
+
+
+# Property local-name -> TrainingConfig dataclass field name.
+_PINN_PROPERTY_TO_FIELD = {
+    "hasBranchDims": "branch_dims",
+    "hasCouplingDims": "coupling_dims",
+    "hasActivation": "activation",
+    "hasOutputActivation": "output_activation",
+    "hasPhase1Epochs": "phase1_epochs",
+    "hasPhase2Start": "phase2_start",
+    "hasPhase3Start": "phase3_start",
+    "hasMaxEpochs": "max_epochs",
+    "hasLearningRate": "lr_initial",
+    "hasLearningRateFinal": "lr_final",
+    "hasEMAAlpha": "ema_alpha",
+    "hasLambdaPhys": "lambda_phys",
+    "hasLambdaJCDirect": "lambda_jc_direct",
+    "hasLambdaPhysOff": "lambda_phys_off",
+    "hasLambdaBound": "lambda_bound",
+    "hasJCOptimizer": "jc_optimizer",
+    "hasJCLearningRate": "jc_lr",
+    "hasJCLearningRateFinal": "jc_lr_final",
+    "hasJCMomentum": "jc_momentum",
+    "hasJCGradClip": "jc_grad_clip",
+    "hasCollocationRatio": "collocation_ratio",
+    "hasCollocationEarlyStrain": "collocation_early_strain",
+    "hasCollocationEarlyFrac": "collocation_early_frac",
+    "hasOnTrajectoryResampleInterval": "on_trajectory_resample_interval",
+    "hasOffTrajectoryNPoints": "off_trajectory_n_points",
+    "hasOffTrajectoryResampleInterval": "off_trajectory_resample_interval",
+    "hasLogInterval": "log_interval",
+    "hasConvergenceCheckInterval": "convergence_check_interval",
+    "hasDataLossRelTol": "data_loss_rel_tol",
+    "hasPhysLossRelTol": "phys_loss_rel_tol",
+    "hasParamRelTol": "param_rel_tol",
+    "hasRandomJCInit": "random_jc_init",
+    "hasSeed": "seed",
+}
+
+
+def _reconstruct_pinn_training_config(form_data, json_data):
+    """Build a TrainingConfig from parsed form data."""
+    from dynamat.models.JC_PINN.core.config import TrainingConfig
+    cfg = TrainingConfig()
+    if not form_data:
+        return cfg
+    for prop_uri, value in form_data.items():
+        local = prop_uri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+        field_name = _PINN_PROPERTY_TO_FIELD.get(local)
+        if field_name is None or not hasattr(cfg, field_name):
+            continue
+        try:
+            if (
+                field_name in ("branch_dims", "coupling_dims")
+                and isinstance(value, str)
+            ):
+                parts2 = [p.strip() for p in value.split(",") if p.strip()]
+                value = tuple(int(p) for p in parts2)
+            if (
+                field_name in (
+                    "activation", "output_activation", "jc_optimizer"
+                )
+                and isinstance(value, str)
+                and ("#" in value or "/" in value)
+            ):
+                value = _resolve_torch_name_from_uri(value)
+            setattr(cfg, field_name, value)
+        except (TypeError, ValueError):
+            logger.debug(
+                "Could not coerce hyperparameter %s=%r onto TrainingConfig.%s",
+                prop_uri, value, field_name,
+            )
+            continue
+    return cfg
+
+
+def _resolve_torch_name_from_uri(uri):
+    """Map an Activation_*/Optimizer_* URI back to its torch name."""
+    local = uri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+    if "_" in local:
+        return local.split("_", 1)[1].lower()
+    return local.lower()
+
+
+def _reconstruct_jc_fit_config(form_data, json_data):
+    """Build a JCFitConfig from parsed form data."""
+    from dynamat.models.JC_fit.core.fit import JCFitConfig
+    cfg = JCFitConfig()
+    if not form_data:
+        return cfg
+    field_map = {
+        "hasOptimizerMethod": "method",
+        "hasFtol": "ftol",
+        "hasXtol": "xtol",
+        "hasGtol": "gtol",
+        "hasMaxNFev": "max_nfev",
+    }
+    for prop_uri, value in form_data.items():
+        local = prop_uri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+        field_name = field_map.get(local)
+        if field_name is None or not hasattr(cfg, field_name):
+            continue
+        try:
+            setattr(cfg, field_name, value)
+        except (TypeError, ValueError):
+            continue
+    return cfg
+
+
+def _reconstruct_training_result(run_dir, training_config, method_uri, json_data):
+    """Rebuild TrainingResult (PINN) or return None (SimplifiedFit)."""
+    if method_uri == METHOD_SIMPLIFIED_FIT:
+        return None
+    checkpoint_path = run_dir / "checkpoint_final.pt"
+    if not checkpoint_path.exists():
+        raise FileNotFoundError(
+            f"PINN run {run_dir} missing checkpoint_final.pt -- cannot "
+            "reconstruct TrainingResult."
+        )
+    from dynamat.models.JC_PINN.core.training import TrainingResult
+    from dynamat.models.JC_PINN.forward.checkpoint import (
+        load_constitutive_model,
+    )
+
+    network, jc_layer = load_constitutive_model(
+        checkpoint_path, config=training_config, device="cpu",
+    )
+
+    import torch
+    checkpoint = torch.load(
+        checkpoint_path, map_location="cpu", weights_only=True,
+    )
+
+    return TrainingResult(
+        network=network,
+        jc_layer=jc_layer,
+        jc_params=dict(
+            checkpoint.get("jc_params") or json_data.get("jc_params") or {}
+        ),
+        sigmoid_values=dict(checkpoint.get("sigmoid_values") or {}),
+        final_epoch=int(checkpoint.get("epoch", 0)),
+        converged=bool(checkpoint.get("converged", False)),
+        convergence_epoch=checkpoint.get("convergence_epoch"),
+        best_data_loss=float(checkpoint.get("best_data_loss", float("nan"))),
+        best_phys_loss=float(checkpoint.get("best_phys_loss", float("nan"))),
+        output_dir=run_dir,
+    )
+
+
+def _reconstruct_assessment(run_dir):
+    """Read assessment/per_test_metrics.csv + material_summary.csv."""
+    assessment_dir = run_dir / "assessment"
+    per_test_csv = assessment_dir / "per_test_metrics.csv"
+    summary_csv = assessment_dir / "material_summary.csv"
+    if not per_test_csv.exists() and not summary_csv.exists():
+        return None
+
+    per_test = []
+    if per_test_csv.exists():
+        with per_test_csv.open("r", newline="") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                per_test.append({
+                    k: _coerce_csv_value(v) for k, v in row.items()
+                })
+
+    summary = {}
+    if summary_csv.exists():
+        with summary_csv.open("r", newline="") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                summary = {k: _coerce_csv_value(v) for k, v in row.items()}
+                break
+
+    return {
+        "per_test": per_test,
+        "summary": summary,
+        "per_test_arrays": {},
+    }
+
+
+def _coerce_csv_value(value):
+    """Coerce a CSV cell to int / float / str (in that priority)."""
+    if value == "" or value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        try:
+            return float(value)
+        except ValueError:
+            return value
+
+
+def _reconstruct_uncertainty(json_data):
+    """Build an UncertaintyResult dict from the training card JSON."""
+    import numpy as np
+
+    if not json_data:
+        return None
+    out = {}
+    if "standard_errors" in json_data:
+        out["standard_errors"] = dict(json_data["standard_errors"] or {})
+    for matrix_key in ("covariance_matrix", "correlation_matrix"):
+        if json_data.get(matrix_key) is not None:
+            try:
+                out[matrix_key] = np.array(
+                    json_data[matrix_key], dtype=float,
+                )
+            except (TypeError, ValueError):
+                continue
+    if "residual_variance" in json_data:
+        out["residual_variance"] = json_data["residual_variance"]
+    if "identifiability_flag_m" in json_data:
+        out["identifiability_flag_m"] = json_data["identifiability_flag_m"]
+    return out or None
+
+
+# ----------------------------------------------------------------------
+# File-locator + JSON read helpers
+# ----------------------------------------------------------------------
+
+def _locate_training_card_json(run_dir):
+    """Find the training card JSON in run_dir."""
+    for candidate in (
+        run_dir / f"{run_dir.name}_training_card.json",
+        run_dir / "training_card.json",
+    ):
+        if candidate.exists():
+            return candidate
+    matches = sorted(run_dir.glob("*training_card.json"))
+    if matches:
+        return matches[0]
+    return None
+
+
+def _read_json(path):
+    """Read a JSON file and return its parsed dict."""
+    try:
+        with path.open("r") as f:
+            return json.load(f)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Invalid JSON in calibration training card {path}: {exc}",
+        ) from exc
+
