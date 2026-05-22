@@ -716,7 +716,7 @@ class EnsembleRunner:
         timestamp = datetime.now().isoformat()
         ttl_writer = CalibrationTTLWriter(self.om)
 
-        ttl_writer.write_activity({
+        seed_activity_payload: dict[str, Any] = {
             "activity_id": activity_id,
             "method": "JCPINN",
             "seed": seed,
@@ -730,9 +730,13 @@ class EnsembleRunner:
             "training_config": cfg,
             "analysis_files": _seed_analysis_files(activity_id, seed_dir),
             "timestamp": timestamp,
-        }, seed_dir / "calibration_activity.ttl")
+        }
+        self._attach_entity_metadata(seed_activity_payload, timestamp)
+        ttl_writer.write_activity(
+            seed_activity_payload, seed_dir / "calibration_activity.ttl",
+        )
 
-        ttl_writer.write_parameter_card({
+        seed_card_payload: dict[str, Any] = {
             "card_id": card_id,
             "material_uri": self.dataset.material_uri,
             "activity_uri": f"dyn:{activity_id}",
@@ -747,7 +751,11 @@ class EnsembleRunner:
             # single-seed wizard path emits via _derive_dqv_metrics.
             "dqv_metrics": _seed_dqv_metrics(assessment.get("summary") or {}),
             "identifiability_flag_m": uncertainty.get("identifiability_flag_m", "unknown"),
-        }, seed_dir / "parameter_card.ttl")
+        }
+        self._attach_entity_metadata(seed_card_payload, timestamp)
+        ttl_writer.write_parameter_card(
+            seed_card_payload, seed_dir / "parameter_card.ttl",
+        )
 
         # 6. Write seed JSON
         json_writer = TrainingCardWriter()
