@@ -138,6 +138,7 @@ class _FEASubForm(QWidget):
         # Lattice porosity widgets
         self.interface_fraction: QDoubleSpinBox | None = None
         self.interface_width_pct: QDoubleSpinBox | None = None
+        self.interface_depth_mm: QDoubleSpinBox | None = None
         self.interface_cluster: QDoubleSpinBox | None = None
         self.bulk_phase1: QDoubleSpinBox | None = None
         self.bulk_phase2: QDoubleSpinBox | None = None
@@ -224,7 +225,27 @@ class _FEASubForm(QWidget):
             # visually to make that clear to the user.
             self.interface_width_pct = self._frac_spin(default=0.05)
             self.interface_width_pct.setMinimum(0.001)
-            form.addRow("Interface width (frac):", self.interface_width_pct)
+            self.interface_width_pct.setToolTip(
+                "TPMS: half-width of the iso-surface band as a fraction of "
+                "the topology field's value range (in (0, 1]). Strut "
+                "topologies use Interface shell depth (mm) instead."
+            )
+            form.addRow("Interface width (frac, TPMS):", self.interface_width_pct)
+
+            self.interface_depth_mm = QDoubleSpinBox()
+            self.interface_depth_mm.setDecimals(3)
+            self.interface_depth_mm.setRange(0.0, 10.0)
+            self.interface_depth_mm.setSingleStep(0.01)
+            self.interface_depth_mm.setValue(0.0)
+            self.interface_depth_mm.setSuffix(" mm")
+            self.interface_depth_mm.setToolTip(
+                "Strut: physical depth (mm) of the interface band centred on "
+                "the strut surface. Re-voxelises the cell at rod_thickness "
+                "± this depth (3-lattice trick) to define where the porosity "
+                "injector carves voids. 0 disables. TPMS topologies use the "
+                "interface-width fraction instead."
+            )
+            form.addRow("Interface shell depth (mm, strut):", self.interface_depth_mm)
 
             self.interface_cluster = self._cluster_spin()
             form.addRow("Interface cluster σ:", self.interface_cluster)
@@ -261,9 +282,13 @@ class _FEASubForm(QWidget):
     # ------------------------------------------------------------------
 
     def _sync_interface_gates(self, *_args) -> None:
-        """Enable interface width + cluster spinboxes only when fraction > 0."""
+        """Enable interface width / depth / cluster spinboxes only when fraction > 0."""
         active = bool(self.interface_fraction and self.interface_fraction.value() > 0)
-        for w in (self.interface_width_pct, self.interface_cluster):
+        for w in (
+            self.interface_width_pct,
+            self.interface_depth_mm,
+            self.interface_cluster,
+        ):
             if w is not None:
                 w.setEnabled(active)
 
@@ -396,6 +421,12 @@ class _FEASubForm(QWidget):
 
     def seed(self) -> int:
         return int(self.seed_spin.value()) if self.seed_spin else 42
+
+    def interface_depth_mm_value(self) -> float:
+        """Return the lattice interface shell depth (mm), 0 disabled."""
+        if self.interface_depth_mm is None:
+            return 0.0
+        return float(self.interface_depth_mm.value())
 
     def build_lattice_porosity(self) -> PorosityConfig:
         """Build a :class:`PorosityConfig` from the lattice porosity widgets."""
@@ -633,10 +664,13 @@ class FEAModelDialog(QDialog):
             design_info.path, self.ontology_manager.graph,
         )
         # Build a LatticeConfig — specimen size / shape / cylinder are
-        # overridden by FEAModelWriter from the specimen ttl.
+        # overridden by FEAModelWriter from the specimen ttl. Interface
+        # shell depth comes from the FEA dialog (per-realisation porosity
+        # geometry — moved off the design 2026-05-22).
         base_config = LatticeConfig(
             voxel_size_mm=sub.voxel_size_mm(),
             seed=sub.seed(),
+            interface_depth_mm=sub.interface_depth_mm_value(),
             **design_fields,
         )
         porosity_config = sub.build_lattice_porosity()
