@@ -68,6 +68,23 @@ SHAPE_URI_TO_PIPELINE: dict[str, str] = {
 PIPELINE_TO_SHAPE_URI: dict[str, str] = {v: k for k, v in SHAPE_URI_TO_PIPELINE.items()}
 
 
+# Topology family membership by full URI.  Mirrors the visibility-constraint
+# split in gui_geometry_design_rules.ttl (design_c001 / c002).  Used by the
+# GUI writer to decide whether strut-family default fills (e.g. zero node
+# radius) belong on the saved design.
+TPMS_LATTICE_TYPE_URIS: frozenset[str] = frozenset({
+    f"{_DYN_NS}GyroidLattice",
+    f"{_DYN_NS}SchwarzPLattice",
+    f"{_DYN_NS}BCCLattice",
+    f"{_DYN_NS}FCCLattice",
+})
+STRUT_LATTICE_TYPE_URIS: frozenset[str] = frozenset({
+    f"{_DYN_NS}SimpleCubicLattice",
+    f"{_DYN_NS}MonoclinicPLattice",
+    f"{_DYN_NS}MonoclinicCLattice",
+})
+
+
 # ----------------------------------------------------------------------
 # URI lookups via dyn:hasCodeName
 # ----------------------------------------------------------------------
@@ -366,8 +383,12 @@ def lattice_design_form_data(config, ontology_graph) -> dict[str, Any]:
         form["dyn:hasTPMSIsoOffset"] = float(config.thickness)
     elif config.topology_type in strut_topologies:
         form["dyn:hasStrutThicknessFraction"] = float(config.rod_thickness_fraction)
-        if config.node_radius_fraction > 0:
-            form["dyn:hasNodeRadiusFraction"] = float(config.node_radius_fraction)
+        # Node radius always emitted for strut topologies (default 0) —
+        # mirrors the rotation/translation always-emit policy so
+        # downstream consumers see an explicit value rather than an
+        # ambiguous absent triple.  NOT emitted for TPMS topologies,
+        # where the field is semantically inapplicable.
+        form["dyn:hasNodeRadiusFraction"] = float(config.node_radius_fraction)
         form["dyn:hasStrutRasterizer"] = str(
             rasterizer_to_uri(config.strut_rasterizer, ontology_graph)
         )

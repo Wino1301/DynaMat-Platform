@@ -58,7 +58,22 @@ dyn:LatticeDesignShape a sh:NodeShape ;
     ] ;
 
     # Optional fields — at most one each
-    sh:property [ sh:path dyn:hasMonoclinicAngle ;     sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [
+        sh:path dyn:hasMonoclinicAngle ;
+        sh:node dyn:QuantityValueShape ;
+        sh:maxCount 1 ;
+        # Monoclinic β is bounded in the open interval (0°, 180°).  0° is
+        # a degenerate cell; 90° is a non-monoclinic orthorhombic cell and
+        # is *allowed* (the monoclinic topology pattern with β=90° collapses
+        # to the orthorhombic version of itself, which is a valid limit).
+        # Nested constraint on the QV BNode's numericValue.
+        sh:property [
+            sh:path qudt:numericValue ;
+            sh:datatype xsd:double ;
+            sh:minExclusive 0.0 ;
+            sh:maxExclusive 180.0 ;
+        ] ;
+    ] ;
     sh:property [ sh:path dyn:hasOrientationH ;        sh:datatype xsd:integer ;        sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasOrientationK ;        sh:datatype xsd:integer ;        sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasOrientationL ;        sh:datatype xsd:integer ;        sh:maxCount 1 ; ] ;

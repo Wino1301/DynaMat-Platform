@@ -38,6 +38,7 @@ from rdflib import Graph
 
 from . import rdf_core
 from .lattice_writer_helpers import (
+    STRUT_LATTICE_TYPE_URIS,
     lattice_design_form_data,
     monolithic_design_form_data,
 )
@@ -276,6 +277,20 @@ class GeometryDesignWriter:
         ):
             if form_data.get(prop) in (None, ""):
                 form_data[prop] = default
+
+        # Strut-family default fill: hasNodeRadiusFraction lands with
+        # an explicit 0 when the topology is strut-based but the user
+        # did not touch the field (form-builder drops zero spinbox
+        # values from form_data).  *Not* emitted for TPMS topologies —
+        # node radius is semantically inapplicable to iso-surface
+        # patterns, and emitting "0" there would be misleading noise.
+        topology_uri = form_data.get(_DYN + "hasLatticeType")
+        if (
+            topology_uri
+            and str(topology_uri) in STRUT_LATTICE_TYPE_URIS
+            and form_data.get(_DYN + "hasNodeRadiusFraction") in (None, "")
+        ):
+            form_data[_DYN + "hasNodeRadiusFraction"] = 0.0
 
         return self._finalise_lattice_design(
             graph=graph, design_ref=design_ref,
