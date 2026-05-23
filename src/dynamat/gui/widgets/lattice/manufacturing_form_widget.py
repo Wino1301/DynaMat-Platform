@@ -88,20 +88,21 @@ try:
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
     from matplotlib.colors import ListedColormap
     from matplotlib.figure import Figure
+    from matplotlib.patches import Patch
     _MATPLOTLIB_AVAILABLE = True
 
     # Three-phase discrete colormap so void / phase1 / phase2 stand
     # apart in the preview. The default 'gray' cmap with vmin=0/vmax=2
     # mapped phase 1 to mid-gray and made cylinder-clipped slices
     # (mostly void) read as solid black. Using primary colors instead.
-    _PHASE_CMAP = ListedColormap([
-        "#101010",  # void  — near-black
-        "#6688cc",  # phase 1 — blue
-        "#cc6644",  # phase 2 — red
-    ])
+    _PHASE_COLORS = ("#101010", "#6688cc", "#cc6644")
+    _PHASE_LABELS = ("Void", "Phase 1", "Phase 2")
+    _PHASE_CMAP = ListedColormap(_PHASE_COLORS)
 except ImportError:
     _MATPLOTLIB_AVAILABLE = False
     _PHASE_CMAP = None
+    _PHASE_COLORS = ()
+    _PHASE_LABELS = ()
 
 from ....config import config as app_config
 from ....lattice_generation import ExportConfig, LatticeConfig
@@ -154,34 +155,52 @@ class _VoxelPreviewPanel(QWidget):
     """
     Right-side visualization pane for the manufacturing widget.
 
-    Renders four Z-slices (bottom / quarter / mid / top) of the final
-    specimen voxel grid via an embedded :class:`FigureCanvasQTAgg`. The
-    panel sits empty (placeholder label) until a generation run succeeds
-    and :meth:`update_from_npz` is called with the NPZ artifact path.
+    Hosts a :class:`QTabWidget` with two tabs, each backed by a
+    :class:`MatplotlibPlotWidget` (the platform's standard plot widget,
+    so the user gets the same matplotlib toolbar / save / settings UX
+    they see in every other analysis page):
+
+    - **Cross-sectional view (2×2):** four top-down Z-slices evenly
+      spaced along Z. X-Y plane.
+    - **Longitudinal view (2×1):** two cross-sections perpendicular to
+      the Y axis at the 25th and 75th percentile of ``ny``, showing
+      the X-Z plane. Lets the user see the vertical lattice structure
+      (struts through Z, ring features on the ends).
+
+    A shared phase legend (Void / Phase 1 / Phase 2) sits on each
+    figure so the colour mapping is unambiguous regardless of which
+    tab is active. The panel stays empty (placeholder text) until a
+    generation run succeeds and :meth:`update_from_npz` is called with
+    the NPZ artifact path.
 
     Notes
     -----
-    Mirrors the notebook's *Stage 4 — final specimen* panel. Intermediate
-    stages (bulk voxel grid → porosity injection → cylinder clip) are
-    not yet exposed because the worker only carries the final artifacts
-    in its ``succeeded`` payload; capturing intermediates needs writer-
-    side plumbing (planned follow-up). The NPZ is always written when
-    ``"npz"`` is in the export formats — if the user disables NPZ the
-    panel reports it and surfaces nothing.
+    Intermediate pipeline stages (bulk voxel grid → porosity injection
+    → cylinder clip) are not yet exposed because the worker only
+    carries the final artifacts in its ``succeeded`` payload; capturing
+    intermediates needs writer-side plumbing (planned follow-up). The
+    NPZ is always written when ``"npz"`` is in the export formats — if
+    the user disables NPZ the panel reports it and surfaces nothing.
     """
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        ontology_manager,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.logger = logging.getLogger(__name__)
-        self.figure: Figure | None = None
-        self.canvas: FigureCanvasQTAgg | None = None
+        self.ontology_manager = ontology_manager
+        self.tabs: QTabWidget | None = None
+        self.cross_plot = None  # MatplotlibPlotWidget
+        self.longitudinal_plot = None  # MatplotlibPlotWidget
         self.placeholder: QLabel | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
-        layout.addWidget(QLabel("Specimen Preview"))
+        layout.setSpacing(6)
 
         if not _MATPLOTLIB_AVAILABLE:
             self.placeholder = QLabel(
@@ -193,9 +212,37 @@ class _VoxelPreviewPanel(QWidget):
             layout.addWidget(self.placeholder, stretch=1)
             return
 
-        self.figure = Figure(figsize=(5, 4), tight_layout=True)
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        layout.addWidget(self.canvas, stretch=1)
+        # Reuse the platform's standard MatplotlibPlotWidget for each
+        # tab — it carries the navigation toolbar + plot-settings dialog
+        # the user already knows from the SHPB / calibration analysis
+        # surfaces, even though the content here is image-based rather
+        # than line-plot-based. We render imshow heatmaps directly onto
+        # each widget's ``.figure``.
+        from ..plotting import create_plot_widget
+
+        self.tabs = QTabWidget()
+        try:
+            self.cross_plot = create_plot_widget(
+                self.ontology_manager,
+                self.ontology_manager.qudt_manager,
+                show_toolbar=True,
+            )
+            self.longitudinal_plot = create_plot_widget(
+                self.ontology_manager,
+                self.ontology_manager.qudt_manager,
+                show_toolbar=True,
+            )
+        except Exception as exc:
+            self.logger.error("Failed to create plot widgets: %s", exc, exc_info=True)
+            err = QLabel(f"Plot widget creation failed:\n{exc}")
+            err.setStyleSheet("color: red; padding: 12px;")
+            err.setWordWrap(True)
+            layout.addWidget(err, stretch=1)
+            return
+
+        self.tabs.addTab(self.cross_plot, "Cross-sectional view")
+        self.tabs.addTab(self.longitudinal_plot, "Longitudinal view")
+        layout.addWidget(self.tabs, stretch=1)
 
         self.placeholder = QLabel(
             "Run a generation to render the final specimen.\n"
@@ -208,28 +255,29 @@ class _VoxelPreviewPanel(QWidget):
         self._draw_placeholder_axes()
 
     def _draw_placeholder_axes(self) -> None:
-        """Render an empty four-axes grid so the canvas isn't blank."""
-        if self.figure is None or self.canvas is None:
-            return
-        self.figure.clear()
-        ax = self.figure.add_subplot(1, 1, 1)
-        ax.text(0.5, 0.5, "(no data yet)", ha="center", va="center",
-                fontsize=10, color="gray")
-        ax.set_xticks([])
-        ax.set_yticks([])
-        for spine in ax.spines.values():
-            spine.set_visible(False)
-        self.canvas.draw_idle()
+        """Render empty axes on each tab's figure so they aren't blank."""
+        for plot in (self.cross_plot, self.longitudinal_plot):
+            if plot is None:
+                continue
+            fig = plot.figure
+            fig.clear()
+            ax = fig.add_subplot(1, 1, 1)
+            ax.text(0.5, 0.5, "(no data yet)", ha="center", va="center",
+                    fontsize=10, color="gray")
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for spine in ax.spines.values():
+                spine.set_visible(False)
+            plot.canvas.draw_idle()
 
     def update_from_npz(self, npz_path: Path) -> None:
-        """Load *npz_path* and render four Z-slices.
+        """Load *npz_path* and render both tabs' figures.
 
-        Picks slice indices at bottom, quarter, mid, top to mirror the
-        notebook's *Stage 4 — final specimen* panel. Silently bails (with
-        a status update) when matplotlib is unavailable or the file does
-        not exist.
+        Silently bails (with a status update) when matplotlib is
+        unavailable or the file does not exist.
         """
-        if not _MATPLOTLIB_AVAILABLE or self.figure is None or self.canvas is None:
+        if (not _MATPLOTLIB_AVAILABLE
+                or self.cross_plot is None or self.longitudinal_plot is None):
             return
         try:
             from ....lattice_generation import load_voxels
@@ -248,20 +296,45 @@ class _VoxelPreviewPanel(QWidget):
             return
 
         phases = result.phases
-        nz = phases.shape[2]
-        # Robust slice spread via linspace — handles tiny nz (no all-
-        # zero clamps to the first plane) and large nz (even spacing).
-        # 4 evenly-spaced indices including endpoints when nz >= 4;
-        # gracefully collapses to fewer distinct planes for very small
-        # grids.
-        slice_indices = list(dict.fromkeys(
+        nx, ny, nz = phases.shape
+
+        self._render_cross_section(phases, nz, Path(npz_path).stem)
+        self._render_longitudinal(phases, ny)
+        self.cross_plot.canvas.draw_idle()
+        self.longitudinal_plot.canvas.draw_idle()
+
+        if self.placeholder is not None:
+            total = phases.size
+            void_count = int((phases == 0).sum())
+            p1_count = int((phases == 1).sum())
+            p2_count = int((phases == 2).sum())
+            self.placeholder.setText(
+                f"{Path(npz_path).name}  "
+                f"{nx}×{ny}×{nz} voxels  |  "
+                f"void {void_count/total:.0%}  "
+                f"p1 {p1_count/total:.0%}  "
+                f"p2 {p2_count/total:.0%}"
+            )
+
+    def _render_cross_section(self, phases, nz: int, title: str) -> None:
+        """Render the 2×2 Z-slice grid (cross-sectional view) with phase legend."""
+        # 4 evenly-spaced Z indices including endpoints; dedupe so
+        # tiny grids collapse gracefully without raising on duplicates.
+        z_indices = list(dict.fromkeys(
             int(round(i)) for i in np.linspace(0, max(nz - 1, 0), 4)
         ))
-        labels = ["Bottom", "Lower-Mid", "Upper-Mid", "Top"][:len(slice_indices)]
+        # Pad with -1 sentinels so we always have 4 slots for the 2×2.
+        while len(z_indices) < 4:
+            z_indices.append(-1)
+        labels = ["Bottom", "Lower-Mid", "Upper-Mid", "Top"]
 
-        self.figure.clear()
-        axes = self.figure.subplots(1, len(slice_indices), squeeze=False)
-        for ax, zi, label in zip(axes[0], slice_indices, labels):
+        fig = self.cross_plot.figure
+        fig.clear()
+        axes = fig.subplots(2, 2)
+        for ax, zi, label in zip(axes.flat, z_indices, labels):
+            if zi < 0:
+                ax.set_visible(False)
+                continue
             ax.imshow(
                 phases[:, :, zi].T,
                 cmap=_PHASE_CMAP,
@@ -273,21 +346,64 @@ class _VoxelPreviewPanel(QWidget):
             ax.set_xticks([])
             ax.set_yticks([])
 
-        self.figure.suptitle(Path(npz_path).stem, fontsize=10)
-        self.canvas.draw_idle()
+        fig.suptitle(title, fontsize=10)
+        legend_handles = [
+            Patch(facecolor=c, edgecolor="black", linewidth=0.4, label=lab)
+            for c, lab in zip(_PHASE_COLORS, _PHASE_LABELS)
+        ]
+        fig.legend(
+            handles=legend_handles,
+            loc="lower center",
+            ncol=3,
+            frameon=False,
+            fontsize=9,
+            bbox_to_anchor=(0.5, -0.02),
+        )
 
-        if self.placeholder is not None:
-            void_count = int((phases == 0).sum())
-            p1_count = int((phases == 1).sum())
-            p2_count = int((phases == 2).sum())
-            total = phases.size
-            self.placeholder.setText(
-                f"{Path(npz_path).name}  "
-                f"{phases.shape[0]}×{phases.shape[1]}×{phases.shape[2]} voxels  |  "
-                f"void {void_count/total:.0%}  "
-                f"p1 {p1_count/total:.0%}  "
-                f"p2 {p2_count/total:.0%}"
+    def _render_longitudinal(self, phases, ny: int) -> None:
+        """Render the 2×1 Y-slice longitudinal view at y = 25% and 75% of ``ny``.
+
+        Each panel is a slice perpendicular to Y, showing the X–Z plane
+        with X horizontal and Z vertical. Lets the user inspect the
+        vertical strut structure and ring features.
+        """
+        y_indices = (
+            max(0, int(round(0.25 * (ny - 1)))),
+            max(0, int(round(0.75 * (ny - 1)))),
+        )
+        labels = ("Y 25%", "Y 75%")
+
+        fig = self.longitudinal_plot.figure
+        fig.clear()
+        axes = fig.subplots(1, 2, squeeze=False)
+        for ax, yi, label in zip(axes[0], y_indices, labels):
+            # phases[x, y, z] sliced at fixed y → 2-D array indexed
+            # (x, z). Transpose so X reads horizontally and Z
+            # vertically; origin="lower" keeps Z=0 at the bottom edge.
+            ax.imshow(
+                phases[:, yi, :].T,
+                cmap=_PHASE_CMAP,
+                vmin=0, vmax=2,
+                origin="lower",
+                interpolation="nearest",
+                aspect="auto",
             )
+            ax.set_title(f"{label}  Y={yi}", fontsize=9)
+            ax.set_xticks([])
+            ax.set_yticks([])
+
+        legend_handles = [
+            Patch(facecolor=c, edgecolor="black", linewidth=0.4, label=lab)
+            for c, lab in zip(_PHASE_COLORS, _PHASE_LABELS)
+        ]
+        fig.legend(
+            handles=legend_handles,
+            loc="lower center",
+            ncol=3,
+            frameon=False,
+            fontsize=9,
+            bbox_to_anchor=(0.5, -0.02),
+        )
 
     def reset(self) -> None:
         """Restore the empty placeholder state."""
@@ -405,7 +521,7 @@ class _ManufacturingSubForm(QWidget):
         # Horizontal splitter: form on the left, voxel preview on the right.
         # Mirrors the LatticeDesignFormWidget layout so the manufacturing
         # surface feels consistent. Right pane is collapsible by drag.
-        self.preview_panel = _VoxelPreviewPanel(self)
+        self.preview_panel = _VoxelPreviewPanel(self.ontology_manager, self)
         self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.content_splitter.addWidget(scroll)
         self.content_splitter.addWidget(self.preview_panel)
