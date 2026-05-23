@@ -171,9 +171,21 @@ class GeometryDesignWriter:
         ))
 
         form = lattice_design_form_data(config, self.ontology.graph)
+        for prop, value in form.items():
+            rdf_core.add_value_to_graph(
+                graph, design_ref, prop, value,
+                self.ontology.graph, self.ns_manager,
+            )
+        if (
+            "https://dynamat.utep.edu/ontology#hasPhaseDescription"
+            not in form
+        ):
+            rdf_core.add_value_to_graph(
+                graph, design_ref, "dyn:hasPhaseDescription",
+                str(phase_description_ref), self.ontology.graph, self.ns_manager,
+            )
         return self._finalise_lattice_design(
-            graph=graph, design_ref=design_ref, phase_description_ref=phase_description_ref,
-            form_data=form, name=name, output_dir=output_dir,
+            graph=graph, name=name, output_dir=output_dir,
             skip_validation=skip_validation,
         )
 
@@ -225,6 +237,51 @@ class GeometryDesignWriter:
         Path
             Path to the written ttl file.
         """
+        graph = self.build_lattice_design_graph_from_form_data(
+            form_data=form_data,
+            name=name,
+            phase_description_uri=phase_description_uri,
+        )
+        return self._finalise_lattice_design(
+            graph=graph, name=name, output_dir=output_dir,
+            skip_validation=skip_validation,
+        )
+
+    def build_lattice_design_graph_from_form_data(
+        self,
+        *,
+        form_data: dict,
+        name: str,
+        phase_description_uri: str | None,
+    ) -> Graph:
+        """
+        Build (don't write) the in-memory graph for a lattice design from form data.
+
+        Same triple-construction logic as
+        :meth:`write_lattice_design_from_form_data`, minus SHACL
+        validation and on-disk serialisation. Used by the GUI preview
+        path so a partially-filled form can be rendered to Turtle
+        without persisting or requiring a valid PhaseDescription.
+
+        Parameters
+        ----------
+        form_data : dict
+            See :meth:`write_lattice_design_from_form_data`.
+        name : str
+            Filename stem / design URI local-name. Required even for
+            preview so the rendered TTL carries a stable subject URI.
+        phase_description_uri : str or None
+            PhaseDescription link. When ``None`` or empty the link
+            triple is omitted (preview-friendly); the write path always
+            passes a non-empty URI because :class:`LatticeDesignFormWidget`
+            blocks save without one.
+
+        Returns
+        -------
+        rdflib.Graph
+            Graph containing the LatticeDesign individual and its
+            property triples.
+        """
         graph = Graph()
         rdf_core.setup_namespaces(graph, self.ns_manager)
 
@@ -235,38 +292,54 @@ class GeometryDesignWriter:
             rdf_core.resolve_uri("dyn:LatticeDesign", self.ns_manager),
         ))
 
-        # Stamp the explicit PhaseDescription link first so it survives
-        # any form_data value at the same key — the dropdown URI is
-        # authoritative.
+        form_data = self._prepare_lattice_form_data(form_data, phase_description_uri)
+        for prop, value in form_data.items():
+            rdf_core.add_value_to_graph(
+                graph, design_ref, prop, value,
+                self.ontology.graph, self.ns_manager,
+            )
+        return graph
+
+    @staticmethod
+    def _prepare_lattice_form_data(
+        form_data: dict, phase_description_uri: str | None,
+    ) -> dict:
+        """
+        Apply the GUI-form fixups for a lattice design.
+
+        Centralises the four normalisation passes that the lattice
+        write path applies to a raw OntologyFormBuilder dict:
+
+        1. Stamp the authoritative PhaseDescription URI (overwriting
+           any value present in the form). Skipped when *phase_description_uri*
+           is empty so the preview path can render a partial design.
+        2. Drop the denormalised phase fields that the
+           ``gui:design_c005`` populate constraint surfaces read-only
+           in the form. Same rationale as the original write path:
+           LatticeDesign is design intent, not a realisation, so the
+           catalog PhaseDescription is the single source of truth.
+        3. Fill explicit zero defaults for rotation (hkl) and
+           translation (origin offset frac) when the form-builder
+           dropped zero-valued spinbox widgets — downstream consumers
+           need explicit defaults rather than ambiguous absent triples.
+        4. Strut-family node radius default: emit
+           ``hasNodeRadiusFraction = 0.0`` for strut topologies when
+           the user did not touch the field. Not emitted for TPMS
+           topologies (the property is semantically inapplicable to
+           iso-surface patterns).
+        """
         form_data = dict(form_data)
         _DYN = "https://dynamat.utep.edu/ontology#"
-        form_data[_DYN + "hasPhaseDescription"] = phase_description_uri
 
-        # Drop the denormalised phase fields that the
-        # ``gui:design_c005`` populate constraint puts into the form
-        # for read-only display. They are *purely* visual confirmation
-        # for the user — the same information is reachable on read via
-        # ``dyn:hasPhaseDescription/dyn:hasPhase1Material`` (etc.). The
-        # LatticeDesign represents design intent and never carries a
-        # realised value that diverges from the catalog, so storing
-        # them here would only invite future drift if the catalog
-        # PhaseDescription is edited. (The Specimen-side composite path
-        # still denormalises, deliberately — that's a separate
-        # architectural call documented on gui:specimen_c003.)
+        if phase_description_uri:
+            form_data[_DYN + "hasPhaseDescription"] = phase_description_uri
+
         for redundant in (
             "hasPhase1Material", "hasPhase2Material",
             "hasPhase1VolumeFraction", "hasPhase2VolumeFraction",
         ):
             form_data.pop(_DYN + redundant, None)
 
-        # Lattice rotation / translation are *always* emitted, even at
-        # zero. Downstream consumers (FEA writer, manufacturing writer,
-        # notebook reloads) need explicit defaults rather than absent
-        # triples — a missing hasOrientationH is ambiguous (no rotation
-        # specified vs "not applicable to this topology"), but an
-        # explicit 0 is unambiguous. Fill any missing keys here so the
-        # writer emits them regardless of whether the form-builder
-        # dropped zero-valued widgets.
         for prop, default in (
             (_DYN + "hasOrientationH", 0),
             (_DYN + "hasOrientationK", 0),
@@ -278,12 +351,6 @@ class GeometryDesignWriter:
             if form_data.get(prop) in (None, ""):
                 form_data[prop] = default
 
-        # Strut-family default fill: hasNodeRadiusFraction lands with
-        # an explicit 0 when the topology is strut-based but the user
-        # did not touch the field (form-builder drops zero spinbox
-        # values from form_data).  *Not* emitted for TPMS topologies —
-        # node radius is semantically inapplicable to iso-surface
-        # patterns, and emitting "0" there would be misleading noise.
         topology_uri = form_data.get(_DYN + "hasLatticeType")
         if (
             topology_uri
@@ -292,44 +359,23 @@ class GeometryDesignWriter:
         ):
             form_data[_DYN + "hasNodeRadiusFraction"] = 0.0
 
-        return self._finalise_lattice_design(
-            graph=graph, design_ref=design_ref,
-            form_data=form_data, name=name, output_dir=output_dir,
-            skip_validation=skip_validation,
-        )
+        return form_data
 
     def _finalise_lattice_design(
-        self, *, graph, design_ref, form_data, name, output_dir,
-        phase_description_ref=None,
+        self, *, graph, name, output_dir,
         skip_validation: bool = False,
     ) -> Path:
         """
         Shared tail of the two lattice-design write entry points.
 
-        Adds the design properties to the graph (including any
-        ``dyn:hasPhaseDescription`` link in *form_data*) and saves.
-        When the LatticeConfig-driven entry created an inline
-        PhaseDescription, *phase_description_ref* is passed and stamped
-        as the link target; the form-data entry, when supplied, takes
-        precedence and references an existing catalog individual
-        instead.
+        Runs SHACL validation against the prepared graph and serialises
+        it to ``{output_dir}/{name}.ttl``. The caller is responsible
+        for adding every design triple to *graph* before invoking — the
+        config-driven path stamps an inline-minted PhaseDescription
+        reference, while the form-data path stamps a catalog-existing
+        PhaseDescription URI inside
+        :meth:`build_lattice_design_graph_from_form_data`.
         """
-        for prop, value in form_data.items():
-            rdf_core.add_value_to_graph(
-                graph, design_ref, prop, value,
-                self.ontology.graph, self.ns_manager,
-            )
-
-        if (
-            phase_description_ref is not None
-            and "https://dynamat.utep.edu/ontology#hasPhaseDescription"
-            not in form_data
-        ):
-            rdf_core.add_value_to_graph(
-                graph, design_ref, "dyn:hasPhaseDescription",
-                str(phase_description_ref), self.ontology.graph, self.ns_manager,
-            )
-
         _raise_on_blocking(
             rdf_core.validate_graph(
                 graph, self.ontology, skip_validation=skip_validation,
@@ -381,24 +427,9 @@ class GeometryDesignWriter:
         Path
             Path to the written ttl file.
         """
-        graph = Graph()
-        rdf_core.setup_namespaces(graph, self.ns_manager)
-
-        design_ref = rdf_core.create_instance_uri(name, self.ns_manager)
-        graph.add((
-            design_ref,
-            rdf_core.resolve_uri("rdf:type", self.ns_manager),
-            rdf_core.resolve_uri("dyn:MonolithicDesign", self.ns_manager),
-        ))
-
-        form = monolithic_design_form_data(material_uri)
-        if extra_metadata:
-            form.update(extra_metadata)
-        for prop, value in form.items():
-            rdf_core.add_value_to_graph(
-                graph, design_ref, prop, value,
-                self.ontology.graph, self.ns_manager,
-            )
+        graph = self.build_monolithic_design_graph(
+            name=name, material_uri=material_uri, extra_metadata=extra_metadata,
+        )
 
         _raise_on_blocking(
             rdf_core.validate_graph(
@@ -413,3 +444,60 @@ class GeometryDesignWriter:
         rdf_core.save_graph(graph, output_path)
         logger.info("Wrote MonolithicDesign to %s", output_path)
         return output_path
+
+    def build_monolithic_design_graph(
+        self,
+        *,
+        name: str,
+        material_uri: str | None,
+        extra_metadata: dict | None = None,
+    ) -> Graph:
+        """
+        Build (don't write) the in-memory graph for a monolithic design.
+
+        Same triple-construction logic as
+        :meth:`write_monolithic_design`, minus SHACL validation and
+        on-disk serialisation. Used by the GUI preview path so a
+        partially-filled form can be rendered to Turtle without
+        persisting or requiring a selected material.
+
+        Parameters
+        ----------
+        name : str
+            Filename stem / design URI local-name.
+        material_uri : str or None
+            Material URI. When ``None`` or empty the
+            ``dyn:hasDesignMaterial`` triple is omitted (preview-friendly);
+            the write path always passes a non-empty URI because
+            :class:`LatticeDesignFormWidget` blocks save without one.
+        extra_metadata : dict, optional
+            Additional ``{property_uri: value}`` triples to stamp on
+            the design (typically the creation-provenance trio).
+
+        Returns
+        -------
+        rdflib.Graph
+            Graph containing the MonolithicDesign individual and its
+            property triples.
+        """
+        graph = Graph()
+        rdf_core.setup_namespaces(graph, self.ns_manager)
+
+        design_ref = rdf_core.create_instance_uri(name, self.ns_manager)
+        graph.add((
+            design_ref,
+            rdf_core.resolve_uri("rdf:type", self.ns_manager),
+            rdf_core.resolve_uri("dyn:MonolithicDesign", self.ns_manager),
+        ))
+
+        form: dict = {}
+        if material_uri:
+            form.update(monolithic_design_form_data(material_uri))
+        if extra_metadata:
+            form.update(extra_metadata)
+        for prop, value in form.items():
+            rdf_core.add_value_to_graph(
+                graph, design_ref, prop, value,
+                self.ontology.graph, self.ns_manager,
+            )
+        return graph

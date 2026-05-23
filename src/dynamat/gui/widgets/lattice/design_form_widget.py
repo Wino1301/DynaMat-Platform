@@ -22,7 +22,11 @@ on blocking violations.
 
 The widget composes a :class:`QTabWidget` with one tab per design class
 (Lattice / Monolithic) so the user picks the family by selecting the tab
-rather than via a combo box. Each tab is a self-contained sub-form.
+rather than via a combo box. Each tab is a self-contained sub-form. The
+tabs sit inside a horizontal :class:`QSplitter` whose right pane shows
+a live TTL preview rendered via the writer's ``build_*_graph`` methods —
+clicking "Preview TTL" (Ctrl+P) renders whichever tab is active without
+persisting or running SHACL, so partial designs surface as-is.
 
 Ontology Terms
 --------------
@@ -58,7 +62,7 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QAction
+from PyQt6.QtGui import QAction, QFont
 from PyQt6.QtWidgets import (
     QFormLayout,
     QFrame,
@@ -67,7 +71,9 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QScrollArea,
+    QSplitter,
     QTabWidget,
     QToolBar,
     QVBoxLayout,
@@ -247,6 +253,8 @@ class LatticeDesignFormWidget(QWidget):
         self.monolithic_form: _DesignSubForm | None = None
         self.tabs: QTabWidget | None = None
         self.status_label: QLabel | None = None
+        self.content_splitter: QSplitter | None = None
+        self.preview_edit: QPlainTextEdit | None = None
 
         self._build_ui()
         self.logger.info("LatticeDesignFormWidget initialized")
@@ -262,6 +270,12 @@ class LatticeDesignFormWidget(QWidget):
 
         self._build_toolbar(layout)
 
+        # Tabs on the left, TTL preview pane on the right inside a
+        # collapsible horizontal splitter — same shape as
+        # IndividualManager so the preview surfaces feel uniform across
+        # the catalog editor and the design editor.
+        self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
+
         self.tabs = QTabWidget()
         self.lattice_form = _DesignSubForm(
             class_uri=_LATTICE_DESIGN_CLASS_URI,
@@ -275,9 +289,38 @@ class LatticeDesignFormWidget(QWidget):
         )
         self.tabs.addTab(self.lattice_form, "Lattice Design")
         self.tabs.addTab(self.monolithic_form, "Monolithic Design")
-        layout.addWidget(self.tabs, stretch=1)
+        self.content_splitter.addWidget(self.tabs)
+
+        self.content_splitter.addWidget(self._build_preview_pane())
+
+        # Preview pane visible at launch with a 60/40 form/preview
+        # split. Left side (form) cannot be collapsed; right side
+        # (preview) is collapsible by drag.
+        self.content_splitter.setSizes([600, 400])
+        self.content_splitter.setCollapsible(0, False)
+        self.content_splitter.setCollapsible(1, True)
+        layout.addWidget(self.content_splitter, stretch=1)
 
         self._build_status_bar(layout)
+
+    def _build_preview_pane(self) -> QFrame:
+        """Build the right-side TTL preview frame (label + read-only editor)."""
+        frame = QFrame()
+        pv_layout = QVBoxLayout(frame)
+        pv_layout.setContentsMargins(8, 8, 8, 8)
+        pv_layout.addWidget(QLabel("TTL Preview"))
+
+        self.preview_edit = QPlainTextEdit()
+        self.preview_edit.setReadOnly(True)
+        mono = QFont("Consolas")
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        self.preview_edit.setFont(mono)
+        self.preview_edit.setPlaceholderText(
+            "Click 'Preview TTL' on the toolbar to render the current form "
+            "state. No validation is run — partial forms render as-is."
+        )
+        pv_layout.addWidget(self.preview_edit)
+        return frame
 
     def _build_toolbar(self, parent_layout: QVBoxLayout) -> None:
         toolbar = QToolBar()
@@ -289,6 +332,11 @@ class LatticeDesignFormWidget(QWidget):
         toolbar.addAction(new_action)
 
         toolbar.addSeparator()
+
+        preview_action = QAction("Preview TTL", self)
+        preview_action.setShortcut("Ctrl+P")
+        preview_action.triggered.connect(self._on_preview)
+        toolbar.addAction(preview_action)
 
         save_action = QAction("Save", self)
         save_action.setShortcut("Ctrl+S")
@@ -322,6 +370,85 @@ class LatticeDesignFormWidget(QWidget):
         self._active_form().clear()
         if self.status_label is not None:
             self.status_label.setText("New design")
+        if self.preview_edit is not None:
+            self.preview_edit.clear()
+
+    def _on_preview(self) -> None:
+        """Render the active tab's current form state as TTL in the right pane.
+
+        Builds a candidate graph via the writer's ``build_*_graph``
+        methods so the preview matches what would be written. **No SHACL
+        validation** is run — the user can preview a partially-filled
+        form to inspect serialisation. A blank design name is the only
+        hard gate (the design URI requires it).
+        """
+        if self.preview_edit is None:
+            return
+        try:
+            sub = self._active_form()
+            name = sub.get_design_name() or "UnnamedDesign"
+            form_data = sub.get_form_data()
+            metadata = self._build_creation_metadata_silent()
+
+            if sub is self.lattice_form:
+                pd_uri = form_data.get(
+                    "https://dynamat.utep.edu/ontology#hasPhaseDescription"
+                )
+                merged = dict(form_data)
+                if metadata:
+                    merged.update(metadata)
+                graph = self.writer.build_lattice_design_graph_from_form_data(
+                    form_data=merged,
+                    name=name,
+                    phase_description_uri=str(pd_uri) if pd_uri else None,
+                )
+            else:
+                material_uri = form_data.get(
+                    "https://dynamat.utep.edu/ontology#hasDesignMaterial"
+                )
+                graph = self.writer.build_monolithic_design_graph(
+                    name=name,
+                    material_uri=str(material_uri) if material_uri else None,
+                    extra_metadata=metadata,
+                )
+
+            ttl = graph.serialize(format="turtle")
+            self.preview_edit.setPlainText(ttl)
+
+            # Un-collapse the preview pane if the user had hidden it.
+            if self.content_splitter is not None:
+                sizes = self.content_splitter.sizes()
+                if sizes[-1] == 0:
+                    total = sum(sizes) or self.content_splitter.width()
+                    self.content_splitter.setSizes([total * 3 // 5, total * 2 // 5])
+
+            if self.status_label is not None:
+                self.status_label.setText(f"Preview rendered: {name}")
+        except Exception as exc:
+            self.logger.error("Preview failed: %s", exc, exc_info=True)
+            QMessageBox.critical(self, "Preview Failed", str(exc))
+            if self.status_label is not None:
+                self.status_label.setText(f"Preview failed: {exc}")
+
+    def _build_creation_metadata_silent(self) -> dict[str, str] | None:
+        """Same shape as :meth:`_build_creation_metadata` but never prompts.
+
+        Returns ``None`` when no user is selected so the preview path
+        can render the design without a popup; the save path still
+        guards on a real user via :meth:`_build_creation_metadata`.
+        """
+        from datetime import datetime
+
+        current_user = None
+        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
+            current_user = self.main_window.get_current_user()
+        if not current_user:
+            return None
+        return {
+            "dyn:hasCreatedBy": str(current_user),
+            "dyn:hasCreatedDate": datetime.now().isoformat(),
+            "dyn:hasAppVersion": app_config.VERSION,
+        }
 
     def _on_save(self) -> None:
         """Validate inputs, then route through the GeometryDesignWriter."""
