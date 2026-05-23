@@ -128,7 +128,7 @@ dyn:MonolithicDesignShape a sh:NodeShape ;
 
 dyn:PhaseDescriptionShape a sh:NodeShape ;
     sh:targetClass dyn:PhaseDescription ;
-    rdfs:comment "Validates a PhaseDescription — both phase materials required and must differ. Volume fractions are optional (mandatory for composite specimens via specimen-side semantics; emergent for lattice designs)." ;
+    rdfs:comment "Validates a PhaseDescription — both phase materials required and must differ. Volume fractions are optional (mandatory for composite specimens via specimen-side semantics; emergent for lattice designs) but must be **co-populated**: either both set (composite) or both absent (lattice); declaring only one is an authoring slip. When both are present they must sum to 1.0 within ±0.01 (catches bookkeeping errors like 0.5/0.1 that would describe an incomplete material)." ;
 
     sh:property [
         sh:path dyn:hasPhase1Material ;
@@ -169,6 +169,63 @@ dyn:PhaseDescriptionShape a sh:NodeShape ;
             SELECT ?this WHERE {
                 ?this dyn:hasPhase1Material ?m .
                 ?this dyn:hasPhase2Material ?m .
+            }
+        """ ;
+    ] ;
+
+    # Volume-fraction sum constraint — when both fractions are present
+    # they must sum to 1.0 within ±0.01.  Tolerance chosen so 33/66
+    # hand-rounded thirds (sum 0.99) pass while genuine bookkeeping
+    # errors like 0.5/0.1 (sum 0.6) are caught.  Lattice designs with
+    # only one phase populated are unaffected — the WHERE clause
+    # requires both triples to be present so no row binds for those.
+    #
+    # Filter threshold is 0.011 rather than 0.01: the +0.001 absorbs
+    # the FP carry from xsd:double arithmetic.  Concretely 0.33 + 0.66
+    # evaluates to a value whose distance from 1.0 is 0.0100000000…009
+    # rather than exactly 0.01, so a strict >= 0.01 filter would
+    # silently flag the fixture pair.  0.011 keeps the spirit of
+    # "within ±0.01" while staying FP-safe.
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "PhaseDescription: hasPhase1VolumeFraction + hasPhase2VolumeFraction must sum to 1.0 (within ±0.01)" ;
+        sh:prefixes [
+            sh:declare [ sh:prefix "dyn" ; sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this dyn:hasPhase1VolumeFraction ?p1 .
+                ?this dyn:hasPhase2VolumeFraction ?p2 .
+                BIND((?p1 + ?p2) AS ?sum)
+                FILTER(ABS(?sum - 1.0) > 0.011)
+            }
+        """ ;
+    ] ;
+
+    # Volume-fraction co-population — exactly-one is a violation.
+    # The sum-to-1.0 constraint above only fires when both are bound,
+    # so a partial-fraction PhaseDescription (Phase 1 = 1.0, Phase 2
+    # material set without a fraction) would otherwise slip through
+    # and persist as an asymmetric description.  This constraint
+    # treats fractions as a paired field: composites set both,
+    # lattices set neither (fractions are emergent from topology),
+    # and any single-fraction shape is an authoring slip.
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "PhaseDescription: hasPhase1VolumeFraction and hasPhase2VolumeFraction must be co-populated — set both (composite) or neither (lattice). Asymmetric population is invalid." ;
+        sh:prefixes [
+            sh:declare [ sh:prefix "dyn" ; sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ]
+        ] ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this a dyn:PhaseDescription .
+                {
+                    ?this dyn:hasPhase1VolumeFraction ?f .
+                    FILTER NOT EXISTS { ?this dyn:hasPhase2VolumeFraction ?other }
+                } UNION {
+                    ?this dyn:hasPhase2VolumeFraction ?f .
+                    FILTER NOT EXISTS { ?this dyn:hasPhase1VolumeFraction ?other }
+                }
             }
         """ ;
     ] .

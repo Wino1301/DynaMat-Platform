@@ -337,26 +337,12 @@ dyn:CharGroup_Placeholder rdf:type owl:NamedIndividual, dyn:CharacterizationGrou
     dyn:hasDescription "Placeholder for testing dropdown - replace with actual groups later"@en .
 
 #################################################################
-#    Phase Descriptions (renamed from CompositePhase* 2026-05-22)
+#    Phase Descriptions
 #################################################################
-
-dyn:PhaseDescription_SS316_33_A356_66 rdf:type owl:NamedIndividual, dyn:PhaseDescription ;
-    rdfs:label "SS316 (33%) / A356 (66%)"@en ;
-    dyn:hasName "SS316 / A356 (33/66)"@en ;
-    dyn:hasDescription "Two-phase material binding — 33% SS316 (phase 1 / matrix in composite use) with 66% A356 (phase 2 / reinforcement in composite use)."@en ;
-    dyn:hasPhase1Material dyn:SS316 ;
-    dyn:hasPhase2Material dyn:A356 ;
-    dyn:hasPhase1VolumeFraction "0.33"^^xsd:double ;
-    dyn:hasPhase2VolumeFraction "0.66"^^xsd:double .
-
-dyn:PhaseDescription_SS316_66_A356_33 rdf:type owl:NamedIndividual, dyn:PhaseDescription ;
-    rdfs:label "SS316 (66%) / A356 (33%)"@en ;
-    dyn:hasName "SS316 / A356 (66/33)"@en ;
-    dyn:hasDescription "Two-phase material binding — 66% SS316 (phase 1 / matrix in composite use) with 33% A356 (phase 2 / reinforcement in composite use)."@en ;
-    dyn:hasPhase1Material dyn:SS316 ;
-    dyn:hasPhase2Material dyn:A356 ;
-    dyn:hasPhase1VolumeFraction "0.66"^^xsd:double ;
-    dyn:hasPhase2VolumeFraction "0.33"^^xsd:double .
+# Migrated to USER_INDIVIDUALS_DIR/phase_description_individuals.ttl
+# on 2026-05-23 alongside the catalog-editor opt-in.  dyn:hasName and
+# dyn:hasDescription were dropped (rdfs:label carries the display
+# string; the form-builder no longer reads either field).
 
 #################################################################
 #    EXAMPLE SPECIMEN INSTANCE (COMMENTED FOR REFERENCE)

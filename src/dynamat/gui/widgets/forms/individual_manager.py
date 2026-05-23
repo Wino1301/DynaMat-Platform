@@ -959,6 +959,40 @@ class IndividualManagerWidget(QWidget):
         else:
             return class_uri
 
+    def _material_code_for_uri(self, material_uri: str) -> str | None:
+        """Look up ``dyn:hasMaterialCode`` for a Material individual.
+
+        Used by the PhaseDescription URI generator (Strategy 2C) to
+        compose deterministic class-prefixed URIs from the selected
+        phase materials.  Returns the lang-stripped code on hit, the
+        Material's URI local-name as a fallback when the lookup misses
+        (every shipped Material has a code, but the fallback keeps the
+        URI generator robust against partially-annotated test data),
+        or ``None`` when the input does not resolve to anything in the
+        ontology graph.
+        """
+        if not material_uri or not self.ontology_manager:
+            return None
+        try:
+            DYN = "https://dynamat.utep.edu/ontology#"
+            subj = URIRef(material_uri)
+            code = self.ontology_manager.graph.value(
+                subj, URIRef(f"{DYN}hasMaterialCode")
+            )
+            if code is not None:
+                return str(code)
+            # Fallback: URI local-name (every Material gets a code in
+            # practice, but unannotated test individuals should still
+            # produce a usable URI rather than abort the save).
+            if "#" in material_uri:
+                return material_uri.split("#")[-1]
+            return material_uri.split("/")[-1] or None
+        except Exception as exc:
+            self.logger.warning(
+                f"Failed to resolve hasMaterialCode for {material_uri}: {exc}"
+            )
+            return None
+
     def new_individual(self):
         """Clear form for new individual"""
         if not self.current_form_widget:
@@ -1333,7 +1367,9 @@ class IndividualManagerWidget(QWidget):
            classes without per-class code.
         1. dyn:hasName from form_data.
         2. Class-specific patterns (User: hasFirstName+hasLastName;
-           Material: hasMaterialCode).
+           Material: hasMaterialCode; PhaseDescription: composed from
+           the two phase materials' hasMaterialCode + volume-fraction
+           percentages, e.g. ``dyn:PhaseDescription_SS316_33_A356_66``).
         3. rdfs:label in form_data (legacy — the metadata-band path in
            Strategy 0 makes this rarely reachable, but harmless to keep
            for programmatic callers).
@@ -1389,6 +1425,41 @@ class IndividualManagerWidget(QWidget):
                 if key in form_data and form_data[key]:
                     code = str(form_data[key]).replace(" ", "_")
                     return f"dyn:{code}"
+
+        elif class_name == "PhaseDescription":
+            # Compose URI from the two phase materials' hasMaterialCode +
+            # volume-fraction percentages so new PhaseDescriptions match
+            # the existing fixture convention
+            # (dyn:PhaseDescription_SS316_33_A356_66).  Falls through to
+            # Strategy 3 (rdfs:label) if any of the four fields is missing
+            # or a material lookup fails — gives the user a sensible
+            # escape hatch.
+            DYN = "https://dynamat.utep.edu/ontology#"
+
+            def _kv(local: str):
+                return form_data.get(
+                    f"dyn:{local}", form_data.get(f"{DYN}{local}")
+                )
+
+            p1_mat = _kv("hasPhase1Material")
+            p2_mat = _kv("hasPhase2Material")
+            p1_frac = _kv("hasPhase1VolumeFraction")
+            p2_frac = _kv("hasPhase2VolumeFraction")
+
+            if p1_mat and p2_mat and p1_frac is not None and p2_frac is not None:
+                p1_code = self._material_code_for_uri(str(p1_mat))
+                p2_code = self._material_code_for_uri(str(p2_mat))
+                if p1_code and p2_code:
+                    try:
+                        p1_pct = int(round(float(p1_frac) * 100))
+                        p2_pct = int(round(float(p2_frac) * 100))
+                    except (TypeError, ValueError):
+                        p1_pct = p2_pct = None
+                    if p1_pct is not None and p2_pct is not None:
+                        return (
+                            f"dyn:PhaseDescription_"
+                            f"{p1_code}_{p1_pct}_{p2_code}_{p2_pct}"
+                        )
 
         # Strategy 3: Use rdfs:label
         label_keys = ["rdfs:label", "http://www.w3.org/2000/01/rdf-schema#label"]

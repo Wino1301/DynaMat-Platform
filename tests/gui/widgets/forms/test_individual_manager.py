@@ -17,6 +17,9 @@ exercise:
   Pass A + data-shape Pass B) and
   :meth:`_collect_missing_source_fields` post-strip validator —
   added 2026-05-23 to fix a save-blocked-on-untouched-row regression.
+- URI Strategy 2C (PhaseDescription): composes
+  ``dyn:PhaseDescription_{P1code}_{p1%}_{P2code}_{p2%}`` from the
+  two phase materials' ``hasMaterialCode`` + volume fractions.
 
 Validates that:
 - ``_get_class_name`` extracts the local name for full URIs
@@ -205,6 +208,101 @@ class TestUriStrategyMaterial:
             _DYN + "Material", {"dyn:hasMaterialCode": "AL 6061 T6"},
         )
         assert out == "dyn:AL_6061_T6"
+
+
+# ============================================================================
+# _generate_individual_uri — strategy 2C: PhaseDescription compose
+# ============================================================================
+
+class TestUriStrategyPhaseDescription:
+    """Compose URI from 2 phase materials' hasMaterialCode + percentages.
+
+    Looks up ``hasMaterialCode`` for each material via the session
+    ontology graph, so these tests implicitly verify the lookup wire
+    against the canonical Material individuals (SS316, A356, etc.).
+    """
+
+    def test_compose_from_prefixed_keys(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "PhaseDescription",
+            {
+                "dyn:hasPhase1Material": _DYN + "SS316",
+                "dyn:hasPhase1VolumeFraction": 0.33,
+                "dyn:hasPhase2Material": _DYN + "A356",
+                "dyn:hasPhase2VolumeFraction": 0.66,
+            },
+        )
+        assert out == "dyn:PhaseDescription_SS316_33_A356_66"
+
+    def test_compose_from_full_uri_keys(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "PhaseDescription",
+            {
+                _DYN + "hasPhase1Material": _DYN + "SS316",
+                _DYN + "hasPhase1VolumeFraction": 0.66,
+                _DYN + "hasPhase2Material": _DYN + "A356",
+                _DYN + "hasPhase2VolumeFraction": 0.33,
+            },
+        )
+        assert out == "dyn:PhaseDescription_SS316_66_A356_33"
+
+    def test_fraction_rounded_to_percent(self, widget):
+        # 0.5 → 50, 0.5 → 50 (standard rounding); also asserts the
+        # int(round(...)) path does not produce floats in the URI.
+        out = widget._generate_individual_uri(
+            _DYN + "PhaseDescription",
+            {
+                "dyn:hasPhase1Material": _DYN + "SS316",
+                "dyn:hasPhase1VolumeFraction": 0.5,
+                "dyn:hasPhase2Material": _DYN + "A356",
+                "dyn:hasPhase2VolumeFraction": 0.5,
+            },
+        )
+        assert out == "dyn:PhaseDescription_SS316_50_A356_50"
+
+    def test_three_decimal_fraction_rounds(self, widget):
+        # 0.333 → 33 (rounds to nearest int).
+        out = widget._generate_individual_uri(
+            _DYN + "PhaseDescription",
+            {
+                "dyn:hasPhase1Material": _DYN + "SS316",
+                "dyn:hasPhase1VolumeFraction": 0.333,
+                "dyn:hasPhase2Material": _DYN + "A356",
+                "dyn:hasPhase2VolumeFraction": 0.667,
+            },
+        )
+        assert out == "dyn:PhaseDescription_SS316_33_A356_67"
+
+    def test_missing_phase1_falls_through(self, widget):
+        # No phase 1 material → cannot compose; falls through to
+        # Strategy 4 (first non-empty string field), which here picks
+        # up the URI string in hasPhase2Material and clips/sanitises it.
+        out = widget._generate_individual_uri(
+            _DYN + "PhaseDescription",
+            {
+                "dyn:hasPhase2Material": _DYN + "A356",
+                "dyn:hasPhase2VolumeFraction": 0.5,
+            },
+        )
+        # Whatever falls through, must NOT be the composed shape.
+        assert "PhaseDescription_" in out  # class-prefixed
+        assert "_SS316_" not in out and "_A356_" not in out
+
+    def test_unknown_material_uri_falls_back_to_local_name(self, widget):
+        # An unknown material URI has no hasMaterialCode in the graph;
+        # _material_code_for_uri returns the URI local-name as a
+        # fallback so the URI still composes (no save abort).
+        fake_uri = _DYN + "Al_NotInOntology"
+        out = widget._generate_individual_uri(
+            _DYN + "PhaseDescription",
+            {
+                "dyn:hasPhase1Material": fake_uri,
+                "dyn:hasPhase1VolumeFraction": 0.5,
+                "dyn:hasPhase2Material": _DYN + "A356",
+                "dyn:hasPhase2VolumeFraction": 0.5,
+            },
+        )
+        assert out == "dyn:PhaseDescription_Al_NotInOntology_50_A356_50"
 
 
 # ============================================================================
