@@ -95,19 +95,11 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:order 5 ;
     ] ;
 
-    # Object Properties - Characterization and Phases
-    sh:property [
-        sh:path dyn:hasCharacterization ;
-        sh:class dyn:CharacterizationTest ;
-        sh:name "Characterization Test" ;
-        sh:description "Links to characterization tests performed on specimens of this material" ;
-        sh:group "Characterization" ;
-        sh:order 1 ;
-    ] ;
-
-    # dyn:hasPhase / dyn:hasPrimaryPhase property shapes removed alongside
-    # the property definitions in material_class.ttl.  Composite phase
-    # structure is captured by dyn:PhaseDescription.
+    # dyn:hasCharacterization / dyn:hasPhase / dyn:hasPrimaryPhase
+    # property shapes removed alongside the property definitions in
+    # material_class.ttl.  Composite phase structure is captured by
+    # dyn:PhaseDescription; characterisation links flow specimen → test
+    # rather than material → test.
 
     # Data Properties - Material Identification
     sh:property [
@@ -140,15 +132,8 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:order 3 ;
     ] ;
 
-    sh:property [
-        sh:path dyn:hasLotNumber ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Lot Number" ;
-        sh:description "Supplier lot or batch number" ;
-        sh:group "Identification" ;
-        sh:order 4 ;
-    ] ;
+    # dyn:hasLotNumber property shape removed alongside the property
+    # definition in material_class.ttl.
 
     # Object Properties - Basic Physical Properties (QuantityValue)
     sh:property [
@@ -232,37 +217,9 @@ dyn:MaterialShape a sh:NodeShape ;
         sh:order 3 ;
     ] ;
 
-    # Data Properties - Material Source and Certification
-    sh:property [
-        sh:path dyn:hasCertificationLevel ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Certification Level" ;
-        sh:description "Level of material certification" ;
-        sh:group "Certification" ;
-        sh:order 1 ;
-        sh:in ("Mill Test Certificate" "ASTM Certified" "Research Grade" "Commercial Grade" "Unknown") ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasCertificateNumber ;
-        sh:datatype xsd:string ;
-        sh:maxCount 1 ;
-        sh:name "Certificate Number" ;
-        sh:description "Mill test certificate or material certificate number" ;
-        sh:group "Certification" ;
-        sh:order 2 ;
-    ] ;
-
-    sh:property [
-        sh:path dyn:hasReceiptDate ;
-        sh:datatype xsd:date ;
-        sh:maxCount 1 ;
-        sh:name "Receipt Date" ;
-        sh:description "Date material was received" ;
-        sh:group "Certification" ;
-        sh:order 3 ;
-    ] ;
+    # Material Source and Certification property shapes removed alongside
+    # the dyn:hasCertificationLevel / dyn:hasCertificateNumber /
+    # dyn:hasReceiptDate property definitions in material_class.ttl.
 
     # Data Properties - Notes and Metadata
     sh:property [
@@ -305,56 +262,7 @@ dyn:MaterialIdentificationConstraint a sh:NodeShape ;
     ) ;
     sh:message "At least one identification property (Material Name, Material Code, or Alloy Designation) must be specified" .
 
-# Ensure receipt date is not in the future.
-# NOTE: implemented as sh:sparql rather than sh:if/sh:then. The latter is
-# part of SHACL-AF but pyshacl 0.30 silently ignores it (constraint never
-# fires). The "if has receipt date" guard is implicit in the SPARQL match.
-# Comparison uses STR()+SUBSTR() because rdflib's SPARQL engine does not
-# support direct xsd:date / xsd:dateTime ordering or xsd:date() casting.
-# ISO 8601 lexicographic order matches chronological order, so string
-# comparison against today's date prefix is safe.
-dyn:ReceiptDateConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Material ;
-    sh:severity sh:Violation ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Receipt date cannot be in the future" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            SELECT ?this WHERE {
-                ?this dyn:hasReceiptDate ?date .
-                FILTER(STR(?date) > SUBSTR(STR(NOW()), 1, 10))
-            }
-        """ ;
-    ] .
-
-# Ensure certificate number is provided when certification level requires it.
-# Same pyshacl sh:if/sh:then limitation as above — converted to sh:sparql.
-dyn:CertificationConstraint a sh:NodeShape ;
-    sh:targetClass dyn:Material ;
-    sh:severity sh:Violation ;
-    sh:sparql [
-        a sh:SPARQLConstraint ;
-        sh:message "Certificate number must be provided when certification level is 'Mill Test Certificate'" ;
-        sh:prefixes [
-            sh:declare [
-                sh:prefix "dyn" ;
-                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
-            ]
-        ] ;
-        sh:select """
-            SELECT ?this WHERE {
-                ?this dyn:hasCertificationLevel "Mill Test Certificate" .
-                FILTER NOT EXISTS { ?this dyn:hasCertificateNumber ?n }
-            }
-        """ ;
-    ] .
-
-# dyn:PrimaryPhaseConstraint removed alongside the dyn:hasPhase /
-# dyn:hasPrimaryPhase property pair.  Composite phase structure is
-# captured by dyn:PhaseDescription.
+# dyn:ReceiptDateConstraint, dyn:CertificationConstraint, and
+# dyn:PrimaryPhaseConstraint all removed alongside the certification /
+# phase property pairs in material_class.ttl.  Reintroduce when (if)
+# the supplier-batch or microstructure workflows come back.

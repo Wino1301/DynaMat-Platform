@@ -119,27 +119,15 @@ dyn:hasTaylorQuinneyCoefficient rdf:type owl:ObjectProperty, owl:FunctionalPrope
     gui:requiresProvenance true ;
     rdfs:comment "Fraction of plastic work converted to heat (typically 0.9 for metals)"@en .
 
-#################################################################
-#    Object Properties - Characterization and Phases
-#################################################################
-
-# Link to characterization tests performed on specimens of this material.
-# Intentionally form-hidden: tests link forward to specimens which link to
-# materials; authoring this backward link at material-creation time is
-# the wrong workflow direction.  Kept in the ontology for SPARQL queries
-# that walk material <- specimen -> test paths.
-dyn:hasCharacterization rdf:type owl:ObjectProperty ;
-    rdfs:domain dyn:Material ;
-    rdfs:range dyn:CharacterizationTest ;
-    rdfs:label "Characterization Test"@en ;
-    rdfs:comment "Links to characterization tests performed on specimens of this material"@en .
-
-# Phase relationships intentionally removed.  Material microstructure was
-# never authored through this property pair, and the composite case is
-# handled by dyn:PhaseDescription (composite matrix + reinforcement +
-# volume fraction).  If single-phase microstructure metadata ever needs
-# to be captured, re-introduce dyn:hasPhase / dyn:hasPrimaryPhase here
-# at that point.
+# dyn:hasCharacterization (Material -> CharacterizationTest link) removed.
+# Wrong workflow direction — tests link to specimens which link to
+# materials; the reverse link was never authored.  dyn:CharacterizationTest
+# class kept (parent of EBSDTest, EDSTest, OpticalMicroscopy, SEMTest,
+# XRDTest); link the other way through specimens when needed.
+#
+# dyn:hasPhase / dyn:hasPrimaryPhase / dyn:Phase removed.  Composite
+# microstructure lives under dyn:PhaseDescription; single-phase
+# microstructure metadata can be re-introduced if it becomes needed.
 
 #################################################################
 #    Data Properties - Material Identification
@@ -181,14 +169,8 @@ dyn:hasSupplier rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 4 ;
     rdfs:comment "Material supplier or source"@en .
 
-# Form-hidden: supplier-batch traceability not used by the lab.  Property
-# stays in the ontology for any future industrial-QA workflow that wants
-# to surface it; remove gui:hasFormGroup keeps it off the material editor.
-dyn:hasLotNumber rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
-    rdfs:range xsd:string ;
-    rdfs:label "Lot Number"@en ;
-    rdfs:comment "Supplier lot or batch number"@en .
+# dyn:hasLotNumber removed (supplier-batch traceability not used by the
+# lab; can be reintroduced if a compliance workflow ever needs it).
 
 # Extend domain of hasDescription to include Material (defined in core for Specimen)
 dyn:hasDescription rdfs:domain dyn:Material .
@@ -290,30 +272,8 @@ dyn:hasChemicalComposition rdf:type owl:DatatypeProperty, owl:FunctionalProperty
     gui:hasDisplayOrder 3 ;
     rdfs:comment "Chemical composition description or certificate reference"@en .
 
-#################################################################
-#    Data Properties - Material Source and Certification
-#################################################################
-#
-# Industrial-QA / supply-chain metadata, form-hidden by design.  The
-# lab characterises material behaviour, not supplier batches; these
-# properties stay in the ontology so any future compliance / audit
-# workflow can re-surface them without re-introducing the schema.
-
-dyn:hasCertificationLevel rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
-    rdfs:range xsd:string ;
-    rdfs:label "Certification Level"@en ;
-    gui:hasValidValues "Mill Test Certificate, ASTM Certified, Research Grade, Commercial Grade, Unknown" ;
-    rdfs:comment "Level of material certification"@en .
-
-dyn:hasCertificateNumber rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
-    rdfs:range xsd:string ;
-    rdfs:label "Certificate Number"@en ;
-    rdfs:comment "Mill test certificate or material certificate number"@en .
-
-dyn:hasReceiptDate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
-    rdfs:range xsd:date ;
-    rdfs:label "Receipt Date"@en ;
-    rdfs:comment "Date material was received"@en .
+# Industrial-QA / supply-chain metadata removed:
+#   dyn:hasCertificationLevel, dyn:hasCertificateNumber, dyn:hasReceiptDate
+# Reintroduce here if a compliance / audit workflow ever needs to track
+# supplier batches.  Corresponding SHACL shapes pruned from
+# material_shapes.ttl.
