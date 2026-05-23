@@ -25,9 +25,13 @@ attributes.
 
 Ontology Terms
 --------------
-- ``dc:source`` — value category ("Literature" / "User" / "Consensus" /
-  "Experimental").  Required field for the form-level validator in
-  :class:`IndividualManagerWidget`.
+- ``dc:source`` — value category.  User-selectable values are
+  "Literature" / "User" / "Experimental".  "Consensus" is reserved for
+  values produced by :class:`~dynamat.ontology.consensus.ConsensusRunner`
+  and is not offered in the dropdown; existing Consensus-sourced data
+  loaded via :meth:`setData` is preserved as a transient combo item
+  and locks the widget read-only.  Required field for the form-level
+  validator in :class:`IndividualManagerWidget`.
 - ``dc:bibliographicCitation`` — free-text citation (handbook, spec
   sheet, paper).  Optional.
 - ``dc:contributor`` — URI of the ``dyn:User`` who entered the value.
@@ -75,9 +79,12 @@ from .quantity_value_widget import QuantityValueWidget
 logger = logging.getLogger(__name__)
 
 
-# Source-category vocabulary for the dc:source combo.  Order matches
-# rough usage frequency on catalog entries.
-SOURCE_CATEGORIES: list[str] = ["Literature", "User", "Consensus", "Experimental"]
+# User-selectable categories for the dc:source combo.  Order matches
+# rough usage frequency on catalog entries.  "Consensus" is intentionally
+# excluded — consensus values are produced by ConsensusRunner and are
+# never authored by hand; loaded Consensus data is added transiently to
+# the combo via :meth:`ProvenancedQuantityValueWidget.setData`.
+SOURCE_CATEGORIES: list[str] = ["Literature", "User", "Experimental"]
 
 
 class ProvenancedQuantityValueWidget(QuantityValueWidget):
@@ -194,7 +201,8 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
             self.source_combo.addItem(category, category)
         self.source_combo.setMinimumWidth(110)
         self.source_combo.setToolTip(
-            "dc:source — Literature, User, Consensus, Experimental"
+            "dc:source — Literature, User, Experimental "
+            "(Consensus is reserved for ConsensusRunner output)"
         )
         prov_row.addWidget(self.source_combo, 0)
 

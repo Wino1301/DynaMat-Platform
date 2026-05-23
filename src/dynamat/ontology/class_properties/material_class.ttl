@@ -53,9 +53,9 @@ dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Yield Strength"@en ;
-    gui:hasDisplayName "Yield Strength" ;
-    gui:hasFormGroup "JohnsonCookParameters" ;
-    gui:hasDisplayOrder 1 ;
+    gui:hasDisplayName "Yield Strength (JC: A)" ;
+    gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:comment "Yield strength (Johnson-Cook A parameter)"@en .
@@ -66,9 +66,9 @@ dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Hardening Constant"@en ;
-    gui:hasDisplayName "Hardening Constant" ;
-    gui:hasFormGroup "JohnsonCookParameters" ;
-    gui:hasDisplayOrder 2 ;
+    gui:hasDisplayName "Hardening Constant (JC: B)" ;
+    gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasDisplayOrder 3 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:comment "Hardening constant (Johnson-Cook B parameter)"@en .
@@ -80,9 +80,9 @@ dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Hardening Exponent"@en ;
-    gui:hasDisplayName "Hardening Exponent" ;
-    gui:hasFormGroup "JohnsonCookParameters" ;
-    gui:hasDisplayOrder 3 ;
+    gui:hasDisplayName "Hardening Exponent (JC: n)" ;
+    gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
     rdfs:comment "Hardening exponent (Johnson-Cook n parameter)"@en .
 
@@ -93,9 +93,9 @@ dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Strain Rate Coefficient"@en ;
-    gui:hasDisplayName "Strain Rate Coefficient" ;
-    gui:hasFormGroup "JohnsonCookParameters" ;
-    gui:hasDisplayOrder 4 ;
+    gui:hasDisplayName "Strain Rate Coefficient (JC: C)" ;
+    gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasDisplayOrder 5 ;
     gui:requiresProvenance true ;
     rdfs:comment "Strain rate coefficient (Johnson-Cook C parameter)"@en .
 
@@ -106,9 +106,9 @@ dyn:hasThermalSofteningCoefficient rdf:type owl:ObjectProperty, owl:FunctionalPr
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Thermal Softening Coefficient"@en ;
-    gui:hasDisplayName "Thermal Softening Coefficient" ;
-    gui:hasFormGroup "JohnsonCookParameters" ;
-    gui:hasDisplayOrder 5 ;
+    gui:hasDisplayName "Thermal Softening Coefficient (JC: m)" ;
+    gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasDisplayOrder 6 ;
     gui:requiresProvenance true ;
     rdfs:comment "Thermal softening coefficient (Johnson-Cook m parameter)"@en .
 
@@ -239,7 +239,7 @@ dyn:hasWaveSpeed rdf:type owl:ObjectProperty ;
     rdfs:label "Wave Speed"@en ;
     gui:hasDisplayName "Elastic Wave Speed (m/s)" ;
     gui:hasFormGroup "MechanicalProperties" ;
-    gui:hasDisplayOrder 4 ;
+    gui:hasDisplayOrder 1 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:M-PER-SEC" ;
     rdfs:comment "Elastic wave propagation speed in material, calculated as C_bar = sqrt(E/ρ). Critical for SHPB bar characterization and pulse timing calculations."@en .

@@ -612,59 +612,75 @@ class IndividualManagerWidget(QWidget):
             if widget._created is None:
                 widget._created = today
 
-    def _collect_missing_source_fields(self) -> list[str]:
-        """Return display names of provenanced widgets with empty source.
+    def _collect_missing_source_fields(self, data: dict) -> list[str]:
+        """Return display labels of provenanced QVs in *data* lacking ``source``.
 
-        Source category is required for catalog QV entries the user
-        actually filled in.  Walks every
-        :class:`ProvenancedQuantityValueWidget` on the current form and
-        collects the display labels of those whose source combo is blank
-        **and** whose value-side controls are non-default — widgets that
-        pass :meth:`ProvenancedQuantityValueWidget.is_empty` are skipped,
-        because the corresponding QV will be stripped from the write
-        payload anyway (see :meth:`_strip_empty_provenanced_qvs`).
+        Source category is required for every catalog measurement that
+        survives :meth:`_strip_empty_provenanced_qvs` — by that point
+        the writer is committed to emitting a ``qudt:QuantityValue``
+        BNode for the property, so it needs a ``dc:source`` to anchor.
+
+        Walks the form for every
+        :class:`ProvenancedQuantityValueWidget`, restricts attention to
+        widgets whose ``property_uri`` is still a key in *data*, and
+        collects the URI local-name of those whose payload has no
+        ``source`` field.  Driving the predicate from the post-strip
+        dict (rather than the widget tree) guarantees the validator and
+        the eventual writer never disagree on which properties need
+        provenance.
+
         Empty list ⇒ form is OK to save.
         """
-        if not self.current_form_widget:
+        if not self.current_form_widget or not data:
             return []
 
         missing: list[str] = []
         for widget in self.current_form_widget.findChildren(
             ProvenancedQuantityValueWidget
         ):
-            if widget.is_empty():
-                # User did not fill this field; the writer will skip
-                # the entry entirely so we have no source to require.
+            if not widget.property_uri:
                 continue
-            source = widget.source_combo.currentData()
-            if source:
+            entry = data.get(widget.property_uri)
+            if entry is None:
                 continue
-            # Surface the property URI's local name; the form builder
-            # doesn't expose the QLabel in a queryable way, so the URI
-            # tail is the cheapest readable hint.
-            label = widget.property_uri.split("#")[-1] if widget.property_uri else "(unknown property)"
+            # `entry` is the QV-shaped dict produced by getData().  When
+            # the user selected a source category, getData() puts it
+            # under the "source" key (omitted otherwise).
+            if isinstance(entry, dict) and entry.get("source"):
+                continue
+            label = widget.property_uri.split("#")[-1]
             missing.append(label)
         return missing
 
     def _strip_empty_provenanced_qvs(self, data: dict) -> dict:
-        """Drop form-data entries that map to an empty cousin widget.
+        """Drop form-data entries the writer should not persist.
 
-        Walks the form for :class:`ProvenancedQuantityValueWidget`
-        instances and removes any *data* key whose corresponding widget
-        passes :meth:`ProvenancedQuantityValueWidget.is_empty`.  Prevents
-        the writer from emitting a ``qudt:numericValue 0.0`` BNode for
-        every catalog measurement the user did not touch — without this
-        a newly authored Material with only density + modulus filled in
-        would persist as having e.g. zero specific heat, zero melting
-        point, zero Johnson-Cook coefficients, all flagged as
-        deliberate-zero values to downstream readers.
+        Two-pass strip so the validator and writer can rely on the
+        resulting dict carrying only deliberate user input:
+
+        - **Pass A (widget-state):** remove keys whose cousin widget
+          passes :meth:`ProvenancedQuantityValueWidget.is_empty` —
+          every editable surface at its default (value/uncertainty 0,
+          no source, no citation).  Cheap fast-path for the common
+          "user never touched this row" case.
+        - **Pass B (data-shape):** belt-and-suspenders for whatever
+          Pass A missed.  Drop any provenanced-QV entry whose payload
+          has ``value == 0.0`` AND no ``source`` key.  Even with
+          residual widget state, a zero-value QV without a source
+          carries no user-meaningful information and would land as a
+          falsely-zero BNode (e.g. claiming a material has zero wave
+          speed) — strip rather than persist.
+
+        Without these passes a newly authored Material with only
+        density + modulus filled in would persist as having e.g. zero
+        specific heat, zero JC coefficients, all flagged as
+        deliberate-zero to downstream readers.
         """
-        if not self.current_form_widget:
+        if not self.current_form_widget or not data:
             return data
 
-        # Match widgets to their property_uri.  Both the
-        # form-data dict keys and widget.property_uri carry the full
-        # ontology URI so the comparison is direct.
+        # Pass A: widget-state strip.  Match by property_uri (both the
+        # form-data keys and widget.property_uri carry the full URI).
         empty_uris = {
             w.property_uri
             for w in self.current_form_widget.findChildren(
@@ -672,10 +688,30 @@ class IndividualManagerWidget(QWidget):
             )
             if w.is_empty() and w.property_uri
         }
-        if not empty_uris:
-            return data
+        if empty_uris:
+            data = {k: v for k, v in data.items() if k not in empty_uris}
 
-        return {k: v for k, v in data.items() if k not in empty_uris}
+        # Pass B: data-shape strip.  Restrict to URIs that belong to a
+        # provenanced cousin on the form so plain QV / literal entries
+        # are left untouched.
+        provenanced_uris = {
+            w.property_uri
+            for w in self.current_form_widget.findChildren(
+                ProvenancedQuantityValueWidget
+            )
+            if w.property_uri
+        }
+        stripped: dict = {}
+        for key, value in data.items():
+            if key not in provenanced_uris:
+                stripped[key] = value
+                continue
+            if isinstance(value, dict) and value.get("value") == 0.0 and "source" not in value:
+                # Zero value with no source — user did not fill this row
+                # in a way that warrants a persistent QV BNode.
+                continue
+            stripped[key] = value
+        return stripped
 
     def _stamp_entity_metadata(self, data: dict, individual_uri: str) -> bool:
         """Stamp ``dyn:hasCreatedBy`` / ``hasCreatedDate`` / ``hasAppVersion``
@@ -1089,28 +1125,32 @@ class IndividualManagerWidget(QWidget):
             # save still proceeds.
             self._stamp_provenance_widgets()
 
-            # Source-category required check.  All non-empty provenanced
-            # QV widgets must have a non-empty dc:source before save can
-            # proceed; widgets the user left at defaults are skipped (the
-            # corresponding QV entry is stripped from form_data below).
-            missing_sources = self._collect_missing_source_fields()
+            # Get form data, then strip empty provenanced-QV entries so
+            # we don't persist zero-everything BNodes for measurements
+            # the user did not fill.  Strip must run before the
+            # source-required check so the validator and the writer
+            # agree on which properties get persisted — otherwise a
+            # widget that will be stripped can still block save by
+            # demanding a source the writer would never have asked for.
+            data = self.form_builder.get_form_data(self.current_form_widget)
+            data = self._strip_empty_provenanced_qvs(data)
+
+            # Source-category required check.  Every provenanced-QV
+            # property that survived the strip must carry a non-empty
+            # dc:source.  Walks the post-strip dict (not the widget
+            # tree) so the predicate matches the writer's emission
+            # rule exactly.
+            missing_sources = self._collect_missing_source_fields(data)
             if missing_sources:
                 QMessageBox.warning(
                     self, "Missing Provenance",
                     "Source category is required for every catalog measurement you filled in.\n\n"
-                    "Please select a source (Literature / User / Consensus / "
-                    "Experimental) on the following field(s):\n\n"
+                    "Please select a source (Literature / User / Experimental) "
+                    "on the following field(s):\n\n"
                     + "\n".join(f"  • {name}" for name in missing_sources)
                 )
                 self.status_label.setText("Provenance source required")
                 return
-
-            # Get form data
-            data = self.form_builder.get_form_data(self.current_form_widget)
-
-            # Strip empty provenanced QV entries so we don't persist
-            # zero-everything BNodes for measurements the user did not fill.
-            data = self._strip_empty_provenanced_qvs(data)
 
             if not data:
                 QMessageBox.warning(

@@ -13,6 +13,10 @@ exercise:
   session ontology.
 - The various toolbar action no-form / no-class guards open the
   documented QMessageBox dialogs (patched here to no-ops).
+- :meth:`_strip_empty_provenanced_qvs` two-pass strip (widget-state
+  Pass A + data-shape Pass B) and
+  :meth:`_collect_missing_source_fields` post-strip validator —
+  added 2026-05-23 to fix a save-blocked-on-untouched-row regression.
 
 Validates that:
 - ``_get_class_name`` extracts the local name for full URIs
@@ -373,3 +377,220 @@ class TestGuardRails:
         )
         widget.load_existing_individual()  # No class selected
         assert calls
+
+
+# ============================================================================
+# Strip empty provenanced QVs + missing-source validator
+# ============================================================================
+
+def _make_cousin(qtbot, property_uri, *, value=0.0, uncertainty=0.0,
+                 source="", citation=""):
+    """Build a :class:`ProvenancedQuantityValueWidget` at the given URI.
+
+    Optional keyword args drive the widget into a non-default state on
+    each editable axis the helpers care about — value, uncertainty,
+    source category, citation.
+    """
+    from types import SimpleNamespace
+    from dynamat.gui.widgets.base.provenanced_quantity_value_widget import (
+        ProvenancedQuantityValueWidget,
+    )
+
+    units = [
+        SimpleNamespace(
+            symbol="mm",
+            uri="http://qudt.org/vocab/unit/MilliM",
+            name="millimeter",
+        )
+    ]
+    w = ProvenancedQuantityValueWidget(
+        default_unit="http://qudt.org/vocab/unit/MilliM",
+        available_units=units,
+        property_uri=property_uri,
+        show_uncertainty=True,
+    )
+    qtbot.addWidget(w)
+
+    if value != 0.0:
+        w.value_spinbox.setValue(value)
+    if uncertainty != 0.0:
+        w.uncertainty_spinbox.setValue(uncertainty)
+    if source:
+        idx = w.source_combo.findData(source)
+        if idx >= 0:
+            w.source_combo.setCurrentIndex(idx)
+    if citation:
+        w.citation_edit.setText(citation)
+    return w
+
+
+def _make_form_container(qtbot, widget, cousins):
+    """Attach *cousins* under a fresh container set as ``current_form_widget``.
+
+    Replicates the shape the helpers expect: a QWidget whose
+    ``findChildren(ProvenancedQuantityValueWidget)`` walk returns the
+    cousin set under test, without standing up the full form-builder.
+    """
+    from PyQt6.QtWidgets import QWidget, QVBoxLayout
+
+    container = QWidget()
+    layout = QVBoxLayout()
+    container.setLayout(layout)
+    for c in cousins:
+        layout.addWidget(c)
+    qtbot.addWidget(container)
+    widget.current_form_widget = container
+    return container
+
+
+def _qv(value=0.0, *, source=None, uncertainty=None):
+    """Build a getData-shaped QV dict for direct strip / validator input."""
+    entry = {
+        "value": value,
+        "unit": "http://qudt.org/vocab/unit/MilliM",
+        "unit_symbol": "mm",
+        "quantity_kind": None,
+        "pattern": "quantity_value",
+        "uncertainty": uncertainty,
+    }
+    if source is not None:
+        entry["source"] = source
+    return entry
+
+
+class TestStripEmptyProvenancedQvs:
+    """Pass A (widget-state) + Pass B (data-shape) drop the right keys."""
+
+    def test_pass_a_drops_default_cousin(self, qtbot, widget):
+        uri = _DYN + "hasDensity"
+        cousin = _make_cousin(qtbot, uri)  # All defaults — is_empty() True
+        _make_form_container(qtbot, widget, [cousin])
+
+        data = {uri: _qv(value=0.0)}
+        out = widget._strip_empty_provenanced_qvs(data)
+
+        assert uri not in out
+
+    def test_pass_b_drops_zero_no_source_when_widget_not_empty(
+        self, qtbot, widget
+    ):
+        # Widget shows non-default citation so is_empty() returns False;
+        # data entry still has value=0 + no source, so Pass B fires.
+        uri = _DYN + "hasWaveSpeed"
+        cousin = _make_cousin(qtbot, uri, citation="stale")
+        _make_form_container(qtbot, widget, [cousin])
+        assert cousin.is_empty() is False  # Sanity — Pass A would skip.
+
+        data = {uri: _qv(value=0.0)}
+        out = widget._strip_empty_provenanced_qvs(data)
+
+        assert uri not in out
+
+    def test_non_provenanced_key_passes_through(self, qtbot, widget):
+        # A literal-string property (e.g. hasMaterialCode) has no cousin
+        # widget on the form, so neither pass touches its key.
+        cousins_uri = _DYN + "hasDensity"
+        cousin = _make_cousin(qtbot, cousins_uri)
+        _make_form_container(qtbot, widget, [cousin])
+
+        literal_uri = _DYN + "hasMaterialCode"
+        data = {literal_uri: "AL6061T6"}
+        out = widget._strip_empty_provenanced_qvs(data)
+
+        assert out[literal_uri] == "AL6061T6"
+
+    def test_filled_entry_with_source_is_preserved(self, qtbot, widget):
+        uri = _DYN + "hasDensity"
+        cousin = _make_cousin(qtbot, uri, value=2.7, source="Literature")
+        _make_form_container(qtbot, widget, [cousin])
+
+        data = {uri: _qv(value=2.7, source="Literature", uncertainty=0.027)}
+        out = widget._strip_empty_provenanced_qvs(data)
+
+        assert uri in out
+        assert out[uri]["value"] == pytest.approx(2.7)
+        assert out[uri]["source"] == "Literature"
+
+    def test_nonzero_value_without_source_kept_by_pass_b(
+        self, qtbot, widget
+    ):
+        # Pass B targets value==0 AND no source.  A nonzero value with
+        # no source is the validator's job to flag (kept here for
+        # _collect_missing_source_fields to surface), so the strip
+        # leaves it alone.
+        uri = _DYN + "hasDensity"
+        cousin = _make_cousin(qtbot, uri, value=2.7)
+        _make_form_container(qtbot, widget, [cousin])
+
+        data = {uri: _qv(value=2.7)}  # No source
+        out = widget._strip_empty_provenanced_qvs(data)
+
+        assert uri in out
+
+    def test_empty_form_widget_returns_data_unchanged(self, widget):
+        widget.current_form_widget = None
+        data = {"x": 1, "y": 2}
+        assert widget._strip_empty_provenanced_qvs(data) == data
+
+
+class TestCollectMissingSourceFields:
+    """Validator only fires on URIs that survived the strip."""
+
+    def test_uri_absent_from_data_never_flagged(self, qtbot, widget):
+        # Cousin exists on the form but its property was stripped out
+        # of `data` already — no source required.
+        uri = _DYN + "hasDensity"
+        cousin = _make_cousin(qtbot, uri)
+        _make_form_container(qtbot, widget, [cousin])
+
+        missing = widget._collect_missing_source_fields(data={})
+        assert missing == []
+
+    def test_kept_entry_without_source_is_flagged(self, qtbot, widget):
+        uri = _DYN + "hasDensity"
+        cousin = _make_cousin(qtbot, uri, value=2.7)
+        _make_form_container(qtbot, widget, [cousin])
+
+        data = {uri: _qv(value=2.7)}  # No source
+        missing = widget._collect_missing_source_fields(data)
+
+        assert missing == ["hasDensity"]
+
+    def test_kept_entry_with_source_is_not_flagged(self, qtbot, widget):
+        uri = _DYN + "hasDensity"
+        cousin = _make_cousin(qtbot, uri, value=2.7, source="Literature")
+        _make_form_container(qtbot, widget, [cousin])
+
+        data = {uri: _qv(value=2.7, source="Literature")}
+        missing = widget._collect_missing_source_fields(data)
+
+        assert missing == []
+
+    def test_empty_data_returns_empty_list(self, qtbot, widget):
+        uri = _DYN + "hasDensity"
+        cousin = _make_cousin(qtbot, uri, value=2.7)
+        _make_form_container(qtbot, widget, [cousin])
+
+        assert widget._collect_missing_source_fields(data={}) == []
+
+    def test_mixed_set_flags_only_unsourced_survivors(self, qtbot, widget):
+        # Three cousins: one stripped (absent from data), one sourced
+        # (kept, source set), one un-sourced (kept, no source).  Only
+        # the last gets flagged.
+        u_stripped = _DYN + "hasMeltingPoint"
+        u_sourced = _DYN + "hasElasticModulus"
+        u_unsourced = _DYN + "hasWaveSpeed"
+
+        cousins = [
+            _make_cousin(qtbot, u_stripped),  # default → not in data
+            _make_cousin(qtbot, u_sourced, value=70000, source="Literature"),
+            _make_cousin(qtbot, u_unsourced, value=5000),
+        ]
+        _make_form_container(qtbot, widget, cousins)
+
+        data = {
+            u_sourced: _qv(value=70000, source="Literature"),
+            u_unsourced: _qv(value=5000),
+        }
+        missing = widget._collect_missing_source_fields(data)
+        assert missing == ["hasWaveSpeed"]
