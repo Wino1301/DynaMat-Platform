@@ -175,10 +175,50 @@ dyn:hasSymmetryMode rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range dyn:SymmetryMode ;
     rdfs:label "Symmetry Mode"@en ;
     gui:hasDisplayName "Symmetry Crop" ;
-    gui:hasFormGroup "Discretization" ;
-    gui:hasGroupOrder 2 ;
+    gui:hasFormGroup "ExportConfig" ;
+    gui:hasGroupOrder 99 ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Symmetry crop applied to the voxel grid before export. Geometry-only — boundary conditions are not emitted."@en .
+
+#################################################################
+#    Properties — SpecimenModel: export configuration (formats + decimation)
+#    Drives what artifacts the LatticeGenerationActivity will produce
+#    when this instance is realised. The Activity / Artifact side records
+#    what was actually written via dyn:hasExportFormat (see
+#    lattice_generation_activity_class.ttl) — these are forward-looking
+#    user choices on the instance, kept distinct so writer + reader can
+#    round-trip the user's intent independent of the run output.
+#################################################################
+
+dyn:hasOutputFormat rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:SpecimenModel ;
+    rdfs:range dyn:LatticeExportFormat ;
+    rdfs:label "Output Format"@en ;
+    gui:hasDisplayName "Output Formats" ;
+    gui:hasFormGroup "ExportConfig" ;
+    gui:hasGroupOrder 99 ;
+    gui:hasDisplayOrder 3 ;
+    rdfs:comment "Set of formats to produce when this instance is exported (kfile, stl, obj, npz). Multi-valued — pick any combination. Drives the LatticeGenerationActivity's ExportConfig at run time. Distinct from dyn:hasExportFormat which records what an artifact actually carries."@en .
+
+dyn:hasMeshStepSize rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SpecimenModel ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Mesh Step Size"@en ;
+    gui:hasDisplayName "Mesh Step Size" ;
+    gui:hasFormGroup "ExportConfig" ;
+    gui:hasGroupOrder 99 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Marching-cubes voxel stride for STL / OBJ surface extraction (integer >= 1). 1 = full resolution; 2 = every other voxel (4x face reduction). Only applied when an STL / OBJ format is selected."@en .
+
+dyn:hasMeshSimplify rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SpecimenModel ;
+    rdfs:range xsd:double ;
+    rdfs:label "Mesh Simplify Fraction"@en ;
+    gui:hasDisplayName "Mesh Simplify Fraction" ;
+    gui:hasFormGroup "ExportConfig" ;
+    gui:hasGroupOrder 99 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Quadric Error Metric (QEM) decimation target fraction in (0, 1]. e.g. 0.3 keeps ~30% of the marching-cubes faces. Only applied when an STL / OBJ format is selected. Leave at 1.0 (or unset) to skip simplification."@en .
 
 #################################################################
 #    Properties — LatticeManufacturingInstance: ring features
@@ -190,7 +230,7 @@ dyn:hasOuterRing rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Has Outer Ring"@en ;
     gui:hasDisplayName "Outer Structural Ring" ;
     gui:hasFormGroup "RingFeatures" ;
-    gui:hasGroupOrder 3 ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
     rdfs:comment "When true, forces the outer cylindrical shell to phase 1 (structural). Requires hasInstanceShape = dyn:CylindricalShape. Manufacturing-only fixturing feature."@en .
 
@@ -203,7 +243,7 @@ dyn:hasRingExtension rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Has Ring Extension"@en ;
     gui:hasDisplayName "Z-Axis Ring Extension" ;
     gui:hasFormGroup "RingFeatures" ;
-    gui:hasGroupOrder 3 ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 3 ;
     rdfs:comment "When true, extends the outer ring above and below the lattice region along Z. Manufacturing-only fixturing feature."@en .
 
@@ -214,7 +254,7 @@ dyn:hasRingExtensionDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:label "Ring Extension Depth"@en ;
     gui:hasDisplayName "Extension Depth (per side)" ;
     gui:hasFormGroup "RingFeatures" ;
-    gui:hasGroupOrder 3 ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 4 ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Per-side Z-axis extension depth (mm). Used when hasRingExtension = true. Clamps to one voxel if sub-pitch."@en .

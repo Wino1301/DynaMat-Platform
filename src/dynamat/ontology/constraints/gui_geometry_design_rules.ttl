@@ -186,3 +186,70 @@ gui:instance_c006 a gui:Constraint ;
     gui:showFields () ;
     gui:hideFields (dyn:hasRingExtensionDepth) ;
     gui:priority 23 .
+
+#================================================================
+# 5.0 LatticeManufacturingInstance — Ring-features gated by shape
+#     Ring features (outer ring + Z-axis extension) only make sense
+#     on cylindrical instances. Hide the booleans + their dependent
+#     fields entirely when the shape is non-cylindrical so the user
+#     doesn't see fixturing knobs that won't be applied.
+#================================================================
+
+gui:instance_c007 a gui:Constraint ;
+    rdfs:label "Cylindrical lattice mfg instance: show ring-feature controls" ;
+    rdfs:comment "When hasInstanceShape = dyn:CylindricalShape on a LatticeManufacturingInstance, show the ring-feature booleans (hasOuterRing, hasRingExtension). The c003-c006 visibility chain then governs the dependent thickness / extension-depth fields." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:LatticeManufacturingInstance ;
+    gui:triggers dyn:hasInstanceShape ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue dyn:CylindricalShape ;
+    gui:showFields (dyn:hasOuterRing dyn:hasRingExtension) ;
+    gui:hideFields () ;
+    gui:priority 24 .
+
+gui:instance_c008 a gui:Constraint ;
+    rdfs:label "Non-cylindrical lattice mfg instance: hide ring-feature controls" ;
+    rdfs:comment "When the instance shape is not cylindrical, hide the entire ring-feature control set (booleans + dependent fields). Ring features only apply to cylindrical specimens." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:LatticeManufacturingInstance ;
+    gui:triggers dyn:hasInstanceShape ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue (dyn:CubicShape dyn:DogboneShape) ;
+    gui:showFields () ;
+    gui:hideFields (dyn:hasOuterRing
+                    dyn:hasLatticeRingThickness
+                    dyn:hasRingExtension
+                    dyn:hasRingExtensionDepth) ;
+    gui:priority 25 .
+
+#================================================================
+# 6.0 SpecimenModel — STL-only mesh decimation knobs
+#     Mesh step-size + simplify fraction only affect STL / OBJ
+#     surface extraction. Hide them when the user has not selected
+#     STL (the canonical surface format) in hasOutputFormat.
+#     Multi-valued trigger: value_matches iterates list membership.
+#================================================================
+
+gui:instance_c009 a gui:Constraint ;
+    rdfs:label "STL output selected: show mesh decimation knobs" ;
+    rdfs:comment "When dyn:STLFormat is in hasOutputFormat, show the mesh step size and simplify fraction. The condition evaluator iterates list membership for multi-valued triggers, so this matches whenever STLFormat is one of the selected formats." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:SpecimenModel ;
+    gui:triggers dyn:hasOutputFormat ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue dyn:STLFormat ;
+    gui:showFields (dyn:hasMeshStepSize dyn:hasMeshSimplify) ;
+    gui:hideFields () ;
+    gui:priority 30 .
+
+gui:instance_c010 a gui:Constraint ;
+    rdfs:label "STL output not selected: hide mesh decimation knobs" ;
+    rdfs:comment "When dyn:STLFormat is absent from hasOutputFormat, hide the mesh decimation knobs — they have no effect on K-File / NPZ exports. Uses gui:noValue + an inverse pattern would be ideal here, but the trigger framework can't express 'STLFormat not in list' directly; instead this fires on the other formats and hides. The user toggling STL off and on reliably flips visibility via c009/c010 alternation." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:SpecimenModel ;
+    gui:triggers dyn:hasOutputFormat ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue (dyn:KFileFormat dyn:OBJFormat dyn:NPZFormat) ;
+    gui:showFields () ;
+    gui:hideFields (dyn:hasMeshStepSize dyn:hasMeshSimplify) ;
+    gui:priority 31 .

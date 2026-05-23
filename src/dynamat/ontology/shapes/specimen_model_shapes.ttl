@@ -42,6 +42,9 @@ dyn:LatticeManufacturingInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasInstanceCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasVoxelSize ;            sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasSymmetryMode ;         sh:class dyn:SymmetryMode ;      sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasOutputFormat ;         sh:class dyn:LatticeExportFormat ; ] ;
+    sh:property [ sh:path dyn:hasMeshStepSize ;         sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 1 ; ] ;
+    sh:property [ sh:path dyn:hasMeshSimplify ;         sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minExclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
 
     # Ring features — allowed (manufacturing-only)
     sh:property [ sh:path dyn:hasOuterRing ;            sh:datatype xsd:boolean ;        sh:maxCount 1 ; ] ;
@@ -81,6 +84,9 @@ dyn:LatticeFEAInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasInstanceCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasVoxelSize ;            sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasSymmetryMode ;         sh:class dyn:SymmetryMode ;      sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasOutputFormat ;         sh:class dyn:LatticeExportFormat ; ] ;
+    sh:property [ sh:path dyn:hasMeshStepSize ;         sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 1 ; ] ;
+    sh:property [ sh:path dyn:hasMeshSimplify ;         sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minExclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
 
     # Derivation link — required
     sh:property [
@@ -126,6 +132,9 @@ dyn:MonolithicManufacturingInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasInstanceCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasVoxelSize ;            sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasSymmetryMode ;         sh:class dyn:SymmetryMode ;      sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasOutputFormat ;         sh:class dyn:LatticeExportFormat ; ] ;
+    sh:property [ sh:path dyn:hasMeshStepSize ;         sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 1 ; ] ;
+    sh:property [ sh:path dyn:hasMeshSimplify ;         sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minExclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
 
     # Forbid everything FEA-specific or ring-related
     sh:property [ sh:path dyn:wasDerivedFromSpecimen ;    sh:maxCount 0 ; ] ;
@@ -161,6 +170,9 @@ dyn:MonolithicFEAInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasInstanceCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasVoxelSize ;            sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasSymmetryMode ;         sh:class dyn:SymmetryMode ;      sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasOutputFormat ;         sh:class dyn:LatticeExportFormat ; ] ;
+    sh:property [ sh:path dyn:hasMeshStepSize ;         sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 1 ; ] ;
+    sh:property [ sh:path dyn:hasMeshSimplify ;         sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minExclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
 
     sh:property [
         sh:path dyn:wasDerivedFromSpecimen ;

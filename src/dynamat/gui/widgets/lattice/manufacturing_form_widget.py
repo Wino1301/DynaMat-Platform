@@ -11,10 +11,16 @@ GUI surface for running the manufacturing pipeline:
 2. User picks an existing :class:`dyn:SpecimenBatchID` from the
    ontology graph (catalog individuals + any user_data batches).
 3. User configures runtime parameters (specimen size, shape,
-   voxel pitch, ring features, symmetry, output formats) via
-   :class:`OntologyFormBuilder` for the relevant
+   ring features, voxel pitch, symmetry, output formats, mesh
+   decimation) via :class:`OntologyFormBuilder` for the relevant
    :class:`dyn:LatticeManufacturingInstance` /
-   :class:`dyn:MonolithicManufacturingInstance` class.
+   :class:`dyn:MonolithicManufacturingInstance` class. Form groups
+   render in order Geometry (1) → RingFeatures (2) → Porosity (4,
+   FEA-only, not shown here) → ExportConfig (99). The ExportConfig
+   group bundles ``dyn:hasOutputFormat`` (multi-valued, replaces
+   the prior inline checkboxes), ``dyn:hasSymmetryMode``,
+   ``dyn:hasVoxelSize``, ``dyn:hasMeshStepSize`` / ``dyn:hasMeshSimplify``
+   (the last two only visible when STL is in the selected formats).
 4. User hits "Run Generation"; the widget loads the design fields
    from the chosen ttl, merges with the runtime form, builds the
    appropriate config dataclass, and fires
@@ -58,7 +64,6 @@ from typing import Any
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -88,6 +93,7 @@ from ...parsers.lattice_writer_helpers import (
     load_monolithic_design_material,
     scan_design_files,
     shape_uri_to_pipeline,
+    uri_to_code_name,
 )
 from .generation_worker import GenerationWorker
 
@@ -173,8 +179,6 @@ class _ManufacturingSubForm(QWidget):
         self.progress_bar: QProgressBar | None = None
         self._design_files: list[DesignFileInfo] = []
         self._worker: GenerationWorker | None = None
-        # Export-format checkboxes (kfile / stl / obj / npz).
-        self.format_checkboxes: dict[str, QCheckBox] = {}
 
         self._build_ui()
         self._populate_design_combo()
@@ -192,10 +196,11 @@ class _ManufacturingSubForm(QWidget):
         # Top auxiliary panel: design + batch + operator
         layout.addWidget(self._build_aux_panel())
 
-        # Export-format checkboxes
-        layout.addWidget(self._build_formats_box())
-
-        # Ontology-driven form for the runtime fields
+        # Ontology-driven form for the runtime fields. The export-format
+        # selector (dyn:hasOutputFormat), mesh decimation knobs
+        # (hasMeshStepSize / hasMeshSimplify), symmetry crop, and voxel
+        # pitch are now in the ExportConfig form group (replaces the
+        # prior inline QCheckBox row).
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         try:
@@ -203,6 +208,7 @@ class _ManufacturingSubForm(QWidget):
                 self.instance_class_uri, scroll,
             )
             scroll.setWidget(self.form_widget)
+            self._filter_unsupported_shapes()
         except Exception as exc:
             logger.error(
                 "Failed to build %s form: %s",
@@ -255,32 +261,99 @@ class _ManufacturingSubForm(QWidget):
 
         return box
 
-    def _build_formats_box(self) -> QGroupBox:
-        """Build a small QGroupBox of export-format checkboxes.
+    def _filter_unsupported_shapes(self) -> None:
+        """Strip :class:`dyn:DogboneShape` from the shape combo.
 
-        Defaults preserve the prior hardcoded behaviour:
-        ``("kfile", "stl", "npz")`` for lattice manufacturing,
-        ``("kfile", "npz")`` for monolithic (no surface mesh for
-        single-material casts by default).
+        The lattice / monolithic pipelines do not support dogbone
+        geometry (``SHAPE_URI_TO_PIPELINE`` enumerates only block +
+        cylinder). The :class:`dyn:Shape` catalog still carries the
+        Dogbone individual because the SHPB specimen form uses it,
+        so the GUI form-builder picks it up automatically when it
+        renders the :class:`dyn:hasInstanceShape` combo. Remove it
+        here so the user can't pick an option that would raise on
+        save. Tactical fix scoped to this widget; a SHACL ``sh:in``
+        on the property shape would enforce it ontologically but
+        does not affect dropdown population — that's a separate
+        widget-factory feature.
         """
-        box = QGroupBox("Export Formats")
-        row = QHBoxLayout(box)
-        if self.family == "lattice":
-            defaults = {"kfile": True, "stl": True, "obj": False, "npz": True}
-        else:
-            defaults = {"kfile": True, "stl": False, "obj": False, "npz": True}
-        for fmt, on in defaults.items():
-            cb = QCheckBox(fmt)
-            cb.setChecked(on)
-            row.addWidget(cb)
-            self.format_checkboxes[fmt] = cb
-        row.addStretch(1)
-        return box
+        if self.form_widget is None:
+            return
+        form_fields = getattr(self.form_widget, "form_fields", None) or {}
+        shape_uri = f"{_DYN_NS}hasInstanceShape"
+        field = form_fields.get(shape_uri)
+        if field is None:
+            return
+        combo = getattr(field, "widget", None)
+        if not isinstance(combo, QComboBox):
+            return
+        for i in range(combo.count() - 1, -1, -1):
+            data = combo.itemData(i)
+            if data and "DogboneShape" in str(data):
+                combo.removeItem(i)
 
-    def selected_formats(self) -> tuple[str, ...]:
-        """Return the user's selected export formats; falls back to k-file only when empty."""
-        chosen = tuple(fmt for fmt, cb in self.format_checkboxes.items() if cb.isChecked())
-        return chosen or ("kfile",)
+    def _selected_formats_from_form(self, form_data: dict[str, Any]) -> tuple[str, ...]:
+        """Translate the multi-valued ``hasOutputFormat`` form field into pipeline codes.
+
+        The form-builder hands back a list of URIs (LatticeExportFormat
+        individuals) for the multi-select object widget. Each URI is
+        resolved to its ``dyn:hasCodeName`` string ("kfile" / "stl" /
+        "obj" / "npz") so the pipeline's :class:`ExportConfig` accepts
+        them directly.
+
+        Falls back to ``("kfile",)`` when the user leaves the selector
+        empty so a missed click doesn't silently produce a no-artefact
+        run.
+        """
+        raw = _form_value(form_data, "hasOutputFormat")
+        if not raw:
+            return ("kfile",)
+        items = raw if isinstance(raw, list) else [raw]
+        codes: list[str] = []
+        for item in items:
+            if not item:
+                continue
+            code = uri_to_code_name(str(item), self.ontology_manager.graph)
+            if code:
+                codes.append(code)
+        return tuple(codes) or ("kfile",)
+
+    def _build_export_config(self, form_data: dict[str, Any]) -> ExportConfig:
+        """Build the pipeline's :class:`ExportConfig` from form data.
+
+        Reads ``hasOutputFormat`` (multi-valued), ``hasSymmetryMode``,
+        ``hasMeshStepSize``, ``hasMeshSimplify``. Symmetry defaults to
+        ``"full"`` (no crop) when unset; mesh decimation defaults pass
+        through to ExportConfig (``step_size=1``, ``simplify=None``).
+        """
+        formats = self._selected_formats_from_form(form_data)
+        kwargs: dict[str, Any] = {"formats": formats}
+
+        sym_uri = _form_value(form_data, "hasSymmetryMode")
+        if sym_uri:
+            sym_code = uri_to_code_name(str(sym_uri), self.ontology_manager.graph)
+            if sym_code:
+                kwargs["symmetry"] = sym_code
+        kwargs.setdefault("symmetry", "full")
+
+        step = _form_value(form_data, "hasMeshStepSize")
+        if step not in (None, ""):
+            try:
+                kwargs["mesh_step_size"] = int(step)
+            except (TypeError, ValueError):
+                pass
+
+        simplify = _form_value(form_data, "hasMeshSimplify")
+        if simplify not in (None, ""):
+            try:
+                simplify_val = float(simplify)
+                # 1.0 is the no-op; let the pipeline skip QEM entirely
+                # rather than calling it with a target of 100%.
+                if 0.0 < simplify_val < 1.0:
+                    kwargs["mesh_simplify"] = simplify_val
+            except (TypeError, ValueError):
+                pass
+
+        return ExportConfig(**kwargs)
 
     def _populate_design_combo(self) -> None:
         """Scan user_data/lattice_designs/ and populate the combo."""
@@ -508,7 +581,7 @@ class _ManufacturingSubForm(QWidget):
         config = LatticeConfig(**config_kwargs)
 
         batch_folder, batch_id = self._batch_folder_for(batch_uri)
-        export_cfg = ExportConfig(formats=self.selected_formats(), symmetry="full")
+        export_cfg = self._build_export_config(form_data)
 
         kwargs = dict(
             config=config,
@@ -534,7 +607,7 @@ class _ManufacturingSubForm(QWidget):
         )
 
         batch_folder, batch_id = self._batch_folder_for(batch_uri)
-        export_cfg = ExportConfig(formats=self.selected_formats(), symmetry="full")
+        export_cfg = self._build_export_config(form_data)
 
         kwargs = dict(
             config=config,

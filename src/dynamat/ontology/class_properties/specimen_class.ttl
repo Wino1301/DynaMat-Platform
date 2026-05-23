@@ -614,8 +614,8 @@ dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Voxel Size"@en ;
     gui:hasDisplayName "Voxel Pitch" ;
-    gui:hasFormGroup "Discretization" ;
-    gui:hasGroupOrder 2 ;
+    gui:hasFormGroup "ExportConfig" ;
+    gui:hasGroupOrder 99 ;
     gui:hasDisplayOrder 1 ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Per-axis voxel pitch (mm) used to discretise the lattice / monolithic grid. Domain-free as of the lattice-ontology-pass (2026-05-14): used on dyn:SpecimenModel subclasses for new runs. SHACL enforces per-class."@en .
@@ -626,7 +626,7 @@ dyn:hasLatticeRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     rdfs:label "Lattice Ring Thickness"@en ;
     gui:hasDisplayName "Outer Ring Thickness" ;
     gui:hasFormGroup "RingFeatures" ;
-    gui:hasGroupOrder 3 ;
+    gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Outer-ring lateral band thickness (mm). Reused on dyn:LatticeManufacturingInstance for the structural ring around the lattice region. Domain-free as of the lattice-ontology-pass (2026-05-14)."@en .
