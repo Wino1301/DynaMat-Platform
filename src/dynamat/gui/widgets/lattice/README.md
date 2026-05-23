@@ -40,7 +40,7 @@ Patterns:
 ## Public API
 
 Classes:
-- `LatticeDesignFormWidget` — top-level activity widget for managing `LatticeDesign` / `MonolithicDesign` TTLs
+- `LatticeDesignFormWidget` — top-level activity widget for managing `LatticeDesign` / `MonolithicDesign` TTLs; tabs sit in a horizontal splitter with a collapsible right-side TTL preview pane (Ctrl+P renders the active tab via the writer's `build_*_graph` methods without SHACL or save)
 - `ManufacturingFormWidget` — top-level activity widget for running manufacturing generations against a batch
 - `FEAModelDialog` — modal dialog launched from `SpecimenFormWidget` to attach an FEA model to a specimen
 - `GenerationWorker` — shared `QThread` wrapper for the manufacturing + FEA writers; signals `progress(str)`, `succeeded(object)`, `failed(str)`
