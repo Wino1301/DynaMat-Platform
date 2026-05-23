@@ -179,6 +179,28 @@ def is_instance_of_class(graph: Graph, instance_uri: str, class_uri: str) -> boo
         return False
 
 
+def _looks_like_placeholder(value: Any) -> bool:
+    """Heuristic — return True for typical combo placeholder text.
+
+    The widget extractor returns the visible text of a ``QComboBox``
+    when ``currentData()`` is empty so explicit-literal constraints
+    can match against placeholders like ``"(Select...)"``. The
+    ``gui:noValue`` / ``gui:anyValue`` sentinels need to treat that
+    same placeholder as "nothing selected" — otherwise an initial
+    no-selection state never satisfies ``gui:noValue`` and visibility
+    rules that hide fields on default state silently never fire.
+
+    Treats any string starting with ``(`` and ending with ``)`` as a
+    placeholder (covers ``"(Select...)"``, ``"(none)"``, ``"(no value)"``,
+    etc.) — that's the platform's convention for combo placeholder
+    text, with no real value ever wrapped in parens.
+    """
+    if not isinstance(value, str):
+        return False
+    stripped = value.strip()
+    return stripped.startswith("(") and stripped.endswith(")")
+
+
 def value_matches_single(
     value: Any,
     expected_str: str,
@@ -291,16 +313,30 @@ def value_matches(
         if isinstance(value, list):
             has_value = len(value) > 0
         else:
-            has_value = value is not None and str(value).strip() != ""
+            has_value = (
+                value is not None
+                and str(value).strip() != ""
+                and not _looks_like_placeholder(value)
+            )
         logger.debug(f"    Match (anyValue): value={'present' if has_value else 'absent'}")
         return has_value
 
-    # gui:noValue — matches when value is None or empty
+    # gui:noValue — matches when value is None / empty / a combo
+    # placeholder string. The widget extractor returns the placeholder
+    # text (``"(Select...)"``) when ``currentData()`` is empty so
+    # explicit-literal constraints can match against it; for the
+    # ``gui:noValue`` sentinel we treat that same placeholder as
+    # equivalent to "nothing selected" by stripping the surrounding
+    # parens and checking emptiness.
     if expected_local == "noValue":
         if isinstance(value, list):
             is_empty = len(value) == 0
         else:
-            is_empty = value is None or str(value).strip() == ""
+            is_empty = (
+                value is None
+                or str(value).strip() == ""
+                or _looks_like_placeholder(value)
+            )
         logger.debug(f"    Match (noValue): value={'absent' if is_empty else 'present'}")
         return is_empty
 

@@ -62,6 +62,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtWidgets import QComboBox, QGroupBox, QScrollArea, QWidget
+from rdflib import URIRef
+from rdflib.namespace import RDFS
 
 from ...ontology import NamespaceManager, OntologyManager
 from . import condition_evaluator, widget_values
@@ -245,9 +247,38 @@ class DependencyManager:
                 self.ontology_manager.namespace_manager.resolve_prefixed_uri(class_uri)
             )
 
-            # Load constraints for this class
-            constraints = self.constraint_manager.get_constraints_for_class(self.active_class_uri)
-            self.logger.info(f"Setting up {len(constraints)} constraints for {self.active_class_uri}")
+            # Load constraints for this class AND every ancestor up
+            # the rdfs:subClassOf chain. ConstraintManager indexes by
+            # exact for_class URI, so a constraint declared on an
+            # abstract parent (e.g. ``dyn:SpecimenModel``) would never
+            # reach a concrete subclass form (e.g.
+            # ``dyn:LatticeManufacturingInstance``) without this walk.
+            class_chain = self._collect_class_chain(self.active_class_uri)
+            constraints: list = []
+            for cls_uri in class_chain:
+                constraints.extend(
+                    self.constraint_manager.get_constraints_for_class(cls_uri)
+                )
+            # Stable de-dupe by URI to guard against a constraint
+            # landing on both a class and one of its ancestors (paranoia
+            # — no current TTL does this, but it's cheap insurance).
+            seen: set = set()
+            deduped: list = []
+            for c in constraints:
+                if c.uri in seen:
+                    continue
+                seen.add(c.uri)
+                deduped.append(c)
+            constraints = sorted(deduped, key=lambda c: c.priority, reverse=True)
+            # Cache the resolved set so ``_evaluate_all_constraints``
+            # (initial pass) iterates this list instead of re-querying
+            # the ConstraintManager — that exact-URI lookup would skip
+            # every ancestor-class constraint we just walked.
+            self._active_constraints = constraints
+            self.logger.info(
+                f"Setting up {len(constraints)} constraints for "
+                f"{self.active_class_uri} (chain: {len(class_chain)} classes)"
+            )
 
             # Organize constraints by trigger
             self.constraints_by_trigger.clear()
@@ -276,6 +307,38 @@ class DependencyManager:
         except Exception as e:
             self.logger.error(f"Failed to setup dependencies: {e}", exc_info=True)
             self._record_error("setup", str(e))
+
+    def _collect_class_chain(self, class_uri: str) -> list[str]:
+        """Return *class_uri* + every ancestor class via ``rdfs:subClassOf``.
+
+        Walks the ontology graph transitively so constraints declared
+        on a parent class (e.g. ``dyn:SpecimenModel``) are picked up
+        when the form is for a subclass (e.g.
+        ``dyn:LatticeManufacturingInstance``). The walk is bounded by a
+        ``visited`` set so cyclic ``subClassOf`` declarations can't
+        loop forever (paranoia — owl:Class hierarchies should be a DAG
+        but the ontology layer doesn't enforce it).
+        """
+        graph = getattr(self.ontology_manager, "graph", None)
+        if graph is None:
+            return [class_uri]
+        chain: list[str] = [class_uri]
+        visited: set[str] = {class_uri}
+        queue: list[URIRef] = [URIRef(class_uri)]
+        while queue:
+            current = queue.pop()
+            for _, _, parent in graph.triples((current, RDFS.subClassOf, None)):
+                parent_str = str(parent)
+                if parent_str in visited:
+                    continue
+                # Skip rdfs:subClassOf restrictions (blank-node anonymous
+                # superclasses for owl:Restrictions, etc.) — only named
+                # parents carry constraints.
+                if isinstance(parent, URIRef):
+                    visited.add(parent_str)
+                    chain.append(parent_str)
+                    queue.append(parent)
+        return chain
 
     def _connect_trigger_signal(self, trigger_property: str) -> None:
         """Connect the change-signal on the widget bound to *trigger_property*.
@@ -535,12 +598,23 @@ class DependencyManager:
             self._record_error(trigger_property, str(e))
 
     def _evaluate_all_constraints(self) -> None:
-        """Evaluate every constraint once to settle initial form state."""
+        """Evaluate every constraint once to settle initial form state.
+
+        Uses the cached ``_active_constraints`` list populated by
+        :meth:`setup_dependencies` — that list already walks the
+        ``rdfs:subClassOf`` chain so ancestor-class constraints are
+        included. Re-querying the ConstraintManager here would skip
+        them (exact-URI lookup).
+        """
         try:
-            # Get all constraints sorted by priority
-            all_constraints = self.constraint_manager.get_constraints_for_class(
-                self.active_class_uri
-            )
+            all_constraints = getattr(self, "_active_constraints", None)
+            if all_constraints is None:
+                # Defensive: fall back to the exact lookup if setup
+                # didn't populate the cache (shouldn't happen in normal
+                # flow but keeps the method standalone-callable).
+                all_constraints = self.constraint_manager.get_constraints_for_class(
+                    self.active_class_uri
+                )
 
             for constraint in all_constraints:
                 self._evaluate_constraint(constraint)
@@ -1504,10 +1578,54 @@ class DependencyManager:
             widget_values.set_widget_value(field.widget, value, logger=self.logger)
 
     def _set_field_visibility(self, field_uri: str, visible: bool) -> None:
-        """Toggle widget + label visibility for *field_uri*."""
+        """Toggle widget + label visibility for *field_uri*.
+
+        Also runs the group-visibility sync so a ``QGroupBox`` whose
+        only field is hidden by a constraint does not leave an empty
+        titled container on the form.  See :meth:`_sync_group_visibility`.
+        """
         field = self.active_form.form_fields.get(field_uri)
-        if field is not None:
-            widget_values.set_field_visibility(field, visible)
+        if field is None:
+            return
+        widget_values.set_field_visibility(field, visible)
+        self._sync_group_visibility(field.group_name)
+
+    def _sync_group_visibility(self, group_name: str) -> None:
+        """Hide the ``QGroupBox`` when every field in *group_name* is hidden.
+
+        Without this, a group whose only field is a constraint-hidden
+        property (e.g. ``hasModel`` / ``hasObservedPorosity`` on the
+        SpecimenBatchID form) leaves an empty titled container with
+        no rows — visible noise that suggests the user "should" fill
+        something they cannot.
+
+        Walks ``form_fields`` to collect every entry tagged with the
+        same ``group_name`` and asks each widget whether it is currently
+        visible.  If at least one is visible, the group container stays
+        visible; otherwise it collapses.  Finds the ``QGroupBox``
+        ancestor by walking the Qt parent chain from the first field's
+        widget — no extra reference plumbing required.
+        """
+        if not group_name or self.active_form is None:
+            return
+
+        group_fields = [
+            f for f in self.active_form.form_fields.values()
+            if f.group_name == group_name
+        ]
+        if not group_fields:
+            return
+
+        any_visible = any(f.widget.isVisible() for f in group_fields)
+
+        # Walk the Qt parent chain to find the QGroupBox container.
+        from PyQt6.QtWidgets import QGroupBox
+
+        box = group_fields[0].widget.parentWidget()
+        while box is not None and not isinstance(box, QGroupBox):
+            box = box.parentWidget()
+        if box is not None:
+            box.setVisible(any_visible)
 
     def _set_widget_enabled(self, property_uri: str, enabled: bool) -> None:
         """Enable or disable the widget bound to *property_uri*."""

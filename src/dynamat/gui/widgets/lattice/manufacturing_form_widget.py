@@ -363,9 +363,10 @@ class _VoxelPreviewPanel(QWidget):
     def _render_longitudinal(self, phases, ny: int) -> None:
         """Render the 2×1 Y-slice longitudinal view at y = 25% and 75% of ``ny``.
 
-        Each panel is a slice perpendicular to Y, showing the X–Z plane
-        with X horizontal and Z vertical. Lets the user inspect the
-        vertical strut structure and ring features.
+        Two stacked panels (rows), each a slice perpendicular to Y
+        showing the Z–X plane with Z reading horizontally so the long
+        axis of the specimen spans the canvas width and Y=25% / Y=75%
+        stack vertically for easy side-by-side comparison.
         """
         y_indices = (
             max(0, int(round(0.25 * (ny - 1)))),
@@ -375,13 +376,16 @@ class _VoxelPreviewPanel(QWidget):
 
         fig = self.longitudinal_plot.figure
         fig.clear()
-        axes = fig.subplots(1, 2, squeeze=False)
-        for ax, yi, label in zip(axes[0], y_indices, labels):
+        axes = fig.subplots(2, 1, squeeze=False)
+        for ax, yi, label in zip(axes[:, 0], y_indices, labels):
             # phases[x, y, z] sliced at fixed y → 2-D array indexed
-            # (x, z). Transpose so X reads horizontally and Z
-            # vertically; origin="lower" keeps Z=0 at the bottom edge.
+            # (x, z). No transpose: imshow draws rows top-to-bottom and
+            # columns left-to-right, so passing (x, z) with origin
+            # "lower" puts Z horizontal (columns) and X vertical (rows).
+            # The specimen's long Z axis then runs across the canvas
+            # width, which is what the user asked for.
             ax.imshow(
-                phases[:, yi, :].T,
+                phases[:, yi, :],
                 cmap=_PHASE_CMAP,
                 vmin=0, vmax=2,
                 origin="lower",
@@ -392,6 +396,7 @@ class _VoxelPreviewPanel(QWidget):
             ax.set_xticks([])
             ax.set_yticks([])
 
+        fig.suptitle("Longitudinal view (Z–X plane)", fontsize=10)
         legend_handles = [
             Patch(facecolor=c, edgecolor="black", linewidth=0.4, label=lab)
             for c, lab in zip(_PHASE_COLORS, _PHASE_LABELS)

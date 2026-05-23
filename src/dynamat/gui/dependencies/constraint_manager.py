@@ -480,27 +480,23 @@ class ConstraintManager:
         Return every value of *predicate* on *subject* as strings.
 
         Handles both repeated triples and RDF lists transparently —
-        list items are flattened into the result.
-
-        Parameters
-        ----------
-        subject : rdflib.URIRef
-            Subject URI.
-        predicate : rdflib.URIRef
-            Predicate URI.
-
-        Returns
-        -------
-        list[str]
-            All values, in graph order.
+        list items are flattened into the result. Empty TTL lists
+        (``()``) parse as ``rdf:nil``; those are filtered out so a
+        constraint declared with ``gui:showFields ()`` produces an
+        empty Python list rather than ``['…#nil']`` (which would later
+        be mistaken for a real field URI and would also flip
+        :meth:`DependencyManager._should_apply_inverse` into the
+        "complete" branch, suppressing the inverse that should fire
+        when the condition isn't met).
         """
+        nil_str = str(RDF.nil)
         values: list[str] = []
         for obj in self.graph.objects(subject, predicate):
             if self._is_rdf_list(obj):
                 values.extend(str(item) for item in self._walk_list(obj))
             else:
                 values.append(str(obj))
-        return values
+        return [v for v in values if v != nil_str]
 
     def _get_populate_fields(self, subject: URIRef) -> list[tuple[str, str]]:
         """
