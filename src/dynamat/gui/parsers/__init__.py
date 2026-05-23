@@ -72,7 +72,11 @@ Notes
 from .instance_writer import InstanceWriter
 from .individual_writer import IndividualWriter
 from .geometry_design_writer import GeometryDesignWriter
-from .model_writer import ManufacturingModelWriter, FEAModelWriter
+from .model_writer import (
+    FEAModelWriter,
+    GenerationResult,
+    ManufacturingModelWriter,
+)
 from . import rdf_core
 from . import lattice_writer_helpers
 
@@ -82,6 +86,7 @@ __all__ = [
     'GeometryDesignWriter',
     'ManufacturingModelWriter',
     'FEAModelWriter',
+    'GenerationResult',
     'rdf_core',
     'lattice_writer_helpers',
 ]

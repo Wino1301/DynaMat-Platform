@@ -46,7 +46,9 @@ Related Modules
 from __future__ import annotations
 
 import logging
+import shutil
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -66,6 +68,68 @@ from .lattice_writer_helpers import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# ----------------------------------------------------------------------
+# Staging dataclass
+# ----------------------------------------------------------------------
+
+
+@dataclass
+class GenerationResult:
+    """
+    Carrier for a staged generation run — outputs that haven't been finalised.
+
+    Returned by :meth:`ManufacturingModelWriter.generate_lattice_artifacts`
+    / :meth:`generate_monolithic_artifacts`. Holds the temp-folder
+    artifacts plus the metadata needed to compose the TTL bundle at
+    save-time without re-running the pipeline. The GUI passes this
+    object to :meth:`finalize_lattice_model` /
+    :meth:`finalize_monolithic_model` when the user clicks Save —
+    SHACL validation + the rename / move into ``user_data/batches/``
+    happen there, not at run-time.
+
+    Attributes
+    ----------
+    family
+        ``"lattice"`` or ``"monolithic"`` — drives which form-data
+        builder + instance class URI the finalizer uses.
+    config
+        Source :class:`LatticeConfig` / :class:`MonolithicConfig` for the
+        run; re-used by the finalizer to rebuild the instance form-data
+        dict against the final paths.
+    design_uri
+        :class:`dyn:GeometryDesign` URI bound to this instance.
+    batch_id
+        Local name of the batch the user picked at run-time. The
+        finalizer scans ``{user_data}/batches/{batch_id}/`` for the next
+        free model number — so re-staging never wins a number until
+        Save fires.
+    batch_uri
+        Full URI of the batch — kept for any downstream relation we add
+        in future passes (e.g. ``isModelOfBatch``).
+    operator_uri
+        Current user URI (provenance) at the time the run was launched.
+    temp_dir
+        Tempfile directory holding the staged artifacts. The widget
+        owns its lifecycle; the finalizer treats it as immutable input.
+    export_paths
+        ``{format: [Path, ...]}`` of artefact files inside *temp_dir*.
+    start_time, end_time
+        Wall-clock bounds of the generation run; the finalizer derives
+        ``dyn:hasGenerationDuration`` from these.
+    """
+
+    family: str
+    config: Any
+    design_uri: str
+    batch_id: str
+    batch_uri: str
+    operator_uri: str | None
+    temp_dir: Path
+    export_paths: dict[str, list[Path]]
+    start_time: datetime
+    end_time: datetime
 
 
 # ----------------------------------------------------------------------
@@ -267,6 +331,243 @@ class ManufacturingModelWriter:
         self.ontology = ontology_manager
         logger.info("ManufacturingModelWriter initialized")
 
+    # ------------------------------------------------------------------
+    # Staged-run public API — Generate (temp) + Finalize (Save)
+    # ------------------------------------------------------------------
+
+    def generate_lattice_artifacts(
+        self,
+        *,
+        config,
+        design_uri: str,
+        batch_id: str,
+        batch_uri: str,
+        export_config,
+        temp_dir: Path,
+        operator_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> GenerationResult:
+        """
+        Run the lattice pipeline and stage artifacts into *temp_dir*.
+
+        No TTL is written and no SHACL validation runs — this is the
+        Run-button flow that lets the user iterate on a design without
+        touching ``user_data/batches/`` until they explicitly click
+        Save. Pair with :meth:`finalize_lattice_model` to promote a
+        staged run into a saved instance.
+
+        Parameters mirror :meth:`write_lattice_model` minus
+        ``batch_folder`` (the final folder is decided at finalize-time)
+        and ``skip_validation`` (validation is the finalizer's
+        responsibility).
+        """
+        from dataclasses import replace as dc_replace
+        from dynamat.lattice_generation import LatticeGenerator
+
+        temp_dir = Path(temp_dir)
+        temp_dir.mkdir(parents=True, exist_ok=True)
+
+        # Stable temp-side filename — `model_000` makes it obvious the
+        # files aren't a saved instance. The finalizer renames to the
+        # real `model_{NNN}` when it moves them.
+        runtime_export = dc_replace(
+            export_config,
+            output_dir=str(temp_dir),
+            project_name=batch_id,
+            specimen_name="model_000",
+        )
+
+        start = datetime.now(timezone.utc)
+        result = LatticeGenerator(config, export=runtime_export).generate(
+            progress_callback=progress_callback,
+        )
+        end = datetime.now(timezone.utc)
+
+        return GenerationResult(
+            family="lattice",
+            config=config,
+            design_uri=design_uri,
+            batch_id=batch_id,
+            batch_uri=batch_uri,
+            operator_uri=operator_uri,
+            temp_dir=temp_dir,
+            export_paths=dict(result.export_paths),
+            start_time=start,
+            end_time=end,
+        )
+
+    def generate_monolithic_artifacts(
+        self,
+        *,
+        config,
+        design_uri: str,
+        batch_id: str,
+        batch_uri: str,
+        export_config,
+        temp_dir: Path,
+        operator_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> GenerationResult:
+        """Monolithic counterpart of :meth:`generate_lattice_artifacts`."""
+        from dataclasses import replace as dc_replace
+        from dynamat.lattice_generation.monolithic import MonolithicGenerator
+
+        temp_dir = Path(temp_dir)
+        temp_dir.mkdir(parents=True, exist_ok=True)
+
+        runtime_export = dc_replace(
+            export_config,
+            output_dir=str(temp_dir),
+            project_name=batch_id,
+            specimen_name="model_000",
+        )
+
+        start = datetime.now(timezone.utc)
+        result = MonolithicGenerator(config, export=runtime_export).generate(
+            progress_callback=progress_callback,
+        )
+        end = datetime.now(timezone.utc)
+
+        return GenerationResult(
+            family="monolithic",
+            config=config,
+            design_uri=design_uri,
+            batch_id=batch_id,
+            batch_uri=batch_uri,
+            operator_uri=operator_uri,
+            temp_dir=temp_dir,
+            export_paths=dict(result.export_paths),
+            start_time=start,
+            end_time=end,
+        )
+
+    def finalize_lattice_model(
+        self,
+        *,
+        generation_result: GenerationResult,
+        batch_folder: Path,
+        skip_validation: bool = False,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> dict[str, Path]:
+        """
+        Promote a staged lattice run into a saved instance.
+
+        SHACL validation fires here; the rename + move from
+        :attr:`GenerationResult.temp_dir` to *batch_folder* only happens
+        on a valid graph. The finalizer scans *batch_folder* for the
+        next free ``_model_{NNN}.ttl`` slot so multiple Saves never
+        collide. Raises :class:`ValueError` if validation blocks.
+        """
+        if generation_result.family != "lattice":
+            raise ValueError(
+                "finalize_lattice_model requires a lattice GenerationResult"
+            )
+        return self._finalize(
+            generation_result=generation_result,
+            batch_folder=Path(batch_folder),
+            instance_class_uri="dyn:LatticeManufacturingInstance",
+            instance_form_builder=lattice_instance_form_data,
+            skip_validation=skip_validation,
+            progress_callback=progress_callback,
+        )
+
+    def finalize_monolithic_model(
+        self,
+        *,
+        generation_result: GenerationResult,
+        batch_folder: Path,
+        skip_validation: bool = False,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> dict[str, Path]:
+        """Monolithic counterpart of :meth:`finalize_lattice_model`."""
+        if generation_result.family != "monolithic":
+            raise ValueError(
+                "finalize_monolithic_model requires a monolithic GenerationResult"
+            )
+        return self._finalize(
+            generation_result=generation_result,
+            batch_folder=Path(batch_folder),
+            instance_class_uri="dyn:MonolithicManufacturingInstance",
+            instance_form_builder=monolithic_instance_form_data,
+            skip_validation=skip_validation,
+            progress_callback=progress_callback,
+        )
+
+    def _finalize(
+        self,
+        *,
+        generation_result: GenerationResult,
+        batch_folder: Path,
+        instance_class_uri: str,
+        instance_form_builder: Callable,
+        skip_validation: bool,
+        progress_callback: Callable[[str], None] | None,
+    ) -> dict[str, Path]:
+        """Shared finalize plumbing for both lattice + monolithic flows."""
+        batch_folder = Path(batch_folder)
+        batch_folder.mkdir(parents=True, exist_ok=True)
+
+        n = next_model_number(batch_folder, generation_result.batch_id)
+        model_id = f"{generation_result.batch_id}_model_{n:03d}"
+
+        if progress_callback is not None:
+            progress_callback(f"Promoting staged artifacts to model {n:03d}...")
+
+        # Move + rename every staged artifact file from temp_dir into
+        # batch_folder, swapping the `model_000` stub for `model_{n:03d}`.
+        # Track the final paths so artifact_form_data sees the
+        # post-move locations.
+        final_export_paths: dict[str, list[Path]] = {}
+        old_stem = "model_000"
+        new_stem = f"model_{n:03d}"
+        for fmt, paths in generation_result.export_paths.items():
+            moved: list[Path] = []
+            for src in paths:
+                src = Path(src)
+                new_name = src.name.replace(old_stem, new_stem, 1)
+                dst = batch_folder / new_name
+                shutil.move(str(src), str(dst))
+                moved.append(dst)
+            final_export_paths[fmt] = moved
+
+        # Build form-data dicts against the *final* paths.
+        instance_form = instance_form_builder(
+            generation_result.config,
+            design_uri=generation_result.design_uri,
+            ontology_graph=self.ontology.graph,
+            is_manufacturing=True,
+        )
+        artifact_form = artifact_form_data(final_export_paths, self.ontology.graph)
+        activity_extra = _activity_extra(
+            start_time=generation_result.start_time,
+            end_time=generation_result.end_time,
+            operator_uri=generation_result.operator_uri,
+            max_workers=generation_result.config.max_workers,
+        )
+
+        output_ttl = batch_folder / model_filename(generation_result.batch_id, n)
+        _write_model_bundle(
+            ontology_manager=self.ontology,
+            instance_class_uri=instance_class_uri,
+            instance_form_data=instance_form,
+            instance_id=model_id,
+            activity_form_data_extra=activity_extra,
+            artifact_form_data_dict=artifact_form,
+            extra_predicates=None,
+            output_ttl_path=output_ttl,
+            skip_validation=skip_validation,
+        )
+
+        artifacts: dict[str, Path] = {"ttl": output_ttl}
+        for fmt, paths in final_export_paths.items():
+            for p in paths:
+                artifacts.setdefault(fmt, p)
+        return artifacts
+
+    # ------------------------------------------------------------------
+    # Back-compat one-shot API (generate + finalize bundled)
+    # ------------------------------------------------------------------
+
     def write_lattice_model(
         self,
         *,
@@ -281,100 +582,63 @@ class ManufacturingModelWriter:
         skip_validation: bool = False,
     ) -> dict[str, Path]:
         """
-        Generate and persist a :class:`dyn:LatticeManufacturingInstance`.
+        Generate and persist a :class:`dyn:LatticeManufacturingInstance` in one shot.
+
+        Combines :meth:`generate_lattice_artifacts` +
+        :meth:`finalize_lattice_model`. Kept for back-compat with the
+        FEA writer and any smoke tests that don't need the staged-run
+        flow. The manufacturing GUI uses the staged API directly so the
+        user can iterate before saving.
 
         Parameters
         ----------
         config : LatticeConfig
-            Runtime config for the generation; geometry + voxel pitch +
-            ring features are read; porosity fields are ignored
-            (manufacturing forbids porosity per SHACL).
+            Runtime config; geometry + voxel pitch + ring features are
+            read; porosity fields are ignored (manufacturing forbids
+            porosity per SHACL).
         design_uri : str
             URI of the :class:`dyn:LatticeDesign` this instance
             references.
         batch_id : str
-            Local name of the batch (e.g. ``"BATCH-A356-00001"``); used
-            as the prefix for the model ttl + artifact filenames.
+            Local name of the batch; used as the prefix for the model
+            ttl + artifact filenames.
         batch_uri : str
-            URI of the parent :class:`dyn:SpecimenBatchID`. Currently
-            embedded only via the instance's ``dyn:usedDesign``
-            chain; future passes may add an explicit
-            ``isModelOfBatch`` link.
+            URI of the parent :class:`dyn:SpecimenBatchID`.
         export_config : ExportConfig
-            Export settings; the writer overrides ``output_dir``,
-            ``project_name``, and ``specimen_name`` to the
-            batch-folder convention.
+            Export settings; ``output_dir`` / ``project_name`` /
+            ``specimen_name`` are overridden by the staging and
+            finalize steps.
         batch_folder : Path
-            Directory for this batch's artifacts and the model ttl.
+            Final directory for the artifacts + model ttl.
         operator_uri : str, optional
-            URI of the :class:`dyn:User` running the generation.
+            Provenance.
 
         Returns
         -------
         dict[str, Path]
             ``{"ttl": Path, "kfile": Path, ...}`` of every artifact
-            written.
+            written to *batch_folder*.
         """
-        from dynamat.lattice_generation import LatticeGenerator
-        from dataclasses import replace as dc_replace
+        import tempfile
 
-        batch_folder = Path(batch_folder)
-        n = next_model_number(batch_folder, batch_id)
-        model_id = f"{batch_id}_model_{n:03d}"
-
-        # Pin export filenames + folder to the batch-local convention.
-        runtime_export = dc_replace(
-            export_config,
-            output_dir=str(batch_folder),
-            project_name=batch_id,
-            specimen_name=f"model_{n:03d}",
-        )
-
-        # Run the pipeline.
-        start = datetime.now(timezone.utc)
-        result = LatticeGenerator(config, export=runtime_export).generate(
-            progress_callback=progress_callback,
-        )
-        end = datetime.now(timezone.utc)
-
-        if progress_callback is not None:
-            progress_callback("Writing TTL bundle...")
-
-        # Build form-data dicts.
-        instance_form = lattice_instance_form_data(
-            config,
-            design_uri=design_uri,
-            ontology_graph=self.ontology.graph,
-            is_manufacturing=True,
-        )
-        # Make the instance carry its design reference plus its model number,
-        # but no explicit batch link yet — the batch's hasModel triple
-        # (written by the GUI flow that owns the batch ttl) closes the loop.
-
-        artifact_form = artifact_form_data(result.export_paths, self.ontology.graph)
-        activity_extra = _activity_extra(
-            start_time=start, end_time=end,
-            operator_uri=operator_uri, max_workers=config.max_workers,
-        )
-
-        output_ttl = batch_folder / model_filename(batch_id, n)
-        _write_model_bundle(
-            ontology_manager=self.ontology,
-            instance_class_uri="dyn:LatticeManufacturingInstance",
-            instance_form_data=instance_form,
-            instance_id=model_id,
-            activity_form_data_extra=activity_extra,
-            artifact_form_data_dict=artifact_form,
-            extra_predicates=None,
-            output_ttl_path=output_ttl,
-            skip_validation=skip_validation,
-        )
-
-        artifacts: dict[str, Path] = {"ttl": output_ttl}
-        for fmt, paths in result.export_paths.items():
-            for p in paths:
-                artifacts.setdefault(fmt, p)
-        return artifacts
+        with tempfile.TemporaryDirectory(prefix="dynamat_lattice_") as td:
+            staged = self.generate_lattice_artifacts(
+                config=config,
+                design_uri=design_uri,
+                batch_id=batch_id,
+                batch_uri=batch_uri,
+                export_config=export_config,
+                temp_dir=Path(td),
+                operator_uri=operator_uri,
+                progress_callback=progress_callback,
+            )
+            if progress_callback is not None:
+                progress_callback("Writing TTL bundle...")
+            return self.finalize_lattice_model(
+                generation_result=staged,
+                batch_folder=batch_folder,
+                skip_validation=skip_validation,
+            )
 
     def write_monolithic_model(
         self,
@@ -390,64 +654,33 @@ class ManufacturingModelWriter:
         skip_validation: bool = False,
     ) -> dict[str, Path]:
         """
-        Generate and persist a :class:`dyn:MonolithicManufacturingInstance`.
+        Generate and persist a :class:`dyn:MonolithicManufacturingInstance` in one shot.
 
-        Mirror of :meth:`write_lattice_model` for monolithic configs.
-        See that method for parameter docs.
+        Combines :meth:`generate_monolithic_artifacts` +
+        :meth:`finalize_monolithic_model`. Mirror of
+        :meth:`write_lattice_model` — see that method for parameter
+        docs and the rationale for the staged-vs-bundled API split.
         """
-        from dynamat.lattice_generation.monolithic import MonolithicGenerator
-        from dataclasses import replace as dc_replace
+        import tempfile
 
-        batch_folder = Path(batch_folder)
-        n = next_model_number(batch_folder, batch_id)
-        model_id = f"{batch_id}_model_{n:03d}"
-
-        runtime_export = dc_replace(
-            export_config,
-            output_dir=str(batch_folder),
-            project_name=batch_id,
-            specimen_name=f"model_{n:03d}",
-        )
-
-        start = datetime.now(timezone.utc)
-        result = MonolithicGenerator(config, export=runtime_export).generate(
-            progress_callback=progress_callback,
-        )
-        end = datetime.now(timezone.utc)
-
-        if progress_callback is not None:
-            progress_callback("Writing TTL bundle...")
-
-        instance_form = monolithic_instance_form_data(
-            config,
-            design_uri=design_uri,
-            ontology_graph=self.ontology.graph,
-            is_manufacturing=True,
-        )
-        artifact_form = artifact_form_data(result.export_paths, self.ontology.graph)
-        activity_extra = _activity_extra(
-            start_time=start, end_time=end,
-            operator_uri=operator_uri, max_workers=config.max_workers,
-        )
-
-        output_ttl = batch_folder / model_filename(batch_id, n)
-        _write_model_bundle(
-            ontology_manager=self.ontology,
-            instance_class_uri="dyn:MonolithicManufacturingInstance",
-            instance_form_data=instance_form,
-            instance_id=model_id,
-            activity_form_data_extra=activity_extra,
-            artifact_form_data_dict=artifact_form,
-            extra_predicates=None,
-            output_ttl_path=output_ttl,
-            skip_validation=skip_validation,
-        )
-
-        artifacts: dict[str, Path] = {"ttl": output_ttl}
-        for fmt, paths in result.export_paths.items():
-            for p in paths:
-                artifacts.setdefault(fmt, p)
-        return artifacts
+        with tempfile.TemporaryDirectory(prefix="dynamat_monolithic_") as td:
+            staged = self.generate_monolithic_artifacts(
+                config=config,
+                design_uri=design_uri,
+                batch_id=batch_id,
+                batch_uri=batch_uri,
+                export_config=export_config,
+                temp_dir=Path(td),
+                operator_uri=operator_uri,
+                progress_callback=progress_callback,
+            )
+            if progress_callback is not None:
+                progress_callback("Writing TTL bundle...")
+            return self.finalize_monolithic_model(
+                generation_result=staged,
+                batch_folder=batch_folder,
+                skip_validation=skip_validation,
+            )
 
 
 # ----------------------------------------------------------------------

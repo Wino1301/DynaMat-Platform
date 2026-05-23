@@ -57,6 +57,8 @@ near-instant).
 from __future__ import annotations
 
 import logging
+import shutil
+import tempfile
 from dataclasses import replace as dc_replace
 from pathlib import Path
 from typing import Any
@@ -82,11 +84,24 @@ from PyQt6.QtWidgets import (
 )
 
 try:
+    import numpy as np
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+    from matplotlib.colors import ListedColormap
     from matplotlib.figure import Figure
     _MATPLOTLIB_AVAILABLE = True
+
+    # Three-phase discrete colormap so void / phase1 / phase2 stand
+    # apart in the preview. The default 'gray' cmap with vmin=0/vmax=2
+    # mapped phase 1 to mid-gray and made cylinder-clipped slices
+    # (mostly void) read as solid black. Using primary colors instead.
+    _PHASE_CMAP = ListedColormap([
+        "#101010",  # void  — near-black
+        "#6688cc",  # phase 1 — blue
+        "#cc6644",  # phase 2 — red
+    ])
 except ImportError:
     _MATPLOTLIB_AVAILABLE = False
+    _PHASE_CMAP = None
 
 from ....config import config as app_config
 from ....lattice_generation import ExportConfig, LatticeConfig
@@ -94,7 +109,7 @@ from ....lattice_generation.monolithic import MonolithicConfig
 from ....ontology import OntologyManager
 from ....ontology.core.namespace_manager import NamespaceManager
 from ...builders import OntologyFormBuilder
-from ...parsers import ManufacturingModelWriter
+from ...parsers import GenerationResult, ManufacturingModelWriter
 from ...parsers.lattice_writer_helpers import (
     DesignFileInfo,
     load_lattice_design_fields,
@@ -234,19 +249,27 @@ class _VoxelPreviewPanel(QWidget):
 
         phases = result.phases
         nz = phases.shape[2]
-        slice_indices = [
-            min(2, nz - 1),
-            max(0, nz // 4),
-            max(0, nz // 2),
-            max(0, nz - 3),
-        ]
-        labels = ["Bottom (ring)", "Quarter", "Mid", "Top (ring)"]
+        # Robust slice spread via linspace — handles tiny nz (no all-
+        # zero clamps to the first plane) and large nz (even spacing).
+        # 4 evenly-spaced indices including endpoints when nz >= 4;
+        # gracefully collapses to fewer distinct planes for very small
+        # grids.
+        slice_indices = list(dict.fromkeys(
+            int(round(i)) for i in np.linspace(0, max(nz - 1, 0), 4)
+        ))
+        labels = ["Bottom", "Lower-Mid", "Upper-Mid", "Top"][:len(slice_indices)]
 
         self.figure.clear()
-        axes = self.figure.subplots(1, 4)
-        for ax, zi, label in zip(axes, slice_indices, labels):
-            ax.imshow(phases[:, :, zi], cmap="gray", vmin=0, vmax=2)
-            ax.set_title(f"{label}\n(Z = {zi})", fontsize=9)
+        axes = self.figure.subplots(1, len(slice_indices), squeeze=False)
+        for ax, zi, label in zip(axes[0], slice_indices, labels):
+            ax.imshow(
+                phases[:, :, zi].T,
+                cmap=_PHASE_CMAP,
+                vmin=0, vmax=2,
+                origin="lower",
+                interpolation="nearest",
+            )
+            ax.set_title(f"{label}  Z={zi}", fontsize=9)
             ax.set_xticks([])
             ax.set_yticks([])
 
@@ -254,9 +277,16 @@ class _VoxelPreviewPanel(QWidget):
         self.canvas.draw_idle()
 
         if self.placeholder is not None:
+            void_count = int((phases == 0).sum())
+            p1_count = int((phases == 1).sum())
+            p2_count = int((phases == 2).sum())
+            total = phases.size
             self.placeholder.setText(
-                f"Rendered {Path(npz_path).name}  ({phases.shape[0]}×"
-                f"{phases.shape[1]}×{phases.shape[2]} voxels)"
+                f"{Path(npz_path).name}  "
+                f"{phases.shape[0]}×{phases.shape[1]}×{phases.shape[2]} voxels  |  "
+                f"void {void_count/total:.0%}  "
+                f"p1 {p1_count/total:.0%}  "
+                f"p2 {p2_count/total:.0%}"
             )
 
     def reset(self) -> None:
@@ -317,12 +347,21 @@ class _ManufacturingSubForm(QWidget):
         self.batch_combo: QComboBox | None = None
         self.form_widget: QWidget | None = None
         self.run_btn: QPushButton | None = None
+        self.save_btn: QPushButton | None = None
         self.status_label: QLabel | None = None
         self.progress_bar: QProgressBar | None = None
         self.preview_panel: _VoxelPreviewPanel | None = None
         self.content_splitter: QSplitter | None = None
         self._design_files: list[DesignFileInfo] = []
         self._worker: GenerationWorker | None = None
+
+        # Staged-run state — Run produces a GenerationResult held in
+        # memory + a temp folder; Save promotes them to user_data and
+        # writes the TTL with SHACL validation. Mirrors the calibration
+        # wizard's iterate-then-export pattern.
+        self._pending_run: GenerationResult | None = None
+        self._temp_dir: Path | None = None
+        self._current_op: str | None = None  # "generate" | "save"
 
         self._build_ui()
         self._populate_design_combo()
@@ -375,15 +414,32 @@ class _ManufacturingSubForm(QWidget):
         self.content_splitter.setCollapsible(1, True)
         layout.addWidget(self.content_splitter, stretch=1)
 
-        # Bottom: Run button + status + progress bar
+        # Bottom: Run (preview) + Save (persist) + status + progress.
+        # Run stages artifacts to a temp folder and renders the
+        # preview; nothing lands in user_data and no SHACL fires. Save
+        # promotes the staged run to ``user_data/batches/{batch_id}/``
+        # with SHACL validation and TTL emission. Save is disabled
+        # until a Run completes.
         bottom = QHBoxLayout()
-        self.run_btn = QPushButton("Run Generation")
+        self.run_btn = QPushButton("Run (Preview)")
         self.run_btn.setToolTip(
             "Run the manufacturing pipeline with the chosen design + "
-            "runtime parameters; writes artifacts to the selected batch folder."
+            "runtime parameters. Artifacts are staged to a temporary "
+            "folder and rendered in the preview; nothing is persisted "
+            "until you click Save."
         )
         self.run_btn.clicked.connect(self._on_run)
         bottom.addWidget(self.run_btn)
+
+        self.save_btn = QPushButton("Save to Batch")
+        self.save_btn.setToolTip(
+            "Validate the staged run against SHACL and persist it to "
+            "user_data/batches/{batch_id}/. Disabled until a Run "
+            "succeeds."
+        )
+        self.save_btn.setEnabled(False)
+        self.save_btn.clicked.connect(self._on_save)
+        bottom.addWidget(self.save_btn)
 
         self.status_label = QLabel("Ready")
         self.status_label.setStyleSheet("padding-left: 16px;")
@@ -577,11 +633,16 @@ class _ManufacturingSubForm(QWidget):
         return self._design_files[idx - 1]
 
     def _on_run(self) -> None:
-        """Validate inputs, build kwargs, dispatch to the worker."""
+        """Stage a generation run to a temp folder and render the preview.
+
+        No SHACL validation and no writes to ``user_data/`` — that's
+        the Save button's job. A successful Run enables Save; a fresh
+        Run discards any prior staged result (with its temp folder).
+        """
         if self._worker is not None and self._worker.isRunning():
             QMessageBox.information(
-                self, "Already Running",
-                "A generation is already in progress; wait for it to finish.",
+                self, "Busy",
+                "An operation is already in progress; wait for it to finish.",
             )
             return
         try:
@@ -596,12 +657,18 @@ class _ManufacturingSubForm(QWidget):
 
             form_data = self.form_builder.get_form_data(self.form_widget) if self.form_widget else {}
 
+            # Clear any prior staged run before starting a new one — the
+            # old preview / artifacts become stale the moment the user
+            # re-runs against changed form inputs.
+            self._discard_staged_run()
+            self._temp_dir = Path(tempfile.mkdtemp(prefix=f"dynamat_{self.family}_"))
+
             if self.family == "lattice":
-                target, kwargs = self._build_lattice_call(
+                target, kwargs = self._build_lattice_generate_call(
                     design_info, batch_uri, form_data,
                 )
             else:
-                target, kwargs = self._build_monolithic_call(
+                target, kwargs = self._build_monolithic_generate_call(
                     design_info, batch_uri, form_data,
                 )
 
@@ -610,9 +677,39 @@ class _ManufacturingSubForm(QWidget):
             QMessageBox.critical(self, "Run Failed", str(exc))
             if self.status_label:
                 self.status_label.setText(f"Failed: {exc}")
+            self._discard_staged_run()
             return
 
-        self._dispatch_worker(target, kwargs)
+        self._dispatch_worker(target, kwargs, op="generate")
+
+    def _on_save(self) -> None:
+        """Finalize the staged run: SHACL validate, move artifacts, write TTL."""
+        if self._worker is not None and self._worker.isRunning():
+            QMessageBox.information(
+                self, "Busy",
+                "An operation is already in progress; wait for it to finish.",
+            )
+            return
+        if self._pending_run is None:
+            QMessageBox.warning(
+                self, "Nothing to Save",
+                "Run a generation first — Save promotes the staged artifacts "
+                "to user_data/batches/.",
+            )
+            return
+
+        batch_folder, _ = self._batch_folder_for(self._pending_run.batch_uri)
+
+        target_method = (
+            self.writer.finalize_lattice_model
+            if self._pending_run.family == "lattice"
+            else self.writer.finalize_monolithic_model
+        )
+        kwargs = dict(
+            generation_result=self._pending_run,
+            batch_folder=batch_folder,
+        )
+        self._dispatch_worker(target_method, kwargs, op="save")
 
     # ------------------------------------------------------------------
     # Worker dispatch
@@ -622,8 +719,16 @@ class _ManufacturingSubForm(QWidget):
         self,
         target: Any,
         kwargs: dict[str, Any],
+        *,
+        op: str,
     ) -> None:
-        """Spin up a :class:`GenerationWorker` and wire its signals."""
+        """Spin up a :class:`GenerationWorker` and wire its signals.
+
+        *op* is ``"generate"`` or ``"save"`` — drives the on-success
+        branching so the same worker shape can handle both halves of
+        the staged flow without sub-classing.
+        """
+        self._current_op = op
         self._worker = GenerationWorker(target=target, kwargs=kwargs)
         self._worker.progress.connect(self._on_progress)
         self._worker.succeeded.connect(self._on_success)
@@ -632,60 +737,104 @@ class _ManufacturingSubForm(QWidget):
 
         if self.run_btn:
             self.run_btn.setEnabled(False)
+        if self.save_btn:
+            self.save_btn.setEnabled(False)
         if self.progress_bar:
             self.progress_bar.setVisible(True)
         if self.status_label:
-            self.status_label.setText("Starting...")
+            self.status_label.setText("Generating..." if op == "generate" else "Saving...")
         self._worker.start()
 
     def _on_progress(self, msg: str) -> None:
         if self.status_label:
             self.status_label.setText(msg)
 
-    def _on_success(self, artifacts: object) -> None:
-        if not isinstance(artifacts, dict):
-            return
-        ttl = artifacts.get("ttl")
-        if self.status_label and ttl is not None:
-            self.status_label.setText(f"Saved: {Path(str(ttl)).name}")
+    def _on_success(self, payload: object) -> None:
+        """Branch on the current op — generate produces a GenerationResult; save returns a paths dict."""
+        if self._current_op == "generate":
+            self._on_success_generate(payload)
+        elif self._current_op == "save":
+            self._on_success_save(payload)
+        else:
+            logger.warning("Unexpected success with no current op: %r", payload)
 
-        # Surface the final specimen in the right-side preview pane.
-        # NPZ artefacts are written as a list (one per file format); the
-        # voxel writer only ever emits a single NPZ per run, so take the
-        # first entry. When NPZ wasn't selected the dict won't carry it
-        # and the preview falls back to its prior content (placeholder /
-        # last successful render).
-        npz_entry = artifacts.get("npz")
-        if self.preview_panel is not None and npz_entry:
-            npz_path = npz_entry[0] if isinstance(npz_entry, (list, tuple)) else npz_entry
+    def _on_success_generate(self, payload: object) -> None:
+        """Cache the staged GenerationResult and render its NPZ preview."""
+        if not isinstance(payload, GenerationResult):
+            logger.warning("Generate succeeded with non-GenerationResult: %r", payload)
+            return
+        self._pending_run = payload
+        npz_entries = payload.export_paths.get("npz") or []
+        if self.preview_panel is not None and npz_entries:
             try:
-                self.preview_panel.update_from_npz(Path(str(npz_path)))
+                self.preview_panel.update_from_npz(Path(str(npz_entries[0])))
             except Exception as exc:
                 logger.warning("Preview render failed: %s", exc, exc_info=True)
+        if self.status_label:
+            self.status_label.setText(
+                "Generated (not saved) — click Save to persist."
+            )
 
-        self.run_completed.emit(artifacts)
+    def _on_success_save(self, payload: object) -> None:
+        """Surface the saved artifacts dict and clear staged state."""
+        if not isinstance(payload, dict):
+            logger.warning("Save succeeded with non-dict payload: %r", payload)
+            return
+        ttl = payload.get("ttl")
+        if self.status_label and ttl is not None:
+            self.status_label.setText(f"Saved: {Path(str(ttl)).name}")
+        self.run_completed.emit(payload)
         QMessageBox.information(
-            self, "Done",
+            self, "Saved",
             f"Manufacturing model written:\n{ttl}\n\n"
             + "\n".join(
-                f"{fmt}: {p}" for fmt, p in artifacts.items() if fmt != "ttl"
+                f"{fmt}: {p}" for fmt, p in payload.items() if fmt != "ttl"
             ),
         )
+        # Staged artifacts were moved into the batch folder — the temp
+        # folder is now empty and the GenerationResult points at the
+        # old (now non-existent) paths. Discard staged state so a
+        # subsequent Save without a Re-Run is blocked.
+        self._discard_staged_run()
 
     def _on_failure(self, msg: str) -> None:
+        title = "Save Failed" if self._current_op == "save" else "Run Failed"
         if self.status_label:
             self.status_label.setText(f"Failed: {msg}")
-        QMessageBox.critical(self, "Run Failed", msg)
+        QMessageBox.critical(self, title, msg)
+        if self._current_op == "generate":
+            # Generation failed → no staged artifacts to keep.
+            self._discard_staged_run()
 
     def _on_worker_finished(self) -> None:
-        """Re-enable controls regardless of success / failure."""
+        """Re-enable controls based on whether a staged run is held."""
         if self.run_btn:
             self.run_btn.setEnabled(True)
+        if self.save_btn:
+            self.save_btn.setEnabled(self._pending_run is not None)
         if self.progress_bar:
             self.progress_bar.setVisible(False)
         if self._worker is not None:
             self._worker.deleteLater()
             self._worker = None
+        self._current_op = None
+
+    def _discard_staged_run(self) -> None:
+        """Drop the staged GenerationResult and clean up its temp folder."""
+        self._pending_run = None
+        if self._temp_dir is not None and self._temp_dir.exists():
+            try:
+                shutil.rmtree(self._temp_dir, ignore_errors=True)
+            except Exception as exc:
+                logger.warning("Temp cleanup failed for %s: %s", self._temp_dir, exc)
+        self._temp_dir = None
+        if self.save_btn:
+            self.save_btn.setEnabled(False)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 — Qt method
+        """Clean up any staged temp folder on widget close."""
+        self._discard_staged_run()
+        super().closeEvent(event)
 
     def _runtime_kwargs(self, form_data: dict[str, Any]) -> dict[str, Any]:
         """Common runtime kwargs from the form (specimen size, shape, voxel)."""
@@ -739,10 +888,16 @@ class _ManufacturingSubForm(QWidget):
         folder = app_config.USER_DATA_DIR / "batches" / batch_id
         return folder, batch_id
 
-    def _build_lattice_call(
+    def _build_lattice_generate_call(
         self, design_info: DesignFileInfo, batch_uri: str, form_data: dict[str, Any],
     ) -> tuple[Any, dict[str, Any]]:
-        """Return ``(target, kwargs)`` for a lattice manufacturing run."""
+        """Return ``(target, kwargs)`` for a staged lattice generation run.
+
+        Target is :meth:`ManufacturingModelWriter.generate_lattice_artifacts`
+        — produces artifacts in ``self._temp_dir`` without touching
+        ``user_data/`` or running SHACL. The finalize step happens on
+        Save via :meth:`_on_save`.
+        """
         design_fields = load_lattice_design_fields(
             design_info.path, self.ontology_manager.graph,
         )
@@ -752,7 +907,7 @@ class _ManufacturingSubForm(QWidget):
         config_kwargs = {**design_fields, **runtime_kwargs, **ring_kwargs}
         config = LatticeConfig(**config_kwargs)
 
-        batch_folder, batch_id = self._batch_folder_for(batch_uri)
+        _, batch_id = self._batch_folder_for(batch_uri)
         export_cfg = self._build_export_config(form_data)
 
         kwargs = dict(
@@ -761,14 +916,14 @@ class _ManufacturingSubForm(QWidget):
             batch_id=batch_id,
             batch_uri=batch_uri,
             export_config=export_cfg,
-            batch_folder=batch_folder,
+            temp_dir=self._temp_dir,
         )
-        return self.writer.write_lattice_model, kwargs
+        return self.writer.generate_lattice_artifacts, kwargs
 
-    def _build_monolithic_call(
+    def _build_monolithic_generate_call(
         self, design_info: DesignFileInfo, batch_uri: str, form_data: dict[str, Any],
     ) -> tuple[Any, dict[str, Any]]:
-        """Return ``(target, kwargs)`` for a monolithic manufacturing run."""
+        """Return ``(target, kwargs)`` for a staged monolithic generation run."""
         design_uri, mat_uri = load_monolithic_design_material(design_info.path)
         material_name = NamespaceManager.extract_local_name(mat_uri)
 
@@ -778,7 +933,7 @@ class _ManufacturingSubForm(QWidget):
             **runtime_kwargs,
         )
 
-        batch_folder, batch_id = self._batch_folder_for(batch_uri)
+        _, batch_id = self._batch_folder_for(batch_uri)
         export_cfg = self._build_export_config(form_data)
 
         kwargs = dict(
@@ -787,9 +942,9 @@ class _ManufacturingSubForm(QWidget):
             batch_id=batch_id,
             batch_uri=batch_uri,
             export_config=export_cfg,
-            batch_folder=batch_folder,
+            temp_dir=self._temp_dir,
         )
-        return self.writer.write_monolithic_model, kwargs
+        return self.writer.generate_monolithic_artifacts, kwargs
 
 
 class ManufacturingFormWidget(QWidget):
