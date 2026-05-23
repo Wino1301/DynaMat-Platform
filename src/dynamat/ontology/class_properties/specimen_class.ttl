@@ -622,7 +622,7 @@ dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Per-axis voxel pitch (mm) used to discretise the lattice / monolithic grid. Domained onto dyn:SpecimenModel so the OntologyFormBuilder surfaces it on all four SpecimenModel subclass forms (manufacturing + FEA, lattice + monolithic). Was domain-free during the 2026-05-14 lattice-ontology-pass — re-domained 2026-05-23 because the form-builder discovers properties via rdfs:domain only."@en .
 
 dyn:hasLatticeRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:LatticeManufacturingInstance ;
+    rdfs:domain [ owl:unionOf (dyn:LatticeManufacturingInstance dyn:LatticeFEAInstance) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Lattice Ring Thickness"@en ;
@@ -631,4 +631,4 @@ dyn:hasLatticeRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Outer-ring lateral band thickness (mm). Non-zero value means the outer ring is enabled; zero means disabled (the legacy dyn:hasOuterRing boolean is derived from this). Domained onto LatticeManufacturingInstance — ring features are manufacturing-only fixturing. Was domain-free during the 2026-05-14 lattice-ontology-pass — re-domained 2026-05-23 so the form-builder picks it up."@en .
+    rdfs:comment "Outer-ring lateral band thickness (mm). Non-zero value means the outer ring is enabled; zero means disabled (the legacy dyn:hasOuterRing boolean is derived from this). Allowed on both Lattice manufacturing AND FEA instances — the FEA pipeline benefits from the structural ring boundary for grip-region simulation. Ring *extension* (hasRingExtensionDepth) stays manufacturing-only because the extension is a build-platform fixturing concern. Re-domained 2026-05-23 via owl:unionOf so the form-builder surfaces it on both lattice subclass forms."@en .

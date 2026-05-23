@@ -110,9 +110,11 @@ dyn:LatticeFEAInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasBulkSeedPhase2 ;         sh:datatype xsd:integer ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasSeed ;                   sh:datatype xsd:integer ; sh:maxCount 1 ; ] ;
 
-    # Forbid manufacturing-only ring features
+    # Ring thickness — allowed (structural ring useful for FEA grip
+    # region too). Ring *extension* stays forbidden because the
+    # extension is a build-platform manufacturing concern.
+    sh:property [ sh:path dyn:hasLatticeRingThickness ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasOuterRing ;            sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasLatticeRingThickness ; sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasRingExtension ;        sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasRingExtensionDepth ;   sh:maxCount 0 ; ] .
 

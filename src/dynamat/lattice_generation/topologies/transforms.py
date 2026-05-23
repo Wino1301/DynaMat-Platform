@@ -210,7 +210,13 @@ def build_total_transform(
         Monoclinic angle in degrees. Default 90.
     orientation_hkl : tuple[int, int, int] or None, optional
         If given, the basis is rotated so this plane normal aligns
-        with Z.
+        with Z. Both ``None`` and ``(0, 0, 0)`` mean "no rotation" —
+        they are aliases for the identity transform. The TTL always
+        emits hkl as explicit integers (per the lattice-design always-
+        emit policy), so the loader passes ``(0, 0, 0)`` for "no
+        rotation"; treating it identically to ``None`` here avoids
+        the zero-length-normal raise without forcing every caller to
+        normalise before invoking.
 
     Returns
     -------
@@ -232,7 +238,7 @@ def build_total_transform(
     # cleanly without doubling the scale factor.
     M_voxel = crystal_basis_matrix(1.0, 1.0, 1.0, beta_deg)
 
-    if orientation_hkl is None:
+    if orientation_hkl is None or all(int(v) == 0 for v in orientation_hkl):
         return M_voxel
 
     a, b, c = cell_lengths_mm

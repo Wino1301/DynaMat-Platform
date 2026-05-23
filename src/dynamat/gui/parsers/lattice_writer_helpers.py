@@ -739,12 +739,19 @@ def load_lattice_design_fields(
     if beta is not None:
         fields["beta_deg"] = beta
 
-    # Orientation hkl
+    # Orientation hkl — (0,0,0) is the canonical "no rotation" default
+    # per the always-emit policy on lattice designs. Skip the field
+    # entirely when all three indices are zero so LatticeConfig keeps
+    # its ``orientation_hkl=None`` default; the transform layer also
+    # treats (0,0,0) as identity, so this is belt-and-suspenders for any
+    # caller that bypasses ``build_total_transform``.
     h = _read_scalar(design_uri, P("hasOrientationH"), g)
     k = _read_scalar(design_uri, P("hasOrientationK"), g)
     l = _read_scalar(design_uri, P("hasOrientationL"), g)
     if all(v is not None for v in (h, k, l)):
-        fields["orientation_hkl"] = (int(h), int(k), int(l))
+        hkl = (int(h), int(k), int(l))
+        if hkl != (0, 0, 0):
+            fields["orientation_hkl"] = hkl
 
     # Origin offset (default 0,0,0)
     ox = _read_scalar(design_uri, P("hasOriginOffsetFracX"), g) or 0.0
