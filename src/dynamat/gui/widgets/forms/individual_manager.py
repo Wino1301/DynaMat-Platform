@@ -118,6 +118,14 @@ RDF_METADATA_LANGUAGES: list[tuple[str, str | None]] = [
 # "{ClassName}_" prefix.
 NO_CLASS_PREFIX_CLASSES = {"Material"}
 
+# Class names exempt from the active-user-required check at save time.
+# These are bootstrap classes that may need to be authored before any
+# User individual exists — on first run with empty user_individuals.ttl,
+# the user cannot pre-select themselves to author either a User or the
+# Laboratory they belong to.  Any class outside this set blocks save
+# when main_window.get_current_user() returns None.
+USER_INDEPENDENT_CLASSES = {"User", "Laboratory"}
+
 
 class IndividualManagerWidget(QWidget):
     """
@@ -669,7 +677,7 @@ class IndividualManagerWidget(QWidget):
 
         return {k: v for k, v in data.items() if k not in empty_uris}
 
-    def _stamp_entity_metadata(self, data: dict, individual_uri: str) -> None:
+    def _stamp_entity_metadata(self, data: dict, individual_uri: str) -> bool:
         """Stamp ``dyn:hasCreatedBy`` / ``hasCreatedDate`` / ``hasAppVersion``
         on first save; ``dyn:hasModifiedBy`` / ``hasModifiedDate`` on update
         while preserving the original creation triples.
@@ -682,8 +690,16 @@ class IndividualManagerWidget(QWidget):
 
         Behaviour:
         - Active user is read from ``main_window.get_current_user()``.
-          When no user is selected, the stamp is skipped entirely (soft
-          path; the save still proceeds without provenance).
+        - When no user is selected and the current class is **not** in
+          :data:`USER_INDEPENDENT_CLASSES` (currently ``dyn:User`` and
+          ``dyn:Laboratory``), returns ``False`` — the caller
+          (save_individual) surfaces a blocking dialog and aborts the
+          save.  Those classes are the bootstrap exceptions: on a fresh
+          install the first User and the Lab they belong to have to be
+          authored before any User exists to attribute to.
+        - When the current class **is** in :data:`USER_INDEPENDENT_CLASSES`
+          and no active user is selected, the stamp is skipped silently
+          (bootstrap-safe); returns ``True``.
         - New individuals get ``hasCreatedBy`` / ``hasCreatedDate`` /
           ``hasAppVersion``.
         - Edits read the existing creation triples back via
@@ -693,6 +709,13 @@ class IndividualManagerWidget(QWidget):
           non-type triple before re-writing).  ``hasModifiedBy`` /
           ``hasModifiedDate`` are added; ``hasAppVersion`` is refreshed
           to the current build.
+
+        Returns
+        -------
+        bool
+            ``True`` when metadata was stamped or skipped per the User
+            bootstrap exception; ``False`` when the save should abort
+            because no active user is selected.
         """
         from datetime import datetime
 
@@ -703,11 +726,24 @@ class IndividualManagerWidget(QWidget):
             except Exception as exc:
                 self.logger.warning(f"Failed to read active user for metadata stamp: {exc}")
 
+        # Bootstrap exception: on a fresh install the first User and the
+        # Lab they belong to must be authored before any active user is
+        # selectable.  USER_INDEPENDENT_CLASSES lists the catalog classes
+        # that may bypass the stamp; any other class blocks the save.
+        class_local = self._get_class_name(self.current_class_uri or "")
+        is_bootstrap_class = class_local in USER_INDEPENDENT_CLASSES
+
         if not current_user:
+            if is_bootstrap_class:
+                self.logger.info(
+                    f"Authoring dyn:{class_local} without active-user stamp — "
+                    "bootstrap exception applied."
+                )
+                return True
             self.logger.warning(
-                "No active user selected — entity metadata stamp skipped."
+                f"No active user selected — save blocked for dyn:{class_local}."
             )
-            return
+            return False
 
         now_iso = datetime.now().isoformat()
         app_version = getattr(config, "VERSION", "unknown")
@@ -749,6 +785,8 @@ class IndividualManagerWidget(QWidget):
             self.logger.info(
                 f"Stamped creation metadata (user={current_user})"
             )
+
+        return True
 
     def _populate_class_type(self, individual_uri: str) -> None:
         """Select the combo entry matching the individual's most-specific rdf:type.
@@ -1094,8 +1132,20 @@ class IndividualManagerWidget(QWidget):
             # hasAppVersion on new, hasModifiedBy / hasModifiedDate on
             # edit while preserving the original creation triples).
             # Runs after the edit-mode branch above so the read-existing
-            # path sees the correct individual URI.
-            self._stamp_entity_metadata(data, individual_uri)
+            # path sees the correct individual URI.  Returns False when
+            # no active user is selected for a class outside the
+            # USER_INDEPENDENT_CLASSES bootstrap allowlist — block the
+            # save with a friendly message.
+            if not self._stamp_entity_metadata(data, individual_uri):
+                QMessageBox.warning(
+                    self, "No Active User",
+                    "Please select an active user before saving.\n\n"
+                    "Every catalog entry records who authored it "
+                    "(dyn:hasCreatedBy / dyn:hasModifiedBy).  The active "
+                    "user is set from the action panel in the main window."
+                )
+                self.status_label.setText("Active user required")
+                return
 
             # SHACL validation against the candidate graph (including the
             # hardcoded RDF metadata band so violations on label/comment

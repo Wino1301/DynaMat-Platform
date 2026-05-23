@@ -48,7 +48,8 @@ dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Poisson's ratio"@en .
 
 dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:Material dyn:JCParameterCard ) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Yield Strength"@en ;
@@ -60,7 +61,8 @@ dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Yield strength (Johnson-Cook A parameter)"@en .
 
 dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:Material dyn:JCParameterCard ) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Hardening Constant"@en ;
@@ -72,7 +74,8 @@ dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Hardening constant (Johnson-Cook B parameter)"@en .
 
 dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:Material dyn:JCParameterCard ) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
@@ -84,7 +87,8 @@ dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Hardening exponent (Johnson-Cook n parameter)"@en .
 
 dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:Material dyn:JCParameterCard ) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
@@ -96,7 +100,8 @@ dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty
     rdfs:comment "Strain rate coefficient (Johnson-Cook C parameter)"@en .
 
 dyn:hasThermalSofteningCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:Material dyn:JCParameterCard ) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;

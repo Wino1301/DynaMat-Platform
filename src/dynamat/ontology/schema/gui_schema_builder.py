@@ -407,6 +407,26 @@ class GUISchemaBuilder:
                 ?property rdfs:domain ?parentClass .
                 {class_ref} rdfs:subClassOf* ?parentClass .
             }}
+            UNION
+            {{
+                # ``rdfs:domain [ owl:unionOf ( <ClassA> <ClassB> ... ) ]``
+                # — predicate is valid on subjects of any class in the
+                # union OR any subclass of a union member (so
+                # EnsembleParameterCard, which subclasses JCParameterCard,
+                # picks up properties whose domain lists JCParameterCard).
+                # Walks the rdf:List via the standard
+                # ``rdf:rest*/rdf:first`` traversal plus the
+                # ``rdfs:subClassOf*`` chain — precedent on the 5
+                # Johnson-Cook parameter predicates
+                # (hasYieldStrength / hasHardeningConstant /
+                # hasHardeningExponent / hasStrainRateCoefficient /
+                # hasThermalSofteningCoefficient) whose domain is
+                # ``dyn:Material ⊔ dyn:JCParameterCard``.
+                ?property rdfs:domain ?domainBNode .
+                ?domainBNode owl:unionOf ?domainList .
+                ?domainList rdf:rest*/rdf:first ?domainMember .
+                {class_ref} rdfs:subClassOf* ?domainMember .
+            }}
 
             OPTIONAL {{ ?property rdfs:label ?label . }}
             OPTIONAL {{ ?property rdfs:comment ?description . }}
