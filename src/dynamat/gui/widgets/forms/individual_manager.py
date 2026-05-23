@@ -607,9 +607,14 @@ class IndividualManagerWidget(QWidget):
     def _collect_missing_source_fields(self) -> list[str]:
         """Return display names of provenanced widgets with empty source.
 
-        Source category is required for catalog QV entries.  Walks every
+        Source category is required for catalog QV entries the user
+        actually filled in.  Walks every
         :class:`ProvenancedQuantityValueWidget` on the current form and
-        collects the display labels of those whose source combo is blank.
+        collects the display labels of those whose source combo is blank
+        **and** whose value-side controls are non-default — widgets that
+        pass :meth:`ProvenancedQuantityValueWidget.is_empty` are skipped,
+        because the corresponding QV will be stripped from the write
+        payload anyway (see :meth:`_strip_empty_provenanced_qvs`).
         Empty list ⇒ form is OK to save.
         """
         if not self.current_form_widget:
@@ -619,6 +624,10 @@ class IndividualManagerWidget(QWidget):
         for widget in self.current_form_widget.findChildren(
             ProvenancedQuantityValueWidget
         ):
+            if widget.is_empty():
+                # User did not fill this field; the writer will skip
+                # the entry entirely so we have no source to require.
+                continue
             source = widget.source_combo.currentData()
             if source:
                 continue
@@ -628,6 +637,118 @@ class IndividualManagerWidget(QWidget):
             label = widget.property_uri.split("#")[-1] if widget.property_uri else "(unknown property)"
             missing.append(label)
         return missing
+
+    def _strip_empty_provenanced_qvs(self, data: dict) -> dict:
+        """Drop form-data entries that map to an empty cousin widget.
+
+        Walks the form for :class:`ProvenancedQuantityValueWidget`
+        instances and removes any *data* key whose corresponding widget
+        passes :meth:`ProvenancedQuantityValueWidget.is_empty`.  Prevents
+        the writer from emitting a ``qudt:numericValue 0.0`` BNode for
+        every catalog measurement the user did not touch — without this
+        a newly authored Material with only density + modulus filled in
+        would persist as having e.g. zero specific heat, zero melting
+        point, zero Johnson-Cook coefficients, all flagged as
+        deliberate-zero values to downstream readers.
+        """
+        if not self.current_form_widget:
+            return data
+
+        # Match widgets to their property_uri.  Both the
+        # form-data dict keys and widget.property_uri carry the full
+        # ontology URI so the comparison is direct.
+        empty_uris = {
+            w.property_uri
+            for w in self.current_form_widget.findChildren(
+                ProvenancedQuantityValueWidget
+            )
+            if w.is_empty() and w.property_uri
+        }
+        if not empty_uris:
+            return data
+
+        return {k: v for k, v in data.items() if k not in empty_uris}
+
+    def _stamp_entity_metadata(self, data: dict, individual_uri: str) -> None:
+        """Stamp ``dyn:hasCreatedBy`` / ``hasCreatedDate`` / ``hasAppVersion``
+        on first save; ``dyn:hasModifiedBy`` / ``hasModifiedDate`` on update
+        while preserving the original creation triples.
+
+        Mirrors the pattern established by
+        :class:`SpecimenFormWidget.save_specimen` so every dyn:Entity
+        instance the GUI authors carries consistent provenance metadata.
+        Mutates *data* in place — catalog writers consume the dict
+        directly via :func:`rdf_core.add_value_to_graph`.
+
+        Behaviour:
+        - Active user is read from ``main_window.get_current_user()``.
+          When no user is selected, the stamp is skipped entirely (soft
+          path; the save still proceeds without provenance).
+        - New individuals get ``hasCreatedBy`` / ``hasCreatedDate`` /
+          ``hasAppVersion``.
+        - Edits read the existing creation triples back via
+          :meth:`IndividualWriter.read_individual_data` and re-inject
+          them so the create-author / create-date are preserved through
+          the update-individual rewrite cycle (which removes every
+          non-type triple before re-writing).  ``hasModifiedBy`` /
+          ``hasModifiedDate`` are added; ``hasAppVersion`` is refreshed
+          to the current build.
+        """
+        from datetime import datetime
+
+        current_user = None
+        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
+            try:
+                current_user = self.main_window.get_current_user()
+            except Exception as exc:
+                self.logger.warning(f"Failed to read active user for metadata stamp: {exc}")
+
+        if not current_user:
+            self.logger.warning(
+                "No active user selected — entity metadata stamp skipped."
+            )
+            return
+
+        now_iso = datetime.now().isoformat()
+        app_version = getattr(config, "VERSION", "unknown")
+
+        if self.is_edit_mode and self.current_individual_uri:
+            # Preserve original creation metadata.  Re-read from disk
+            # (via the in-memory graph) rather than relying on form
+            # state, since the cousin / plain widgets do not surface
+            # these properties on the form.
+            try:
+                existing = self.individual_writer.read_individual_data(
+                    self.current_individual_uri,
+                )
+            except Exception as exc:
+                self.logger.warning(
+                    f"Failed to re-read existing entity metadata: {exc}"
+                )
+                existing = {}
+
+            DYN = str(self.ontology_manager.namespace_manager.DYN)
+            for prop_local in ("hasCreatedBy", "hasCreatedDate", "hasAppVersion"):
+                key = f"{DYN}{prop_local}"
+                if key in existing and existing[key]:
+                    data[key] = existing[key]
+
+            data[f"{DYN}hasModifiedBy"] = current_user
+            data[f"{DYN}hasModifiedDate"] = now_iso
+            # Refresh app version on every edit so the modification
+            # records the build that performed it.
+            data[f"{DYN}hasAppVersion"] = app_version
+            self.logger.info(
+                f"Stamped modification metadata (user={current_user})"
+            )
+        else:
+            DYN = str(self.ontology_manager.namespace_manager.DYN)
+            data[f"{DYN}hasCreatedBy"] = current_user
+            data[f"{DYN}hasCreatedDate"] = now_iso
+            data[f"{DYN}hasAppVersion"] = app_version
+            self.logger.info(
+                f"Stamped creation metadata (user={current_user})"
+            )
 
     def _populate_class_type(self, individual_uri: str) -> None:
         """Select the combo entry matching the individual's most-specific rdf:type.
@@ -930,13 +1051,15 @@ class IndividualManagerWidget(QWidget):
             # save still proceeds.
             self._stamp_provenance_widgets()
 
-            # Source-category required check.  All provenanced QV widgets
-            # must have a non-empty dc:source before save can proceed.
+            # Source-category required check.  All non-empty provenanced
+            # QV widgets must have a non-empty dc:source before save can
+            # proceed; widgets the user left at defaults are skipped (the
+            # corresponding QV entry is stripped from form_data below).
             missing_sources = self._collect_missing_source_fields()
             if missing_sources:
                 QMessageBox.warning(
                     self, "Missing Provenance",
-                    "Source category is required for every catalog measurement.\n\n"
+                    "Source category is required for every catalog measurement you filled in.\n\n"
                     "Please select a source (Literature / User / Consensus / "
                     "Experimental) on the following field(s):\n\n"
                     + "\n".join(f"  • {name}" for name in missing_sources)
@@ -946,6 +1069,10 @@ class IndividualManagerWidget(QWidget):
 
             # Get form data
             data = self.form_builder.get_form_data(self.current_form_widget)
+
+            # Strip empty provenanced QV entries so we don't persist
+            # zero-everything BNodes for measurements the user did not fill.
+            data = self._strip_empty_provenanced_qvs(data)
 
             if not data:
                 QMessageBox.warning(
@@ -962,6 +1089,13 @@ class IndividualManagerWidget(QWidget):
 
             # Determine output path
             output_path = self._get_output_path(self.current_class_uri)
+
+            # Entity provenance stamp (dyn:hasCreatedBy / hasCreatedDate /
+            # hasAppVersion on new, hasModifiedBy / hasModifiedDate on
+            # edit while preserving the original creation triples).
+            # Runs after the edit-mode branch above so the read-existing
+            # path sees the correct individual URI.
+            self._stamp_entity_metadata(data, individual_uri)
 
             # SHACL validation against the candidate graph (including the
             # hardcoded RDF metadata band so violations on label/comment

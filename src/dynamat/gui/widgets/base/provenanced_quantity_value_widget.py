@@ -349,6 +349,34 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         self.contributor_label.setText("(no contributor)")
         self.contributor_label.setStyleSheet("color: gray;")
 
+    def is_empty(self) -> bool:
+        """Return True when the user appears not to have filled this widget.
+
+        A widget is considered "empty" when **every** editable surface is
+        at its default: value is exactly ``0.0``, uncertainty is ``0.0``,
+        no source category is selected, and no citation text is entered.
+        Used by :class:`IndividualManagerWidget` save-time helpers to:
+        (a) skip the source-required validator for fields the user
+        clearly did not fill in, and (b) strip the corresponding entry
+        from the form-data dict before writing — otherwise the writer
+        would emit a ``qudt:numericValue 0.0`` BNode for every untouched
+        catalog measurement, falsely claiming the material has e.g.
+        zero elastic modulus.
+
+        The contributor / created stamps are intentionally ignored in
+        this check: those are auto-applied by the form layer at save
+        time, so they do not signal user intent.
+        """
+        if self.value_spinbox.value() != 0.0:
+            return False
+        if self.uncertainty_spinbox.value() != 0.0:
+            return False
+        if self.source_combo.currentData():
+            return False
+        if self.citation_edit.text().strip():
+            return False
+        return True
+
     # ------------------------------------------------------------------
     # Read-only / enabled — cascade to provenance controls too
     # ------------------------------------------------------------------
