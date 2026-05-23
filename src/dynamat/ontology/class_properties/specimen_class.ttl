@@ -610,6 +610,7 @@ dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Unit-cell topology of the lattice design (gyroid, simple_cubic, monoclinic_p, etc.). Drives conditional visibility of TPMS vs strut parameters and the monoclinic beta angle — see gui_geometry_design_rules.ttl (design_c001–c004). Re-domained onto LatticeDesign 2026-05-22 (previously domain-free) so the OntologyFormBuilder surfaces it as the topology selector at the top of the design form."@en .
 
 dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SpecimenModel ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Voxel Size"@en ;
@@ -618,15 +619,16 @@ dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 99 ;
     gui:hasDisplayOrder 1 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Per-axis voxel pitch (mm) used to discretise the lattice / monolithic grid. Domain-free as of the lattice-ontology-pass (2026-05-14): used on dyn:SpecimenModel subclasses for new runs. SHACL enforces per-class."@en .
+    rdfs:comment "Per-axis voxel pitch (mm) used to discretise the lattice / monolithic grid. Domained onto dyn:SpecimenModel so the OntologyFormBuilder surfaces it on all four SpecimenModel subclass forms (manufacturing + FEA, lattice + monolithic). Was domain-free during the 2026-05-14 lattice-ontology-pass — re-domained 2026-05-23 because the form-builder discovers properties via rdfs:domain only."@en .
 
 dyn:hasLatticeRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:LatticeManufacturingInstance ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Lattice Ring Thickness"@en ;
     gui:hasDisplayName "Outer Ring Thickness" ;
     gui:hasFormGroup "RingFeatures" ;
     gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 2 ;
+    gui:hasDisplayOrder 1 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Outer-ring lateral band thickness (mm). Reused on dyn:LatticeManufacturingInstance for the structural ring around the lattice region. Domain-free as of the lattice-ontology-pass (2026-05-14)."@en .
+    rdfs:comment "Outer-ring lateral band thickness (mm). Non-zero value means the outer ring is enabled; zero means disabled (the legacy dyn:hasOuterRing boolean is derived from this). Domained onto LatticeManufacturingInstance — ring features are manufacturing-only fixturing. Was domain-free during the 2026-05-14 lattice-ontology-pass — re-domained 2026-05-23 so the form-builder picks it up."@en .

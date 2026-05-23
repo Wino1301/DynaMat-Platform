@@ -74,11 +74,19 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QTabWidget,
     QToolBar,
     QVBoxLayout,
     QWidget,
 )
+
+try:
+    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+    from matplotlib.figure import Figure
+    _MATPLOTLIB_AVAILABLE = True
+except ImportError:
+    _MATPLOTLIB_AVAILABLE = False
 
 from ....config import config as app_config
 from ....lattice_generation import ExportConfig, LatticeConfig
@@ -125,6 +133,140 @@ def _qv_value(form_data: dict[str, Any], local_name: str) -> float | None:
         return float(raw)
     except (TypeError, ValueError):
         return None
+
+
+class _VoxelPreviewPanel(QWidget):
+    """
+    Right-side visualization pane for the manufacturing widget.
+
+    Renders four Z-slices (bottom / quarter / mid / top) of the final
+    specimen voxel grid via an embedded :class:`FigureCanvasQTAgg`. The
+    panel sits empty (placeholder label) until a generation run succeeds
+    and :meth:`update_from_npz` is called with the NPZ artifact path.
+
+    Notes
+    -----
+    Mirrors the notebook's *Stage 4 — final specimen* panel. Intermediate
+    stages (bulk voxel grid → porosity injection → cylinder clip) are
+    not yet exposed because the worker only carries the final artifacts
+    in its ``succeeded`` payload; capturing intermediates needs writer-
+    side plumbing (planned follow-up). The NPZ is always written when
+    ``"npz"`` is in the export formats — if the user disables NPZ the
+    panel reports it and surfaces nothing.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.logger = logging.getLogger(__name__)
+        self.figure: Figure | None = None
+        self.canvas: FigureCanvasQTAgg | None = None
+        self.placeholder: QLabel | None = None
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.addWidget(QLabel("Specimen Preview"))
+
+        if not _MATPLOTLIB_AVAILABLE:
+            self.placeholder = QLabel(
+                "matplotlib is not installed — install it to enable\n"
+                "the voxel preview panel."
+            )
+            self.placeholder.setStyleSheet("color: gray; padding: 24px;")
+            self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(self.placeholder, stretch=1)
+            return
+
+        self.figure = Figure(figsize=(5, 4), tight_layout=True)
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        layout.addWidget(self.canvas, stretch=1)
+
+        self.placeholder = QLabel(
+            "Run a generation to render the final specimen.\n"
+            "Requires the NPZ format to be selected."
+        )
+        self.placeholder.setStyleSheet("color: gray; padding: 6px;")
+        self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.placeholder)
+
+        self._draw_placeholder_axes()
+
+    def _draw_placeholder_axes(self) -> None:
+        """Render an empty four-axes grid so the canvas isn't blank."""
+        if self.figure is None or self.canvas is None:
+            return
+        self.figure.clear()
+        ax = self.figure.add_subplot(1, 1, 1)
+        ax.text(0.5, 0.5, "(no data yet)", ha="center", va="center",
+                fontsize=10, color="gray")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_visible(False)
+        self.canvas.draw_idle()
+
+    def update_from_npz(self, npz_path: Path) -> None:
+        """Load *npz_path* and render four Z-slices.
+
+        Picks slice indices at bottom, quarter, mid, top to mirror the
+        notebook's *Stage 4 — final specimen* panel. Silently bails (with
+        a status update) when matplotlib is unavailable or the file does
+        not exist.
+        """
+        if not _MATPLOTLIB_AVAILABLE or self.figure is None or self.canvas is None:
+            return
+        try:
+            from ....lattice_generation import load_voxels
+        except ImportError as exc:
+            self.logger.warning("Cannot import load_voxels: %s", exc)
+            return
+        if not Path(npz_path).exists():
+            self.logger.warning("NPZ artefact missing: %s", npz_path)
+            return
+        try:
+            result = load_voxels(Path(npz_path))
+        except Exception as exc:
+            self.logger.error("Failed to load NPZ %s: %s", npz_path, exc, exc_info=True)
+            if self.placeholder is not None:
+                self.placeholder.setText(f"Failed to load NPZ:\n{exc}")
+            return
+
+        phases = result.phases
+        nz = phases.shape[2]
+        slice_indices = [
+            min(2, nz - 1),
+            max(0, nz // 4),
+            max(0, nz // 2),
+            max(0, nz - 3),
+        ]
+        labels = ["Bottom (ring)", "Quarter", "Mid", "Top (ring)"]
+
+        self.figure.clear()
+        axes = self.figure.subplots(1, 4)
+        for ax, zi, label in zip(axes, slice_indices, labels):
+            ax.imshow(phases[:, :, zi], cmap="gray", vmin=0, vmax=2)
+            ax.set_title(f"{label}\n(Z = {zi})", fontsize=9)
+            ax.set_xticks([])
+            ax.set_yticks([])
+
+        self.figure.suptitle(Path(npz_path).stem, fontsize=10)
+        self.canvas.draw_idle()
+
+        if self.placeholder is not None:
+            self.placeholder.setText(
+                f"Rendered {Path(npz_path).name}  ({phases.shape[0]}×"
+                f"{phases.shape[1]}×{phases.shape[2]} voxels)"
+            )
+
+    def reset(self) -> None:
+        """Restore the empty placeholder state."""
+        if self.placeholder is not None:
+            self.placeholder.setText(
+                "Run a generation to render the final specimen.\n"
+                "Requires the NPZ format to be selected."
+            )
+        self._draw_placeholder_axes()
 
 
 class _ManufacturingSubForm(QWidget):
@@ -177,6 +319,8 @@ class _ManufacturingSubForm(QWidget):
         self.run_btn: QPushButton | None = None
         self.status_label: QLabel | None = None
         self.progress_bar: QProgressBar | None = None
+        self.preview_panel: _VoxelPreviewPanel | None = None
+        self.content_splitter: QSplitter | None = None
         self._design_files: list[DesignFileInfo] = []
         self._worker: GenerationWorker | None = None
 
@@ -218,7 +362,18 @@ class _ManufacturingSubForm(QWidget):
             err.setStyleSheet("color: red; padding: 12px;")
             err.setWordWrap(True)
             scroll.setWidget(err)
-        layout.addWidget(scroll, stretch=1)
+
+        # Horizontal splitter: form on the left, voxel preview on the right.
+        # Mirrors the LatticeDesignFormWidget layout so the manufacturing
+        # surface feels consistent. Right pane is collapsible by drag.
+        self.preview_panel = _VoxelPreviewPanel(self)
+        self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.content_splitter.addWidget(scroll)
+        self.content_splitter.addWidget(self.preview_panel)
+        self.content_splitter.setSizes([600, 400])
+        self.content_splitter.setCollapsible(0, False)
+        self.content_splitter.setCollapsible(1, True)
+        layout.addWidget(self.content_splitter, stretch=1)
 
         # Bottom: Run button + status + progress bar
         bottom = QHBoxLayout()
@@ -493,6 +648,21 @@ class _ManufacturingSubForm(QWidget):
         ttl = artifacts.get("ttl")
         if self.status_label and ttl is not None:
             self.status_label.setText(f"Saved: {Path(str(ttl)).name}")
+
+        # Surface the final specimen in the right-side preview pane.
+        # NPZ artefacts are written as a list (one per file format); the
+        # voxel writer only ever emits a single NPZ per run, so take the
+        # first entry. When NPZ wasn't selected the dict won't carry it
+        # and the preview falls back to its prior content (placeholder /
+        # last successful render).
+        npz_entry = artifacts.get("npz")
+        if self.preview_panel is not None and npz_entry:
+            npz_path = npz_entry[0] if isinstance(npz_entry, (list, tuple)) else npz_entry
+            try:
+                self.preview_panel.update_from_npz(Path(str(npz_path)))
+            except Exception as exc:
+                logger.warning("Preview render failed: %s", exc, exc_info=True)
+
         self.run_completed.emit(artifacts)
         QMessageBox.information(
             self, "Done",
@@ -545,20 +715,22 @@ class _ManufacturingSubForm(QWidget):
         return kwargs
 
     def _ring_kwargs(self, form_data: dict[str, Any]) -> dict[str, Any]:
-        """Lattice manufacturing ring features from the form."""
+        """Lattice manufacturing ring features from the form.
+
+        The on/off booleans (``add_outer_ring`` / ``add_ring_extension``)
+        are derived from the two spinbox values: a positive value flips
+        the boolean true. Zero / empty / missing means "not enabled" and
+        the corresponding pipeline knob is left at its default.
+        """
         kwargs: dict[str, Any] = {}
-        outer = _form_value(form_data, "hasOuterRing")
-        if outer is True or str(outer).lower() == "true":
+        thickness = _qv_value(form_data, "hasLatticeRingThickness")
+        if thickness is not None and thickness > 0:
             kwargs["add_outer_ring"] = True
-            thick = _qv_value(form_data, "hasLatticeRingThickness")
-            if thick is not None:
-                kwargs["outer_ring_thickness_mm"] = thick
-        ext = _form_value(form_data, "hasRingExtension")
-        if ext is True or str(ext).lower() == "true":
+            kwargs["outer_ring_thickness_mm"] = thickness
+        depth = _qv_value(form_data, "hasRingExtensionDepth")
+        if depth is not None and depth > 0:
             kwargs["add_ring_extension"] = True
-            depth = _qv_value(form_data, "hasRingExtensionDepth")
-            if depth is not None:
-                kwargs["ring_extension_mm"] = depth
+            kwargs["ring_extension_mm"] = depth
         return kwargs
 
     def _batch_folder_for(self, batch_uri: str) -> tuple[Path, str]:

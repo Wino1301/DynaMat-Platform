@@ -135,92 +135,63 @@ gui:instance_c002 a gui:Constraint ;
     gui:hideFields (dyn:hasInstanceCylinderRadius) ;
     gui:priority 11 .
 
-#================================================================
-# 4.0 LatticeManufacturingInstance — Ring feature visibility
-#================================================================
-
-gui:instance_c003 a gui:Constraint ;
-    rdfs:label "Outer ring enabled: show ring thickness" ;
-    rdfs:comment "When hasOuterRing is true, show the outer ring thickness field. Otherwise hide it. Manufacturing-instance-only rule." ;
-    dc:created "2026-05-14"^^xsd:date ;
-    gui:forClass dyn:LatticeManufacturingInstance ;
-    gui:triggers dyn:hasOuterRing ;
+gui:instance_c002b a gui:Constraint ;
+    rdfs:label "Empty shape selector: hide cylinder radius" ;
+    rdfs:comment "Hide the cylinder radius field when no shape has been chosen yet. Without this rule the spinbox sits visible in its initial state because neither c001 (CylindricalShape match) nor c002 (CubicShape / DogboneShape match) fires until the user picks something." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:SpecimenModel ;
+    gui:triggers dyn:hasInstanceShape ;
     gui:triggerLogic gui:ALL ;
-    gui:whenValue "true"^^xsd:boolean ;
-    gui:showFields (dyn:hasLatticeRingThickness) ;
-    gui:hideFields () ;
-    gui:priority 20 .
-
-gui:instance_c004 a gui:Constraint ;
-    rdfs:label "Outer ring disabled: hide ring thickness" ;
-    rdfs:comment "When hasOuterRing is false, hide the outer ring thickness field." ;
-    dc:created "2026-05-14"^^xsd:date ;
-    gui:forClass dyn:LatticeManufacturingInstance ;
-    gui:triggers dyn:hasOuterRing ;
-    gui:triggerLogic gui:ALL ;
-    gui:whenValue "false"^^xsd:boolean ;
+    gui:whenValue gui:noValue ;
     gui:showFields () ;
-    gui:hideFields (dyn:hasLatticeRingThickness) ;
-    gui:priority 21 .
-
-gui:instance_c005 a gui:Constraint ;
-    rdfs:label "Ring extension enabled: show extension depth" ;
-    rdfs:comment "When hasRingExtension is true, show the ring extension depth field. Otherwise hide it." ;
-    dc:created "2026-05-14"^^xsd:date ;
-    gui:forClass dyn:LatticeManufacturingInstance ;
-    gui:triggers dyn:hasRingExtension ;
-    gui:triggerLogic gui:ALL ;
-    gui:whenValue "true"^^xsd:boolean ;
-    gui:showFields (dyn:hasRingExtensionDepth) ;
-    gui:hideFields () ;
-    gui:priority 22 .
-
-gui:instance_c006 a gui:Constraint ;
-    rdfs:label "Ring extension disabled: hide extension depth" ;
-    rdfs:comment "When hasRingExtension is false, hide the ring extension depth field." ;
-    dc:created "2026-05-14"^^xsd:date ;
-    gui:forClass dyn:LatticeManufacturingInstance ;
-    gui:triggers dyn:hasRingExtension ;
-    gui:triggerLogic gui:ALL ;
-    gui:whenValue "false"^^xsd:boolean ;
-    gui:showFields () ;
-    gui:hideFields (dyn:hasRingExtensionDepth) ;
-    gui:priority 23 .
+    gui:hideFields (dyn:hasInstanceCylinderRadius) ;
+    gui:priority 12 .
 
 #================================================================
-# 5.0 LatticeManufacturingInstance — Ring-features gated by shape
+# 4.0 LatticeManufacturingInstance — Ring-features gated by shape
 #     Ring features (outer ring + Z-axis extension) only make sense
-#     on cylindrical instances. Hide the booleans + their dependent
-#     fields entirely when the shape is non-cylindrical so the user
-#     doesn't see fixturing knobs that won't be applied.
+#     on cylindrical instances. The boolean toggles (hasOuterRing /
+#     hasRingExtension) are derived from the spinbox values (non-zero
+#     means enabled) and not rendered in the form — only the two
+#     spinboxes (hasLatticeRingThickness, hasRingExtensionDepth)
+#     remain user-visible, so the visibility rules only manage those.
 #================================================================
 
 gui:instance_c007 a gui:Constraint ;
-    rdfs:label "Cylindrical lattice mfg instance: show ring-feature controls" ;
-    rdfs:comment "When hasInstanceShape = dyn:CylindricalShape on a LatticeManufacturingInstance, show the ring-feature booleans (hasOuterRing, hasRingExtension). The c003-c006 visibility chain then governs the dependent thickness / extension-depth fields." ;
+    rdfs:label "Cylindrical lattice mfg instance: show ring-feature spinboxes" ;
+    rdfs:comment "When hasInstanceShape = dyn:CylindricalShape, show the outer ring thickness and Z-axis extension depth spinboxes. Non-zero values flip the derived hasOuterRing / hasRingExtension booleans true at write time." ;
     dc:created "2026-05-23"^^xsd:date ;
     gui:forClass dyn:LatticeManufacturingInstance ;
     gui:triggers dyn:hasInstanceShape ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue dyn:CylindricalShape ;
-    gui:showFields (dyn:hasOuterRing dyn:hasRingExtension) ;
+    gui:showFields (dyn:hasLatticeRingThickness dyn:hasRingExtensionDepth) ;
     gui:hideFields () ;
-    gui:priority 24 .
+    gui:priority 20 .
 
 gui:instance_c008 a gui:Constraint ;
-    rdfs:label "Non-cylindrical lattice mfg instance: hide ring-feature controls" ;
-    rdfs:comment "When the instance shape is not cylindrical, hide the entire ring-feature control set (booleans + dependent fields). Ring features only apply to cylindrical specimens." ;
+    rdfs:label "Non-cylindrical lattice mfg instance: hide ring-feature spinboxes" ;
+    rdfs:comment "When the instance shape is not cylindrical, hide the ring-feature spinboxes. Ring features only apply to cylindrical specimens." ;
     dc:created "2026-05-23"^^xsd:date ;
     gui:forClass dyn:LatticeManufacturingInstance ;
     gui:triggers dyn:hasInstanceShape ;
     gui:triggerLogic gui:ANY ;
     gui:whenValue (dyn:CubicShape dyn:DogboneShape) ;
     gui:showFields () ;
-    gui:hideFields (dyn:hasOuterRing
-                    dyn:hasLatticeRingThickness
-                    dyn:hasRingExtension
-                    dyn:hasRingExtensionDepth) ;
-    gui:priority 25 .
+    gui:hideFields (dyn:hasLatticeRingThickness dyn:hasRingExtensionDepth) ;
+    gui:priority 21 .
+
+gui:instance_c008b a gui:Constraint ;
+    rdfs:label "Empty shape selector: hide ring-feature spinboxes" ;
+    rdfs:comment "Hide ring-feature spinboxes when no shape has been chosen yet. Without this rule the spinboxes sit visible in their initial state because neither c007 nor c008 fires until the user picks something." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:LatticeManufacturingInstance ;
+    gui:triggers dyn:hasInstanceShape ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue gui:noValue ;
+    gui:showFields () ;
+    gui:hideFields (dyn:hasLatticeRingThickness dyn:hasRingExtensionDepth) ;
+    gui:priority 22 .
 
 #================================================================
 # 6.0 SpecimenModel — STL-only mesh decimation knobs

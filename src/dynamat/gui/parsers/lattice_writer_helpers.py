@@ -470,21 +470,20 @@ def lattice_instance_form_data(
         )
 
     if is_manufacturing:
-        # Ring features — only when enabled
+        # Ring features — write the spinbox QVs only when enabled. The
+        # legacy hasOuterRing / hasRingExtension booleans are derived
+        # (non-zero spinbox = enabled) and omitted from new writes; the
+        # presence of the thickness / depth triple is now the source of
+        # truth and SHACL maxCount-1 keeps either shape (with or without
+        # the booleans) valid.
         if config.add_outer_ring:
-            form["dyn:hasOuterRing"] = True
             form["dyn:hasLatticeRingThickness"] = qv(
                 config.outer_ring_thickness_mm, "unit:MilliM", "qkdv:Length"
             )
-        else:
-            form["dyn:hasOuterRing"] = False
         if config.add_ring_extension:
-            form["dyn:hasRingExtension"] = True
             form["dyn:hasRingExtensionDepth"] = qv(
                 config.ring_extension_mm, "unit:MilliM", "qkdv:Length"
             )
-        else:
-            form["dyn:hasRingExtension"] = False
     else:
         # FEA porosity — emit every populated field
         if porosity_config is not None:

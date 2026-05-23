@@ -89,21 +89,13 @@ dyn:usedDesign rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
     rdfs:range dyn:GeometryDesign ;
     rdfs:label "Used Design"@en ;
-    gui:hasDisplayName "Geometry Design" ;
-    gui:hasFormGroup "Provenance" ;
-    gui:hasGroupOrder 10 ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "The GeometryDesign this instance realises. Resolves the pattern (topology, cells, struts, phases for lattices; single material for monolithic). Use prov:used at the activity level; this is the direct design link for the instance."@en .
+    rdfs:comment "The GeometryDesign this instance realises. Resolves the pattern (topology, cells, struts, phases for lattices; single material for monolithic). Set programmatically by the writer from the design picker in the manufacturing / FEA widgets — not rendered as a form field (the design picker in the run-configuration aux panel is the user-visible surface)."@en .
 
 dyn:wasDerivedFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
     rdfs:range dyn:Specimen ;
     rdfs:label "Was Derived From Specimen"@en ;
-    gui:hasDisplayName "Source Specimen" ;
-    gui:hasFormGroup "Provenance" ;
-    gui:hasGroupOrder 10 ;
-    gui:hasDisplayOrder 2 ;
-    rdfs:comment "Specimen whose measured geometry (dyn:hasOriginalLength/Width/Height + dyn:hasShape) drove this instance's size + shape. Set on FEA instances only; manufacturing instances have explicit user-input geometry. SHACL enforces presence on FEA subclasses."@en .
+    rdfs:comment "Specimen whose measured geometry (dyn:hasOriginalLength/Width/Height + dyn:hasShape) drove this instance's size + shape. Set on FEA instances only by the FEA writer from the specimen URI argument — not rendered as a form field. SHACL enforces presence on FEA subclasses."@en .
 
 #################################################################
 #    Properties — shared per-realisation geometry (all subclasses)
@@ -224,28 +216,28 @@ dyn:hasMeshSimplify rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 #    Properties — LatticeManufacturingInstance: ring features
 #################################################################
 
+# Ring-feature on/off booleans (dyn:hasOuterRing, dyn:hasRingExtension)
+# are derived from the corresponding thickness / depth spinboxes in the
+# GUI: non-zero spinbox value means "enabled". They remain in the schema
+# (without gui:hasFormGroup annotations so the form-builder skips them)
+# for back-compat with any TTL reader that might check the flag directly;
+# new instance writes omit the boolean triples and rely on the presence /
+# absence of hasLatticeRingThickness / hasRingExtensionDepth as the truth.
+
 dyn:hasOuterRing rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:LatticeManufacturingInstance ;
     rdfs:range xsd:boolean ;
     rdfs:label "Has Outer Ring"@en ;
-    gui:hasDisplayName "Outer Structural Ring" ;
-    gui:hasFormGroup "RingFeatures" ;
-    gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 1 ;
-    rdfs:comment "When true, forces the outer cylindrical shell to phase 1 (structural). Requires hasInstanceShape = dyn:CylindricalShape. Manufacturing-only fixturing feature."@en .
+    rdfs:comment "Legacy boolean: derived from hasLatticeRingThickness > 0 on new writes. Form-hidden — the spinbox in the RingFeatures group is the user-visible authoring surface."@en .
 
 # Outer ring thickness reuses promoted-domain-free dyn:hasLatticeRingThickness;
-# SHACL ties presence to hasOuterRing = true on LatticeManufacturingInstance.
+# now also the de-facto on/off control for the outer ring (non-zero = enabled).
 
 dyn:hasRingExtension rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:LatticeManufacturingInstance ;
     rdfs:range xsd:boolean ;
     rdfs:label "Has Ring Extension"@en ;
-    gui:hasDisplayName "Z-Axis Ring Extension" ;
-    gui:hasFormGroup "RingFeatures" ;
-    gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 3 ;
-    rdfs:comment "When true, extends the outer ring above and below the lattice region along Z. Manufacturing-only fixturing feature."@en .
+    rdfs:comment "Legacy boolean: derived from hasRingExtensionDepth > 0 on new writes. Form-hidden — the spinbox is the user-visible authoring surface."@en .
 
 dyn:hasRingExtensionDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:LatticeManufacturingInstance ;
@@ -255,9 +247,9 @@ dyn:hasRingExtensionDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Extension Depth (per side)" ;
     gui:hasFormGroup "RingFeatures" ;
     gui:hasGroupOrder 2 ;
-    gui:hasDisplayOrder 4 ;
+    gui:hasDisplayOrder 2 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Per-side Z-axis extension depth (mm). Used when hasRingExtension = true. Clamps to one voxel if sub-pitch."@en .
+    rdfs:comment "Per-side Z-axis extension depth (mm). Non-zero value means the ring extension is enabled; zero means disabled. Clamps to one voxel if sub-pitch."@en .
 
 #################################################################
 #    Properties — LatticeFEAInstance / MonolithicFEAInstance: porosity
