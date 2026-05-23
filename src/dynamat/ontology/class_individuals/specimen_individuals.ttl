@@ -203,129 +203,14 @@ dyn:CustomOrientation rdf:type owl:NamedIndividual, dyn:BuildOrientation ;
 #################################################################
 #    Specimen Batches
 #################################################################
-
-# Multi-process batch example (demonstrates multi-select manufacturing methods)
-dyn:Batch_A356_001_CastMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
-    rdfs:label "Batch A356-2025-01 (Cast + Machined)"@en ;
-    dyn:hasName "Aluminum A356 Batch 2025-01 (Cast + Machined)"@en ;
-    dyn:hasBatchID "BATCH-A356-2025-01"@en ;
-    dyn:hasDescription "First batch of A356 specimens cast in January 2025, then machined to final dimensions."@en ;
-    dyn:hasMaterial dyn:A356 ;
-    dyn:hasCreationDate "2025-01-15"^^xsd:date ;
-    dyn:hasManufacturingMethod dyn:Casting, dyn:Machining ;
-    dyn:hasMoltenMetalTemperature [
-        a qudt:QuantityValue ;
-        qudt:numericValue "700.0"^^xsd:double ;
-        qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint ;
-        qudt:standardUncertainty "5.0"^^xsd:double
-    ] ;
-    dyn:hasMoldTemperature [
-        a qudt:QuantityValue ;
-        qudt:numericValue "23.0"^^xsd:double ;
-        qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint ;
-        qudt:standardUncertainty "2.0"^^xsd:double
-    ] ;
-    dyn:hasCastCoolingDuration [
-        a qudt:QuantityValue ;
-        qudt:numericValue "30.0"^^xsd:double ;
-        qudt:unit unit:MIN ;
-        qudt:hasQuantityKind qkdv:Time ;
-        qudt:standardUncertainty "1.0"^^xsd:double
-    ] ;
-    dyn:hasMachiningTolerance [
-        a qudt:QuantityValue ;
-        qudt:numericValue "0.01"^^xsd:double ;
-        qudt:unit unit:MilliM ;
-        qudt:hasQuantityKind qkdv:Length ;
-        qudt:standardUncertainty "0.005"^^xsd:double
-    ] .
-
-dyn:Batch_SS316_001_Machined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
-    rdfs:label "Batch SS316-2025-01  Machined"@en ;
-    dyn:hasName "SS316 Batch 2025-01 Machined"@en ;
-    dyn:hasBatchID "BATCH-SS316-2025-01"@en ;
-    dyn:hasDescription "First batch of SS316 specimens in January 2025, machined from rod to final dimensions."@en ;
-    dyn:hasMaterial dyn:SS316 ;
-    dyn:hasCreationDate "2025-01-15"^^xsd:date ;
-    dyn:hasManufacturingMethod dyn:Machining ;
-    dyn:hasMachiningTolerance [
-        a qudt:QuantityValue ;
-        qudt:numericValue "0.01"^^xsd:double ;
-        qudt:unit unit:MilliM ;
-        qudt:hasQuantityKind qkdv:Length ;
-        qudt:standardUncertainty "0.005"^^xsd:double
-    ] .
-
-dyn:Batch_SS316_002_PrintMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
-    rdfs:label "Batch SS316-2025-02 (Print + Machined)"@en ;
-    dyn:hasName "SS316 AM Batch 2025-02 (Printed + Machined)"@en ;
-    dyn:hasBatchID "BATCH-SS316-2025-02"@en ;
-    dyn:hasDescription "First batch of AM SS316 specimens printed in January 2025, then machined to final dimensions."@en ;
-    dyn:hasMaterial dyn:SS316 ;
-    dyn:hasCreationDate "2025-01-15"^^xsd:date ;
-    dyn:hasManufacturingMethod dyn:3DPrinting, dyn:Machining ;
-    dyn:hasBuildOrientation dyn:DiagonalOrientation45 ;
-    dyn:hasLayerThickness [
-        a qudt:QuantityValue ;
-        qudt:numericValue "60.0"^^xsd:double ;
-        qudt:unit unit:MicroM ;
-        qudt:hasQuantityKind qkdv:Length ;
-        qudt:standardUncertainty "5.0"^^xsd:double
-    ] ;
-    dyn:hasMachiningTolerance [
-        a qudt:QuantityValue ;
-        qudt:numericValue "0.01"^^xsd:double ;
-        qudt:unit unit:MilliM ;
-        qudt:hasQuantityKind qkdv:Length ;
-        qudt:standardUncertainty "0.005"^^xsd:double
-    ] .
-
-dyn:Batch_SS316A356_2025_PrintCastedMachined rdf:type owl:NamedIndividual, dyn:SpecimenBatchID ;
-    rdfs:label "Batch SS316-A356-2025-General (PrintCasted + Machined)"@en ;
-    dyn:hasName "SS316-A356 Batch 2025-General (PrintedCasted + Machined)"@en ;
-    dyn:hasBatchID "BATCH-SS316-A356-2025-01"@en ;
-    dyn:hasDescription "First batch of PrintCasted SS316-A356 specimens printed in January 2025, then machined to final dimensions."@en ;
-    dyn:hasMaterial dyn:SS316_A356 ;
-    dyn:hasCreationDate "2025-01-15"^^xsd:date ;
-    dyn:hasManufacturingMethod dyn:3DPrinting, dyn:Machining, dyn:Casting ;
-    dyn:hasMoltenMetalTemperature [
-        a qudt:QuantityValue ;
-        qudt:numericValue "700.0"^^xsd:double ;
-        qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint ;
-        qudt:standardUncertainty "5.0"^^xsd:double
-    ] ;
-    dyn:hasMoldTemperature [
-        a qudt:QuantityValue ;
-        qudt:numericValue "23.0"^^xsd:double ;
-        qudt:unit unit:DEG_C ;
-        qudt:hasQuantityKind qkdv:MeltingPoint ;
-        qudt:standardUncertainty "2.0"^^xsd:double
-    ] ;
-    dyn:hasCastCoolingDuration [
-        a qudt:QuantityValue ;
-        qudt:numericValue "30.0"^^xsd:double ;
-        qudt:unit unit:MIN ;
-        qudt:hasQuantityKind qkdv:Time ;
-        qudt:standardUncertainty "1.0"^^xsd:double
-    ] ;
-    dyn:hasBuildOrientation dyn:DiagonalOrientation45 ;
-    dyn:hasLayerThickness [
-        a qudt:QuantityValue ;
-        qudt:numericValue "60.0"^^xsd:double ;
-        qudt:unit unit:MicroM ;
-        qudt:hasQuantityKind qkdv:Length ;
-        qudt:standardUncertainty "5.0"^^xsd:double
-    ] ;
-    dyn:hasMachiningTolerance [
-        a qudt:QuantityValue ;
-        qudt:numericValue "0.01"^^xsd:double ;
-        qudt:unit unit:MilliM ;
-        qudt:hasQuantityKind qkdv:Length ;
-        qudt:standardUncertainty "0.005"^^xsd:double
-    ] .
+# Migrated to USER_INDIVIDUALS_DIR/specimen_batch_individuals.ttl on
+# 2026-05-23 alongside the catalog-editor opt-in.  URIs renamed to
+# the Strategy 2D convention (hasBatchID sanitised — dyn:BATCH_<mat>_<year>_<seq>)
+# and 110 specimen TTLs under user_data/specimens/ rewired to the
+# new URIs in the same pass.  hasName + hasDescription dropped (the
+# form-builder no longer reads either); hasCreationDate retained as
+# the batch's manufacturing date, distinct from the entity-stamp
+# hasCreatedDate.
 
 #################################################################
 #    Characterization Groups (Placeholder for testing)

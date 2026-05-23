@@ -1,0 +1,115 @@
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix dc: <http://purl.org/dc/terms/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# SPECIMEN BATCH CATALOG-EDITOR CONSTRAINTS
+# Constraints scoped to dyn:SpecimenBatchID forms.  Mirror the
+# processing-history visibility rules from gui_specimen_rules.ttl
+# (sections 6.2 / 6.3 / 6.4) so the same method-↔-parameter coupling
+# the user sees on Specimen forms also applies on batch forms.
+#
+# The inverse-operation mechanism (DependencyManager._apply_inverse_operations)
+# automatically hides a field when its show-condition is not met, so a
+# `gui:showFields (X)` constraint with `gui:whenValue = Y` doubles as
+# the implicit "hide X when method != Y" rule.
+#
+# Two additional constraints suppress fields that are intentionally
+# out of scope for the first-pass batch catalog editor (lattice-model
+# linking and nested observed-porosity authoring).  Both use the
+# self-triggered-show pattern: when the field has any value, show it;
+# when empty, the inverse hides it.  New batches start with these
+# fields empty so they stay hidden; existing batches that legitimately
+# carry these triples surface them when loaded for edit.
+# =============================================================================
+
+#================================================================
+# 1. Deferred-field suppression (out of scope for first-pass editor)
+#================================================================
+
+gui:specimen_batch_c001 a gui:Constraint ;
+    rdfs:label "Hide lattice-model link by default on batch forms" ;
+    rdfs:comment "dyn:hasModel ties a batch to its single LatticeManufacturingInstance — populated by the lattice-generation pipeline, not authored in the catalog editor.  Self-triggered: when the field is populated (load-existing case) it surfaces; on a new batch the inverse keeps it hidden.  Edit support for this link is deferred until the nested-individual editing infrastructure lands." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:SpecimenBatchID ;
+    gui:triggers dyn:hasModel ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue gui:anyValue ;
+    gui:showFields (dyn:hasModel) ;
+    gui:priority 100 .
+
+gui:specimen_batch_c002 a gui:Constraint ;
+    rdfs:label "Hide observed porosity by default on batch forms" ;
+    rdfs:comment "dyn:hasObservedPorosity is multi-valued and points at nested ObservedPorosityMeasurement individuals — each with its own appliesToPhase + hasObservedVoidFraction.  Inline child-individual editing is out of scope for the first-pass batch catalog editor.  Self-triggered show pattern; defer the proper sub-form widget to a later session." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:SpecimenBatchID ;
+    gui:triggers dyn:hasObservedPorosity ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue gui:anyValue ;
+    gui:showFields (dyn:hasObservedPorosity) ;
+    gui:priority 101 .
+
+#================================================================
+# 2. Additive-manufacturing parameter visibility (mirrors c013)
+#================================================================
+
+gui:specimen_batch_c003 a gui:Constraint ;
+    rdfs:label "Show AM parameters for 3D-printed batches" ;
+    rdfs:comment "Mirrors gui:specimen_c013 — displays build orientation + layer thickness fields when the batch's manufacturing-method selection includes dyn:3DPrinting.  Inverse hides them when the method set excludes 3DPrinting, so the form does not invite stranded AM parameters on pure-cast or pure-machined batches." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:SpecimenBatchID ;
+    gui:triggers dyn:hasManufacturingMethod ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue dyn:3DPrinting ;
+    gui:showFields (dyn:hasBuildOrientation
+                    dyn:hasLayerThickness) ;
+    gui:priority 102 .
+
+#================================================================
+# 3. Build-angle visibility for custom orientations (mirrors c014)
+#================================================================
+
+gui:specimen_batch_c004 a gui:Constraint ;
+    rdfs:label "Show build angle field for custom orientations on batches" ;
+    rdfs:comment "Mirrors gui:specimen_c014 — displays the build-angle field only when the user picks dyn:CustomOrientation for the build-orientation field.  Standard orientations (DiagonalOrientation45 etc.) bake the angle into the individual; only the custom path needs a separate numeric." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:SpecimenBatchID ;
+    gui:triggers dyn:hasBuildOrientation ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue dyn:CustomOrientation ;
+    gui:showFields (dyn:hasBuildAngle) ;
+    gui:priority 103 .
+
+#================================================================
+# 4. Machining tolerance visibility (mirrors c015)
+#================================================================
+
+gui:specimen_batch_c005 a gui:Constraint ;
+    rdfs:label "Show machining tolerance for machined batches" ;
+    rdfs:comment "Mirrors gui:specimen_c015 — displays the machining-tolerance field when the batch's manufacturing-method selection includes dyn:Machining.  Inverse hides it when machining is absent." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:SpecimenBatchID ;
+    gui:triggers dyn:hasManufacturingMethod ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue dyn:Machining ;
+    gui:showFields (dyn:hasMachiningTolerance) ;
+    gui:priority 104 .
+
+#================================================================
+# 5. Casting parameter visibility (mirrors c016)
+#================================================================
+
+gui:specimen_batch_c006 a gui:Constraint ;
+    rdfs:label "Show casting parameters for cast batches" ;
+    rdfs:comment "Mirrors gui:specimen_c016 — displays the casting-specific fields (molten-metal temperature, mold temperature, cooling duration) when the batch's manufacturing-method selection includes dyn:Casting.  Inverse hides the entire trio when casting is absent so the form does not invite stranded thermal parameters on pure-AM or pure-machined batches." ;
+    dc:created "2026-05-23"^^xsd:date ;
+    gui:forClass dyn:SpecimenBatchID ;
+    gui:triggers dyn:hasManufacturingMethod ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue dyn:Casting ;
+    gui:showFields (dyn:hasMoltenMetalTemperature
+                    dyn:hasMoldTemperature
+                    dyn:hasCastCoolingDuration) ;
+    gui:priority 105 .

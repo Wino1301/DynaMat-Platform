@@ -116,7 +116,7 @@ RDF_METADATA_LANGUAGES: list[tuple[str, str | None]] = [
 # When the form's selector points at one of these classes, Strategy 0/1/3/4/5
 # in :meth:`IndividualManagerWidget._generate_individual_uri` drop the
 # "{ClassName}_" prefix.
-NO_CLASS_PREFIX_CLASSES = {"Material"}
+NO_CLASS_PREFIX_CLASSES = {"Material", "SpecimenBatchID"}
 
 # Class names exempt from the active-user-required check at save time.
 # These are bootstrap classes that may need to be authored before any
@@ -1369,7 +1369,9 @@ class IndividualManagerWidget(QWidget):
         2. Class-specific patterns (User: hasFirstName+hasLastName;
            Material: hasMaterialCode; PhaseDescription: composed from
            the two phase materials' hasMaterialCode + volume-fraction
-           percentages, e.g. ``dyn:PhaseDescription_SS316_33_A356_66``).
+           percentages, e.g. ``dyn:PhaseDescription_SS316_33_A356_66``;
+           SpecimenBatchID: hasBatchID sanitised, e.g.
+           ``dyn:BATCH_SS316_2025_01``).
         3. rdfs:label in form_data (legacy — the metadata-band path in
            Strategy 0 makes this rarely reachable, but harmless to keep
            for programmatic callers).
@@ -1425,6 +1427,22 @@ class IndividualManagerWidget(QWidget):
                 if key in form_data and form_data[key]:
                     code = str(form_data[key]).replace(" ", "_")
                     return f"dyn:{code}"
+
+        elif class_name == "SpecimenBatchID":
+            # Sanitise hasBatchID into the URI local-name.  The class
+            # is in NO_CLASS_PREFIX_CLASSES so no "SpecimenBatchID_"
+            # prefix is added — "BATCH-SS316-2025-01" → dyn:BATCH_SS316_2025_01.
+            id_keys = [
+                "dyn:hasBatchID",
+                "https://dynamat.utep.edu/ontology#hasBatchID",
+            ]
+            for key in id_keys:
+                if key in form_data and form_data[key]:
+                    bid = str(form_data[key]).strip()
+                    sanitised = re.sub(r"[^A-Za-z0-9_]", "_", bid)
+                    sanitised = re.sub(r"_+", "_", sanitised).strip("_")
+                    if sanitised:
+                        return f"dyn:{sanitised}"
 
         elif class_name == "PhaseDescription":
             # Compose URI from the two phase materials' hasMaterialCode +

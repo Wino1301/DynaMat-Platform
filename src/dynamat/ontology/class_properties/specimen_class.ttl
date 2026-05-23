@@ -417,6 +417,7 @@ dyn:hasLayerThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "ProcessingHistory" ;
     gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 3 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:MicroM" ;
     rdfs:comment "Layer thickness for additive manufacturing process"@en .
 
@@ -430,6 +431,7 @@ dyn:hasMachiningTolerance rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "ProcessingHistory" ;
     gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 4 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Machining tolerance specification for machined specimens"@en .
 
@@ -443,6 +445,7 @@ dyn:hasMoltenMetalTemperature rdf:type owl:ObjectProperty, owl:FunctionalPropert
     gui:hasFormGroup "ProcessingHistory" ;
     gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 5 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:DEG_C" ;
     rdfs:comment "Temperature of molten metal at which the casting was performed"@en .
 
@@ -456,6 +459,7 @@ dyn:hasMoldTemperature rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "ProcessingHistory" ;
     gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 6 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:DEG_C" ;
     rdfs:comment "Temperature of mold at which the casting was performed"@en .
 
@@ -469,6 +473,7 @@ dyn:hasCastCoolingDuration rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "ProcessingHistory" ;
     gui:hasGroupOrder 8 ;
     gui:hasDisplayOrder 7 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:MIN" ;
     rdfs:comment "Duration of cooling from the casting process"@en .
 

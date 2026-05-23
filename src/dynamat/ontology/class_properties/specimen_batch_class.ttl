@@ -36,6 +36,20 @@ dyn:ObservedPorosityMeasurement rdf:type owl:Class ;
     rdfs:comment "Measured void fraction on a manufactured batch, captured from imaging (CT, SEM) or destructive analysis. Targets a specific material phase via dyn:appliesToPhase (Phase1 / Phase2 for lattice batches; the MonolithicDesign material for monolithic batches). Drives the porosity targets on FEA instances via prov:wasInformedBy."@en .
 
 #################################################################
+#    Properties — Identification
+#################################################################
+
+dyn:hasBatchID rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SpecimenBatchID ;
+    rdfs:range xsd:string ;
+    rdfs:label "Batch ID"@en ;
+    gui:hasDisplayName "Batch ID" ;
+    gui:hasFormGroup "Identification" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    rdfs:comment "Human-readable batch identifier (e.g. BATCH-SS316-2025-01). Drives the URI of the SpecimenBatchID individual via the catalog editor's Strategy 2D URI generator — sanitised (hyphens → underscores) and used directly as the local-name (the SpecimenBatchID class is in IndividualManagerWidget.NO_CLASS_PREFIX_CLASSES so the URI is dyn:BATCH_SS316_2025_01 rather than dyn:SpecimenBatchID_BATCH_SS316_2025_01). Existing batches predating this schema entry already carry this predicate as data."@en .
+
+#################################################################
 #    Properties — SpecimenBatchID extensions
 #################################################################
 
