@@ -245,4 +245,7 @@ dyn:hasDesignMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Material" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" ;
+    gui:hasSelectorRole "filter" ;
     rdfs:comment "Single material that fills the monolithic specimen volume. MonolithicDesign has no topology / phase description / strut parameters — just material + size."@en .

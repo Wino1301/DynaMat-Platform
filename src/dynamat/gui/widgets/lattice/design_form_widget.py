@@ -82,8 +82,11 @@ from PyQt6.QtWidgets import (
 
 from ....config import config as app_config
 from ....ontology import OntologyManager
+from ....ontology.core.namespace_manager import NamespaceManager
+from ....ontology.query import InstanceQueryBuilder
 from ...builders import OntologyFormBuilder
 from ...parsers import GeometryDesignWriter
+from ..base.entity_selector import EntitySelectorConfig, EntitySelectorDialog
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +130,18 @@ class _DesignSubForm(QWidget):
         self.form_builder = OntologyFormBuilder(ontology_manager)
         self.form_widget: QWidget | None = None
         self.name_edit: QLineEdit | None = None
+
+        # Tracks the URI of the design loaded via Load Existing (if any).
+        # Set by load_existing(), cleared by clear(). Drives the Save-time
+        # "you are overwriting a saved design" warning on the parent
+        # widget.
+        self._loaded_design_uri: str | None = None
+
+        # Per-sub-form index over user_data/lattice_designs/. Scanned
+        # lazily on the first Load Existing click so cold app startup
+        # doesn't pay the parse cost.
+        self.instance_query_builder = InstanceQueryBuilder(ontology_manager)
+        self._index_built = False
 
         self._build_ui()
 
@@ -195,6 +210,115 @@ class _DesignSubForm(QWidget):
             self.name_edit.clear()
         if self.form_widget is not None:
             self.form_builder.clear_form(self.form_widget)
+        # Drop the loaded-design tracker — a New action means the next
+        # Save is a fresh design, not an edit of a previously loaded one.
+        self._loaded_design_uri = None
+
+    def loaded_design_uri(self) -> str | None:
+        """Return the URI of the design last loaded via :meth:`load_existing`, or ``None``."""
+        return self._loaded_design_uri
+
+    def _ensure_index(self) -> int:
+        """Build the design index lazily; returns the number of indexed designs."""
+        if self._index_built:
+            return 0
+        designs_dir = app_config.USER_DATA_DIR / "lattice_designs"
+        if not designs_dir.exists():
+            self._index_built = True
+            return 0
+        try:
+            count = self.instance_query_builder.scan_and_index(
+                designs_dir, self.class_uri, "*.ttl",
+            )
+            self._index_built = True
+            return count
+        except Exception as exc:
+            logger.warning(
+                "Could not build design index for %s: %s", self.class_uri, exc,
+            )
+            return 0
+
+    def load_existing(self) -> bool:
+        """
+        Open the entity selector and populate the form from the picked design.
+
+        Mirrors :meth:`SpecimenFormWidget.load_existing_specimen`:
+        scopes the picker to this sub-form's design class, reads the
+        full TTL via :meth:`InstanceQueryBuilder.load_full_instance_data`,
+        and replays the data through :meth:`OntologyFormBuilder.set_form_data`.
+        On success the design's URI is stashed on
+        :attr:`_loaded_design_uri` so the parent widget can warn before
+        overwriting at save time.
+
+        Returns
+        -------
+        bool
+            ``True`` when a design was loaded into the form; ``False``
+            when the user cancelled or no designs exist for this family.
+        """
+        self._ensure_index()
+
+        try:
+            selector_config = EntitySelectorConfig.from_ontology(
+                class_uri=self.class_uri,
+                ontology_manager=self.ontology_manager,
+                show_details_panel=True,
+            )
+        except Exception as exc:
+            logger.error("Could not build selector config: %s", exc, exc_info=True)
+            QMessageBox.warning(
+                self, "Load Failed",
+                f"Could not configure the design selector: {exc}",
+            )
+            return False
+
+        data = EntitySelectorDialog.select_entity(
+            config=selector_config,
+            query_builder=self.instance_query_builder,
+            ontology_manager=self.ontology_manager,
+            title=f"Load Existing {self.class_uri.rsplit('#', 1)[-1]}",
+            parent=self,
+        )
+        if not data:
+            return False
+
+        design_uri = data.get("uri")
+        if not design_uri:
+            logger.warning("Selector returned data without a uri: %r", data)
+            return False
+
+        # Reset the form before set_form_data — clears any prior values
+        # and resets visibility state. Don't call clear() because it
+        # also drops _loaded_design_uri (which we are about to set).
+        if self.form_widget is not None:
+            self.form_builder.clear_form(self.form_widget)
+        if self.name_edit is not None:
+            self.name_edit.setText(NamespaceManager.extract_local_name(design_uri))
+
+        # Replay every persisted property through the form builder. The
+        # builder ignores keys it doesn't recognise so the 'uri' /
+        # 'name' / 'label' helper fields from the selector pass through
+        # harmlessly.
+        if self.form_widget is not None:
+            try:
+                self.form_builder.set_form_data(self.form_widget, data)
+            except Exception as exc:
+                logger.error(
+                    "Failed to populate form for %s: %s", design_uri, exc,
+                    exc_info=True,
+                )
+                QMessageBox.warning(
+                    self, "Partial Load",
+                    f"Loaded design {design_uri} but some fields could not "
+                    f"be populated:\n\n{exc}",
+                )
+
+        self._loaded_design_uri = str(design_uri)
+        return True
+
+    def refresh_index(self) -> None:
+        """Force a rescan of the designs folder on the next Load Existing."""
+        self._index_built = False
 
 
 class LatticeDesignFormWidget(QWidget):
@@ -331,6 +455,15 @@ class LatticeDesignFormWidget(QWidget):
         new_action.triggered.connect(self._on_new)
         toolbar.addAction(new_action)
 
+        load_action = QAction("Load Existing", self)
+        load_action.setShortcut("Ctrl+O")
+        load_action.setToolTip(
+            "Load a previously saved design ttl. Save will warn before "
+            "overwriting the loaded design."
+        )
+        load_action.triggered.connect(self._on_load_existing)
+        toolbar.addAction(load_action)
+
         toolbar.addSeparator()
 
         preview_action = QAction("Preview TTL", self)
@@ -344,6 +477,20 @@ class LatticeDesignFormWidget(QWidget):
         toolbar.addAction(save_action)
 
         parent_layout.addWidget(toolbar)
+
+    def _on_load_existing(self) -> None:
+        """Delegate to the active sub-form's :meth:`_DesignSubForm.load_existing`."""
+        sub = self._active_form()
+        try:
+            loaded = sub.load_existing()
+        except Exception as exc:
+            self.logger.error("Load Existing failed: %s", exc, exc_info=True)
+            QMessageBox.critical(self, "Load Failed", str(exc))
+            return
+        if loaded and self.status_label is not None:
+            self.status_label.setText(
+                f"Loaded design: {sub.loaded_design_uri()}"
+            )
 
     def _build_status_bar(self, parent_layout: QVBoxLayout) -> None:
         bar = QFrame()
@@ -470,10 +617,47 @@ class LatticeDesignFormWidget(QWidget):
             output_dir = app_config.USER_DATA_DIR / "lattice_designs"
             output_dir.mkdir(parents=True, exist_ok=True)
 
+            # Two distinct save-time gates:
+            # 1. Loaded-design overwrite warning — when the form was
+            #    populated via Load Existing, surface the specific
+            #    "you are editing a saved design" prompt regardless of
+            #    whether the design name was changed (a name change is
+            #    effectively Save As but the user may not realise it).
+            # 2. Generic name-collision check — fires when a fresh design
+            #    happens to clash with an existing filename. Cheap
+            #    insurance against accidental clobber from typos.
+            # Loaded-design overwrite gate fires only when the name is
+            # unchanged from the loaded URI's local-name. If the user
+            # renamed (Save As), fall through to the generic name-
+            # collision check so the prompt matches what will actually
+            # happen on disk.
+            loaded_uri = sub.loaded_design_uri()
+            is_overwrite_of_loaded = False
+            if loaded_uri is not None:
+                loaded_name = NamespaceManager.extract_local_name(loaded_uri)
+                is_overwrite_of_loaded = (name == loaded_name)
+
+            if is_overwrite_of_loaded:
+                reply = QMessageBox.question(
+                    self, "Overwrite Loaded Design?",
+                    f"This form was populated from saved design "
+                    f"'{loaded_name}'.\n\nSaving now will modify the on-disk "
+                    f"ttl. Continue?",
+                    QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    if self.status_label is not None:
+                        self.status_label.setText(
+                            "Save cancelled — loaded design left untouched"
+                        )
+                    return
+
             # Confirm overwrite of an existing design so an accidental
-            # name clash doesn't silently clobber prior work.
+            # name clash doesn't silently clobber prior work. Skipped
+            # when the loaded-design gate already fired above.
             target_path = output_dir / f"{name}.ttl"
-            if target_path.exists():
+            if target_path.exists() and not is_overwrite_of_loaded:
                 reply = QMessageBox.question(
                     self, "Overwrite Design?",
                     f"A design named '{name}.ttl' already exists at:\n\n"

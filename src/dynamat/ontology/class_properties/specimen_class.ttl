@@ -86,6 +86,8 @@ dyn:hasPhaseDescription rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "MaterialProperties" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 3 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" ;
     rdfs:comment "Reference to a reusable PhaseDescription individual defining phase 1 / phase 2 materials (and, when meaningful, volume fractions). Renamed from hasCompositePhaseDescription 2026-05-22 to reflect use by both composite specimens and lattice designs."@en .
 
 #################################################################
@@ -612,6 +614,9 @@ dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Topology" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" ;
+    gui:hasSelectorRole "filter" ;
     rdfs:comment "Unit-cell topology of the lattice design (gyroid, simple_cubic, monoclinic_p, etc.). Drives conditional visibility of TPMS vs strut parameters and the monoclinic beta angle — see gui_geometry_design_rules.ttl (design_c001–c004). Re-domained onto LatticeDesign 2026-05-22 (previously domain-free) so the OntologyFormBuilder surfaces it as the topology selector at the top of the design form."@en .
 
 dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
