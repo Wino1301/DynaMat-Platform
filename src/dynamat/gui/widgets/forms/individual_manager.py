@@ -1369,9 +1369,12 @@ class IndividualManagerWidget(QWidget):
         2. Class-specific patterns (User: hasFirstName+hasLastName;
            Material: hasMaterialCode; PhaseDescription: composed from
            the two phase materials' hasMaterialCode + volume-fraction
-           percentages, e.g. ``dyn:PhaseDescription_SS316_33_A356_66``;
-           SpecimenBatchID: hasBatchID sanitised, e.g.
-           ``dyn:BATCH_SS316_2025_01``).
+           percentages, e.g. ``dyn:PhaseDescription_SS316_33_A356_66``).
+           SpecimenBatchID has no class-specific pattern — it relies
+           on Strategy 0 / 3 (rdfs:label sanitised) since the URI
+           IS the batch identifier; an earlier hasBatchID-driven
+           Strategy 2D was removed as a third source-of-truth that
+           could drift from URI / label.
         3. rdfs:label in form_data (legacy — the metadata-band path in
            Strategy 0 makes this rarely reachable, but harmless to keep
            for programmatic callers).
@@ -1427,22 +1430,6 @@ class IndividualManagerWidget(QWidget):
                 if key in form_data and form_data[key]:
                     code = str(form_data[key]).replace(" ", "_")
                     return f"dyn:{code}"
-
-        elif class_name == "SpecimenBatchID":
-            # Sanitise hasBatchID into the URI local-name.  The class
-            # is in NO_CLASS_PREFIX_CLASSES so no "SpecimenBatchID_"
-            # prefix is added — "BATCH-SS316-2025-01" → dyn:BATCH_SS316_2025_01.
-            id_keys = [
-                "dyn:hasBatchID",
-                "https://dynamat.utep.edu/ontology#hasBatchID",
-            ]
-            for key in id_keys:
-                if key in form_data and form_data[key]:
-                    bid = str(form_data[key]).strip()
-                    sanitised = re.sub(r"[^A-Za-z0-9_]", "_", bid)
-                    sanitised = re.sub(r"_+", "_", sanitised).strip("_")
-                    if sanitised:
-                        return f"dyn:{sanitised}"
 
         elif class_name == "PhaseDescription":
             # Compose URI from the two phase materials' hasMaterialCode +

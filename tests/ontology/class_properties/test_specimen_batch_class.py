@@ -3,15 +3,9 @@
 SpecimenBatchID was opted into the catalog editor 2026-05-23 — the
 class already carried ``rdfs:subClassOf dyn:Entity`` +
 ``gui:allowsUserCreation true`` from the lattice-generation pass, so
-the catalog opt-in side was no-op.  Three changes that matter:
+the catalog opt-in side was no-op.  Two changes that matter:
 
-1. ``dyn:hasBatchID`` was previously **undeclared** — used in data
-   on 4 existing batch fixtures but never given an ``rdf:type`` /
-   ``rdfs:domain`` / ``rdfs:range`` triple.  The catalog editor's
-   Strategy 2D URI generator needed it surfaced as a form field
-   (form-builder discovery is domain-filtered), so the schema entry
-   was added in specimen_batch_class.ttl.
-2. The 5 manufacturing-parameter QV properties shared with Specimen
+1. The 5 manufacturing-parameter QV properties shared with Specimen
    (``hasLayerThickness``, ``hasMachiningTolerance``,
    ``hasMoltenMetalTemperature``, ``hasMoldTemperature``,
    ``hasCastCoolingDuration``) gained ``gui:requiresProvenance true``
@@ -19,16 +13,19 @@ the catalog opt-in side was no-op.  Three changes that matter:
    on the batch form.  Side-effect: same annotation renders these
    properties as the cousin widget on Specimen forms too — they're
    multi-domained.
-3. The 4 batch fixtures migrated to user_data with cleaned-up URIs
-   following the new Strategy 2D convention.
+2. The 4 batch fixtures migrated to user_data with cleaned-up URIs.
+   URIs come from the catalog editor's Strategy 0 (sanitised
+   ``rdfs:label``); the class is in
+   :data:`IndividualManagerWidget.NO_CLASS_PREFIX_CLASSES` so the
+   URI is the bare label (``dyn:BATCH_SS316_2025_01``).  An earlier
+   session iteration introduced a ``dyn:hasBatchID`` datatype
+   property to drive the URI, but it was a third source of truth
+   that could drift from URI + label — removed.
 
 Validates that:
 - ``dyn:SpecimenBatchID`` carries ``rdfs:subClassOf dyn:Entity`` +
   ``gui:allowsUserCreation true`` (catalog editor pre-conditions —
   regression guards, not new annotations).
-- ``dyn:hasBatchID`` is declared with the expected type (datatype +
-  functional), domain (``dyn:SpecimenBatchID``), range
-  (``xsd:string``), and the Identification form-group annotations.
 - The 5 manufacturing-parameter QV properties each carry
   ``gui:requiresProvenance true``.
 """
@@ -88,35 +85,6 @@ class TestSpecimenBatchIDClassAnnotations:
     def test_subclass_of_entity(self, merged_graph):
         parents = set(merged_graph.objects(DYN.SpecimenBatchID, RDFS.subClassOf))
         assert DYN.Entity in parents
-
-
-# ============================================================================
-# hasBatchID schema entry (new 2026-05-23)
-# ============================================================================
-
-class TestHasBatchIDProperty:
-    """The previously-undeclared property now has a schema entry."""
-
-    def test_typed_as_datatype_and_functional(self, merged_graph):
-        types = set(merged_graph.objects(DYN.hasBatchID, RDF.type))
-        assert OWL.DatatypeProperty in types
-        assert OWL.FunctionalProperty in types
-
-    def test_domain_is_specimen_batch_id(self, merged_graph):
-        domains = set(merged_graph.objects(DYN.hasBatchID, RDFS.domain))
-        assert DYN.SpecimenBatchID in domains
-
-    def test_range_is_xsd_string(self, merged_graph):
-        ranges = set(merged_graph.objects(DYN.hasBatchID, RDFS.range))
-        assert XSD.string in ranges
-
-    def test_form_group_is_identification(self, merged_graph):
-        group = merged_graph.value(DYN.hasBatchID, GUI.hasFormGroup)
-        assert str(group) == "Identification"
-
-    def test_display_order_is_first(self, merged_graph):
-        order = merged_graph.value(DYN.hasBatchID, GUI.hasDisplayOrder)
-        assert int(order) == 1
 
 
 # ============================================================================

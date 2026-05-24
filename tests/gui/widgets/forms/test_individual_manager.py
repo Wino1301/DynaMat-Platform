@@ -20,10 +20,6 @@ exercise:
 - URI Strategy 2C (PhaseDescription): composes
   ``dyn:PhaseDescription_{P1code}_{p1%}_{P2code}_{p2%}`` from the
   two phase materials' ``hasMaterialCode`` + volume fractions.
-- URI Strategy 2D (SpecimenBatchID): sanitises ``hasBatchID`` into
-  the URI local-name (class is in ``NO_CLASS_PREFIX_CLASSES`` so
-  the result is ``dyn:BATCH_SS316_2025_01`` rather than
-  ``dyn:SpecimenBatchID_BATCH_SS316_2025_01``).
 
 Validates that:
 - ``_get_class_name`` extracts the local name for full URIs
@@ -121,10 +117,11 @@ class TestUriStrategyHasName:
         assert out == "dyn:User_Jane_Smith"
 
     def test_hyphens_normalised_to_underscores(self, widget):
+        # Material is in NO_CLASS_PREFIX_CLASSES — no class prefix.
         out = widget._generate_individual_uri(
             _DYN + "Material", {"dyn:hasName": "Al-6061-T6"},
         )
-        assert out == "dyn:Material_Al_6061_T6"
+        assert out == "dyn:Al_6061_T6"
 
     def test_prefixed_form_wins_over_full_uri(self, widget):
         out = widget._generate_individual_uri(
@@ -170,14 +167,15 @@ class TestUriStrategyUser:
         assert out == "dyn:User_ErwinCazares"
 
     def test_user_strategy_only_when_class_is_user(self, widget):
-        # Same form_data on a Material class → user strategy NOT used
+        # Same form_data on a Material class → user strategy NOT used.
+        # Material is in NO_CLASS_PREFIX_CLASSES, so the URI is the
+        # bare sanitised first-non-empty field (Strategy 4): "Erwin".
         out = widget._generate_individual_uri(
             _DYN + "Material",
             {"dyn:hasFirstName": "Erwin", "dyn:hasLastName": "Cazares"},
         )
-        # Falls through to strategy 4 (first non-empty)
         assert "User_" not in out
-        assert out.startswith("dyn:Material_")
+        assert out == "dyn:Erwin"
 
     def test_missing_lastname_falls_through(self, widget):
         out = widget._generate_individual_uri(
@@ -307,57 +305,6 @@ class TestUriStrategyPhaseDescription:
             },
         )
         assert out == "dyn:PhaseDescription_Al_NotInOntology_50_A356_50"
-
-
-# ============================================================================
-# _generate_individual_uri — strategy 2D: SpecimenBatchID (hasBatchID)
-# ============================================================================
-
-class TestUriStrategyBatchID:
-    """Sanitise hasBatchID into the URI local-name; no class prefix."""
-
-    def test_basic_batch_id_sanitised(self, widget):
-        out = widget._generate_individual_uri(
-            _DYN + "SpecimenBatchID",
-            {"dyn:hasBatchID": "BATCH-SS316-2025-01"},
-        )
-        assert out == "dyn:BATCH_SS316_2025_01"
-
-    def test_full_uri_key(self, widget):
-        out = widget._generate_individual_uri(
-            _DYN + "SpecimenBatchID",
-            {_DYN + "hasBatchID": "BATCH-A356-2025-01"},
-        )
-        assert out == "dyn:BATCH_A356_2025_01"
-
-    def test_underscores_collapse(self, widget):
-        # Multiple punctuation runs collapse to a single underscore.
-        out = widget._generate_individual_uri(
-            _DYN + "SpecimenBatchID",
-            {"dyn:hasBatchID": "BATCH--SS316  2025--01"},
-        )
-        assert out == "dyn:BATCH_SS316_2025_01"
-
-    def test_no_class_prefix_applied(self, widget):
-        # SpecimenBatchID lives in NO_CLASS_PREFIX_CLASSES so the
-        # class name is never prepended to the URI.
-        out = widget._generate_individual_uri(
-            _DYN + "SpecimenBatchID",
-            {"dyn:hasBatchID": "B1"},
-        )
-        assert out == "dyn:B1"
-        assert not out.startswith("dyn:SpecimenBatchID_")
-
-    def test_missing_batch_id_falls_through(self, widget):
-        # No hasBatchID → falls through to Strategy 3 (rdfs:label) or
-        # later.  Form has rdfs:label "Tagged" → URI sanitised from there.
-        out = widget._generate_individual_uri(
-            _DYN + "SpecimenBatchID",
-            {"rdfs:label": "Tagged"},
-        )
-        # Whatever the fallback picks, it must NOT be the strategy-2D shape.
-        assert "Tagged" in out
-        assert out != "dyn:Tagged_"  # sanity — not a malformed shape
 
 
 # ============================================================================
