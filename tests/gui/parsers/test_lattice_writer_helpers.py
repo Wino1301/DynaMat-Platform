@@ -1,34 +1,24 @@
 """Unit tests for dynamat.gui.parsers.lattice_writer_helpers (pure-logic surface).
 
-The lattice writer pass is deferred until the lattice_generation module
-settles (per MEMORY.md). This test file covers only the pure-logic
-helpers that are unaffected by that ongoing work: URI lookups via
-``dyn:hasCodeName``, shape-URI / pipeline-string round-trips, the
-sequential ``_model_{NNN}.ttl`` discovery, the ``qv`` payload builder,
-the ``DesignFileInfo`` dataclass, and ``scan_design_files``.
+Covers the helpers that don't require a running generation pipeline:
 
-The form-data builders (``lattice_design_form_data``,
-``lattice_instance_form_data``, ``monolithic_*_form_data``,
-``load_lattice_design_fields``, ``load_monolithic_design_material``,
-``artifact_form_data``) are deferred — they require ``LatticeConfig``
-inputs and assume the lattice-generation module is stable.
+- URI lookups via ``dyn:hasCodeName`` (topology / rasterizer / symmetry /
+  export-format), plus the inverse :func:`uri_to_code_name`.
+- ``shape_uri_to_pipeline`` / ``pipeline_to_shape_uri`` round-trip.
+- The ``_ModelGen_{NNN}`` slot discovery used by both the manufacturing
+  flow (subfolder pattern) and the FEA flow (file pattern).
+- The four URI / filename minters: ``activity_local_name``,
+  ``model_local_name``, ``activity_ttl_filename``,
+  ``activity_folder_name``.
+- The :class:`ModelGenFile` dataclass + :func:`build_model_gen_files`
+  builder + :func:`get_phase_uris_for_design` design-walk helper.
+- The :class:`DesignFileInfo` dataclass + :func:`scan_design_files`
+  filesystem scan.
+- The ``qv`` payload builder.
 
-Validates that:
-- ``code_name_to_uri`` + topology / rasterizer / symmetry / export-format
-  variants resolve known code names to their ontology URIs using the
-  real ontology graph; unknown code names raise.
-- ``shape_uri_to_pipeline`` handles full URI, prefixed form, and the
-  no-ns_manager fallback; unsupported shapes raise.
-- ``pipeline_to_shape_uri`` is the inverse, with the same error contract.
-- ``next_model_number`` finds the next free 3-digit slot, returns 1 for
-  empty / missing dirs, and skips files that don't match the pattern.
-- ``model_filename`` emits the canonical zero-padded filename.
-- ``qv`` payload always carries ``value`` + ``unit`` + ``pattern``;
-  quantity_kind is optional.
-- ``uri_to_code_name`` is the inverse of ``code_name_to_uri``.
-- ``DesignFileInfo`` dataclass holds the four documented fields.
-- ``scan_design_files`` returns ``[]`` for missing dirs and recognises
-  Lattice / Monolithic design files.
+Bundle-graph assembly (``_build_model_bundle_graph``) is exercised in
+``test_model_writer_bundle.py`` so the integration with rdflib +
+SHACL stays out of the pure-helper test surface here.
 """
 
 from pathlib import Path
@@ -39,11 +29,17 @@ from rdflib import Graph, URIRef
 
 from dynamat.gui.parsers.lattice_writer_helpers import (
     DesignFileInfo,
+    ModelGenFile,
     SHAPE_URI_TO_PIPELINE,
     PIPELINE_TO_SHAPE_URI,
+    activity_folder_name,
+    activity_local_name,
+    activity_ttl_filename,
+    build_model_gen_files,
     code_name_to_uri,
     export_format_to_uri,
-    model_filename,
+    get_phase_uris_for_design,
+    model_local_name,
     next_model_number,
     pipeline_to_shape_uri,
     qv,
@@ -171,7 +167,11 @@ class TestShapeUriPipelineRoundTrip:
 
 
 # ============================================================================
-# next_model_number + model_filename
+# next_model_number — discovers next free _ModelGen_{NNN} slot
+#
+# Single regex matches both shapes:
+#   manufacturing flow → subfolder {batch_id}_ModelGen_{NNN}/
+#   FEA flow           → file       {specimen_id}_ModelGen_{NNN}.ttl
 # ============================================================================
 
 class TestNextModelNumber:
@@ -185,43 +185,209 @@ class TestNextModelNumber:
         empty.mkdir()
         assert next_model_number(empty, "BATCH-X-00001") == 1
 
-    def test_returns_next_after_existing(self, tmp_path):
+    def test_returns_next_after_existing_subfolders(self, tmp_path):
+        """Manufacturing flow: each activity owns a subfolder."""
         folder = tmp_path / "scan"
         folder.mkdir()
-        (folder / "BATCH-X-00001_model_001.ttl").write_text("")
-        (folder / "BATCH-X-00001_model_002.ttl").write_text("")
+        (folder / "BATCH-X-00001_ModelGen_001").mkdir()
+        (folder / "BATCH-X-00001_ModelGen_002").mkdir()
         assert next_model_number(folder, "BATCH-X-00001") == 3
+
+    def test_returns_next_after_existing_files(self, tmp_path):
+        """FEA flow (legacy fallback shape): activity ttls sit flat."""
+        folder = tmp_path / "scan"
+        folder.mkdir()
+        (folder / "DYNML-A356-001_ModelGen_001.ttl").write_text("")
+        (folder / "DYNML-A356-001_ModelGen_002.ttl").write_text("")
+        assert next_model_number(folder, "DYNML-A356-001") == 3
 
     def test_fills_gaps(self, tmp_path):
         """If 1 and 3 exist, next is 2 (smallest unused)."""
         folder = tmp_path / "scan"
         folder.mkdir()
-        (folder / "BATCH-X-00001_model_001.ttl").write_text("")
-        (folder / "BATCH-X-00001_model_003.ttl").write_text("")
+        (folder / "BATCH-X-00001_ModelGen_001").mkdir()
+        (folder / "BATCH-X-00001_ModelGen_003").mkdir()
         assert next_model_number(folder, "BATCH-X-00001") == 2
+
+    def test_mixed_subfolder_and_file(self, tmp_path):
+        """Subfolders and files for the same base_id count together."""
+        folder = tmp_path / "scan"
+        folder.mkdir()
+        (folder / "BATCH-X-00001_ModelGen_001").mkdir()
+        (folder / "BATCH-X-00001_ModelGen_002.ttl").write_text("")
+        assert next_model_number(folder, "BATCH-X-00001") == 3
 
     def test_ignores_other_base_ids(self, tmp_path):
         folder = tmp_path / "scan"
         folder.mkdir()
-        (folder / "OTHER-Y-00099_model_001.ttl").write_text("")
+        (folder / "OTHER-Y-00099_ModelGen_001").mkdir()
         # Different base_id — does NOT count toward our counter
         assert next_model_number(folder, "BATCH-X-00001") == 1
 
-    def test_ignores_non_matching_files(self, tmp_path):
+    def test_ignores_non_matching_entries(self, tmp_path):
         folder = tmp_path / "scan"
         folder.mkdir()
-        # Not a _model_{NNN}.ttl file
-        (folder / "BATCH-X-00001_other.ttl").write_text("")
-        (folder / "BATCH-X-00001_model_abc.ttl").write_text("")  # non-digit
+        # Not _ModelGen_{NNN}
+        (folder / "BATCH-X-00001_other").mkdir()
+        (folder / "BATCH-X-00001_ModelGen_abc").mkdir()  # non-digit
+        # Lowercase from the prior naming convention should not match.
+        (folder / "BATCH-X-00001_model_001.ttl").write_text("")
         assert next_model_number(folder, "BATCH-X-00001") == 1
 
 
-class TestModelFilename:
+# ============================================================================
+# URI + filename minters
+# ============================================================================
 
-    def test_zero_padded_three_digits(self):
-        assert model_filename("BATCH-X-00001", 1) == "BATCH-X-00001_model_001.ttl"
-        assert model_filename("BATCH-X-00001", 42) == "BATCH-X-00001_model_042.ttl"
-        assert model_filename("BATCH-X-00001", 999) == "BATCH-X-00001_model_999.ttl"
+class TestUriMinters:
+
+    def test_activity_local_name_zero_padded(self):
+        assert activity_local_name("BATCH-X-00001", 1) == "BATCH-X-00001_ModelGen_001"
+        assert activity_local_name("BATCH-X-00001", 42) == "BATCH-X-00001_ModelGen_042"
+        assert activity_local_name("BATCH-X-00001", 999) == "BATCH-X-00001_ModelGen_999"
+
+    def test_model_local_name_zero_padded(self):
+        assert model_local_name("BATCH-X-00001", 1) == "BATCH-X-00001_Model_001"
+        assert model_local_name("BATCH-X-00001", 7) == "BATCH-X-00001_Model_007"
+
+    def test_activity_ttl_filename(self):
+        assert (
+            activity_ttl_filename("BATCH-X-00001", 1)
+            == "BATCH-X-00001_ModelGen_001.ttl"
+        )
+
+    def test_activity_folder_name_matches_local_name(self):
+        """The subfolder name is the same as the activity URI's local-name
+        — that's the discovery contract :func:`next_model_number` relies on."""
+        assert (
+            activity_folder_name("BATCH-X-00001", 3)
+            == activity_local_name("BATCH-X-00001", 3)
+        )
+
+
+# ============================================================================
+# ModelGenFile + build_model_gen_files
+# ============================================================================
+
+class TestModelGenFile:
+
+    def test_dataclass_holds_fields(self, tmp_path):
+        f = ModelGenFile(
+            uri_suffix="NPZ",
+            path=tmp_path / "thing.npz",
+            file_format="NPZ",
+        )
+        assert f.uri_suffix == "NPZ"
+        assert f.path == tmp_path / "thing.npz"
+        assert f.file_format == "NPZ"
+        assert f.applies_to_phase is None
+
+    def test_applies_to_phase_optional(self, tmp_path):
+        f = ModelGenFile(
+            uri_suffix="STL_Phase1", path=tmp_path / "p1.stl",
+            file_format="STL", applies_to_phase="dyn:SS316",
+        )
+        assert f.applies_to_phase == "dyn:SS316"
+
+
+class TestBuildModelGenFiles:
+
+    def test_kfile_only(self, tmp_path):
+        files = build_model_gen_files({"kfile": [tmp_path / "x.k"]})
+        assert len(files) == 1
+        assert files[0].uri_suffix == "KFile"
+        assert files[0].file_format == "KFILE"
+        assert files[0].applies_to_phase is None
+
+    def test_npz_only(self, tmp_path):
+        files = build_model_gen_files({"npz": [tmp_path / "x.npz"]})
+        assert len(files) == 1
+        assert files[0].uri_suffix == "NPZ"
+        assert files[0].file_format == "NPZ"
+
+    def test_stl_per_phase_with_phase_uris(self, tmp_path):
+        files = build_model_gen_files(
+            {"stl": [tmp_path / "p1.stl", tmp_path / "p2.stl"]},
+            phase_uris=("dyn:SS316", "dyn:A356"),
+        )
+        assert len(files) == 2
+        assert files[0].uri_suffix == "STL_Phase1"
+        assert files[0].applies_to_phase == "dyn:SS316"
+        assert files[1].uri_suffix == "STL_Phase2"
+        assert files[1].applies_to_phase == "dyn:A356"
+
+    def test_stl_without_phase_uris(self, tmp_path):
+        """Phase URIs default to None when not supplied."""
+        files = build_model_gen_files(
+            {"stl": [tmp_path / "p1.stl", tmp_path / "p2.stl"]},
+        )
+        assert all(f.applies_to_phase is None for f in files)
+
+    def test_obj_per_phase(self, tmp_path):
+        files = build_model_gen_files(
+            {"obj": [tmp_path / "p1.obj", tmp_path / "p2.obj"]},
+            phase_uris=("dyn:M1", None),
+        )
+        assert [f.uri_suffix for f in files] == ["OBJ_Phase1", "OBJ_Phase2"]
+        assert files[0].applies_to_phase == "dyn:M1"
+        assert files[1].applies_to_phase is None
+
+    def test_deterministic_order(self, tmp_path):
+        """kfile, npz, stl (per-phase), obj (per-phase) — stable across runs."""
+        files = build_model_gen_files({
+            "obj": [tmp_path / "o1.obj"],
+            "stl": [tmp_path / "s1.stl"],
+            "npz": [tmp_path / "x.npz"],
+            "kfile": [tmp_path / "x.k"],
+        })
+        assert [f.uri_suffix for f in files] == [
+            "KFile", "NPZ", "STL_Phase1", "OBJ_Phase1",
+        ]
+
+    def test_empty_export_paths(self):
+        assert build_model_gen_files({}) == []
+
+
+# ============================================================================
+# get_phase_uris_for_design — walks design --hasPhaseDescription--> pd
+# ============================================================================
+
+class TestGetPhaseUrisForDesign:
+
+    def test_design_with_phase_description(self):
+        """Synthetic design ttl referencing a PhaseDescription with two phase
+        materials → both URIs returned."""
+        g = Graph()
+        g.parse(data=dedent("""\
+            @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+            dyn:DesignA dyn:hasPhaseDescription dyn:PD1 .
+            dyn:PD1 dyn:hasPhase1Material dyn:SS316 ;
+                    dyn:hasPhase2Material dyn:A356 .
+        """), format="turtle")
+        phase1, phase2 = get_phase_uris_for_design(f"{DYN_NS}DesignA", g)
+        assert phase1 == f"{DYN_NS}SS316"
+        assert phase2 == f"{DYN_NS}A356"
+
+    def test_design_without_phase_description(self):
+        """Monolithic designs (no PhaseDescription) → (None, None)."""
+        g = Graph()
+        g.parse(data=dedent("""\
+            @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+            dyn:MonoA dyn:hasDesignMaterial dyn:SS316 .
+        """), format="turtle")
+        assert get_phase_uris_for_design(f"{DYN_NS}MonoA", g) == (None, None)
+
+    def test_design_with_partial_phase_description(self):
+        """Phase description with only phase1 → (phase1_uri, None)."""
+        g = Graph()
+        g.parse(data=dedent("""\
+            @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+            dyn:DesignB dyn:hasPhaseDescription dyn:PDb .
+            dyn:PDb dyn:hasPhase1Material dyn:SS316 .
+        """), format="turtle")
+        phase1, phase2 = get_phase_uris_for_design(f"{DYN_NS}DesignB", g)
+        assert phase1 == f"{DYN_NS}SS316"
+        assert phase2 is None
 
 
 # ============================================================================
