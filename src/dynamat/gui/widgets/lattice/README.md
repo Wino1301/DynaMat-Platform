@@ -4,10 +4,9 @@ PyQt6 widgets that drive the lattice-generation pipeline through the main window
 
 ## Role in the Platform
 
-<!-- TODO: 2-5 sentences on why this module exists, what consumes it, what it consumes. -->
-
 This package houses every interactive surface for the lattice-generation flow:
-designing reusable patterns (`LatticeDesign` / `MonolithicDesign`), running
+designing reusable patterns (`LatticeDesign` / `MonolithicDesign`), loading
+saved designs back into the editor for inspection or revision, running
 manufacturing pipelines against a batch, attaching per-specimen FEA models, and
 the shared `QThread` worker that keeps the GUI responsive during long
 generation runs. Consumes the `dynamat.gui.parsers` writers + the
@@ -23,26 +22,31 @@ Classes:
 - `dyn:PhaseDescription` — material pair attached to a lattice design (also used by composite specimens; merged from `dyn:PhasePair` 2026-05-22)
 - `dyn:Material` — populates the design/manufacturing material pickers
 - `dyn:SpecimenBatchID` — target of manufacturing runs; picked from the batch combo
-- `dyn:LatticeManufacturingInstance` — runtime form class for lattice manufacturing
-- `dyn:MonolithicManufacturingInstance` — runtime form class for monolithic manufacturing
+- `dyn:LatticeManufacturingInstance` — runtime Model class for lattice manufacturing
+- `dyn:MonolithicManufacturingInstance` — runtime Model class for monolithic manufacturing
 - `dyn:LatticeFEAInstance` — written by `FEAModelDialog` for lattice FEA models
 - `dyn:MonolithicFEAInstance` — written by `FEAModelDialog` for monolithic FEA models
+- `dyn:ModelGenerationActivity` — wraps each generation run (one Activity per batch save); carries timing + operator + provenance stamps
+- `dyn:ModelGenArtifact` — subClass of `dyn:AnalysisFile`; one node per emitted .npz / .stl / .obj / .k file
 
 Properties:
 - `dyn:hasPhase1Material` / `dyn:hasPhase2Material` — read off the lattice design's phase pickers
 - `dyn:hasOriginalLength` — read from the specimen TTL by the FEA writer (and `Width` / `Height` siblings)
 - `dyn:hasModel` — appended onto the specimen TTL after a successful FEA generation
-- `prov:wasInformedBy` — optional link from an FEA instance to the batch whose observed porosity informed it
+- `dyn:hasAnalysisFile` — attaches each `ModelGenArtifact` to its parent Activity (multi-valued)
+- `prov:used` / `prov:generated` / `prov:wasInformedBy` / `prov:wasGeneratedBy` — Activity ↔ Design / Model / Batch / file edges
+- `gui:hasSelectorRole` — `column` / `detail` / `filter` annotations on `dyn:hasLatticeType`, `dyn:hasPhaseDescription`, `dyn:hasDesignMaterial` drive the Load Existing dialog columns
 
 Patterns:
 - `qudt:QuantityValue` — every geometry measurement on the design / instance forms
+- `dyn:AnalysisFile` shape — each `ModelGenArtifact` inherits the standard `dyn:hasFilePath` (folder-relative POSIX) + `dyn:hasFileFormat` + `dyn:hasFileName` + `dyn:hasFileSize` triple set
 
 ## Public API
 
 Classes:
-- `LatticeDesignFormWidget` — top-level activity widget for managing `LatticeDesign` / `MonolithicDesign` TTLs; tabs sit in a horizontal splitter with a collapsible right-side TTL preview pane (Ctrl+P renders the active tab via the writer's `build_*_graph` methods without SHACL or save)
-- `ManufacturingFormWidget` — top-level activity widget for running manufacturing generations against a batch
-- `FEAModelDialog` — modal dialog launched from `SpecimenFormWidget` to attach an FEA model to a specimen
+- `LatticeDesignFormWidget` — top-level activity widget for managing `LatticeDesign` / `MonolithicDesign` TTLs; toolbar offers New / Load Existing (Ctrl+O) / Preview TTL (Ctrl+P) / Save (Ctrl+S). Tabs sit in a horizontal splitter with a collapsible right-side TTL preview pane. Load Existing opens an `EntitySelectorDialog` scoped to the active tab's class and replays the saved ttl through `OntologyFormBuilder.set_form_data`. Save prompts to confirm before overwriting a design loaded via this flow.
+- `ManufacturingFormWidget` — top-level activity widget for running manufacturing generations against a batch; saves write a Model bundle (`dyn:ModelGenerationActivity` + `dyn:LatticeManufacturingInstance` Model + per-file `dyn:ModelGenArtifact` AnalysisFile nodes) into `user_data/batches/{BatchID}/{BatchID}_ModelGen_{NNN}/`
+- `FEAModelDialog` — modal dialog launched from `SpecimenFormWidget` to attach an FEA model to a specimen; same bundle shape, per-activity subfolder under `user_data/specimens/{SpecimenID}/`
 - `GenerationWorker` — shared `QThread` wrapper for the manufacturing + FEA writers; signals `progress(str)`, `succeeded(object)`, `failed(str)`
 
 ## Usage
@@ -91,12 +95,13 @@ dialog.exec()
 
 ## Notes / Gotchas
 
-<!-- TODO: lab-specific gotchas — fill from session experience. -->
-
 - **Synchronous-by-thread**: all three flows fire writer calls on a `GenerationWorker(QThread)`; the GUI shows an indeterminate progress bar + status label tracking the pipeline's stage-by-stage `progress_callback`. The widgets guard against double-clicks via an "Already Running" check.
+- **Activity-folder layout**: each save produces a `{BatchID}_ModelGen_{NNN}` (or `{SpecimenID}_ModelGen_{NNN}` for FEA) subfolder holding the bundle ttl plus artifact files. `next_model_number` regex-scans the parent for free slots so multi-save sequences never collide; one Activity per save by SHACL.
 - **Cross-file URI consistency**: `FEAModelDialog` minted model URIs must match the writer's `rdf_core.create_instance_uri` normalisation rule (hyphens → underscores). See `fea_model_dialog._model_uri_from_ttl_path`.
 - **Specimen URI fallback in `add_fea_model`**: the specimen form synthesises a URI through `rdf_core.create_instance_uri` so it matches the actual TTL subject — direct string interpolation diverges from the writer's normalisation.
 - **Manufacturing widget refresh**: design + batch combos rescan only on F5 (Refresh) or activity re-entry; creating a new design in the Designs activity does not automatically propagate.
+- **Design re-loader index**: each `_DesignSubForm` in `LatticeDesignFormWidget` carries its own lazy `InstanceQueryBuilder` index over `user_data/lattice_designs/` filtered by class URI; the index builds on the first Load Existing click. A new design saved through this widget is not visible to the re-loader until the index is rebuilt — currently triggered only by re-entering the activity.
+- **Save-after-load overwrite gate**: fires only when the design name in the input still matches the loaded design's local-name. If the user renamed (Save As), the gate skips and the generic name-collision check applies — so the prompt always matches what actually happens on disk.
 - **No GUI path for new batches yet**: batches must be created via `IndividualManagerWidget` against `dyn:SpecimenBatchID`. Tracked as B7 in the lattice-ontology audit.
 
 ## See Also

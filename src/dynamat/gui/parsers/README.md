@@ -41,9 +41,14 @@ Patterns:
 Classes:
 - `InstanceWriter(ontology_manager)` — overwrite-mode writer for specimens, tests, and analysis overlays; runs SHACL validation before every save.
 - `IndividualWriter(ontology_manager)` — append-mode writer for catalog `owl:NamedIndividual` rows; refuses to clobber an existing entry with the same URI.
+- `GeometryDesignWriter(ontology_manager)` — writes reusable `dyn:LatticeDesign` / `dyn:MonolithicDesign` ttls under `user_data/lattice_designs/`.  Provides `build_lattice_design_graph_from_form_data` / `build_monolithic_design_graph` for the TTL Preview pane and `write_lattice_design_from_form_data` / `write_monolithic_design` for SHACL-gated saves.
+- `ManufacturingModelWriter(ontology_manager)` — runs the lattice / monolithic generator and writes a Model bundle (`dyn:ModelGenerationActivity` + `dyn:LatticeManufacturingInstance` Model + per-file `dyn:ModelGenArtifact` AnalysisFile nodes) into `user_data/batches/{BatchID}/{BatchID}_ModelGen_{NNN}/`.  Staged Run + Save API: `generate_lattice_artifacts` / `generate_monolithic_artifacts` produce a `GenerationResult` in a temp folder; `finalize_lattice_model` / `finalize_monolithic_model` SHACL-validate and promote into `user_data/batches/`.  `build_preview_graph` renders the staged bundle for the TTL Preview tab.
+- `FEAModelWriter(ontology_manager)` — derives runtime geometry from a `dyn:Specimen` ttl + a chosen design, runs the pipeline, and writes the same bundle shape into `user_data/specimens/{SpecimenID}/{SpecimenID}_ModelGen_{NNN}/`.  Optional `wasinformedby_batch_uri` links the activity to a batch whose observed porosity informed the FEA targets.
+- `GenerationResult` — dataclass returned by the staged-run methods carrying everything `_finalize` needs to promote a temp-folder run into a saved bundle.
 
 Modules:
 - `rdf_core` — re-exported as a module; consumers call `rdf_core.resolve_uri(...)`, `rdf_core.add_value_to_graph(...)`, `rdf_core.create_quantity_value(...)`, `rdf_core.remove_bnode_tree(...)`, `rdf_core.save_graph(...)`, `rdf_core.build_validation_graph(...)`, `rdf_core.setup_namespaces(...)`, `rdf_core.create_instance_uri(...)`, etc.  See the module docstring for the full helper inventory.
+- `lattice_writer_helpers` — shared plumbing for the three lattice writers: enum-URI lookups (`code_name_to_uri` / `uri_to_code_name` over `dyn:hasCodeName`), `next_model_number` slot discovery, `activity_local_name` / `model_local_name` / `activity_ttl_filename` / `activity_folder_name` URI + filename minters, design ttl loaders (`scan_design_files`, `load_lattice_design_fields`, `load_monolithic_design_material`), the `ModelGenFile` dataclass + `build_model_gen_files` builder, and `get_phase_uris_for_design` for the per-phase `dyn:appliesToPhase` triples on STL / OBJ files.
 
 ## Usage
 

@@ -27,11 +27,22 @@ Ontology Terms
 - :class:`dyn:LatticeManufacturingInstance`,
   :class:`dyn:LatticeFEAInstance`,
   :class:`dyn:MonolithicManufacturingInstance`,
-  :class:`dyn:MonolithicFEAInstance` — written classes
-- :class:`dyn:LatticeGenerationActivity` — wraps each run with PROV
-  predicates (``prov:used``, ``prov:generated``, ``prov:startedAtTime``,
-  ``prov:endedAtTime``)
-- :class:`dyn:LatticeRunArtifact` — bundles output paths
+  :class:`dyn:MonolithicFEAInstance` — written Model classes
+- :class:`dyn:ModelGenerationActivity` — wraps each run with PROV
+  predicates (``prov:used`` → design, ``prov:wasInformedBy`` →
+  optional batch, ``prov:generated`` → Model,
+  ``prov:startedAtTime`` / ``endedAtTime``,
+  ``dyn:hasGenerationDuration``, ``dyn:hasOperator``, and the
+  ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` /
+  ``dyn:hasAppVersion`` provenance stamps).
+- :class:`dyn:ModelGenArtifact` (subClassOf :class:`dyn:AnalysisFile`)
+  — one node per emitted file; carries ``dyn:hasFilePath`` (relative
+  to the activity folder for portability), ``dyn:hasFileFormat``,
+  ``dyn:hasFileName``, ``dyn:hasFileSize``, optional
+  ``dyn:appliesToPhase`` for per-phase STL/OBJ files, and
+  ``prov:wasGeneratedBy`` back-link.  Attached to the Activity via
+  ``dyn:hasAnalysisFile`` (matches the calibration
+  :mod:`dynamat.models.calibration_io.ttl_writer` precedent).
 
 Related Modules
 ---------------
