@@ -158,6 +158,78 @@ def _raise_on_blocking(validation_result, *, context: str) -> None:
         )
 
 
+def _build_model_bundle_graph(
+    *,
+    ontology_manager,
+    instance_class_uri: str,
+    instance_form_data: dict[str, Any],
+    instance_id: str,
+    activity_form_data_extra: dict[str, Any],
+    artifact_form_data_dict: dict[str, Any],
+    extra_predicates: list[tuple] | None,
+) -> Graph:
+    """
+    Build the in-memory Instance + Activity + Artifact bundle graph.
+
+    Same triple-construction logic as :func:`_write_model_bundle` minus
+    SHACL validation and on-disk serialisation. Used by the manufacturing
+    widget's TTL preview tab so a staged (pre-Save) run can be rendered
+    to Turtle without persisting or requiring SHACL conformance.
+    """
+    ns_manager = ontology_manager.namespace_manager
+    graph = Graph()
+    rdf_core.setup_namespaces(graph, ns_manager)
+
+    instance_ref = rdf_core.create_instance_uri(instance_id, ns_manager)
+    graph.add((
+        instance_ref, RDF.type,
+        rdf_core.resolve_uri(instance_class_uri, ns_manager),
+    ))
+    for prop, value in instance_form_data.items():
+        rdf_core.add_value_to_graph(
+            graph, instance_ref, prop, value,
+            ontology_manager.graph, ns_manager,
+        )
+
+    artifact_id = f"{instance_id}_Artifact"
+    artifact_ref = rdf_core.create_instance_uri(artifact_id, ns_manager)
+    graph.add((
+        artifact_ref, RDF.type,
+        rdf_core.resolve_uri("dyn:LatticeRunArtifact", ns_manager),
+    ))
+    for prop, value in artifact_form_data_dict.items():
+        rdf_core.add_value_to_graph(
+            graph, artifact_ref, prop, value,
+            ontology_manager.graph, ns_manager,
+        )
+
+    activity_id = f"{instance_id}_Activity"
+    activity_ref = rdf_core.create_instance_uri(activity_id, ns_manager)
+    graph.add((
+        activity_ref, RDF.type,
+        rdf_core.resolve_uri("dyn:LatticeGenerationActivity", ns_manager),
+    ))
+    rdf_core.add_value_to_graph(
+        graph, activity_ref, "prov:used",
+        str(instance_ref), ontology_manager.graph, ns_manager,
+    )
+    rdf_core.add_value_to_graph(
+        graph, activity_ref, "prov:generated",
+        str(artifact_ref), ontology_manager.graph, ns_manager,
+    )
+    for prop, value in activity_form_data_extra.items():
+        rdf_core.add_value_to_graph(
+            graph, activity_ref, prop, value,
+            ontology_manager.graph, ns_manager,
+        )
+
+    if extra_predicates:
+        for s, p, o in extra_predicates:
+            graph.add((s, p, o))
+
+    return graph
+
+
 def _write_model_bundle(
     *,
     ontology_manager,
@@ -209,60 +281,15 @@ def _write_model_bundle(
     Path
         ``output_ttl_path`` after a successful save.
     """
-    ns_manager = ontology_manager.namespace_manager
-    graph = Graph()
-    rdf_core.setup_namespaces(graph, ns_manager)
-
-    # Instance
-    instance_ref = rdf_core.create_instance_uri(instance_id, ns_manager)
-    graph.add((
-        instance_ref, RDF.type,
-        rdf_core.resolve_uri(instance_class_uri, ns_manager),
-    ))
-    for prop, value in instance_form_data.items():
-        rdf_core.add_value_to_graph(
-            graph, instance_ref, prop, value,
-            ontology_manager.graph, ns_manager,
-        )
-
-    # Artifact
-    artifact_id = f"{instance_id}_Artifact"
-    artifact_ref = rdf_core.create_instance_uri(artifact_id, ns_manager)
-    graph.add((
-        artifact_ref, RDF.type,
-        rdf_core.resolve_uri("dyn:LatticeRunArtifact", ns_manager),
-    ))
-    for prop, value in artifact_form_data_dict.items():
-        rdf_core.add_value_to_graph(
-            graph, artifact_ref, prop, value,
-            ontology_manager.graph, ns_manager,
-        )
-
-    # Activity
-    activity_id = f"{instance_id}_Activity"
-    activity_ref = rdf_core.create_instance_uri(activity_id, ns_manager)
-    graph.add((
-        activity_ref, RDF.type,
-        rdf_core.resolve_uri("dyn:LatticeGenerationActivity", ns_manager),
-    ))
-    rdf_core.add_value_to_graph(
-        graph, activity_ref, "prov:used",
-        str(instance_ref), ontology_manager.graph, ns_manager,
+    graph = _build_model_bundle_graph(
+        ontology_manager=ontology_manager,
+        instance_class_uri=instance_class_uri,
+        instance_form_data=instance_form_data,
+        instance_id=instance_id,
+        activity_form_data_extra=activity_form_data_extra,
+        artifact_form_data_dict=artifact_form_data_dict,
+        extra_predicates=extra_predicates,
     )
-    rdf_core.add_value_to_graph(
-        graph, activity_ref, "prov:generated",
-        str(artifact_ref), ontology_manager.graph, ns_manager,
-    )
-    for prop, value in activity_form_data_extra.items():
-        rdf_core.add_value_to_graph(
-            graph, activity_ref, prop, value,
-            ontology_manager.graph, ns_manager,
-        )
-
-    # Extra cross-instance predicates (e.g. wasInformedBy)
-    if extra_predicates:
-        for s, p, o in extra_predicates:
-            graph.add((s, p, o))
 
     _raise_on_blocking(
         rdf_core.validate_graph(
@@ -563,6 +590,54 @@ class ManufacturingModelWriter:
             for p in paths:
                 artifacts.setdefault(fmt, p)
         return artifacts
+
+    def build_preview_graph(
+        self,
+        generation_result: GenerationResult,
+    ) -> Graph:
+        """
+        Build the in-memory TTL bundle for a staged run — no save, no SHACL.
+
+        Mirrors what :meth:`finalize_lattice_model` /
+        :meth:`finalize_monolithic_model` would produce, but with the
+        staged ``model_000`` URI prefix so the user can see exactly what
+        will land on disk before clicking Save. Used by the
+        manufacturing widget's TTL Preview tab to render the staged
+        instance + activity + artifact bundle as Turtle.
+        """
+        if generation_result.family == "lattice":
+            instance_form_builder = lattice_instance_form_data
+            instance_class_uri = "dyn:LatticeManufacturingInstance"
+        else:
+            instance_form_builder = monolithic_instance_form_data
+            instance_class_uri = "dyn:MonolithicManufacturingInstance"
+
+        instance_id = f"{generation_result.batch_id}_model_000"
+
+        instance_form = instance_form_builder(
+            generation_result.config,
+            design_uri=generation_result.design_uri,
+            ontology_graph=self.ontology.graph,
+            is_manufacturing=True,
+        )
+        artifact_form = artifact_form_data(
+            generation_result.export_paths, self.ontology.graph,
+        )
+        activity_extra = _activity_extra(
+            start_time=generation_result.start_time,
+            end_time=generation_result.end_time,
+            operator_uri=generation_result.operator_uri,
+            max_workers=generation_result.config.max_workers,
+        )
+        return _build_model_bundle_graph(
+            ontology_manager=self.ontology,
+            instance_class_uri=instance_class_uri,
+            instance_form_data=instance_form,
+            instance_id=instance_id,
+            activity_form_data_extra=activity_extra,
+            artifact_form_data_dict=artifact_form,
+            extra_predicates=None,
+        )
 
     # ------------------------------------------------------------------
     # Back-compat one-shot API (generate + finalize bundled)

@@ -64,7 +64,7 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QAction
+from PyQt6.QtGui import QAction, QFont
 from PyQt6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -73,6 +73,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -194,6 +195,8 @@ class _VoxelPreviewPanel(QWidget):
         self.tabs: QTabWidget | None = None
         self.cross_plot = None  # MatplotlibPlotWidget
         self.longitudinal_plot = None  # MatplotlibPlotWidget
+        self.ttl_edit: QPlainTextEdit | None = None
+        self.summary_edit: QPlainTextEdit | None = None
         self.placeholder: QLabel | None = None
         self._build_ui()
 
@@ -242,6 +245,30 @@ class _VoxelPreviewPanel(QWidget):
 
         self.tabs.addTab(self.cross_plot, "Cross-sectional view")
         self.tabs.addTab(self.longitudinal_plot, "Longitudinal view")
+
+        # TTL preview tab — populated by Run (Preview) via the writer's
+        # build_preview_graph helper. Read-only monospace text editor;
+        # mirrors the IndividualManager preview pattern.
+        self.ttl_edit = QPlainTextEdit()
+        self.ttl_edit.setReadOnly(True)
+        mono = QFont("Consolas")
+        mono.setStyleHint(QFont.StyleHint.Monospace)
+        self.ttl_edit.setFont(mono)
+        self.ttl_edit.setPlaceholderText(
+            "Run a generation to render the staged Instance + Activity + "
+            "Artifact bundle as Turtle. Updates on every successful Run."
+        )
+        self.tabs.addTab(self.ttl_edit, "TTL Preview")
+
+        # Summary tab — voxel statistics from the staged VoxelResult.
+        self.summary_edit = QPlainTextEdit()
+        self.summary_edit.setReadOnly(True)
+        self.summary_edit.setFont(mono)
+        self.summary_edit.setPlaceholderText(
+            "Voxel-grid statistics appear here after a successful Run."
+        )
+        self.tabs.addTab(self.summary_edit, "Summary")
+
         layout.addWidget(self.tabs, stretch=1)
 
         self.placeholder = QLabel(
@@ -302,6 +329,7 @@ class _VoxelPreviewPanel(QWidget):
         self._render_longitudinal(phases, ny)
         self.cross_plot.canvas.draw_idle()
         self.longitudinal_plot.canvas.draw_idle()
+        self._update_summary(result, npz_path)
 
         if self.placeholder is not None:
             total = phases.size
@@ -315,6 +343,47 @@ class _VoxelPreviewPanel(QWidget):
                 f"p1 {p1_count/total:.0%}  "
                 f"p2 {p2_count/total:.0%}"
             )
+
+    def set_ttl_preview(self, ttl_text: str) -> None:
+        """Set the TTL Preview tab contents to *ttl_text*.
+
+        Called by the parent sub-form after Run (Preview) succeeds —
+        the writer's ``build_preview_graph`` produces the staged
+        Instance + Activity + Artifact bundle and the parent
+        serialises it to Turtle for display here.
+        """
+        if self.ttl_edit is not None:
+            self.ttl_edit.setPlainText(ttl_text)
+
+    def _update_summary(self, voxel_result, npz_path: Path) -> None:
+        """Populate the Summary tab from a loaded :class:`VoxelResult`."""
+        if self.summary_edit is None:
+            return
+        phases = voxel_result.phases
+        nx, ny, nz = phases.shape
+        # Physical extents — voxel_to_mm is a 3-tuple of mm-per-voxel
+        # pitches. Multiply pointwise to get the bounding box in mm.
+        vx, vy, vz = getattr(voxel_result, "voxel_to_mm", (1.0, 1.0, 1.0))
+        mm_x, mm_y, mm_z = nx * vx, ny * vy, nz * vz
+
+        total = phases.size
+        void_count = int((phases == 0).sum())
+        p1_count = int((phases == 1).sum())
+        p2_count = int((phases == 2).sum())
+        solid_count = p1_count + p2_count
+        volume_fraction = solid_count / total if total > 0 else 0.0
+
+        lines = [
+            f"VoxelResult: ({nx}, {ny}, {nz}) voxels "
+            f"({mm_x:.2f} x {mm_y:.2f} x {mm_z:.2f} mm)",
+            f"  Phase 1: {p1_count:,} voxels",
+            f"  Phase 2: {p2_count:,} voxels",
+            f"  Void:    {void_count:,} voxels",
+            f"  Volume fraction: {volume_fraction:.2%}",
+            "",
+            f"Source: {Path(npz_path).name}",
+        ]
+        self.summary_edit.setPlainText("\n".join(lines))
 
     def _render_cross_section(self, phases, nz: int, title: str) -> None:
         """Render the 2×2 Z-slice grid (cross-sectional view) with phase legend."""
@@ -357,6 +426,7 @@ class _VoxelPreviewPanel(QWidget):
             ncol=3,
             frameon=False,
             fontsize=9,
+            labelcolor="white",
             bbox_to_anchor=(0.5, -0.02),
         )
 
@@ -407,6 +477,7 @@ class _VoxelPreviewPanel(QWidget):
             ncol=3,
             frameon=False,
             fontsize=9,
+            labelcolor="white",
             bbox_to_anchor=(0.5, -0.02),
         )
 
@@ -574,7 +645,7 @@ class _ManufacturingSubForm(QWidget):
         layout.addLayout(bottom)
 
     def _build_aux_panel(self) -> QGroupBox:
-        box = QGroupBox("Run Configuration")
+        box = QGroupBox("Structure Metadata")
         form = QFormLayout(box)
 
         self.design_combo = QComboBox()
@@ -880,7 +951,7 @@ class _ManufacturingSubForm(QWidget):
             logger.warning("Unexpected success with no current op: %r", payload)
 
     def _on_success_generate(self, payload: object) -> None:
-        """Cache the staged GenerationResult and render its NPZ preview."""
+        """Cache the staged GenerationResult and render its NPZ + TTL preview."""
         if not isinstance(payload, GenerationResult):
             logger.warning("Generate succeeded with non-GenerationResult: %r", payload)
             return
@@ -891,6 +962,19 @@ class _ManufacturingSubForm(QWidget):
                 self.preview_panel.update_from_npz(Path(str(npz_entries[0])))
             except Exception as exc:
                 logger.warning("Preview render failed: %s", exc, exc_info=True)
+
+        # TTL preview — render the staged Instance + Activity + Artifact
+        # bundle into the right pane's TTL Preview tab. Mirrors what
+        # Save would write to disk, minus the validation + persistence.
+        if self.preview_panel is not None:
+            try:
+                graph = self.writer.build_preview_graph(payload)
+                ttl = graph.serialize(format="turtle")
+                self.preview_panel.set_ttl_preview(ttl)
+            except Exception as exc:
+                logger.warning("TTL preview render failed: %s", exc, exc_info=True)
+                self.preview_panel.set_ttl_preview(f"# TTL preview failed: {exc}")
+
         if self.status_label:
             self.status_label.setText(
                 "Generated (not saved) — click Save to persist."
