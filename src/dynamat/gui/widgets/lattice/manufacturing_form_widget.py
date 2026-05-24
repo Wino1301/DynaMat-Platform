@@ -525,6 +525,7 @@ class _ManufacturingSubForm(QWidget):
         design_class_uri: str,
         family: str,
         ontology_manager: OntologyManager,
+        main_window=None,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -532,6 +533,7 @@ class _ManufacturingSubForm(QWidget):
         self.design_class_uri = design_class_uri
         self.family = family
         self.ontology_manager = ontology_manager
+        self.main_window = main_window
         self.writer = ManufacturingModelWriter(ontology_manager)
 
         self.form_builder = OntologyFormBuilder(ontology_manager)
@@ -718,7 +720,7 @@ class _ManufacturingSubForm(QWidget):
         cylinder). The :class:`dyn:Shape` catalog still carries the
         Dogbone individual because the SHPB specimen form uses it,
         so the GUI form-builder picks it up automatically when it
-        renders the :class:`dyn:hasInstanceShape` combo. Remove it
+        renders the :class:`dyn:hasModelShape` combo. Remove it
         here so the user can't pick an option that would raise on
         save. Tactical fix scoped to this widget; a SHACL ``sh:in``
         on the property shape would enforce it ontologically but
@@ -728,7 +730,7 @@ class _ManufacturingSubForm(QWidget):
         if self.form_widget is None:
             return
         form_fields = getattr(self.form_widget, "form_fields", None) or {}
-        shape_uri = f"{_DYN_NS}hasInstanceShape"
+        shape_uri = f"{_DYN_NS}hasModelShape"
         field = form_fields.get(shape_uri)
         if field is None:
             return
@@ -936,6 +938,25 @@ class _ManufacturingSubForm(QWidget):
             )
             return
 
+        # Block save when no user is selected — mirrors specimen_form and
+        # catalog editor. The provenance stamps (dyn:hasCreatedBy /
+        # hasCreatedDate / hasAppVersion) need an authoring user, and a
+        # save without one would land an underspecified bundle.
+        operator_uri = self._current_user_uri()
+        if not operator_uri:
+            QMessageBox.warning(
+                self, "No User Selected",
+                "Select a user from the action panel before saving — "
+                "the model generation activity needs an authoring "
+                "user for provenance.",
+            )
+            return
+
+        # Refresh the staged GenerationResult's operator with the current
+        # user. The user may have changed since Run fired; the finalize
+        # call reads operator_uri off the GenerationResult.
+        self._pending_run.operator_uri = operator_uri
+
         batch_folder, _ = self._batch_folder_for(self._pending_run.batch_uri)
 
         target_method = (
@@ -1090,20 +1111,20 @@ class _ManufacturingSubForm(QWidget):
     def _runtime_kwargs(self, form_data: dict[str, Any]) -> dict[str, Any]:
         """Common runtime kwargs from the form (specimen size, shape, voxel)."""
         kwargs: dict[str, Any] = {}
-        sx = _qv_value(form_data, "hasInstanceSpecimenSizeX")
-        sy = _qv_value(form_data, "hasInstanceSpecimenSizeY")
-        sz = _qv_value(form_data, "hasInstanceSpecimenSizeZ")
+        sx = _qv_value(form_data, "hasModelSizeX")
+        sy = _qv_value(form_data, "hasModelSizeY")
+        sz = _qv_value(form_data, "hasModelSizeZ")
         if sx is None or sy is None or sz is None:
             raise ValueError("Specimen size X / Y / Z are all required.")
         kwargs["specimen_size_mm"] = (sx, sy, sz)
 
-        shape_val = _form_value(form_data, "hasInstanceShape")
+        shape_val = _form_value(form_data, "hasModelShape")
         if shape_val:
             kwargs["specimen_shape"] = shape_uri_to_pipeline(str(shape_val))
         else:
             kwargs["specimen_shape"] = "block"
 
-        radius = _qv_value(form_data, "hasInstanceCylinderRadius")
+        radius = _qv_value(form_data, "hasModelCylinderRadius")
         if radius is not None:
             kwargs["cylinder_radius_mm"] = radius
 
@@ -1123,7 +1144,7 @@ class _ManufacturingSubForm(QWidget):
         the corresponding pipeline knob is left at its default.
         """
         kwargs: dict[str, Any] = {}
-        thickness = _qv_value(form_data, "hasLatticeRingThickness")
+        thickness = _qv_value(form_data, "hasRingThickness")
         if thickness is not None and thickness > 0:
             kwargs["add_outer_ring"] = True
             kwargs["outer_ring_thickness_mm"] = thickness
@@ -1168,6 +1189,7 @@ class _ManufacturingSubForm(QWidget):
             batch_uri=batch_uri,
             export_config=export_cfg,
             temp_dir=self._temp_dir,
+            operator_uri=self._current_user_uri(),
         )
         return self.writer.generate_lattice_artifacts, kwargs
 
@@ -1194,8 +1216,16 @@ class _ManufacturingSubForm(QWidget):
             batch_uri=batch_uri,
             export_config=export_cfg,
             temp_dir=self._temp_dir,
+            operator_uri=self._current_user_uri(),
         )
         return self.writer.generate_monolithic_artifacts, kwargs
+
+    def _current_user_uri(self) -> str | None:
+        """Return the active user URI via the main window, or ``None`` when unavailable."""
+        if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
+            user = self.main_window.get_current_user()
+            return user if user else None
+        return None
 
 
 class ManufacturingFormWidget(QWidget):
@@ -1261,6 +1291,7 @@ class ManufacturingFormWidget(QWidget):
             design_class_uri=_LATTICE_DESIGN_CLASS_URI,
             family="lattice",
             ontology_manager=self.ontology_manager,
+            main_window=self.main_window,
             parent=self,
         )
         self.monolithic_form = _ManufacturingSubForm(
@@ -1268,6 +1299,7 @@ class ManufacturingFormWidget(QWidget):
             design_class_uri=_MONOLITHIC_DESIGN_CLASS_URI,
             family="monolithic",
             ontology_manager=self.ontology_manager,
+            main_window=self.main_window,
             parent=self,
         )
         self.lattice_form.run_completed.connect(self.run_completed)

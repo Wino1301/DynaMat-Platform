@@ -53,14 +53,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from rdflib import Graph, URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
 from . import rdf_core
 from .lattice_writer_helpers import (
-    artifact_form_data,
+    ModelGenFile,
+    activity_folder_name,
+    activity_local_name,
+    activity_ttl_filename,
+    build_model_gen_files,
+    get_phase_uris_for_design,
     lattice_instance_form_data,
-    model_filename,
+    model_local_name,
     monolithic_instance_form_data,
     next_model_number,
     qv,
@@ -163,64 +168,164 @@ def _build_model_bundle_graph(
     ontology_manager,
     instance_class_uri: str,
     instance_form_data: dict[str, Any],
-    instance_id: str,
+    activity_local: str,
+    model_local: str,
+    activity_folder: Path,
+    files: list[ModelGenFile],
+    design_uri: str,
+    batch_uri: str | None,
     activity_form_data_extra: dict[str, Any],
-    artifact_form_data_dict: dict[str, Any],
-    extra_predicates: list[tuple] | None,
+    extra_predicates: list[tuple] | None = None,
 ) -> Graph:
     """
-    Build the in-memory Instance + Activity + Artifact bundle graph.
+    Build the in-memory Activity + Model + per-file ModelGenArtifact bundle.
 
-    Same triple-construction logic as :func:`_write_model_bundle` minus
-    SHACL validation and on-disk serialisation. Used by the manufacturing
-    widget's TTL preview tab so a staged (pre-Save) run can be rendered
-    to Turtle without persisting or requiring SHACL conformance.
+    Replaces the prior (Activity + Instance + single LatticeRunArtifact)
+    shape. The new bundle is:
+
+    - ``Activity`` (``dyn:ModelGenerationActivity``) — carries
+      ``prov:used`` (design), optional ``prov:wasInformedBy`` (batch),
+      ``prov:generated`` (the Model), ``dyn:hasAnalysisFile`` (multi
+      → one per emitted file), timestamps, operator, and the
+      ``dyn:hasCreatedBy`` / ``Date`` / ``AppVersion`` provenance
+      stamps from ``activity_form_data_extra``.
+    - ``Model`` (``dyn:LatticeManufacturingInstance`` / etc.) —
+      carries the design / geometry / output-format triples, plus
+      a ``prov:wasGeneratedBy`` back-link to the Activity.
+    - One ``dyn:ModelGenArtifact`` (subClassOf ``dyn:AnalysisFile``)
+      per emitted file — ``dyn:hasFilePath`` (POSIX-style, relative
+      to *activity_folder*), ``dyn:hasFileFormat``, ``dyn:hasFileName``,
+      ``dyn:hasFileSize``, optional ``dyn:appliesToPhase`` for
+      per-phase files, and ``prov:wasGeneratedBy`` back-link to
+      the Activity.
+
+    Parameters
+    ----------
+    ontology_manager
+        Source of namespaces + ontology graph (for QV unit
+        normalisation and design phase resolution).
+    instance_class_uri
+        Prefixed URI for the model subclass.
+    instance_form_data
+        Property → value mapping for the Model node.
+    activity_local
+        URI local-name for the Activity (e.g. ``"BATCH_X_ModelGen_001"``).
+    model_local
+        URI local-name for the Model (e.g. ``"BATCH_X_Model_001"``).
+    activity_folder
+        Folder the artifact files live in. ``hasFilePath`` is computed
+        relative to this folder (so the bundle is portable across
+        machines as long as the folder moves intact).
+    files
+        Per-file artifact records — typically the output of
+        :func:`build_model_gen_files`.
+    design_uri
+        URI of the :class:`dyn:GeometryDesign` driving the run.
+        Written as ``prov:used`` on the Activity.
+    batch_uri
+        Optional URI of the :class:`dyn:SpecimenBatchID` informing this
+        run; ``None`` for FEA models that don't inherit batch porosity.
+    activity_form_data_extra
+        Additional Activity properties (timestamps, duration, max
+        workers, operator, provenance stamps).
+    extra_predicates
+        Extra ``(s, p, o)`` triples to merge into the bundle —
+        deprecated escape hatch; new triples should be modelled as
+        first-class fields where possible.
     """
     ns_manager = ontology_manager.namespace_manager
     graph = Graph()
     rdf_core.setup_namespaces(graph, ns_manager)
 
-    instance_ref = rdf_core.create_instance_uri(instance_id, ns_manager)
-    graph.add((
-        instance_ref, RDF.type,
-        rdf_core.resolve_uri(instance_class_uri, ns_manager),
-    ))
-    for prop, value in instance_form_data.items():
-        rdf_core.add_value_to_graph(
-            graph, instance_ref, prop, value,
-            ontology_manager.graph, ns_manager,
-        )
+    activity_ref = rdf_core.create_instance_uri(activity_local, ns_manager)
+    model_ref = rdf_core.create_instance_uri(model_local, ns_manager)
 
-    artifact_id = f"{instance_id}_Artifact"
-    artifact_ref = rdf_core.create_instance_uri(artifact_id, ns_manager)
-    graph.add((
-        artifact_ref, RDF.type,
-        rdf_core.resolve_uri("dyn:LatticeRunArtifact", ns_manager),
-    ))
-    for prop, value in artifact_form_data_dict.items():
-        rdf_core.add_value_to_graph(
-            graph, artifact_ref, prop, value,
-            ontology_manager.graph, ns_manager,
-        )
-
-    activity_id = f"{instance_id}_Activity"
-    activity_ref = rdf_core.create_instance_uri(activity_id, ns_manager)
+    # ── Activity ─────────────────────────────────────────────
     graph.add((
         activity_ref, RDF.type,
-        rdf_core.resolve_uri("dyn:LatticeGenerationActivity", ns_manager),
+        rdf_core.resolve_uri("dyn:ModelGenerationActivity", ns_manager),
     ))
     rdf_core.add_value_to_graph(
         graph, activity_ref, "prov:used",
-        str(instance_ref), ontology_manager.graph, ns_manager,
+        design_uri, ontology_manager.graph, ns_manager,
     )
     rdf_core.add_value_to_graph(
         graph, activity_ref, "prov:generated",
-        str(artifact_ref), ontology_manager.graph, ns_manager,
+        str(model_ref), ontology_manager.graph, ns_manager,
     )
+    if batch_uri is not None:
+        rdf_core.add_value_to_graph(
+            graph, activity_ref, "prov:wasInformedBy",
+            batch_uri, ontology_manager.graph, ns_manager,
+        )
     for prop, value in activity_form_data_extra.items():
         rdf_core.add_value_to_graph(
             graph, activity_ref, prop, value,
             ontology_manager.graph, ns_manager,
+        )
+
+    # ── Model (Instance) ─────────────────────────────────────
+    graph.add((
+        model_ref, RDF.type,
+        rdf_core.resolve_uri(instance_class_uri, ns_manager),
+    ))
+    rdf_core.add_value_to_graph(
+        graph, model_ref, "prov:wasGeneratedBy",
+        str(activity_ref), ontology_manager.graph, ns_manager,
+    )
+    for prop, value in instance_form_data.items():
+        rdf_core.add_value_to_graph(
+            graph, model_ref, prop, value,
+            ontology_manager.graph, ns_manager,
+        )
+
+    # ── Per-file ModelGenArtifact nodes ──────────────────────
+    activity_folder = Path(activity_folder)
+    artifact_class = rdf_core.resolve_uri("dyn:ModelGenArtifact", ns_manager)
+    has_analysis_file = rdf_core.resolve_uri("dyn:hasAnalysisFile", ns_manager)
+    for f in files:
+        file_local = f"{model_local}_{f.uri_suffix}"
+        file_ref = rdf_core.create_instance_uri(file_local, ns_manager)
+        graph.add((file_ref, RDF.type, artifact_class))
+        graph.add((activity_ref, has_analysis_file, file_ref))
+
+        file_path = Path(f.path)
+        # POSIX-style relative path keeps the bundle portable across
+        # Windows / *nix once the activity folder is moved intact.
+        try:
+            rel = file_path.relative_to(activity_folder).as_posix()
+        except ValueError:
+            # File lives outside activity_folder (e.g. preview-graph with
+            # temp dir on a different drive). Fall back to the basename;
+            # the user-facing TTL preview is approximate anyway.
+            rel = file_path.name
+
+        rdf_core.add_value_to_graph(
+            graph, file_ref, "dyn:hasFilePath", rel,
+            ontology_manager.graph, ns_manager,
+        )
+        rdf_core.add_value_to_graph(
+            graph, file_ref, "dyn:hasFileFormat", f.file_format,
+            ontology_manager.graph, ns_manager,
+        )
+        rdf_core.add_value_to_graph(
+            graph, file_ref, "dyn:hasFileName", file_path.name,
+            ontology_manager.graph, ns_manager,
+        )
+        if file_path.exists():
+            rdf_core.add_value_to_graph(
+                graph, file_ref, "dyn:hasFileSize",
+                int(file_path.stat().st_size),
+                ontology_manager.graph, ns_manager,
+            )
+        if f.applies_to_phase is not None:
+            rdf_core.add_value_to_graph(
+                graph, file_ref, "dyn:appliesToPhase",
+                f.applies_to_phase, ontology_manager.graph, ns_manager,
+            )
+        rdf_core.add_value_to_graph(
+            graph, file_ref, "prov:wasGeneratedBy",
+            str(activity_ref), ontology_manager.graph, ns_manager,
         )
 
     if extra_predicates:
@@ -235,46 +340,23 @@ def _write_model_bundle(
     ontology_manager,
     instance_class_uri: str,
     instance_form_data: dict[str, Any],
-    instance_id: str,
+    activity_local: str,
+    model_local: str,
+    activity_folder: Path,
+    files: list[ModelGenFile],
+    design_uri: str,
+    batch_uri: str | None,
     activity_form_data_extra: dict[str, Any],
-    artifact_form_data_dict: dict[str, Any],
-    extra_predicates: list[tuple] | None,
     output_ttl_path: Path,
+    extra_predicates: list[tuple] | None = None,
     skip_validation: bool = False,
 ) -> Path:
     """
-    Write the Instance + Activity + Artifact triple-bundle to a single TTL.
+    Build the Activity + Model + ModelGenArtifact bundle and save to a single TTL.
 
-    All three named individuals share a base id, with the Activity and
-    Artifact getting ``_Activity`` / ``_Artifact`` suffixes. The
-    Activity carries ``prov:used`` -> Instance and ``prov:generated``
-    -> Artifact; ``prov:startedAtTime`` / ``prov:endedAtTime`` come
-    from ``activity_form_data_extra``.
-
-    Parameters
-    ----------
-    ontology_manager : OntologyManager
-        Source of namespaces + the ontology graph (for QV unit
-        normalisation).
-    instance_class_uri : str
-        Prefixed URI for the instance subclass (e.g.
-        ``"dyn:LatticeManufacturingInstance"``).
-    instance_form_data : dict
-        Property → value mapping for the instance.
-    instance_id : str
-        Local name for the instance URI; the activity / artifact get
-        ``_Activity`` / ``_Artifact`` siblings.
-    activity_form_data_extra : dict
-        Activity-specific fields (duration, max_workers, operator,
-        timestamps).
-    artifact_form_data_dict : dict
-        Property → value mapping for the artifact (paths + formats).
-    extra_predicates : list of tuple, optional
-        Additional ``(subject, predicate, object)`` triples to merge
-        into the graph before save (used e.g. for the FEA writer's
-        ``prov:wasInformedBy`` link to a batch).
-    output_ttl_path : Path
-        Final TTL file path; parent dirs are created.
+    Wraps :func:`_build_model_bundle_graph` with SHACL validation and
+    on-disk serialisation. See that function for the produced triple
+    shape.
 
     Returns
     -------
@@ -285,9 +367,13 @@ def _write_model_bundle(
         ontology_manager=ontology_manager,
         instance_class_uri=instance_class_uri,
         instance_form_data=instance_form_data,
-        instance_id=instance_id,
+        activity_local=activity_local,
+        model_local=model_local,
+        activity_folder=activity_folder,
+        files=files,
+        design_uri=design_uri,
+        batch_uri=batch_uri,
         activity_form_data_extra=activity_form_data_extra,
-        artifact_form_data_dict=artifact_form_data_dict,
         extra_predicates=extra_predicates,
     )
 
@@ -295,7 +381,7 @@ def _write_model_bundle(
         rdf_core.validate_graph(
             graph, ontology_manager, skip_validation=skip_validation,
         ),
-        context=f"{instance_class_uri} {instance_id!r}",
+        context=f"{instance_class_uri} {model_local!r}",
     )
 
     output_ttl_path = Path(output_ttl_path)
@@ -311,8 +397,34 @@ def _activity_extra(
     end_time: datetime,
     operator_uri: str | None,
     max_workers: int,
+    app_version: str | None = None,
+    created_at: datetime | None = None,
 ) -> dict[str, Any]:
-    """Build the activity-specific form-data block (timestamps, duration, ops)."""
+    """
+    Build the activity-specific form-data block.
+
+    Includes the standard ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate``
+    / ``dyn:hasAppVersion`` provenance stamps (mirroring the
+    specimen-form pattern) so the ModelGenerationActivity ttl is
+    self-describing for downstream readers.
+
+    Parameters
+    ----------
+    operator_uri
+        User URI; also stamped as ``dyn:hasCreatedBy`` when supplied.
+        GUI callers block save before reaching the writer when no
+        user is selected; tests may pass ``None`` to skip the stamp.
+    app_version
+        Defaults to :data:`dynamat.config.config.VERSION` when
+        ``None``; provide explicitly only to override (tests, replay).
+    created_at
+        TTL authoring timestamp; defaults to the activity's
+        ``end_time`` so the stamp coincides with the wall-clock
+        moment the run finished.
+    """
+    from datetime import datetime as _dt
+    from ...config import config as _config
+
     duration_s = max(0.0, (end_time - start_time).total_seconds())
     extra: dict[str, Any] = {
         "prov:startedAtTime": start_time.isoformat(),
@@ -322,6 +434,14 @@ def _activity_extra(
     }
     if operator_uri is not None:
         extra["dyn:hasOperator"] = operator_uri
+        extra["dyn:hasCreatedBy"] = operator_uri
+    stamp = (created_at if created_at is not None else end_time)
+    if not isinstance(stamp, _dt):
+        stamp = end_time
+    extra["dyn:hasCreatedDate"] = stamp.isoformat()
+    extra["dyn:hasAppVersion"] = (
+        app_version if app_version is not None else _config.VERSION
+    )
     return extra
 
 
@@ -530,41 +650,59 @@ class ManufacturingModelWriter:
         skip_validation: bool,
         progress_callback: Callable[[str], None] | None,
     ) -> dict[str, Path]:
-        """Shared finalize plumbing for both lattice + monolithic flows."""
+        """
+        Shared finalize plumbing for both lattice + monolithic manufacturing flows.
+
+        Promotes a staged run into ``batches/{batch_id}/{batch_id}_ModelGen_{NNN}/``:
+        scans the batch parent folder for the next free ``_ModelGen_{NNN}``
+        slot, creates the activity subfolder, moves + renames the staged
+        artifacts (``model_000`` → ``Model_{NNN}``), and writes the
+        activity ttl bundle inside the subfolder.
+        """
         batch_folder = Path(batch_folder)
         batch_folder.mkdir(parents=True, exist_ok=True)
 
         n = next_model_number(batch_folder, generation_result.batch_id)
-        model_id = f"{generation_result.batch_id}_model_{n:03d}"
+        activity_local = activity_local_name(generation_result.batch_id, n)
+        model_local = model_local_name(generation_result.batch_id, n)
 
         if progress_callback is not None:
             progress_callback(f"Promoting staged artifacts to model {n:03d}...")
 
-        # Move + rename every staged artifact file from temp_dir into
-        # batch_folder, swapping the `model_000` stub for `model_{n:03d}`.
-        # Track the final paths so artifact_form_data sees the
-        # post-move locations.
+        activity_dir = batch_folder / activity_folder_name(
+            generation_result.batch_id, n,
+        )
+        activity_dir.mkdir(parents=True, exist_ok=True)
+
+        # Move + rename every staged artifact from temp_dir into the new
+        # activity folder, swapping the ``model_000`` stub for the
+        # ``Model_{NNN}`` slug. Track the final paths so the bundle
+        # builder sees them.
         final_export_paths: dict[str, list[Path]] = {}
         old_stem = "model_000"
-        new_stem = f"model_{n:03d}"
+        new_stem = f"Model_{n:03d}"
         for fmt, paths in generation_result.export_paths.items():
             moved: list[Path] = []
             for src in paths:
                 src = Path(src)
                 new_name = src.name.replace(old_stem, new_stem, 1)
-                dst = batch_folder / new_name
+                dst = activity_dir / new_name
                 shutil.move(str(src), str(dst))
                 moved.append(dst)
             final_export_paths[fmt] = moved
 
-        # Build form-data dicts against the *final* paths.
+        # Per-file ModelGenArtifact records (phase URIs from the design)
+        phase_uris = get_phase_uris_for_design(
+            generation_result.design_uri, self.ontology.graph,
+        )
+        files = build_model_gen_files(final_export_paths, phase_uris=phase_uris)
+
         instance_form = instance_form_builder(
             generation_result.config,
             design_uri=generation_result.design_uri,
             ontology_graph=self.ontology.graph,
             is_manufacturing=True,
         )
-        artifact_form = artifact_form_data(final_export_paths, self.ontology.graph)
         activity_extra = _activity_extra(
             start_time=generation_result.start_time,
             end_time=generation_result.end_time,
@@ -572,15 +710,20 @@ class ManufacturingModelWriter:
             max_workers=generation_result.config.max_workers,
         )
 
-        output_ttl = batch_folder / model_filename(generation_result.batch_id, n)
+        output_ttl = activity_dir / activity_ttl_filename(
+            generation_result.batch_id, n,
+        )
         _write_model_bundle(
             ontology_manager=self.ontology,
             instance_class_uri=instance_class_uri,
             instance_form_data=instance_form,
-            instance_id=model_id,
+            activity_local=activity_local,
+            model_local=model_local,
+            activity_folder=activity_dir,
+            files=files,
+            design_uri=generation_result.design_uri,
+            batch_uri=generation_result.batch_uri,
             activity_form_data_extra=activity_extra,
-            artifact_form_data_dict=artifact_form,
-            extra_predicates=None,
             output_ttl_path=output_ttl,
             skip_validation=skip_validation,
         )
@@ -600,10 +743,10 @@ class ManufacturingModelWriter:
 
         Mirrors what :meth:`finalize_lattice_model` /
         :meth:`finalize_monolithic_model` would produce, but with the
-        staged ``model_000`` URI prefix so the user can see exactly what
-        will land on disk before clicking Save. Used by the
-        manufacturing widget's TTL Preview tab to render the staged
-        instance + activity + artifact bundle as Turtle.
+        staged ``ModelGen_000`` / ``Model_000`` URI stubs so the user
+        can see exactly what will land on disk before clicking Save.
+        Used by the manufacturing widget's TTL Preview tab to render
+        the staged bundle as Turtle.
         """
         if generation_result.family == "lattice":
             instance_form_builder = lattice_instance_form_data
@@ -612,7 +755,8 @@ class ManufacturingModelWriter:
             instance_form_builder = monolithic_instance_form_data
             instance_class_uri = "dyn:MonolithicManufacturingInstance"
 
-        instance_id = f"{generation_result.batch_id}_model_000"
+        activity_local = activity_local_name(generation_result.batch_id, 0)
+        model_local = model_local_name(generation_result.batch_id, 0)
 
         instance_form = instance_form_builder(
             generation_result.config,
@@ -620,8 +764,11 @@ class ManufacturingModelWriter:
             ontology_graph=self.ontology.graph,
             is_manufacturing=True,
         )
-        artifact_form = artifact_form_data(
-            generation_result.export_paths, self.ontology.graph,
+        phase_uris = get_phase_uris_for_design(
+            generation_result.design_uri, self.ontology.graph,
+        )
+        files = build_model_gen_files(
+            generation_result.export_paths, phase_uris=phase_uris,
         )
         activity_extra = _activity_extra(
             start_time=generation_result.start_time,
@@ -633,10 +780,13 @@ class ManufacturingModelWriter:
             ontology_manager=self.ontology,
             instance_class_uri=instance_class_uri,
             instance_form_data=instance_form,
-            instance_id=instance_id,
+            activity_local=activity_local,
+            model_local=model_local,
+            activity_folder=generation_result.temp_dir,
+            files=files,
+            design_uri=generation_result.design_uri,
+            batch_uri=generation_result.batch_uri,
             activity_form_data_extra=activity_extra,
-            artifact_form_data_dict=artifact_form,
-            extra_predicates=None,
         )
 
     # ------------------------------------------------------------------
@@ -992,7 +1142,14 @@ class FEAModelWriter:
 
         specimen_folder = Path(specimen_folder)
         n = next_model_number(specimen_folder, specimen_id)
-        model_id = f"{specimen_id}_model_{n:03d}"
+        activity_local = activity_local_name(specimen_id, n)
+        model_local = model_local_name(specimen_id, n)
+
+        # Each FEA activity gets its own subfolder under the specimen
+        # folder — matches the manufacturing layout so multi-model
+        # sensitivity sweeps don't clutter the specimen root.
+        activity_dir = specimen_folder / activity_folder_name(specimen_id, n)
+        activity_dir.mkdir(parents=True, exist_ok=True)
 
         # Derive runtime config from the specimen — the per-specimen
         # measurements live in the ttl, not in the core ontology graph,
@@ -1009,9 +1166,9 @@ class FEAModelWriter:
 
         runtime_export = dc_replace(
             export_config,
-            output_dir=str(specimen_folder),
+            output_dir=str(activity_dir),
             project_name=specimen_id,
-            specimen_name=f"model_{n:03d}",
+            specimen_name=f"Model_{n:03d}",
         )
 
         # Run the pipeline.
@@ -1034,31 +1191,26 @@ class FEAModelWriter:
         )
         instance_form["dyn:wasDerivedFromSpecimen"] = specimen_uri
 
-        artifact_form = artifact_form_data(result.export_paths, self.ontology.graph)
+        phase_uris = get_phase_uris_for_design(design_uri, self.ontology.graph)
+        files = build_model_gen_files(result.export_paths, phase_uris=phase_uris)
         activity_extra = _activity_extra(
             start_time=start, end_time=end,
             operator_uri=operator_uri,
             max_workers=runtime_config.max_workers,
         )
 
-        # prov:wasInformedBy — instance → batch
-        extra_predicates = None
-        if wasinformedby_batch_uri is not None:
-            ns_manager = self.ontology.namespace_manager
-            instance_ref = rdf_core.create_instance_uri(model_id, ns_manager)
-            informed_pred = rdf_core.resolve_uri("prov:wasInformedBy", ns_manager)
-            batch_ref = rdf_core.resolve_uri(wasinformedby_batch_uri, ns_manager)
-            extra_predicates = [(instance_ref, informed_pred, batch_ref)]
-
-        output_ttl = specimen_folder / model_filename(specimen_id, n)
+        output_ttl = activity_dir / activity_ttl_filename(specimen_id, n)
         _write_model_bundle(
             ontology_manager=self.ontology,
             instance_class_uri="dyn:LatticeFEAInstance",
             instance_form_data=instance_form,
-            instance_id=model_id,
+            activity_local=activity_local,
+            model_local=model_local,
+            activity_folder=activity_dir,
+            files=files,
+            design_uri=design_uri,
+            batch_uri=wasinformedby_batch_uri,
             activity_form_data_extra=activity_extra,
-            artifact_form_data_dict=artifact_form,
-            extra_predicates=extra_predicates,
             output_ttl_path=output_ttl,
             skip_validation=skip_validation,
         )
@@ -1098,7 +1250,11 @@ class FEAModelWriter:
 
         specimen_folder = Path(specimen_folder)
         n = next_model_number(specimen_folder, specimen_id)
-        model_id = f"{specimen_id}_model_{n:03d}"
+        activity_local = activity_local_name(specimen_id, n)
+        model_local = model_local_name(specimen_id, n)
+
+        activity_dir = specimen_folder / activity_folder_name(specimen_id, n)
+        activity_dir.mkdir(parents=True, exist_ok=True)
 
         specimen_ttl_path = specimen_folder / f"{specimen_id}_specimen.ttl"
         geom = self._extract_specimen_geometry(specimen_uri, specimen_ttl_path)
@@ -1112,9 +1268,9 @@ class FEAModelWriter:
 
         runtime_export = dc_replace(
             export_config,
-            output_dir=str(specimen_folder),
+            output_dir=str(activity_dir),
             project_name=specimen_id,
-            specimen_name=f"model_{n:03d}",
+            specimen_name=f"Model_{n:03d}",
         )
 
         start = datetime.now(timezone.utc)
@@ -1135,30 +1291,26 @@ class FEAModelWriter:
         )
         instance_form["dyn:wasDerivedFromSpecimen"] = specimen_uri
 
-        artifact_form = artifact_form_data(result.export_paths, self.ontology.graph)
+        # Monolithic has no PhaseDescription — phase URIs default to None.
+        files = build_model_gen_files(result.export_paths)
         activity_extra = _activity_extra(
             start_time=start, end_time=end,
             operator_uri=operator_uri,
             max_workers=runtime_config.max_workers,
         )
 
-        extra_predicates = None
-        if wasinformedby_batch_uri is not None:
-            ns_manager = self.ontology.namespace_manager
-            instance_ref = rdf_core.create_instance_uri(model_id, ns_manager)
-            informed_pred = rdf_core.resolve_uri("prov:wasInformedBy", ns_manager)
-            batch_ref = rdf_core.resolve_uri(wasinformedby_batch_uri, ns_manager)
-            extra_predicates = [(instance_ref, informed_pred, batch_ref)]
-
-        output_ttl = specimen_folder / model_filename(specimen_id, n)
+        output_ttl = activity_dir / activity_ttl_filename(specimen_id, n)
         _write_model_bundle(
             ontology_manager=self.ontology,
             instance_class_uri="dyn:MonolithicFEAInstance",
             instance_form_data=instance_form,
-            instance_id=model_id,
+            activity_local=activity_local,
+            model_local=model_local,
+            activity_folder=activity_dir,
+            files=files,
+            design_uri=design_uri,
+            batch_uri=wasinformedby_batch_uri,
             activity_form_data_extra=activity_extra,
-            artifact_form_data_dict=artifact_form,
-            extra_predicates=extra_predicates,
             output_ttl_path=output_ttl,
             skip_validation=skip_validation,
         )

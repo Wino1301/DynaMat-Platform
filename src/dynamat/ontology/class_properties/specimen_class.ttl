@@ -587,7 +587,7 @@ dyn:hasSurfaceRoughness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 #    so the OntologyFormBuilder picks it up as the Topology selector on
 #    the lattice-design form (form builder discovers properties via
 #    rdfs:domain — domain-free properties are invisible to it).
-#    dyn:hasVoxelSize and dyn:hasLatticeRingThickness remain domain-free
+#    dyn:hasVoxelSize and dyn:hasRingThickness remain domain-free
 #    and live on dyn:SpecimenModel subclass forms (see
 #    specimen_model_class.ttl).
 #################################################################
@@ -626,7 +626,7 @@ dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Per-axis voxel pitch (mm) used to discretise the lattice / monolithic grid. Domained onto dyn:SpecimenModel so the OntologyFormBuilder surfaces it on all four SpecimenModel subclass forms (manufacturing + FEA, lattice + monolithic). Was domain-free during the 2026-05-14 lattice-ontology-pass — re-domained 2026-05-23 because the form-builder discovers properties via rdfs:domain only."@en .
 
-dyn:hasLatticeRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ owl:unionOf (dyn:LatticeManufacturingInstance dyn:LatticeFEAInstance) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;

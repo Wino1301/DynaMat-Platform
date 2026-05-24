@@ -25,7 +25,7 @@
 #   dyn:LatticeType (topology enum class — defined in DynaMat_core.ttl,
 #     extended with 5 missing individuals in Phase 2)
 #   dyn:Material (range of phase / monolithic material links)
-#   dyn:hasLatticeType, dyn:hasVoxelSize, dyn:hasLatticeRingThickness
+#   dyn:hasLatticeType, dyn:hasVoxelSize, dyn:hasRingThickness
 #     (promoted to domain-free in specimen_class.ttl)
 # =============================================================================
 

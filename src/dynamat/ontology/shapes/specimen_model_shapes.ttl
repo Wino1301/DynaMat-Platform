@@ -33,13 +33,16 @@ dyn:LatticeManufacturingInstanceShape a sh:NodeShape ;
     sh:targetClass dyn:LatticeManufacturingInstance ;
     rdfs:comment "Validates a batch-level lattice manufacturing instance. Geometry is user-input; ring features are allowed; porosity and specimen-derivation are forbidden." ;
 
+    # Provenance back-link to the generating activity (optional but max one)
+    sh:property [ sh:path prov:wasGeneratedBy ; sh:nodeKind sh:IRI ; sh:maxCount 1 ; ] ;
+
     # Shared per-realisation geometry — all required
     sh:property [ sh:path dyn:usedDesign ; sh:nodeKind sh:IRI ;     sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceShape ;        sh:class dyn:Shape ;             sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelShape ;        sh:class dyn:Shape ;             sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasVoxelSize ;            sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasSymmetryMode ;         sh:class dyn:SymmetryMode ;      sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasOutputFormat ;         sh:class dyn:LatticeExportFormat ; ] ;
@@ -48,7 +51,7 @@ dyn:LatticeManufacturingInstanceShape a sh:NodeShape ;
 
     # Ring features — allowed (manufacturing-only)
     sh:property [ sh:path dyn:hasOuterRing ;            sh:datatype xsd:boolean ;        sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasLatticeRingThickness ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasRingThickness ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasRingExtension ;        sh:datatype xsd:boolean ;        sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasRingExtensionDepth ;   sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
 
@@ -75,13 +78,16 @@ dyn:LatticeFEAInstanceShape a sh:NodeShape ;
     sh:targetClass dyn:LatticeFEAInstance ;
     rdfs:comment "Validates a per-specimen lattice FEA instance. Geometry is derived from the linked Specimen; porosity (interface + bulk per phase) is allowed; ring features are forbidden." ;
 
+    # Provenance back-link to the generating activity (optional but max one)
+    sh:property [ sh:path prov:wasGeneratedBy ; sh:nodeKind sh:IRI ; sh:maxCount 1 ; ] ;
+
     # Shared per-realisation geometry — all required (derived from Specimen, but persisted on the instance for self-describing artifacts)
     sh:property [ sh:path dyn:usedDesign ; sh:nodeKind sh:IRI ;     sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceShape ;        sh:class dyn:Shape ;             sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelShape ;        sh:class dyn:Shape ;             sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasVoxelSize ;            sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasSymmetryMode ;         sh:class dyn:SymmetryMode ;      sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasOutputFormat ;         sh:class dyn:LatticeExportFormat ; ] ;
@@ -113,7 +119,7 @@ dyn:LatticeFEAInstanceShape a sh:NodeShape ;
     # Ring thickness — allowed (structural ring useful for FEA grip
     # region too). Ring *extension* stays forbidden because the
     # extension is a build-platform manufacturing concern.
-    sh:property [ sh:path dyn:hasLatticeRingThickness ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasRingThickness ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasOuterRing ;            sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasRingExtension ;        sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasRingExtensionDepth ;   sh:maxCount 0 ; ] .
@@ -126,12 +132,15 @@ dyn:MonolithicManufacturingInstanceShape a sh:NodeShape ;
     sh:targetClass dyn:MonolithicManufacturingInstance ;
     rdfs:comment "Validates a batch-level monolithic manufacturing instance. Single-material specimen; no topology, no porosity, no ring features, no specimen-derivation." ;
 
+    # Provenance back-link to the generating activity (optional but max one)
+    sh:property [ sh:path prov:wasGeneratedBy ; sh:nodeKind sh:IRI ; sh:maxCount 1 ; ] ;
+
     sh:property [ sh:path dyn:usedDesign ; sh:nodeKind sh:IRI ;  sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceShape ;        sh:class dyn:Shape ;             sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelShape ;        sh:class dyn:Shape ;             sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasVoxelSize ;            sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasSymmetryMode ;         sh:class dyn:SymmetryMode ;      sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasOutputFormat ;         sh:class dyn:LatticeExportFormat ; ] ;
@@ -152,7 +161,7 @@ dyn:MonolithicManufacturingInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasBulkSeedPhase2 ;         sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasSeed ;                   sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasOuterRing ;              sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasLatticeRingThickness ;   sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasRingThickness ;   sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasRingExtension ;          sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasRingExtensionDepth ;     sh:maxCount 0 ; ] .
 
@@ -164,12 +173,15 @@ dyn:MonolithicFEAInstanceShape a sh:NodeShape ;
     sh:targetClass dyn:MonolithicFEAInstance ;
     rdfs:comment "Validates a per-specimen monolithic FEA instance. Geometry derived from the linked Specimen; only phase-1 bulk porosity is allowed (single material). Interface porosity, phase-2 porosity, and ring features are forbidden." ;
 
+    # Provenance back-link to the generating activity (optional but max one)
+    sh:property [ sh:path prov:wasGeneratedBy ; sh:nodeKind sh:IRI ; sh:maxCount 1 ; ] ;
+
     sh:property [ sh:path dyn:usedDesign ; sh:nodeKind sh:IRI ;  sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceSpecimenSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceShape ;        sh:class dyn:Shape ;             sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasInstanceCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelShape ;        sh:class dyn:Shape ;             sh:minCount 1 ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasModelCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasVoxelSize ;            sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasSymmetryMode ;         sh:class dyn:SymmetryMode ;      sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasOutputFormat ;         sh:class dyn:LatticeExportFormat ; ] ;
@@ -200,7 +212,7 @@ dyn:MonolithicFEAInstanceShape a sh:NodeShape ;
 
     # Forbid ring features
     sh:property [ sh:path dyn:hasOuterRing ;            sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasLatticeRingThickness ; sh:maxCount 0 ; ] ;
+    sh:property [ sh:path dyn:hasRingThickness ; sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasRingExtension ;        sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasRingExtensionDepth ;   sh:maxCount 0 ; ] .
 

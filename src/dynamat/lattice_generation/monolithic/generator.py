@@ -36,7 +36,7 @@ Ontology Terms
 - :class:`dyn:MonolithicManufacturingInstance`,
   :class:`dyn:MonolithicFEAInstance` — instance ttls written by the
   forthcoming model writers
-- :class:`dyn:LatticeGenerationActivity` — wraps each invocation
+- :class:`dyn:ModelGenerationActivity` — wraps each invocation
   (writer-level, not generator-level)
 
 Related Modules

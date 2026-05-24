@@ -64,7 +64,7 @@ SHAPE_URI_TO_PIPELINE: dict[str, str] = {
 }
 
 # Inverse: pipeline string → shape URI, for the design / instance writers
-# that need to emit `dyn:hasInstanceShape` triples from a Python string.
+# that need to emit `dyn:hasModelShape` triples from a Python string.
 PIPELINE_TO_SHAPE_URI: dict[str, str] = {v: k for k, v in SHAPE_URI_TO_PIPELINE.items()}
 
 
@@ -238,48 +238,55 @@ def pipeline_to_shape_uri(pipeline_shape: str) -> str:
 
 
 # ----------------------------------------------------------------------
-# Sequential model number discovery
+# Sequential ModelGen number discovery
+#
+# Manufacturing flow: each activity owns a subfolder
+#   batches/{batch_id}/{batch_id}_ModelGen_{NNN}/
+# FEA flow: each activity ttl lives flat alongside the specimen ttl
+#   specimens/{specimen_id}/{specimen_id}_ModelGen_{NNN}.ttl
+# A single regex matches both shapes (the optional ``.ttl`` suffix).
 # ----------------------------------------------------------------------
 
-_MODEL_PATTERN = re.compile(r"_model_(\d{3})\.ttl$")
+_MODELGEN_PATTERN = re.compile(r"_ModelGen_(\d{3})(?:\.ttl)?$")
 
 
 def next_model_number(folder: Path, base_id: str) -> int:
     """
-    Find the next available ``_model_{XXX}`` counter for ``base_id``.
+    Find the next available ``_ModelGen_{NNN}`` counter for ``base_id``.
 
-    Scans ``folder`` for files named ``{base_id}_model_{NNN}.ttl`` and
-    returns the smallest unused 3-digit integer >= 1.
+    Scans ``folder`` for entries (files or subdirectories) named
+    ``{base_id}_ModelGen_{NNN}`` (subfolder, manufacturing) or
+    ``{base_id}_ModelGen_{NNN}.ttl`` (file, FEA) and returns the
+    smallest unused 3-digit integer >= 1.
 
     Parameters
     ----------
     folder : Path
-        Directory to scan; created if missing (returns 1 in that case).
+        Directory to scan; missing folders return 1.
     base_id : str
-        Prefix of the ttl filenames (e.g. ``"DYNML-A356-00001"`` for
-        FEA models or ``"BATCH-A356-00001"`` for manufacturing).
+        Prefix of the entry name (e.g. ``"DYNML-A356-00001"`` for
+        FEA, ``"BATCH-A356-00001"`` for manufacturing).
 
     Returns
     -------
     int
-        Next sequential model counter, in ``[1, 999]``.
+        Next sequential ModelGen counter, in ``[1, 999]``.
 
     Raises
     ------
     RuntimeError
-        When all 999 slots are used. Hitting this means re-think the
-        naming scheme; should not occur in practice.
+        When all 999 slots are used.
     """
     folder = Path(folder)
     if not folder.exists():
         return 1
 
     used = set()
-    prefix = f"{base_id}_model_"
+    prefix = f"{base_id}_ModelGen_"
     for p in folder.iterdir():
-        if not p.is_file() or not p.name.startswith(prefix):
+        if not p.name.startswith(prefix):
             continue
-        match = _MODEL_PATTERN.search(p.name)
+        match = _MODELGEN_PATTERN.search(p.name)
         if match:
             used.add(int(match.group(1)))
 
@@ -287,14 +294,29 @@ def next_model_number(folder: Path, base_id: str) -> int:
         if n not in used:
             return n
     raise RuntimeError(
-        f"All 999 model slots used in {folder} for base_id={base_id!r}. "
+        f"All 999 ModelGen slots used in {folder} for base_id={base_id!r}. "
         f"Re-think the naming scheme."
     )
 
 
-def model_filename(base_id: str, n: int) -> str:
-    """Return the canonical ``{base_id}_model_{NNN}.ttl`` filename."""
-    return f"{base_id}_model_{n:03d}.ttl"
+def activity_local_name(base_id: str, n: int) -> str:
+    """Return the canonical ``{base_id}_ModelGen_{NNN}`` activity URI local-name."""
+    return f"{base_id}_ModelGen_{n:03d}"
+
+
+def model_local_name(base_id: str, n: int) -> str:
+    """Return the canonical ``{base_id}_Model_{NNN}`` model URI local-name."""
+    return f"{base_id}_Model_{n:03d}"
+
+
+def activity_ttl_filename(base_id: str, n: int) -> str:
+    """Return the canonical ``{base_id}_ModelGen_{NNN}.ttl`` filename."""
+    return f"{activity_local_name(base_id, n)}.ttl"
+
+
+def activity_folder_name(base_id: str, n: int) -> str:
+    """Return the canonical ``{base_id}_ModelGen_{NNN}`` subfolder name (manufacturing flow)."""
+    return activity_local_name(base_id, n)
 
 
 # ----------------------------------------------------------------------
@@ -456,16 +478,16 @@ def lattice_instance_form_data(
     """
     form: dict[str, Any] = {
         "dyn:usedDesign": design_uri,
-        "dyn:hasInstanceSpecimenSizeX": qv(config.specimen_size_mm[0], "unit:MilliM", "qkdv:Length"),
-        "dyn:hasInstanceSpecimenSizeY": qv(config.specimen_size_mm[1], "unit:MilliM", "qkdv:Length"),
-        "dyn:hasInstanceSpecimenSizeZ": qv(config.specimen_size_mm[2], "unit:MilliM", "qkdv:Length"),
-        "dyn:hasInstanceShape": pipeline_to_shape_uri(config.specimen_shape),
+        "dyn:hasModelSizeX": qv(config.specimen_size_mm[0], "unit:MilliM", "qkdv:Length"),
+        "dyn:hasModelSizeY": qv(config.specimen_size_mm[1], "unit:MilliM", "qkdv:Length"),
+        "dyn:hasModelSizeZ": qv(config.specimen_size_mm[2], "unit:MilliM", "qkdv:Length"),
+        "dyn:hasModelShape": pipeline_to_shape_uri(config.specimen_shape),
         "dyn:hasVoxelSize": qv(config.voxel_size_mm, "unit:MilliM", "qkdv:Length"),
         "dyn:hasSymmetryMode": str(symmetry_to_uri("full", ontology_graph)),
     }
 
     if config.specimen_shape == "cylinder":
-        form["dyn:hasInstanceCylinderRadius"] = qv(
+        form["dyn:hasModelCylinderRadius"] = qv(
             config.cylinder_radius_mm, "unit:MilliM", "qkdv:Length"
         )
 
@@ -477,7 +499,7 @@ def lattice_instance_form_data(
         # truth and SHACL maxCount-1 keeps either shape (with or without
         # the booleans) valid.
         if config.add_outer_ring:
-            form["dyn:hasLatticeRingThickness"] = qv(
+            form["dyn:hasRingThickness"] = qv(
                 config.outer_ring_thickness_mm, "unit:MilliM", "qkdv:Length"
             )
         if config.add_ring_extension:
@@ -551,16 +573,16 @@ def monolithic_instance_form_data(
     """
     form: dict[str, Any] = {
         "dyn:usedDesign": design_uri,
-        "dyn:hasInstanceSpecimenSizeX": qv(config.specimen_size_mm[0], "unit:MilliM", "qkdv:Length"),
-        "dyn:hasInstanceSpecimenSizeY": qv(config.specimen_size_mm[1], "unit:MilliM", "qkdv:Length"),
-        "dyn:hasInstanceSpecimenSizeZ": qv(config.specimen_size_mm[2], "unit:MilliM", "qkdv:Length"),
-        "dyn:hasInstanceShape": pipeline_to_shape_uri(config.specimen_shape),
+        "dyn:hasModelSizeX": qv(config.specimen_size_mm[0], "unit:MilliM", "qkdv:Length"),
+        "dyn:hasModelSizeY": qv(config.specimen_size_mm[1], "unit:MilliM", "qkdv:Length"),
+        "dyn:hasModelSizeZ": qv(config.specimen_size_mm[2], "unit:MilliM", "qkdv:Length"),
+        "dyn:hasModelShape": pipeline_to_shape_uri(config.specimen_shape),
         "dyn:hasVoxelSize": qv(config.voxel_size_mm, "unit:MilliM", "qkdv:Length"),
         "dyn:hasSymmetryMode": str(symmetry_to_uri("full", ontology_graph)),
     }
 
     if config.specimen_shape == "cylinder":
-        form["dyn:hasInstanceCylinderRadius"] = qv(
+        form["dyn:hasModelCylinderRadius"] = qv(
             config.cylinder_radius_mm, "unit:MilliM", "qkdv:Length"
         )
 
@@ -832,46 +854,153 @@ def load_monolithic_design_material(
     return str(design_uri), str(mat_uri)
 
 
-def artifact_form_data(
-    export_paths: dict[str, list[Path]], ontology_graph,
-) -> dict[str, Any]:
+# ----------------------------------------------------------------------
+# Per-file ModelGenArtifact builder
+# ----------------------------------------------------------------------
+
+# Per-format URI-suffix mapping. Index aligns with phase: index 0 → phase 1,
+# index 1 → phase 2 for STL/OBJ. KFile/NPZ are single-file formats.
+_FILE_FORMAT_LABELS: dict[str, str] = {
+    "kfile": "KFile",
+    "npz": "NPZ",
+    "stl": "STL",
+    "obj": "OBJ",
+}
+
+
+@dataclass
+class ModelGenFile:
     """
-    Build the form-data dict for a :class:`dyn:LatticeRunArtifact` from export paths.
+    One on-disk output file from a :class:`dyn:ModelGenerationActivity`.
+
+    Carries enough info for the writer to mint an :class:`dyn:AnalysisFile`
+    sub-instance (:class:`dyn:ModelGenArtifact`) with the standard
+    ``dyn:hasFilePath`` / ``hasFileFormat`` / ``hasFileName`` /
+    ``hasFileSize`` vocabulary.
+
+    Attributes
+    ----------
+    uri_suffix
+        Stable suffix appended to the Model URI to form the file's URI
+        local-name. E.g. ``"NPZ"``, ``"STL_Phase1"``, ``"STL_Phase2"``,
+        ``"KFile"``, ``"OBJ_Phase1"``.
+    path
+        Absolute path to the file (in temp_dir for staged runs, in the
+        activity folder post-finalize). The writer derives both the
+        relative ``hasFilePath`` and the ``hasFileSize`` from this.
+    file_format
+        Plain-string format tag for ``dyn:hasFileFormat`` — uppercase
+        canonical (``"NPZ"`` / ``"STL"`` / ``"OBJ"`` / ``"KFILE"``).
+        Matches the upstream AnalysisFile precedent
+        (``"parquet"`` etc. in the SHPB exporter).
+    applies_to_phase
+        Optional full URI of a :class:`dyn:PhaseDescription` phase
+        material — written as ``dyn:appliesToPhase`` for per-phase
+        files (STL / OBJ on lattice runs).
+    """
+
+    uri_suffix: str
+    path: Path
+    file_format: str
+    applies_to_phase: str | None = None
+
+
+def build_model_gen_files(
+    export_paths: dict[str, list[Path]],
+    *,
+    phase_uris: tuple[str | None, str | None] = (None, None),
+) -> list[ModelGenFile]:
+    """
+    Translate a generator's ``export_paths`` into :class:`ModelGenFile` records.
+
+    Stable ordering: kfile, npz, then stl / obj per phase (phase 1 first).
+    Phase URIs propagate onto per-phase files (STL / OBJ) when supplied.
 
     Parameters
     ----------
-    export_paths : dict[str, list[Path]]
-        Per-format path bundle returned by
-        :meth:`LatticeGenerator.export` / :meth:`MonolithicGenerator.export`.
-    ontology_graph : rdflib.Graph
-        For resolving export-format URIs from code names.
+    export_paths
+        ``{format: [Path, ...]}`` dict from ``GenerationResult.export_paths``.
+    phase_uris
+        Optional ``(phase1_uri, phase2_uri)``. For lattice runs, derive
+        from the LatticeDesign's PhaseDescription (see
+        :func:`get_phase_uris_for_design`). For monolithic runs, only
+        the first slot is meaningful; pass ``(material_uri, None)`` or
+        leave default.
 
     Returns
     -------
-    dict
-        Form-data with one ``dyn:hasExportFormat`` per format declared,
-        plus path properties (``hasKFilePath``, ``hasSTLPath``,
-        ``hasOBJPath``, ``hasNPZPath``) populated only when the format
-        actually produced output.
+    list[ModelGenFile]
+        One entry per emitted file, deterministic order.
     """
-    form: dict[str, Any] = {}
+    out: list[ModelGenFile] = []
 
-    formats = sorted(export_paths.keys())
-    form["dyn:hasExportFormat"] = [
-        str(export_format_to_uri(fmt, ontology_graph)) for fmt in formats
-    ]
+    if "kfile" in export_paths:
+        for p in export_paths["kfile"]:
+            out.append(ModelGenFile(
+                uri_suffix="KFile", path=Path(p), file_format="KFILE",
+            ))
 
-    # Path properties — populated only when the format ran.
-    if "kfile" in export_paths and export_paths["kfile"]:
-        form["dyn:hasKFilePath"] = str(export_paths["kfile"][0].resolve().as_uri())
-    if "npz" in export_paths and export_paths["npz"]:
-        form["dyn:hasNPZPath"] = str(export_paths["npz"][0].resolve().as_uri())
-    if "stl" in export_paths and export_paths["stl"]:
-        form["dyn:hasSTLPath"] = [
-            str(p.resolve().as_uri()) for p in export_paths["stl"]
-        ]
-    if "obj" in export_paths and export_paths["obj"]:
-        form["dyn:hasOBJPath"] = [
-            str(p.resolve().as_uri()) for p in export_paths["obj"]
-        ]
-    return form
+    if "npz" in export_paths:
+        for p in export_paths["npz"]:
+            out.append(ModelGenFile(
+                uri_suffix="NPZ", path=Path(p), file_format="NPZ",
+            ))
+
+    for fmt_key, fmt_label in (("stl", "STL"), ("obj", "OBJ")):
+        if fmt_key not in export_paths:
+            continue
+        for idx, p in enumerate(export_paths[fmt_key]):
+            phase_uri = phase_uris[idx] if idx < len(phase_uris) else None
+            out.append(ModelGenFile(
+                uri_suffix=f"{fmt_label}_Phase{idx + 1}",
+                path=Path(p),
+                file_format=fmt_label,
+                applies_to_phase=phase_uri,
+            ))
+
+    return out
+
+
+def get_phase_uris_for_design(
+    design_uri: str, ontology_graph,
+) -> tuple[str | None, str | None]:
+    """
+    Resolve a :class:`dyn:LatticeDesign`'s phase materials to ``(phase1, phase2)`` URIs.
+
+    Walks ``design --hasPhaseDescription--> pd --(hasPhase1Material |
+    hasPhase2Material)--> material``. Returns ``(None, None)`` on any
+    missing link — the writer simply omits the ``dyn:appliesToPhase``
+    triple on the corresponding file.
+
+    Parameters
+    ----------
+    design_uri
+        Full URI of the :class:`dyn:LatticeDesign` (or
+        :class:`dyn:MonolithicDesign` — returns ``(None, None)``
+        because monolithic uses ``hasDesignMaterial`` instead).
+    ontology_graph
+        Graph holding the design + its PhaseDescription triples. The
+        caller is responsible for unioning the design ttl with the
+        ontology graph when the design is on disk.
+
+    Returns
+    -------
+    tuple[str | None, str | None]
+        ``(phase1_material_uri, phase2_material_uri)`` — either can be
+        ``None`` if the design doesn't carry that phase.
+    """
+    design_ref = URIRef(design_uri)
+    has_phase_desc = URIRef(_DYN_NS + "hasPhaseDescription")
+    has_phase1 = URIRef(_DYN_NS + "hasPhase1Material")
+    has_phase2 = URIRef(_DYN_NS + "hasPhase2Material")
+
+    pd_uri = next(ontology_graph.objects(design_ref, has_phase_desc), None)
+    if pd_uri is None:
+        return (None, None)
+
+    phase1 = next(ontology_graph.objects(pd_uri, has_phase1), None)
+    phase2 = next(ontology_graph.objects(pd_uri, has_phase2), None)
+    return (
+        str(phase1) if phase1 is not None else None,
+        str(phase2) if phase2 is not None else None,
+    )

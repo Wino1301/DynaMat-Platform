@@ -6,29 +6,52 @@
 @prefix prov: <http://www.w3.org/ns/prov#> .
 
 # =============================================================================
-# LATTICE GENERATION ACTIVITY SHACL SHAPES
-# Validates LatticeGenerationActivity + LatticeRunArtifact instances.
+# MODEL GENERATION ACTIVITY SHACL SHAPES
+# Validates dyn:ModelGenerationActivity instances.
+#
+# The per-file dyn:ModelGenArtifact nodes are subclasses of dyn:AnalysisFile
+# and inherit validation from dyn:AnalysisFileShape (in data_series_shapes.ttl):
+# dyn:hasFilePath + dyn:hasFileFormat required, dyn:hasFileName / hasFileSize
+# optional. No separate ModelGenArtifactShape needed.
 # =============================================================================
 
 #################################################################
-#    1. LatticeGenerationActivityShape
+#    1. ModelGenerationActivityShape
 #################################################################
 
-dyn:LatticeGenerationActivityShape a sh:NodeShape ;
-    sh:targetClass dyn:LatticeGenerationActivity ;
-    rdfs:comment "Validates a lattice generation activity. Must prov:used a SpecimenModel and prov:generated at least one LatticeRunArtifact." ;
+dyn:ModelGenerationActivityShape a sh:NodeShape ;
+    sh:targetClass dyn:ModelGenerationActivity ;
+    rdfs:comment "Validates a model-generation activity: exactly one design (prov:used) and one SpecimenModel (prov:generated), at least one emitted file (dyn:hasAnalysisFile), optionally bound to a SpecimenBatchID via prov:wasInformedBy." ;
 
     sh:property [
         sh:path prov:used ;
-        sh:nodeKind sh:IRI ;  # IRI rather than sh:class — the referent is a SpecimenModel subclass (LatticeManufacturingInstance etc.) and pyshacl's sh:class check does not infer subclass closure without ont_graph. Matches the precedent in specimen_shapes.ttl (hasMaterial) for the same reason.
+        sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:name "Specimen Model" ;
+        sh:name "Used Design" ;
+        sh:description "Exactly one GeometryDesign drives the generation run." ;
     ] ;
     sh:property [
         sh:path prov:generated ;
-        sh:class dyn:LatticeRunArtifact ;
+        sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Generated Model" ;
+        sh:description "Exactly one SpecimenModel produced per activity (one model per activity per batch — multi-model batches are out of scope)." ;
+    ] ;
+    sh:property [
+        sh:path prov:wasInformedBy ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Source Batch" ;
+        sh:description "Optional SpecimenBatchID link. Required for manufacturing runs (set by the writer); FEA runs may attach to a batch to inherit observed porosity targets." ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasAnalysisFile ;
+        sh:class dyn:AnalysisFile ;
+        sh:minCount 1 ;
+        sh:name "Analysis Files" ;
+        sh:description "At least one ModelGenArtifact (subclass of AnalysisFile) must be emitted per activity." ;
     ] ;
     sh:property [
         sh:path dyn:hasGenerationDuration ;
@@ -40,42 +63,20 @@ dyn:LatticeGenerationActivityShape a sh:NodeShape ;
         sh:datatype xsd:integer ;
         sh:maxCount 1 ;
         sh:minInclusive 1 ;
-    ] .
-
-#################################################################
-#    2. LatticeRunArtifactShape
-#################################################################
-
-dyn:LatticeRunArtifactShape a sh:NodeShape ;
-    sh:targetClass dyn:LatticeRunArtifact ;
-    rdfs:comment "Validates a lattice run artifact. At least one export format is declared; each format's path properties are bounded." ;
-
-    sh:property [
-        sh:path dyn:hasExportFormat ;
-        sh:class dyn:LatticeExportFormat ;
-        sh:minCount 1 ;
     ] ;
-    # NOTE: the path properties are typed ``xsd:anyURI`` in the T-Box but
-    # the GUI writers emit ``xsd:string`` literals via the unified value
-    # dispatcher. Relaxing the SHACL datatype here keeps validation in
-    # line with the writer surface; tightening it back would require a
-    # platform-wide pass through ``rdf_core.add_value_to_graph`` to
-    # consult ``rdfs:range`` for datatype promotion.
     sh:property [
-        sh:path dyn:hasKFilePath ;
-        sh:nodeKind sh:Literal ;
+        sh:path dyn:hasOperator ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Operator" ;
+    ] ;
+    sh:property [
+        sh:path prov:startedAtTime ;
+        sh:datatype xsd:dateTime ;
         sh:maxCount 1 ;
     ] ;
     sh:property [
-        sh:path dyn:hasNPZPath ;
-        sh:nodeKind sh:Literal ;
+        sh:path prov:endedAtTime ;
+        sh:datatype xsd:dateTime ;
         sh:maxCount 1 ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasSTLPath ;
-        sh:nodeKind sh:Literal ;
-    ] ;
-    sh:property [
-        sh:path dyn:hasOBJPath ;
-        sh:nodeKind sh:Literal ;
     ] .

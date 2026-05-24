@@ -116,10 +116,10 @@ gui:instance_c001 a gui:Constraint ;
     rdfs:comment "When the instance shape is dyn:CylindricalShape, show the cylinder radius field. Otherwise hide it (block / dogbone shapes do not need a radius)." ;
     dc:created "2026-05-14"^^xsd:date ;
     gui:forClass dyn:SpecimenModel ;
-    gui:triggers dyn:hasInstanceShape ;
+    gui:triggers dyn:hasModelShape ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue dyn:CylindricalShape ;
-    gui:showFields (dyn:hasInstanceCylinderRadius) ;
+    gui:showFields (dyn:hasModelCylinderRadius) ;
     gui:hideFields () ;
     gui:priority 10 .
 
@@ -128,11 +128,11 @@ gui:instance_c002 a gui:Constraint ;
     rdfs:comment "Hide the cylinder radius field for non-cylindrical instance shapes." ;
     dc:created "2026-05-14"^^xsd:date ;
     gui:forClass dyn:SpecimenModel ;
-    gui:triggers dyn:hasInstanceShape ;
+    gui:triggers dyn:hasModelShape ;
     gui:triggerLogic gui:ANY ;
     gui:whenValue (dyn:CubicShape dyn:DogboneShape) ;
     gui:showFields () ;
-    gui:hideFields (dyn:hasInstanceCylinderRadius) ;
+    gui:hideFields (dyn:hasModelCylinderRadius) ;
     gui:priority 11 .
 
 gui:instance_c002b a gui:Constraint ;
@@ -140,11 +140,11 @@ gui:instance_c002b a gui:Constraint ;
     rdfs:comment "Hide the cylinder radius field when no shape has been chosen yet. Without this rule the spinbox sits visible in its initial state because neither c001 (CylindricalShape match) nor c002 (CubicShape / DogboneShape match) fires until the user picks something." ;
     dc:created "2026-05-23"^^xsd:date ;
     gui:forClass dyn:SpecimenModel ;
-    gui:triggers dyn:hasInstanceShape ;
+    gui:triggers dyn:hasModelShape ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue gui:noValue ;
     gui:showFields () ;
-    gui:hideFields (dyn:hasInstanceCylinderRadius) ;
+    gui:hideFields (dyn:hasModelCylinderRadius) ;
     gui:priority 12 .
 
 #================================================================
@@ -153,19 +153,19 @@ gui:instance_c002b a gui:Constraint ;
 #     on cylindrical instances. The boolean toggles (hasOuterRing /
 #     hasRingExtension) are derived from the spinbox values (non-zero
 #     means enabled) and not rendered in the form — only the two
-#     spinboxes (hasLatticeRingThickness, hasRingExtensionDepth)
+#     spinboxes (hasRingThickness, hasRingExtensionDepth)
 #     remain user-visible, so the visibility rules only manage those.
 #================================================================
 
 gui:instance_c007 a gui:Constraint ;
     rdfs:label "Cylindrical lattice mfg instance: show ring-feature spinboxes" ;
-    rdfs:comment "When hasInstanceShape = dyn:CylindricalShape, show the outer ring thickness and Z-axis extension depth spinboxes. Non-zero values flip the derived hasOuterRing / hasRingExtension booleans true at write time." ;
+    rdfs:comment "When hasModelShape = dyn:CylindricalShape, show the outer ring thickness and Z-axis extension depth spinboxes. Non-zero values flip the derived hasOuterRing / hasRingExtension booleans true at write time." ;
     dc:created "2026-05-23"^^xsd:date ;
     gui:forClass dyn:LatticeManufacturingInstance ;
-    gui:triggers dyn:hasInstanceShape ;
+    gui:triggers dyn:hasModelShape ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue dyn:CylindricalShape ;
-    gui:showFields (dyn:hasLatticeRingThickness dyn:hasRingExtensionDepth) ;
+    gui:showFields (dyn:hasRingThickness dyn:hasRingExtensionDepth) ;
     gui:hideFields () ;
     gui:priority 20 .
 
@@ -174,11 +174,11 @@ gui:instance_c008 a gui:Constraint ;
     rdfs:comment "When the instance shape is not cylindrical, hide the ring-feature spinboxes. Ring features only apply to cylindrical specimens." ;
     dc:created "2026-05-23"^^xsd:date ;
     gui:forClass dyn:LatticeManufacturingInstance ;
-    gui:triggers dyn:hasInstanceShape ;
+    gui:triggers dyn:hasModelShape ;
     gui:triggerLogic gui:ANY ;
     gui:whenValue (dyn:CubicShape dyn:DogboneShape) ;
     gui:showFields () ;
-    gui:hideFields (dyn:hasLatticeRingThickness dyn:hasRingExtensionDepth) ;
+    gui:hideFields (dyn:hasRingThickness dyn:hasRingExtensionDepth) ;
     gui:priority 21 .
 
 gui:instance_c008b a gui:Constraint ;
@@ -186,29 +186,29 @@ gui:instance_c008b a gui:Constraint ;
     rdfs:comment "Hide ring-feature spinboxes when no shape has been chosen yet. Without this rule the spinboxes sit visible in their initial state because neither c007 nor c008 fires until the user picks something." ;
     dc:created "2026-05-23"^^xsd:date ;
     gui:forClass dyn:LatticeManufacturingInstance ;
-    gui:triggers dyn:hasInstanceShape ;
+    gui:triggers dyn:hasModelShape ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue gui:noValue ;
     gui:showFields () ;
-    gui:hideFields (dyn:hasLatticeRingThickness dyn:hasRingExtensionDepth) ;
+    gui:hideFields (dyn:hasRingThickness dyn:hasRingExtensionDepth) ;
     gui:priority 22 .
 
 #================================================================
 # 4.5 LatticeFEAInstance — ring thickness gated by shape
-#     The FEA form surfaces only hasLatticeRingThickness (ring
+#     The FEA form surfaces only hasRingThickness (ring
 #     extension stays manufacturing-only). Same visibility chain as
 #     the mfg side but scoped to LatticeFEAInstance and one field.
 #================================================================
 
 gui:instance_c011 a gui:Constraint ;
     rdfs:label "Cylindrical lattice FEA instance: show ring thickness spinbox" ;
-    rdfs:comment "When hasInstanceShape = dyn:CylindricalShape on a LatticeFEAInstance, show the outer ring thickness spinbox. Ring extension is not exposed on the FEA form — that's a build-platform fixturing concern." ;
+    rdfs:comment "When hasModelShape = dyn:CylindricalShape on a LatticeFEAInstance, show the outer ring thickness spinbox. Ring extension is not exposed on the FEA form — that's a build-platform fixturing concern." ;
     dc:created "2026-05-23"^^xsd:date ;
     gui:forClass dyn:LatticeFEAInstance ;
-    gui:triggers dyn:hasInstanceShape ;
+    gui:triggers dyn:hasModelShape ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue dyn:CylindricalShape ;
-    gui:showFields (dyn:hasLatticeRingThickness) ;
+    gui:showFields (dyn:hasRingThickness) ;
     gui:hideFields () ;
     gui:priority 20 .
 
@@ -217,11 +217,11 @@ gui:instance_c012 a gui:Constraint ;
     rdfs:comment "Hide the outer ring thickness spinbox on FEA forms when the instance shape is not cylindrical." ;
     dc:created "2026-05-23"^^xsd:date ;
     gui:forClass dyn:LatticeFEAInstance ;
-    gui:triggers dyn:hasInstanceShape ;
+    gui:triggers dyn:hasModelShape ;
     gui:triggerLogic gui:ANY ;
     gui:whenValue (dyn:CubicShape dyn:DogboneShape) ;
     gui:showFields () ;
-    gui:hideFields (dyn:hasLatticeRingThickness) ;
+    gui:hideFields (dyn:hasRingThickness) ;
     gui:priority 21 .
 
 gui:instance_c012b a gui:Constraint ;
@@ -229,11 +229,11 @@ gui:instance_c012b a gui:Constraint ;
     rdfs:comment "Hide the ring thickness spinbox on the FEA form when no shape has been chosen yet. Matches the c008b pattern on the manufacturing side." ;
     dc:created "2026-05-23"^^xsd:date ;
     gui:forClass dyn:LatticeFEAInstance ;
-    gui:triggers dyn:hasInstanceShape ;
+    gui:triggers dyn:hasModelShape ;
     gui:triggerLogic gui:ALL ;
     gui:whenValue gui:noValue ;
     gui:showFields () ;
-    gui:hideFields (dyn:hasLatticeRingThickness) ;
+    gui:hideFields (dyn:hasRingThickness) ;
     gui:priority 22 .
 
 #================================================================

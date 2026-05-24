@@ -29,7 +29,7 @@
 #   SymmetryMode (enum)
 #
 # Reused from elsewhere:
-#   dyn:hasVoxelSize, dyn:hasLatticeRingThickness, dyn:hasSeed
+#   dyn:hasVoxelSize, dyn:hasRingThickness, dyn:hasSeed
 #     (promoted to domain-free)
 #   dyn:hasShape (Specimen-side, read by FEA writer to derive instance shape)
 #   dyn:Specimen, dyn:SpecimenBatchID — link targets
@@ -101,7 +101,7 @@ dyn:wasDerivedFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 #    Properties — shared per-realisation geometry (all subclasses)
 #################################################################
 
-dyn:hasInstanceSpecimenSizeX rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasModelSizeX rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
@@ -113,7 +113,7 @@ dyn:hasInstanceSpecimenSizeX rdf:type owl:ObjectProperty, owl:FunctionalProperty
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Bounding-box extent along X (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalLength on FEA instances."@en .
 
-dyn:hasInstanceSpecimenSizeY rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasModelSizeY rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
@@ -125,7 +125,7 @@ dyn:hasInstanceSpecimenSizeY rdf:type owl:ObjectProperty, owl:FunctionalProperty
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Bounding-box extent along Y (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalWidth on FEA instances."@en .
 
-dyn:hasInstanceSpecimenSizeZ rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasModelSizeZ rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
@@ -137,7 +137,7 @@ dyn:hasInstanceSpecimenSizeZ rdf:type owl:ObjectProperty, owl:FunctionalProperty
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Bounding-box extent along Z (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalHeight on FEA instances."@en .
 
-dyn:hasInstanceShape rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasModelShape rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
     rdfs:range dyn:Shape ;
     rdfs:label "Instance Shape"@en ;
@@ -147,7 +147,7 @@ dyn:hasInstanceShape rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 4 ;
     rdfs:comment "Specimen shape for this instance. Reuses existing dyn:Shape individuals (dyn:CubicShape, dyn:CylindricalShape). FEA writer maps Specimen.hasShape -> this. Pipeline-side mapping in the FEA writer: CubicShape -> block, CylindricalShape -> cylinder."@en .
 
-dyn:hasInstanceCylinderRadius rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+dyn:hasModelCylinderRadius rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
@@ -157,7 +157,7 @@ dyn:hasInstanceCylinderRadius rdf:type owl:ObjectProperty, owl:FunctionalPropert
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 5 ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Cylinder radius (mm). Required when hasInstanceShape = dyn:CylindricalShape; ignored otherwise."@en .
+    rdfs:comment "Cylinder radius (mm). Required when hasModelShape = dyn:CylindricalShape; ignored otherwise."@en .
 
 # Voxel pitch: reuses promoted-domain-free dyn:hasVoxelSize. SHACL enforces
 # presence on every SpecimenModel subclass.
@@ -174,10 +174,10 @@ dyn:hasSymmetryMode rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 
 #################################################################
 #    Properties — SpecimenModel: export configuration (formats + decimation)
-#    Drives what artifacts the LatticeGenerationActivity will produce
-#    when this instance is realised. The Activity / Artifact side records
-#    what was actually written via dyn:hasExportFormat (see
-#    lattice_generation_activity_class.ttl) — these are forward-looking
+#    Drives what artifacts the ModelGenerationActivity will produce
+#    when this instance is realised. The per-file dyn:ModelGenArtifact
+#    nodes (subclasses of dyn:AnalysisFile) record what was actually
+#    written via dyn:hasFileFormat — these properties are forward-looking
 #    user choices on the instance, kept distinct so writer + reader can
 #    round-trip the user's intent independent of the run output.
 #################################################################
@@ -190,7 +190,7 @@ dyn:hasOutputFormat rdf:type owl:ObjectProperty ;
     gui:hasFormGroup "ExportConfig" ;
     gui:hasGroupOrder 99 ;
     gui:hasDisplayOrder 3 ;
-    rdfs:comment "Set of formats to produce when this instance is exported (kfile, stl, obj, npz). Multi-valued — pick any combination. Drives the LatticeGenerationActivity's ExportConfig at run time. Distinct from dyn:hasExportFormat which records what an artifact actually carries."@en .
+    rdfs:comment "Set of formats to produce when this instance is exported (kfile, stl, obj, npz). Multi-valued — pick any combination. Drives the ModelGenerationActivity's ExportConfig at run time. Distinct from dyn:hasFileFormat which records what each ModelGenArtifact file actually carries."@en .
 
 dyn:hasMeshStepSize rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
@@ -222,15 +222,15 @@ dyn:hasMeshSimplify rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 # (without gui:hasFormGroup annotations so the form-builder skips them)
 # for back-compat with any TTL reader that might check the flag directly;
 # new instance writes omit the boolean triples and rely on the presence /
-# absence of hasLatticeRingThickness / hasRingExtensionDepth as the truth.
+# absence of hasRingThickness / hasRingExtensionDepth as the truth.
 
 dyn:hasOuterRing rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:LatticeManufacturingInstance ;
     rdfs:range xsd:boolean ;
     rdfs:label "Has Outer Ring"@en ;
-    rdfs:comment "Legacy boolean: derived from hasLatticeRingThickness > 0 on new writes. Form-hidden — the spinbox in the RingFeatures group is the user-visible authoring surface."@en .
+    rdfs:comment "Legacy boolean: derived from hasRingThickness > 0 on new writes. Form-hidden — the spinbox in the RingFeatures group is the user-visible authoring surface."@en .
 
-# Outer ring thickness reuses promoted-domain-free dyn:hasLatticeRingThickness;
+# Outer ring thickness reuses promoted-domain-free dyn:hasRingThickness;
 # now also the de-facto on/off control for the outer ring (non-zero = enabled).
 
 dyn:hasRingExtension rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
