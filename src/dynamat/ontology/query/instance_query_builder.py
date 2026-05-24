@@ -707,6 +707,23 @@ class InstanceQueryBuilder:
                 for pred, values in raw.items()
             }
 
+            # Specimens that link a SpecimenBatchID inherit a fixed set
+            # of batch-owned predicates -- the values live on the batch
+            # individual (separate file) and are stripped from the
+            # specimen TTL on save.  Merge them in here so wizard pages
+            # see a complete payload.  No-op for non-specimens or
+            # specimens with no batch link.  Pre-strip specimens that
+            # still carry the duplicated triples keep their direct
+            # values (merge only fills missing keys).
+            if self.ontology_manager is not None:
+                from .batch_inheritance import merge_batch_inherited
+
+                merge_batch_inherited(
+                    data,
+                    self.ontology_manager.graph,
+                    self.ontology_manager.namespace_manager,
+                )
+
             self.logger.info(f"Loaded {len(data)} properties for {instance_uri}")
             return data
 

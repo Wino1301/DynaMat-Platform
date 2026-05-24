@@ -23,8 +23,17 @@ Submodules
   datasets from SHPB tests.
 - :mod:`.calibration_browse_queries` — discover past calibration
   runs on disk for the Model Browser launcher.
+- :mod:`.batch_inheritance` — canonical set of predicates owned by
+  ``dyn:SpecimenBatchID`` and inherited by linked specimens; helpers
+  for strip-on-export and merge-on-read.
 """
 
+from .batch_inheritance import (
+    BATCH_OWNED_PREDICATE_LOCALS,
+    BATCH_OWNED_PREDICATE_URIS,
+    merge_batch_inherited,
+    strip_batch_owned_for_export,
+)
 from .calibration_browse_queries import CalibrationBrowseQueries
 from .calibration_experiment_loader import (
     CalibrationDataset,
@@ -59,4 +68,9 @@ __all__ = [
     "JCBounds",
     # Calibration browse / discovery
     "CalibrationBrowseQueries",
+    # Specimen -> SpecimenBatchID inheritance
+    "BATCH_OWNED_PREDICATE_LOCALS",
+    "BATCH_OWNED_PREDICATE_URIS",
+    "merge_batch_inherited",
+    "strip_batch_owned_for_export",
 ]

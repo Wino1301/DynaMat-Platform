@@ -686,6 +686,13 @@ class SpecimenFormWidget(QWidget):
             else:
                 self.logger.warning("No user selected - metadata tracking will be incomplete")
 
+            # Drop batch-owned predicates so the specimen TTL does not
+            # duplicate values that live on the linked SpecimenBatchID.
+            # Consumers fall through dyn:hasSpecimenBatchID at read time
+            # via merge_batch_inherited.  No-op when no batch is linked.
+            from dynamat.ontology.query import strip_batch_owned_for_export
+            strip_batch_owned_for_export(data)
+
             # Update status
             self.status_label.setText("Saving specimen with unit conversion and validation...")
             self.progress_bar.setVisible(True)

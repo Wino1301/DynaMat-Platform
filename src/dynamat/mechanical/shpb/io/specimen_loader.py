@@ -324,6 +324,14 @@ class SpecimenLoader:
         attaches ``materialName`` / ``materialCode`` /
         ``alloyDesignation`` to the ``material`` bucket.
 
+        When the specimen carries ``dyn:hasSpecimenBatchID``, the nine
+        batch-owned predicates (see
+        :data:`dynamat.ontology.query.batch_inheritance.BATCH_OWNED_PREDICATE_LOCALS`)
+        are filled from the linked batch for any key not already
+        present on the specimen.  Direct-on-specimen values win, so
+        pre-strip specimens that still carry the duplicated triples
+        keep their direct values.
+
         Parameters
         ----------
         specimen_uri : str
@@ -394,9 +402,15 @@ class SpecimenLoader:
             'hasFinalHeight', 'hasFinalDiameter', 'hasFinalCrossSection',
             'hasFinalLength',
         ]
+        # Includes all SpecimenBatchID-owned manufacturing parameters that
+        # can be inherited via dyn:hasSpecimenBatchID -- the merge step
+        # below routes these into the manufacturing bucket whether they
+        # appear directly on the specimen or come from the linked batch.
         manufacturing_props = [
             'hasManufacturingMethod', 'hasManufacturedDate',
-            'hasMoldTemperature', 'hasCastCoolingDuration'
+            'hasBuildOrientation', 'hasLayerThickness',
+            'hasMachiningTolerance', 'hasMoltenMetalTemperature',
+            'hasMoldTemperature', 'hasCastCoolingDuration',
         ]
         metadata_props = [
             'hasCreatedBy', 'hasCreatedDate', 'hasModifiedBy',
@@ -437,6 +451,13 @@ class SpecimenLoader:
             else:
                 specimen_data['properties'][prop_local] = value
 
+        # Batch-owned predicates -- when the specimen links a
+        # SpecimenBatchID, fall through to the batch for any batch-owned
+        # predicate not present directly on the specimen.  Direct values
+        # win (back-compat for pre-strip specimens).  Material lookups
+        # below see batch-inherited hasMaterial transparently.
+        self._merge_batch_owned_into_buckets(specimen_data, manufacturing_props)
+
         # If material URI is available, get material details
         if 'hasMaterial' in specimen_data['material']:
             material_uri = specimen_data['material']['hasMaterial']
@@ -460,6 +481,80 @@ class SpecimenLoader:
         logger.debug(f"Retrieved data for specimen: {specimen_data.get('id', specimen_uri)}")
 
         return specimen_data
+
+    def _merge_batch_owned_into_buckets(
+        self,
+        specimen_data: Dict[str, Any],
+        manufacturing_props: List[str],
+    ) -> None:
+        """Fill batch-owned predicates from the linked SpecimenBatchID.
+
+        Reads ``properties.hasSpecimenBatchID`` from *specimen_data* and,
+        when present, queries the batch URI for the nine batch-owned
+        predicates declared in
+        :data:`dynamat.ontology.query.batch_inheritance.BATCH_OWNED_PREDICATE_LOCALS`.
+        Each missing predicate is routed into ``material`` (for
+        ``hasMaterial``) or ``manufacturing`` (for the rest).  Direct
+        values on the specimen win -- this only fills gaps.
+
+        No-op when no batch is linked or when the batch URI is not in
+        the manager's graph.
+
+        Parameters
+        ----------
+        specimen_data : dict
+            Bucketed payload from :meth:`get_specimen_data`.  Mutated
+            in place.
+        manufacturing_props : list of str
+            The manufacturing-bucket local names -- passed through
+            rather than re-defined so the bucket policy lives in one
+            place (the caller).
+        """
+        from dynamat.ontology.query.batch_inheritance import (
+            BATCH_OWNED_PREDICATE_LOCALS,
+        )
+
+        batch_uri = specimen_data.get('properties', {}).get('hasSpecimenBatchID')
+        if not batch_uri:
+            return
+
+        from rdflib import BNode, Literal, URIRef
+        from rdflib.namespace import RDF, Namespace
+
+        QUDT = Namespace("http://qudt.org/schema/qudt/")
+        graph = self.ontology_manager.graph
+        batch_ref = URIRef(str(batch_uri))
+        if (batch_ref, RDF.type, None) not in graph:
+            return
+
+        for pred, obj in graph.predicate_objects(batch_ref):
+            prop_local = self.ns.extract_local_name(str(pred))
+            if prop_local not in BATCH_OWNED_PREDICATE_LOCALS:
+                continue
+
+            # Resolve QuantityValue BNodes to their numeric value so the
+            # specimen-side bucket stays scalar-shaped, matching the
+            # COALESCE behaviour of the main SELECT above.
+            if isinstance(obj, BNode):
+                qv = next(graph.objects(obj, QUDT.numericValue), None)
+                if qv is None:
+                    continue
+                value = float(qv.toPython()) if isinstance(qv, Literal) else qv
+            elif isinstance(obj, Literal):
+                value = obj.toPython()
+                if isinstance(value, Decimal):
+                    value = float(value)
+                elif isinstance(value, int) and not isinstance(value, bool):
+                    value = float(value)
+            else:
+                value = str(obj)
+
+            if prop_local == 'hasMaterial':
+                specimen_data['material'].setdefault(prop_local, str(value))
+            elif prop_local in manufacturing_props:
+                specimen_data['manufacturing'].setdefault(prop_local, value)
+            else:
+                specimen_data['properties'].setdefault(prop_local, value)
 
     def get_individual_property(
         self,
