@@ -568,14 +568,22 @@ class _ManufacturingSubForm(QWidget):
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(10)
 
-        # Top auxiliary panel: design + batch + operator
-        layout.addWidget(self._build_aux_panel())
+        # Horizontal splitter: left frame (Structure Metadata aux panel
+        # + ontology-driven form) | right frame (voxel preview tabs).
+        # The aux panel sits *inside* the left frame so the Structure
+        # Metadata group + the form's other groups all live together on
+        # the left and the right pane is purely the preview surface.
+        left_frame = QWidget()
+        left_layout = QVBoxLayout(left_frame)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(10)
+        left_layout.addWidget(self._build_aux_panel())
 
         # Ontology-driven form for the runtime fields. The export-format
         # selector (dyn:hasOutputFormat), mesh decimation knobs
         # (hasMeshStepSize / hasMeshSimplify), symmetry crop, and voxel
-        # pitch are now in the ExportConfig form group (replaces the
-        # prior inline QCheckBox row).
+        # pitch live in the ExportConfig form group (replaces the prior
+        # inline QCheckBox row).
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         try:
@@ -593,13 +601,11 @@ class _ManufacturingSubForm(QWidget):
             err.setStyleSheet("color: red; padding: 12px;")
             err.setWordWrap(True)
             scroll.setWidget(err)
+        left_layout.addWidget(scroll, stretch=1)
 
-        # Horizontal splitter: form on the left, voxel preview on the right.
-        # Mirrors the LatticeDesignFormWidget layout so the manufacturing
-        # surface feels consistent. Right pane is collapsible by drag.
         self.preview_panel = _VoxelPreviewPanel(self.ontology_manager, self)
         self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.content_splitter.addWidget(scroll)
+        self.content_splitter.addWidget(left_frame)
         self.content_splitter.addWidget(self.preview_panel)
         self.content_splitter.setSizes([600, 400])
         self.content_splitter.setCollapsible(0, False)
@@ -645,24 +651,64 @@ class _ManufacturingSubForm(QWidget):
         layout.addLayout(bottom)
 
     def _build_aux_panel(self) -> QGroupBox:
+        """Build the Structure Metadata group — design + batch selectors.
+
+        Labels come from each property's ``gui:hasDisplayName`` annotation
+        (or ``rdfs:label`` fallback) so they match the visual conventions
+        the rest of the ontology-driven form uses. The combos themselves
+        stay hand-coded — the design picker is filesystem-driven
+        (scans ``user_data/lattice_designs/``) and the batch picker
+        already pulls from the ontology graph via
+        ``domain_queries.get_instances_of_class``; neither shape fits
+        the form-builder's class-domain auto-discovery cleanly.
+        """
         box = QGroupBox("Structure Metadata")
         form = QFormLayout(box)
+
+        design_label = self._ontology_display_label(
+            "https://dynamat.utep.edu/ontology#usedDesign",
+            fallback="Design",
+        )
+        batch_label = self._ontology_display_label(
+            "https://dynamat.utep.edu/ontology#hasSpecimenBatchID",
+            fallback="Batch ID",
+        )
 
         self.design_combo = QComboBox()
         self.design_combo.setToolTip(
             f"Pick a {self.family} design from user_data/lattice_designs/. "
             "Refreshed every time the widget is shown."
         )
-        form.addRow("Design:", self.design_combo)
+        form.addRow(f"{design_label}:", self.design_combo)
 
         self.batch_combo = QComboBox()
         self.batch_combo.setToolTip(
             "Pick the SpecimenBatchID this manufacturing run is for. "
             "Catalog batches plus any user-defined batches in the ontology graph."
         )
-        form.addRow("Batch:", self.batch_combo)
+        form.addRow(f"{batch_label}:", self.batch_combo)
 
         return box
+
+    def _ontology_display_label(self, property_uri: str, *, fallback: str) -> str:
+        """Resolve a property's user-visible label from its ontology annotations.
+
+        Looks up ``gui:hasDisplayName`` first, then ``rdfs:label``. Returns
+        *fallback* if neither annotation exists (e.g. for a property whose
+        GUI annotations were intentionally stripped).
+        """
+        try:
+            from rdflib import URIRef
+            from rdflib.namespace import RDFS
+            graph = self.ontology_manager.graph
+            gui_display = URIRef("https://dynamat.utep.edu/ontology/gui#hasDisplayName")
+            for _, _, lit in graph.triples((URIRef(property_uri), gui_display, None)):
+                return str(lit)
+            for _, _, lit in graph.triples((URIRef(property_uri), RDFS.label, None)):
+                return str(lit)
+        except Exception as exc:
+            logger.debug("Label lookup failed for %s: %s", property_uri, exc)
+        return fallback
 
     def _filter_unsupported_shapes(self) -> None:
         """Strip :class:`dyn:DogboneShape` from the shape combo.

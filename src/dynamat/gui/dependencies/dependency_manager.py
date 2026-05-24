@@ -1599,12 +1599,17 @@ class DependencyManager:
         no rows — visible noise that suggests the user "should" fill
         something they cannot.
 
-        Walks ``form_fields`` to collect every entry tagged with the
-        same ``group_name`` and asks each widget whether it is currently
-        visible.  If at least one is visible, the group container stays
-        visible; otherwise it collapses.  Finds the ``QGroupBox``
-        ancestor by walking the Qt parent chain from the first field's
-        widget — no extra reference plumbing required.
+        Uses ``not isHidden()`` (explicitly-not-hidden) rather than
+        ``isVisible()`` because ``isVisible()`` returns ``False`` for
+        every widget while the form's top-level window hasn't been
+        ``show()``'d yet (Qt visibility is a function of the whole
+        ancestor chain). During the initial constraint pass — which
+        runs right after the form is built but before the activity
+        widget is shown — every widget's ``isVisible()`` is ``False``,
+        so the old logic collapsed every group whose contents had any
+        constraint-driven hides. ``isHidden()`` is local to the widget:
+        ``True`` only when ``setVisible(False)`` was called on it
+        directly, which is the actual signal we care about.
         """
         if not group_name or self.active_form is None:
             return
@@ -1616,7 +1621,7 @@ class DependencyManager:
         if not group_fields:
             return
 
-        any_visible = any(f.widget.isVisible() for f in group_fields)
+        any_visible = any(not f.widget.isHidden() for f in group_fields)
 
         # Walk the Qt parent chain to find the QGroupBox container.
         from PyQt6.QtWidgets import QGroupBox
