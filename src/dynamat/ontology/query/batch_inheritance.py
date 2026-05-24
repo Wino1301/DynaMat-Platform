@@ -13,23 +13,27 @@ Single source of truth for the set of predicates owned by
 * :meth:`dynamat.mechanical.shpb.io.specimen_loader.SpecimenLoader.get_specimen_data`
   -- same merge for the notebook / test consumer surface.
 
-The list mirrors the ``gui:populateFields`` on the ``gui:specimen_c002``
-constraint in ``src/dynamat/ontology/constraints/gui_specimen_rules.ttl``;
-when that constraint changes, update :data:`BATCH_OWNED_PREDICATE_LOCALS`
-to match.  We keep this as a hard-coded set rather than reading c002 at
-runtime so non-GUI consumers (``SpecimenLoader``) do not need to depend
-on :class:`ConstraintManager`.
+``gui:specimen_c002`` populates nine fields on the form when a batch
+is selected; this module's :data:`BATCH_OWNED_PREDICATE_LOCALS` lists
+the **eight** that are also stripped from the specimen TTL on save.
+``dyn:hasMaterial`` is deliberately **not** in the set: it is
+auto-populated from the batch for UX convenience but stored directly
+on the specimen instance.  The asymmetry is intentional -- update both
+lists together if the policy changes.
+
+We keep this as a hard-coded set rather than reading c002 at runtime
+so non-GUI consumers (``SpecimenLoader``) do not need to depend on
+:class:`ConstraintManager`.
 
 Ontology Terms
 --------------
 - ``dyn:hasSpecimenBatchID`` -- specimen -> batch link followed by the
   merge helpers
-- ``dyn:hasMaterial`` / ``dyn:hasManufacturingMethod`` /
-  ``dyn:hasManufacturedDate`` / ``dyn:hasBuildOrientation`` /
-  ``dyn:hasLayerThickness`` / ``dyn:hasMachiningTolerance`` /
-  ``dyn:hasMoltenMetalTemperature`` / ``dyn:hasMoldTemperature`` /
-  ``dyn:hasCastCoolingDuration`` -- the nine batch-owned predicates
-  that inherit through the link
+- ``dyn:hasManufacturingMethod`` / ``dyn:hasManufacturedDate`` /
+  ``dyn:hasBuildOrientation`` / ``dyn:hasLayerThickness`` /
+  ``dyn:hasMachiningTolerance`` / ``dyn:hasMoltenMetalTemperature`` /
+  ``dyn:hasMoldTemperature`` / ``dyn:hasCastCoolingDuration`` -- the
+  eight batch-owned predicates that inherit through the link
 """
 
 from __future__ import annotations
@@ -45,10 +49,11 @@ from ..core.namespace_manager import NamespaceManager
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 
 #: Local names of the predicates owned by ``dyn:SpecimenBatchID`` and
-#: inherited by linked specimens via ``dyn:hasSpecimenBatchID``.  Mirrors
-#: the ``gui:populateFields`` list on ``gui:specimen_c002``.
+#: inherited by linked specimens via ``dyn:hasSpecimenBatchID``.  Subset
+#: of ``gui:specimen_c002``'s ``gui:populateFields``: c002 also populates
+#: ``hasMaterial`` from the batch for UX, but the material is **not**
+#: stripped from the specimen TTL -- it lives on the specimen instance.
 BATCH_OWNED_PREDICATE_LOCALS: frozenset[str] = frozenset({
-    "hasMaterial",
     "hasManufacturingMethod",
     "hasManufacturedDate",
     "hasBuildOrientation",

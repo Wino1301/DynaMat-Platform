@@ -90,15 +90,22 @@ def batch_graph() -> Graph:
 # ============================================================================
 
 class TestBatchOwnedPredicates:
-    """The frozenset mirrors gui:specimen_c002's populateFields."""
+    """The frozenset is the strip-set: subset of c002's populateFields."""
 
-    def test_predicate_count_matches_c002(self):
-        assert len(BATCH_OWNED_PREDICATE_LOCALS) == 9
+    def test_predicate_count(self):
+        # Eight predicates -- c002 populates nine fields, but
+        # dyn:hasMaterial is intentionally not stripped (it lives on
+        # the specimen instance, populated from the batch only for UX).
+        assert len(BATCH_OWNED_PREDICATE_LOCALS) == 8
 
     def test_includes_has_manufactured_date(self):
-        # Regression: hasManufacturedDate was the missing 9th predicate
-        # added to c002 in this same change set.
         assert "hasManufacturedDate" in BATCH_OWNED_PREDICATE_LOCALS
+
+    def test_excludes_has_material(self):
+        # Regression guard: hasMaterial must NOT be in the strip-set.
+        # Was briefly included during the initial strip migration; the
+        # design was revised so material stays on the specimen.
+        assert "hasMaterial" not in BATCH_OWNED_PREDICATE_LOCALS
 
     def test_full_uris_derived_from_locals(self):
         assert BATCH_OWNED_PREDICATE_URIS == frozenset(
@@ -106,9 +113,9 @@ class TestBatchOwnedPredicates:
             for local in BATCH_OWNED_PREDICATE_LOCALS
         )
 
-    def test_c002_populate_list_matches_constant(self, specimen_rules_graph):
-        # Walk the gui:populateFields RDF list on c002 and collect the
-        # first element of each (prop_uri, label) inner pair.
+    def test_c002_populate_list_is_superset_of_strip_set(self, specimen_rules_graph):
+        # c002 populates {hasMaterial} ∪ BATCH_OWNED_PREDICATE_LOCALS.
+        # The asymmetry is intentional; this test pins it.
         c002 = GUI.specimen_c002
         populate_list = next(
             specimen_rules_graph.objects(c002, GUI.populateFields),
@@ -125,8 +132,16 @@ class TestBatchOwnedPredicates:
             prop_uri = str(inner[0])
             c002_locals.add(prop_uri.rsplit("#", 1)[-1])
 
-        assert c002_locals == set(BATCH_OWNED_PREDICATE_LOCALS), (
-            "c002 populateFields drifted from BATCH_OWNED_PREDICATE_LOCALS"
+        # Every batch-owned predicate must be in c002's populate list.
+        assert set(BATCH_OWNED_PREDICATE_LOCALS) <= c002_locals, (
+            f"c002 populateFields missing batch-owned predicates: "
+            f"{set(BATCH_OWNED_PREDICATE_LOCALS) - c002_locals}"
+        )
+        # The difference must be exactly {hasMaterial}.
+        assert c002_locals - set(BATCH_OWNED_PREDICATE_LOCALS) == {"hasMaterial"}, (
+            "c002 populateFields drifted: difference from batch-owned set "
+            f"must be exactly {{hasMaterial}}, got "
+            f"{c002_locals - set(BATCH_OWNED_PREDICATE_LOCALS)}"
         )
 
 
@@ -140,34 +155,37 @@ class TestStripBatchOwnedForExport:
     def test_strips_when_batch_present_prefixed(self):
         data = {
             "dyn:hasSpecimenBatchID": "dyn:BATCH_A",
-            "dyn:hasMaterial": "dyn:Al6061",
+            "dyn:hasMaterial": "dyn:Al6061",  # NOT batch-owned, must survive
             "dyn:hasManufacturingMethod": "dyn:Casting",
             "dyn:hasManufacturedDate": "2025-03-15",
             "dyn:hasMoldTemperature": 200.0,
-            "dyn:hasOriginalLength": 10.0,  # not batch-owned, must survive
+            "dyn:hasOriginalLength": 10.0,  # specimen-only, must survive
         }
         result = strip_batch_owned_for_export(data)
-        assert "dyn:hasMaterial" not in result
         assert "dyn:hasManufacturingMethod" not in result
         assert "dyn:hasManufacturedDate" not in result
         assert "dyn:hasMoldTemperature" not in result
-        # Specimen-only fields and the batch link itself survive.
+        # hasMaterial lives on the specimen instance, must survive.
+        assert result["dyn:hasMaterial"] == "dyn:Al6061"
         assert result["dyn:hasOriginalLength"] == 10.0
         assert result["dyn:hasSpecimenBatchID"] == "dyn:BATCH_A"
 
     def test_strips_when_batch_present_full_uri(self):
         data = {
             f"{DYN}hasSpecimenBatchID": "dyn:BATCH_A",
+            f"{DYN}hasManufacturingMethod": "dyn:Casting",
             f"{DYN}hasMaterial": "dyn:Al6061",
             f"{DYN}hasOriginalLength": 10.0,
         }
         result = strip_batch_owned_for_export(data)
-        assert f"{DYN}hasMaterial" not in result
+        assert f"{DYN}hasManufacturingMethod" not in result
+        # Specimen-owned keys survive.
+        assert result[f"{DYN}hasMaterial"] == "dyn:Al6061"
         assert result[f"{DYN}hasOriginalLength"] == 10.0
 
     def test_noop_when_no_batch_link(self):
         data = {
-            "dyn:hasMaterial": "dyn:Al6061",
+            "dyn:hasManufacturingMethod": "dyn:Casting",
             "dyn:hasOriginalLength": 10.0,
         }
         original = dict(data)
@@ -177,27 +195,29 @@ class TestStripBatchOwnedForExport:
     def test_noop_when_batch_link_empty(self):
         data = {
             "dyn:hasSpecimenBatchID": "",
-            "dyn:hasMaterial": "dyn:Al6061",
+            "dyn:hasManufacturingMethod": "dyn:Casting",
         }
         result = strip_batch_owned_for_export(data)
-        assert result["dyn:hasMaterial"] == "dyn:Al6061"
+        assert result["dyn:hasManufacturingMethod"] == "dyn:Casting"
 
     def test_mutates_in_place_and_returns_same_dict(self):
         data = {
             "dyn:hasSpecimenBatchID": "dyn:BATCH_A",
-            "dyn:hasMaterial": "dyn:Al6061",
+            "dyn:hasManufacturingMethod": "dyn:Casting",
         }
         result = strip_batch_owned_for_export(data)
         assert result is data
-        assert "dyn:hasMaterial" not in data
+        assert "dyn:hasManufacturingMethod" not in data
 
-    def test_strips_all_nine_predicates_when_present(self):
+    def test_strips_all_eight_predicates_when_present(self):
         data = {"dyn:hasSpecimenBatchID": "dyn:BATCH_A"}
         for local in BATCH_OWNED_PREDICATE_LOCALS:
             data[f"dyn:{local}"] = "value"
+        # Material is populated from batch on the form but never stripped.
+        data["dyn:hasMaterial"] = "dyn:Al6061"
         result = strip_batch_owned_for_export(data)
-        # Only the batch link key remains.
-        assert set(result.keys()) == {"dyn:hasSpecimenBatchID"}
+        # Batch link + hasMaterial survive; the eight batch-owned go.
+        assert set(result.keys()) == {"dyn:hasSpecimenBatchID", "dyn:hasMaterial"}
 
 
 # ============================================================================
@@ -213,21 +233,29 @@ class TestMergeBatchInherited:
             f"{DYN}hasOriginalLength": 10.0,
         }
         result = merge_batch_inherited(data, batch_graph, ns_manager)
-        assert result[f"{DYN}hasMaterial"] == str(DYN.Al6061)
         assert result[f"{DYN}hasManufacturingMethod"] == str(DYN.Casting)
         assert result[f"{DYN}hasManufacturedDate"]  # date literal coerced
         # Pre-existing specimen-only key survives.
         assert result[f"{DYN}hasOriginalLength"] == 10.0
 
+    def test_material_not_inherited(self, batch_graph, ns_manager):
+        # Regression: hasMaterial is NOT in BATCH_OWNED_PREDICATE_LOCALS
+        # so the merge must leave it alone -- material lives on the
+        # specimen instance, never inherited from the batch at read
+        # time even if the batch happens to have it set.
+        data = {f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_FIXTURE)}
+        result = merge_batch_inherited(data, batch_graph, ns_manager)
+        assert f"{DYN}hasMaterial" not in result
+
     def test_direct_values_win(self, batch_graph, ns_manager):
-        # Specimen carries its own hasMaterial (pre-strip back-compat);
-        # merge must not overwrite it with the batch value.
+        # Specimen carries its own hasManufacturingMethod -- merge must
+        # not overwrite it with the batch value.
         data = {
             f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_FIXTURE),
-            f"{DYN}hasMaterial": str(DYN.Ti6Al4V),  # NOT the batch's Al6061
+            f"{DYN}hasManufacturingMethod": str(DYN.Machining),  # NOT batch's Casting
         }
         result = merge_batch_inherited(data, batch_graph, ns_manager)
-        assert result[f"{DYN}hasMaterial"] == str(DYN.Ti6Al4V)
+        assert result[f"{DYN}hasManufacturingMethod"] == str(DYN.Machining)
 
     def test_unwraps_quantity_value_bnode(self, batch_graph, ns_manager):
         data = {f"{DYN}hasSpecimenBatchID": str(DYN.BATCH_FIXTURE)}
@@ -269,16 +297,18 @@ class TestMergeBatchInherited:
 class TestSpecimenLoaderBatchFallThrough:
     """SpecimenLoader.get_specimen_data falls through hasSpecimenBatchID.
 
-    Wires the writer -> reader contract end-to-end: a specimen TTL that
-    only references the batch URI (no duplicated triples) must still
-    resolve material + manufacturing data when queried through the
-    public consumer surface.
+    Wires the writer -> reader contract end-to-end: a post-strip
+    specimen (only hasMaterial + hasSpecimenBatchID directly) must
+    still resolve the batch-owned manufacturing data when queried
+    through the public consumer surface.
     """
 
-    def test_get_specimen_data_inherits_material_from_batch(self, ontology_manager):
+    def test_get_specimen_data_inherits_manufacturing_from_batch(self, ontology_manager):
         # Inject a minimal specimen + batch into the manager's graph.
-        # Specimen carries ONLY hasSpecimenBatchID -- exercising the
-        # post-strip world where the redundant triples are gone.
+        # Specimen carries hasMaterial directly (instance-owned) plus
+        # the batch link -- exercising the post-strip world where the
+        # batch-owned manufacturing predicates are gone from the
+        # specimen TTL.
         graph = ontology_manager.graph
         specimen = DYN.SPECIMEN_BATCHFALLTEST
         batch = DYN.BATCH_BATCHFALLTEST
@@ -286,10 +316,10 @@ class TestSpecimenLoaderBatchFallThrough:
         try:
             graph.add((specimen, RDF.type, DYN.Specimen))
             graph.add((specimen, DYN.hasSpecimenID, Literal("DYNML-BATCHFALL-0001")))
+            graph.add((specimen, DYN.hasMaterial, DYN.Al6061))  # specimen-owned
             graph.add((specimen, DYN.hasSpecimenBatchID, batch))
 
             graph.add((batch, RDF.type, DYN.SpecimenBatchID))
-            graph.add((batch, DYN.hasMaterial, DYN.Al6061))
             graph.add((batch, DYN.hasManufacturingMethod, DYN.Casting))
             graph.add((batch, DYN.hasMoldTemperature, Literal(200.0, datatype=XSD.double)))
 
@@ -298,7 +328,9 @@ class TestSpecimenLoaderBatchFallThrough:
             loader = SpecimenLoader(ontology_manager)
             data = loader.get_specimen_data(str(specimen))
 
+            # Direct on specimen.
             assert data["material"].get("hasMaterial") == str(DYN.Al6061)
+            # Inherited from batch.
             assert data["manufacturing"].get("hasManufacturingMethod") == str(
                 DYN.Casting
             )
@@ -308,10 +340,9 @@ class TestSpecimenLoaderBatchFallThrough:
             graph.remove((batch, None, None))
 
     def test_direct_specimen_value_wins_over_batch(self, ontology_manager):
-        # Pre-strip back-compat: a specimen that still carries its own
-        # hasMaterial must keep that value even when the batch
-        # disagrees.  Mirrors merge_batch_inherited's contract on the
-        # bucketed code path.
+        # When a specimen explicitly carries one of the batch-owned
+        # predicates (legacy override or future per-specimen tweak),
+        # merge must not overwrite it with the batch value.
         graph = ontology_manager.graph
         specimen = DYN.SPECIMEN_DIRECTWINS
         batch = DYN.BATCH_DIRECTWINS
@@ -320,17 +351,19 @@ class TestSpecimenLoaderBatchFallThrough:
             graph.add((specimen, RDF.type, DYN.Specimen))
             graph.add((specimen, DYN.hasSpecimenID, Literal("DYNML-DIRECTWINS-0001")))
             graph.add((specimen, DYN.hasSpecimenBatchID, batch))
-            graph.add((specimen, DYN.hasMaterial, DYN.Ti6Al4V))
+            graph.add((specimen, DYN.hasManufacturingMethod, DYN.Machining))
 
             graph.add((batch, RDF.type, DYN.SpecimenBatchID))
-            graph.add((batch, DYN.hasMaterial, DYN.Al6061))
+            graph.add((batch, DYN.hasManufacturingMethod, DYN.Casting))
 
             from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
 
             loader = SpecimenLoader(ontology_manager)
             data = loader.get_specimen_data(str(specimen))
 
-            assert data["material"].get("hasMaterial") == str(DYN.Ti6Al4V)
+            assert data["manufacturing"].get("hasManufacturingMethod") == str(
+                DYN.Machining
+            )
         finally:
             graph.remove((specimen, None, None))
             graph.remove((batch, None, None))
