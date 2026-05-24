@@ -1474,20 +1474,30 @@ class DependencyManager:
                         self.logger.debug(f"  Setting {property_uri} = {value}")
                         self._set_widget_value(property_uri, value)
 
-                        # Make read-only if requested
-                        if constraint.make_read_only:
-                            self._set_widget_enabled(property_uri, False)
-
                         # Track if this is a trigger property for any constraint
                         if self._is_trigger_property(property_uri):
                             populated_trigger_properties.append(property_uri)
                     else:
-                        # No value found - reset to default, keep read-only state
+                        # No value found on the trigger source -- reset to
+                        # the widget's default so leftover state from a
+                        # prior selection doesn't masquerade as belonging
+                        # to the new source.
                         self.logger.debug(f"  No value found for {property_uri}, resetting to default")
                         self._reset_widget_to_default(property_uri)
-                        # Keep disabled if make_read_only is True
-                        if not constraint.make_read_only:
-                            self._set_widget_enabled(property_uri, True)
+
+                    # make_read_only locks ALL populate-target fields
+                    # whenever the source is selected -- even those the
+                    # source has no value for.  Otherwise the user can
+                    # type into a "missing" field and the value silently
+                    # diverges from the source (strip-on-export drops it
+                    # for batch-owned predicates; pre-strip code would
+                    # have persisted ghost data).  Reconciling missing
+                    # values means editing the source individual, not
+                    # the dependent form.
+                    if constraint.make_read_only:
+                        self._set_widget_enabled(property_uri, False)
+                    elif not value:
+                        self._set_widget_enabled(property_uri, True)
 
                 # Re-evaluate constraints for any populated trigger properties
                 # This ensures visibility/other constraints respond to programmatically set values

@@ -242,8 +242,18 @@ class WidgetFactory:
         print(f"Created {stats['execution']['total_widgets']} widgets")
     """
 
-    def __init__(self, ontology_manager: OntologyManager):
+    def __init__(
+        self,
+        ontology_manager: OntologyManager,
+        *,
+        provenance_enabled: bool = False,
+    ):
         self.ontology_manager = ontology_manager
+        # When False (default), QV widgets with gui:requiresProvenance true
+        # still render as plain QuantityValueWidget.  Only the catalog
+        # editor (IndividualManagerWidget) opts in -- everywhere else
+        # references catalog values rather than authoring them.
+        self.provenance_enabled = provenance_enabled
 
         self.widget_creators: Dict[str, Callable[[PropertyMetadata], QWidget]] = {
             'label': self._create_label_widget,
@@ -679,7 +689,7 @@ class WidgetFactory:
             # handler / wizard layers continues to apply.
             widget_class = (
                 ProvenancedQuantityValueWidget
-                if prop.requires_provenance
+                if prop.requires_provenance and self.provenance_enabled
                 else QuantityValueWidget
             )
 

@@ -170,7 +170,12 @@ class FormManager:
         data = manager.get_form_data(form)
     """
 
-    def __init__(self, ontology_manager: OntologyManager):
+    def __init__(
+        self,
+        ontology_manager: OntologyManager,
+        *,
+        provenance_enabled: bool = False,
+    ):
         if ontology_manager is None:
             msg = "OntologyManager cannot be None"
             logger.error(msg)
@@ -180,7 +185,9 @@ class FormManager:
 
         # Specialized components.  LayoutManager lazy-imported to
         # break the gui.core <-> gui.builders cycle.
-        self.widget_factory = WidgetFactory(ontology_manager)
+        self.widget_factory = WidgetFactory(
+            ontology_manager, provenance_enabled=provenance_enabled,
+        )
         from ..builders import LayoutManager
         self.layout_manager = LayoutManager()
         self.data_handler = FormDataHandler()

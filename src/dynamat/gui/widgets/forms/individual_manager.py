@@ -193,8 +193,14 @@ class IndividualManagerWidget(QWidget):
         self.main_window = main_window
         self.logger = logging.getLogger(__name__)
 
-        # Initialize form builder
-        self.form_builder = OntologyFormBuilder(ontology_manager)
+        # Initialize form builder.  IndividualManagerWidget is the only
+        # caller that opts in to the cousin ProvenancedQuantityValueWidget
+        # for QV properties annotated gui:requiresProvenance true --
+        # everywhere else those properties render as plain QV (the
+        # catalog editor authors values; other forms reference them).
+        self.form_builder = OntologyFormBuilder(
+            ontology_manager, provenance_enabled=True,
+        )
 
         # Initialize individual writer
         self.individual_writer = IndividualWriter(ontology_manager)

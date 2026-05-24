@@ -675,6 +675,13 @@ class FormDataHandler:
 
         return False
 
+    #: Qt ItemDataRole sentinel marking a QListWidgetItem injected by
+    #: the load-time fallback in :meth:`_set_list_widget_value`.  Items
+    #: carrying this flag are removed (not just deselected) on form
+    #: reset / clear so specimens loaded from sibling TTLs don't leak
+    #: their links onto the next specimen.
+    _INJECTED_ITEM_ROLE = Qt.ItemDataRole.UserRole + 1
+
     def _set_list_widget_value(self, widget: QListWidget, value: Any) -> bool:
         """
         Select items in a multi-select list by value.
@@ -688,7 +695,10 @@ class FormDataHandler:
         ``dyn:hasModel`` FEA model bundles) are injected as new list
         items so they still render.  Without this fallback the load
         path silently drops the value because the widget was
-        populated against an empty class catalog.
+        populated against an empty class catalog.  Injected items are
+        tagged with :attr:`_INJECTED_ITEM_ROLE` so :meth:`reset_widget_value`
+        can remove them (catalog items survive the reset; injected
+        ones don't).
         """
         from PyQt6.QtWidgets import QListWidgetItem
 
@@ -718,6 +728,7 @@ class FormDataHandler:
                 label = val_str.rsplit('#', 1)[-1].rsplit('/', 1)[-1] or val_str
                 new_item = QListWidgetItem(label)
                 new_item.setData(Qt.ItemDataRole.UserRole, val_str)
+                new_item.setData(self._INJECTED_ITEM_ROLE, True)
                 new_item.setSelected(True)
                 widget.addItem(new_item)
                 success = True
@@ -890,6 +901,15 @@ class FormDataHandler:
                     widget.setCurrentIndex(0)
                 return True
             if isinstance(widget, QListWidget):
+                # Remove items injected by the load-time fallback in
+                # _set_list_widget_value (test / model URIs whose objects
+                # live in sibling TTLs rather than the catalog).  Iterate
+                # back-to-front so takeItem(row) doesn't shift indices
+                # under us.  Catalog items survive the reset.
+                for row in range(widget.count() - 1, -1, -1):
+                    item = widget.item(row)
+                    if item.data(self._INJECTED_ITEM_ROLE):
+                        widget.takeItem(row)
                 widget.clearSelection()
                 return True
             if isinstance(widget, QCheckBox):

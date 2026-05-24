@@ -198,10 +198,18 @@ class OntologyFormBuilder:
         self,
         ontology_manager: OntologyManager,
         constraint_dir: Path | None = None,
+        *,
+        provenance_enabled: bool = False,
     ) -> None:
         self.ontology_manager = ontology_manager
 
-        self.form_manager = FormManager(ontology_manager)
+        # provenance_enabled threads down to WidgetFactory.  When False
+        # (default), QV properties annotated gui:requiresProvenance true
+        # still render as plain QuantityValueWidget -- only the catalog
+        # editor opts in.  See WidgetFactory for the dispatch rationale.
+        self.form_manager = FormManager(
+            ontology_manager, provenance_enabled=provenance_enabled,
+        )
 
         self._forms_created_count: Counter[str] = Counter()
         self._form_errors: Counter[str] = Counter()

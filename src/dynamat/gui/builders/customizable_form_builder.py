@@ -123,8 +123,14 @@ class CustomizableFormBuilder(OntologyFormBuilder):
         self,
         ontology_manager: OntologyManager,
         constraint_dir: Path | None = None,
+        *,
+        provenance_enabled: bool = False,
     ) -> None:
-        super().__init__(ontology_manager, constraint_dir)
+        super().__init__(
+            ontology_manager,
+            constraint_dir,
+            provenance_enabled=provenance_enabled,
+        )
         self._group_builders: dict[str, GroupBuilder] = {}
         self._default_builder: GroupBuilder = DefaultGroupBuilder(self.widget_factory)
 
