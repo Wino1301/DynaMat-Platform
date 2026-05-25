@@ -157,7 +157,11 @@ def load_constitutive_model(
     from ..core.jc_layer import JCParameterLayer
 
     checkpoint_path = Path(checkpoint_path)
-    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
+    # ``weights_only=False`` mirrors ``JCPINNTrainer.from_checkpoint``: the
+    # checkpoint payload includes the numpy RNG state and the config dict,
+    # neither of which the safe loader allows. Only our own trainer writes
+    # these files (see ``core.training.JCPINNTrainer._save_checkpoint``).
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
 
     # Architecture resolution: checkpoint → config → defaults.
     # `_resolve_field` preserves explicit-None for `coupling_dims`

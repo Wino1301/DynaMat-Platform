@@ -245,13 +245,30 @@ def main() -> int:
     """
     # Stream handler is opt-in: on Windows GUI launches the inherited
     # stderr can be in a state where WriteFile succeeds but flush() raises
-    # OSError(errno 22).  Probe with a flush before wiring it up so the
-    # logging machinery never fires `handleError` during a training run.
+    # OSError(errno 22).  Probe with a flush before wiring it up, and use a
+    # subclass that swallows OSError in flush/emit — stderr can become
+    # invalid mid-run (e.g. once a child process inherits/closes the
+    # handle), and a late failure would otherwise trigger `handleError` and
+    # print "--- Logging error ---" tracebacks even though the record was
+    # already written.
+    class _SafeStreamHandler(logging.StreamHandler):
+        def flush(self) -> None:
+            try:
+                super().flush()
+            except OSError:
+                pass
+
+        def emit(self, record: logging.LogRecord) -> None:
+            try:
+                super().emit(record)
+            except OSError:
+                pass
+
     handlers: list[logging.Handler] = []
     if sys.stderr is not None:
         try:
             sys.stderr.flush()
-            handlers.append(logging.StreamHandler(sys.stderr))
+            handlers.append(_SafeStreamHandler(sys.stderr))
         except OSError:
             pass
 
