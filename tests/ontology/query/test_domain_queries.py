@@ -216,6 +216,59 @@ class TestGetInstancesOfClass:
         )
         assert instances == []
 
+    def test_second_call_uses_cache(self, ontology_manager):
+        """Repeat calls hit the in-process cache, not the SPARQL graph."""
+        dq = ontology_manager.domain_queries
+        dq.clear_caches()  # start clean
+
+        class_uri = str(ontology_manager.DYN.Material)
+        first = dq.get_instances_of_class(class_uri)
+
+        # Cache populated by the first call
+        assert (class_uri, True) in dq._instances_cache
+
+        # Force a sentinel into the cache and verify the second call
+        # returns it verbatim — proves no re-query happened.
+        sentinel = [{"uri": "dyn:sentinel", "name": "sentinel", "label": ""}]
+        dq._instances_cache[(class_uri, True)] = sentinel
+        second = dq.get_instances_of_class(class_uri)
+        assert second is sentinel
+
+    def test_include_subclasses_keyed_separately(self, ontology_manager):
+        """The two branches cache independently — flipping the flag
+        must not return the other branch's result."""
+        dq = ontology_manager.domain_queries
+        dq.clear_caches()
+        class_uri = str(ontology_manager.DYN.Material)
+
+        with_sub = dq.get_instances_of_class(class_uri, include_subclasses=True)
+        without_sub = dq.get_instances_of_class(class_uri, include_subclasses=False)
+
+        # Both keys present, both lists referenced
+        assert (class_uri, True) in dq._instances_cache
+        assert (class_uri, False) in dq._instances_cache
+        assert dq._instances_cache[(class_uri, True)] is with_sub
+        assert dq._instances_cache[(class_uri, False)] is without_sub
+
+    def test_clear_caches_drops_instance_cache(self, ontology_manager):
+        dq = ontology_manager.domain_queries
+        class_uri = str(ontology_manager.DYN.Material)
+        dq.get_instances_of_class(class_uri)
+        assert dq._instances_cache  # at least one entry
+
+        dq.clear_caches()
+        assert dq._instances_cache == {}
+
+    def test_manager_clear_caches_propagates(self, ontology_manager):
+        """OntologyManager.clear_caches() must reach the instance cache."""
+        dq = ontology_manager.domain_queries
+        class_uri = str(ontology_manager.DYN.Material)
+        dq.get_instances_of_class(class_uri)
+        assert dq._instances_cache
+
+        ontology_manager.clear_caches()
+        assert dq._instances_cache == {}
+
 
 # ============================================================================
 # Materials

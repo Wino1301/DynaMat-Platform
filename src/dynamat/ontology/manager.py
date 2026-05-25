@@ -528,11 +528,15 @@ class OntologyManager:
         """
         Clear the metadata cache and the SPARQL executor's query cache.
 
-        Leaves the loaded graph intact — use :meth:`reload_ontology` if
-        the underlying TTL files changed.
+        Also drops :class:`DomainQueries`'s per-class instance cache,
+        which sits one level above the SPARQL executor's query cache
+        (instance results are decoded into ``InstanceResult`` dicts and
+        memoised post-decode).  Leaves the loaded graph intact — use
+        :meth:`reload_ontology` if the underlying TTL files changed.
         """
         self.cache.clear_all_caches()
         self.sparql_executor.clear_cache()
+        self.domain_queries.clear_caches()
         logger.info("All caches cleared")
     
     def get_statistics(self) -> Dict[str, Any]:
