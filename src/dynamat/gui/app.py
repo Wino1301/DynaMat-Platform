@@ -243,9 +243,31 @@ def main() -> int:
     int
         The exit code returned by :meth:`DynaMatApp.run`.
     """
+    # Stream handler is opt-in: on Windows GUI launches the inherited
+    # stderr can be in a state where WriteFile succeeds but flush() raises
+    # OSError(errno 22).  Probe with a flush before wiring it up so the
+    # logging machinery never fires `handleError` during a training run.
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        try:
+            sys.stderr.flush()
+            handlers.append(logging.StreamHandler(sys.stderr))
+        except OSError:
+            pass
+
+    log_dir = Path.home() / ".dynamat"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handlers.append(
+            logging.FileHandler(log_dir / "gui.log", encoding="utf-8")
+        )
+    except OSError:
+        pass
+
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        handlers=handlers,
     )
 
     app = DynaMatApp(sys.argv)
