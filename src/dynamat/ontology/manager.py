@@ -135,6 +135,29 @@ class OntologyManager:
         self.ontology_dir = Path(ontology_dir)
         self.reload_count: int = 0
 
+        # Counter bumped by every writer that produces a TTL under
+        # user_data/ — specimens, mechanical tests, lattice designs,
+        # manufacturing / FEA model bundles.  Mirrors ``reload_count``
+        # but tracks disk state, not ontology state, so the two can
+        # advance independently.  See :meth:`get_instance_index` for the
+        # consumer protocol and :meth:`bump_disk_reload_count` for the
+        # producer side.
+        self.disk_reload_count: int = 0
+
+        # Shared :class:`InstanceQueryBuilder` registry keyed by
+        # ``(resolved_directory, class_uri, file_pattern, recursive)``.
+        # Each entry pairs the builder with its snapshot of
+        # ``disk_reload_count`` taken at last scan; a mismatch on read
+        # triggers a re-scan in place (preserving builder identity).
+        # Cleared by :meth:`reload_ontology` because builders capture
+        # the namespace registry at construction.
+        from .query.instance_query_builder import InstanceQueryBuilder
+        self._InstanceQueryBuilder = InstanceQueryBuilder
+        self._instance_indices: dict[
+            tuple[str, str, str, bool],
+            tuple[InstanceQueryBuilder, int],
+        ] = {}
+
         # Initialize components that don't need the loaded graph yet
         self.loader = OntologyLoader(self.ontology_dir)
         self.cache = MetadataCache()
@@ -516,6 +539,9 @@ class OntologyManager:
         # Clear all caches
         self.cache.clear_all_caches()
         self.sparql_executor.clear_cache()
+        # Drop disk-backed instance indices — builders captured the
+        # pre-reload namespace registry at construction.
+        self._instance_indices.clear()
 
         # Replace the loader's graph and re-parse every TTL file.
         graph = self.loader.reload_ontology()
@@ -538,6 +564,103 @@ class OntologyManager:
         self.sparql_executor.clear_cache()
         self.domain_queries.clear_caches()
         logger.info("All caches cleared")
+
+    # ============================================================================
+    # DISK-BACKED INSTANCE INDICES
+    # ============================================================================
+
+    def bump_disk_reload_count(self) -> None:
+        """
+        Signal that a writer produced or replaced a user_data TTL file.
+
+        Increments :attr:`disk_reload_count`; cached
+        :class:`InstanceQueryBuilder` snapshots in
+        :attr:`_instance_indices` detect the mismatch on next read and
+        re-scan in place.  Call this from every writer whose output is
+        indexed by :meth:`get_instance_index` — currently
+        :class:`InstanceWriter.write_instance` /
+        ``write_multi_instance_file`` / ``update_instance``, the
+        lattice :func:`write_model_bundle`, and
+        :class:`GeometryDesignWriter` save paths.
+
+        Cheap (single int increment); safe to call from any writer
+        regardless of whether anyone is actually reading the index.
+        """
+        self.disk_reload_count += 1
+
+    def get_instance_index(
+        self,
+        directory: Path,
+        class_uri: str,
+        file_pattern: str = "*.ttl",
+        *,
+        recursive: bool = False,
+    ) -> "InstanceQueryBuilder":
+        """
+        Return a shared :class:`InstanceQueryBuilder` for *directory*.
+
+        Registry-style accessor that replaces per-widget
+        ``InstanceQueryBuilder(om)`` + ``builder.scan_and_index(...)``
+        boilerplate.  Cache key is
+        ``(resolved_directory, class_uri, file_pattern, recursive)``;
+        first call for a key constructs the builder and scans, later
+        calls return the same builder.  When :attr:`disk_reload_count`
+        has advanced since the last scan (a writer bumped it), the
+        builder is re-scanned in place before return so the index
+        graph stays current without breaking widgets that hold the
+        builder reference.
+
+        Parameters
+        ----------
+        directory : pathlib.Path
+            Directory to scan.  Missing directories are tolerated — the
+            builder is registered with an empty index and the caller
+            sees zero instances on lookup.
+        class_uri : str
+            Full class URI to filter on, forwarded to
+            :meth:`InstanceQueryBuilder.scan_and_index`.
+        file_pattern : str, optional
+            Glob for TTL files.  Defaults to ``"*.ttl"``.
+        recursive : bool, optional
+            Forwarded to :meth:`InstanceQueryBuilder.scan_and_index`.
+            Defaults to ``False``.
+
+        Returns
+        -------
+        InstanceQueryBuilder
+            Shared builder for the requested key.  Multiple callers
+            that request the same key receive the same instance.
+        """
+        key = (
+            str(Path(directory).resolve()),
+            class_uri,
+            file_pattern,
+            recursive,
+        )
+        entry = self._instance_indices.get(key)
+
+        if entry is not None:
+            builder, snapshot = entry
+            if snapshot == self.disk_reload_count:
+                return builder
+            # Stale — re-scan in place.  The builder's index_graph is
+            # not cleared before rescanning, mirroring the long-standing
+            # behaviour of pre-Layer-2 callers that called
+            # ``scan_and_index`` again on the same builder after a save.
+            if Path(directory).exists():
+                builder.scan_and_index(
+                    directory, class_uri, file_pattern, recursive=recursive,
+                )
+            self._instance_indices[key] = (builder, self.disk_reload_count)
+            return builder
+
+        builder = self._InstanceQueryBuilder(self)
+        if Path(directory).exists():
+            builder.scan_and_index(
+                directory, class_uri, file_pattern, recursive=recursive,
+            )
+        self._instance_indices[key] = (builder, self.disk_reload_count)
+        return builder
     
     def get_statistics(self) -> Dict[str, Any]:
         """

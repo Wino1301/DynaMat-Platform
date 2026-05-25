@@ -398,6 +398,7 @@ def _write_model_bundle(
     output_ttl_path = Path(output_ttl_path)
     output_ttl_path.parent.mkdir(parents=True, exist_ok=True)
     rdf_core.save_graph(graph, output_ttl_path)
+    ontology_manager.bump_disk_reload_count()
     logger.info("Wrote model bundle to %s", output_ttl_path)
     return output_ttl_path
 

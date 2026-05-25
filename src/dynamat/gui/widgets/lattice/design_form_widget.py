@@ -137,11 +137,11 @@ class _DesignSubForm(QWidget):
         # widget.
         self._loaded_design_uri: str | None = None
 
-        # Per-sub-form index over user_data/lattice_designs/. Scanned
-        # lazily on the first Load Existing click so cold app startup
-        # doesn't pay the parse cost.
-        self.instance_query_builder = InstanceQueryBuilder(ontology_manager)
-        self._index_built = False
+        # Shared index over user_data/lattice_designs/ — fetched lazily
+        # from the OntologyManager registry on the first Load Existing
+        # click so cold app startup doesn't pay the parse cost.  The
+        # registry handles re-scan after writer-side bumps.
+        self.instance_query_builder: InstanceQueryBuilder | None = None
 
         self._build_ui()
 
@@ -219,19 +219,22 @@ class _DesignSubForm(QWidget):
         return self._loaded_design_uri
 
     def _ensure_index(self) -> int:
-        """Build the design index lazily; returns the number of indexed designs."""
-        if self._index_built:
-            return 0
+        """
+        Fetch the shared design index lazily.
+
+        Delegates to :meth:`OntologyManager.get_instance_index`, which
+        caches the builder across activities and re-scans on
+        ``disk_reload_count`` bumps from the lattice writers.  Returns
+        the indexed-instance count for the design class, or ``0`` when
+        the directory does not exist or the call raises.
+        """
         designs_dir = app_config.USER_DATA_DIR / "lattice_designs"
-        if not designs_dir.exists():
-            self._index_built = True
-            return 0
         try:
-            count = self.instance_query_builder.scan_and_index(
+            self.instance_query_builder = self.ontology_manager.get_instance_index(
                 designs_dir, self.class_uri, "*.ttl",
             )
-            self._index_built = True
-            return count
+            stats = self.instance_query_builder.indexed_classes.get(self.class_uri)
+            return stats["count"] if stats else 0
         except Exception as exc:
             logger.warning(
                 "Could not build design index for %s: %s", self.class_uri, exc,
@@ -317,8 +320,17 @@ class _DesignSubForm(QWidget):
         return True
 
     def refresh_index(self) -> None:
-        """Force a rescan of the designs folder on the next Load Existing."""
-        self._index_built = False
+        """
+        Force a rescan of the designs folder on the next Load Existing.
+
+        Bumps :attr:`OntologyManager.disk_reload_count` so every shared
+        :class:`InstanceQueryBuilder` cache entry — not just this
+        sub-form's — invalidates on the next read.  Used for the
+        manual-refresh path; writer-side saves bump the counter
+        themselves, so callers don't need to invoke this after a normal
+        save flow.
+        """
+        self.ontology_manager.bump_disk_reload_count()
 
 
 class LatticeDesignFormWidget(QWidget):

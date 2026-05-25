@@ -99,3 +99,123 @@ class TestGetStatistics:
         ontology_data = stats["content"]["ontology_data"]
         assert "total_triples" in ontology_data
         assert ontology_data["total_triples"] > 0
+
+
+# ============================================================================
+# Disk-backed InstanceQueryBuilder registry (Layer 2 of the instance cache)
+# ============================================================================
+
+class TestInstanceIndexRegistry:
+    """OntologyManager.get_instance_index returns a shared
+    InstanceQueryBuilder per (directory, class_uri, file_pattern,
+    recursive) key, with invalidation driven by disk_reload_count
+    bumps from writers."""
+
+    def test_disk_reload_count_starts_at_zero(self, ontology_manager):
+        assert ontology_manager.disk_reload_count == 0
+
+    def test_bump_disk_reload_count_increments(self, ontology_manager):
+        before = ontology_manager.disk_reload_count
+        ontology_manager.bump_disk_reload_count()
+        assert ontology_manager.disk_reload_count == before + 1
+
+    def test_get_instance_index_returns_shared_builder(
+        self, ontology_manager, tmp_path,
+    ):
+        """Same key → same builder instance across calls."""
+        first = ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+        second = ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+        assert first is second
+
+    def test_different_class_uris_get_distinct_builders(
+        self, ontology_manager, tmp_path,
+    ):
+        s = ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+        m = ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#MechanicalTest",
+            "*_test.ttl",
+        )
+        assert s is not m
+
+    def test_different_recursive_flag_keyed_separately(
+        self, ontology_manager, tmp_path,
+    ):
+        flat = ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*.ttl", recursive=False,
+        )
+        deep = ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*.ttl", recursive=True,
+        )
+        assert flat is not deep
+
+    def test_bump_triggers_rescan_on_next_get(
+        self, ontology_manager, tmp_path, monkeypatch,
+    ):
+        """Stale snapshot → builder.scan_and_index runs again before return."""
+        builder = ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+
+        scan_calls: list = []
+        original = builder.scan_and_index
+
+        def _spy(directory, class_uri, file_pattern="*.ttl", recursive=False):
+            scan_calls.append((directory, class_uri, file_pattern, recursive))
+            return original(directory, class_uri, file_pattern, recursive=recursive)
+
+        monkeypatch.setattr(builder, "scan_and_index", _spy)
+
+        # No bump → no rescan
+        ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+        assert scan_calls == []
+
+        # Bump → rescan on next read
+        ontology_manager.bump_disk_reload_count()
+        ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+        assert len(scan_calls) == 1
+
+    def test_missing_directory_returns_empty_builder(
+        self, ontology_manager, tmp_path,
+    ):
+        """A non-existent directory is tolerated; the builder is registered
+        with an empty index."""
+        missing = tmp_path / "no_such_dir"
+        assert not missing.exists()
+
+        builder = ontology_manager.get_instance_index(
+            missing, "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+        # Builder exists; nothing was indexed (no scan attempted).
+        assert builder is not None
+        assert "https://dynamat.utep.edu/ontology#Specimen" not in builder.indexed_classes
+
+    def test_reload_ontology_clears_index_registry(
+        self, ontology_manager, tmp_path,
+    ):
+        ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+        assert ontology_manager._instance_indices
+
+        ontology_manager.reload_ontology()
+        assert ontology_manager._instance_indices == {}

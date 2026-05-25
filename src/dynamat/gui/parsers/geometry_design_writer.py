@@ -387,6 +387,7 @@ class GeometryDesignWriter:
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / f"{name}.ttl"
         rdf_core.save_graph(graph, output_path)
+        self.ontology.bump_disk_reload_count()
         logger.info("Wrote LatticeDesign to %s", output_path)
         return output_path
 
@@ -442,6 +443,7 @@ class GeometryDesignWriter:
         output_dir.mkdir(parents=True, exist_ok=True)
         output_path = output_dir / f"{name}.ttl"
         rdf_core.save_graph(graph, output_path)
+        self.ontology.bump_disk_reload_count()
         logger.info("Wrote MonolithicDesign to %s", output_path)
         return output_path
 

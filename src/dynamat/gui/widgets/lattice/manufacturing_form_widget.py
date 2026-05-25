@@ -110,6 +110,7 @@ from ....lattice_generation import ExportConfig, LatticeConfig
 from ....lattice_generation.monolithic import MonolithicConfig
 from ....ontology import OntologyManager
 from ....ontology.core.namespace_manager import NamespaceManager
+from ....ontology.query import InstanceQueryBuilder
 from ...builders import OntologyFormBuilder
 from ...parsers import GenerationResult, ManufacturingModelWriter
 from ...parsers.lattice_writer_helpers import (
@@ -120,6 +121,7 @@ from ...parsers.lattice_writer_helpers import (
     shape_uri_to_pipeline,
     uri_to_code_name,
 )
+from ..base.entity_selector import EntitySelectorConfig, EntitySelectorDialog
 from .generation_worker import GenerationWorker
 
 logger = logging.getLogger(__name__)
@@ -557,6 +559,15 @@ class _ManufacturingSubForm(QWidget):
         self._temp_dir: Path | None = None
         self._current_op: str | None = None  # "generate" | "save"
 
+        # Load-existing state — shared index over
+        # batches/*/*_ModelGen_NNN/*.ttl for this sub-form's instance
+        # class.  Fetched from the OntologyManager registry on first
+        # Load click; rescans automatically when the model writer bumps
+        # ``disk_reload_count``.
+        self.instance_query_builder: InstanceQueryBuilder | None = None
+        self._loaded_model_uri: str | None = None
+        self._loaded_bundle_path: Path | None = None
+
         self._build_ui()
         self._populate_design_combo()
         self._populate_batch_combo()
@@ -858,6 +869,230 @@ class _ManufacturingSubForm(QWidget):
         """Refresh design + batch combos. Call on activity re-entry."""
         self._populate_design_combo()
         self._populate_batch_combo()
+        # Force a rescan of saved bundles on next Load Existing —
+        # external file drops, manual cleanup, etc.  Writers bump on
+        # save themselves so this is only the manual-refresh path.
+        self.ontology_manager.bump_disk_reload_count()
+
+    # ------------------------------------------------------------------
+    # Load existing — saved-bundle round-trip
+    # ------------------------------------------------------------------
+
+    def _ensure_models_index(self) -> int:
+        """
+        Fetch the shared saved-Model index lazily.
+
+        Delegates to :meth:`OntologyManager.get_instance_index` with
+        ``recursive=True`` so the
+        ``{BatchID}/{BatchID}_ModelGen_{NNN}/{BatchID}_ModelGen_{NNN}.ttl``
+        bundle layout is walked.  Filters by this sub-form's instance
+        class so the Lattice tab only sees Lattice models (and vice
+        versa).  Returns the indexed-instance count for this class, or
+        ``0`` when the directory does not exist or the call raises.
+        """
+        batches_dir = app_config.USER_DATA_DIR / "batches"
+        try:
+            self.instance_query_builder = self.ontology_manager.get_instance_index(
+                batches_dir, self.instance_class_uri, "*.ttl",
+                recursive=True,
+            )
+            stats = self.instance_query_builder.indexed_classes.get(
+                self.instance_class_uri,
+            )
+            return stats["count"] if stats else 0
+        except Exception as exc:
+            logger.warning(
+                "Could not build model index for %s: %s",
+                self.instance_class_uri, exc,
+            )
+            return 0
+
+    def load_existing(self) -> bool:
+        """Open the selector and load a saved manufacturing-Model bundle.
+
+        Populates the form fields via ``set_form_data``, syncs the
+        Structure Metadata combos (design + batch), and re-renders the
+        voxel preview from the saved NPZ artefact. The Save button stays
+        disabled until the next Run because we don't keep a
+        ``GenerationResult`` from disk — Load Existing is read-only
+        round-trip, not a resumable session.
+
+        Returns
+        -------
+        bool
+            ``True`` when a model was loaded; ``False`` on cancel /
+            empty index / load failure.
+        """
+        self._ensure_models_index()
+
+        try:
+            selector_config = EntitySelectorConfig.from_ontology(
+                class_uri=self.instance_class_uri,
+                ontology_manager=self.ontology_manager,
+                show_details_panel=True,
+            )
+        except Exception as exc:
+            logger.error("Could not build selector config: %s", exc, exc_info=True)
+            QMessageBox.warning(
+                self, "Load Failed",
+                f"Could not configure the model selector: {exc}",
+            )
+            return False
+
+        data = EntitySelectorDialog.select_entity(
+            config=selector_config,
+            query_builder=self.instance_query_builder,
+            ontology_manager=self.ontology_manager,
+            title=f"Load Existing {self.instance_class_uri.rsplit('#', 1)[-1]}",
+            parent=self,
+        )
+        if not data:
+            return False
+
+        model_uri = data.get("uri")
+        if not model_uri:
+            logger.warning("Selector returned data without a uri: %r", data)
+            return False
+
+        bundle_path = self.instance_query_builder.get_instance_file_path(
+            str(model_uri)
+        )
+        if bundle_path is None:
+            QMessageBox.warning(
+                self, "Load Failed",
+                f"Could not resolve bundle file path for {model_uri}.",
+            )
+            return False
+        bundle_path = Path(bundle_path)
+
+        if self.form_widget is not None:
+            self.form_builder.clear_form(self.form_widget)
+            try:
+                self.form_builder.set_form_data(self.form_widget, data)
+            except Exception as exc:
+                logger.error(
+                    "Failed to populate form for %s: %s",
+                    model_uri, exc, exc_info=True,
+                )
+                QMessageBox.warning(
+                    self, "Partial Load",
+                    f"Loaded {model_uri} but some fields could not be "
+                    f"populated:\n\n{exc}",
+                )
+
+        self._sync_design_combo_from_model(data)
+        self._sync_batch_combo_from_bundle(bundle_path)
+        self._render_preview_from_bundle(bundle_path)
+
+        self._loaded_model_uri = str(model_uri)
+        self._loaded_bundle_path = bundle_path
+
+        # Save button is for staged Runs only — loading a saved bundle
+        # is read-only round-trip. User must Run again to enable Save.
+        if self.save_btn is not None:
+            self.save_btn.setEnabled(False)
+        if self.status_label is not None:
+            self.status_label.setText(
+                f"Loaded model: {NamespaceManager.extract_local_name(str(model_uri))}"
+            )
+        return True
+
+    def _sync_design_combo_from_model(self, model_data: dict[str, Any]) -> None:
+        """Set the design combo to match the loaded model's ``dyn:usedDesign``."""
+        if self.design_combo is None:
+            return
+        design_uri = model_data.get(f"{_DYN_NS}usedDesign")
+        if not design_uri:
+            return
+        design_uri = str(design_uri)
+        # Combo data slots hold the design URI strings.
+        for i in range(self.design_combo.count()):
+            if self.design_combo.itemData(i) == design_uri:
+                self.design_combo.setCurrentIndex(i)
+                return
+        logger.debug(
+            "Loaded model references design %s, not in current scan",
+            design_uri,
+        )
+
+    def _sync_batch_combo_from_bundle(self, bundle_path: Path) -> None:
+        """Resolve the batch from the bundle's Activity + set the combo.
+
+        Reads ``prov:wasInformedBy`` off the
+        :class:`dyn:ModelGenerationActivity` in the bundle TTL.  Falls
+        back to deriving the batch URI from the grandparent folder name
+        when the triple is missing (e.g. a bundle generated before the
+        prov:wasInformedBy contract was introduced).
+        """
+        if self.batch_combo is None:
+            return
+        batch_uri: str | None = None
+        try:
+            from rdflib import Graph, URIRef
+            from rdflib.namespace import RDF, PROV
+            graph = Graph()
+            graph.parse(bundle_path, format="turtle")
+            activity_cls = URIRef(f"{_DYN_NS}ModelGenerationActivity")
+            for activity in graph.subjects(RDF.type, activity_cls):
+                for batch in graph.objects(activity, PROV.wasInformedBy):
+                    batch_uri = str(batch)
+                    break
+                if batch_uri:
+                    break
+        except Exception as exc:
+            logger.debug(
+                "Failed to read prov:wasInformedBy from %s: %s",
+                bundle_path, exc,
+            )
+
+        if not batch_uri:
+            # Fall back to folder-derived batch URI.
+            try:
+                batch_id = bundle_path.parent.parent.name
+                batch_uri = f"{_DYN_NS}{batch_id}"
+            except Exception:
+                return
+
+        for i in range(self.batch_combo.count()):
+            if self.batch_combo.itemData(i) == batch_uri:
+                self.batch_combo.setCurrentIndex(i)
+                return
+        logger.debug(
+            "Loaded bundle references batch %s, not in current scan",
+            batch_uri,
+        )
+
+    def _render_preview_from_bundle(self, bundle_path: Path) -> None:
+        """Re-render the voxel preview tabs from the bundle's NPZ artifact.
+
+        Finds the ``.npz`` file in the same folder as *bundle_path*
+        (the activity folder owns every artifact via
+        ``dyn:hasAnalysisFile`` + folder-relative ``dyn:hasFilePath``)
+        and delegates to :meth:`_VoxelPreviewPanel.update_from_npz`.
+        Also reseeds the TTL Preview tab with the bundle's contents so
+        the user can inspect what they just loaded.
+        """
+        if self.preview_panel is None:
+            return
+        activity_folder = bundle_path.parent
+        npz_candidates = list(activity_folder.glob("*.npz"))
+        if npz_candidates:
+            try:
+                self.preview_panel.update_from_npz(npz_candidates[0])
+            except Exception as exc:
+                logger.warning(
+                    "Failed to render preview from %s: %s",
+                    npz_candidates[0], exc,
+                )
+        else:
+            logger.debug("No NPZ artifact in %s", activity_folder)
+
+        # Seed the TTL preview tab with what we just loaded.
+        try:
+            ttl_text = bundle_path.read_text(encoding="utf-8")
+            self.preview_panel.set_ttl_preview(ttl_text)
+        except Exception as exc:
+            logger.debug("Failed to seed TTL preview: %s", exc)
 
     # ------------------------------------------------------------------
     # Run handler
@@ -1279,6 +1514,20 @@ class ManufacturingFormWidget(QWidget):
 
         toolbar = QToolBar()
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+
+        load_action = QAction("Load Existing", self)
+        load_action.setShortcut("Ctrl+O")
+        load_action.setToolTip(
+            "Load a previously saved manufacturing-Model bundle. "
+            "Repopulates the form + Structure Metadata combos and "
+            "re-renders the preview from the saved NPZ. Read-only round-trip — "
+            "Save stays disabled until you Run again."
+        )
+        load_action.triggered.connect(self._on_load_existing)
+        toolbar.addAction(load_action)
+
+        toolbar.addSeparator()
+
         refresh_action = QAction("Refresh Designs / Batches", self)
         refresh_action.setShortcut("F5")
         refresh_action.triggered.connect(self._refresh_active)
@@ -1315,3 +1564,16 @@ class ManufacturingFormWidget(QWidget):
         sub = self.lattice_form if self.tabs.currentIndex() == 0 else self.monolithic_form
         if sub is not None:
             sub.refresh()
+
+    def _on_load_existing(self) -> None:
+        """Delegate to the active sub-form's :meth:`_ManufacturingSubForm.load_existing`."""
+        if self.tabs is None:
+            return
+        sub = self.lattice_form if self.tabs.currentIndex() == 0 else self.monolithic_form
+        if sub is None:
+            return
+        try:
+            sub.load_existing()
+        except Exception as exc:
+            self.logger.error("Load Existing failed: %s", exc, exc_info=True)
+            QMessageBox.critical(self, "Load Failed", str(exc))

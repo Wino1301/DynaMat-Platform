@@ -267,6 +267,7 @@ class InstanceWriter:
             output_path = Path(output_path)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             rdf_core.save_graph(graph, output_path)
+            self.ontology.bump_disk_reload_count()
 
             logger.info(f"Instance {instance_id} written to {output_path}")
             return str(output_path), validation_result
@@ -315,6 +316,7 @@ class InstanceWriter:
             output_path = Path(output_path)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             rdf_core.save_graph(graph, output_path)
+            self.ontology.bump_disk_reload_count()
 
             logger.info(
                 f"Batch of {len(instances)} instances written to {output_path}"
@@ -395,6 +397,7 @@ class InstanceWriter:
                 return None, validation_result
 
             rdf_core.save_graph(graph, ttl_file)
+            self.ontology.bump_disk_reload_count()
 
             logger.info(f"Instance {instance_uri} updated in {ttl_file}")
             return str(ttl_file), validation_result

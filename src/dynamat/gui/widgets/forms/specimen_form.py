@@ -166,22 +166,23 @@ class SpecimenFormWidget(QWidget):
         self.form_builder = OntologyFormBuilder(ontology_manager)
         self._enable_dependencies()
 
-        # Initialize instance query builder for loading existing specimens
-        self.instance_query_builder = InstanceQueryBuilder(ontology_manager)
+        # Shared specimen index — sourced from the OntologyManager
+        # registry so every activity (this form, the SHPB wizard's
+        # specimen-selection page, etc.) consumes the same builder.
+        # The first call scans; subsequent calls reuse the index until
+        # a writer bumps ``om.disk_reload_count``.
+        if not config.SPECIMENS_DIR.exists():
+            self.logger.warning("Specimens directory not found, creating it")
+            config.SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
         try:
-            # Build index of existing specimens
-            if config.SPECIMENS_DIR.exists():
-                indexed_count = self.instance_query_builder.scan_and_index(
-                    config.SPECIMENS_DIR,
-                    "https://dynamat.utep.edu/ontology#Specimen",
-                    "*_specimen.ttl"
-                )
-                self.logger.info(f"Indexed {indexed_count} existing specimens")
-            else:
-                self.logger.warning("Specimens directory not found, creating it")
-                config.SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
+            self.instance_query_builder = ontology_manager.get_instance_index(
+                config.SPECIMENS_DIR,
+                "https://dynamat.utep.edu/ontology#Specimen",
+                "*_specimen.ttl",
+            )
         except Exception as e:
             self.logger.warning(f"Could not build specimen index: {e}")
+            self.instance_query_builder = InstanceQueryBuilder(ontology_manager)
 
         # Form state
         self.current_specimen_uri = None
@@ -763,15 +764,17 @@ class SpecimenFormWidget(QWidget):
 
             self.logger.info(f"Specimen {specimen_id} saved successfully to {saved_path}")
 
-            # Refresh the specimen index to include the newly saved specimen
+            # InstanceWriter.write_instance bumps om.disk_reload_count
+            # on save, so the next call to om.get_instance_index(...)
+            # — here and in every sibling widget — re-scans lazily.
+            # Re-fetching binds the builder to the freshly-rescanned
+            # cache entry without a second explicit scan_and_index.
             try:
-                if config.SPECIMENS_DIR.exists():
-                    self.instance_query_builder.scan_and_index(
-                        config.SPECIMENS_DIR,
-                        "https://dynamat.utep.edu/ontology#Specimen",
-                        "*_specimen.ttl"
-                    )
-                    self.logger.debug("Specimen index refreshed after save")
+                self.instance_query_builder = self.ontology_manager.get_instance_index(
+                    config.SPECIMENS_DIR,
+                    "https://dynamat.utep.edu/ontology#Specimen",
+                    "*_specimen.ttl",
+                )
             except Exception as e:
                 self.logger.warning(f"Could not refresh specimen index: {e}")
 

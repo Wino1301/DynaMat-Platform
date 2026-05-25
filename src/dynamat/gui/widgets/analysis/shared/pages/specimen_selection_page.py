@@ -325,20 +325,29 @@ class SpecimenSelectionPageBase(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _initialize_query_builder(self) -> None:
-        """Index the specimens directory into a fresh query builder."""
+        """
+        Bind to the shared specimen index from the OntologyManager.
+
+        Replaces the per-page ``InstanceQueryBuilder(om)`` +
+        ``scan_and_index`` boilerplate.  The registry-side cache means
+        a specimen saved in :class:`SpecimenFormWidget` is visible here
+        on the next page-enter without an explicit refresh — the
+        :class:`InstanceWriter` bumped ``disk_reload_count``, which
+        triggers a re-scan on the next read.
+        """
         try:
-            self.query_builder = InstanceQueryBuilder(self.ontology_manager)
-
-            if config.SPECIMENS_DIR.exists():
-                indexed = self.query_builder.scan_and_index(
-                    config.SPECIMENS_DIR,
-                    f"{self._dyn_ns}Specimen",
-                    "*_specimen.ttl",
-                )
-                self.logger.info(f"Indexed {indexed} specimens")
-            else:
+            if not config.SPECIMENS_DIR.exists():
                 self.logger.warning("Specimens directory not found")
-
+            self.query_builder = self.ontology_manager.get_instance_index(
+                config.SPECIMENS_DIR,
+                f"{self._dyn_ns}Specimen",
+                "*_specimen.ttl",
+            )
+            stats = self.query_builder.indexed_classes.get(
+                f"{self._dyn_ns}Specimen",
+            )
+            count = stats["count"] if stats else 0
+            self.logger.info(f"Bound to specimen index ({count} indexed)")
         except Exception as e:
             self.logger.error(f"Failed to initialize query builder: {e}")
             self.set_status(f"Error: {e}", is_error=True)
