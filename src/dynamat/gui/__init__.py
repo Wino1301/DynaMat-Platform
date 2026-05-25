@@ -32,10 +32,8 @@ from .builders import LayoutManager, LayoutStyle, OntologyFormBuilder
 from .core import FormDataHandler, FormField, FormManager, WidgetFactory
 from .dependencies import CalculationEngine, DependencyManager
 from .widgets import (
-    ActionPanelWidget,
     QuantityValueWidget,
     SpecimenFormWidget,
-    TerminalWidget,
 )
 
 from . import builders, core, dependencies, widgets
@@ -63,8 +61,6 @@ __all__ = [
     # Widgets
     'SpecimenFormWidget',
     'QuantityValueWidget',
-    'TerminalWidget',
-    'ActionPanelWidget',
 
     # Submodules
     'core',

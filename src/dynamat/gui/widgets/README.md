@@ -9,13 +9,12 @@ This package is the entire user-facing surface of the desktop application. It co
 ## Ontology Terms Used
 
 Classes:
-- `dyn:User` — populates the current-user combo in `ActionPanelWidget`
-- `dyn:Specimen` — emitted on the `new_instance` signal when the user clicks "New Specimen"
+- `dyn:User` — populates the current-user combo in the main-window top toolbar
 - `skos:Concept` — queried by `AssessmentGateWidget` for fitness / diagnostic labels
 - `dqv:Metric` — queried by `MetricGateWidget` for threshold-based gates
 
 Properties:
-- `dyn:hasCreatedBy` / `dyn:hasModifiedBy` — set from the user URI surfaced by `ActionPanelWidget.get_selected_user`
+- `dyn:hasCreatedBy` / `dyn:hasModifiedBy` — set from the user URI surfaced by `MainWindow.get_current_user`
 - `gui:hasFormGroup` / `gui:hasGroupOrder` — control grouping and ordering in `MetricGateWidget`
 - `dqv:expectedDataType` — selects integer vs float threshold widget in `MetricGateWidget`
 
@@ -25,8 +24,6 @@ Vocabulary:
 ## Public API
 
 Chrome (root level):
-- `ActionPanelWidget` — left-side panel: logo, current-user selector, quick actions, recent files
-- `TerminalWidget` — right-side panel: live colour-coded message terminal
 - `ValidationResultsDialog` — modal SHACL save-time outcome dialog
 
 Quality-gate editors (re-exported from `analysis.shared.gates`):
@@ -54,34 +51,19 @@ Submodules:
 
 ```python
 from dynamat.ontology import OntologyManager
-from dynamat.gui.widgets import (
-    ActionPanelWidget, TerminalWidget,
-    SpecimenFormWidget, ValidationResultsDialog,
-)
-from PyQt6.QtWidgets import QApplication, QMainWindow
+from dynamat.gui.widgets import SpecimenFormWidget, ValidationResultsDialog
+from PyQt6.QtWidgets import QApplication
 
 app = QApplication([])
 om = OntologyManager()
 
-window = QMainWindow()
-action_panel = ActionPanelWidget(om)
-terminal = TerminalWidget()
-
-# Wire current-user changes through to a downstream form
-def on_user(uri: str) -> None:
-    # uri is the dyn:User instance the user just selected
-    terminal.add_message(f"current user → {uri}", level="info")
-
-action_panel.user_changed.connect(on_user)
-
-# When a new specimen is requested, open the ontology-driven form
-def on_new_instance(class_uri: str) -> None:
-    # class_uri is, e.g., "https://dynamat.utep.edu/ontology#Specimen"
-    form = SpecimenFormWidget(om)
-    form.show()
-
-action_panel.new_instance.connect(on_new_instance)
+form = SpecimenFormWidget(om)
+form.show()
 ```
+
+The current-user combo lives on the main-window top toolbar; widgets that
+need the active `dyn:User` URI call `main_window.get_current_user()` from
+their `main_window` reference rather than wiring to a chrome-level signal.
 
 ## Dependencies
 

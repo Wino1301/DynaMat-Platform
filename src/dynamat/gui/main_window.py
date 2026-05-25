@@ -3,18 +3,18 @@ Top-level :class:`QMainWindow` for the DynaMat desktop application.
 
 Role
 ----
-Hosts the ribbon bar, activity selector, left-side action panel /
-terminal split, and the central activity content frame. Each activity
-(specimen form, individual manager, SHPB wizard, calibration wizard,
-visualisation placeholder) is constructed lazily and cached by id so
-re-selecting an activity preserves in-progress state. The window owns
-the singleton :class:`OntologyManager` and forwards it to every
-activity widget.
+Hosts a single top toolbar that combines the ``dyn:User`` selector with
+the activity buttons, and a central activity content frame. Each
+activity (specimen form, individual manager, lattice designs / manufacturing,
+SHPB wizard, calibration wizard, visualisation placeholder) is constructed
+lazily and cached by id so re-selecting an activity preserves in-progress
+state. The window owns the singleton :class:`OntologyManager` and forwards
+it to every activity widget.
 
 Ontology Terms
 --------------
-- ``dyn:Specimen`` — target class for the new-instance shortcut wired
-  to the action panel
+- ``dyn:User`` — class queried for the top-bar user selector
+- ``dyn:Specimen`` — target class for the initial activity
 
 Related Modules
 ---------------
@@ -37,41 +37,36 @@ from PyQt6.QtGui import QAction, QActionGroup, QFont
 from PyQt6.QtWidgets import (
     QComboBox,
     QFrame,
-    QHBoxLayout,
     QLabel,
     QMainWindow,
-    QSplitter,
     QToolBar,
     QVBoxLayout,
     QWidget,
 )
 
 from ..ontology import OntologyManager
-from .widgets.action_panel import ActionPanelWidget
+from ..ontology.core.namespace_manager import NamespaceManager
 from .widgets.analysis.shpb import SHPBAnalysisWizard
 from .widgets.forms.individual_manager import IndividualManagerWidget
 from .widgets.forms.specimen_form import SpecimenFormWidget
 from .widgets.lattice import LatticeDesignFormWidget, ManufacturingFormWidget
-from .widgets.terminal_widget import TerminalWidget
 
 logger = logging.getLogger(__name__)
 
-# Canonical URI for the new-specimen shortcut emitted by the action panel.
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
-_SPECIMEN_CLASS_URI = f"{_DYN_NS}Specimen"
+_USER_CLASS_URI = f"{_DYN_NS}User"
 
 
 class MainWindow(QMainWindow):
     """
     Main application window for the DynaMat platform.
 
-    Lays out a Qt main window with five elements: a menu bar, a
-    ribbon toolbar with configuration / view dropdowns, an activity
-    toolbar (one button per activity), a horizontal splitter dividing
-    the action-panel + terminal column from the central content
-    frame, and a status bar. Activities are constructed on first
-    selection and cached in :attr:`activity_widgets` so reselecting an
-    activity restores its state.
+    Lays out a Qt main window with four elements: a menu bar, a single
+    top toolbar combining the ``dyn:User`` selector with one button per
+    activity, the central activity content frame, and a status bar.
+    Activities are constructed on first selection and cached in
+    :attr:`activity_widgets` so reselecting an activity restores its
+    state.
 
     Parameters
     ----------
@@ -114,7 +109,6 @@ class MainWindow(QMainWindow):
         
         # Create interface
         self._create_menu_bar()
-        self._create_ribbon_bar()
         self._create_activity_bar()
         self._create_central_widget()
         self._create_status_bar()
@@ -176,139 +170,125 @@ class MainWindow(QMainWindow):
         help_menu.addAction("&About")
         help_menu.addAction("&Documentation")
     
-    def _create_ribbon_bar(self) -> None:
-        """Build the ribbon toolbar with configuration / view dropdowns."""
-        self.ribbon_toolbar = QToolBar("Ribbon")
-        self.ribbon_toolbar.setMovable(False)
-        self.ribbon_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        
-        # Configuration dropdown
-        config_combo = QComboBox()
-        config_combo.addItems(["Default Configuration", "SHPB Setup", "Quasi-Static Setup"])
-        config_combo.setMinimumWidth(150)
-        self.ribbon_toolbar.addWidget(QLabel("Configuration:"))
-        self.ribbon_toolbar.addWidget(config_combo)
-        
-        self.ribbon_toolbar.addSeparator()
-        
-        # View dropdown
-        view_combo = QComboBox()
-        view_combo.addItems(["Standard View", "Compact View", "Expert View"])
-        view_combo.setMinimumWidth(120)
-        self.ribbon_toolbar.addWidget(QLabel("View:"))
-        self.ribbon_toolbar.addWidget(view_combo)
-        
-        self.ribbon_toolbar.addSeparator()
-        
-        # Database connection status
-        db_status = QLabel("Database: Connected")
-        db_status.setStyleSheet("color: green; font-weight: bold;")
-        self.ribbon_toolbar.addWidget(db_status)
-        
-        self.addToolBar(self.ribbon_toolbar)
-    
     def _create_activity_bar(self) -> None:
-        """Build the activity-selection toolbar (one button per activity)."""
+        """
+        Build the single top toolbar: user selector + activity buttons.
+
+        The ``dyn:User`` combo lives on the left so its selection — used
+        by every save-side widget via :meth:`get_current_user` — is
+        always visible.  Activity buttons follow as an exclusive action
+        group; the specimen activity is checked by default to match the
+        eager-init in :meth:`__init__`.
+        """
         self.activity_toolbar = QToolBar("Activities")
         self.activity_toolbar.setMovable(False)
-        self.activity_toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        
-        # Activity action group for exclusive selection
+        self.activity_toolbar.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextOnly
+        )
+
+        # ----- User selector (left-aligned) -----
+        self.activity_toolbar.addWidget(QLabel("User:"))
+        self.user_selector = self._build_user_combo()
+        self.activity_toolbar.addWidget(self.user_selector)
+        self.activity_toolbar.addSeparator()
+
+        # ----- Activity buttons -----
         self.activity_group = QActionGroup(self)
-        
-        # Activity buttons
         activities = [
-            ("specimen", "Specimen", "Manage specimen metadata and properties"),
             ("individual", "Individual Manager", "Create and manage class individuals (Users, Materials, etc.)"),
+            ("specimen", "Specimen", "Manage specimen metadata and properties"),
             ("lattice_designs", "Lattice Designs", "Create and manage LatticeDesign / MonolithicDesign instances"),
             ("lattice_manufacturing", "Lattice Manufacturing", "Run manufacturing pipeline for a chosen design + batch"),
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
             ("calibration", "Calibration", "JC-PINN constitutive model calibration"),
-            ("visualize", "Visualize", "View and analyze test data")
+            ("visualize", "Visualize", "View and analyze test data"),
         ]
-        
+
         for activity_id, name, tooltip in activities:
             action = QAction(name, self)
             action.setCheckable(True)
             action.setToolTip(tooltip)
             action.setData(activity_id)
-            action.triggered.connect(lambda checked, aid=activity_id: self._switch_activity(aid))
-            
+            action.triggered.connect(
+                lambda checked, aid=activity_id: self._switch_activity(aid)
+            )
+
             self.activity_group.addAction(action)
             self.activity_toolbar.addAction(action)
-            
+
             if activity_id == "specimen":
                 action.setChecked(True)
-        
+
         self.addToolBar(self.activity_toolbar)
+
+    def _build_user_combo(self) -> QComboBox:
+        """
+        Build the ``dyn:User`` combo embedded in the activity toolbar.
+
+        Queries ``dyn:User`` individuals via
+        ``domain_queries.get_instances_of_class``; the first entry is
+        always a "Select User..." placeholder so :meth:`get_current_user`
+        can distinguish "no user picked" from a real selection.
+        """
+        combo = QComboBox()
+        combo.setMinimumWidth(180)
+        combo.setToolTip("Select the current user for metadata tracking")
+        combo.addItem("Select User...")
+
+        try:
+            users = self.ontology_manager.domain_queries.get_instances_of_class(
+                _USER_CLASS_URI
+            )
+            if users:
+                for user in users:
+                    user_uri = user["uri"]
+                    user_label = user.get(
+                        "label", NamespaceManager.extract_local_name(user_uri),
+                    )
+                    combo.addItem(user_label, user_uri)
+                logger.info(f"Loaded {len(users)} user(s) into top-bar user selector")
+            else:
+                logger.warning("No User individuals found in ontology")
+                combo.addItem("No users available")
+                combo.setEnabled(False)
+        except Exception as exc:
+            logger.error(f"Failed to load users from ontology: {exc}")
+            combo.addItem("Error loading users")
+            combo.setEnabled(False)
+
+        return combo
     
     def _create_central_widget(self) -> None:
-        """Build the central widget: left panel + content frame splitter."""
+        """
+        Build the central widget — a single content frame.
+
+        Replaces the legacy two-pane splitter (left action panel +
+        terminal | content frame).  The activity widget fills the entire
+        client area; the title label above it identifies the current
+        activity.
+        """
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
-        
-        # Main horizontal layout
-        main_layout = QHBoxLayout(central_widget)
+
+        main_layout = QVBoxLayout(central_widget)
         main_layout.setContentsMargins(5, 5, 5, 5)
-        
-        # Create horizontal splitter
-        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
-        
-        # Left panel (20% width)
-        self._create_left_panel()
-        
-        # Main content area (80% width)
-        self._create_main_content()
-        
-        # Set splitter proportions
-        self.main_splitter.setSizes([250, 1000])  # Approximately 20% / 80%
-        self.main_splitter.setChildrenCollapsible(False)
-        
-        main_layout.addWidget(self.main_splitter)
-    
-    def _create_left_panel(self) -> None:
-        """Build the left column: action panel above, terminal below."""
-        left_panel = QWidget()
-        left_layout = QVBoxLayout(left_panel)
-        left_layout.setContentsMargins(5, 5, 5, 5)
-        
-        # Create vertical splitter for action panel and terminal
-        left_splitter = QSplitter(Qt.Orientation.Vertical)
-        
-        # Action panel (top part of left panel)
-        self.action_panel = ActionPanelWidget(self.ontology_manager)
-        left_splitter.addWidget(self.action_panel)
-        
-        # Terminal widget (bottom part of left panel)
-        self.terminal = TerminalWidget()
-        left_splitter.addWidget(self.terminal)
-        
-        # Set splitter proportions (60% actions, 40% terminal)
-        left_splitter.setSizes([300, 200])
-        
-        left_layout.addWidget(left_splitter)
-        self.main_splitter.addWidget(left_panel)
-    
-    def _create_main_content(self) -> None:
-        """Build the central content frame (title label + activity slot)."""
+
         self.content_frame = QFrame()
         self.content_frame.setFrameStyle(QFrame.Shape.StyledPanel)
         self.content_layout = QVBoxLayout(self.content_frame)
         self.content_layout.setContentsMargins(10, 10, 10, 10)
-        
-        # Title label
+
         self.content_title = QLabel("Specimen Management")
         title_font = QFont()
         title_font.setPointSize(14)
         title_font.setBold(True)
         self.content_title.setFont(title_font)
         self.content_layout.addWidget(self.content_title)
-        
-        # Content widget placeholder (will be replaced based on activity)
+
         self.content_widget = QWidget()
         self.content_layout.addWidget(self.content_widget)
-        
-        self.main_splitter.addWidget(self.content_frame)
+
+        main_layout.addWidget(self.content_frame)
     
     def _create_status_bar(self) -> None:
         """Build the bottom status bar with the activity indicator."""
@@ -320,12 +300,9 @@ class MainWindow(QMainWindow):
         self.status_bar.addPermanentWidget(self.activity_status)
     
     def _connect_signals(self) -> None:
-        """Wire status / activity / action-panel signals to handlers."""
+        """Wire status / activity signals to handlers."""
         self.status_message.connect(self.status_bar.showMessage)
         self.activity_changed.connect(self._update_activity_status)
-        
-        # Connect action panel signals
-        self.action_panel.new_instance.connect(self._on_new_instance)
     
     def _initialize_specimen_activity(self) -> None:
         """
@@ -634,32 +611,22 @@ class MainWindow(QMainWindow):
 
     def get_current_user(self) -> Optional[str]:
         """
-        Return the currently selected user URI from the action panel.
+        Return the currently selected ``dyn:User`` URI.
 
         Used by activity widgets that stamp ``dyn:hasCreatedBy`` /
-        ``dyn:hasModifiedBy`` provenance on save.
+        ``dyn:hasModifiedBy`` provenance on save.  The combo's first
+        entry is a placeholder, so index ``0`` maps to ``None``.
 
         Returns
         -------
         str or None
-            User URI string, or ``None`` if no user is selected.
+            User URI string, or ``None`` if the placeholder is active
+            or the selector failed to populate.
         """
-        if self.action_panel:
-            return self.action_panel.get_selected_user()
-        return None
-
-    def _on_new_instance(self, class_uri: str) -> None:
-        """Route a new-instance request from the action panel."""
-        if class_uri == _SPECIMEN_CLASS_URI:
-            if self.current_activity != "specimen":
-                self._switch_activity("specimen")
-
-            if "specimen" in self.activity_widgets:
-                specimen_widget = self.activity_widgets["specimen"]
-                if hasattr(specimen_widget, 'create_new_specimen'):
-                    specimen_widget.create_new_specimen()
-        else:
-            logger.warning(f"Cannot create instance of {class_uri} in current interface")
+        combo = getattr(self, "user_selector", None)
+        if combo is None or combo.currentIndex() <= 0:
+            return None
+        return combo.currentData()
 
     def _on_ontology_reloaded(self) -> None:
         """Refresh dependent forms after the ontology graph is reloaded."""
@@ -675,18 +642,20 @@ class MainWindow(QMainWindow):
         self.log_message("New individuals are now available in forms")
 
     def log_message(self, message: str, level: str = "info") -> None:
-        """Log a message to both the Python logger and the terminal widget."""
-        # Log to Python logger
+        """
+        Log a message via the Python logger at the requested level.
+
+        Was a dual-write to the in-window terminal widget; the terminal
+        was removed when the left panel went away, so this is now a thin
+        wrapper over the module logger (which the root handler routes to
+        ``~/.dynamat/gui.log`` and, when available, stderr).
+        """
         if level == "error":
             logger.error(message)
         elif level == "warning":
             logger.warning(message)
         else:
             logger.info(message)
-        
-        # Log to terminal widget
-        if hasattr(self, 'terminal'):
-            self.terminal.add_message(message, level)
     
     def closeEvent(self, event) -> None:
         """Hide cached activity widgets and accept the close event."""

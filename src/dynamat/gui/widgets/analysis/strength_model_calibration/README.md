@@ -75,7 +75,7 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 
 ## Notes
 
-- **Entry point is the activity toolbar, not the action panel.** `main_window.py` registers a `QAction` in the activity toolbar that dispatches to `_show_calibration_activity → CalibrationWizard(...)`. The left-side `action_panel.py` is a different surface (instance-creation quick actions) and intentionally doesn't expose a Calibration button.
+- **Entry point is the top activity toolbar.** `main_window.py` registers a `QAction` in the single top toolbar that dispatches to `_show_calibration_activity → CalibrationWizard(...)`.
 - **Export goes through the unified writer.** `state.calibration_writer.export_calibration_session` mirrors `notebooks/JC-PINN/JC_Simplified_Fit.ipynb` line-for-line; GUI users and notebook users emit identical RDF + JSON. The Save Parameter Card button was removed from Page 4 in `fbf01d5` and re-homed on the dedicated Page 12 Export gate in `f0b5a07`, which also runs SHACL validation on every freshly written graph via `pyshacl`.
 - **Single-seed vs ensemble export branch.** Single-seed writes TTL + JSON fresh from the in-memory state (the trainer wrote only CSVs + checkpoint). Ensemble skips the write step entirely (the `EnsembleRunner` already wrote everything during training) and only copies the output tree. See Decision 5 in `memory/project_strength_model_calibration_plan.md`.
 - **State typing via TYPE_CHECKING.** `CalibrationState` field types refer to dataclasses from `JC_PINN` / `JC_fit` / `calibration_io` via `TYPE_CHECKING` only; the state module stays importable without torch / scipy / rdflib at module-load time.

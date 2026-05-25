@@ -49,8 +49,6 @@ Dependency / calculation engines:
 Widgets:
 - `QuantityValueWidget` — value spinbox + QUDT unit dropdown + optional uncertainty; produces a `qudt:QuantityValue` dict on `getData()`
 - `SpecimenFormWidget` — full-screen specimen editor (toolbar with New / Load / Validate / Save)
-- `ActionPanelWidget` — left-side action panel with current-user selector
-- `TerminalWidget` — colour-coded message terminal
 
 Subpackages (each with its own README):
 - `core/`, `builders/`, `dependencies/`, `widgets/` — see per-package documentation for deeper APIs

@@ -2,18 +2,20 @@
 
 ``MainWindow`` is the top-level QMainWindow hosting seven lazy
 activity widgets (specimen, individual, lattice designs, lattice
-manufacturing, mechanical / SHPB, calibration, visualize) plus the
-left action panel + terminal split.
+manufacturing, mechanical / SHPB, calibration, visualize) plus a
+single top toolbar that combines the ``dyn:User`` selector with the
+activity buttons.
 
 Tests stub each heavy activity widget class on the main_window
 module so the real implementations never instantiate. The window's
-own scaffolding (menus, toolbars, action panel, terminal, status
-bar) runs against the real PyQt6 widgets.
+own scaffolding (menus, toolbar, status bar) runs against the real
+PyQt6 widgets.
 
 Validates that:
 - Window title / minimum size match the documented constants.
 - Menu bar has File / Edit / View / Help submenus.
-- Ribbon + activity toolbars are added.
+- The single activity toolbar is added and carries the user
+  selector at the leading position.
 - Initial activity is ``"specimen"`` (eagerly constructed in
   ``__init__``).
 - ``_switch_activity`` short-circuits when the target equals the
@@ -23,20 +25,17 @@ Validates that:
   the title text.
 - ``activity_widgets`` cache survives a round-trip switch (the
   same instance is reused on the second visit, not re-created).
-- ``_on_new_instance`` with ``dyn:Specimen`` switches to the
-  specimen activity (if needed) and calls
-  ``create_new_specimen`` on the cached widget.
-- ``_on_new_instance`` with an unknown class URI does NOT switch
-  activities.
 - ``_on_design_saved`` calls ``_refresh_active`` on the
   manufacturing widget when it is cached.
 - ``_on_analysis_completed`` / ``_on_analysis_cancelled`` /
   ``_on_calibration_completed`` / ``_on_calibration_cancelled``
-  log to terminal and update the status bar.
+  update the status bar.
 - ``_update_activity_status`` updates the status-bar label with
   the documented human-readable name.
-- ``get_current_user`` delegates to the action panel.
-- ``log_message`` dispatches to logger + terminal.add_message.
+- ``get_current_user`` reads from the top-bar user combo and
+  returns ``None`` for the placeholder entry.
+- ``log_message`` dispatches to the module logger at the requested
+  level.
 - Construction failure inside an activity widget yields an error
   QLabel in the cache (graceful fallback, no raise).
 - ``closeEvent`` hides cached widgets and accepts the event.
@@ -44,12 +43,9 @@ Validates that:
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import Any
-
 import pytest
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QLabel, QMainWindow, QWidget
+from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtWidgets import QComboBox, QLabel, QMainWindow, QWidget
 
 from dynamat.gui import main_window as mw_mod
 from dynamat.gui.main_window import MainWindow
@@ -64,10 +60,6 @@ class _StubSpecimenForm(QWidget):
         super().__init__(parent)
         self.ontology_manager = ontology_manager
         self.main_window = main_window
-        self.new_calls: list = []
-
-    def create_new_specimen(self):
-        self.new_calls.append("new")
 
 
 class _StubIndividualManager(QWidget):
@@ -113,10 +105,13 @@ class _StubCalibrationWizard(QWidget):
     calibration_completed = pyqtSignal(object)
     calibration_cancelled = pyqtSignal()
 
-    def __init__(self, ontology_manager, main_window=None, parent=None):
+    def __init__(
+        self, ontology_manager, main_window=None, parent=None, query_fn=None,
+    ):
         super().__init__(parent)
         self.ontology_manager = ontology_manager
         self.main_window = main_window
+        self.query_fn = query_fn
 
 
 # ============================================================================
@@ -155,8 +150,8 @@ class TestModuleConstants:
     def test_dyn_ns(self):
         assert mw_mod._DYN_NS == "https://dynamat.utep.edu/ontology#"
 
-    def test_specimen_class_uri(self):
-        assert mw_mod._SPECIMEN_CLASS_URI == mw_mod._DYN_NS + "Specimen"
+    def test_user_class_uri(self):
+        assert mw_mod._USER_CLASS_URI == mw_mod._DYN_NS + "User"
 
 
 # ============================================================================
@@ -185,9 +180,10 @@ class TestConstruction:
         assert hasattr(window, "status_message")
         assert hasattr(window, "activity_changed")
 
-    def test_action_panel_and_terminal_present(self, window):
-        assert window.action_panel is not None
-        assert window.terminal is not None
+    def test_user_selector_present(self, window):
+        assert isinstance(window.user_selector, QComboBox)
+        # Placeholder is the first entry
+        assert window.user_selector.itemText(0) == "Select User..."
 
     def test_specimen_widget_cached_after_init(self, window):
         assert "specimen" in window.activity_widgets
@@ -283,37 +279,6 @@ class TestActivitySwitching:
 
 
 # ============================================================================
-# _on_new_instance routing
-# ============================================================================
-
-class TestOnNewInstance:
-
-    def test_specimen_uri_routes_to_specimen_activity(self, window):
-        window._switch_activity("individual")  # away from specimen first
-        window._on_new_instance(mw_mod._SPECIMEN_CLASS_URI)
-        assert window.current_activity == "specimen"
-        specimen = window.activity_widgets["specimen"]
-        # create_new_specimen was called on the cached widget
-        assert specimen.new_calls == ["new"]
-
-    def test_specimen_uri_when_already_active_calls_new_directly(self, window):
-        # Already on specimen — no switch, but create_new_specimen fires
-        specimen = window.activity_widgets["specimen"]
-        window._on_new_instance(mw_mod._SPECIMEN_CLASS_URI)
-        assert window.current_activity == "specimen"
-        assert specimen.new_calls == ["new"]
-
-    def test_unknown_class_uri_does_not_switch(self, window, caplog):
-        import logging
-        window._switch_activity("individual")
-        with caplog.at_level(logging.WARNING):
-            window._on_new_instance("dyn:NotARealClass")
-        # Activity unchanged
-        assert window.current_activity == "individual"
-        assert any("Cannot create instance" in r.message for r in caplog.records)
-
-
-# ============================================================================
 # _on_design_saved manufacturing refresh
 # ============================================================================
 
@@ -371,23 +336,24 @@ class TestUpdateActivityStatus:
 
 
 # ============================================================================
-# get_current_user delegation
+# get_current_user — reads from the top-bar combo
 # ============================================================================
 
 class TestGetCurrentUser:
 
-    def test_delegates_to_action_panel(self, window, monkeypatch):
-        monkeypatch.setattr(
-            window.action_panel, "get_selected_user",
-            lambda: "dyn:User_Erwin",
-        )
-        assert window.get_current_user() == "dyn:User_Erwin"
-
-    def test_returns_none_when_no_user_selected(self, window, monkeypatch):
-        monkeypatch.setattr(
-            window.action_panel, "get_selected_user", lambda: None,
-        )
+    def test_returns_none_when_placeholder_active(self, window):
+        # Fixture-fresh window: placeholder ("Select User...") at index 0.
+        window.user_selector.setCurrentIndex(0)
         assert window.get_current_user() is None
+
+    def test_returns_uri_when_real_user_selected(self, window):
+        combo = window.user_selector
+        # Inject a synthetic user entry — combo population depends on the
+        # fixture ontology which may or may not declare a dyn:User
+        # individual; this keeps the test self-contained.
+        combo.addItem("Erwin", "dyn:User_Erwin")
+        combo.setCurrentIndex(combo.count() - 1)
+        assert window.get_current_user() == "dyn:User_Erwin"
 
 
 # ============================================================================
@@ -396,21 +362,21 @@ class TestGetCurrentUser:
 
 class TestLogMessage:
 
-    def test_dispatches_to_terminal(self, window):
-        # Terminal widget is real — check its message_count delta
-        before = window.terminal.message_count
-        window.log_message("hello", level="info")
-        assert window.terminal.message_count == before + 1
+    def test_info_level(self, window, caplog):
+        import logging
+        with caplog.at_level(logging.INFO, logger=mw_mod.__name__):
+            window.log_message("hello", level="info")
+        assert any("hello" in r.message for r in caplog.records)
 
     def test_warning_level(self, window, caplog):
         import logging
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.WARNING, logger=mw_mod.__name__):
             window.log_message("careful", level="warning")
         assert any("careful" in r.message for r in caplog.records)
 
     def test_error_level(self, window, caplog):
         import logging
-        with caplog.at_level(logging.ERROR):
+        with caplog.at_level(logging.ERROR, logger=mw_mod.__name__):
             window.log_message("bad", level="error")
         assert any("bad" in r.message for r in caplog.records)
 
