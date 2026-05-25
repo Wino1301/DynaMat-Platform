@@ -385,6 +385,59 @@ class QUDTConverter:
         self._si_unit_cache[normalized] = normalized
         return normalized
 
+    def find_unit_with_multiplier(
+        self,
+        quantity_kind_uri: str,
+        multiplier: float,
+        *,
+        rel_tol: float = 1e-9,
+    ) -> Optional[str]:
+        """
+        Find a ratio-scale unit in *quantity_kind_uri* whose
+        ``conversion_multiplier`` matches *multiplier* within *rel_tol*.
+
+        Compositional unit resolution helper.  Given a Length unit's
+        ``conversion_multiplier`` squared, searching the ``qkdv:Area``
+        units returns the matching Area unit — e.g. ``unit:IN``
+        (multiplier ``0.0254``) → square ``6.4516e-4`` → ``unit:IN2``.
+        Purely data-driven: no length→area URI table is needed because
+        QUDT already records both factors and quantity-kind memberships.
+
+        Parameters
+        ----------
+        quantity_kind_uri : str
+            Target quantity kind URI (e.g.
+            ``http://qudt.org/vocab/quantitykind/Area``).
+        multiplier : float
+            Desired ``conversion_multiplier``.  Caller computes this from
+            the input unit(s) — e.g.
+            ``length.conversion_multiplier ** 2``.
+        rel_tol : float, default ``1e-9``
+            Relative tolerance for the multiplier comparison.  QUDT
+            stores factors to high precision, so a tight tolerance is
+            appropriate.
+
+        Returns
+        -------
+        str or None
+            Full URI of the first matching ratio-scale unit
+            (``conversion_offset == 0``).  ``None`` when no candidate is
+            within tolerance, when *multiplier* is zero, or when the
+            quantity kind has no registered units.
+        """
+        if multiplier == 0 or quantity_kind_uri is None:
+            return None
+        units = self._qm.get_units_for_quantity_kind(quantity_kind_uri)
+        if not units:
+            return None
+        target = abs(multiplier)
+        for u in units:
+            if u.conversion_offset != 0.0:
+                continue
+            if abs(u.conversion_multiplier - multiplier) / target <= rel_tol:
+                return u.uri
+        return None
+
     def _find_si_unit_for_qk(self, quantity_kind_uri: str) -> Optional[str]:
         """Find the SI unit for a quantity kind; shortest-URI heuristic on ties."""
         units = self._qm.get_units_for_quantity_kind(quantity_kind_uri)
@@ -490,6 +543,11 @@ class PropertyUnitResolver:
         self._unit_cache: Dict[str, Optional[str]] = {}
         # Cache: property URI → quantity kind URI
         self._qk_cache: Dict[str, Optional[str]] = {}
+
+    @property
+    def converter(self) -> QUDTConverter:
+        """Underlying :class:`QUDTConverter` (read-only access for callers needing direct conversion)."""
+        return self._converter
 
     def get_property_unit(self, property_uri: str) -> Optional[str]:
         """

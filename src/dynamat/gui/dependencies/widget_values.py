@@ -107,6 +107,37 @@ def extract_widget_value(widget: QWidget) -> Any:
     return None
 
 
+def extract_widget_unit(widget: QWidget) -> str | None:
+    """Return the currently-selected unit URI for QV widgets.
+
+    Used by :class:`DependencyManager` to honour the user's runtime
+    unit choice on a :class:`QuantityValueWidget` (e.g. switching
+    diameter from ``unit:MilliM`` to ``unit:IN``) instead of the
+    property's static ``dyn:hasUnit`` annotation when converting to
+    SI.  Returns ``None`` for any other widget type or when the
+    combo's stored data is empty — callers fall back to the property's
+    static unit in both cases.
+    """
+    if isinstance(widget, QuantityValueWidget):
+        unit = widget.getUnit()
+        return unit or None
+    return None
+
+
+def set_widget_unit(widget: QWidget, unit_uri: str) -> None:
+    """Set the unit combo on QV widgets; no-op for any other widget type.
+
+    Cascades through :meth:`QuantityValueWidget.setUnit`, which works
+    even when the combo has been disabled by
+    :meth:`QuantityValueWidget.setReadOnly` — programmatic updates
+    from the calculation engine continue to function on
+    ``gui:isReadOnly`` measurement properties (e.g. cross-section
+    auto-derived from diameter).
+    """
+    if isinstance(widget, QuantityValueWidget):
+        widget.setUnit(unit_uri)
+
+
 # ============================================================================
 # WRITE
 # ============================================================================

@@ -326,6 +326,100 @@ class DomainQueries:
             return si_value
         return self._get_unit_resolver().property_value_from_si(si_value, property_uri)
 
+    def convert_value_to_si(self, value: float, unit_uri: str) -> float:
+        """
+        Convert *value* in *unit_uri* directly to SI.
+
+        Mirror of :meth:`convert_property_to_si` for callers that
+        already know the source unit URI and need not resolve it from
+        a property's ``dyn:hasUnit`` annotation — e.g. when a QV widget
+        exposes the user's runtime unit selection.
+
+        Parameters
+        ----------
+        value : float
+            Numeric value in *unit_uri*.
+        unit_uri : str
+            Source unit URI (full or prefixed).
+
+        Returns
+        -------
+        float
+            Value expressed in the SI base unit of *unit_uri*'s
+            quantity kind.
+        """
+        return self._get_unit_resolver().converter.to_si(value, unit_uri)
+
+    def convert_si_to_unit(self, si_value: float, unit_uri: str) -> float:
+        """
+        Convert *si_value* directly to *unit_uri*.
+
+        Mirror of :meth:`convert_property_from_si` for cases where the
+        display unit is resolved at runtime rather than read from the
+        property's static ``dyn:hasUnit`` annotation — e.g.
+        compositional unit derivation that picks an Area unit based on
+        the input widget's current Length unit.
+
+        Parameters
+        ----------
+        si_value : float
+            Numeric value in SI base unit.
+        unit_uri : str
+            Target unit URI (full or prefixed).
+
+        Returns
+        -------
+        float
+            *si_value* expressed in *unit_uri*.
+        """
+        return self._get_unit_resolver().converter.from_si(si_value, unit_uri)
+
+    def find_compositional_unit(
+        self,
+        base_unit_uri: str,
+        target_quantity_kind_uri: str,
+        *,
+        power: int = 2,
+    ) -> str | None:
+        """
+        Find a unit whose conversion factor equals ``(base unit factor) ** power``.
+
+        Pure QUDT lookup — no compositional URI table.  Given the
+        diameter widget's current unit ``unit:IN`` and
+        ``qkdv:Area``, returns ``unit:IN2`` because
+        ``0.0254 ** 2 ≈ 6.4516e-4`` matches its
+        ``conversion_multiplier``.
+
+        Parameters
+        ----------
+        base_unit_uri : str
+            Source unit URI (full or prefixed).  Must be ratio-scale
+            (zero offset).
+        target_quantity_kind_uri : str
+            Quantity kind URI to search within (e.g. ``qkdv:Area``).
+        power : int, default ``2``
+            Exponent applied to ``base_unit.conversion_multiplier``.
+            ``2`` is the only exercised value at present (Length →
+            Area); kept as a parameter so the same helper backs future
+            cubic-volume or higher-order compositions without further
+            edits.
+
+        Returns
+        -------
+        str or None
+            Full unit URI of the matching unit, or ``None`` when
+            *base_unit_uri* is unknown, has a non-zero offset, or no
+            unit in the target quantity kind matches within QUDT's
+            precision.
+        """
+        base = self.qudt.get_unit_by_uri(self.qudt.normalize_unit_uri(base_unit_uri))
+        if base is None or base.conversion_offset != 0.0:
+            return None
+        target_mult = base.conversion_multiplier ** power
+        return self._get_unit_resolver().converter.find_unit_with_multiplier(
+            target_quantity_kind_uri, target_mult
+        )
+
     def convert_property_array_to_si(self, array, property_uri: str):
         """
         Convert a numpy array from the property's storage unit to SI.

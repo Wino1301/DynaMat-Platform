@@ -82,6 +82,35 @@ logger = logging.getLogger(__name__)
 # ``_RECENT_ERRORS_WINDOW`` (commit 673e94a).
 _RECENT_ERRORS_WINDOW = 10
 
+# ----------------------------------------------------------------------
+# TEMPORARY: compositional-unit derivation for area calculations
+# ----------------------------------------------------------------------
+# Calculation outputs are normally written back in the target property's
+# static ``dyn:hasUnit`` (e.g. ``unit:MilliM2`` for cross-section).  When
+# the user enters inputs in a non-default unit — e.g. diameter in
+# ``unit:IN`` — the SI computation is still correct, but the display
+# unit on the (read-only) target widget no longer matches the input
+# family and the value reads as an awkward conversion.
+#
+# For the three area calcs below the display unit is derived at runtime
+# from the first length-kind input's currently-selected unit via QUDT's
+# ``conversion_multiplier`` (length factor squared → matching Area unit).
+# This is purely data-driven: no Length→Area URI table is needed because
+# QUDT already records both factors and quantity-kind memberships.
+#
+# Generalisation path (deferred): replace the hardcoded calc-name set
+# with a dimensional-analysis step on each calc's input/output
+# quantity kinds, enabling Mass+Length+Time → Force (kg·m/s² → newton)
+# lookups, etc.  The QUDT helper used here
+# (``QUDTConverter.find_unit_with_multiplier``) is already general
+# enough — only the dispatch site needs replacing.
+_COMPOSITIONAL_AREA_CALCS = frozenset({
+    'circular_area_from_diameter',
+    'square_area',
+    'rectangular_area',
+})
+_AREA_QUANTITY_KIND_URI = "http://qudt.org/vocab/quantitykind/Area"
+
 
 class DependencyManager:
     """
@@ -994,19 +1023,38 @@ class DependencyManager:
             )
 
             if result is not None:
-                # Convert SI result to target property's display unit
-                display_result = self._convert_result_to_target_unit(
-                    result, constraint.calculation_target
-                )
+                # Resolve the display unit for the target widget.  For
+                # area calcs whose inputs are length-kind, derive the
+                # unit from the first input widget's runtime selection
+                # (see _COMPOSITIONAL_AREA_CALCS docblock at module top).
+                # Falls back to the target property's static
+                # dyn:hasUnit when derivation isn't applicable.
+                derived_unit = self._derive_compositional_target_unit(constraint)
+                if derived_unit is not None:
+                    display_result = self.ontology_manager.domain_queries.convert_si_to_unit(
+                        result, derived_unit
+                    )
+                    self._set_widget_unit(constraint.calculation_target, derived_unit)
+                else:
+                    display_result = self._convert_result_to_target_unit(
+                        result, constraint.calculation_target
+                    )
 
                 # Set result in target field
                 self._set_widget_value(constraint.calculation_target, display_result)
 
                 # Propagate uncertainty to target widget (same unit conversion)
                 if abs_uncertainty is not None and abs_uncertainty > 0:
-                    display_uncertainty = self._convert_result_to_target_unit(
-                        abs_uncertainty, constraint.calculation_target
-                    )
+                    if derived_unit is not None:
+                        display_uncertainty = (
+                            self.ontology_manager.domain_queries.convert_si_to_unit(
+                                abs_uncertainty, derived_unit
+                            )
+                        )
+                    else:
+                        display_uncertainty = self._convert_result_to_target_unit(
+                            abs_uncertainty, constraint.calculation_target
+                        )
                     self._set_widget_uncertainty(constraint.calculation_target, display_uncertainty)
                 else:
                     # Clear uncertainty when inputs have none
@@ -1015,6 +1063,7 @@ class DependencyManager:
                 self.logger.info(
                     f"Calculation result: {constraint.calculation_function} = {result} (SI) "
                     f"-> {display_result} (display) -> {constraint.calculation_target}"
+                    f"{f' [unit={derived_unit}]' if derived_unit else ''}"
                     f"{f', uncertainty={abs_uncertainty:.6g}' if abs_uncertainty else ''}"
                 )
         except Exception as e:
@@ -1094,8 +1143,19 @@ class DependencyManager:
             self.logger.debug(f"Flat input {property_uri} not numeric: {raw_value}")
             return None
 
-        # Convert to SI using property's unit
-        si_value = self._convert_to_si(numeric_value, property_uri)
+        # Convert to SI.  When the source widget is a QuantityValueWidget
+        # exposing a currently-selected unit, honour that selection — this
+        # lets a user enter measurements in their preferred unit (e.g.
+        # diameter in ``unit:IN``) without editing the property's
+        # ``dyn:hasUnit`` annotation.  Falls back to the property's static
+        # storage unit for non-QV widgets or when the combo has no data.
+        widget_unit = self._extract_widget_unit(property_uri)
+        if widget_unit:
+            si_value = self.ontology_manager.domain_queries.convert_value_to_si(
+                numeric_value, widget_unit
+            )
+        else:
+            si_value = self._convert_to_si(numeric_value, property_uri)
 
         # Use URI local name as param name
         param_name = NamespaceManager.extract_local_name(property_uri)
@@ -1221,6 +1281,48 @@ class DependencyManager:
             si_value, target_property_uri
         )
 
+    def _derive_compositional_target_unit(self, constraint: Constraint) -> str | None:
+        """Derive the display unit for a compositional calculation result.
+
+        Temporary scope (see ``_COMPOSITIONAL_AREA_CALCS`` at module
+        top): for area calcs whose first flat input is a length-kind
+        property, returns the Area unit whose
+        ``conversion_multiplier`` equals the square of the input
+        widget's currently-selected length unit's multiplier.  Returns
+        ``None`` when the calculation isn't compositional, the input
+        widget exposes no unit, or no QUDT Area unit matches the
+        squared multiplier — caller then falls back to the target
+        property's static ``dyn:hasUnit``.
+        """
+        if constraint.calculation_function not in _COMPOSITIONAL_AREA_CALCS:
+            return None
+
+        # The first flat (str) input of an area calc is always a
+        # length-kind property by construction
+        # (specimen_form constraints c005-c010).
+        first_length_uri = next(
+            (i for i in constraint.calculation_inputs if isinstance(i, str)),
+            None,
+        )
+        if first_length_uri is None:
+            return None
+
+        length_unit_uri = self._extract_widget_unit(first_length_uri)
+        if not length_unit_uri:
+            return None
+
+        try:
+            return self.ontology_manager.domain_queries.find_compositional_unit(
+                length_unit_uri, _AREA_QUANTITY_KIND_URI, power=2
+            )
+        except Exception as exc:
+            self.logger.debug(
+                f"Compositional unit derivation failed for "
+                f"{constraint.calculation_function} "
+                f"(length_unit={length_unit_uri}): {exc}"
+            )
+            return None
+
     def _resolve_input_uncertainties(self, inputs: list) -> dict[str, float]:
         """
         Extract absolute uncertainties from QV inputs, converted to SI.
@@ -1256,7 +1358,18 @@ class DependencyManager:
             if isinstance(widget, QuantityValueWidget):
                 unc = widget.uncertainty_spinbox.value()
                 if unc > 0:
-                    si_unc = self._convert_to_si(unc, inp)
+                    # Honour the widget's currently-selected unit when
+                    # present, mirroring _resolve_flat_input — otherwise
+                    # uncertainty would be converted from the property's
+                    # static dyn:hasUnit even though the value was read
+                    # back from a user-chosen unit.
+                    widget_unit = widget_values.extract_widget_unit(widget)
+                    if widget_unit:
+                        si_unc = self.ontology_manager.domain_queries.convert_value_to_si(
+                            unc, widget_unit
+                        )
+                    else:
+                        si_unc = self._convert_to_si(unc, inp)
                     param_name = NamespaceManager.extract_local_name(inp)
                     uncertainties[param_name] = si_unc
 
@@ -1586,6 +1699,19 @@ class DependencyManager:
         field = self.active_form.form_fields.get(property_uri)
         if field is not None:
             widget_values.set_widget_value(field.widget, value, logger=self.logger)
+
+    def _extract_widget_unit(self, property_uri: str) -> str | None:
+        """Return the QV widget's currently-selected unit URI, or ``None``."""
+        field = self.active_form.form_fields.get(property_uri)
+        if field is None:
+            return None
+        return widget_values.extract_widget_unit(field.widget)
+
+    def _set_widget_unit(self, property_uri: str, unit_uri: str) -> None:
+        """Set the unit combo on the QV widget bound to *property_uri*."""
+        field = self.active_form.form_fields.get(property_uri)
+        if field is not None:
+            widget_values.set_widget_unit(field.widget, unit_uri)
 
     def _set_field_visibility(self, field_uri: str, visible: bool) -> None:
         """Toggle widget + label visibility for *field_uri*.
