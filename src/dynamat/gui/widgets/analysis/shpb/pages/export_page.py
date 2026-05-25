@@ -827,6 +827,93 @@ class ExportPage(BaseSHPBPage):
                         f"with TC={tc_metric.value:.4f}"
                     )
 
+            # ── Operator + provenance stamps (single source of truth) ───────
+            # Mirrors the specimen_form save flow: stamp dyn:hasUser
+            # (the operator), dyn:hasCreatedBy / hasCreatedDate /
+            # hasAppVersion on new TTLs, and preserve creation +
+            # add hasModifiedBy / hasModifiedDate on existing TTLs.
+            # Done HERE (post-merge, pre-SHACL) rather than in each
+            # page graph because the cached equipment_page graph
+            # snapshots get_current_user() at validatePage time,
+            # which silently goes stale if the user selects the
+            # operator after passing through the equipment page —
+            # SHACL then fires the "operator must be assigned"
+            # violation even though a user is selected at Finish.
+            # Stamping at export time guarantees the action panel's
+            # CURRENT user lands on the test.
+            current_user = self.get_current_user()
+            target_ttl = save_dir / f"{test_id_clean}.ttl"
+            is_new_test = not target_ttl.exists()
+            now_iso = datetime.now().isoformat()
+
+            # Drop any stale provenance triples coming from page
+            # graphs (equipment_page injects hasUser; raw_data /
+            # results may also write file metadata that overlaps).
+            for _prop in (
+                DYN.hasUser, DYN.hasCreatedBy, DYN.hasCreatedDate,
+                DYN.hasModifiedBy, DYN.hasModifiedDate, DYN.hasAppVersion,
+            ):
+                final.remove((test_node, _prop, None))
+
+            if current_user:
+                final.add((test_node, DYN.hasUser, URIRef(current_user)))
+            else:
+                self.logger.warning(
+                    "No user selected in the action panel — "
+                    "dyn:hasUser will be empty and SHACL will block "
+                    "the save (MechanicalTestShape sh:minCount 1)."
+                )
+
+            final.add((
+                test_node, DYN.hasAppVersion,
+                Literal(config.VERSION, datatype=XSD.string),
+            ))
+
+            if is_new_test:
+                if current_user:
+                    final.add((test_node, DYN.hasCreatedBy, URIRef(current_user)))
+                final.add((
+                    test_node, DYN.hasCreatedDate,
+                    Literal(now_iso, datatype=XSD.dateTime),
+                ))
+                self.logger.info(
+                    f"Stamped creation provenance on new test "
+                    f"{test_id_clean} (user={current_user})"
+                )
+            else:
+                # Preserve original creation stamps; add modification.
+                try:
+                    existing = Graph()
+                    existing.parse(str(target_ttl), format="turtle")
+                    for _prop in (DYN.hasCreatedBy, DYN.hasCreatedDate):
+                        for _, _, value in existing.triples(
+                            (test_node, _prop, None),
+                        ):
+                            final.add((test_node, _prop, value))
+                except Exception as exc:
+                    self.logger.warning(
+                        f"Could not load existing provenance from "
+                        f"{target_ttl}: {exc}.  Falling back to fresh "
+                        f"creation stamps."
+                    )
+                    if current_user:
+                        final.add((test_node, DYN.hasCreatedBy, URIRef(current_user)))
+                    final.add((
+                        test_node, DYN.hasCreatedDate,
+                        Literal(now_iso, datatype=XSD.dateTime),
+                    ))
+
+                if current_user:
+                    final.add((test_node, DYN.hasModifiedBy, URIRef(current_user)))
+                final.add((
+                    test_node, DYN.hasModifiedDate,
+                    Literal(now_iso, datatype=XSD.dateTime),
+                ))
+                self.logger.info(
+                    f"Preserved creation + stamped modification on "
+                    f"{test_id_clean} (user={current_user})"
+                )
+
             # Diagnostic: dump every (subject, predicate) pair in `final`
             # carrying > 1 distinct object — the SHACL maxCount-1 violations
             # in the recent export block were caused by silent data-side
