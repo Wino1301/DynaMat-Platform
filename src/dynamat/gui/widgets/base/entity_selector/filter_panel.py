@@ -244,10 +244,15 @@ class FilterPanel(QWidget):
         for prop_uri in (self.config.filter_properties or []):
             normalized_uri = self.config.normalize_property_uri(prop_uri)
 
-            # Determine the class of individuals to load
-            # For object properties, get the range class
-            # For now, we infer from the property name (e.g., hasMaterial -> Material)
-            range_class = self._infer_range_class(normalized_uri)
+            # Determine the class of individuals to load.  Prefer the
+            # declared ``rdfs:range`` (e.g. ``dyn:usedDesign`` →
+            # ``dyn:GeometryDesign``); fall back to the legacy
+            # ``hasX → X`` inference for properties without a range
+            # triple so old filter declarations keep working.
+            range_class = (
+                self._lookup_range_class(normalized_uri)
+                or self._infer_range_class(normalized_uri)
+            )
 
             if range_class:
                 try:
@@ -315,11 +320,47 @@ class FilterPanel(QWidget):
         # Fall back to extracting local name from URI
         return NamespaceManager.extract_local_name(uri)
 
+    def _lookup_range_class(self, prop_uri: str) -> Optional[str]:
+        """
+        Read ``rdfs:range`` for *prop_uri* from the ontology graph.
+
+        Returns the first range URI declared on the property, or
+        ``None`` when the property has no range triple or the lookup
+        fails.  Authoritative for declarations such as ::
+
+            dyn:usedDesign rdfs:range dyn:GeometryDesign ;
+            dyn:hasModelBatch rdfs:range dyn:SpecimenBatchID ;
+
+        which the legacy ``hasX → X`` heuristic gets wrong.
+        """
+        if not self.ontology_manager:
+            return None
+        try:
+            bindings: dict = {}
+            subj_ref = bind_uri(bindings, prop_uri)
+            query = f"""
+                SELECT ?range WHERE {{
+                    {subj_ref} rdfs:range ?range .
+                    FILTER(isIRI(?range))
+                }}
+                LIMIT 1
+            """
+            results = self.ontology_manager.sparql_executor.execute_query(
+                query, bindings=finalize(bindings)
+            )
+            for row in results:
+                return str(row['range'])
+        except Exception as e:
+            self.logger.debug(f"rdfs:range lookup failed for {prop_uri}: {e}")
+        return None
+
     def _infer_range_class(self, prop_uri: str) -> Optional[str]:
         """
-        Infer the range class from a property URI.
+        Infer the range class from a property URI as a last resort.
 
-        For properties like "hasX", infers class "X".
+        For properties like "hasX", infers class "X".  Kept as a
+        fallback for properties without an explicit ``rdfs:range``
+        triple; :meth:`_lookup_range_class` is the authoritative path.
 
         Args:
             prop_uri: Property URI

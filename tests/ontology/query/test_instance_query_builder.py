@@ -493,3 +493,93 @@ class TestLoadFullInstanceData:
         # Singletons remain scalar (back-compat).
         id_uri = "https://dynamat.utep.edu/ontology#hasSpecimenID"
         assert data[id_uri] == "SPN-MULTI"
+
+
+# ============================================================================
+# QuantityValue index-cell formatting (display string baked at scan time)
+# ============================================================================
+
+class TestQuantityValueIndexFormat:
+    """``_add_to_index`` stores QuantityValue / bounds dicts as
+    display-ready string literals so SPARQL projections in
+    :meth:`find_all_instances` return ``"6.0 mm"`` instead of the raw
+    Python ``repr`` of the decoded dict.  The entity selector reads
+    values through ``str(...)`` — the fix lives at index-write time
+    so every read path benefits without further plumbing."""
+
+    def test_quantity_value_dict_rendered_as_value_unit(
+        self, query_builder, tmp_path,
+    ):
+        spec_root = tmp_path / "specimens"
+        spec_dir = spec_root / "SPN-QV-FMT"
+        spec_dir.mkdir(parents=True)
+        path = spec_dir / "SPN-QV-FMT_specimen.ttl"
+        ttl = (
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix qudt: <http://qudt.org/schema/qudt/> .\n"
+            "@prefix unit: <http://qudt.org/vocab/unit/> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+            "\n"
+            "dyn:SPN-QV-FMT a dyn:Specimen ;\n"
+            "    dyn:hasOriginalLength [\n"
+            "        a qudt:QuantityValue ;\n"
+            "        qudt:numericValue \"6.0\"^^xsd:double ;\n"
+            "        qudt:unit unit:MilliM\n"
+            "    ] .\n"
+        )
+        path.write_text(ttl)
+        query_builder.scan_and_index(
+            spec_root,
+            "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+
+        results = query_builder.find_all_instances(
+            "https://dynamat.utep.edu/ontology#Specimen",
+            display_properties=[
+                "https://dynamat.utep.edu/ontology#hasOriginalLength",
+            ],
+        )
+        assert results
+        cell = results[0]["https://dynamat.utep.edu/ontology#hasOriginalLength"]
+        # Numeric + unit symbol/local-name — never the raw dict repr.
+        assert "{" not in cell
+        assert "6" in cell
+        # NamespaceManager local-name fallback returns "MilliM" when
+        # qudt_manager isn't seeded by the lightweight fixture.
+        assert "MilliM" in cell or "mm" in cell
+
+    def test_formatter_handles_missing_unit(self, query_builder):
+        """A QV dict with no unit URI renders as just the number."""
+        out = query_builder._format_quantity_value_dict({
+            "pattern": "quantity_value",
+            "value": 3.14,
+        })
+        assert out == "3.14"
+
+    def test_formatter_returns_none_for_missing_numeric(self, query_builder):
+        out = query_builder._format_quantity_value_dict({
+            "pattern": "quantity_value",
+            "unit": "http://qudt.org/vocab/unit/MilliM",
+        })
+        assert out is None
+
+    def test_bounds_dict_renders_as_range(self, query_builder):
+        out = query_builder._format_quantity_value_dict({
+            "pattern": "bounds_quantity_value",
+            "lower_bound": 1.0,
+            "upper_bound": 5.0,
+            "unit": "http://qudt.org/vocab/unit/MilliM",
+        })
+        assert out is not None
+        assert "1" in out and "5" in out
+        assert "[" in out and "]" in out
+
+    def test_unknown_pattern_returns_none(self, query_builder):
+        # The caller drops the triple when None comes back — keeps
+        # the index clean of garbage rather than indexing unrecognised
+        # shapes as their Python repr.
+        assert query_builder._format_quantity_value_dict({
+            "pattern": "something_else", "value": 1.0,
+        }) is None
+

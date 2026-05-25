@@ -174,7 +174,13 @@ class InstanceQueryBuilder:
     # INDEXING METHODS
     # ============================================================================
 
-    def scan_and_index(self, entity_dir: Path, class_uri: str, file_pattern: str = "*.ttl") -> int:
+    def scan_and_index(
+        self,
+        entity_dir: Path,
+        class_uri: str,
+        file_pattern: str = "*.ttl",
+        recursive: bool = False,
+    ) -> int:
         """
         Walk *entity_dir* and index every TTL file whose instance matches *class_uri*.
 
@@ -186,12 +192,19 @@ class InstanceQueryBuilder:
         Parameters
         ----------
         entity_dir : Path
-            Directory containing per-instance folders
-            (e.g. ``user_data/specimens``).
+            Directory to scan.  Accepts either a flat folder of TTLs
+            (e.g. ``user_data/lattice_designs``) or one with per-entity
+            subfolders (e.g. ``user_data/specimens``).
         class_uri : str
             Full URI of the target ontology class.
         file_pattern : str, optional
             Glob pattern for TTL files.  Defaults to ``"*.ttl"``.
+        recursive : bool, optional
+            When ``True``, walks the full tree under *entity_dir* with
+            :meth:`Path.rglob` — needed for nested-bundle layouts like
+            ``batches/{BatchID}/{BatchID}_ModelGen_{NNN}/*.ttl``.
+            Defaults to ``False`` for back-compat with specimens / batches /
+            designs which only need flat or one-level-nested walks.
 
         Returns
         -------
@@ -209,28 +222,33 @@ class InstanceQueryBuilder:
             indexed_count = 0
             class_uri_ref = URIRef(class_uri)
 
-            # Scan directory structure
-            for entity_folder in entity_dir.iterdir():
-                if not entity_folder.is_dir():
-                    continue
+            def _try_index(ttl_file: Path) -> None:
+                nonlocal indexed_count
+                try:
+                    metadata = self._extract_index_metadata(ttl_file, class_uri_ref)
+                    if metadata:
+                        self._add_to_index(metadata, ttl_file, class_uri_ref)
+                        indexed_count += 1
+                        self.logger.debug(f"Indexed: {ttl_file.name}")
+                except Exception as e:
+                    self.logger.error(f"Failed to index {ttl_file}: {e}")
 
-                # Find TTL files matching pattern
-                ttl_files = list(entity_folder.glob(file_pattern))
-
-                for ttl_file in ttl_files:
-                    try:
-                        # Extract key metadata from TTL file
-                        metadata = self._extract_index_metadata(ttl_file, class_uri_ref)
-
-                        if metadata:
-                            # Add to index graph
-                            self._add_to_index(metadata, ttl_file, class_uri_ref)
-                            indexed_count += 1
-                            self.logger.debug(f"Indexed: {ttl_file.name}")
-
-                    except Exception as e:
-                        self.logger.error(f"Failed to index {ttl_file}: {e}")
-                        continue
+            if recursive:
+                # Full-tree walk — needed for nested bundle layouts like
+                # batches/{BatchID}/{BatchID}_ModelGen_{NNN}/*.ttl.
+                for ttl_file in entity_dir.rglob(file_pattern):
+                    if ttl_file.is_file():
+                        _try_index(ttl_file)
+            else:
+                # Accept both layouts:
+                #   * flat — TTLs directly under entity_dir (e.g. lattice_designs/)
+                #   * one-level nested — one folder per entity (e.g. specimens/{ID}/{ID}_specimen.ttl)
+                for entry in entity_dir.iterdir():
+                    if entry.is_file() and entry.match(file_pattern):
+                        _try_index(entry)
+                    elif entry.is_dir():
+                        for ttl_file in entry.glob(file_pattern):
+                            _try_index(ttl_file)
 
             # Store index metadata
             self.indexed_classes[class_uri] = {
@@ -322,6 +340,21 @@ class InstanceQueryBuilder:
                 # Add as literal or URI reference
                 if isinstance(value, str) and (value.startswith('http://') or value.startswith('https://')):
                     self.index_graph.add((instance_uri, prop_ref, URIRef(value)))
+                elif isinstance(value, dict):
+                    # QuantityValue / bounds dicts produced by the BNode
+                    # decoders above arrive here.  Format to a display
+                    # string before storing so downstream SPARQL reads
+                    # ("SELECT ?value") project a presentable literal
+                    # instead of the raw dict ``repr`` — the entity
+                    # selector reads values as ``str(value)`` and would
+                    # otherwise surface ``{'pattern': ..., 'value': ...}``.
+                    display = self._format_quantity_value_dict(value)
+                    if display is not None:
+                        self.index_graph.add(
+                            (instance_uri, prop_ref, Literal(display)),
+                        )
+                    # Drop unrecognised dict shapes silently — they
+                    # were never useful to index as literals anyway.
                 else:
                     # Infer datatype
                     if isinstance(value, bool):
@@ -337,6 +370,78 @@ class InstanceQueryBuilder:
 
             except Exception as e:
                 self.logger.debug(f"Could not add property {prop_uri}: {e}")
+
+    def _format_quantity_value_dict(self, value: Dict[str, Any]) -> Optional[str]:
+        """
+        Format a QuantityValue / bounds dict for index-cell display.
+
+        ``quantity_value`` pattern → ``"<numeric> <unit-symbol>"``;
+        ``bounds_quantity_value`` pattern → ``"[<lower>, <upper>]
+        <unit-symbol>"``.  Unit symbol comes from the injected
+        :class:`QUDTManager` when available, falling back to the unit
+        URI's local name.  Returns ``None`` for dicts the formatter
+        does not understand — the caller skips the triple, leaving the
+        property absent from the index rather than indexing garbage.
+        """
+        pattern = value.get('pattern')
+        unit_uri = value.get('unit')
+        unit_label = self._unit_label(unit_uri) if unit_uri else ''
+
+        def _render_number(x: Any) -> str:
+            if isinstance(x, float):
+                # Drop trailing zeros where possible but keep readability.
+                return f"{x:g}"
+            return str(x)
+
+        if pattern == 'quantity_value':
+            numeric = value.get('value')
+            if numeric is None:
+                return None
+            return (
+                f"{_render_number(numeric)} {unit_label}".rstrip()
+                if unit_label
+                else _render_number(numeric)
+            )
+
+        if pattern == 'bounds_quantity_value':
+            lower = value.get('lower_bound')
+            upper = value.get('upper_bound')
+            if lower is None and upper is None:
+                return None
+            body = (
+                f"[{_render_number(lower)}, {_render_number(upper)}]"
+                if lower is not None and upper is not None
+                else f"[>= {_render_number(lower)}]"
+                if lower is not None
+                else f"[<= {_render_number(upper)}]"
+            )
+            return f"{body} {unit_label}".rstrip() if unit_label else body
+
+        return None
+
+    def _unit_label(self, unit_uri: str) -> str:
+        """
+        Resolve a unit URI to a short display symbol.
+
+        Prefers ``QUDTUnit.symbol`` from the manager's cache; falls
+        back to the URI's local name when no manager is attached or
+        the unit is unknown (e.g. a custom unit not in QUDT).
+        """
+        try:
+            qm = getattr(self.ontology_manager, 'qudt_manager', None)
+            if qm is not None:
+                unit = qm.get_unit_by_uri(qm.normalize_unit_uri(unit_uri))
+                if unit is not None and unit.symbol:
+                    return unit.symbol
+        except Exception:
+            pass
+        # NamespaceManager.extract_local_name handles the # / path /
+        # bare-form URI shapes consistently.
+        try:
+            from ..core.namespace_manager import NamespaceManager
+            return NamespaceManager.extract_local_name(unit_uri)
+        except Exception:
+            return str(unit_uri)
 
     # ============================================================================
     # QUERY METHODS

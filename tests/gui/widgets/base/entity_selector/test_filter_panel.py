@@ -138,6 +138,39 @@ class TestInferRangeClass:
 
 
 # ============================================================================
+# _lookup_range_class — reads rdfs:range from the ontology graph
+# ============================================================================
+
+class TestLookupRangeClass:
+    """The authoritative resolver, used in front of the naive
+    hasX → X inference.  Exercises properties whose declared
+    ``rdfs:range`` does *not* match the inference shortcut so the
+    fix is regression-tested at the boundary."""
+
+    @pytest.mark.parametrize("prop_local,expected_range_local", [
+        # Filter properties whose range disagrees with hasX → X.
+        ("usedDesign", "GeometryDesign"),
+        ("hasModelBatch", "SpecimenBatchID"),
+        ("hasModelShape", "Shape"),
+        ("hasDesignMaterial", "Material"),
+    ])
+    def test_returns_declared_range(
+        self, ontology_panel, prop_local, expected_range_local,
+    ):
+        result = ontology_panel._lookup_range_class(_DYN + prop_local)
+        assert result == _DYN + expected_range_local
+
+    def test_unknown_property_returns_none(self, ontology_panel):
+        assert ontology_panel._lookup_range_class(_DYN + "noSuchProperty_42") is None
+
+    def test_no_ontology_manager_returns_none(self, panel):
+        # Default ``panel`` fixture has no ontology_manager bound —
+        # the resolver must return None instead of raising.
+        assert panel.ontology_manager is None
+        assert panel._lookup_range_class(_DYN + "usedDesign") is None
+
+
+# ============================================================================
 # populate_filter_options
 # ============================================================================
 
