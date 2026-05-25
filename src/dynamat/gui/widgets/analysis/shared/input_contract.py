@@ -34,6 +34,7 @@ Public API
 - :class:`ValidationReport`
 - :class:`ValidationViolation`
 - :func:`get_cached_contract`
+- :func:`augment_with_external_types`
 """
 
 from __future__ import annotations
@@ -136,6 +137,67 @@ class ValidationReport:
 
 
 # ----------------------------------------------------------------------
+# Augmentation helper
+# ----------------------------------------------------------------------
+
+
+def augment_with_external_types(
+    data_graph: Graph,
+    ontology_graph: Graph,
+) -> Graph:
+    """Inject minimal ``rdf:type`` stubs for catalog URIs referenced from ``data_graph``.
+
+    For every URI that appears as an **object** in ``data_graph`` but
+    isn't itself a subject in ``data_graph``, look up its ``rdf:type``
+    triples in ``ontology_graph`` and add them to the returned graph.
+    Callers feed the augmented graph to
+    :meth:`InputContract.validate_graph` with ``merge_ontology=False``
+    so SHACL has just enough type information to resolve
+    ``sh:class`` constraints on cross-references — without paying the
+    cost of merging the entire ontology into the validation target.
+
+    The original ``data_graph`` is not mutated; the augmented graph is
+    a fresh copy.
+
+    Parameters
+    ----------
+    data_graph : rdflib.Graph
+        The write-time graph being validated (e.g. the merged + URI-
+        renamed SHPB export graph).
+    ontology_graph : rdflib.Graph
+        Source of canonical type assertions for catalog individuals —
+        typically :attr:`OntologyManager.graph`.
+
+    Returns
+    -------
+    rdflib.Graph
+        A copy of ``data_graph`` plus ``(uri, rdf:type, Class)`` stubs
+        for each catalog URI it references.  No other ontology triples
+        leak in.
+
+    Notes
+    -----
+    Mirrors :func:`augment_with_cross_refs` used by the calibration
+    export page (per-file with type_index built across all per-file
+    graphs); this variant takes the ontology graph directly because
+    SHPB validates a single in-memory graph rather than a tree of
+    on-disk files.
+    """
+    data_subjects = {str(s) for s in data_graph.subjects()}
+    augmented = Graph()
+    for triple in data_graph:
+        augmented.add(triple)
+    for _, _, obj in data_graph:
+        if not isinstance(obj, URIRef):
+            continue
+        if str(obj) in data_subjects:
+            continue
+        for type_obj in ontology_graph.objects(obj, RDF.type):
+            augmented.add((obj, RDF.type, type_obj))
+    return augmented
+
+
+# ----------------------------------------------------------------------
 # InputContract
 # ----------------------------------------------------------------------
 
@@ -218,6 +280,8 @@ class InputContract:
         *,
         allow_warnings: bool = True,
         scope_to_data: bool = True,
+        merge_ontology: bool = True,
+        scope_subjects: set[str] | None = None,
     ) -> ValidationReport:
         """
         Validate a data graph against the loaded ontology.
@@ -279,8 +343,25 @@ class InputContract:
         """
         from pyshacl import validate  # lazy: avoid pyshacl import cost on module load
 
+        # When the caller has pre-augmented the data graph with the
+        # minimal rdf:type stubs needed for sh:class resolution (see
+        # ``augment_with_external_types``), skip the full ontology
+        # merge.  The merge is what makes naive validation slow — it
+        # turns every catalog individual (thousands) into a SHACL
+        # focus node, even though scope_to_data discards their
+        # violations.  Pre-augmented callers save the SHACL pass from
+        # touching catalog data at all (10-min → seconds for SHPB
+        # exports; calibration measured 298 s → 1 s on 3-seed
+        # ensembles).
         if data_graph is self.ontology_graph:
             effective_data = data_graph
+        elif not merge_ontology:
+            # Copy so the subclass closure doesn't mutate the caller's
+            # graph.  Still cheap: this branch is the fast path
+            # precisely because data_graph is small.
+            effective_data = Graph()
+            effective_data += data_graph
+            self._add_subclass_closure(effective_data, parents_of=self._get_parents_of())
         else:
             effective_data = Graph()
             effective_data += data_graph
@@ -301,9 +382,14 @@ class InputContract:
         violations = self._extract_violations(results_graph)
 
         if scope_to_data:
-            data_subjects = {str(s) for s in data_graph.subjects()}
+            # Caller-supplied scope_subjects wins — lets pre-augmented
+            # callers pass the *original* (un-augmented) subjects so
+            # injected rdf:type stubs for catalog URIs don't promote
+            # those URIs into the in-scope set.
+            if scope_subjects is None:
+                scope_subjects = {str(s) for s in data_graph.subjects()}
             violations = [
-                v for v in violations if v.focus_node in data_subjects
+                v for v in violations if v.focus_node in scope_subjects
             ]
 
         # Recompute conforms against the (possibly scoped) violation set,

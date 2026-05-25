@@ -67,7 +67,7 @@ from ......mechanical.shpb.io.csv_data_handler import CSVDataHandler
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ...shared.components import FitnessAssessmentPanel
-from ...shared.input_contract import InputContract
+from ...shared.input_contract import InputContract, augment_with_external_types
 from ..constants import DYN_NS
 
 logger = logging.getLogger(__name__)
@@ -856,16 +856,36 @@ class ExportPage(BaseSHPBPage):
                         s_local, p_local, len(vs),
                     )
 
-            # Final SHACL validation
-            # Note: rdf:type triples for ontology-defined individuals are added
-            # by InstanceWriter for sh:class validation; stripped after validation.
+            # Final SHACL validation — partial-graph scope.
             #
-            # Single write-time SHACL gate: InputContract (analysis/shared/)
-            # validates the merged final graph against the ontology's
-            # shape catalogue. Per-page SHACL was ripped out in Phase 5e.5
-            # — the only place validation fires now is right here.
+            # Single write-time SHACL gate (InputContract).  Validates
+            # ONLY the partial graph SHPB writes, not the full
+            # ontology + data merge.  The naive `validate_graph(final)`
+            # call merged thousands of catalog individuals into the
+            # validation target as focus nodes — they were filtered out
+            # afterwards by scope_to_data, but SHACL still walked every
+            # one of them, taking ~10 min on a real specimen export.
+            #
+            # Pattern: augment_with_external_types() injects only
+            # rdf:type stubs for catalog URIs referenced from `final`,
+            # then `merge_ontology=False` tells the contract to skip
+            # the full merge.  Same coverage for sh:class constraints,
+            # validation target stays small.  Mirrors the calibration
+            # export page's per-file augmentation path.
+            #
+            # Note: rdf:type triples for ontology-defined individuals
+            # are added by InstanceWriter for sh:class validation;
+            # stripped after validation.
             contract = InputContract.from_ontology_manager(self.ontology_manager)
-            report = contract.validate_graph(final)
+            original_subjects = {str(s) for s in final.subjects()}
+            augmented = augment_with_external_types(
+                final, self.ontology_manager.graph,
+            )
+            report = contract.validate_graph(
+                augmented,
+                merge_ontology=False,
+                scope_subjects=original_subjects,
+            )
 
             if not report.conforms:
                 from dynamat.gui.widgets.validation_results_dialog import ValidationResultsDialog
