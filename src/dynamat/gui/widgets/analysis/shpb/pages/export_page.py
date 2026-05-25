@@ -46,6 +46,7 @@ Related Modules
 
 import logging
 import os
+import shutil
 from pathlib import Path
 from typing import Optional
 from datetime import datetime, date
@@ -482,10 +483,41 @@ class ExportPage(BaseSHPBPage):
     # ── Export ────────────────────────────────────────────────────────────────
 
     def _export_test(self) -> bool:
-        """Merge all page_graphs, rename instance IDs, validate, serialize."""
+        """Stage all writes under ``save_dir/.staging/``, SHACL-validate, then promote.
+
+        Mirrors the calibration export page's prepare → validate →
+        finalize split (analysis/strength_model_calibration/pages/
+        export_page.py).  Raw CSV, processed CSV, parquet, and the
+        merged TTL all land in a staging directory first; SHACL runs
+        on the in-memory final graph; on conformance the staged tree
+        is moved into the real ``save_dir``; on failure the staging
+        tree is cleaned out so a SHACL-failing run leaves zero
+        orphan files on disk.
+
+        Relative paths in the TTL (``dyn:hasFilePath`` triples) are
+        computed against the staging dir so they read as ``raw/x.csv``
+        / ``processed/x.csv`` / etc. — those relative paths remain
+        valid after the staged tree is grafted onto ``save_dir``,
+        without needing a second TTL rewrite pass.
+
+        Deferred (calibration parity, follow-up session):
+            - Explicit "Export" button replacing the Finish-triggered
+              path so the page can stay open after validation and host
+              the embedded artefact / SHACL / TTL Preview tabs.
+            - Background :class:`ValidationWorker` so SHACL runs off
+              the GUI thread (smaller win here — SHPB graphs are
+              ~5-10× smaller than calibration ensembles).
+            - "View / Copy Violations…" persistent button that
+              re-opens the cached results dialog.  The pop-up below
+              still fires once on the failure / warnings path; what
+              the follow-up adds is the ability to re-open it any
+              time after the fact.
+        """
         self.show_progress()
         self.set_status("Exporting test...")
 
+        staging_dir: Optional[Path] = None
+        promoted = False
         try:
             writer = self._instance_writer
             test_id = self.state.test_id
@@ -517,8 +549,16 @@ class ExportPage(BaseSHPBPage):
                 if not save_dir.exists():
                     raise FileNotFoundError(f"Specimen directory not found: {save_dir}")
 
+            # Stage every artefact under save_dir/.staging/.  The
+            # validate-first / write-on-pass pattern: nothing in
+            # save_dir gets touched until SHACL conforms.
+            staging_dir = save_dir / ".staging"
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            staging_dir.mkdir(parents=True, exist_ok=True)
+
             # Save raw CSV
-            raw_dir = save_dir / "raw"
+            raw_dir = staging_dir / "raw"
             raw_dir.mkdir(parents=True, exist_ok=True)
 
             raw_df = self.state.raw_df
@@ -539,7 +579,10 @@ class ExportPage(BaseSHPBPage):
             DYN = Namespace(DYN_NS)
             raw_file_id = f"{test_id_clean}_raw_csv"
             raw_file_node = rdf_core.create_instance_uri(raw_file_id, ns)
-            raw_rel_path = csv_path.relative_to(save_dir).as_posix()
+            # Path is relative to the staging dir, which equals the
+            # final relative path under save_dir after promotion —
+            # avoids a second TTL rewrite pass.
+            raw_rel_path = csv_path.relative_to(staging_dir).as_posix()
             # Drop any provisional file-metadata triples (raw_data_page /
             # results_graph_builder write placeholder values into their page
             # graphs); _export_test is the authoritative source post-write.
@@ -553,7 +596,7 @@ class ExportPage(BaseSHPBPage):
             # Save processed CSV if results available
             if self.state.calculation_results:
                 import pandas as pd
-                processed_dir = save_dir / "processed"
+                processed_dir = staging_dir / "processed"
                 processed_dir.mkdir(parents=True, exist_ok=True)
                 processed_path = processed_dir / f"{test_id_clean}_processed.csv"
                 # Exclude scalar uncertainty channels — they are constant
@@ -569,7 +612,7 @@ class ExportPage(BaseSHPBPage):
 
                 processed_file_id = f"{test_id_clean}_processed_csv"
                 processed_file_node = rdf_core.create_instance_uri(processed_file_id, ns)
-                processed_rel_path = processed_path.relative_to(save_dir).as_posix()
+                processed_rel_path = processed_path.relative_to(staging_dir).as_posix()
                 # Same defense as raw_csv — drop provisional metadata first.
                 for _prop in (
                     DYN.hasFilePath, DYN.hasFileName, DYN.hasFileSize,
@@ -603,7 +646,7 @@ class ExportPage(BaseSHPBPage):
                 if parquet_path and parquet_path.exists():
                     parquet_file_id = f"{test_id_clean}_processed_parquet"
                     parquet_file_node = rdf_core.create_instance_uri(parquet_file_id, ns)
-                    parquet_rel_path = parquet_path.relative_to(save_dir).as_posix()
+                    parquet_rel_path = parquet_path.relative_to(staging_dir).as_posix()
 
                     # Same defense — strip any prior parquet metadata first.
                     for _prop in (
@@ -840,11 +883,21 @@ class ExportPage(BaseSHPBPage):
                 if not other_preds:
                     final.remove((s, RDF.type, o))
 
-            # Serialize to TTL
-            output_path = save_dir / f"{test_id_clean}.ttl"
-            rdf_core.save_graph(final, output_path)
+            # Serialize TTL into the staging dir, then promote the
+            # entire staged tree into save_dir as the single
+            # write-on-pass commit.  Mirrors the calibration page's
+            # prepare→finalize split (commit 0fb43e5 pattern).
+            staged_ttl_path = staging_dir / f"{test_id_clean}.ttl"
+            rdf_core.save_graph(final, staged_ttl_path)
 
-            # Link test to specimen (skip for elastic tests)
+            output_path = save_dir / f"{test_id_clean}.ttl"
+            self._promote_staging(staging_dir, save_dir)
+            promoted = True
+
+            # Link test to specimen (skip for elastic tests).  Touches
+            # the sibling specimen TTL — runs only after the staged
+            # tree is grafted onto save_dir so a SHACL-failing run
+            # never mutates the specimen's hasSHPBCompressionTest list.
             if not self.state.is_elastic:
                 self._link_test_to_specimen(save_dir, test_id_clean)
 
@@ -885,10 +938,24 @@ class ExportPage(BaseSHPBPage):
             if self.state.metrics_result and self.state.metrics_result.fitness_annotations:
                 fitness_summary = ", ".join(self.state.metrics_result.fitness_annotations)
 
-            if result.has_any_issues():
+            # report came from InputContract.validate_graph above; we
+            # already returned False at the !conforms gate, so here we
+            # only surface non-blocking warnings/infos.  Re-uses the
+            # ValidationResultsDialog so the user can copy text out —
+            # same UX the calibration export and specimen form use.
+            if report.warnings or report.infos:
+                from dynamat.gui.widgets.validation_results_dialog import (
+                    ValidationResultsDialog,
+                )
+                dialog = ValidationResultsDialog(
+                    self._report_to_validation_result(report), parent=self,
+                )
+                dialog.exec()
                 self.show_warning(
                     "Export Complete with Warnings",
-                    f"Test saved to:\n{output_path}\n\nWarnings:\n{result.get_summary()}"
+                    f"Test saved to:\n{output_path}\n\n"
+                    f"{len(report.warnings)} warning(s), "
+                    f"{len(report.infos)} info(s) — see dialog for details.",
                 )
             else:
                 QMessageBox.information(
@@ -909,7 +976,48 @@ class ExportPage(BaseSHPBPage):
             return False
 
         finally:
+            # Clean any leftover staging tree.  On the happy path
+            # _promote_staging already moved its contents and rmdir'd
+            # the empty directory, so this is the failure-path
+            # safety net — SHACL violation, exception during the
+            # graph build, or interrupted promote.  ignore_errors so
+            # the cleanup itself never masks the real failure.
+            if (
+                staging_dir is not None
+                and not promoted
+                and staging_dir.exists()
+            ):
+                shutil.rmtree(staging_dir, ignore_errors=True)
             self.hide_progress()
+
+    def _promote_staging(self, staging_dir: Path, save_dir: Path) -> None:
+        """Move every file under ``staging_dir`` into the matching path under ``save_dir``.
+
+        Walks the staged tree and grafts files onto ``save_dir``,
+        preserving the relative directory layout (``raw/x.csv`` →
+        ``<save_dir>/raw/x.csv``).  Existing destination files are
+        overwritten — the SHACL gate has already confirmed the new
+        TTL is the canonical version.  After the walk, the empty
+        staging tree is removed.
+
+        Parameters
+        ----------
+        staging_dir : Path
+            Source tree (e.g. ``<save_dir>/.staging``).
+        save_dir : Path
+            Target directory; subdirectories are created as needed.
+        """
+        for src in sorted(staging_dir.rglob("*")):
+            if src.is_dir():
+                continue
+            rel = src.relative_to(staging_dir)
+            dst = save_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists():
+                dst.unlink()
+            shutil.move(str(src), str(dst))
+        # Tree is now empty — drop the .staging directory itself.
+        shutil.rmtree(staging_dir, ignore_errors=True)
 
     @staticmethod
     def _report_to_validation_result(report):
