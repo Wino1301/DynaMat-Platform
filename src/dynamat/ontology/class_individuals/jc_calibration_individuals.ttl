@@ -277,7 +277,7 @@ dyn:A356_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
     ] ;
     dyn:hasHardeningExponent [
         qudt:lowerBound "0.05"^^xsd:double ;
-        qudt:upperBound "0.6"^^xsd:double
+        qudt:upperBound "0.4"^^xsd:double
     ] ;
     dyn:hasStrainRateCoefficient [
         qudt:lowerBound "0.001"^^xsd:double ;
