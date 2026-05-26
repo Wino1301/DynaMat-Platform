@@ -80,14 +80,16 @@ class _StubLatticeDesignForm(QWidget):
         self.main_window = main_window
 
 
-class _StubManufacturingForm(QWidget):
+class _StubModelDesigner(QWidget):
     def __init__(self, ontology_manager, main_window=None, parent=None):
         super().__init__(parent)
         self.ontology_manager = ontology_manager
         self.main_window = main_window
         self.refresh_calls: int = 0
 
-    def _refresh_active(self):
+    def refresh(self):
+        # Container's refresh() forwards to whichever sub-tab is active;
+        # the stub just bumps a counter so the test can verify the call.
         self.refresh_calls += 1
 
 
@@ -124,7 +126,7 @@ def patch_activity_widgets(monkeypatch):
     monkeypatch.setattr(mw_mod, "SpecimenFormWidget", _StubSpecimenForm)
     monkeypatch.setattr(mw_mod, "IndividualManagerWidget", _StubIndividualManager)
     monkeypatch.setattr(mw_mod, "LatticeDesignFormWidget", _StubLatticeDesignForm)
-    monkeypatch.setattr(mw_mod, "ManufacturingFormWidget", _StubManufacturingForm)
+    monkeypatch.setattr(mw_mod, "ModelDesignerWidget", _StubModelDesigner)
     monkeypatch.setattr(mw_mod, "SHPBAnalysisWizard", _StubSHPBWizard)
 
     # The calibration wizard is imported lazily inside _show_calibration_activity
@@ -233,11 +235,11 @@ class TestActivitySwitching:
             window.activity_widgets["lattice_designs"], _StubLatticeDesignForm,
         )
 
-    def test_switch_to_lattice_manufacturing(self, window):
-        window._switch_activity("lattice_manufacturing")
-        assert window.current_activity == "lattice_manufacturing"
+    def test_switch_to_model_designer(self, window):
+        window._switch_activity("model_designer")
+        assert window.current_activity == "model_designer"
         assert isinstance(
-            window.activity_widgets["lattice_manufacturing"], _StubManufacturingForm,
+            window.activity_widgets["model_designer"], _StubModelDesigner,
         )
 
     def test_switch_to_mechanical(self, window):
@@ -288,9 +290,9 @@ class TestOnDesignSaved:
         # Should not raise
         window._on_design_saved("some_design_name")
 
-    def test_refresh_called_when_manufacturing_cached(self, window):
-        window._switch_activity("lattice_manufacturing")
-        mfg = window.activity_widgets["lattice_manufacturing"]
+    def test_refresh_called_when_model_designer_cached(self, window):
+        window._switch_activity("model_designer")
+        mfg = window.activity_widgets["model_designer"]
         refresh_before = mfg.refresh_calls
         window._on_design_saved("new_design")
         assert mfg.refresh_calls == refresh_before + 1

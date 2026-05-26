@@ -67,7 +67,9 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
-from dataclasses import replace as dc_replace
+import re
+import shutil
+from dataclasses import dataclass, replace as dc_replace
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +108,8 @@ from ...builders import OntologyFormBuilder
 from ...parsers import FEAModelWriter, GenerationResult, rdf_core
 from ...parsers.lattice_writer_helpers import (
     DesignFileInfo,
+    activity_folder_name,
+    activity_ttl_filename,
     load_lattice_design_fields,
     load_monolithic_design_material,
     pipeline_to_shape_uri,
@@ -328,6 +332,149 @@ def _resolve_chain(
 
 
 # ---------------------------------------------------------------------------
+# Existing-model discovery (load / edit-existing flow)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ExistingModelInfo:
+    """Locator for a previously-saved FEA model on this specimen.
+
+    Built by :func:`_discover_existing_models` by walking the
+    specimen's ``dyn:hasModel`` list and mapping each URI back to its
+    on-disk ``_ModelGen_{NNN}/`` bundle subfolder.  Consumed by the
+    edit-existing prompt + the overwrite-aware save path.
+    """
+
+    model_uri: str
+    bundle_ttl: Path
+    activity_folder: Path
+    n_gen: int
+
+
+_MODEL_LOCAL_SUFFIX_RE = re.compile(r"_Model_(\d{3})$")
+
+
+def _discover_existing_models(
+    specimen_data: dict,
+    specimen_folder: Path | None,
+    specimen_id: str | None,
+) -> list[ExistingModelInfo]:
+    """Find on-disk bundles for every model linked from this specimen.
+
+    Reads ``specimen_data['dyn:hasModel']`` (scalar or list, prefixed
+    or full URI), extracts the ``_Model_{NNN}`` suffix from each
+    local-name, and locates the matching
+    ``{specimen_id}_ModelGen_{NNN}/{specimen_id}_ModelGen_{NNN}.ttl``
+    bundle in *specimen_folder*.  Entries whose bundle is missing on
+    disk are dropped silently — the user can't edit what isn't there.
+
+    Returns an empty list when *specimen_folder* / *specimen_id* are
+    missing, when the specimen has no ``dyn:hasModel`` triple, or
+    when none of the listed model URIs match the expected suffix.
+    """
+    if specimen_folder is None or specimen_id is None:
+        return []
+    raw = (
+        specimen_data.get(f"{_DYN_NS}hasModel")
+        or specimen_data.get("dyn:hasModel")
+        or specimen_data.get("hasModel")
+    )
+    if not raw:
+        return []
+    model_uris = raw if isinstance(raw, list) else [raw]
+
+    out: list[ExistingModelInfo] = []
+    for uri in model_uris:
+        if not uri:
+            continue
+        local = NamespaceManager.extract_local_name(str(uri))
+        match = _MODEL_LOCAL_SUFFIX_RE.search(local or "")
+        if not match:
+            continue
+        n = int(match.group(1))
+        folder = specimen_folder / activity_folder_name(specimen_id, n)
+        bundle = folder / activity_ttl_filename(specimen_id, n)
+        if folder.exists() and bundle.exists():
+            out.append(ExistingModelInfo(
+                model_uri=str(uri),
+                bundle_ttl=bundle,
+                activity_folder=folder,
+                n_gen=n,
+            ))
+    # Stable order: by model number ascending so the picker reads
+    # naturally (oldest first).
+    out.sort(key=lambda m: m.n_gen)
+    return out
+
+
+def _load_bundle_form_data(
+    bundle_ttl: Path,
+    model_uri: str,
+    ontology_manager: OntologyManager,
+) -> dict[str, Any]:
+    """Read a bundle TTL and return the ModelInstance's property dict.
+
+    Wraps :class:`InstanceQueryBuilder.load_full_instance_data` over a
+    folder-scoped temporary index built just for *bundle_ttl* so the
+    returned shape matches what the form-builder's ``set_form_data``
+    consumes (literals as Python values, URIs as strings,
+    ``qudt:QuantityValue`` BNodes as :class:`QuantityValueDict`).
+    Returns an empty dict on any failure — callers fall back to the
+    fresh flow defaults.
+    """
+    try:
+        qb = InstanceQueryBuilder(ontology_manager)
+        qb.scan_and_index(
+            bundle_ttl.parent,
+            _MODEL_INSTANCE_CLASS_URI,
+            bundle_ttl.name,
+            recursive=False,
+        )
+        return qb.load_full_instance_data(model_uri) or {}
+    except Exception as exc:
+        logger.warning(
+            "Failed to load bundle %s for %s: %s",
+            bundle_ttl, model_uri, exc,
+        )
+        return {}
+
+
+def _bundle_design_family(
+    bundle_ttl: Path,
+    ontology_manager: OntologyManager,
+) -> str | None:
+    """Resolve ``"lattice"`` or ``"monolithic"`` from a bundle TTL's design.
+
+    Parses *bundle_ttl* for ``dyn:usedDesign``, then looks up the
+    target's ``rdf:type`` against the ontology graph to classify.
+    Returns ``None`` when the lookup fails — caller should fall back
+    to the chain-walk resolved family.
+    """
+    try:
+        g = Graph()
+        g.parse(bundle_ttl, format="turtle")
+    except Exception as exc:
+        logger.warning("Failed to parse bundle %s: %s", bundle_ttl, exc)
+        return None
+
+    used_design_pred = URIRef(f"{_DYN_NS}usedDesign")
+    lattice_cls = URIRef(_LATTICE_DESIGN_CLASS_URI)
+    monolithic_cls = URIRef(_MONOLITHIC_DESIGN_CLASS_URI)
+    onto_graph = ontology_manager.graph
+
+    for _, _, design_ref in g.triples((None, used_design_pred, None)):
+        if not isinstance(design_ref, URIRef):
+            continue
+        for _, _, type_obj in onto_graph.triples((design_ref, RDF.type, None)):
+            if type_obj == lattice_cls:
+                return "lattice"
+            if type_obj == monolithic_cls:
+                return "monolithic"
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Step 1 — specimen picker
 # ---------------------------------------------------------------------------
 
@@ -514,6 +661,11 @@ class _FEASubForm(QWidget):
         self._temp_dir: Path | None = None
         self._worker: GenerationWorker | None = None
 
+        # Edit-existing state — when set, the form was loaded from a
+        # prior save; Save overwrites the same _Model_{NNN} slot
+        # instead of minting the next free one.
+        self._edit_target: ExistingModelInfo | None = None
+
         # UI handles
         self.context_box: QGroupBox | None = None
         self.context_design_label: QLabel | None = None
@@ -646,18 +798,48 @@ class _FEASubForm(QWidget):
         specimen_uri: str,
         specimen_data: dict,
         resolved: ResolvedChain,
+        edit_target: ExistingModelInfo | None = None,
     ) -> None:
-        """Seed Step 2 state from the picker + chain walk."""
+        """Seed Step 2 state from the picker + chain walk.
+
+        When *edit_target* is supplied, the form loads the bundle TTL
+        into its widgets and switches into edit mode — the design
+        combo locks, the Save button label changes to indicate
+        overwrite, and Save will land the new bundle in the
+        edit_target's existing ``_ModelGen_{NNN}/`` slot (after a
+        confirmation prompt).  When *edit_target* is ``None``, the
+        form runs the normal fresh flow.
+        """
         self._specimen_uri = specimen_uri
         self._specimen_id = resolved.specimen_id
         self._specimen_folder = resolved.specimen_folder
         self._specimen_data = specimen_data
         self._resolved_chain = resolved
+        self._edit_target = edit_target
         self._discard_staged_run()
+
+        # If editing, prefer the bundle's actual design over the
+        # chain-walk default so the combo lands on the right one.
+        preselect_uri = resolved.design_uri
+        bundle_form_data: dict[str, Any] | None = None
+        if edit_target is not None:
+            bundle_form_data = _load_bundle_form_data(
+                edit_target.bundle_ttl,
+                edit_target.model_uri,
+                self.ontology_manager,
+            )
+            if bundle_form_data:
+                bundle_design = bundle_form_data.get(f"{_DYN_NS}usedDesign")
+                if bundle_design:
+                    preselect_uri = str(bundle_design)
 
         # Populate design combo from the file system (filtered to this
         # family's class) — same as the manufacturing widget.
-        self._populate_design_combo(preselect_uri=resolved.design_uri)
+        self._populate_design_combo(preselect_uri=preselect_uri)
+        # Lock the design combo in edit mode — design swaps would
+        # invalidate the overwrite semantic.
+        if self.design_combo is not None:
+            self.design_combo.setEnabled(edit_target is None)
 
         # Phase / geometry summary.
         if self.context_design_label is not None and resolved.design_name:
@@ -698,7 +880,12 @@ class _FEASubForm(QWidget):
             self.context_geometry_label.setText("\n".join(geom_lines))
 
         if self.context_status_label is not None:
-            if resolved.notes:
+            if edit_target is not None:
+                self.context_status_label.setText(
+                    f"Editing existing model {edit_target.activity_folder.name} — "
+                    "Save will overwrite the bundle in place."
+                )
+            elif resolved.notes:
                 self.context_status_label.setText(
                     "Chain notes:  " + "  •  ".join(resolved.notes)
                 )
@@ -715,7 +902,39 @@ class _FEASubForm(QWidget):
                     "No chain resolution — pick a design manually."
                 )
 
-        self._update_status("Ready — click Run (Preview) to stage a generation.")
+        # If editing, push the bundle's porosity / voxel / export
+        # config / etc. into the form so the user sees what they're
+        # about to overwrite (and can tweak before re-running).
+        # Geometry was already pushed by _apply_geometry_to_form above
+        # — that always wins, since geometry comes from the specimen
+        # and the writer overrides at generate-time.
+        if bundle_form_data:
+            self._apply_bundle_data_to_form(bundle_form_data)
+
+        # Save button label reflects the mode.
+        if self.save_btn is not None:
+            if edit_target is not None:
+                self.save_btn.setText("Save Changes (Overwrite)")
+                self.save_btn.setToolTip(
+                    f"Overwrite {edit_target.activity_folder.name} with the "
+                    "staged run.  Existing bundle TTL + artifacts are replaced; "
+                    "the specimen TTL's dyn:hasModel link stays the same."
+                )
+            else:
+                self.save_btn.setText("Save to Specimen")
+                self.save_btn.setToolTip(
+                    "Validate the staged run against SHACL and persist it to "
+                    "user_data/specimens/{specimen_id}/.  Disabled until a Run "
+                    "succeeds."
+                )
+
+        if edit_target is not None:
+            self._update_status(
+                f"Loaded {edit_target.activity_folder.name} — adjust knobs, "
+                "Run (Preview), then Save Changes (Overwrite)."
+            )
+        else:
+            self._update_status("Ready — click Run (Preview) to stage a generation.")
 
     def _label_for_uri(self, uri: str | None) -> str | None:
         if not uri:
@@ -726,6 +945,54 @@ class _FEASubForm(QWidget):
         for _, _, o in self.ontology_manager.graph.triples((ref, RDFS.label, None)):
             return str(o)
         return NamespaceManager.extract_local_name(uri)
+
+    def _apply_bundle_data_to_form(self, bundle_data: dict[str, Any]) -> None:
+        """Push a loaded bundle's properties into the per-realisation form.
+
+        Skips geometry (size / shape / cylinder radius) — those come
+        from the specimen, are already locked read-only by
+        :meth:`_apply_geometry_to_form`, and overwriting them here
+        would visually contradict that lock.  Also skips
+        ``wasDerivedFromSpecimen``, ``prov:wasGeneratedBy``, and the
+        provenance stamps (``hasCreatedBy`` / ``hasCreatedDate`` /
+        ``hasAppVersion``) — those are minted by the writer at finalize
+        time and would be re-minted on the overwrite save.
+        """
+        if self.form_widget is None or not bundle_data:
+            return
+
+        # Predicates the writer owns or that the specimen owns — skip
+        # so the form mirrors only the user-editable knobs.
+        skip_predicates = {
+            f"{_DYN_NS}hasModelSizeX",
+            f"{_DYN_NS}hasModelSizeY",
+            f"{_DYN_NS}hasModelSizeZ",
+            f"{_DYN_NS}hasModelShape",
+            f"{_DYN_NS}hasModelCylinderRadius",
+            f"{_DYN_NS}wasDerivedFromSpecimen",
+            f"{_DYN_NS}hasModelBatch",
+            f"{_DYN_NS}hasCreatedBy",
+            f"{_DYN_NS}hasCreatedDate",
+            f"{_DYN_NS}hasAppVersion",
+            f"{_DYN_NS}hasModifiedBy",
+            f"{_DYN_NS}hasModifiedDate",
+            f"{_DYN_NS}hasOperator",
+            "http://www.w3.org/ns/prov#wasGeneratedBy",
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
+            "uri",
+        }
+        partial = {
+            k: v for k, v in bundle_data.items()
+            if k not in skip_predicates and not k.startswith("prov:")
+        }
+        if not partial:
+            return
+        try:
+            self.form_builder.set_form_data(self.form_widget, partial)
+        except Exception as exc:
+            logger.warning(
+                "Could not push bundle data onto form: %s", exc, exc_info=True,
+            )
 
     def _apply_geometry_to_form(self, geom: dict[str, Any]) -> None:
         """Push specimen-derived geometry into the form + lock those widgets.
@@ -883,7 +1150,15 @@ class _FEASubForm(QWidget):
         self._dispatch_worker("generate", target, kwargs)
 
     def _on_save(self) -> None:
-        """Finalize the staged run — SHACL + write + dyn:hasModel append."""
+        """Finalize the staged run — SHACL + write + dyn:hasModel append.
+
+        In edit mode, prompts to confirm overwrite of the loaded
+        model's ``_ModelGen_{NNN}/`` folder, then passes
+        ``force_model_number`` to the writer so the new bundle lands
+        in the same slot (the writer ``rmtree``s the existing folder
+        first).  The specimen TTL's ``dyn:hasModel`` triple is
+        unchanged on overwrite — same URI, same target.
+        """
         if self._worker is not None and self._worker.isRunning():
             QMessageBox.information(
                 self, "Busy",
@@ -897,7 +1172,24 @@ class _FEASubForm(QWidget):
             target = self.writer.finalize_lattice_fea_model
         else:
             target = self.writer.finalize_monolithic_fea_model
-        kwargs = {"generation_result": self._pending_run}
+        kwargs: dict[str, Any] = {"generation_result": self._pending_run}
+
+        if self._edit_target is not None:
+            confirm = QMessageBox.question(
+                self,
+                "Overwrite existing model?",
+                f"Overwrite <b>{self._edit_target.activity_folder.name}</b>?<br><br>"
+                f"The existing bundle TTL and artifact files in that folder "
+                f"will be replaced.  The specimen TTL's dyn:hasModel link "
+                f"({NamespaceManager.extract_local_name(self._edit_target.model_uri)}) "
+                f"will be preserved.<br><br>This cannot be undone.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if confirm != QMessageBox.StandardButton.Yes:
+                return
+            kwargs["force_model_number"] = self._edit_target.n_gen
+
         self._dispatch_worker("save", target, kwargs)
 
     def _build_call(self, design_info: DesignFileInfo) -> tuple:
@@ -1295,22 +1587,42 @@ class _FEAConfigStep(QWidget):
         specimen_uri: str,
         specimen_data: dict,
         resolved: ResolvedChain,
+        edit_target: ExistingModelInfo | None = None,
     ) -> None:
-        """Push the chain context into both sub-forms; auto-select the family tab."""
+        """Push the chain context into both sub-forms; auto-select the family tab.
+
+        When ``edit_target`` is supplied, the matching family sub-form
+        loads the bundle TTL into its config widgets and switches its
+        Save button to overwrite mode; the other sub-form is configured
+        for a fresh run as usual (so the user can flip tabs without
+        losing the option).  The active tab is forced to the
+        edit_target's family — overriding the chain-resolved family
+        when the user is editing a model whose design is in a different
+        family than the chain walk found.
+        """
+        edit_family: str | None = None
+        if edit_target is not None:
+            edit_family = _bundle_design_family(
+                edit_target.bundle_ttl, self.ontology_manager,
+            )
+
         if self.lattice_form is not None:
             self.lattice_form.configure_for_specimen(
                 specimen_uri=specimen_uri,
                 specimen_data=specimen_data,
                 resolved=resolved,
+                edit_target=edit_target if edit_family == "lattice" else None,
             )
         if self.monolithic_form is not None:
             self.monolithic_form.configure_for_specimen(
                 specimen_uri=specimen_uri,
                 specimen_data=specimen_data,
                 resolved=resolved,
+                edit_target=edit_target if edit_family == "monolithic" else None,
             )
         if self.tabs is not None:
-            if resolved.family == "monolithic":
+            active = edit_family or resolved.family
+            if active == "monolithic":
                 self.tabs.setCurrentIndex(1)
             else:
                 self.tabs.setCurrentIndex(0)
@@ -1418,14 +1730,135 @@ class SpecimenFEAModelWidget(QWidget):
             QMessageBox.critical(self, "Resolution Failed", str(exc))
             return
 
+        # Existing-model fork.  Mirrors the SHPB specimen_selection_page
+        # pattern: if this specimen already has FEA models linked, give
+        # the user the option to edit one in place rather than always
+        # starting a fresh _Model_{NNN+1}.
+        existing = _discover_existing_models(
+            specimen_data, resolved.specimen_folder, resolved.specimen_id,
+        )
+        edit_target: ExistingModelInfo | None = None
+        if existing:
+            choice = self._offer_load_or_fresh(existing)
+            if choice == "cancel":
+                return
+            if isinstance(choice, ExistingModelInfo):
+                edit_target = choice
+            # choice == "new" → falls through with edit_target=None
+
         if self.config_step is not None:
             self.config_step.configure_for_specimen(
                 specimen_uri=specimen_uri,
                 specimen_data=specimen_data,
                 resolved=resolved,
+                edit_target=edit_target,
             )
         if self.stack is not None:
             self.stack.setCurrentWidget(self.config_step)
+
+    def _offer_load_or_fresh(
+        self, existing: list[ExistingModelInfo],
+    ) -> "ExistingModelInfo | str":
+        """Prompt to start fresh or edit one of the existing models.
+
+        Returns one of:
+        - ``ExistingModelInfo`` — user picked a model to edit
+        - ``"new"`` — user picked Start Fresh
+        - ``"cancel"`` — dialog dismissed; caller should stay on Step 1
+        """
+        n = len(existing)
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Icon.Question)
+        msg.setWindowTitle("Existing FEA Models Found")
+        msg.setText(
+            f"This specimen already has {n} FEA model{'s' if n > 1 else ''}.\n\n"
+            "Would you like to edit one in place (overwrite on Save), "
+            "or start a fresh model?"
+        )
+        # ActionRole on both Edit + Fresh so neither auto-fires on Esc;
+        # Cancel uses RejectRole so Esc cleanly maps to it.
+        fresh_btn = msg.addButton("Start Fresh", QMessageBox.ButtonRole.ActionRole)
+        edit_btn = msg.addButton("Edit Existing…", QMessageBox.ButtonRole.ActionRole)
+        cancel_btn = msg.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        msg.exec()
+
+        clicked = msg.clickedButton()
+        if clicked is None or clicked == cancel_btn:
+            return "cancel"
+        if clicked == fresh_btn:
+            return "new"
+        # Edit branch — short-circuit for a single model, picker otherwise.
+        if n == 1:
+            return existing[0]
+        picked = self._pick_existing_model(existing)
+        if picked is None:
+            return "cancel"
+        return picked
+
+    def _pick_existing_model(
+        self, existing: list[ExistingModelInfo],
+    ) -> "ExistingModelInfo | None":
+        """Open an EntitySelectorDialog filtered to this specimen's models.
+
+        Builds a folder-scoped :class:`InstanceQueryBuilder` over the
+        specimen's ``_ModelGen_*/`` subfolders so the entity-selector
+        table is naturally constrained to this specimen's
+        :class:`dyn:ModelInstance` subjects.  Returns the picked
+        :class:`ExistingModelInfo` (matched back by URI) or ``None``
+        on cancel.
+        """
+        if not existing:
+            return None
+        # All entries share the same specimen_folder; lift it once.
+        specimen_folder = existing[0].activity_folder.parent
+        try:
+            qb = InstanceQueryBuilder(self.ontology_manager)
+            qb.scan_and_index(
+                specimen_folder,
+                _MODEL_INSTANCE_CLASS_URI,
+                "*_ModelGen_*.ttl",
+                recursive=True,
+            )
+        except Exception as exc:
+            self.logger.error(
+                "Failed to index existing models: %s", exc, exc_info=True,
+            )
+            QMessageBox.critical(
+                self, "Indexing Failed",
+                f"Could not index existing FEA models:\n\n{exc}",
+            )
+            return None
+
+        config = EntitySelectorConfig.from_ontology(
+            class_uri=_MODEL_INSTANCE_CLASS_URI,
+            ontology_manager=self.ontology_manager,
+            show_details_panel=True,
+            show_search_box=True,
+            show_refresh_button=False,
+        )
+        data = EntitySelectorDialog.select_entity(
+            config=config,
+            query_builder=qb,
+            ontology_manager=self.ontology_manager,
+            title=f"Select Model to Edit ({len(existing)} available)",
+            parent=self,
+        )
+        if not data:
+            return None
+        picked_uri = data.get("uri")
+        if not picked_uri:
+            return None
+        # Match back to the ExistingModelInfo so we keep the validated
+        # on-disk paths rather than re-deriving from the URI.
+        for info in existing:
+            if info.model_uri == picked_uri:
+                return info
+        # Shouldn't happen — selector index was scoped to this folder.
+        self.logger.warning(
+            "Picked model URI %s did not match any known existing model",
+            picked_uri,
+        )
+        return None
 
     def _on_back_from_config(self) -> None:
         if self.stack is not None and self.picker_step is not None:
