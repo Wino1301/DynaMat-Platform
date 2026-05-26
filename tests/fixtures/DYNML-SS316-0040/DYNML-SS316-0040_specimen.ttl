@@ -6,7 +6,6 @@
 
 dyn:DYNML_SS316_0040 a dyn:Specimen ;
     dyn:hasAppVersion "0.1.0"^^xsd:string ;
-    dyn:hasBuildOrientation dyn:DiagonalOrientation45 ;
     dyn:hasCreatedBy dyn:User_ErwinCazares ;
     dyn:hasCreatedDate "2026-01-14"^^xsd:date ;
     dyn:hasFinalCrossSection [ a qudt:QuantityValue ;
@@ -25,19 +24,6 @@ dyn:DYNML_SS316_0040 a dyn:Specimen ;
             qudt:standardUncertainty "0.01"^^xsd:double ;
             qudt:unit unit:MilliM ] ;
     dyn:hasHeatTreatment dyn:AsReceivedHT ;
-    dyn:hasLayerThickness [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue "60.0"^^xsd:double ;
-            qudt:standardUncertainty "5.0"^^xsd:double ;
-            qudt:unit unit:MicroM ] ;
-    dyn:hasMachiningTolerance [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue "0.01"^^xsd:double ;
-            qudt:standardUncertainty "0.005"^^xsd:double ;
-            qudt:unit unit:MilliM ] ;
-    dyn:hasManufacturedDate "2025-04-02"^^xsd:date ;
-    dyn:hasManufacturingMethod dyn:3DPrinting,
-        dyn:Machining ;
     dyn:hasMaterial dyn:SS316 ;
     dyn:hasModifiedBy dyn:User_ErwinCazares ;
     dyn:hasModifiedDate "2026-04-02T10:52:57.028644"^^xsd:dateTime ;

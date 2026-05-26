@@ -25,6 +25,18 @@ We keep this as a hard-coded set rather than reading c002 at runtime
 so non-GUI consumers (``SpecimenLoader``) do not need to depend on
 :class:`ConstraintManager`.
 
+The Python strip is paired with a graph-level invariant in
+``src/dynamat/ontology/shapes/specimen_shapes.ttl`` --
+``dyn:BatchInheritanceConstraint`` (Violation severity) fires on any
+specimen that carries both ``dyn:hasSpecimenBatchID`` and one of the
+eight batch-owned predicates directly.  Legitimate writers strip the
+keys before save and pass the SHACL check; hand-authored TTL,
+migration tools, and any future non-GUI writer that skips this
+helper are caught by the shape.  When updating
+:data:`BATCH_OWNED_PREDICATE_LOCALS`, update the shape's SPARQL
+``FILTER`` list in the same commit -- the pin is asserted by
+``tests/ontology/shapes/test_batch_inheritance_shape.py::TestShapePredicateSetMatchesPython``.
+
 Ontology Terms
 --------------
 - ``dyn:hasSpecimenBatchID`` -- specimen -> batch link followed by the

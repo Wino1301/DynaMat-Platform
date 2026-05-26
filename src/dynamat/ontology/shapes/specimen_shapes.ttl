@@ -516,6 +516,65 @@ dyn:CompositePhaseRecommendation a sh:NodeShape ;
     ] .
 
 #################################################################
+#    Batch-Owned Predicate Inheritance (Coupling Invariant)
+#################################################################
+
+# -----------------------------------------------------------------------------
+# When a specimen is linked to a SpecimenBatchID via dyn:hasSpecimenBatchID,
+# the eight manufacturing-history predicates owned by the batch must NOT
+# also appear directly on the specimen.  The values live on the batch and
+# are merged in at read time by
+# ``dynamat.ontology.query.batch_inheritance.merge_batch_inherited``;
+# duplicating them on the specimen lets the two records silently diverge
+# on later edits.
+#
+# This shape is the belt-and-suspenders complement to the Python
+# strip-on-write contract in
+# ``dynamat.ontology.query.batch_inheritance.strip_batch_owned_for_export``:
+# the form-widget save flow strips these keys before write so legitimate
+# writers always conform; hand-authored TTL, migration tools, and any
+# future non-GUI writer that skips the strip helper will be caught here.
+#
+# The predicate set is kept in sync with ``BATCH_OWNED_PREDICATE_LOCALS``
+# in ``batch_inheritance.py`` — update both together if the policy
+# changes.  ``dyn:hasMaterial`` is deliberately NOT in this set:
+# ``dyn:SpecimenShape`` requires ``sh:minCount 1`` on hasMaterial directly
+# on the specimen, so material lives on the specimen instance and is only
+# auto-populated from the batch for UX.
+# -----------------------------------------------------------------------------
+dyn:BatchInheritanceConstraint a sh:NodeShape ;
+    sh:targetClass dyn:Specimen ;
+    sh:severity sh:Violation ;
+    sh:sparql [
+        a sh:SPARQLConstraint ;
+        sh:message "Specimen is linked to a SpecimenBatchID but also carries a batch-owned predicate directly. Manufacturing-history predicates (hasManufacturingMethod, hasManufacturedDate, hasBuildOrientation, hasLayerThickness, hasMachiningTolerance, hasMoltenMetalTemperature, hasMoldTemperature, hasCastCoolingDuration) must live on the batch only — the form widget's strip-on-write handles this automatically. Hand-authored TTLs and non-GUI writers must drop these keys before save when hasSpecimenBatchID is set." ;
+        sh:prefixes [
+            sh:declare [
+                sh:prefix "dyn" ;
+                sh:namespace "https://dynamat.utep.edu/ontology#"^^xsd:anyURI ;
+            ]
+        ] ;
+        sh:select """
+            # Specimen with batch link must not duplicate any of the
+            # eight batch-owned predicates on itself.
+            SELECT ?this ?prop ?value WHERE {
+                ?this dyn:hasSpecimenBatchID ?batch .
+                ?this ?prop ?value .
+                FILTER(?prop IN (
+                    dyn:hasManufacturingMethod,
+                    dyn:hasManufacturedDate,
+                    dyn:hasBuildOrientation,
+                    dyn:hasLayerThickness,
+                    dyn:hasMachiningTolerance,
+                    dyn:hasMoltenMetalTemperature,
+                    dyn:hasMoldTemperature,
+                    dyn:hasCastCoolingDuration
+                ))
+            }
+        """ ;
+    ] .
+
+#################################################################
 #    Metadata Tracking Constraints
 #################################################################
 
