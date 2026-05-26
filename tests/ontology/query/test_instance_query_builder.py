@@ -69,7 +69,7 @@ def write_specimen_with_qv(folder: Path, specimen_id: str) -> Path:
         @prefix unit: <http://qudt.org/vocab/unit/> .
         @prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
         @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-        @prefix dc: <http://purl.org/dc/elements/1.1/> .
+        @prefix dc: <http://purl.org/dc/terms/> .
 
         dyn:{specimen_id} rdf:type dyn:Specimen ;
             dyn:hasSpecimenID "{specimen_id}" ;
