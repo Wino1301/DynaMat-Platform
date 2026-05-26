@@ -9,10 +9,15 @@ GUI:
 - :class:`LatticeDesignFormWidget` — design management
   (:class:`dyn:LatticeDesign` / :class:`dyn:MonolithicDesign`) backed
   by :class:`OntologyFormBuilder` + :class:`GeometryDesignWriter`.
-- (Phase 7B) Manufacturing run widget — configure runtime params,
-  pick a design, fire :class:`ManufacturingModelWriter`.
-- (Phase 7C) FEA-from-Specimen integration into the specimen form
-  toolbar.
+- :class:`ManufacturingFormWidget` — batch-level manufacturing-model
+  authoring (configure runtime params, pick a design, fire
+  :class:`ManufacturingModelWriter`).  Hosted as Tab 1 of
+  :class:`ModelDesignerWidget`.
+- :class:`SpecimenFEAModelWidget` — per-specimen FEA-model authoring
+  with chain-walk autofill + staged Run + Save.  Hosted as Tab 2 of
+  :class:`ModelDesignerWidget`.  Replaces the legacy modal
+  ``FEAModelDialog`` that previously fired from the Specimen form
+  toolbar (removed 2026-05-26).
 
 The :class:`LatticeDesignFormWidget` is registered as a new "Lattice
 Designs" activity in the main window; see ``main_window.py`` for
@@ -34,14 +39,12 @@ Related Modules
 from __future__ import annotations
 
 from .design_form_widget import LatticeDesignFormWidget
-from .fea_model_dialog import FEAModelDialog
 from .generation_worker import GenerationWorker
 from .manufacturing_form_widget import ManufacturingFormWidget
 from .model_designer_widget import ModelDesignerWidget
 from .specimen_fea_model_widget import SpecimenFEAModelWidget
 
 __all__ = [
-    "FEAModelDialog",
     "GenerationWorker",
     "LatticeDesignFormWidget",
     "ManufacturingFormWidget",

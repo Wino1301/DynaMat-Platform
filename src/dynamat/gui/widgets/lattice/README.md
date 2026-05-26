@@ -45,7 +45,8 @@ Patterns:
 Classes:
 - `LatticeDesignFormWidget` — top-level activity widget for managing `LatticeDesign` / `MonolithicDesign` TTLs; toolbar offers New / Load Existing (Ctrl+O) / Preview TTL (Ctrl+P) / Save (Ctrl+S). Tabs sit in a horizontal splitter with a collapsible right-side TTL preview pane. Load Existing opens an `EntitySelectorDialog` scoped to the active tab's class and replays the saved ttl through `OntologyFormBuilder.set_form_data`. Save prompts to confirm before overwriting a design loaded via this flow.
 - `ManufacturingFormWidget` — top-level activity widget for running manufacturing generations against a batch; saves write a Model bundle (`dyn:ModelGenerationActivity` + `dyn:LatticeManufacturingInstance` Model + per-file `dyn:ModelGenArtifact` AnalysisFile nodes) into `user_data/batches/{BatchID}/{BatchID}_ModelGen_{NNN}/`
-- `FEAModelDialog` — modal dialog launched from `SpecimenFormWidget` to attach an FEA model to a specimen; same bundle shape, per-activity subfolder under `user_data/specimens/{SpecimenID}/`
+- `ModelDesignerWidget` — top-level activity widget housing the two model-authoring flows in tabs: Batch Manufacturing (`ManufacturingFormWidget`) and Specimen FEA Model (`SpecimenFEAModelWidget`).
+- `SpecimenFEAModelWidget` — Tab 2 of the Model Designer; two-step picker → config flow with chain-walk autofill (Specimen → Batch → Mfg Model → Design → Phases), staged Run + Save through `FEAModelWriter`. Replaces the legacy `FEAModelDialog` that used to fire from the Specimen form toolbar (removed 2026-05-26).
 - `GenerationWorker` — shared `QThread` wrapper for the manufacturing + FEA writers; signals `progress(str)`, `succeeded(object)`, `failed(str)`
 
 ## Usage
@@ -54,27 +55,14 @@ Classes:
 from dynamat.ontology import OntologyManager
 from dynamat.gui.widgets.lattice import (
     LatticeDesignFormWidget,
-    ManufacturingFormWidget,
-    FEAModelDialog,
+    ModelDesignerWidget,
 )
 
 om = OntologyManager()
 
 # Activity-bar widgets (registered in main_window.py).
 design_widget = LatticeDesignFormWidget(om)
-mfg_widget = ManufacturingFormWidget(om)
-
-# FEA dialog — launched from the SpecimenFormWidget toolbar after the
-# specimen TTL has been saved; appends dyn:hasModel onto the specimen
-# on successful generation.
-dialog = FEAModelDialog(
-    specimen_uri="https://dynamat.utep.edu/ontology#DYNML_A356_0001",
-    specimen_id="DYNML-A356-0001",
-    specimen_folder=spec_folder,
-    ontology_manager=om,
-)
-dialog.model_created.connect(on_model_created)
-dialog.exec()
+model_designer = ModelDesignerWidget(om)  # Batch Mfg + Specimen FEA tabs
 ```
 
 ## Dependencies
@@ -89,15 +77,13 @@ dialog.exec()
   - `dynamat.lattice_generation` — `LatticeConfig`, `ExportConfig`, `PorosityConfig`
   - `dynamat.lattice_generation.monolithic` — `MonolithicConfig`, `MonolithicPorosityConfig`
 - **Downstream** (what imports this module):
-  - `dynamat.gui.main_window` — registers `LatticeDesignFormWidget` + `ManufacturingFormWidget` as activities
-  - `dynamat.gui.widgets.forms.specimen_form` — lazy-imports `FEAModelDialog` from its "Add FEA Model" toolbar action
+  - `dynamat.gui.main_window` — registers `LatticeDesignFormWidget` + `ModelDesignerWidget` as activities
 
 ## Notes / Gotchas
 
 - **Synchronous-by-thread**: all three flows fire writer calls on a `GenerationWorker(QThread)`; the GUI shows an indeterminate progress bar + status label tracking the pipeline's stage-by-stage `progress_callback`. The widgets guard against double-clicks via an "Already Running" check.
 - **Activity-folder layout**: each save produces a `{BatchID}_ModelGen_{NNN}` (or `{SpecimenID}_ModelGen_{NNN}` for FEA) subfolder holding the bundle ttl plus artifact files. `next_model_number` regex-scans the parent for free slots so multi-save sequences never collide; one Activity per save by SHACL.
-- **Cross-file URI consistency**: `FEAModelDialog` minted model URIs must match the writer's `rdf_core.create_instance_uri` normalisation rule (hyphens → underscores). See `fea_model_dialog._model_uri_from_ttl_path`.
-- **Specimen URI fallback in `add_fea_model`**: the specimen form synthesises a URI through `rdf_core.create_instance_uri` so it matches the actual TTL subject — direct string interpolation diverges from the writer's normalisation.
+- **Cross-file URI consistency**: minted model URIs must match the writer's `rdf_core.create_instance_uri` normalisation rule (hyphens → underscores). `SpecimenFEAModelWidget._model_uri_from_ttl` reads back from the saved bundle to recover the exact subject the writer minted.
 - **Manufacturing widget refresh**: design + batch combos rescan only on F5 (Refresh) or activity re-entry; creating a new design in the Designs activity does not automatically propagate.
 - **Design re-loader index**: each `_DesignSubForm` in `LatticeDesignFormWidget` carries its own lazy `InstanceQueryBuilder` index over `user_data/lattice_designs/` filtered by class URI; the index builds on the first Load Existing click. A new design saved through this widget is not visible to the re-loader until the index is rebuilt — currently triggered only by re-entering the activity.
 - **Save-after-load overwrite gate**: fires only when the design name in the input still matches the loaded design's local-name. If the user renamed (Save As), the gate skips and the generic name-collision check applies — so the prompt always matches what actually happens on disk.
@@ -107,6 +93,6 @@ dialog.exec()
 
 - `src/dynamat/gui/parsers/geometry_design_writer.py` — backing design writer
 - `src/dynamat/gui/parsers/model_writer.py` — `ManufacturingModelWriter` + `FEAModelWriter`
-- `src/dynamat/gui/widgets/forms/specimen_form.py` — opens `FEAModelDialog`
+- `src/dynamat/gui/widgets/forms/specimen_form.py` — read-only `GeometryModels` display of linked models (authoring lives in the Model Designer)
 - `src/dynamat/lattice_generation/README.md` — voxel pipeline this GUI drives
 - `~/.claude/projects/D--DynaMat-Platform/memory/project_lattice_ontology_pass.md` — full architectural log

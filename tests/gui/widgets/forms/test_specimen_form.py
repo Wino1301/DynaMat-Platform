@@ -212,9 +212,12 @@ class TestConstruction:
         assert len(toolbars) >= 1
         action_texts = [a.text() for tb in toolbars for a in tb.actions()
                         if a.text()]
-        # Five documented toolbar actions
-        for expected in ("New", "Load Existing", "Validate", "Save", "Add FEA Model"):
+        # Four documented toolbar actions.  "Add FEA Model" lived
+        # here through 2026-05-26; authoring moved to the dedicated
+        # Model Designer activity (Specimen FEA Model tab).
+        for expected in ("New", "Load Existing", "Validate", "Save"):
             assert expected in action_texts
+        assert "Add FEA Model" not in action_texts
 
     def test_status_bar_built(self, widget):
         assert widget.status_label is not None

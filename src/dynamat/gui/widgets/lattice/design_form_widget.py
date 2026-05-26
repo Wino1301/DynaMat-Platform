@@ -45,8 +45,9 @@ Related Modules
 - :mod:`dynamat.gui.widgets.lattice.manufacturing_form_widget` —
   downstream consumer (designs saved here are picked up by the
   manufacturing widget's design combo on F5 / re-entry)
-- :mod:`dynamat.gui.widgets.lattice.fea_model_dialog` — second
-  downstream consumer (FEA dialog scans the same folder)
+- :mod:`dynamat.gui.widgets.lattice.specimen_fea_model_widget` —
+  second downstream consumer (per-specimen FEA tab scans the same
+  folder)
 - :mod:`dynamat.gui.widgets.forms.specimen_form` — pattern reference
 
 Notes

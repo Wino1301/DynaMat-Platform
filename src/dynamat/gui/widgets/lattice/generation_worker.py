@@ -33,8 +33,8 @@ ontology touch; the worker is fully ontology-agnostic.
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.widgets.lattice.fea_model_dialog` — primary
-  consumer (per-specimen FEA generations)
+- :mod:`dynamat.gui.widgets.lattice.specimen_fea_model_widget` —
+  per-specimen FEA generations
 - :mod:`dynamat.gui.widgets.lattice.manufacturing_form_widget` —
   per-batch manufacturing generations
 - :mod:`dynamat.gui.parsers.model_writer` — the writer surface
