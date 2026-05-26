@@ -848,7 +848,7 @@ def _reconstruct_training_result(run_dir, training_config, method_uri, json_data
 
     import torch
     checkpoint = torch.load(
-        checkpoint_path, map_location="cpu", weights_only=True,
+        checkpoint_path, map_location="cpu", weights_only=False,
     )
 
     return TrainingResult(
