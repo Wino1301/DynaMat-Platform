@@ -54,7 +54,7 @@ Related Modules
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -100,6 +100,10 @@ class MonolithicResult:
     export_paths: dict[str, list[Path]]
     config: MonolithicConfig
     porosity_config: MonolithicPorosityConfig | None
+    #: Per-format mesh stats from solid-element exporters (currently
+    #: just ``"kfile"``).  Empty dict when no FEA-style mesh was
+    #: emitted; see :class:`LatticeResult.export_stats`.
+    export_stats: dict[str, list] = field(default_factory=dict)
 
     @property
     def shape_mm(self) -> tuple[float, float, float]:
@@ -180,6 +184,10 @@ class MonolithicGenerator:
             MonolithicPorosityInjector(porosity) if porosity is not None else None
         )
 
+        # Per-format mesh stats collected during :meth:`export`.  See
+        # :class:`LatticeGenerator` for the rationale.
+        self._last_export_stats: dict[str, list] = {}
+
     # ------------------------------------------------------------------
     # Per-stage entry points
     # ------------------------------------------------------------------
@@ -257,6 +265,7 @@ class MonolithicGenerator:
         output_dir = Path(cfg.output_dir)
         base = f"{cfg.project_name}_{cfg.specimen_name}"
         paths: dict[str, list[Path]] = {}
+        self._last_export_stats = {}
 
         # Override phase_names for monolithic — only phase 1 has material.
         phase_names = (self.config.material_name, "")
@@ -265,12 +274,13 @@ class MonolithicGenerator:
             if fmt == "kfile":
                 from dynamat.lattice_generation.io import KFileExporter
 
-                p = KFileExporter().export(
+                p, stats = KFileExporter().export(
                     voxels,
                     output_dir / f"{base}.k",
                     phase_names=phase_names,
                 )
                 paths["kfile"] = [p]
+                self._last_export_stats["kfile"] = [stats]
 
             elif fmt in ("stl", "obj"):
                 from dynamat.lattice_generation.io import MeshExporter
@@ -348,6 +358,7 @@ class MonolithicGenerator:
             export_paths=paths,
             config=self.config,
             porosity_config=self.porosity_config,
+            export_stats=dict(self._last_export_stats),
         )
         logger.info("Monolithic generation complete.\n%s", result.summary())
         return result

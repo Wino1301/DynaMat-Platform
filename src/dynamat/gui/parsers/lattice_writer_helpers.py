@@ -48,6 +48,12 @@ from typing import Any
 from rdflib import Literal, URIRef
 from rdflib.namespace import RDF
 
+# Re-exported so existing call sites (tests, model_writer) keep
+# `from dynamat.gui.parsers.lattice_writer_helpers import MeshStats`
+# working after the dataclass moved to the producer-side module to
+# avoid a reverse dependency on the GUI parsers package.
+from dynamat.lattice_generation.io.mesh_stats import MeshStats  # noqa: F401
+
 logger = logging.getLogger(__name__)
 
 # Local-name suffix for hasCodeName lookup. Used in SPARQL-like
@@ -871,39 +877,6 @@ _FILE_FORMAT_LABELS: dict[str, str] = {
 
 
 @dataclass
-class MeshStats:
-    """
-    Per-artifact mesh statistics for a solid-element FEA mesh.
-
-    Populated by the k-file writer (or any future FEA-mesh exporter)
-    so the bundle writer can mint a :class:`dyn:FEAMeshDescriptor`
-    BNode under the artifact's :class:`dyn:hasMeshDescriptor` link.
-    All fields are optional — a partially populated descriptor is
-    acceptable (SHACL is permissive); pass ``None`` for whatever the
-    exporter couldn't compute cheaply.
-
-    Attributes
-    ----------
-    element_count
-        Total number of finite elements (one per non-void voxel for
-        voxel-built hex meshes).
-    node_count
-        Total number of unique nodes (vertices).
-    mean_element_size_mm
-        Mean characteristic edge length per element (mm).  For voxel
-        hex meshes this is the voxel pitch (cubic elements).
-    element_type_uri
-        Full or prefixed URI of a :class:`dyn:ElementType` individual
-        — ``"dyn:HexElement"`` for voxel-built solid meshes.
-    """
-
-    element_count: int | None = None
-    node_count: int | None = None
-    mean_element_size_mm: float | None = None
-    element_type_uri: str | None = None
-
-
-@dataclass
 class ModelGenFile:
     """
     One on-disk output file from a :class:`dyn:ModelGenerationActivity`.
@@ -950,6 +923,7 @@ def build_model_gen_files(
     export_paths: dict[str, list[Path]],
     *,
     phase_uris: tuple[str | None, str | None] = (None, None),
+    export_stats: dict[str, list] | None = None,
 ) -> list[ModelGenFile]:
     """
     Translate a generator's ``export_paths`` into :class:`ModelGenFile` records.
@@ -967,6 +941,12 @@ def build_model_gen_files(
         :func:`get_phase_uris_for_design`). For monolithic runs, only
         the first slot is meaningful; pass ``(material_uri, None)`` or
         leave default.
+    export_stats
+        Optional ``{format: [MeshStats, ...]}`` dict from
+        ``GenerationResult.export_stats`` (populated by solid-element
+        exporters — currently k-file).  Each entry zips with the
+        matching ``export_paths[format]`` slot; missing slots stay
+        ``None`` on the resulting :class:`ModelGenFile`.
 
     Returns
     -------
@@ -974,11 +954,15 @@ def build_model_gen_files(
         One entry per emitted file, deterministic order.
     """
     out: list[ModelGenFile] = []
+    stats_by_fmt = export_stats or {}
 
     if "kfile" in export_paths:
-        for p in export_paths["kfile"]:
+        kf_stats = stats_by_fmt.get("kfile") or []
+        for idx, p in enumerate(export_paths["kfile"]):
+            stats = kf_stats[idx] if idx < len(kf_stats) else None
             out.append(ModelGenFile(
                 uri_suffix="KFile", path=Path(p), file_format="KFILE",
+                mesh_stats=stats,
             ))
 
     if "npz" in export_paths:

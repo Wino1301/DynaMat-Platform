@@ -48,6 +48,8 @@ from typing import Sequence
 
 import numpy as np
 
+from dynamat.lattice_generation.io.mesh_stats import MeshStats
+
 logger = logging.getLogger(__name__)
 
 #: Default ``*MAT_ELASTIC`` cards used when the ``materials`` parameter
@@ -102,7 +104,7 @@ class KFileExporter:
         path,
         phase_names: tuple[str, str] = ("Phase1", "Phase2"),
         materials: Sequence[tuple[float, float, float]] | None = None,
-    ) -> Path:
+    ) -> tuple[Path, MeshStats]:
         """
         Write an LS-DYNA solid-element keyword file from a voxel grid.
 
@@ -124,8 +126,12 @@ class KFileExporter:
 
         Returns
         -------
-        Path
-            The written file path.
+        tuple[Path, MeshStats]
+            The written file path plus a :class:`MeshStats` block
+            describing the realised mesh (element count, node count,
+            mean element size = voxel pitch, element type =
+            ``dyn:HexElement``).  The bundle writer uses the stats
+            to mint the per-artifact :class:`dyn:FEAMeshDescriptor`.
 
         Raises
         ------
@@ -133,6 +139,25 @@ class KFileExporter:
             If ``materials`` provides fewer than two entries, or if
             the realised node / element ID exceeds the 8-digit
             fixed-format limit (:data:`_ID_LIMIT` = 99,999,999).
+
+        Notes
+        -----
+        Vectorised over the entire grid via :func:`numpy.unique`.
+        Earlier revisions iterated ``(N, 8)`` corner offsets in
+        pure-Python loops, which froze the GUI thread on dense
+        meshes (~100M elements ≈ tens of GB of Python-object
+        overhead).  The current implementation:
+
+        1. ``corners[N, 8, 3]`` from ``voxels[:, None, :] + _HEX_OFFSETS[None, :, :]``
+        2. encode each ``(x, y, z)`` corner as a single ``int64`` hash
+           ``z + D·y + D²·x`` (D ≈ max grid extent + margin)
+        3. :func:`numpy.unique` over the 1-D hash array yields unique
+           node IDs + inverse mapping (the connectivity)
+        4. decode hashes back to integer ``(x, y, z)`` then multiply
+           by ``voxel_to_mm`` for the mm-coords
+        5. write the ``*NODE`` / ``*ELEMENT_SOLID`` blocks via
+           :func:`numpy.savetxt` so per-row formatting drops into
+           C-level loops
         """
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,51 +168,76 @@ class KFileExporter:
             raise ValueError("materials must provide at least two (ro, e, pr) tuples")
 
         phases = voxel_result.phases
-        scale = voxel_result.voxel_to_mm
+        scale = np.asarray(voxel_result.voxel_to_mm, dtype=np.float64)
 
         phase1_voxels = np.argwhere(phases == 1)
         phase2_voxels = np.argwhere(phases == 2)
 
-        # Build a conforming mesh: phases share interface nodes via grid_to_node.
-        node_dict: dict[int, tuple[float, float, float]] = {}
-        elements: list[dict] = []
-        grid_to_node: dict[tuple[int, int, int], int] = {}
-        node_id = 1
-        element_id = 1
+        if len(phase2_voxels):
+            all_voxels = np.concatenate([phase1_voxels, phase2_voxels], axis=0)
+        else:
+            all_voxels = phase1_voxels
+        n_elems = len(all_voxels)
 
-        for part_id, voxels in [(1, phase1_voxels), (2, phase2_voxels)]:
-            for voxel in voxels:
-                corner_ids = []
-                for offset in self._HEX_OFFSETS:
-                    coord = tuple(voxel + offset)
-                    if coord not in grid_to_node:
-                        grid_to_node[coord] = node_id
-                        node_dict[node_id] = (
-                            coord[0] * scale[0],
-                            coord[1] * scale[1],
-                            coord[2] * scale[2],
-                        )
-                        node_id += 1
-                    corner_ids.append(grid_to_node[coord])
-                elements.append({
-                    "element_id": element_id,
-                    "node_ids": corner_ids,
-                    "part_id": part_id,
-                })
-                element_id += 1
+        if n_elems == 0:
+            # Empty mesh — write a minimal stub and return zero stats.
+            with open(path, "w") as f:
+                f.write("*KEYWORD\n*END\n")
+            logger.info("K-file exported (empty mesh) -> %s", path)
+            return path, MeshStats(
+                element_count=0,
+                node_count=0,
+                mean_element_size_mm=float(scale.mean()),
+                element_type_uri="dyn:HexElement",
+            )
 
-        n_nodes = len(node_dict)
-        n_elems = len(elements)
-        max_nid = max(node_dict) if node_dict else 0
-        max_eid = elements[-1]["element_id"] if elements else 0
+        # Compute all 8 corner coords per voxel: shape (N, 8, 3) int.
+        corners = (
+            all_voxels[:, None, :].astype(np.int64)
+            + self._HEX_OFFSETS[None, :, :].astype(np.int64)
+        )
+
+        # Encode each (x, y, z) corner as a single int64 hash.  Pick
+        # D larger than any plausible corner coord so the mapping is
+        # collision-free: max corner index is (grid_dim - 1) + 1.
+        grid_dim = int(max(phases.shape)) + 2
+        flat_corners = corners.reshape(-1, 3)
+        hashes = (
+            flat_corners[:, 0] * (grid_dim * grid_dim)
+            + flat_corners[:, 1] * grid_dim
+            + flat_corners[:, 2]
+        )
+
+        # Unique node IDs + connectivity in one pass.
+        unique_hashes, inverse = np.unique(hashes, return_inverse=True)
+        n_nodes = int(len(unique_hashes))
+        # 1-based node IDs for LS-DYNA.
+        conn = (inverse.reshape(n_elems, 8) + 1).astype(np.int64)
+
+        # Decode unique hashes back to integer (x, y, z) coords.
+        ux = unique_hashes // (grid_dim * grid_dim)
+        uy = (unique_hashes // grid_dim) % grid_dim
+        uz = unique_hashes % grid_dim
+        node_coords_mm = np.column_stack([ux, uy, uz]).astype(np.float64) * scale
+
+        # Sequential element / part / node IDs.
+        element_ids = np.arange(1, n_elems + 1, dtype=np.int64)
+        node_ids = np.arange(1, n_nodes + 1, dtype=np.int64)
+        n1 = int(len(phase1_voxels))
+        part_ids = np.empty(n_elems, dtype=np.int64)
+        part_ids[:n1] = 1
+        part_ids[n1:] = 2
+
+        max_nid = n_nodes
+        max_eid = n_elems
         if max_nid > _ID_LIMIT:
             raise ValueError(
-                f"node id {max_nid} exceeds 8-digit fixed-format limit "
+                f"node count {max_nid} exceeds 8-digit fixed-format limit "
                 f"({_ID_LIMIT}); reduce mesh size or move to long-format export"
             )
         if max_eid > _ID_LIMIT:
             raise ValueError(
-                f"element id {max_eid} exceeds 8-digit fixed-format limit "
+                f"element count {max_eid} exceeds 8-digit fixed-format limit "
                 f"({_ID_LIMIT}); reduce mesh size or move to long-format export"
             )
 
@@ -216,30 +266,53 @@ class KFileExporter:
             for mid, (ro, e, pr) in enumerate(materials[:2], start=1):
                 f.write(f"{mid:8d}{ro:16.4e}{e:16.4e}{pr:16.4f}\n")
 
-            # Nodes — 56 chars/line
+            # Nodes — 56 chars/line.  np.savetxt vectorises the row
+            # formatting at C speed; the %8d / %16.6f mix is fed as a
+            # single fmt string so all four columns share one row.
             f.write("*NODE\n")
             f.write("$#   nid               x               y               z\n")
-            for nid, (x, y, z) in node_dict.items():
-                f.write(f"{nid:8d}{x:16.6f}{y:16.6f}{z:16.6f}\n")
+            node_table = np.column_stack([
+                node_ids.astype(np.float64),
+                node_coords_mm,
+            ])
+            np.savetxt(
+                f, node_table,
+                fmt="%8d%16.6f%16.6f%16.6f",
+                delimiter="", comments="",
+            )
 
-            # Elements — 80 chars/line
+            # Elements — 80 chars/line.  All ten columns are integer;
+            # the single int-column fmt collapses cleanly.
             f.write("*ELEMENT_SOLID\n")
             f.write(
                 "$#   eid     pid      n1      n2      n3      n4"
                 "      n5      n6      n7      n8\n"
             )
-            for elem in elements:
-                nids = elem["node_ids"]
-                f.write(
-                    f"{elem['element_id']:8d}{elem['part_id']:8d}"
-                    + "".join(f"{n:8d}" for n in nids)
-                    + "\n"
-                )
+            elem_table = np.column_stack([
+                element_ids, part_ids, conn,
+            ])
+            np.savetxt(
+                f, elem_table,
+                fmt="%8d" * 10,
+                delimiter="", comments="",
+            )
 
             f.write("*END\n")
+
+        # Mean element size = voxel pitch (cubic hex elements; one per
+        # voxel).  Average across the three axes if the pitch isn't
+        # isotropic; for the standard isotropic case this is just the
+        # pitch itself.
+        mean_size_mm = float(scale.mean())
+        stats = MeshStats(
+            element_count=n_elems,
+            node_count=n_nodes,
+            mean_element_size_mm=mean_size_mm,
+            element_type_uri="dyn:HexElement",
+        )
 
         logger.info(
             "K-file exported: %d nodes, %d elements (max nid=%d, max eid=%d) -> %s",
             n_nodes, n_elems, max_nid, max_eid, path,
         )
-        return path
+        return path, stats

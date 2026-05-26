@@ -175,6 +175,12 @@ class GenerationResult:
     specimen_id: str | None = None
     specimen_folder: Path | None = None
     porosity_config: Any = None
+    # Per-format MeshStats from solid-element exporters (k-file).
+    # Empty when no FEA-style mesh was emitted.  Indexed identically
+    # to :attr:`export_paths`; the bundle writer zips them together
+    # so each ModelGenArtifact for which stats exist gets a
+    # FEAMeshDescriptor BNode in the TTL.
+    export_stats: dict[str, list] = field(default_factory=dict)
 
 
 # ----------------------------------------------------------------------
@@ -660,6 +666,7 @@ class ManufacturingModelWriter:
             operator_uri=operator_uri,
             temp_dir=temp_dir,
             export_paths=dict(result.export_paths),
+            export_stats=dict(getattr(result, "export_stats", {}) or {}),
             start_time=start,
             end_time=end,
         )
@@ -705,6 +712,7 @@ class ManufacturingModelWriter:
             operator_uri=operator_uri,
             temp_dir=temp_dir,
             export_paths=dict(result.export_paths),
+            export_stats=dict(getattr(result, "export_stats", {}) or {}),
             start_time=start,
             end_time=end,
         )
@@ -816,7 +824,10 @@ class ManufacturingModelWriter:
         phase_uris = get_phase_uris_for_design(
             generation_result.design_uri, self.ontology.graph,
         )
-        files = build_model_gen_files(final_export_paths, phase_uris=phase_uris)
+        files = build_model_gen_files(
+            final_export_paths, phase_uris=phase_uris,
+            export_stats=generation_result.export_stats,
+        )
 
         instance_form = instance_form_builder(
             generation_result.config,
@@ -891,6 +902,7 @@ class ManufacturingModelWriter:
         )
         files = build_model_gen_files(
             generation_result.export_paths, phase_uris=phase_uris,
+            export_stats=generation_result.export_stats,
         )
         activity_extra = _activity_extra(
             start_time=generation_result.start_time,
@@ -1346,6 +1358,7 @@ class FEAModelWriter:
             operator_uri=operator_uri,
             temp_dir=temp_dir,
             export_paths=dict(result.export_paths),
+            export_stats=dict(getattr(result, "export_stats", {}) or {}),
             start_time=start,
             end_time=end,
             specimen_uri=specimen_uri,
@@ -1360,6 +1373,7 @@ class FEAModelWriter:
         generation_result: GenerationResult,
         skip_validation: bool = False,
         progress_callback: Callable[[str], None] | None = None,
+        force_model_number: int | None = None,
     ) -> dict[str, Path]:
         """
         Promote a staged lattice-FEA run into a saved instance.
@@ -1368,6 +1382,12 @@ class FEAModelWriter:
         :attr:`GenerationResult.temp_dir` to the specimen's activity
         subfolder only happens on a valid graph.  Raises
         :class:`ValueError` if validation blocks.
+
+        ``force_model_number`` lands the bundle in a specific
+        ``_ModelGen_{NNN}`` slot instead of the next free one.
+        Used by the edit-existing flow to overwrite a previously
+        saved model in place — the writer ``rmtree``s the target
+        folder before re-creating it.
         """
         if generation_result.family != "lattice":
             raise ValueError(
@@ -1379,6 +1399,7 @@ class FEAModelWriter:
             instance_form_builder=lattice_instance_form_data,
             skip_validation=skip_validation,
             progress_callback=progress_callback,
+            force_model_number=force_model_number,
         )
 
     def finalize_monolithic_fea_model(
@@ -1387,6 +1408,7 @@ class FEAModelWriter:
         generation_result: GenerationResult,
         skip_validation: bool = False,
         progress_callback: Callable[[str], None] | None = None,
+        force_model_number: int | None = None,
     ) -> dict[str, Path]:
         """Monolithic counterpart of :meth:`finalize_lattice_fea_model`."""
         if generation_result.family != "monolithic":
@@ -1399,6 +1421,7 @@ class FEAModelWriter:
             instance_form_builder=monolithic_instance_form_data,
             skip_validation=skip_validation,
             progress_callback=progress_callback,
+            force_model_number=force_model_number,
         )
 
     def _finalize_fea(
@@ -1409,6 +1432,7 @@ class FEAModelWriter:
         instance_form_builder: Callable,
         skip_validation: bool,
         progress_callback: Callable[[str], None] | None,
+        force_model_number: int | None = None,
     ) -> dict[str, Path]:
         """
         Shared finalize plumbing for both lattice + monolithic FEA flows.
@@ -1416,9 +1440,10 @@ class FEAModelWriter:
         Promotes a staged run into
         ``specimens/{specimen_id}/{specimen_id}_ModelGen_{NNN}/`` :
         scans the specimen folder for the next free ``_ModelGen_{NNN}``
-        slot, creates the activity subfolder, moves + renames the staged
-        artifacts (``model_000`` → ``Model_{NNN}``), and writes the
-        activity ttl bundle inside the subfolder.
+        slot (or uses ``force_model_number`` when supplied — overwrite
+        path), creates the activity subfolder, moves + renames the
+        staged artifacts (``model_000`` → ``Model_{NNN}``), and writes
+        the activity ttl bundle inside the subfolder.
         """
         if generation_result.specimen_id is None or generation_result.specimen_folder is None:
             raise ValueError(
@@ -1429,14 +1454,27 @@ class FEAModelWriter:
         specimen_folder = Path(generation_result.specimen_folder)
         specimen_folder.mkdir(parents=True, exist_ok=True)
 
-        n = next_model_number(specimen_folder, specimen_id)
+        n = (
+            force_model_number
+            if force_model_number is not None
+            else next_model_number(specimen_folder, specimen_id)
+        )
         activity_local = activity_local_name(specimen_id, n)
         model_local = model_local_name(specimen_id, n)
 
         if progress_callback is not None:
-            progress_callback(f"Promoting staged artifacts to model {n:03d}...")
+            if force_model_number is not None:
+                progress_callback(f"Overwriting model {n:03d}...")
+            else:
+                progress_callback(f"Promoting staged artifacts to model {n:03d}...")
 
         activity_dir = specimen_folder / activity_folder_name(specimen_id, n)
+        # Overwrite path: rmtree the existing folder so the new bundle
+        # lands on a clean slot.  No-op when the folder does not exist
+        # (force_model_number could still point at an unused slot —
+        # caller's choice).
+        if force_model_number is not None and activity_dir.exists():
+            shutil.rmtree(activity_dir)
         activity_dir.mkdir(parents=True, exist_ok=True)
 
         # Move + rename every staged artifact from temp_dir into the new
@@ -1463,9 +1501,15 @@ class FEAModelWriter:
             phase_uris = get_phase_uris_for_design(
                 generation_result.design_uri, self.ontology.graph,
             )
-            files = build_model_gen_files(final_export_paths, phase_uris=phase_uris)
+            files = build_model_gen_files(
+                final_export_paths, phase_uris=phase_uris,
+                export_stats=generation_result.export_stats,
+            )
         else:
-            files = build_model_gen_files(final_export_paths)
+            files = build_model_gen_files(
+                final_export_paths,
+                export_stats=generation_result.export_stats,
+            )
 
         instance_form = instance_form_builder(
             generation_result.config,
@@ -1549,9 +1593,13 @@ class FEAModelWriter:
             )
             files = build_model_gen_files(
                 generation_result.export_paths, phase_uris=phase_uris,
+                export_stats=generation_result.export_stats,
             )
         else:
-            files = build_model_gen_files(generation_result.export_paths)
+            files = build_model_gen_files(
+                generation_result.export_paths,
+                export_stats=generation_result.export_stats,
+            )
 
         activity_extra = _activity_extra(
             start_time=generation_result.start_time,

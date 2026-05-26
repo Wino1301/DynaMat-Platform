@@ -52,7 +52,7 @@ Related Modules
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -113,6 +113,11 @@ class LatticeResult:
     export_paths: dict[str, list[Path]]
     config: LatticeConfig
     porosity_config: PorosityConfig | None
+    #: Per-format mesh stats from solid-element exporters (currently
+    #: just ``"kfile"``).  Empty dict when no FEA-style mesh was
+    #: emitted (e.g. STL / OBJ / NPZ only runs).  Indexed identically
+    #: to :attr:`export_paths` so callers can zip the two together.
+    export_stats: dict[str, list] = field(default_factory=dict)
 
     @property
     def shape_mm(self) -> tuple[float, float, float]:
@@ -210,6 +215,12 @@ class LatticeGenerator:
         self._injector: PorosityInjector | None = (
             PorosityInjector(porosity) if porosity is not None else None
         )
+
+        # Per-format mesh stats collected during :meth:`export`.
+        # Populated only for solid-element exporters (k-file).  Surfaced
+        # on :class:`LatticeResult.export_stats` after :meth:`generate`
+        # so the bundle writer can mint per-artifact FEAMeshDescriptors.
+        self._last_export_stats: dict[str, list] = {}
 
     @property
     def topology(self) -> TopologyBase:
@@ -356,17 +367,21 @@ class LatticeGenerator:
         output_dir = Path(cfg.output_dir)
         base = f"{cfg.project_name}_{cfg.specimen_name}"
         paths: dict[str, list[Path]] = {}
+        # Reset stats for this export() call so repeated invocations
+        # don't accumulate stale entries.
+        self._last_export_stats = {}
 
         for fmt in cfg.formats:
             if fmt == "kfile":
                 from dynamat.lattice_generation.io import KFileExporter
 
-                p = KFileExporter().export(
+                p, stats = KFileExporter().export(
                     voxels,
                     output_dir / f"{base}.k",
                     phase_names=cfg.phase_names,
                 )
                 paths["kfile"] = [p]
+                self._last_export_stats["kfile"] = [stats]
 
             elif fmt in ("stl", "obj"):
                 from dynamat.lattice_generation.io import MeshExporter
@@ -454,6 +469,7 @@ class LatticeGenerator:
             export_paths=paths,
             config=self.config,
             porosity_config=self.porosity_config,
+            export_stats=dict(self._last_export_stats),
         )
         logger.info("Generation complete.\n%s", result.summary())
         return result

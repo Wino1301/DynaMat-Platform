@@ -59,7 +59,7 @@ result = LatticeGenerator(cfg, export=export).generate()
 
 # Direct invocation (for ad-hoc scripts / notebooks)
 voxels = result.voxel_result
-KFileExporter().export(voxels, Path("scratch/mesh.k"))
+kfile_path, mesh_stats = KFileExporter().export(voxels, Path("scratch/mesh.k"))
 MeshExporter().export(voxels, Path("scratch/mesh.stl"), fmt="stl", step_size=2)
 save_voxels(voxels, Path("scratch/mesh.npz"))
 

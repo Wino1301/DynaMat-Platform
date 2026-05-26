@@ -33,6 +33,7 @@ from __future__ import annotations
 
 from dynamat.lattice_generation.io.kfile import KFileExporter
 from dynamat.lattice_generation.io.mesh import MeshExporter
+from dynamat.lattice_generation.io.mesh_stats import MeshStats
 from dynamat.lattice_generation.io.voxel_io import load_voxels, save_voxels
 
 # AleKFileExporter is intentionally not eagerly re-exported — it's a
@@ -40,4 +41,7 @@ from dynamat.lattice_generation.io.voxel_io import load_voxels, save_voxels
 # `from dynamat.lattice_generation.io.ale_kfile import AleKFileExporter`
 # when needed.
 
-__all__ = ["KFileExporter", "MeshExporter", "load_voxels", "save_voxels"]
+__all__ = [
+    "KFileExporter", "MeshExporter", "MeshStats",
+    "load_voxels", "save_voxels",
+]

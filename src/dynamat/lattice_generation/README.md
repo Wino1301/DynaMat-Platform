@@ -48,7 +48,7 @@ Direct stage-class entry points (still available for ad-hoc use):
 - `PorosityInjector(porosity).inject(voxels, topology)` → `VoxelResult`.
 - `SpecimenClipper(config).clip(voxels)` → `VoxelResult`.
 - `SymmetryCropper(mode).crop(voxels)` → `VoxelResult`.
-- `KFileExporter().export(voxels, path)`, `MeshExporter().export(voxels, path, fmt=...)`, `save_voxels(voxels, path)`, `load_voxels(path)`.
+- `KFileExporter().export(voxels, path) -> (Path, MeshStats)`, `MeshExporter().export(voxels, path, fmt=...)`, `save_voxels(voxels, path)`, `load_voxels(path)`.
 
 ## Usage
 
