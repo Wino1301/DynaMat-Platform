@@ -16,16 +16,21 @@
 # per specimen, for FEA sensitivity sweeps).
 #
 # Architecture:
-#   - All four concrete subclasses subClassOf dyn:SpecimenModel
-#   - All four reference a GeometryDesign via prov:used
+#   - All three concrete subclasses subClassOf dyn:SpecimenModel
+#   - All reference a GeometryDesign via dyn:usedDesign
+#   - Manufacturing instances split by design family (Lattice vs Monolithic)
+#     because their per-realisation field sets differ (ring features).
+#   - FEA instances collapse into a single dyn:ModelInstance class — the
+#     family is carried by the linked GeometryDesign; the writer + pipeline
+#     dispatch on the design's class, not on the instance's class.
 #   - Manufacturing instances live in user_data/batches/{BatchID}/
 #   - FEA instances live in user_data/specimens/{SpecimenID}/
 #   - Naming: {id}_model_{XXX}.ttl, zero-padded 3-digit counter
 #
 # Classes:
 #   SpecimenModel (abstract),
-#   LatticeManufacturingInstance, LatticeFEAInstance,
-#   MonolithicManufacturingInstance, MonolithicFEAInstance,
+#   LatticeManufacturingInstance, MonolithicManufacturingInstance,
+#   ModelInstance (per-specimen, family-agnostic),
 #   SymmetryMode (enum)
 #
 # Reused from elsewhere:
@@ -49,20 +54,15 @@ dyn:LatticeManufacturingInstance rdf:type owl:Class ;
     rdfs:label "Lattice Manufacturing Instance"@en ;
     rdfs:comment "Batch-level realisation of a LatticeDesign for the printer. Carries explicit user-input geometry (specimen size, shape, cylinder radius) plus manufacturing-only ring features (outer ring band, Z-axis ring extension). Does not carry porosity — observed cast/AM porosity is recorded on the SpecimenBatchID (dyn:hasObservedPorosity) and propagated to FEA instances via prov:wasInformedBy."@en .
 
-dyn:LatticeFEAInstance rdf:type owl:Class ;
-    rdfs:subClassOf dyn:SpecimenModel ;
-    rdfs:label "Lattice FEA Instance"@en ;
-    rdfs:comment "Per-specimen realisation of a LatticeDesign for FEA. Geometry derived from the linked Specimen (dyn:hasOriginalLength/Width/Height + dyn:hasShape). Carries porosity (interface + bulk per phase) seeded for stochastic realisation. Multiple FEA instances per specimen support sensitivity sweeps."@en .
-
 dyn:MonolithicManufacturingInstance rdf:type owl:Class ;
     rdfs:subClassOf dyn:SpecimenModel ;
     rdfs:label "Monolithic Manufacturing Instance"@en ;
     rdfs:comment "Batch-level realisation of a MonolithicDesign. Carries explicit geometry; no topology / porosity / ring features."@en .
 
-dyn:MonolithicFEAInstance rdf:type owl:Class ;
+dyn:ModelInstance rdf:type owl:Class ;
     rdfs:subClassOf dyn:SpecimenModel ;
-    rdfs:label "Monolithic FEA Instance"@en ;
-    rdfs:comment "Per-specimen realisation of a MonolithicDesign for FEA. Geometry derived from the linked Specimen. Carries cast/AM-observed porosity (single material, so only bulk porosity is meaningful; interface porosity not used)."@en .
+    rdfs:label "Model Instance"@en ;
+    rdfs:comment "Per-specimen realisation of a GeometryDesign — the target for FEA and similar downstream-analysis flows. Family (lattice vs monolithic) is carried by the linked design (dyn:usedDesign); the instance class itself is family-agnostic, matching the GUI flow where the user picks a specimen and design without committing to a topology label up front. Geometry derived from the linked Specimen (dyn:hasOriginalLength/Width/Height + dyn:hasShape). Carries porosity knobs (interface + bulk per phase) seeded for stochastic realisation; the pipeline ignores the interface / phase-2 knobs when the design is monolithic. Multiple ModelInstances per specimen support sensitivity sweeps."@en .
 
 dyn:SymmetryMode rdf:type owl:Class ;
     rdfs:subClassOf dyn:Entity ;
@@ -89,7 +89,23 @@ dyn:usedDesign rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
     rdfs:range dyn:GeometryDesign ;
     rdfs:label "Used Design"@en ;
+    gui:hasDisplayName "Design" ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" ;
+    gui:hasSelectorRole "filter" ;
+    gui:hasSelectorOrder 1 ;
     rdfs:comment "The GeometryDesign this instance realises. Resolves the pattern (topology, cells, struts, phases for lattices; single material for monolithic). Set programmatically by the writer from the design picker in the manufacturing / FEA widgets — not rendered as a form field (the design picker in the run-configuration aux panel is the user-visible surface)."@en .
+
+dyn:hasModelBatch rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SpecimenModel ;
+    rdfs:range dyn:SpecimenBatchID ;
+    rdfs:label "Model Batch"@en ;
+    gui:hasDisplayName "Batch" ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "detail" ;
+    gui:hasSelectorRole "filter" ;
+    gui:hasSelectorOrder 2 ;
+    rdfs:comment "Denormalised link to the SpecimenBatchID a manufacturing-Model belongs to. Written by the manufacturing writer at save time so the entity-selector picker can surface the batch as a column without having to traverse the parent Activity's prov:wasInformedBy edge. Manufacturing-only: per-specimen dyn:ModelInstance saves do NOT emit this triple, since the batch is reachable via dyn:wasDerivedFromSpecimen → dyn:isMemberOfBatch on the FEA side (the extra denormalised hop here would be redundant and would also mint a spurious manufacturing-style link off a per-specimen instance). Not rendered as a form field — the batch picker in the aux panel is the user-visible surface."@en .
 
 dyn:wasDerivedFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
@@ -110,6 +126,8 @@ dyn:hasModelSizeX rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Geometry" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorOrder 4 ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Bounding-box extent along X (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalLength on FEA instances."@en .
 
@@ -122,6 +140,8 @@ dyn:hasModelSizeY rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Geometry" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorOrder 5 ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Bounding-box extent along Y (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalWidth on FEA instances."@en .
 
@@ -134,6 +154,8 @@ dyn:hasModelSizeZ rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Geometry" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 3 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorOrder 6 ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Bounding-box extent along Z (mm). User-input on manufacturing instances; pulled from Specimen.hasOriginalHeight on FEA instances."@en .
 
@@ -145,6 +167,9 @@ dyn:hasModelShape rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Geometry" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 4 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorRole "filter" ;
+    gui:hasSelectorOrder 3 ;
     rdfs:comment "Specimen shape for this instance. Reuses existing dyn:Shape individuals (dyn:CubicShape, dyn:CylindricalShape). FEA writer maps Specimen.hasShape -> this. Pipeline-side mapping in the FEA writer: CubicShape -> block, CylindricalShape -> cylinder."@en .
 
 dyn:hasModelCylinderRadius rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
@@ -170,6 +195,7 @@ dyn:hasSymmetryMode rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "ExportConfig" ;
     gui:hasGroupOrder 99 ;
     gui:hasDisplayOrder 2 ;
+    gui:hasSelectorRole "filter" ;
     rdfs:comment "Symmetry crop applied to the voxel grid before export. Geometry-only — boundary conditions are not emitted."@en .
 
 #################################################################
@@ -252,21 +278,31 @@ dyn:hasRingExtensionDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Per-side Z-axis extension depth (mm). Non-zero value means the ring extension is enabled; zero means disabled. Clamps to one voxel if sub-pitch."@en .
 
 #################################################################
-#    Properties — LatticeFEAInstance / MonolithicFEAInstance: porosity
-#    All porosity properties domain-free at TTL level; SHACL enforces
-#    they only apply on FEA subclasses (and Bulk-only for monolithic FEA).
+#    Properties — ModelInstance: porosity
+#    Domains target dyn:ModelInstance directly so the form-builder
+#    surfaces them on the FEA instance forms (the form-builder
+#    discovers properties via rdfs:domain only). Per the post-2026-05-26
+#    merge, family-specific applicability (e.g. interface porosity is
+#    lattice-only, phase-2 fields are lattice-only) is enforced at the
+#    pipeline / writer level, not via separate domains — the design's
+#    class disambiguates which knobs are meaningful for a given run.
+#    SHACL on ModelInstanceShape is permissive (allows all knobs);
+#    GUI visibility constraints can hide inapplicable fields when the
+#    design family is known.
 #################################################################
 
 dyn:hasInterfaceFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range xsd:double ;
     rdfs:label "Interface Porosity Fraction"@en ;
     gui:hasDisplayName "Interface Void Fraction" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Target fraction of interface voxels to convert to void, in [0, 1]. Drives the Phase1/Phase2 interface debonding. 0 disables interface porosity. LatticeFEAInstance only."@en .
+    rdfs:comment "Target fraction of interface voxels to convert to void, in [0, 1]. Drives the Phase1/Phase2 interface debonding. 0 disables interface porosity. Lattice-design only — ignored by the monolithic pipeline."@en .
 
 dyn:hasInterfaceShellDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Interface Shell Depth"@en ;
@@ -278,33 +314,37 @@ dyn:hasInterfaceShellDepth rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Geometric depth of the per-phase interface shell at the Phase1/Phase2 boundary (mm). 0 disables the shell. Used by strut topologies — the 3-lattice trick re-voxelises at rod_thickness ± interface_depth_mm and returns the shell exactly this thick centred on the strut surface, which the porosity injector then carves voids in. TPMS topologies use hasInterfaceWidthFraction (field-distance percentile) instead. Moved from LatticeDesign to the instance side 2026-05-22 — porosity geometry varies by realisation."@en .
 
 dyn:hasInterfaceWidthFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range xsd:double ;
     rdfs:label "Interface Width Fraction"@en ;
     gui:hasDisplayName "Interface Shell Width (TPMS)" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 3 ;
-    rdfs:comment "Half-width of the interface shell as a fraction of the topology field's value range, in (0, 1]. TPMS counterpart to hasInterfaceShellDepth (strut). LatticeFEAInstance only."@en .
+    rdfs:comment "Half-width of the interface shell as a fraction of the topology field's value range, in (0, 1]. TPMS counterpart to hasInterfaceShellDepth (strut). Lattice-design only."@en .
 
 dyn:hasInterfaceClusterSigma rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range xsd:double ;
     rdfs:label "Interface Cluster Sigma"@en ;
     gui:hasDisplayName "Interface Cluster Size" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 4 ;
-    rdfs:comment "Gaussian-blur sigma for interface void clustering, in voxels. 0 = uniform random; larger = spatially-correlated void clusters. LatticeFEAInstance only."@en .
+    rdfs:comment "Gaussian-blur sigma for interface void clustering, in voxels. 0 = uniform random; larger = spatially-correlated void clusters. Lattice-design only."@en .
 
 dyn:hasInterfaceSeed rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range xsd:integer ;
     rdfs:label "Interface RNG Seed"@en ;
     gui:hasDisplayName "Interface Seed" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 5 ;
-    rdfs:comment "RNG seed for interface void selection. Drives reproducibility of the stochastic realisation. LatticeFEAInstance only."@en .
+    rdfs:comment "RNG seed for interface void selection. Drives reproducibility of the stochastic realisation. Lattice-design only."@en .
 
 dyn:hasBulkFractionPhase1 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range xsd:double ;
     rdfs:label "Bulk Porosity Fraction (Phase 1)"@en ;
     gui:hasDisplayName "Phase 1 Bulk Void Fraction" ;
@@ -314,15 +354,17 @@ dyn:hasBulkFractionPhase1 rdf:type owl:DatatypeProperty, owl:FunctionalProperty 
     rdfs:comment "Target bulk-void fraction within phase 1 voxels, in [0, 1]. For monolithic FEA, this is the single-material bulk porosity (phase 2 unused). FEA instances only."@en .
 
 dyn:hasBulkFractionPhase2 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range xsd:double ;
     rdfs:label "Bulk Porosity Fraction (Phase 2)"@en ;
     gui:hasDisplayName "Phase 2 Bulk Void Fraction" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 7 ;
-    rdfs:comment "Target bulk-void fraction within phase 2 voxels, in [0, 1]. LatticeFEAInstance only — not used for monolithic."@en .
+    rdfs:comment "Target bulk-void fraction within phase 2 voxels, in [0, 1]. Lattice-design only — ignored by the monolithic pipeline."@en .
 
 dyn:hasBulkClusterSigma rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range xsd:double ;
     rdfs:label "Bulk Cluster Sigma"@en ;
     gui:hasDisplayName "Bulk Cluster Size" ;
@@ -332,6 +374,7 @@ dyn:hasBulkClusterSigma rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:comment "Gaussian-blur sigma for bulk void clustering. Shared between phase 1 and phase 2. FEA instances only."@en .
 
 dyn:hasBulkSeedPhase1 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range xsd:integer ;
     rdfs:label "Bulk RNG Seed (Phase 1)"@en ;
     gui:hasDisplayName "Phase 1 Bulk Seed" ;
@@ -341,13 +384,14 @@ dyn:hasBulkSeedPhase1 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:comment "RNG seed for phase 1 bulk-void selection. FEA instances only."@en .
 
 dyn:hasBulkSeedPhase2 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
     rdfs:range xsd:integer ;
     rdfs:label "Bulk RNG Seed (Phase 2)"@en ;
     gui:hasDisplayName "Phase 2 Bulk Seed" ;
     gui:hasFormGroup "Porosity" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 10 ;
-    rdfs:comment "RNG seed for phase 2 bulk-void selection. LatticeFEAInstance only."@en .
+    rdfs:comment "RNG seed for phase 2 bulk-void selection. Lattice-design only."@en .
 
 # Master seed: reuses existing domain-free dyn:hasSeed (from jc_calibration).
 # Used on FEA instances as the orchestrator-level seed; the per-stream seeds

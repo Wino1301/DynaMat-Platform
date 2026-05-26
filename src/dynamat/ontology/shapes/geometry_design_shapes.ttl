@@ -84,7 +84,7 @@ dyn:LatticeDesignShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasStrutThicknessFraction ; sh:datatype xsd:double ;      sh:maxCount 1 ; sh:minExclusive 0 ; sh:maxExclusive 1 ; ] ;
     sh:property [ sh:path dyn:hasNodeRadiusFraction ;  sh:datatype xsd:double ;         sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxExclusive 1 ; ] ;
     sh:property [ sh:path dyn:hasStrutRasterizer ;     sh:class dyn:StrutRasterizer ;   sh:maxCount 1 ; ] ;
-    # hasInterfaceShellDepth moved to LatticeFEAInstance (per-realisation porosity geometry) 2026-05-22.
+    # hasInterfaceShellDepth moved to ModelInstance (per-realisation porosity geometry) 2026-05-22.
     sh:property [ sh:path dyn:hasInterfaceShellDepth ; sh:maxCount 0 ; ] ;
 
     # Forbid monolithic-only fields

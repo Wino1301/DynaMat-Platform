@@ -26,16 +26,18 @@ Differences from the lattice pipeline (matching ontology constraints):
 - No phase 2; ``raw_field`` is meaningless (phase-1 mask)
 - No ring features (outer ring + ring extension) — forbidden by
   SHACL on :class:`dyn:MonolithicManufacturingInstance`
-- Porosity is bulk phase 1 only — no interface, no phase 2 — matches
-  SHACL on :class:`dyn:MonolithicFEAInstance`
+- Porosity is bulk phase 1 only — no interface, no phase 2 — the
+  monolithic pipeline ignores any interface / phase-2 knobs the
+  caller passes (the per-specimen instance class :class:`dyn:ModelInstance`
+  is family-agnostic and accepts them permissively)
 
 Ontology Terms
 --------------
 - :class:`dyn:MonolithicDesign` — design ttl bound to the orchestrator's
   ``config``
-- :class:`dyn:MonolithicManufacturingInstance`,
-  :class:`dyn:MonolithicFEAInstance` — instance ttls written by the
-  forthcoming model writers
+- :class:`dyn:MonolithicManufacturingInstance` (batch-level) +
+  :class:`dyn:ModelInstance` (per-specimen, family-agnostic) — instance
+  ttls written by the model writers
 - :class:`dyn:ModelGenerationActivity` — wraps each invocation
   (writer-level, not generator-level)
 

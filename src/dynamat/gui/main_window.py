@@ -49,7 +49,7 @@ from ..ontology.core.namespace_manager import NamespaceManager
 from .widgets.analysis.shpb import SHPBAnalysisWizard
 from .widgets.forms.individual_manager import IndividualManagerWidget
 from .widgets.forms.specimen_form import SpecimenFormWidget
-from .widgets.lattice import LatticeDesignFormWidget, ManufacturingFormWidget
+from .widgets.lattice import LatticeDesignFormWidget, ModelDesignerWidget
 
 logger = logging.getLogger(__name__)
 
@@ -198,7 +198,7 @@ class MainWindow(QMainWindow):
             ("individual", "Individual Manager", "Create and manage class individuals (Users, Materials, etc.)"),
             ("specimen", "Specimen", "Manage specimen metadata and properties"),
             ("lattice_designs", "Lattice Designs", "Create and manage LatticeDesign / MonolithicDesign instances"),
-            ("lattice_manufacturing", "Lattice Manufacturing", "Run manufacturing pipeline for a chosen design + batch"),
+            ("model_designer", "Model Designer", "Design manufacturing batches + attach FEA models to specimens"),
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
             ("calibration", "Calibration", "JC-PINN constitutive model calibration"),
             ("visualize", "Visualize", "View and analyze test data"),
@@ -353,8 +353,8 @@ class MainWindow(QMainWindow):
                 self._show_individual_activity()
             elif activity_id == "lattice_designs":
                 self._show_lattice_designs_activity()
-            elif activity_id == "lattice_manufacturing":
-                self._show_lattice_manufacturing_activity()
+            elif activity_id == "model_designer":
+                self._show_model_designer_activity()
             elif activity_id == "mechanical":
                 self._show_mechanical_activity()
             elif activity_id == "calibration":
@@ -452,50 +452,50 @@ class MainWindow(QMainWindow):
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
-    def _show_lattice_manufacturing_activity(self):
-        """Show the manufacturing pipeline runner widget."""
-        self.content_title.setText("Lattice Manufacturing")
+    def _show_model_designer_activity(self):
+        """Show the Model Designer widget (Batch Manufacturing + Specimen FEA tabs)."""
+        self.content_title.setText("Model Designer")
 
-        if "lattice_manufacturing" not in self.activity_widgets:
+        if "model_designer" not in self.activity_widgets:
             try:
-                logger.info("Creating ManufacturingFormWidget")
-                widget = ManufacturingFormWidget(
+                logger.info("Creating ModelDesignerWidget")
+                widget = ModelDesignerWidget(
                     self.ontology_manager, main_window=self, parent=None,
                 )
-                self.activity_widgets["lattice_manufacturing"] = widget
-                logger.info("ManufacturingFormWidget created successfully")
+                self.activity_widgets["model_designer"] = widget
+                logger.info("ModelDesignerWidget created successfully")
             except Exception as e:
                 logger.error(
-                    f"Failed to create ManufacturingFormWidget: {e}", exc_info=True,
+                    f"Failed to create ModelDesignerWidget: {e}", exc_info=True,
                 )
-                error_label = QLabel(f"Error loading Lattice Manufacturing:\n{str(e)}")
+                error_label = QLabel(f"Error loading Model Designer:\n{str(e)}")
                 error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 error_label.setStyleSheet("color: red; font-size: 12px;")
-                self.activity_widgets["lattice_manufacturing"] = error_label
+                self.activity_widgets["model_designer"] = error_label
         else:
-            # Refresh the design / batch combos on re-entry so newly-created
-            # designs / batches show up without restarting the app.
-            widget = self.activity_widgets["lattice_manufacturing"]
-            if hasattr(widget, "_refresh_active"):
+            # Refresh the active sub-tab on re-entry so newly-created
+            # designs / batches / specimens show up without restarting.
+            widget = self.activity_widgets["model_designer"]
+            if hasattr(widget, "refresh"):
                 try:
-                    widget._refresh_active()
+                    widget.refresh()
                 except Exception as e:
-                    logger.warning(f"Failed to refresh manufacturing widget: {e}")
+                    logger.warning(f"Failed to refresh Model Designer: {e}")
 
-        self.content_widget = self.activity_widgets["lattice_manufacturing"]
+        self.content_widget = self.activity_widgets["model_designer"]
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
     def _on_design_saved(self, name: str) -> None:
-        """Refresh the manufacturing widget's design combo after a new design save."""
-        mfg = self.activity_widgets.get("lattice_manufacturing")
-        if mfg is None or not hasattr(mfg, "_refresh_active"):
+        """Refresh the Model Designer's batch combos after a new design save."""
+        widget = self.activity_widgets.get("model_designer")
+        if widget is None or not hasattr(widget, "refresh"):
             return
         try:
-            mfg._refresh_active()
-            logger.debug("Refreshed manufacturing widget after design save: %s", name)
+            widget.refresh()
+            logger.debug("Refreshed Model Designer after design save: %s", name)
         except Exception as exc:
-            logger.warning("Failed to refresh manufacturing widget: %s", exc)
+            logger.warning("Failed to refresh Model Designer: %s", exc)
 
     def _show_mechanical_activity(self):
         """Show mechanical test interface - SHPB Analysis Wizard"""

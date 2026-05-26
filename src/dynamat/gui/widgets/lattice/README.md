@@ -24,8 +24,7 @@ Classes:
 - `dyn:SpecimenBatchID` — target of manufacturing runs; picked from the batch combo
 - `dyn:LatticeManufacturingInstance` — runtime Model class for lattice manufacturing
 - `dyn:MonolithicManufacturingInstance` — runtime Model class for monolithic manufacturing
-- `dyn:LatticeFEAInstance` — written by `FEAModelDialog` for lattice FEA models
-- `dyn:MonolithicFEAInstance` — written by `FEAModelDialog` for monolithic FEA models
+- `dyn:ModelInstance` — per-specimen runtime Model class (family-agnostic; written by `SpecimenFEAModelWidget` and the legacy `FEAModelDialog` for both lattice and monolithic flows — the design's class carries the family)
 - `dyn:ModelGenerationActivity` — wraps each generation run (one Activity per batch save); carries timing + operator + provenance stamps
 - `dyn:ModelGenArtifact` — subClass of `dyn:AnalysisFile`; one node per emitted .npz / .stl / .obj / .k file
 

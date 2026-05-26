@@ -31,11 +31,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from rdflib import URIRef
+from rdflib import Literal, URIRef
 from rdflib.namespace import RDF
 
 from dynamat.gui.parsers import rdf_core
-from dynamat.gui.parsers.lattice_writer_helpers import ModelGenFile
+from dynamat.gui.parsers.lattice_writer_helpers import MeshStats, ModelGenFile
 from dynamat.gui.parsers.model_writer import (
     _activity_extra,
     _build_model_bundle_graph,
@@ -223,6 +223,94 @@ class TestBundleShape:
         }
 
 
+class TestHasModelBatchEmission:
+    """Verify the manufacturing-only gating of ``dyn:hasModelBatch``.
+
+    Manufacturing flows emit a denormalised ``Model → Batch`` link so
+    the entity-selector grid can surface the batch column without
+    traversing the parent Activity's ``prov:wasInformedBy``.  FEA
+    flows leave it off — the batch is reachable via the specimen's
+    ``isMemberOfBatch`` edge, and an extra denormalised hop here would
+    be redundant + would mint a spurious manufacturing-style link off
+    a per-specimen instance.
+    """
+
+    def test_emitted_when_flag_true_and_batch_present(
+        self, ontology_manager, staged_files, activity_extra,
+    ):
+        activity_dir, files = staged_files
+        g = _build(
+            dict(
+                instance_class_uri="dyn:LatticeManufacturingInstance",
+                instance_form_data={"dyn:usedDesign": "dyn:GyrTest_001"},
+                activity_local="BATCH_X_ModelGen_001",
+                model_local="BATCH_X_Model_001",
+                activity_folder=activity_dir,
+                files=files,
+                design_uri="dyn:GyrTest_001",
+                batch_uri="dyn:BATCH_X",
+                activity_form_data_extra=activity_extra,
+                emit_model_batch_link=True,
+            ),
+            ontology_manager,
+        )
+        model = URIRef(f"{DYN}BATCH_X_Model_001")
+        batch = URIRef(f"{DYN}BATCH_X")
+        assert (model, URIRef(f"{DYN}hasModelBatch"), batch) in g
+
+    def test_omitted_when_flag_false_even_with_batch(
+        self, ontology_manager, staged_files, activity_extra,
+    ):
+        activity_dir, files = staged_files
+        g = _build(
+            dict(
+                instance_class_uri="dyn:ModelInstance",
+                instance_form_data={
+                    "dyn:usedDesign": "dyn:GyrTest_001",
+                    "dyn:wasDerivedFromSpecimen": "dyn:DYNML_SS316A356_0001",
+                },
+                activity_local="DYNML_SS316A356_0001_ModelGen_001",
+                model_local="DYNML_SS316A356_0001_Model_001",
+                activity_folder=activity_dir,
+                files=files,
+                design_uri="dyn:GyrTest_001",
+                batch_uri="dyn:BATCH_X",
+                activity_form_data_extra=activity_extra,
+                # emit_model_batch_link defaults to False
+            ),
+            ontology_manager,
+        )
+        model = URIRef(f"{DYN}DYNML_SS316A356_0001_Model_001")
+        # Zero hasModelBatch triples on the FEA model.
+        assert list(g.objects(model, URIRef(f"{DYN}hasModelBatch"))) == []
+        # But wasInformedBy on the Activity still fires (separate edge).
+        activity = URIRef(f"{DYN}DYNML_SS316A356_0001_ModelGen_001")
+        assert (activity, URIRef(f"{PROV}wasInformedBy"), URIRef(f"{DYN}BATCH_X")) in g
+
+    def test_omitted_when_flag_true_but_batch_none(
+        self, ontology_manager, staged_files, activity_extra,
+    ):
+        """Flag-on but no batch URI: still no triple (nothing to point at)."""
+        activity_dir, files = staged_files
+        g = _build(
+            dict(
+                instance_class_uri="dyn:LatticeManufacturingInstance",
+                instance_form_data={"dyn:usedDesign": "dyn:GyrTest_001"},
+                activity_local="BATCH_X_ModelGen_001",
+                model_local="BATCH_X_Model_001",
+                activity_folder=activity_dir,
+                files=files,
+                design_uri="dyn:GyrTest_001",
+                batch_uri=None,
+                activity_form_data_extra=activity_extra,
+                emit_model_batch_link=True,
+            ),
+            ontology_manager,
+        )
+        model = URIRef(f"{DYN}BATCH_X_Model_001")
+        assert list(g.objects(model, URIRef(f"{DYN}hasModelBatch"))) == []
+
+
 class TestPerFileMetadata:
 
     def test_relative_paths_folder_relative_posix(
@@ -353,6 +441,142 @@ class TestPerFileMetadata:
         for suffix in ("NPZ", "STL_Phase1", "STL_Phase2"):
             node = URIRef(f"{DYN}BATCH_X_Model_001_{suffix}")
             assert (node, URIRef(f"{PROV}wasGeneratedBy"), activity) in g
+
+
+class TestFEAMeshDescriptorEmission:
+    """Verify per-artifact :class:`dyn:FEAMeshDescriptor` emission.
+
+    Solid-element artifacts (k-file) carry mesh stats on the
+    :class:`ModelGenFile.mesh_stats` slot; the bundle writer mints a
+    BNode under ``dyn:hasMeshDescriptor``.  Surface / voxel artifacts
+    leave the slot ``None`` and skip the link entirely.
+    """
+
+    @pytest.fixture
+    def kfile_with_stats(self, tmp_path):
+        activity_dir = tmp_path / "DYNML_X_ModelGen_001"
+        activity_dir.mkdir()
+        kf = activity_dir / "DYNML_X_Model_001.k"
+        kf.write_bytes(b"*KEYWORD\n*END\n")
+        npz = activity_dir / "DYNML_X_Model_001.npz"
+        npz.write_bytes(b"\x00" * 32)
+        return activity_dir, [
+            ModelGenFile(
+                uri_suffix="KFile", path=kf, file_format="KFILE",
+                mesh_stats=MeshStats(
+                    element_count=12345,
+                    node_count=15000,
+                    mean_element_size_mm=0.05,
+                    element_type_uri="dyn:HexElement",
+                ),
+            ),
+            # NPZ alongside — no stats, no descriptor expected.
+            ModelGenFile(uri_suffix="NPZ", path=npz, file_format="NPZ"),
+        ]
+
+    def test_descriptor_emitted_for_kfile(
+        self, ontology_manager, kfile_with_stats, activity_extra,
+    ):
+        activity_dir, files = kfile_with_stats
+        g = _build(
+            dict(
+                instance_class_uri="dyn:ModelInstance",
+                instance_form_data={
+                    "dyn:usedDesign": "dyn:GyrTest_001",
+                    "dyn:wasDerivedFromSpecimen": "dyn:DYNML_X",
+                },
+                activity_local="DYNML_X_ModelGen_001",
+                model_local="DYNML_X_Model_001",
+                activity_folder=activity_dir,
+                files=files,
+                design_uri="dyn:GyrTest_001",
+                batch_uri=None,
+                activity_form_data_extra=activity_extra,
+            ),
+            ontology_manager,
+        )
+        kfile_ref = URIRef(f"{DYN}DYNML_X_Model_001_KFile")
+        has_descriptor = URIRef(f"{DYN}hasMeshDescriptor")
+        descriptors = list(g.objects(kfile_ref, has_descriptor))
+        assert len(descriptors) == 1
+        descriptor = descriptors[0]
+        # Type assertion
+        assert (descriptor, RDF.type, URIRef(f"{DYN}FEAMeshDescriptor")) in g
+        # Element + node counts
+        assert (descriptor, URIRef(f"{DYN}hasElementCount"),
+                Literal(12345)) in g
+        assert (descriptor, URIRef(f"{DYN}hasNodeCount"),
+                Literal(15000)) in g
+        # Element type points at the HexElement individual
+        assert (descriptor, URIRef(f"{DYN}hasElementType"),
+                URIRef(f"{DYN}HexElement")) in g
+        # Mean element size emitted as a QV BNode
+        size_objs = list(g.objects(descriptor, URIRef(f"{DYN}hasMeanElementSize")))
+        assert len(size_objs) == 1
+
+    def test_descriptor_skipped_for_npz(
+        self, ontology_manager, kfile_with_stats, activity_extra,
+    ):
+        activity_dir, files = kfile_with_stats
+        g = _build(
+            dict(
+                instance_class_uri="dyn:ModelInstance",
+                instance_form_data={
+                    "dyn:usedDesign": "dyn:GyrTest_001",
+                    "dyn:wasDerivedFromSpecimen": "dyn:DYNML_X",
+                },
+                activity_local="DYNML_X_ModelGen_001",
+                model_local="DYNML_X_Model_001",
+                activity_folder=activity_dir,
+                files=files,
+                design_uri="dyn:GyrTest_001",
+                batch_uri=None,
+                activity_form_data_extra=activity_extra,
+            ),
+            ontology_manager,
+        )
+        npz_ref = URIRef(f"{DYN}DYNML_X_Model_001_NPZ")
+        # Zero descriptor links on the NPZ artifact.
+        assert list(g.objects(npz_ref, URIRef(f"{DYN}hasMeshDescriptor"))) == []
+
+    def test_partial_stats_emit_only_what_is_present(
+        self, ontology_manager, tmp_path, activity_extra,
+    ):
+        """A MeshStats with only some fields populated still emits a valid descriptor."""
+        activity_dir = tmp_path / "X"
+        activity_dir.mkdir()
+        kf = activity_dir / "model.k"
+        kf.write_bytes(b"")
+        files = [
+            ModelGenFile(
+                uri_suffix="KFile", path=kf, file_format="KFILE",
+                mesh_stats=MeshStats(element_count=99),  # nothing else
+            ),
+        ]
+        g = _build(
+            dict(
+                instance_class_uri="dyn:ModelInstance",
+                instance_form_data={
+                    "dyn:usedDesign": "dyn:GyrTest_001",
+                    "dyn:wasDerivedFromSpecimen": "dyn:DYNML_X",
+                },
+                activity_local="X_ModelGen_001",
+                model_local="X_Model_001",
+                activity_folder=activity_dir,
+                files=files,
+                design_uri="dyn:GyrTest_001",
+                batch_uri=None,
+                activity_form_data_extra=activity_extra,
+            ),
+            ontology_manager,
+        )
+        kfile_ref = URIRef(f"{DYN}X_Model_001_KFile")
+        descriptor = next(g.objects(kfile_ref, URIRef(f"{DYN}hasMeshDescriptor")))
+        # element_count present, the others absent.
+        assert (descriptor, URIRef(f"{DYN}hasElementCount"), Literal(99)) in g
+        assert list(g.objects(descriptor, URIRef(f"{DYN}hasNodeCount"))) == []
+        assert list(g.objects(descriptor, URIRef(f"{DYN}hasMeanElementSize"))) == []
+        assert list(g.objects(descriptor, URIRef(f"{DYN}hasElementType"))) == []
 
 
 class TestActivityExtraStamps:

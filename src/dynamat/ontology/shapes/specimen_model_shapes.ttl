@@ -8,19 +8,20 @@
 
 # =============================================================================
 # SPECIMEN MODEL SHACL SHAPES
-# Validates the four concrete SpecimenModel subclasses plus
+# Validates the three concrete SpecimenModel subclasses plus
 # ObservedPorosityMeasurement.
 #
 # Per-subclass invariants:
 #   - LatticeManufacturingInstance: must point at a LatticeDesign,
 #     carries ring features, forbids porosity, forbids wasDerivedFromSpecimen
-#   - LatticeFEAInstance: must point at a LatticeDesign,
-#     forbids ring features, carries porosity, requires wasDerivedFromSpecimen
 #   - MonolithicManufacturingInstance: must point at a MonolithicDesign,
 #     forbids ring features + porosity, forbids wasDerivedFromSpecimen
-#   - MonolithicFEAInstance: must point at a MonolithicDesign,
-#     forbids ring features + interface porosity + phase-2 bulk porosity,
-#     allows phase-1 bulk porosity only, requires wasDerivedFromSpecimen
+#   - ModelInstance: family-agnostic per-specimen instance.  Requires
+#     wasDerivedFromSpecimen.  Allows porosity (interface + bulk per
+#     phase) and ring thickness permissively — the design's class
+#     disambiguates which knobs are meaningful, and the pipeline /
+#     writer ignore the inapplicable ones.  Ring *extension* stays
+#     forbidden because it's a build-platform manufacturing concern.
 #
 # Depends on dyn:QuantityValueShape (qudt_shapes.ttl).
 # =============================================================================
@@ -71,12 +72,12 @@ dyn:LatticeManufacturingInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:wasDerivedFromSpecimen ;   sh:maxCount 0 ; ] .
 
 #################################################################
-#    2. LatticeFEAInstanceShape
+#    2. ModelInstanceShape (family-agnostic per-specimen instance)
 #################################################################
 
-dyn:LatticeFEAInstanceShape a sh:NodeShape ;
-    sh:targetClass dyn:LatticeFEAInstance ;
-    rdfs:comment "Validates a per-specimen lattice FEA instance. Geometry is derived from the linked Specimen; porosity (interface + bulk per phase) is allowed; ring features are forbidden." ;
+dyn:ModelInstanceShape a sh:NodeShape ;
+    sh:targetClass dyn:ModelInstance ;
+    rdfs:comment "Validates a per-specimen ModelInstance.  Family-agnostic — the design's class (LatticeDesign vs MonolithicDesign) decides which porosity knobs are meaningful, and the pipeline ignores the inapplicable ones.  Geometry is derived from the linked Specimen.  Porosity (interface + bulk per phase) and ring thickness are allowed permissively.  Ring *extension* stays forbidden (build-platform manufacturing concern)." ;
 
     # Provenance back-link to the generating activity (optional but max one)
     sh:property [ sh:path prov:wasGeneratedBy ; sh:nodeKind sh:IRI ; sh:maxCount 1 ; ] ;
@@ -103,7 +104,9 @@ dyn:LatticeFEAInstanceShape a sh:NodeShape ;
         sh:name "Source Specimen" ;
     ] ;
 
-    # Porosity — allowed (FEA-only)
+    # Porosity — allowed permissively.  Lattice-design runs use the
+    # full set; monolithic-design runs only consult phase-1 bulk
+    # (interface + phase-2 fields, if present, are no-ops downstream).
     sh:property [ sh:path dyn:hasInterfaceFraction ;      sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceShellDepth ;    sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasInterfaceWidthFraction ; sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minExclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
@@ -166,58 +169,7 @@ dyn:MonolithicManufacturingInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasRingExtensionDepth ;     sh:maxCount 0 ; ] .
 
 #################################################################
-#    4. MonolithicFEAInstanceShape
-#################################################################
-
-dyn:MonolithicFEAInstanceShape a sh:NodeShape ;
-    sh:targetClass dyn:MonolithicFEAInstance ;
-    rdfs:comment "Validates a per-specimen monolithic FEA instance. Geometry derived from the linked Specimen; only phase-1 bulk porosity is allowed (single material). Interface porosity, phase-2 porosity, and ring features are forbidden." ;
-
-    # Provenance back-link to the generating activity (optional but max one)
-    sh:property [ sh:path prov:wasGeneratedBy ; sh:nodeKind sh:IRI ; sh:maxCount 1 ; ] ;
-
-    sh:property [ sh:path dyn:usedDesign ; sh:nodeKind sh:IRI ;  sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasModelSizeX ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasModelSizeY ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasModelSizeZ ; sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasModelShape ;        sh:class dyn:Shape ;             sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasModelCylinderRadius ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasVoxelSize ;            sh:node dyn:QuantityValueShape ; sh:minCount 1 ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasSymmetryMode ;         sh:class dyn:SymmetryMode ;      sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasOutputFormat ;         sh:class dyn:LatticeExportFormat ; ] ;
-    sh:property [ sh:path dyn:hasMeshStepSize ;         sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 1 ; ] ;
-    sh:property [ sh:path dyn:hasMeshSimplify ;         sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minExclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
-
-    sh:property [
-        sh:path dyn:wasDerivedFromSpecimen ;
-        sh:nodeKind sh:IRI ;
-        sh:minCount 1 ;
-        sh:maxCount 1 ;
-    ] ;
-
-    # Single-material porosity: phase-1 bulk only
-    sh:property [ sh:path dyn:hasBulkFractionPhase1 ; sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
-    sh:property [ sh:path dyn:hasBulkClusterSigma ;   sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minInclusive 0.0 ; ] ;
-    sh:property [ sh:path dyn:hasBulkSeedPhase1 ;     sh:datatype xsd:integer ; sh:maxCount 1 ; ] ;
-    sh:property [ sh:path dyn:hasSeed ;               sh:datatype xsd:integer ; sh:maxCount 1 ; ] ;
-
-    # Forbid lattice-only porosity branches
-    sh:property [ sh:path dyn:hasInterfaceFraction ;      sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasInterfaceShellDepth ;    sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasInterfaceWidthFraction ; sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasInterfaceClusterSigma ;  sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasInterfaceSeed ;          sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasBulkFractionPhase2 ;     sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasBulkSeedPhase2 ;         sh:maxCount 0 ; ] ;
-
-    # Forbid ring features
-    sh:property [ sh:path dyn:hasOuterRing ;            sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasRingThickness ; sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasRingExtension ;        sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasRingExtensionDepth ;   sh:maxCount 0 ; ] .
-
-#################################################################
-#    5. ObservedPorosityMeasurementShape
+#    4. ObservedPorosityMeasurementShape
 #################################################################
 
 dyn:ObservedPorosityMeasurementShape a sh:NodeShape ;
@@ -238,7 +190,7 @@ dyn:ObservedPorosityMeasurementShape a sh:NodeShape ;
     ] .
 
 #################################################################
-#    6. Specimen + SpecimenBatchID hasModel cardinality
+#    5. Specimen + SpecimenBatchID hasModel cardinality
 #    hasModel is multi-valued on Specimen (FEA sensitivity sweeps);
 #    single-valued on SpecimenBatchID (one manufacturing model per batch).
 #################################################################

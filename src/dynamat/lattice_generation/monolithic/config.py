@@ -20,10 +20,10 @@ Two configs live here:
   existing :func:`save_voxels` and shared exporters can read it
   without modification.
 - :class:`MonolithicPorosityConfig` — bulk-phase-1-only porosity, no
-  interface, no phase 2. SHACL on
-  :class:`dyn:MonolithicFEAInstance` forbids phase-2 and interface
-  porosity for monolithic FEA models; this config mirrors that
-  invariant in Python.
+  interface, no phase 2.  The per-specimen :class:`dyn:ModelInstance`
+  TTL class itself is family-agnostic, but this Python config only
+  exposes the knobs that are meaningful for monolithic runs (the
+  pipeline ignores any interface / phase-2 knobs anyway).
 
 Ontology Terms
 --------------
@@ -31,8 +31,8 @@ Ontology Terms
   the :class:`ManufacturingModelWriter`
 - :class:`dyn:MonolithicManufacturingInstance` — per-batch instance,
   no porosity
-- :class:`dyn:MonolithicFEAInstance` — per-specimen instance, carries
-  bulk phase-1 porosity only
+- :class:`dyn:ModelInstance` — per-specimen instance (family-agnostic;
+  monolithic-design runs consult bulk phase-1 porosity only)
 
 Related Modules
 ---------------
@@ -202,9 +202,10 @@ class MonolithicPorosityConfig:
 
     Models cast / AM observed porosity as a stochastic void carving
     over the single material phase. Phase 2 and interface porosity
-    are not applicable to monolithic grids and are not exposed —
-    this mirrors the SHACL constraint on
-    :class:`dyn:MonolithicFEAInstance`.
+    are not applicable to monolithic grids and are not exposed here;
+    the per-specimen :class:`dyn:ModelInstance` class itself is
+    family-agnostic and accepts them permissively at the TTL level
+    (the monolithic pipeline simply ignores them).
 
     Parameters
     ----------

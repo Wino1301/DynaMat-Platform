@@ -241,11 +241,11 @@ def main() -> int:
             print(f"OK — hasModel triple round-tripped ({family}).")
             return True
 
-        ok = _run_family("monolithic", "TestMonoA356", "MonolithicFEAInstance")
+        ok = _run_family("monolithic", "TestMonoA356", "ModelInstance")
         if not ok:
             return 1
 
-        ok = _run_family("lattice", "TestGyroidA356", "LatticeFEAInstance")
+        ok = _run_family("lattice", "TestGyroidA356", "ModelInstance")
         if not ok:
             return 1
 

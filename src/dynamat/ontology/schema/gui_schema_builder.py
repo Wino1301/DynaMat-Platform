@@ -752,18 +752,31 @@ class GUISchemaBuilder:
         # Prefixes (gui:, rdfs:) are prepended by SPARQLExecutor from the
         # NamespaceManager registry — no manual PREFIX block needed.
         #
+        # Walks ``rdfs:subClassOf*`` so a concrete subclass (e.g.
+        # ``dyn:LatticeManufacturingInstance``) inherits selector-role
+        # annotations declared on its abstract parents (e.g.
+        # ``dyn:SpecimenModel``). Mirrors the form-builder property query.
+        #
         # SPARQL Bindings (local):
         #   - class_uri → URIRef in rdfs:domain object position.
         bindings: dict = {}
         class_ref = bind_uri(bindings, class_uri)
         query = f"""
-        SELECT ?property ?role ?displayName ?displayOrder WHERE {{
-            ?property rdfs:domain {class_ref} ;
-                      gui:hasSelectorRole ?role .
+        SELECT DISTINCT ?property ?role ?displayName ?selectorOrder ?displayOrder WHERE {{
+            {{
+                ?property rdfs:domain {class_ref} ;
+                          gui:hasSelectorRole ?role .
+            }}
+            UNION
+            {{
+                ?property rdfs:domain ?parentClass ;
+                          gui:hasSelectorRole ?role .
+                {class_ref} rdfs:subClassOf* ?parentClass .
+            }}
             OPTIONAL {{ ?property gui:hasDisplayName ?displayName }}
+            OPTIONAL {{ ?property gui:hasSelectorOrder ?selectorOrder }}
             OPTIONAL {{ ?property gui:hasDisplayOrder ?displayOrder }}
         }}
-        ORDER BY ?displayOrder
         """
 
         try:
@@ -777,15 +790,24 @@ class GUISchemaBuilder:
             role = str(row['role'])
             prop_uri = str(row['property'])
             display_name = str(row.get('displayName', '')) if row.get('displayName') else ''
-            display_order = int(row['displayOrder']) if row.get('displayOrder') is not None else 999
+            # Selector order overrides display order; selector ordering is
+            # decoupled from in-form ordering because a property's column
+            # position in a picker dialog generally has no relation to its
+            # row position within a form group.
+            if row.get('selectorOrder') is not None:
+                order = int(row['selectorOrder'])
+            elif row.get('displayOrder') is not None:
+                order = int(row['displayOrder'])
+            else:
+                order = 999
 
             roles.setdefault(role, []).append(SelectorRoleEntry(
                 uri=prop_uri,
                 display_name=display_name,
-                display_order=display_order,
+                display_order=order,
             ))
 
-        # Sort each role group by display_order
+        # Sort each role group by resolved order
         for role_list in roles.values():
             role_list.sort(key=lambda p: p['display_order'])
 

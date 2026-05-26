@@ -25,9 +25,10 @@ FEA derives from specimen + batch).
 Ontology Terms
 --------------
 - :class:`dyn:LatticeManufacturingInstance`,
-  :class:`dyn:LatticeFEAInstance`,
-  :class:`dyn:MonolithicManufacturingInstance`,
-  :class:`dyn:MonolithicFEAInstance` — written Model classes
+  :class:`dyn:MonolithicManufacturingInstance` — batch-side written
+  Model classes (split by design family for ring-feature differences)
+- :class:`dyn:ModelInstance` — per-specimen written Model class
+  (family-agnostic; the design's class carries lattice vs monolithic)
 - :class:`dyn:ModelGenerationActivity` — wraps each run with PROV
   predicates (``prov:used`` → design, ``prov:wasInformedBy`` →
   optional batch, ``prov:generated`` → Model,
@@ -64,7 +65,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from rdflib import Graph, Literal, URIRef
+from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
 from . import rdf_core
@@ -79,6 +80,7 @@ from .lattice_writer_helpers import (
     model_local_name,
     monolithic_instance_form_data,
     next_model_number,
+    qv,
     qv,
     shape_uri_to_pipeline,
 )
@@ -96,14 +98,21 @@ class GenerationResult:
     """
     Carrier for a staged generation run — outputs that haven't been finalised.
 
-    Returned by :meth:`ManufacturingModelWriter.generate_lattice_artifacts`
-    / :meth:`generate_monolithic_artifacts`. Holds the temp-folder
+    Returned by the manufacturing writer's
+    :meth:`ManufacturingModelWriter.generate_lattice_artifacts` /
+    :meth:`generate_monolithic_artifacts` and the FEA writer's
+    :meth:`FEAModelWriter.generate_lattice_fea_artifacts` /
+    :meth:`generate_monolithic_fea_artifacts`. Holds the temp-folder
     artifacts plus the metadata needed to compose the TTL bundle at
     save-time without re-running the pipeline. The GUI passes this
-    object to :meth:`finalize_lattice_model` /
-    :meth:`finalize_monolithic_model` when the user clicks Save —
-    SHACL validation + the rename / move into ``user_data/batches/``
-    happen there, not at run-time.
+    object to the matching ``finalize_*`` method when the user clicks
+    Save — SHACL validation + the rename / move into ``user_data/`` happen
+    there, not at run-time.
+
+    Carries fields for both workflows.  ``batch_id`` / ``batch_uri`` are
+    set on manufacturing runs and ``None`` on FEA runs; ``specimen_uri``
+    / ``specimen_id`` / ``specimen_folder`` are the inverse.  The
+    finalizer keys off whichever pair is populated.
 
     Attributes
     ----------
@@ -117,13 +126,13 @@ class GenerationResult:
     design_uri
         :class:`dyn:GeometryDesign` URI bound to this instance.
     batch_id
-        Local name of the batch the user picked at run-time. The
-        finalizer scans ``{user_data}/batches/{batch_id}/`` for the next
-        free model number — so re-staging never wins a number until
-        Save fires.
+        Local name of the batch (manufacturing workflow only).  Drives
+        the next-model-number scan against ``{user_data}/batches/{batch_id}/``.
+        ``None`` on FEA runs.
     batch_uri
-        Full URI of the batch — kept for any downstream relation we add
-        in future passes (e.g. ``isModelOfBatch``).
+        Full URI of the batch (manufacturing workflow only).  On FEA
+        runs, the optional ``prov:wasInformedBy`` batch link is stored
+        here instead — ``None`` when no informing-batch was supplied.
     operator_uri
         Current user URI (provenance) at the time the run was launched.
     temp_dir
@@ -134,18 +143,38 @@ class GenerationResult:
     start_time, end_time
         Wall-clock bounds of the generation run; the finalizer derives
         ``dyn:hasGenerationDuration`` from these.
+    specimen_uri
+        FEA-only: URI of the :class:`dyn:Specimen` this model belongs to.
+        ``None`` on manufacturing runs.
+    specimen_id
+        FEA-only: local id of the specimen (e.g. ``"DYNML-A356-00001"``);
+        drives the FEA finalizer's next-model-number scan against
+        ``{user_data}/specimens/{specimen_id}/``.
+    specimen_folder
+        FEA-only: parent specimen folder (e.g.
+        ``user_data/specimens/DYNML-A356-00001/``).  Decided at
+        generate-time so finalize doesn't need to recompute it.
+    porosity_config
+        FEA-only: :class:`PorosityConfig` / :class:`MonolithicPorosityConfig`
+        bound to this realisation.  Passed through to the form-data
+        builder so the porosity triples land on the instance.
     """
 
     family: str
     config: Any
     design_uri: str
-    batch_id: str
-    batch_uri: str
+    batch_id: str | None
+    batch_uri: str | None
     operator_uri: str | None
     temp_dir: Path
     export_paths: dict[str, list[Path]]
     start_time: datetime
     end_time: datetime
+    # FEA-only — None on manufacturing runs.
+    specimen_uri: str | None = None
+    specimen_id: str | None = None
+    specimen_folder: Path | None = None
+    porosity_config: Any = None
 
 
 # ----------------------------------------------------------------------
@@ -174,6 +203,53 @@ def _raise_on_blocking(validation_result, *, context: str) -> None:
         )
 
 
+def _emit_mesh_descriptor(
+    graph: Graph,
+    artifact_ref,
+    stats,
+    *,
+    ontology_manager,
+    ns_manager,
+) -> None:
+    """
+    Mint a ``dyn:FEAMeshDescriptor`` BNode under the given artifact.
+
+    Attaches it via ``dyn:hasMeshDescriptor`` and populates whichever
+    ``hasElementCount`` / ``hasNodeCount`` / ``hasMeanElementSize`` /
+    ``hasElementType`` triples are non-``None`` on the supplied
+    :class:`MeshStats` block.  Caller decides which artifacts get a
+    descriptor (typically only solid-element k-files).
+    """
+    descriptor_class = rdf_core.resolve_uri("dyn:FEAMeshDescriptor", ns_manager)
+    has_descriptor = rdf_core.resolve_uri("dyn:hasMeshDescriptor", ns_manager)
+
+    descriptor = BNode()
+    graph.add((descriptor, RDF.type, descriptor_class))
+    graph.add((artifact_ref, has_descriptor, descriptor))
+
+    if stats.element_count is not None:
+        rdf_core.add_value_to_graph(
+            graph, descriptor, "dyn:hasElementCount",
+            int(stats.element_count), ontology_manager.graph, ns_manager,
+        )
+    if stats.node_count is not None:
+        rdf_core.add_value_to_graph(
+            graph, descriptor, "dyn:hasNodeCount",
+            int(stats.node_count), ontology_manager.graph, ns_manager,
+        )
+    if stats.mean_element_size_mm is not None:
+        rdf_core.add_value_to_graph(
+            graph, descriptor, "dyn:hasMeanElementSize",
+            qv(stats.mean_element_size_mm, "unit:MilliM", "qkdv:Length"),
+            ontology_manager.graph, ns_manager,
+        )
+    if stats.element_type_uri is not None:
+        rdf_core.add_value_to_graph(
+            graph, descriptor, "dyn:hasElementType",
+            stats.element_type_uri, ontology_manager.graph, ns_manager,
+        )
+
+
 def _build_model_bundle_graph(
     *,
     ontology_manager,
@@ -187,6 +263,7 @@ def _build_model_bundle_graph(
     batch_uri: str | None,
     activity_form_data_extra: dict[str, Any],
     extra_predicates: list[tuple] | None = None,
+    emit_model_batch_link: bool = False,
 ) -> Graph:
     """
     Build the in-memory Activity + Model + per-file ModelGenArtifact bundle.
@@ -243,6 +320,15 @@ def _build_model_bundle_graph(
         Extra ``(s, p, o)`` triples to merge into the bundle —
         deprecated escape hatch; new triples should be modelled as
         first-class fields where possible.
+    emit_model_batch_link
+        When True, emit a denormalised ``dyn:hasModelBatch`` triple
+        on the Model node pointing at ``batch_uri``.  Manufacturing
+        callers set this so the entity-selector picker can surface
+        the batch as a column without traversing the Activity's
+        ``prov:wasInformedBy``.  FEA callers leave it False — the
+        FEA-side batch lineage is reachable via
+        ``wasDerivedFromSpecimen → isMemberOfBatch`` and an extra
+        denormalised edge here would be redundant.
     """
     ns_manager = ontology_manager.namespace_manager
     graph = Graph()
@@ -284,6 +370,18 @@ def _build_model_bundle_graph(
         graph, model_ref, "prov:wasGeneratedBy",
         str(activity_ref), ontology_manager.graph, ns_manager,
     )
+    # Denormalised batch link so the entity-selector picker can surface
+    # the batch as a column without traversing Activity.prov:wasInformedBy.
+    # Manufacturing flows opt in via emit_model_batch_link=True; FEA flows
+    # leave it off — the batch is reachable via the specimen's
+    # isMemberOfBatch edge, so an extra denormalised hop here would be
+    # redundant and would also mint a spurious manufacturing-style link
+    # off a per-specimen instance.
+    if emit_model_batch_link and batch_uri is not None:
+        rdf_core.add_value_to_graph(
+            graph, model_ref, "dyn:hasModelBatch",
+            batch_uri, ontology_manager.graph, ns_manager,
+        )
     for prop, value in instance_form_data.items():
         rdf_core.add_value_to_graph(
             graph, model_ref, prop, value,
@@ -339,6 +437,15 @@ def _build_model_bundle_graph(
             str(activity_ref), ontology_manager.graph, ns_manager,
         )
 
+        # Optional per-artifact mesh stats — emitted as a BNode
+        # FEAMeshDescriptor under dyn:hasMeshDescriptor.  Populated only
+        # for solid-element artifacts (k-file); STL / OBJ / NPZ skip.
+        if f.mesh_stats is not None:
+            _emit_mesh_descriptor(
+                graph, file_ref, f.mesh_stats,
+                ontology_manager=ontology_manager, ns_manager=ns_manager,
+            )
+
     if extra_predicates:
         for s, p, o in extra_predicates:
             graph.add((s, p, o))
@@ -361,6 +468,7 @@ def _write_model_bundle(
     output_ttl_path: Path,
     extra_predicates: list[tuple] | None = None,
     skip_validation: bool = False,
+    emit_model_batch_link: bool = False,
 ) -> Path:
     """
     Build the Activity + Model + ModelGenArtifact bundle and save to a single TTL.
@@ -386,6 +494,7 @@ def _write_model_bundle(
         batch_uri=batch_uri,
         activity_form_data_extra=activity_form_data_extra,
         extra_predicates=extra_predicates,
+        emit_model_batch_link=emit_model_batch_link,
     )
 
     _raise_on_blocking(
@@ -738,6 +847,7 @@ class ManufacturingModelWriter:
             activity_form_data_extra=activity_extra,
             output_ttl_path=output_ttl,
             skip_validation=skip_validation,
+            emit_model_batch_link=True,
         )
 
         artifacts: dict[str, Path] = {"ttl": output_ttl}
@@ -799,6 +909,7 @@ class ManufacturingModelWriter:
             design_uri=generation_result.design_uri,
             batch_uri=generation_result.batch_uri,
             activity_form_data_extra=activity_extra,
+            emit_model_batch_link=True,
         )
 
     # ------------------------------------------------------------------
@@ -1092,6 +1203,379 @@ class FEAModelWriter:
             "shape_uri": shape_uri,
         }
 
+    # ──────────────────────────────────────────────────────────────
+    # Staged generate / finalize API (mirrors ManufacturingModelWriter)
+    # ──────────────────────────────────────────────────────────────
+
+    def generate_lattice_fea_artifacts(
+        self,
+        *,
+        specimen_uri: str,
+        specimen_id: str,
+        specimen_folder: Path,
+        base_config,
+        porosity_config,
+        design_uri: str,
+        export_config,
+        temp_dir: Path,
+        operator_uri: str | None = None,
+        wasinformedby_batch_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> GenerationResult:
+        """
+        Run the lattice-FEA pipeline and stage artifacts into *temp_dir*.
+
+        No TTL is written and no SHACL validation runs — this is the
+        Run-button flow that lets the user iterate without touching
+        ``user_data/specimens/`` until they explicitly click Save.
+        Pair with :meth:`finalize_lattice_fea_model`.
+
+        Geometry is derived from the specimen TTL via
+        :meth:`_extract_specimen_geometry`; ``base_config``'s
+        ``specimen_size_mm``, ``specimen_shape``, ``cylinder_radius_mm``
+        are overridden.  Every other field passes through.
+        """
+        from dataclasses import replace as dc_replace
+        from dynamat.lattice_generation import LatticeGenerator
+
+        return self._generate_fea(
+            family="lattice",
+            generator_cls=LatticeGenerator,
+            specimen_uri=specimen_uri,
+            specimen_id=specimen_id,
+            specimen_folder=Path(specimen_folder),
+            base_config=base_config,
+            porosity_config=porosity_config,
+            design_uri=design_uri,
+            export_config=export_config,
+            temp_dir=Path(temp_dir),
+            operator_uri=operator_uri,
+            wasinformedby_batch_uri=wasinformedby_batch_uri,
+            progress_callback=progress_callback,
+        )
+
+    def generate_monolithic_fea_artifacts(
+        self,
+        *,
+        specimen_uri: str,
+        specimen_id: str,
+        specimen_folder: Path,
+        base_config,
+        porosity_config,
+        design_uri: str,
+        export_config,
+        temp_dir: Path,
+        operator_uri: str | None = None,
+        wasinformedby_batch_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> GenerationResult:
+        """Monolithic counterpart of :meth:`generate_lattice_fea_artifacts`."""
+        from dynamat.lattice_generation.monolithic import MonolithicGenerator
+
+        return self._generate_fea(
+            family="monolithic",
+            generator_cls=MonolithicGenerator,
+            specimen_uri=specimen_uri,
+            specimen_id=specimen_id,
+            specimen_folder=Path(specimen_folder),
+            base_config=base_config,
+            porosity_config=porosity_config,
+            design_uri=design_uri,
+            export_config=export_config,
+            temp_dir=Path(temp_dir),
+            operator_uri=operator_uri,
+            wasinformedby_batch_uri=wasinformedby_batch_uri,
+            progress_callback=progress_callback,
+        )
+
+    def _generate_fea(
+        self,
+        *,
+        family: str,
+        generator_cls,
+        specimen_uri: str,
+        specimen_id: str,
+        specimen_folder: Path,
+        base_config,
+        porosity_config,
+        design_uri: str,
+        export_config,
+        temp_dir: Path,
+        operator_uri: str | None,
+        wasinformedby_batch_uri: str | None,
+        progress_callback: Callable[[str], None] | None,
+    ) -> GenerationResult:
+        """Shared lattice + monolithic FEA generate plumbing."""
+        from dataclasses import replace as dc_replace
+
+        temp_dir.mkdir(parents=True, exist_ok=True)
+
+        # Derive runtime geometry from the specimen TTL.
+        specimen_ttl_path = specimen_folder / f"{specimen_id}_specimen.ttl"
+        geom = self._extract_specimen_geometry(specimen_uri, specimen_ttl_path)
+        runtime_kwargs: dict[str, Any] = {
+            "specimen_size_mm": geom["size"],
+            "specimen_shape": geom["shape"],
+        }
+        if geom["cylinder_radius_mm"] is not None:
+            runtime_kwargs["cylinder_radius_mm"] = geom["cylinder_radius_mm"]
+        runtime_config = dc_replace(base_config, **runtime_kwargs)
+
+        # Same staged-export convention as the manufacturing path: name
+        # the temp artifacts ``model_000`` so the finalizer can spot +
+        # rename them when it moves into the real Model_{NNN} slot.
+        runtime_export = dc_replace(
+            export_config,
+            output_dir=str(temp_dir),
+            project_name=specimen_id,
+            specimen_name="model_000",
+        )
+
+        start = datetime.now(timezone.utc)
+        result = generator_cls(
+            runtime_config, porosity=porosity_config, export=runtime_export,
+        ).generate(progress_callback=progress_callback)
+        end = datetime.now(timezone.utc)
+
+        return GenerationResult(
+            family=family,
+            config=runtime_config,
+            design_uri=design_uri,
+            batch_id=None,
+            batch_uri=wasinformedby_batch_uri,
+            operator_uri=operator_uri,
+            temp_dir=temp_dir,
+            export_paths=dict(result.export_paths),
+            start_time=start,
+            end_time=end,
+            specimen_uri=specimen_uri,
+            specimen_id=specimen_id,
+            specimen_folder=specimen_folder,
+            porosity_config=porosity_config,
+        )
+
+    def finalize_lattice_fea_model(
+        self,
+        *,
+        generation_result: GenerationResult,
+        skip_validation: bool = False,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> dict[str, Path]:
+        """
+        Promote a staged lattice-FEA run into a saved instance.
+
+        SHACL validation fires here; the rename + move from
+        :attr:`GenerationResult.temp_dir` to the specimen's activity
+        subfolder only happens on a valid graph.  Raises
+        :class:`ValueError` if validation blocks.
+        """
+        if generation_result.family != "lattice":
+            raise ValueError(
+                "finalize_lattice_fea_model requires a lattice GenerationResult"
+            )
+        return self._finalize_fea(
+            generation_result=generation_result,
+            instance_class_uri="dyn:ModelInstance",
+            instance_form_builder=lattice_instance_form_data,
+            skip_validation=skip_validation,
+            progress_callback=progress_callback,
+        )
+
+    def finalize_monolithic_fea_model(
+        self,
+        *,
+        generation_result: GenerationResult,
+        skip_validation: bool = False,
+        progress_callback: Callable[[str], None] | None = None,
+    ) -> dict[str, Path]:
+        """Monolithic counterpart of :meth:`finalize_lattice_fea_model`."""
+        if generation_result.family != "monolithic":
+            raise ValueError(
+                "finalize_monolithic_fea_model requires a monolithic GenerationResult"
+            )
+        return self._finalize_fea(
+            generation_result=generation_result,
+            instance_class_uri="dyn:ModelInstance",
+            instance_form_builder=monolithic_instance_form_data,
+            skip_validation=skip_validation,
+            progress_callback=progress_callback,
+        )
+
+    def _finalize_fea(
+        self,
+        *,
+        generation_result: GenerationResult,
+        instance_class_uri: str,
+        instance_form_builder: Callable,
+        skip_validation: bool,
+        progress_callback: Callable[[str], None] | None,
+    ) -> dict[str, Path]:
+        """
+        Shared finalize plumbing for both lattice + monolithic FEA flows.
+
+        Promotes a staged run into
+        ``specimens/{specimen_id}/{specimen_id}_ModelGen_{NNN}/`` :
+        scans the specimen folder for the next free ``_ModelGen_{NNN}``
+        slot, creates the activity subfolder, moves + renames the staged
+        artifacts (``model_000`` → ``Model_{NNN}``), and writes the
+        activity ttl bundle inside the subfolder.
+        """
+        if generation_result.specimen_id is None or generation_result.specimen_folder is None:
+            raise ValueError(
+                "FEA finalize requires specimen_id and specimen_folder on the GenerationResult"
+            )
+
+        specimen_id = generation_result.specimen_id
+        specimen_folder = Path(generation_result.specimen_folder)
+        specimen_folder.mkdir(parents=True, exist_ok=True)
+
+        n = next_model_number(specimen_folder, specimen_id)
+        activity_local = activity_local_name(specimen_id, n)
+        model_local = model_local_name(specimen_id, n)
+
+        if progress_callback is not None:
+            progress_callback(f"Promoting staged artifacts to model {n:03d}...")
+
+        activity_dir = specimen_folder / activity_folder_name(specimen_id, n)
+        activity_dir.mkdir(parents=True, exist_ok=True)
+
+        # Move + rename every staged artifact from temp_dir into the new
+        # activity folder, swapping the ``model_000`` stub for the
+        # ``Model_{NNN}`` slug. Track the final paths so the bundle
+        # builder sees them.
+        final_export_paths: dict[str, list[Path]] = {}
+        old_stem = "model_000"
+        new_stem = f"Model_{n:03d}"
+        for fmt, paths in generation_result.export_paths.items():
+            moved: list[Path] = []
+            for src in paths:
+                src = Path(src)
+                new_name = src.name.replace(old_stem, new_stem, 1)
+                dst = activity_dir / new_name
+                shutil.move(str(src), str(dst))
+                moved.append(dst)
+            final_export_paths[fmt] = moved
+
+        # Per-file ModelGenArtifact records. Lattice designs have a
+        # PhaseDescription; monolithic does not, so phase_uris falls
+        # back to None and build_model_gen_files handles that.
+        if generation_result.family == "lattice":
+            phase_uris = get_phase_uris_for_design(
+                generation_result.design_uri, self.ontology.graph,
+            )
+            files = build_model_gen_files(final_export_paths, phase_uris=phase_uris)
+        else:
+            files = build_model_gen_files(final_export_paths)
+
+        instance_form = instance_form_builder(
+            generation_result.config,
+            design_uri=generation_result.design_uri,
+            ontology_graph=self.ontology.graph,
+            is_manufacturing=False,
+            porosity_config=generation_result.porosity_config,
+        )
+        # Set the back-link to the specimen — programmatic, not user
+        # input, so it bypasses the form-data builder's user-facing dict.
+        instance_form["dyn:wasDerivedFromSpecimen"] = generation_result.specimen_uri
+
+        activity_extra = _activity_extra(
+            start_time=generation_result.start_time,
+            end_time=generation_result.end_time,
+            operator_uri=generation_result.operator_uri,
+            max_workers=generation_result.config.max_workers,
+        )
+
+        output_ttl = activity_dir / activity_ttl_filename(specimen_id, n)
+        _write_model_bundle(
+            ontology_manager=self.ontology,
+            instance_class_uri=instance_class_uri,
+            instance_form_data=instance_form,
+            activity_local=activity_local,
+            model_local=model_local,
+            activity_folder=activity_dir,
+            files=files,
+            design_uri=generation_result.design_uri,
+            batch_uri=generation_result.batch_uri,  # wasInformedBy for FEA
+            activity_form_data_extra=activity_extra,
+            output_ttl_path=output_ttl,
+            skip_validation=skip_validation,
+        )
+
+        artifacts: dict[str, Path] = {"ttl": output_ttl}
+        for fmt, paths in final_export_paths.items():
+            for p in paths:
+                artifacts.setdefault(fmt, p)
+        return artifacts
+
+    def build_fea_preview_graph(
+        self,
+        generation_result: GenerationResult,
+    ) -> Graph:
+        """
+        Build the in-memory TTL bundle for a staged FEA run — no save, no SHACL.
+
+        Mirrors what :meth:`finalize_lattice_fea_model` /
+        :meth:`finalize_monolithic_fea_model` would produce, but with
+        the staged ``ModelGen_000`` / ``Model_000`` URI stubs so the
+        user can preview exactly what will land on disk before Save.
+        """
+        if generation_result.specimen_id is None:
+            raise ValueError(
+                "FEA preview graph requires specimen_id on the GenerationResult"
+            )
+
+        if generation_result.family == "lattice":
+            instance_form_builder = lattice_instance_form_data
+        else:
+            instance_form_builder = monolithic_instance_form_data
+        instance_class_uri = "dyn:ModelInstance"
+
+        specimen_id = generation_result.specimen_id
+        activity_local = activity_local_name(specimen_id, 0)
+        model_local = model_local_name(specimen_id, 0)
+
+        instance_form = instance_form_builder(
+            generation_result.config,
+            design_uri=generation_result.design_uri,
+            ontology_graph=self.ontology.graph,
+            is_manufacturing=False,
+            porosity_config=generation_result.porosity_config,
+        )
+        instance_form["dyn:wasDerivedFromSpecimen"] = generation_result.specimen_uri
+
+        if generation_result.family == "lattice":
+            phase_uris = get_phase_uris_for_design(
+                generation_result.design_uri, self.ontology.graph,
+            )
+            files = build_model_gen_files(
+                generation_result.export_paths, phase_uris=phase_uris,
+            )
+        else:
+            files = build_model_gen_files(generation_result.export_paths)
+
+        activity_extra = _activity_extra(
+            start_time=generation_result.start_time,
+            end_time=generation_result.end_time,
+            operator_uri=generation_result.operator_uri,
+            max_workers=generation_result.config.max_workers,
+        )
+        return _build_model_bundle_graph(
+            ontology_manager=self.ontology,
+            instance_class_uri=instance_class_uri,
+            instance_form_data=instance_form,
+            activity_local=activity_local,
+            model_local=model_local,
+            activity_folder=generation_result.temp_dir,
+            files=files,
+            design_uri=generation_result.design_uri,
+            batch_uri=generation_result.batch_uri,
+            activity_form_data_extra=activity_extra,
+        )
+
+    # ──────────────────────────────────────────────────────────────
+    # Back-compat one-shot API (generate + finalize bundled)
+    # ──────────────────────────────────────────────────────────────
+
     # ── Lattice FEA ───────────────────────────────────────────
 
     def write_lattice_fea_model(
@@ -1112,126 +1596,64 @@ class FEAModelWriter:
         """
         Derive geometry from the specimen, run a lattice FEA generation, write the bundle.
 
+        Back-compat wrapper around the staged
+        :meth:`generate_lattice_fea_artifacts` +
+        :meth:`finalize_lattice_fea_model` pair.  Stages artifacts to a
+        ``TemporaryDirectory`` and finalizes them in one call —
+        equivalent to the GUI's Run + Save without the intermediate
+        preview step.
+
         Parameters
         ----------
         specimen_uri : str
             URI of the :class:`dyn:Specimen` driving this FEA model.
         specimen_id : str
-            Filename prefix (e.g. ``"DYNML-A356-00001"``); used by
-            :func:`next_model_number` to derive the model counter.
+            Filename prefix (e.g. ``"DYNML-A356-00001"``).
         specimen_folder : Path
-            Target folder; the ttl and artifacts land here. Created
-            if missing.
+            Target folder; the bundle subfolder lands inside it.
         base_config : LatticeConfig
-            Template config. ``specimen_size_mm``, ``specimen_shape``,
-            ``cylinder_radius_mm`` are overridden from the specimen;
-            every other field (topology, voxel pitch, etc.) passes
-            through.
+            Template config — geometry fields are overridden from the
+            specimen TTL, every other field passes through.
         porosity_config : PorosityConfig
-            Porosity targets for this FEA realisation. Caller can
-            populate from batch's observed porosity or from a manual
-            sensitivity-sweep override.
+            Porosity targets for this realisation.
         design_uri : str
             URI of the :class:`dyn:LatticeDesign`.
         export_config : ExportConfig
-            Export settings; the writer pins ``output_dir`` /
-            filename to the specimen-folder convention.
+            Export settings.
         operator_uri : str, optional
-            URI of the operator who launched the generation.
+            Provenance stamp for the activity.
         wasinformedby_batch_uri : str, optional
-            URI of the :class:`dyn:SpecimenBatchID` whose observed
-            porosity informed the porosity targets. When provided,
-            adds a ``prov:wasInformedBy`` triple from the instance to
-            the batch.
+            URI of the batch whose observed porosity informed this run;
+            adds a ``prov:wasInformedBy`` edge when provided.
 
         Returns
         -------
         dict[str, Path]
             ``{"ttl": Path, "kfile": Path, ...}``.
         """
-        from dynamat.lattice_generation import LatticeGenerator
-        from dataclasses import replace as dc_replace
+        import tempfile
 
-        specimen_folder = Path(specimen_folder)
-        n = next_model_number(specimen_folder, specimen_id)
-        activity_local = activity_local_name(specimen_id, n)
-        model_local = model_local_name(specimen_id, n)
-
-        # Each FEA activity gets its own subfolder under the specimen
-        # folder — matches the manufacturing layout so multi-model
-        # sensitivity sweeps don't clutter the specimen root.
-        activity_dir = specimen_folder / activity_folder_name(specimen_id, n)
-        activity_dir.mkdir(parents=True, exist_ok=True)
-
-        # Derive runtime config from the specimen — the per-specimen
-        # measurements live in the ttl, not in the core ontology graph,
-        # so hand the file path to the extractor so it can union-graph.
-        specimen_ttl_path = specimen_folder / f"{specimen_id}_specimen.ttl"
-        geom = self._extract_specimen_geometry(specimen_uri, specimen_ttl_path)
-        runtime_kwargs: dict[str, Any] = {
-            "specimen_size_mm": geom["size"],
-            "specimen_shape": geom["shape"],
-        }
-        if geom["cylinder_radius_mm"] is not None:
-            runtime_kwargs["cylinder_radius_mm"] = geom["cylinder_radius_mm"]
-        runtime_config = dc_replace(base_config, **runtime_kwargs)
-
-        runtime_export = dc_replace(
-            export_config,
-            output_dir=str(activity_dir),
-            project_name=specimen_id,
-            specimen_name=f"Model_{n:03d}",
-        )
-
-        # Run the pipeline.
-        start = datetime.now(timezone.utc)
-        result = LatticeGenerator(
-            runtime_config, porosity=porosity_config, export=runtime_export,
-        ).generate(progress_callback=progress_callback)
-        end = datetime.now(timezone.utc)
-
-        if progress_callback is not None:
-            progress_callback("Writing TTL bundle...")
-
-        # Form-data + bundle write
-        instance_form = lattice_instance_form_data(
-            runtime_config,
-            design_uri=design_uri,
-            ontology_graph=self.ontology.graph,
-            is_manufacturing=False,
-            porosity_config=porosity_config,
-        )
-        instance_form["dyn:wasDerivedFromSpecimen"] = specimen_uri
-
-        phase_uris = get_phase_uris_for_design(design_uri, self.ontology.graph)
-        files = build_model_gen_files(result.export_paths, phase_uris=phase_uris)
-        activity_extra = _activity_extra(
-            start_time=start, end_time=end,
-            operator_uri=operator_uri,
-            max_workers=runtime_config.max_workers,
-        )
-
-        output_ttl = activity_dir / activity_ttl_filename(specimen_id, n)
-        _write_model_bundle(
-            ontology_manager=self.ontology,
-            instance_class_uri="dyn:LatticeFEAInstance",
-            instance_form_data=instance_form,
-            activity_local=activity_local,
-            model_local=model_local,
-            activity_folder=activity_dir,
-            files=files,
-            design_uri=design_uri,
-            batch_uri=wasinformedby_batch_uri,
-            activity_form_data_extra=activity_extra,
-            output_ttl_path=output_ttl,
-            skip_validation=skip_validation,
-        )
-
-        artifacts: dict[str, Path] = {"ttl": output_ttl}
-        for fmt, paths in result.export_paths.items():
-            for p in paths:
-                artifacts.setdefault(fmt, p)
-        return artifacts
+        with tempfile.TemporaryDirectory(prefix=f"dynamat_lattice_fea_{specimen_id}_") as temp_dir:
+            staged = self.generate_lattice_fea_artifacts(
+                specimen_uri=specimen_uri,
+                specimen_id=specimen_id,
+                specimen_folder=Path(specimen_folder),
+                base_config=base_config,
+                porosity_config=porosity_config,
+                design_uri=design_uri,
+                export_config=export_config,
+                temp_dir=Path(temp_dir),
+                operator_uri=operator_uri,
+                wasinformedby_batch_uri=wasinformedby_batch_uri,
+                progress_callback=progress_callback,
+            )
+            if progress_callback is not None:
+                progress_callback("Writing TTL bundle...")
+            return self.finalize_lattice_fea_model(
+                generation_result=staged,
+                skip_validation=skip_validation,
+                progress_callback=progress_callback,
+            )
 
     # ── Monolithic FEA ────────────────────────────────────────
 
@@ -1257,78 +1679,26 @@ class FEAModelWriter:
         ``base_config`` is a :class:`MonolithicConfig`,
         ``porosity_config`` is a :class:`MonolithicPorosityConfig`.
         """
-        from dynamat.lattice_generation.monolithic import MonolithicGenerator
-        from dataclasses import replace as dc_replace
+        import tempfile
 
-        specimen_folder = Path(specimen_folder)
-        n = next_model_number(specimen_folder, specimen_id)
-        activity_local = activity_local_name(specimen_id, n)
-        model_local = model_local_name(specimen_id, n)
-
-        activity_dir = specimen_folder / activity_folder_name(specimen_id, n)
-        activity_dir.mkdir(parents=True, exist_ok=True)
-
-        specimen_ttl_path = specimen_folder / f"{specimen_id}_specimen.ttl"
-        geom = self._extract_specimen_geometry(specimen_uri, specimen_ttl_path)
-        runtime_kwargs: dict[str, Any] = {
-            "specimen_size_mm": geom["size"],
-            "specimen_shape": geom["shape"],
-        }
-        if geom["cylinder_radius_mm"] is not None:
-            runtime_kwargs["cylinder_radius_mm"] = geom["cylinder_radius_mm"]
-        runtime_config = dc_replace(base_config, **runtime_kwargs)
-
-        runtime_export = dc_replace(
-            export_config,
-            output_dir=str(activity_dir),
-            project_name=specimen_id,
-            specimen_name=f"Model_{n:03d}",
-        )
-
-        start = datetime.now(timezone.utc)
-        result = MonolithicGenerator(
-            runtime_config, porosity=porosity_config, export=runtime_export,
-        ).generate(progress_callback=progress_callback)
-        end = datetime.now(timezone.utc)
-
-        if progress_callback is not None:
-            progress_callback("Writing TTL bundle...")
-
-        instance_form = monolithic_instance_form_data(
-            runtime_config,
-            design_uri=design_uri,
-            ontology_graph=self.ontology.graph,
-            is_manufacturing=False,
-            porosity_config=porosity_config,
-        )
-        instance_form["dyn:wasDerivedFromSpecimen"] = specimen_uri
-
-        # Monolithic has no PhaseDescription — phase URIs default to None.
-        files = build_model_gen_files(result.export_paths)
-        activity_extra = _activity_extra(
-            start_time=start, end_time=end,
-            operator_uri=operator_uri,
-            max_workers=runtime_config.max_workers,
-        )
-
-        output_ttl = activity_dir / activity_ttl_filename(specimen_id, n)
-        _write_model_bundle(
-            ontology_manager=self.ontology,
-            instance_class_uri="dyn:MonolithicFEAInstance",
-            instance_form_data=instance_form,
-            activity_local=activity_local,
-            model_local=model_local,
-            activity_folder=activity_dir,
-            files=files,
-            design_uri=design_uri,
-            batch_uri=wasinformedby_batch_uri,
-            activity_form_data_extra=activity_extra,
-            output_ttl_path=output_ttl,
-            skip_validation=skip_validation,
-        )
-
-        artifacts: dict[str, Path] = {"ttl": output_ttl}
-        for fmt, paths in result.export_paths.items():
-            for p in paths:
-                artifacts.setdefault(fmt, p)
-        return artifacts
+        with tempfile.TemporaryDirectory(prefix=f"dynamat_monolithic_fea_{specimen_id}_") as temp_dir:
+            staged = self.generate_monolithic_fea_artifacts(
+                specimen_uri=specimen_uri,
+                specimen_id=specimen_id,
+                specimen_folder=Path(specimen_folder),
+                base_config=base_config,
+                porosity_config=porosity_config,
+                design_uri=design_uri,
+                export_config=export_config,
+                temp_dir=Path(temp_dir),
+                operator_uri=operator_uri,
+                wasinformedby_batch_uri=wasinformedby_batch_uri,
+                progress_callback=progress_callback,
+            )
+            if progress_callback is not None:
+                progress_callback("Writing TTL bundle...")
+            return self.finalize_monolithic_fea_model(
+                generation_result=staged,
+                skip_validation=skip_validation,
+                progress_callback=progress_callback,
+            )

@@ -86,3 +86,73 @@ dyn:hasMaxWorkers rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 2 ;
     rdfs:comment "Worker thread / process count used for parallelizable topology evaluation. Runtime concern only — does not affect the resulting model."@en .
+
+#################################################################
+#    FEAMeshDescriptor — per-artifact mesh statistics
+#    Attached to a dyn:ModelGenArtifact via dyn:hasMeshDescriptor so
+#    each emitted file carries its own mesh stats (element count,
+#    node count, mean element size, element type).  Per-file rather
+#    than per-instance because one ModelInstance can emit a k-file
+#    (solid hex elements) alongside an STL (triangle surface) with
+#    very different counts.  In practice the descriptor is populated
+#    only for solid-element artifacts (k-file); surface-mesh artifacts
+#    (STL / OBJ) and the NPZ voxel bundle do not carry FEA-style
+#    element counts and skip the link entirely.
+#################################################################
+
+dyn:FEAMeshDescriptor rdf:type owl:Class ;
+    rdfs:subClassOf dyn:Entity ;
+    rdfs:label "FEA Mesh Descriptor"@en ;
+    rdfs:comment "Per-artifact mesh statistics block for a solid-element FEA mesh (typically an LS-DYNA k-file).  Carries the realised element count, node count, mean element size, and element type.  Attached to its source ModelGenArtifact via dyn:hasMeshDescriptor.  Mean element size is a QuantityValue (typically equal to the voxel pitch for hex meshes minted one-element-per-voxel)."@en .
+
+dyn:ElementType rdf:type owl:Class ;
+    rdfs:subClassOf dyn:Entity ;
+    rdfs:label "FEA Element Type"@en ;
+    rdfs:comment "Finite-element shape carried by a FEAMeshDescriptor.  Individuals: dyn:HexElement (8-node solid hexahedron, default for voxel-built meshes), dyn:TetElement (4-node solid tetrahedron, for tet remeshes), dyn:ShellElement (4-node quadrilateral shell, for thin-walled exports)."@en .
+
+dyn:HexElement rdf:type owl:NamedIndividual, dyn:ElementType ;
+    rdfs:label "Hex (8-node solid)"@en ;
+    dyn:hasCodeName "hex" ;
+    rdfs:comment "8-node solid hexahedral element (LS-DYNA *ELEMENT_SOLID with ELFORM=1 / ELFORM=2). Default for voxel-built meshes — one element per filled voxel."@en .
+
+dyn:TetElement rdf:type owl:NamedIndividual, dyn:ElementType ;
+    rdfs:label "Tet (4-node solid)"@en ;
+    dyn:hasCodeName "tet" ;
+    rdfs:comment "4-node solid tetrahedral element. Used by tet-remesh outputs (not the default voxel pipeline)."@en .
+
+dyn:ShellElement rdf:type owl:NamedIndividual, dyn:ElementType ;
+    rdfs:label "Shell (4-node)"@en ;
+    dyn:hasCodeName "shell" ;
+    rdfs:comment "4-node quadrilateral shell element. Used for thin-walled exports."@en .
+
+dyn:hasMeshDescriptor rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelGenArtifact ;
+    rdfs:range dyn:FEAMeshDescriptor ;
+    rdfs:label "Has Mesh Descriptor"@en ;
+    rdfs:comment "Links a ModelGenArtifact to its FEAMeshDescriptor.  Functional — one descriptor per artifact.  Emitted only for solid-element artifacts (k-file); skipped for STL / OBJ / NPZ."@en .
+
+dyn:hasElementCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:FEAMeshDescriptor ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Element Count"@en ;
+    rdfs:comment "Total number of finite elements in the mesh.  For voxel-built hex meshes this equals the count of non-void voxels emitted."@en .
+
+dyn:hasNodeCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:FEAMeshDescriptor ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Node Count"@en ;
+    rdfs:comment "Total number of unique nodes (vertices) in the mesh.  For conforming voxel hex meshes this is strictly less than 8 × hasElementCount because neighbouring elements share corner nodes."@en .
+
+dyn:hasMeanElementSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:FEAMeshDescriptor ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Mean Element Size"@en ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Mean characteristic edge length per element (mm).  For voxel-built hex meshes this is the voxel pitch (cubic elements).  For tet / shell meshes derived from surface extraction, an averaged edge length."@en .
+
+dyn:hasElementType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:FEAMeshDescriptor ;
+    rdfs:range dyn:ElementType ;
+    rdfs:label "Element Type"@en ;
+    rdfs:comment "The FEA element shape used in this mesh.  Object property pointing at a dyn:ElementType individual (dyn:HexElement / dyn:TetElement / dyn:ShellElement)."@en .

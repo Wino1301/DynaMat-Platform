@@ -229,6 +229,64 @@ class FilterPanel(QWidget):
 
         self.logger.debug(f"Populated filter {prop_uri} with {len(options)} options")
 
+    def load_filter_options_from_index(self, query_builder) -> None:
+        """
+        Override filter options with values actually present in indexed instances.
+
+        Queries the :class:`InstanceQueryBuilder` index graph for every
+        distinct object of each filter predicate across the indexed
+        rows and re-populates the combos.  More relevant than the
+        ontology catalog for selectors over user-data folders
+        (``user_data/lattice_designs/``, ``user_data/batches/``, …)
+        whose entries don't live in the main ontology graph.
+
+        Falls back silently to whatever
+        :meth:`load_filter_options_from_ontology` produced when the
+        index has no values for a property — callers can invoke this
+        method *after* the ontology loader so each combo gets the
+        most-relevant non-empty set.
+
+        Parameters
+        ----------
+        query_builder : InstanceQueryBuilder
+            The same builder backing the selector's table; its
+            ``index_graph`` is queried directly.
+        """
+        if query_builder is None or not getattr(query_builder, "index_graph", None):
+            return
+        from rdflib import URIRef
+        index_graph = query_builder.index_graph
+
+        for prop_uri in (self.config.filter_properties or []):
+            normalized_uri = self.config.normalize_property_uri(prop_uri)
+            try:
+                pred = URIRef(normalized_uri)
+                # Distinct object values used for this predicate across the
+                # indexed instances. URIRef objects sort lexicographically;
+                # final ordering is by label after we resolve them.
+                distinct_objects = sorted({
+                    o for o in index_graph.objects(predicate=pred)
+                    if isinstance(o, URIRef)
+                })
+                if not distinct_objects:
+                    continue
+
+                options: List[Tuple[str, str]] = []
+                for obj in distinct_objects:
+                    uri = str(obj)
+                    label = self._get_individual_label(uri) or NamespaceManager.extract_local_name(uri)
+                    options.append((uri, label))
+                options.sort(key=lambda x: x[1])
+                self.populate_filter_options(prop_uri, options)
+                self.logger.info(
+                    f"Populated filter {prop_uri} from index: {len(options)} options"
+                )
+            except Exception as exc:
+                self.logger.warning(
+                    f"Failed to populate filter {prop_uri} from index: {exc}",
+                    exc_info=True,
+                )
+
     def load_filter_options_from_ontology(self):
         """
         Load filter options from ontology individuals.

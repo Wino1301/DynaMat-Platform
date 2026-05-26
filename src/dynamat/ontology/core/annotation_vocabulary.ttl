@@ -100,9 +100,15 @@ gui:hasDefaultValue rdf:type owl:AnnotationProperty ;
 
 ###  https://dynamat.utep.edu/ontology/gui#hasSelectorRole
 gui:hasSelectorRole rdf:type owl:AnnotationProperty ;
-                    rdfs:comment "Marks a property for inclusion in entity selector widgets. Multiple values allowed per property. Values: 'column' (table column), 'detail' (details panel), 'filter' (filter dropdown). Labels are read from gui:hasDisplayName; display order from gui:hasDisplayOrder."@en ;
+                    rdfs:comment "Marks a property for inclusion in entity selector widgets. Multiple values allowed per property. Values: 'column' (table column), 'detail' (details panel), 'filter' (filter dropdown). Labels are read from gui:hasDisplayName; column ordering from gui:hasSelectorOrder (falls back to gui:hasDisplayOrder)."@en ;
                     rdfs:label "Selector Role"@en ;
                     rdfs:range xsd:string .
+
+###  https://dynamat.utep.edu/ontology/gui#hasSelectorOrder
+gui:hasSelectorOrder rdf:type owl:AnnotationProperty ;
+                     rdfs:comment "Ordering hint for entity-selector columns / filters / detail rows. Decouples selector column order from gui:hasDisplayOrder, which orders properties within a form group. When absent, the selector falls back to gui:hasDisplayOrder; properties without either appear last in arbitrary order."@en ;
+                     rdfs:label "Selector Order"@en ;
+                     rdfs:range xsd:integer .
 
 ###  https://dynamat.utep.edu/ontology/gui#requiresProvenance
 gui:requiresProvenance rdf:type owl:AnnotationProperty ;

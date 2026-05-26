@@ -37,10 +37,14 @@ from .design_form_widget import LatticeDesignFormWidget
 from .fea_model_dialog import FEAModelDialog
 from .generation_worker import GenerationWorker
 from .manufacturing_form_widget import ManufacturingFormWidget
+from .model_designer_widget import ModelDesignerWidget
+from .specimen_fea_model_widget import SpecimenFEAModelWidget
 
 __all__ = [
     "FEAModelDialog",
     "GenerationWorker",
     "LatticeDesignFormWidget",
     "ManufacturingFormWidget",
+    "ModelDesignerWidget",
+    "SpecimenFEAModelWidget",
 ]

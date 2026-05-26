@@ -80,3 +80,38 @@ dyn:ModelGenerationActivityShape a sh:NodeShape ;
         sh:datatype xsd:dateTime ;
         sh:maxCount 1 ;
     ] .
+
+#################################################################
+#    2. FEAMeshDescriptorShape
+#    Validates a per-artifact mesh-stats block.  All fields are
+#    optional (a partially-populated descriptor is acceptable —
+#    e.g. only element_count + node_count from a streamed k-file
+#    write); SHACL enforces type + cardinality only.
+#################################################################
+
+dyn:FEAMeshDescriptorShape a sh:NodeShape ;
+    sh:targetClass dyn:FEAMeshDescriptor ;
+    rdfs:comment "Validates a FEAMeshDescriptor: integer counts non-negative, mean element size as a QuantityValue, element type pointing at a dyn:ElementType individual.  All fields optional — a partial descriptor (just counts, no mean size yet) is valid." ;
+
+    sh:property [
+        sh:path dyn:hasElementCount ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasNodeCount ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasMeanElementSize ;
+        sh:node dyn:QuantityValueShape ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasElementType ;
+        sh:class dyn:ElementType ;
+        sh:maxCount 1 ;
+    ] .

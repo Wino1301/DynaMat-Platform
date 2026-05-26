@@ -62,6 +62,7 @@ dyn:hasSpecimenRole rdf:type owl:ObjectProperty;
 dyn:hasMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
     rdfs:domain dyn:SpecimenBatchID ;
+    rdfs:domain dyn:PulseShaper ;
     rdfs:range dyn:Material ;
     rdfs:label "Material"@en ;
     gui:hasDisplayName "Material" ;
@@ -168,7 +169,7 @@ dyn:hasOriginalThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Initial thickness of specimen before testing"@en .
 
 dyn:hasOriginalDiameter rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Specimen ;
+    rdfs:domain [ owl:unionOf ( dyn:Specimen dyn:PulseShaper ) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Original Diameter"@en ;
@@ -177,8 +178,9 @@ dyn:hasOriginalDiameter rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 7 ;
     gui:hasSelectorRole "detail" ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:MilliM" ;
-    rdfs:comment "Initial diameter for cylindrical specimens"@en .
+    rdfs:comment "Initial diameter for cylindrical specimens.  Shared via union domain with dyn:PulseShaper (disc diameter)."@en .
 
 dyn:hasOriginalCrossSection rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:Specimen ;
@@ -628,11 +630,13 @@ dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "ExportConfig" ;
     gui:hasGroupOrder 99 ;
     gui:hasDisplayOrder 1 ;
+    gui:hasSelectorRole "column" ;
+    gui:hasSelectorOrder 7 ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Per-axis voxel pitch (mm) used to discretise the lattice / monolithic grid. Domained onto dyn:SpecimenModel so the OntologyFormBuilder surfaces it on all four SpecimenModel subclass forms (manufacturing + FEA, lattice + monolithic). Was domain-free during the 2026-05-14 lattice-ontology-pass — re-domained 2026-05-23 because the form-builder discovers properties via rdfs:domain only."@en .
 
 dyn:hasRingThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain [ owl:unionOf (dyn:LatticeManufacturingInstance dyn:LatticeFEAInstance) ] ;
+    rdfs:domain [ owl:unionOf (dyn:LatticeManufacturingInstance dyn:ModelInstance) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Length ;
     rdfs:label "Lattice Ring Thickness"@en ;

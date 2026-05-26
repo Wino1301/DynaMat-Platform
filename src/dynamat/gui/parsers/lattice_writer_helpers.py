@@ -416,7 +416,7 @@ def lattice_design_form_data(config, ontology_graph) -> dict[str, Any]:
         )
 
     # interface_depth_mm is per-realisation porosity geometry — written on
-    # the LatticeFEAInstance, not the design. See lattice_instance_form_data.
+    # the ModelInstance, not the design. See lattice_instance_form_data.
 
     return form
 
@@ -803,10 +803,12 @@ def load_lattice_design_fields(
         if code:
             fields["strut_rasterizer"] = code
 
-    # interface_depth_mm moved off LatticeDesign onto LatticeFEAInstance 2026-05-22 —
-    # it's per-realisation porosity geometry, not a topology-pattern parameter.
-    # The FEA-dialog form should source it from user input; the writer emits it
-    # under the FEA branch of lattice_instance_form_data.
+    # interface_depth_mm moved off LatticeDesign onto the per-specimen
+    # instance class 2026-05-22 — it's per-realisation porosity geometry,
+    # not a topology-pattern parameter.  After the 2026-05-26 ModelInstance
+    # merge it lives on dyn:ModelInstance.  The FEA form sources it from
+    # user input; the writer emits it under the FEA branch of
+    # lattice_instance_form_data.
 
     return fields
 
@@ -869,6 +871,39 @@ _FILE_FORMAT_LABELS: dict[str, str] = {
 
 
 @dataclass
+class MeshStats:
+    """
+    Per-artifact mesh statistics for a solid-element FEA mesh.
+
+    Populated by the k-file writer (or any future FEA-mesh exporter)
+    so the bundle writer can mint a :class:`dyn:FEAMeshDescriptor`
+    BNode under the artifact's :class:`dyn:hasMeshDescriptor` link.
+    All fields are optional — a partially populated descriptor is
+    acceptable (SHACL is permissive); pass ``None`` for whatever the
+    exporter couldn't compute cheaply.
+
+    Attributes
+    ----------
+    element_count
+        Total number of finite elements (one per non-void voxel for
+        voxel-built hex meshes).
+    node_count
+        Total number of unique nodes (vertices).
+    mean_element_size_mm
+        Mean characteristic edge length per element (mm).  For voxel
+        hex meshes this is the voxel pitch (cubic elements).
+    element_type_uri
+        Full or prefixed URI of a :class:`dyn:ElementType` individual
+        — ``"dyn:HexElement"`` for voxel-built solid meshes.
+    """
+
+    element_count: int | None = None
+    node_count: int | None = None
+    mean_element_size_mm: float | None = None
+    element_type_uri: str | None = None
+
+
+@dataclass
 class ModelGenFile:
     """
     One on-disk output file from a :class:`dyn:ModelGenerationActivity`.
@@ -897,12 +932,18 @@ class ModelGenFile:
         Optional full URI of a :class:`dyn:PhaseDescription` phase
         material — written as ``dyn:appliesToPhase`` for per-phase
         files (STL / OBJ on lattice runs).
+    mesh_stats
+        Optional :class:`MeshStats` block.  When set, the bundle writer
+        mints a :class:`dyn:FEAMeshDescriptor` BNode for this artifact
+        under :class:`dyn:hasMeshDescriptor`.  Populated by solid-element
+        exporters (k-file); left ``None`` for STL / OBJ / NPZ.
     """
 
     uri_suffix: str
     path: Path
     file_format: str
     applies_to_phase: str | None = None
+    mesh_stats: "MeshStats | None" = None
 
 
 def build_model_gen_files(

@@ -5,9 +5,8 @@ Role
 ----
 Modal dialog opened from the :class:`SpecimenFormWidget` toolbar
 ("Add FEA Model"). Drives :class:`FEAModelWriter` to produce a
-:class:`dyn:LatticeFEAInstance` or :class:`dyn:MonolithicFEAInstance`
-bundle (instance + activity + artifact ttl, plus k-file / npz / stl
-sidecars) under the specimen folder. Specimen geometry is *not*
+:class:`dyn:ModelInstance` bundle (instance + activity + artifact
+ttl, plus k-file / npz / stl sidecars) under the specimen folder. Specimen geometry is *not*
 edited here — the writer derives it from the specimen's own
 ``dyn:hasOriginalLength/Width/Height/Diameter`` triples per D9.
 
@@ -25,8 +24,7 @@ Phase 7B behaviour; worker-thread support will land separately.
 
 Ontology Terms
 --------------
-- :class:`dyn:LatticeFEAInstance`,
-  :class:`dyn:MonolithicFEAInstance` — written classes
+- :class:`dyn:ModelInstance` — written class
 - :class:`dyn:LatticeDesign`,
   :class:`dyn:MonolithicDesign` — picked by the user
 - :class:`dyn:SpecimenBatchID` — optional ``prov:wasInformedBy``

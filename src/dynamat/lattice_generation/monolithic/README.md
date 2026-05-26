@@ -64,10 +64,10 @@ MonolithicConfig + (optional) MonolithicPorosityConfig + (optional) ExportConfig
   realisation. Carries explicit geometry; no porosity, no rings,
   no specimen-derivation. SHACL forbids the lattice-specific
   branches.
-- :class:`dyn:MonolithicFEAInstance` — per-specimen realisation.
-  Carries bulk-phase-1 porosity (matched by the
-  :class:`MonolithicPorosityConfig` here); the FEA writer derives
-  geometry from the linked :class:`dyn:Specimen`.
+- :class:`dyn:ModelInstance` — per-specimen realisation
+  (family-agnostic; monolithic-design runs carry bulk-phase-1 porosity
+  matched by the :class:`MonolithicPorosityConfig` here). The FEA
+  writer derives geometry from the linked :class:`dyn:Specimen`.
 
 ## Field allocation (matches Phase 1-3 SHACL)
 
@@ -119,7 +119,8 @@ print(result.summary())
   lattice-specific fixturing artefacts; SHACL on
   :class:`dyn:MonolithicManufacturingInstance` forbids them.
 - Inject interface or phase-2 porosity — there's no phase boundary
-  in a monolithic grid; SHACL on :class:`dyn:MonolithicFEAInstance`
-  forbids them.
+  in a monolithic grid; the monolithic pipeline ignores any such
+  knobs the caller passes (the per-specimen :class:`dyn:ModelInstance`
+  TTL class itself is family-agnostic and accepts them permissively).
 - Write any ontology TTL — that lives in the upcoming model writers
   (Phase 6).

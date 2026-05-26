@@ -167,6 +167,13 @@ class EntitySelectorWidget(QWidget):
         if self.ontology_manager and self._filter_panel:
             self._filter_panel.load_filter_options_from_ontology()
 
+        # Override with index-derived values where the indexed Models
+        # carry triples the ontology catalog doesn't know about
+        # (user_data designs, batches, etc.). Per-property — if the
+        # index has no values for a filter, the ontology load stays.
+        if self.query_builder and self._filter_panel:
+            self._filter_panel.load_filter_options_from_index(self.query_builder)
+
         # Load data if query builder available
         if self.query_builder:
             self.refresh()

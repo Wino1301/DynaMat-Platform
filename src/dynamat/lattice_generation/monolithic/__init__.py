@@ -19,8 +19,8 @@ Ontology Terms
 - :class:`dyn:MonolithicDesign` — reusable design (single material)
 - :class:`dyn:MonolithicManufacturingInstance` — per-batch
   realisation
-- :class:`dyn:MonolithicFEAInstance` — per-specimen realisation;
-  carries bulk-phase-1 porosity only
+- :class:`dyn:ModelInstance` — per-specimen realisation (family-agnostic;
+  monolithic-design runs consult bulk-phase-1 porosity only)
 """
 from __future__ import annotations
 

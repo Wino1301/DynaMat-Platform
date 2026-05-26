@@ -220,7 +220,7 @@ dyn:hasStrutRasterizer rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 3 ;
     rdfs:comment "Voxelization algorithm for strut topologies. Bresenham = fast integer-line + cube dilation (stair-stepped); CapsuleSDF = smooth distance field with hemispherical endcaps; CylinderSDF = flat-ended cylinders (use with hasNodeRadiusFraction > 0)."@en .
 
-# hasInterfaceShellDepth was moved to specimen_model_class.ttl (LatticeFEAInstance / LatticeManufacturingInstance side) on 2026-05-22 — it describes the geometric band that per-realisation porosity injection carves voids in, not a topology-pattern parameter of the reusable design.
+# hasInterfaceShellDepth was moved to specimen_model_class.ttl on 2026-05-22 — it describes the geometric band that per-realisation porosity injection carves voids in, not a topology-pattern parameter of the reusable design. After the 2026-05-26 ModelInstance merge it lives on dyn:ModelInstance.
 
 #################################################################
 #    Properties — LatticeDesign phase binding
