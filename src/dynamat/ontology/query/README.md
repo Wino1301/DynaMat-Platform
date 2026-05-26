@@ -89,7 +89,7 @@ back = dq.convert_property_from_si(si, "dyn:hasOriginalLength")  # 10.0 (mm)
 # SHPB-specialised batch queries — drops the duplicated lookups
 # previously inlined in shpb/metrics/bridge.py and shpb/io/calculator_builder.py.
 sq = om.shpb_queries                         # SHPBDomainQueries instance
-bar  = sq.get_bar_properties("dyn:IncidentBar_C350_8ft_0375in")
+bar  = sq.get_bar_properties("dyn:IncidentBar_SC350_8ft_0375in")
 spec = sq.get_specimen_geometry("dyn:DYNML_A356_0001")    # geometry + _unc
 mat  = sq.get_specimen_material_properties("dyn:A356")
 gauge = sq.get_gauge_properties("dyn:StrainGauge_SHPB_Inc")

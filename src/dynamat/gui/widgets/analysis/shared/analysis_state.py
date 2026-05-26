@@ -120,7 +120,7 @@ class AnalysisStateBase:
     Examples
     --------
     >>> state = AnalysisStateBase(pathway_shape="dyn:SHPBCompressionShape")
-    >>> state.set("dyn:hasIncidentBar", "dyn:IncidentBar_C350_8ft_0375in")
+    >>> state.set("dyn:hasIncidentBar", "dyn:IncidentBar_SC350_8ft_0375in")
     >>> state.has("dyn:hasIncidentBar")
     True
     >>> state.get("dyn:hasTransmissionBar") is None

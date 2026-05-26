@@ -150,7 +150,7 @@ class TestCanEnter:
         qtbot.addWidget(page)
         state = AnalysisStateBase()
         state.set("dyn:performedOn", "dyn:DYNML_A356_0001")
-        state.set("dyn:hasIncidentBar", "dyn:IncidentBar_C350_8ft_0375in")
+        state.set("dyn:hasIncidentBar", "dyn:IncidentBar_SC350_8ft_0375in")
         ok, missing = page.can_enter(state)
         assert ok is True
         assert missing == []
@@ -177,7 +177,7 @@ class TestCanEnter:
         page = _GatedPage()
         qtbot.addWidget(page)
         state = AnalysisStateBase()
-        state.set("dyn:hasIncidentBar", "dyn:IncidentBar_C350_8ft_0375in")
+        state.set("dyn:hasIncidentBar", "dyn:IncidentBar_SC350_8ft_0375in")
         _, missing = page.can_enter(state)
         assert missing == ["dyn:performedOn"]
 
@@ -188,7 +188,7 @@ class TestCanEnter:
         qtbot.addWidget(page)
         state = AnalysisStateBase()
         state.set("dyn:performedOn", None)
-        state.set("dyn:hasIncidentBar", "dyn:IncidentBar_C350_8ft_0375in")
+        state.set("dyn:hasIncidentBar", "dyn:IncidentBar_SC350_8ft_0375in")
         ok, missing = page.can_enter(state)
         assert ok is False
         assert missing == ["dyn:performedOn"]

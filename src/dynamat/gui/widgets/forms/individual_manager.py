@@ -1365,27 +1365,49 @@ class IndividualManagerWidget(QWidget):
 
         Strategy chain (first match wins):
 
-        0. **rdfs:label from the RDF Metadata band.**  Top priority so the
-           user-typed display label drives the URI for any catalog class
-           that lacks a class-specific pattern.  Sanitised to keep only
-           alphanumerics + underscore.  This is the natural identifier
-           the user is already entering, and it generalises across catalog
-           classes without per-class code.
-        1. dyn:hasName from form_data.
-        2. Class-specific patterns (User: hasFirstName+hasLastName;
-           Material: hasMaterialCode; PhaseDescription: composed from
-           the two phase materials' hasMaterialCode + volume-fraction
-           percentages, e.g. ``dyn:PhaseDescription_SS316_33_A356_66``).
-           SpecimenBatchID has no class-specific pattern — it relies
-           on Strategy 0 / 3 (rdfs:label sanitised) since the URI
-           IS the batch identifier; an earlier hasBatchID-driven
-           Strategy 2D was removed as a third source-of-truth that
-           could drift from URI / label.
-        3. rdfs:label in form_data (legacy — the metadata-band path in
-           Strategy 0 makes this rarely reachable, but harmless to keep
-           for programmatic callers).
+        2. **Class-specific patterns** — tried FIRST so the composed
+           URI is canonical for classes whose identity is the field
+           combination (User: hasFirstName+hasLastName; Material:
+           hasMaterialCode; PhaseDescription: composed from the two
+           phase materials' hasMaterialCode + volume-fraction
+           percentages, e.g. ``dyn:PhaseDescription_SS316_33_A356_66``;
+           PulseShaper: material code + integer mm diameter + integer
+           µm thickness, e.g. ``dyn:PulseShaper_CU101_3mm_381um``;
+           IncidentBar / StrikerBar / TransmissionBar: material code +
+           imperial length (ft when integer-feet, else in) + 4-digit
+           thousandths-of-inch diameter, e.g.
+           ``dyn:IncidentBar_SC350_8ft_0375in`` — preserves the lab's
+           existing bar-stock cataloguing convention).
+           SpecimenBatchID has no class-specific pattern — it relies on
+           Strategies 0 / 3 (rdfs:label sanitised) since the URI IS the
+           batch identifier; an earlier hasBatchID-driven Strategy 2D
+           was removed as a third source-of-truth that could drift from
+           URI / label.  Any class-specific branch that cannot compose
+           (missing field, lookup failure, value coercion error) falls
+           through to the label-driven strategies below.
+        0. rdfs:label from the hardcoded RDF Metadata band.  Fallback
+           for classes without a class-specific pattern, and for
+           class-specific classes when the canonical fields are
+           incomplete.  Sanitised to keep only alphanumerics +
+           underscore so the URI stays well-formed.
+        1. dyn:hasName from form_data (legacy — rarely seen now that
+           catalog individuals drop hasName per the StrainGauge
+           precedent).
+        3. rdfs:label in form_data (legacy — the metadata-band path
+           in Strategy 0 makes this rarely reachable, but harmless
+           to keep for programmatic callers).
         4. First non-empty string field.
         5. Timestamp fallback.
+
+        Ordering rationale: the class-specific URI is the canonical
+        identity that every other instance references (e.g.
+        ``dyn:hasPulseShaper dyn:PulseShaper_CU101_3mm_381um``).
+        rdfs:label is a human-readable display.  Letting a free-text
+        label override the canonical pattern caused real URIs like
+        ``dyn:PulseShaper_testing_pulse_shaper_indv_manager`` —
+        unrecoverable without an explicit migration.  Reordered
+        2026-05-26 after the first PulseShaper authored through the
+        editor surfaced the regression.
 
         Classes listed in :data:`NO_CLASS_PREFIX_CLASSES` (Material) omit
         the ``{ClassName}_`` URI prefix so the URI matches the existing
@@ -1398,29 +1420,16 @@ class IndividualManagerWidget(QWidget):
         # are conventionally named after the label / code only.
         prefix = "" if class_name in NO_CLASS_PREFIX_CLASSES else f"{class_name}_"
 
-        # Strategy 0: rdfs:label from the hardcoded RDF Metadata band.
-        if self.label_edit and self.label_edit.text().strip():
-            raw = self.label_edit.text().strip()
-            # Sanitise: spaces -> _, hyphens -> _, drop anything else
-            # that isn't alphanumeric or underscore so the URI stays
-            # well-formed.
-            sanitised = re.sub(r"[^A-Za-z0-9_]", "_", raw.replace(" ", "_").replace("-", "_"))
-            sanitised = re.sub(r"_+", "_", sanitised).strip("_")
-            if sanitised:
-                return f"dyn:{prefix}{sanitised}"
-
-        # Strategy 1: Use dyn:hasName if available
-        name_keys = [
-            "dyn:hasName",
-            "https://dynamat.utep.edu/ontology#hasName"
-        ]
-
-        for key in name_keys:
-            if key in form_data and form_data[key]:
-                name = str(form_data[key]).replace(" ", "_").replace("-", "_")
-                return f"dyn:{prefix}{name}"
-
-        # Strategy 2: Class-specific patterns
+        # Strategy 2: Class-specific patterns.  Try these FIRST so the
+        # composed URI is canonical for classes whose identity is the
+        # field combination (User: first+last; Material: hasMaterialCode;
+        # PhaseDescription: phase materials + fractions; PulseShaper:
+        # material + diameter + thickness).  Any class-specific branch
+        # that cannot compose (missing field, lookup failure, value
+        # coercion error) falls through to the label-driven strategies
+        # below — that keeps the new-instance flow forgiving while
+        # ensuring the canonical pattern wins when the user has filled
+        # the required fields.
         if class_name == "User":
             first = form_data.get("dyn:hasFirstName", form_data.get("https://dynamat.utep.edu/ontology#hasFirstName", ""))
             last = form_data.get("dyn:hasLastName", form_data.get("https://dynamat.utep.edu/ontology#hasLastName", ""))
@@ -1436,6 +1445,126 @@ class IndividualManagerWidget(QWidget):
                 if key in form_data and form_data[key]:
                     code = str(form_data[key]).replace(" ", "_")
                     return f"dyn:{code}"
+
+        elif class_name == "PulseShaper":
+            # Compose URI from material code + integer mm diameter + integer
+            # um thickness so the user-facing convention stays clean:
+            # dyn:PulseShaper_CU101_3mm_381um.  Reads hasMaterial ->
+            # hasMaterialCode, hasOriginalDiameter (mm), hasThickness (mm).
+            # Falls through to Strategy 3 (rdfs:label) if any field is
+            # missing, the material lookup fails, or value coercion fails.
+            DYN = "https://dynamat.utep.edu/ontology#"
+
+            def _kv(local: str):
+                return form_data.get(
+                    f"dyn:{local}", form_data.get(f"{DYN}{local}")
+                )
+
+            def _qv_value(entry) -> float | None:
+                """Extract the numeric value from a QV dict or a bare scalar."""
+                if isinstance(entry, dict):
+                    v = entry.get("value")
+                    try:
+                        return float(v) if v is not None else None
+                    except (TypeError, ValueError):
+                        return None
+                try:
+                    return float(entry) if entry is not None else None
+                except (TypeError, ValueError):
+                    return None
+
+            mat = _kv("hasMaterial")
+            diam = _qv_value(_kv("hasOriginalDiameter"))
+            thick = _qv_value(_kv("hasThickness"))
+
+            if mat and diam is not None and thick is not None:
+                mat_code = self._material_code_for_uri(str(mat))
+                if mat_code:
+                    try:
+                        diam_mm = int(round(diam))
+                        thick_um = int(round(thick * 1000))
+                    except (TypeError, ValueError):
+                        diam_mm = thick_um = None
+                    if diam_mm is not None and thick_um is not None:
+                        return (
+                            f"dyn:PulseShaper_"
+                            f"{mat_code}_{diam_mm}mm_{thick_um}um"
+                        )
+
+        elif class_name in ("IncidentBar", "StrikerBar", "TransmissionBar"):
+            # Compose URI from material code + imperial length + imperial
+            # diameter so new bar individuals match the lab's existing
+            # cataloguing convention (dyn:IncidentBar_SC350_8ft_0375in).
+            # Length: integer-feet when divisible by 12, else integer-
+            # inches (8ft, 12in, 18in, 6ft).  Diameter: 4-digit
+            # zero-padded thousandths-of-inch ("0375in" for 0.375").
+            # Reads hasMaterial -> hasMaterialCode, hasOriginalDiameter
+            # (mm), hasOriginalLength (mm).  Falls through to label
+            # strategies if any field is missing or value coercion fails.
+            DYN = "https://dynamat.utep.edu/ontology#"
+
+            def _kv(local: str):
+                return form_data.get(
+                    f"dyn:{local}", form_data.get(f"{DYN}{local}")
+                )
+
+            def _qv_value(entry) -> float | None:
+                if isinstance(entry, dict):
+                    v = entry.get("value")
+                    try:
+                        return float(v) if v is not None else None
+                    except (TypeError, ValueError):
+                        return None
+                try:
+                    return float(entry) if entry is not None else None
+                except (TypeError, ValueError):
+                    return None
+
+            def _length_to_imperial(mm: float) -> str:
+                """Render a length in mm as the lab's imperial segment.
+
+                The lab orders bar stock in inches.  Long bars (>= 2ft
+                AND divisible by 12 inches) get the feet abbreviation;
+                everything else stays in inches.  The 2ft threshold
+                matches the pre-catalog-editor convention: striker
+                bars at 12in / 18in stayed in inches, while incident /
+                transmission bars at 72in / 96in (and longer) switched
+                to ft.  Examples (post-mm-to-inch conversion via
+                25.4 mm/in):
+                    304.8 -> 12in,  457.2 -> 18in,
+                    1828.8 -> 6ft,  2438.4 -> 8ft.
+                """
+                inches = mm / 25.4
+                int_in = int(round(inches))
+                if int_in >= 24 and int_in % 12 == 0:
+                    return f"{int_in // 12}ft"
+                return f"{int_in}in"
+
+            def _diameter_to_imperial(mm: float) -> str:
+                """Render a diameter in mm as 4-digit zero-padded
+                thousandths-of-inch (URI-safe form of the lab's
+                fractional-inch stock spec).  9.525 -> '0375in'."""
+                inches = mm / 25.4
+                thousandths = int(round(inches * 1000))
+                return f"{thousandths:04d}in"
+
+            mat = _kv("hasMaterial")
+            diam = _qv_value(_kv("hasOriginalDiameter"))
+            length = _qv_value(_kv("hasOriginalLength"))
+
+            if mat and diam is not None and length is not None:
+                mat_code = self._material_code_for_uri(str(mat))
+                if mat_code:
+                    try:
+                        length_seg = _length_to_imperial(length)
+                        diam_seg = _diameter_to_imperial(diam)
+                    except (TypeError, ValueError):
+                        length_seg = diam_seg = None
+                    if length_seg and diam_seg:
+                        return (
+                            f"dyn:{class_name}_"
+                            f"{mat_code}_{length_seg}_{diam_seg}"
+                        )
 
         elif class_name == "PhaseDescription":
             # Compose URI from the two phase materials' hasMaterialCode +
@@ -1471,6 +1600,34 @@ class IndividualManagerWidget(QWidget):
                             f"dyn:PhaseDescription_"
                             f"{p1_code}_{p1_pct}_{p2_code}_{p2_pct}"
                         )
+
+        # Strategy 0: rdfs:label from the hardcoded RDF Metadata band.
+        # Runs AFTER class-specific composition so Strategy 2 wins when
+        # the user has filled the canonical-identity fields; runs HERE
+        # (before Strategy 3 / 4) so a typed label still drives the URI
+        # for classes that lack a class-specific pattern.
+        if self.label_edit and self.label_edit.text().strip():
+            raw = self.label_edit.text().strip()
+            # Sanitise: spaces -> _, hyphens -> _, drop anything else
+            # that isn't alphanumeric or underscore so the URI stays
+            # well-formed.
+            sanitised = re.sub(r"[^A-Za-z0-9_]", "_", raw.replace(" ", "_").replace("-", "_"))
+            sanitised = re.sub(r"_+", "_", sanitised).strip("_")
+            if sanitised:
+                return f"dyn:{prefix}{sanitised}"
+
+        # Strategy 1: Use dyn:hasName if available (legacy — rarely seen
+        # now that hasName is dropped from catalog individuals per the
+        # StrainGauge precedent).
+        name_keys = [
+            "dyn:hasName",
+            "https://dynamat.utep.edu/ontology#hasName"
+        ]
+
+        for key in name_keys:
+            if key in form_data and form_data[key]:
+                name = str(form_data[key]).replace(" ", "_").replace("-", "_")
+                return f"dyn:{prefix}{name}"
 
         # Strategy 3: Use rdfs:label
         label_keys = ["rdfs:label", "http://www.w3.org/2000/01/rdf-schema#label"]

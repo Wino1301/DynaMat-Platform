@@ -48,7 +48,7 @@ from dynamat.gui.widgets.analysis.shared import (
 # 1. Build state for an SHPB run
 state = AnalysisStateBase(pathway_shape="dyn:SHPBCompressionShape")
 state.set("dyn:performedOn", "dyn:DYNML_A356_0001")
-state.set("dyn:hasIncidentBar", "dyn:IncidentBar_C350_8ft_0375in")
+state.set("dyn:hasIncidentBar", "dyn:IncidentBar_SC350_8ft_0375in")
 state.set(
     "dyn:hasOriginalLength",
     {  # QuantityValueDict from QuantityValueWidget

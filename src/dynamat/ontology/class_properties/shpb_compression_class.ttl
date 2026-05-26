@@ -373,21 +373,24 @@ dyn:Bar rdf:type owl:Class ;
 dyn:StrikerBar rdf:type owl:Class ;
                rdfs:subClassOf dyn:Bar ;
                rdfs:label "Striker Bar"@en ;
-               rdfs:comment "Striker bar that impacts the incident bar to generate the stress pulse"@en .
+               rdfs:comment "Striker bar that impacts the incident bar to generate the stress pulse"@en ;
+               gui:allowsUserCreation true .
 
 
 ###  https://dynamat.utep.edu/ontology#IncidentBar
 dyn:IncidentBar rdf:type owl:Class ;
                 rdfs:subClassOf dyn:Bar ;
                 rdfs:label "Incident Bar"@en ;
-                rdfs:comment "Incident (input) bar that transmits the stress pulse to the specimen"@en .
+                rdfs:comment "Incident (input) bar that transmits the stress pulse to the specimen"@en ;
+                gui:allowsUserCreation true .
 
 
 ###  https://dynamat.utep.edu/ontology#TransmissionBar
 dyn:TransmissionBar rdf:type owl:Class ;
                     rdfs:subClassOf dyn:Bar ;
                     rdfs:label "Transmission Bar"@en ;
-                    rdfs:comment "Transmission (output) bar that receives the stress pulse through the specimen"@en .
+                    rdfs:comment "Transmission (output) bar that receives the stress pulse through the specimen"@en ;
+                    gui:allowsUserCreation true .
 
 
 ###  https://dynamat.utep.edu/ontology#MomentumTrap

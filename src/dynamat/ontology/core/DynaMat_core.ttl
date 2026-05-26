@@ -548,8 +548,9 @@ dyn:ProcessedData rdf:type owl:Class ;
 ###  https://dynamat.utep.edu/ontology#PulseShaper
 dyn:PulseShaper rdf:type owl:Class ;
                 rdfs:subClassOf dyn:Equipment ;
-                rdfs:label "Pulse Shaper"@en ,
-                           "Pulse shaper used in dynamic mechanical testing"@en .
+                rdfs:label "Pulse Shaper"@en ;
+                rdfs:comment "Pulse shaper used in dynamic mechanical testing"@en ;
+                gui:allowsUserCreation true .
 
 
 ###  https://dynamat.utep.edu/ontology#QuasistaticTest

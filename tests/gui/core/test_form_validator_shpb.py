@@ -134,7 +134,7 @@ class TestPulseShaperRule:
         g, test_uri = shpb_graph
         dyn = ontology_manager.DYN
         g.add((test_uri, dyn.hasPulseShaping, Literal(True)))
-        g.add((test_uri, dyn.hasPulseShaper, dyn.PulseShaper_Copper_0015in))
+        g.add((test_uri, dyn.hasPulseShaper, dyn.PulseShaper_CU101_3mm_381um))
 
         result = create_validator(ontology_manager).validate(g)
         assert not _has_message(result, "Pulse shaper must be specified")

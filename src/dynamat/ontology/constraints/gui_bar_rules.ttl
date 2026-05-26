@@ -1,0 +1,33 @@
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix dc: <http://purl.org/dc/terms/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# BAR CATALOG-EDITOR CONSTRAINTS
+# Constraints scoped to dyn:Bar forms (and its three subclasses
+# IncidentBar, StrikerBar, TransmissionBar via the constraint
+# manager's gui:forClass dyn:Bar matching).
+#
+# Currently one constraint: auto-calculate the cross-sectional area
+# from diameter whenever the user enters or changes the diameter.
+# Mirrors gui:specimen_c005 (cylindrical specimens) but without the
+# shape-gating since bars are always cylindrical.
+# =============================================================================
+
+#----------------------------------------------------------------
+# Cross-section auto-calculation
+#----------------------------------------------------------------
+
+gui:bar_c001 a gui:Constraint ;
+    rdfs:label "Bar: auto-calculate cross-section from diameter" ;
+    rdfs:comment "Whenever the bar's diameter changes, recompute the cross-sectional area using A = pi * (d/2)^2 and write it into the read-only hasOriginalCrossSection field.  Same calc function as gui:specimen_c005 but applies to dyn:Bar (and subclasses) without the shape-gating since bars are always cylindrical." ;
+    dc:created "2026-05-26"^^xsd:date ;
+    gui:forClass dyn:Bar ;
+    gui:triggers ( dyn:hasOriginalDiameter ) ;
+    gui:whenValue ( gui:anyValue ) ;
+    gui:calculationFunction "circular_area_from_diameter" ;
+    gui:calculationTarget dyn:hasOriginalCrossSection ;
+    gui:calculationInputs ( dyn:hasOriginalDiameter ) ;
+    gui:priority 5 .

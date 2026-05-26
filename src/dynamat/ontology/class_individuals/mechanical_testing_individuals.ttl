@@ -1,7 +1,5 @@
-@prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
 @prefix qudt: <http://qudt.org/schema/qudt/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -44,28 +42,6 @@ dyn:ForceEquilibrium a owl:NamedIndividual,
     dyn:hasDescription "Force equilibrium achieved between incident and transmission bars"@en ;
     dyn:hasName "Force Equilibrium Achieved"@en .
 
-dyn:IncidentBar_C350_8ft_0375in a owl:NamedIndividual,
-        dyn:IncidentBar ;
-    rdfs:label "Incident Bar C350 8ft"@en ;
-    dyn:hasDescription "8-foot steel C350 incident bar for SHPB compression tests"@en ;
-    dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasName "Steel C350 Incident Bar 8ft"@en ;
-    dyn:hasOriginalCrossSection [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Area ;
-            qudt:numericValue 7.125574e+01 ;
-            qudt:standardUncertainty 7.4845e-02 ;
-            qudt:unit unit:MilliM2 ] ;
-    dyn:hasOriginalDiameter [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 9.525e+00 ;
-            qudt:standardUncertainty 5e-03 ;
-            qudt:unit unit:MilliM ] ;
-    dyn:hasOriginalLength [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 2.4384e+03 ;
-            qudt:standardUncertainty 5e-01 ;
-            qudt:unit unit:MilliM ] .
-
 dyn:InvalidTest a owl:NamedIndividual,
         dyn:TestValidity ;
     rdfs:label "Invalid Test"@en ;
@@ -86,98 +62,6 @@ dyn:MomentumTrap_TailoredGap a owl:NamedIndividual,
     dyn:hasName "Tailored Gap Momentum Trap"@en ;
     dyn:hasTrapState "Tailored Gap"@en .
 
-dyn:PulseShaper_Copper_0015in a owl:NamedIndividual,
-        dyn:PulseShaper ;
-    rdfs:label "Copper Pulse Shaper 0.015in"@en ;
-    dyn:hasDescription "0.015-inch thick copper disc for pulse shaping"@en ;
-    dyn:hasMaterial dyn:CU101 ;
-    dyn:hasName "Copper Pulse Shaper 0.015 inch"@en ;
-    dyn:hasOriginalDiameter [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 3e+00 ;
-            qudt:standardUncertainty 1e-02 ;
-            qudt:unit unit:MilliM ] ;
-    dyn:hasRiseTime [ a qudt:QuantityValue ;
-            dcterms:source "Consensus" ;
-            qudt:hasQuantityKind qkdv:Time ;
-            qudt:numericValue 1.670166e+01 ;
-            qudt:standardUncertainty 2.061439e-03 ;
-            qudt:unit unit:MicroSEC ;
-            prov:wasDerivedFrom dyn:DYNML_A356_0001_SHPBTest,
-                dyn:DYNML_A356_0002_SHPBTest,
-                dyn:DYNML_A356_0003_SHPBTest,
-                dyn:DYNML_A356_0004_SHPBTest,
-                dyn:DYNML_A356_0005_SHPBTest,
-                dyn:DYNML_A356_0006_SHPBTest,
-                dyn:DYNML_A356_0007_SHPBTest,
-                dyn:DYNML_A356_0008_SHPBTest,
-                dyn:DYNML_A356_0009_SHPBTest,
-                dyn:DYNML_A356_0010_SHPBTest,
-                dyn:DYNML_A356_0011_SHPBTest,
-                dyn:DYNML_A356_0012_SHPBTest,
-                dyn:DYNML_A356_0013_SHPBTest,
-                dyn:DYNML_A356_0014_SHPBTest,
-                dyn:DYNML_A356_0015_SHPBTest,
-                dyn:DYNML_A356_0016_SHPBTest,
-                dyn:DYNML_AL6061T6_0003_SHPBTest,
-                dyn:DYNML_SS316A356_0001_SHPBTest,
-                dyn:DYNML_SS316_0009_SHPBTest,
-                dyn:DYNML_SS316_0016_SHPBTest,
-                dyn:DYNML_SS316_0017_SHPBTest,
-                dyn:DYNML_SS316_0018_SHPBTest,
-                dyn:DYNML_SS316_0019_SHPBTest,
-                dyn:DYNML_SS316_0020_SHPBTest,
-                dyn:DYNML_SS316_0021_SHPBTest,
-                dyn:DYNML_SS316_0022_SHPBTest,
-                dyn:DYNML_SS316_0023_SHPBTest,
-                dyn:DYNML_SS316_0024_SHPBTest,
-                dyn:DYNML_SS316_0025_SHPBTest,
-                dyn:DYNML_SS316_0026_SHPBTest,
-                dyn:DYNML_SS316_0027_SHPBTest,
-                dyn:DYNML_SS316_0028_SHPBTest,
-                dyn:DYNML_SS316_0039_SHPBTest,
-                dyn:DYNML_SS316_0040_SHPBTest,
-                dyn:DYNML_SS316_0041_SHPBTest ] ;
-    dyn:hasThickness [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 3.81e-01 ;
-            qudt:standardUncertainty 1e-02 ;
-            qudt:unit unit:MilliM ] .
-
-dyn:PulseShaper_Copper_0020in a owl:NamedIndividual,
-        dyn:PulseShaper ;
-    rdfs:label "Copper Pulse Shaper 0.020in"@en ;
-    dyn:hasDescription "0.020-inch thick copper disc for pulse shaping"@en ;
-    dyn:hasMaterial dyn:CU101 ;
-    dyn:hasName "Copper Pulse Shaper 0.020 inch"@en ;
-    dyn:hasOriginalDiameter [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 3e+00 ;
-            qudt:standardUncertainty 1e-02 ;
-            qudt:unit unit:MilliM ] ;
-    dyn:hasThickness [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 5.08e-01 ;
-            qudt:standardUncertainty 1e-02 ;
-            qudt:unit unit:MilliM ] .
-
-dyn:PulseShaper_Copper_0025in a owl:NamedIndividual,
-        dyn:PulseShaper ;
-    rdfs:label "Copper Pulse Shaper 0.025in"@en ;
-    dyn:hasDescription "0.025-inch thick copper disc for pulse shaping"@en ;
-    dyn:hasMaterial dyn:CU101 ;
-    dyn:hasName "Copper Pulse Shaper 0.025 inch"@en ;
-    dyn:hasOriginalDiameter [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 3e+00 ;
-            qudt:standardUncertainty 1e-02 ;
-            qudt:unit unit:MilliM ] ;
-    dyn:hasThickness [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 6.35e-01 ;
-            qudt:standardUncertainty 1e-02 ;
-            qudt:unit unit:MilliM ] .
-
 dyn:QuestionableTest a owl:NamedIndividual,
         dyn:TestValidity ;
     rdfs:label "Questionable Test"@en ;
@@ -196,71 +80,6 @@ dyn:SpecimenTest a owl:NamedIndividual,
     dyn:hasDescription "Material characterization test using specimens"@en ;
     dyn:hasName "Material Specimen Test"@en .
 
-dyn:StrikerBar_C350_12in_0375in a owl:NamedIndividual,
-        dyn:StrikerBar ;
-    rdfs:label "Striker Bar C350 12in"@en ;
-    dyn:hasDescription "12-inch steel C350 striker bar for SHPB compression tests"@en ;
-    dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasName "Steel C350 Striker Bar 12in"@en ;
-    dyn:hasOriginalCrossSection [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Area ;
-            qudt:numericValue 7.125574e+01 ;
-            qudt:standardUncertainty 7.4845e-02 ;
-            qudt:unit unit:MilliM2 ] ;
-    dyn:hasOriginalDiameter [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 9.525e+00 ;
-            qudt:standardUncertainty 5e-03 ;
-            qudt:unit unit:MilliM ] ;
-    dyn:hasOriginalLength [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 3.048e+02 ;
-            qudt:standardUncertainty 5e-01 ;
-            qudt:unit unit:MilliM ] .
-
-dyn:StrikerBar_C350_18in_0375in a owl:NamedIndividual,
-        dyn:StrikerBar ;
-    rdfs:label "Striker Bar C350 18in"@en ;
-    dyn:hasDescription "18 inch steel C350 striker bar for SHPB compression tests"@en ;
-    dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasName "Steel C350 Striker Bar 18in"@en ;
-    dyn:hasOriginalCrossSection [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Area ;
-            qudt:numericValue 7.125574e+01 ;
-            qudt:standardUncertainty 7.4845e-02 ;
-            qudt:unit unit:MilliM2 ] ;
-    dyn:hasOriginalDiameter [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 9.525e+00 ;
-            qudt:standardUncertainty 5e-03 ;
-            qudt:unit unit:MilliM ] ;
-    dyn:hasOriginalLength [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 4.572e+02 ;
-            qudt:standardUncertainty 5e-01 ;
-            qudt:unit unit:MilliM ] .
-
-dyn:TransmissionBar_C350_6ft_0375in a owl:NamedIndividual,
-        dyn:TransmissionBar ;
-    rdfs:label "Transmission Bar C350 6ft"@en ;
-    dyn:hasDescription "6-foot steel C350 transmission bar for SHPB compression tests"@en ;
-    dyn:hasMaterial dyn:C350_Maraging ;
-    dyn:hasName "Steel C350 Transmission Bar 6ft"@en ;
-    dyn:hasOriginalCrossSection [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Area ;
-            qudt:numericValue 7.125574e+01 ;
-            qudt:standardUncertainty 7.4845e-02 ;
-            qudt:unit unit:MilliM2 ] ;
-    dyn:hasOriginalDiameter [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 9.525e+00 ;
-            qudt:standardUncertainty 5e-03 ;
-            qudt:unit unit:MilliM ] ;
-    dyn:hasOriginalLength [ a qudt:QuantityValue ;
-            qudt:hasQuantityKind qkdv:Length ;
-            qudt:numericValue 1.8288e+03 ;
-            qudt:standardUncertainty 5e-01 ;
-            qudt:unit unit:MilliM ] .
 
 dyn:UTM_Instron_5982 a owl:NamedIndividual,
         dyn:Equipment ;

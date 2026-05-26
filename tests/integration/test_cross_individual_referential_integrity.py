@@ -195,7 +195,6 @@ DOCUMENTED_ORPHAN_PREDICATE_LOCAL_NAMES = frozenset({
     "hasQualityScore",
     "hasResolution",
     "hasSoftwareType",
-    "hasThickness",
     "hasTrapState",
     "hasValidationDate",
     "hasValidationStatus",

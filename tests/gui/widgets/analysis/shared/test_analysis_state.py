@@ -72,8 +72,8 @@ class TestGetSet:
 
     def test_set_then_get_returns_value(self):
         state = AnalysisStateBase()
-        state.set("dyn:hasIncidentBar", "dyn:IncidentBar_C350_8ft_0375in")
-        assert state.get("dyn:hasIncidentBar") == "dyn:IncidentBar_C350_8ft_0375in"
+        state.set("dyn:hasIncidentBar", "dyn:IncidentBar_SC350_8ft_0375in")
+        assert state.get("dyn:hasIncidentBar") == "dyn:IncidentBar_SC350_8ft_0375in"
 
     def test_get_absent_returns_none_by_default(self):
         assert AnalysisStateBase().get("dyn:hasFoo") is None

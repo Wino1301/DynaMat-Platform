@@ -95,10 +95,10 @@ class TestMaterialUncertainties:
 # ============================================================================
 
 _BAR_INDIVIDUALS = [
-    DYN.StrikerBar_C350_18in_0375in,
-    DYN.StrikerBar_C350_12in_0375in,
-    DYN.IncidentBar_C350_8ft_0375in,
-    DYN.TransmissionBar_C350_6ft_0375in,
+    DYN.StrikerBar_SC350_18in_0375in,
+    DYN.StrikerBar_SC350_12in_0375in,
+    DYN.IncidentBar_SC350_8ft_0375in,
+    DYN.TransmissionBar_SC350_6ft_0375in,
 ]
 
 _BAR_PROPERTIES = [
@@ -127,7 +127,7 @@ class TestBarUncertainties:
         PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
         PREFIX dyn: <https://dynamat.utep.edu/ontology#>
         SELECT ?label WHERE {
-            dyn:IncidentBar_C350_8ft_0375in rdfs:label ?label .
+            dyn:IncidentBar_SC350_8ft_0375in rdfs:label ?label .
         }
         """
         results = list(ontology_manager.graph.query(query))
@@ -137,7 +137,7 @@ class TestBarUncertainties:
 
     def test_cross_section_uncertainty_consistent_with_diameter(self, ontology_manager):
         # A = pi*d**2/4  =>  u_A = A * 2 * (u_d / d)
-        bar = str(DYN.IncidentBar_C350_8ft_0375in)
+        bar = str(DYN.IncidentBar_SC350_8ft_0375in)
         d_val, d_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasOriginalDiameter))
         a_val, a_unc = _get_qv_uncertainty(ontology_manager.graph, bar, str(DYN.hasOriginalCrossSection))
 

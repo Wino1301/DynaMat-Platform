@@ -45,7 +45,7 @@ display = PropertyDisplayWidget(config=config, ontology_manager=om)
 layout.addWidget(display)
 
 # When user selects a bar, follow dyn:hasMaterial to its material individual
-display.setIndividual("dyn:IncidentBar_C350_8ft_0375in")
+display.setIndividual("dyn:IncidentBar_SC350_8ft_0375in")
 ```
 
 Legacy (constraint system):

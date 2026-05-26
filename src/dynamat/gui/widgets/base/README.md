@@ -97,7 +97,7 @@ display = PropertyDisplayWidget(
     ),
     ontology_manager=om,
 )
-display.setIndividual("dyn:IncidentBar_C350_8ft_0375in")
+display.setIndividual("dyn:IncidentBar_SC350_8ft_0375in")
 
 # 4. Ingest a raw CSV with column mapping driven by dyn:hasRawSeries
 loader = RawDataLoaderWidget(

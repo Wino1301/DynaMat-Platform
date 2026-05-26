@@ -25,7 +25,7 @@ Workflow steps:
   2. Load the golden specimen TTL — extract specimen geometry
      (length, diameter, cross-section) in mm + convert to SI.
   3. Hardcode the bar properties from the
-     ``IncidentBar_C350_8ft_0375in`` individual + the
+     ``IncidentBar_SC350_8ft_0375in`` individual + the
      ``C350_Maraging`` material — wave speed, elastic modulus,
      diameter, area, density.
   4. Convert array units to SI: stress MPa → Pa, time ms → s
@@ -89,7 +89,7 @@ SS316_0040_URI = f"{DYN_NS}DYNML_SS316_0040"
 
 
 # ----------------------------------------------------------------------
-# Bar + material constants — IncidentBar_C350_8ft_0375in + C350_Maraging
+# Bar + material constants — IncidentBar_SC350_8ft_0375in + C350_Maraging
 # (values lifted from src/dynamat/ontology/class_individuals/...
 # mechanical_testing_individuals.ttl + material_individuals.ttl)
 # ----------------------------------------------------------------------

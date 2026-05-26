@@ -24,13 +24,30 @@
 #    Pulse Shaper Measurement Properties
 #################################################################
 
+###  https://dynamat.utep.edu/ontology#hasThickness
+dyn:hasThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PulseShaper ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Thickness"@en ;
+    gui:hasDisplayName "Thickness" ;
+    gui:hasFormGroup "GeometryDimensions" ;
+    gui:hasGroupOrder 4 ;
+    gui:hasDisplayOrder 8 ;
+    gui:requiresProvenance true ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Disc thickness of the pulse shaper. URI naming convention uses micrometres; storage and form display default to millimetres."@en .
+
 ###  https://dynamat.utep.edu/ontology#hasRiseTime
-dyn:hasRiseTime rdf:type owl:ObjectProperty ;
+dyn:hasRiseTime rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PulseShaper ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:Time ;
     rdfs:label "Rise Time"@en ;
     gui:hasDisplayName "Typical Rise Time" ;
-    gui:hasDisplayOrder 3 ;
+    gui:hasFormGroup "Performance" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 1 ;
+    gui:requiresProvenance true ;
     dyn:hasUnit "unit:MicroSEC" ;
-    rdfs:comment "Typical pulse rise time (10%-85%) for this shaper, aggregated from experimental measurements via inverse-variance consensus."@en .
+    rdfs:comment "Typical pulse rise time (10%-85%) for this shaper, aggregated from experimental measurements via inverse-variance consensus.  Consensus-sourced values are produced by ConsensusRunner and locked read-only by the ProvenancedQuantityValueWidget."@en .

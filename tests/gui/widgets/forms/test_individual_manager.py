@@ -20,6 +20,14 @@ exercise:
 - URI Strategy 2C (PhaseDescription): composes
   ``dyn:PhaseDescription_{P1code}_{p1%}_{P2code}_{p2%}`` from the
   two phase materials' ``hasMaterialCode`` + volume fractions.
+- URI Strategy 2 (PulseShaper): composes
+  ``dyn:PulseShaper_{MaterialCode}_{int(diameter_mm)}mm_{int(thickness_mm*1000)}um``
+  from ``hasMaterial`` -> ``hasMaterialCode`` + diameter + thickness
+  QV dicts.  Mixed-unit naming keeps both segments integer-clean.
+- URI Strategy 2 (IncidentBar / StrikerBar / TransmissionBar):
+  composes ``dyn:{ClassName}_{MaterialCode}_{length_imperial}_{diameter_imperial}``
+  with length in ft when integer-feet else inches, and diameter as
+  4-digit zero-padded thousandths-of-inch.
 
 Validates that:
 - ``_get_class_name`` extracts the local name for full URIs
@@ -305,6 +313,348 @@ class TestUriStrategyPhaseDescription:
             },
         )
         assert out == "dyn:PhaseDescription_Al_NotInOntology_50_A356_50"
+
+
+# ============================================================================
+# _generate_individual_uri — strategy 2: PulseShaper compose
+# ============================================================================
+
+class TestUriStrategyPulseShaper:
+    """Compose URI from hasMaterial → hasMaterialCode + integer mm
+    diameter + integer µm thickness.
+
+    Diameter is taken from a QV dict and rounded to integer mm;
+    thickness is taken from a QV dict (form default unit MilliM) and
+    multiplied by 1000 to integer µm.  The mixed-unit convention keeps
+    both segments clean integers since pulse shapers are sub-mm thick
+    and the existing label fixtures use inch-derived diameters that
+    round cleanly to 3mm.
+    """
+
+    @pytest.fixture
+    def _diameter_qv(self):
+        return {
+            "pattern": "quantity_value",
+            "value": 3.0,
+            "unit": "http://qudt.org/vocab/unit/MilliM",
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
+        }
+
+    def test_compose_from_prefixed_keys(self, widget, _diameter_qv):
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                "dyn:hasMaterial": _DYN + "CU101",
+                "dyn:hasOriginalDiameter": _diameter_qv,
+                "dyn:hasThickness": {
+                    "pattern": "quantity_value",
+                    "value": 0.381,
+                    "unit": "http://qudt.org/vocab/unit/MilliM",
+                    "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
+                },
+            },
+        )
+        assert out == "dyn:PulseShaper_CU101_3mm_381um"
+
+    def test_compose_from_full_uri_keys(self, widget, _diameter_qv):
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                _DYN + "hasMaterial": _DYN + "CU101",
+                _DYN + "hasOriginalDiameter": _diameter_qv,
+                _DYN + "hasThickness": {
+                    "pattern": "quantity_value",
+                    "value": 0.508,
+                    "unit": "http://qudt.org/vocab/unit/MilliM",
+                    "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
+                },
+            },
+        )
+        assert out == "dyn:PulseShaper_CU101_3mm_508um"
+
+    def test_thickness_micrometre_rounding(self, widget, _diameter_qv):
+        # 0.635 mm -> 635 um exact.
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                "dyn:hasMaterial": _DYN + "CU101",
+                "dyn:hasOriginalDiameter": _diameter_qv,
+                "dyn:hasThickness": {
+                    "pattern": "quantity_value",
+                    "value": 0.635,
+                    "unit": "http://qudt.org/vocab/unit/MilliM",
+                    "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
+                },
+            },
+        )
+        assert out == "dyn:PulseShaper_CU101_3mm_635um"
+
+    def test_scalar_value_also_accepted(self, widget):
+        # Form-data dicts produced by programmatic callers may bypass
+        # the QV dict shape and supply bare floats.  Accept both.
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                "dyn:hasMaterial": _DYN + "CU101",
+                "dyn:hasOriginalDiameter": 3.0,
+                "dyn:hasThickness": 0.381,
+            },
+        )
+        assert out == "dyn:PulseShaper_CU101_3mm_381um"
+
+    def test_missing_thickness_falls_through(self, widget, _diameter_qv):
+        # No thickness → cannot compose; falls through to Strategy 4
+        # (first non-empty string field), which picks the material URI.
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                "dyn:hasMaterial": _DYN + "CU101",
+                "dyn:hasOriginalDiameter": _diameter_qv,
+            },
+        )
+        assert "PulseShaper_" in out  # class-prefixed
+        assert "_3mm_" not in out  # composed form NOT produced
+
+    def test_missing_material_falls_through(self, widget, _diameter_qv):
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                "dyn:hasOriginalDiameter": _diameter_qv,
+                "dyn:hasThickness": 0.381,
+            },
+        )
+        assert "PulseShaper_" in out
+        assert "_3mm_" not in out
+
+    def test_non_numeric_diameter_falls_through(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                "dyn:hasMaterial": _DYN + "CU101",
+                "dyn:hasOriginalDiameter": "not-a-number",
+                "dyn:hasThickness": 0.381,
+            },
+        )
+        assert "PulseShaper_" in out
+        assert "_3mm_" not in out
+
+    def test_unknown_material_uri_falls_back_to_local_name(
+        self, widget, _diameter_qv,
+    ):
+        # An unknown material URI has no hasMaterialCode in the graph;
+        # _material_code_for_uri returns the URI local-name as a fallback
+        # so the URI still composes (no save abort).
+        fake_uri = _DYN + "ExoticAlloy_42"
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                "dyn:hasMaterial": fake_uri,
+                "dyn:hasOriginalDiameter": _diameter_qv,
+                "dyn:hasThickness": 0.381,
+            },
+        )
+        assert out == "dyn:PulseShaper_ExoticAlloy_42_3mm_381um"
+
+    def test_composed_uri_wins_over_typed_label(
+        self, widget, _diameter_qv, qtbot,
+    ):
+        """Strategy 2 must beat Strategy 0 (the RDF Metadata label).
+        Regression for 2026-05-26: the first PulseShaper authored
+        through the editor got ``dyn:PulseShaper_testing_pulse_shaper_indv_manager``
+        because Strategy 0 fired before Strategy 2.  Class-specific
+        composition is canonical; the label is fallback only."""
+        from PyQt6.QtWidgets import QLineEdit
+        widget.label_edit = QLineEdit()
+        qtbot.addWidget(widget.label_edit)
+        widget.label_edit.setText("testing pulse shaper indv manager")
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                "dyn:hasMaterial": _DYN + "CU101",
+                "dyn:hasOriginalDiameter": _diameter_qv,
+                "dyn:hasThickness": 0.381,
+            },
+        )
+        assert out == "dyn:PulseShaper_CU101_3mm_381um"
+
+    def test_label_wins_when_class_specific_fields_incomplete(
+        self, widget, _diameter_qv, qtbot,
+    ):
+        """Counterpart to the above: when Strategy 2 cannot compose
+        (here: thickness missing), Strategy 0 takes over and produces
+        a label-derived URI rather than falling all the way through
+        to Strategy 4."""
+        from PyQt6.QtWidgets import QLineEdit
+        widget.label_edit = QLineEdit()
+        qtbot.addWidget(widget.label_edit)
+        widget.label_edit.setText("Prototype Shaper")
+        out = widget._generate_individual_uri(
+            _DYN + "PulseShaper",
+            {
+                "dyn:hasMaterial": _DYN + "CU101",
+                "dyn:hasOriginalDiameter": _diameter_qv,
+                # No thickness — Strategy 2 falls through.
+            },
+        )
+        assert out == "dyn:PulseShaper_Prototype_Shaper"
+
+
+# ============================================================================
+# _generate_individual_uri — strategy 2: Bar (Incident / Striker / Transmission)
+# ============================================================================
+
+class TestUriStrategyBar:
+    """Compose URI from material code + imperial length + 4-digit
+    thousandths-of-inch diameter for the three Bar subclasses.
+
+    The lab catalogues bars by their order specs (length in feet or
+    inches, diameter in fractional inches) and the imperial form
+    keeps continuity with the pre-catalog-editor convention.  Length
+    crosses over to feet when the inch count is divisible by 12 (8ft,
+    6ft); otherwise it stays in inches (12in, 18in).  Diameter always
+    renders as 4-digit zero-padded thousandths so ``0.375in`` becomes
+    ``0375in`` regardless of input precision.
+    """
+
+    @pytest.fixture
+    def _bar_diameter_qv(self):
+        # 9.525 mm = 0.375 in = 375 thousandths -> "0375in"
+        return {
+            "pattern": "quantity_value",
+            "value": 9.525,
+            "unit": "http://qudt.org/vocab/unit/MilliM",
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
+        }
+
+    def _length_qv(self, mm: float):
+        return {
+            "pattern": "quantity_value",
+            "value": mm,
+            "unit": "http://qudt.org/vocab/unit/MilliM",
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
+        }
+
+    def test_incident_bar_8ft(self, widget, _bar_diameter_qv):
+        out = widget._generate_individual_uri(
+            _DYN + "IncidentBar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+                "dyn:hasOriginalLength": self._length_qv(2438.4),  # 8ft
+            },
+        )
+        assert out == "dyn:IncidentBar_SC350_8ft_0375in"
+
+    def test_transmission_bar_6ft(self, widget, _bar_diameter_qv):
+        out = widget._generate_individual_uri(
+            _DYN + "TransmissionBar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+                "dyn:hasOriginalLength": self._length_qv(1828.8),  # 6ft
+            },
+        )
+        assert out == "dyn:TransmissionBar_SC350_6ft_0375in"
+
+    def test_striker_bar_12in(self, widget, _bar_diameter_qv):
+        out = widget._generate_individual_uri(
+            _DYN + "StrikerBar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+                "dyn:hasOriginalLength": self._length_qv(304.8),  # 12in
+            },
+        )
+        assert out == "dyn:StrikerBar_SC350_12in_0375in"
+
+    def test_striker_bar_18in_stays_in_inches(self, widget, _bar_diameter_qv):
+        # 18 in is NOT a multiple of 12 - stays in inches, not 1.5ft.
+        out = widget._generate_individual_uri(
+            _DYN + "StrikerBar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+                "dyn:hasOriginalLength": self._length_qv(457.2),  # 18in
+            },
+        )
+        assert out == "dyn:StrikerBar_SC350_18in_0375in"
+
+    def test_scalar_values_also_accepted(self, widget):
+        # Bare floats (programmatic callers) also work.
+        out = widget._generate_individual_uri(
+            _DYN + "IncidentBar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": 9.525,
+                "dyn:hasOriginalLength": 2438.4,
+            },
+        )
+        assert out == "dyn:IncidentBar_SC350_8ft_0375in"
+
+    def test_composed_uri_wins_over_typed_label(
+        self, widget, _bar_diameter_qv, qtbot,
+    ):
+        """Strategy 2 must beat Strategy 0 (the RDF Metadata label).
+        Same regression guard as TestUriStrategyPulseShaper —
+        canonical pattern is the source of truth."""
+        from PyQt6.QtWidgets import QLineEdit
+        widget.label_edit = QLineEdit()
+        qtbot.addWidget(widget.label_edit)
+        widget.label_edit.setText("the long bar")
+        out = widget._generate_individual_uri(
+            _DYN + "IncidentBar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+                "dyn:hasOriginalLength": self._length_qv(2438.4),
+            },
+        )
+        assert out == "dyn:IncidentBar_SC350_8ft_0375in"
+
+    def test_missing_length_falls_through(self, widget, _bar_diameter_qv):
+        out = widget._generate_individual_uri(
+            _DYN + "IncidentBar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+            },
+        )
+        assert "_8ft_" not in out and "_0375in" not in out
+
+    def test_missing_material_falls_through(self, widget, _bar_diameter_qv):
+        out = widget._generate_individual_uri(
+            _DYN + "IncidentBar",
+            {
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+                "dyn:hasOriginalLength": self._length_qv(2438.4),
+            },
+        )
+        assert "_8ft_" not in out and "_0375in" not in out
+
+    def test_non_numeric_diameter_falls_through(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "IncidentBar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": "not-a-number",
+                "dyn:hasOriginalLength": self._length_qv(2438.4),
+            },
+        )
+        assert "_8ft_" not in out
+
+    def test_unknown_material_uri_falls_back_to_local_name(
+        self, widget, _bar_diameter_qv,
+    ):
+        fake_uri = _DYN + "ExoticAlloy_42"
+        out = widget._generate_individual_uri(
+            _DYN + "IncidentBar",
+            {
+                "dyn:hasMaterial": fake_uri,
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+                "dyn:hasOriginalLength": self._length_qv(2438.4),
+            },
+        )
+        assert out == "dyn:IncidentBar_ExoticAlloy_42_8ft_0375in"
 
 
 # ============================================================================
