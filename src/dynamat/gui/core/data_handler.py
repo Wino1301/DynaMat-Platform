@@ -729,8 +729,11 @@ class FormDataHandler:
                 new_item = QListWidgetItem(label)
                 new_item.setData(Qt.ItemDataRole.UserRole, val_str)
                 new_item.setData(self._INJECTED_ITEM_ROLE, True)
-                new_item.setSelected(True)
+                # Qt requires the item be parented to the widget before
+                # selection takes effect — calling setSelected before
+                # addItem silently no-ops.
                 widget.addItem(new_item)
+                new_item.setSelected(True)
                 success = True
 
         return success

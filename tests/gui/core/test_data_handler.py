@@ -14,6 +14,10 @@ Validates that:
 - ``get_widget_value`` filters label placeholders ("(auto-generated)",
   "-") down to None.
 - ``set_widget_value`` round-trips correctly per widget type.
+- ``_set_list_widget_value`` injects unknown URIs as new list items
+  (for test / model URIs whose objects live in sibling TTLs) and
+  selects them — regression for the pre-`b605989` ordering bug where
+  ``setSelected`` ran before ``addItem``.
 - ``reset_widget_value`` returns each widget to its empty / minimum
   state (text empty, spinbox to minimum, combo to index 0, list cleared,
   checkbox unchecked, date to today).
@@ -28,7 +32,7 @@ from __future__ import annotations
 from datetime import date as _date
 
 import pytest
-from PyQt6.QtCore import QDate
+from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QSpinBox, QTextEdit, QWidget,
@@ -279,6 +283,97 @@ class TestSetWidgetValue:
         w = QLineEdit()
         qtbot.addWidget(w)
         assert handler.set_widget_value(w, None) is False
+
+
+# ============================================================================
+# _set_list_widget_value — injected-item fallback
+# ============================================================================
+
+class TestSetListWidgetInjection:
+    """Cover the load-time fallback where a value's referent lives in a
+    sibling TTL (test instances, FEA model bundles) rather than the
+    catalog-populated set.  The item is injected, tagged with
+    ``_INJECTED_ITEM_ROLE``, and must end up selected so the user sees
+    the linked entity on load.  Regression for the pre-`b605989` bug
+    where ``setSelected(True)`` ran before ``addItem`` and silently
+    no-opped — items appeared but were never selected."""
+
+    def test_catalog_uri_selects_existing_item_without_injecting(self, handler, qtbot):
+        w = QListWidget()
+        item = QListWidgetItem("Catalog Entry")
+        item.setData(Qt.ItemDataRole.UserRole, "dyn:KnownURI")
+        w.addItem(item)
+        qtbot.addWidget(w)
+
+        assert handler.set_widget_value(w, "dyn:KnownURI") is True
+        assert item.isSelected()
+        assert w.count() == 1
+        # Catalog match path must not flag the existing item as injected.
+        assert not item.data(handler._INJECTED_ITEM_ROLE)
+
+    def test_unknown_uri_injects_and_selects(self, handler, qtbot):
+        """The pre-fix bug: item was injected but not selected because
+        setSelected ran before addItem.  Now addItem runs first."""
+        w = QListWidget()
+        qtbot.addWidget(w)
+
+        assert handler.set_widget_value(w, "dyn:UnknownTest_001") is True
+        assert w.count() == 1
+
+        injected = w.item(0)
+        assert injected.isSelected()
+        assert injected.data(handler._INJECTED_ITEM_ROLE) is True
+        assert injected.data(Qt.ItemDataRole.UserRole) == "dyn:UnknownTest_001"
+
+    def test_injected_label_strips_prefix(self, handler, qtbot):
+        """Display label is the URI's local-name after the last `#` or `/`."""
+        w = QListWidget()
+        qtbot.addWidget(w)
+
+        handler.set_widget_value(
+            w, "https://dynamat.utep.edu/ontology#FEA_Model_007"
+        )
+        assert w.item(0).text() == "FEA_Model_007"
+
+    def test_list_of_mixed_known_and_unknown(self, handler, qtbot):
+        """Multi-value load: some URIs hit catalog items, others get
+        injected.  All flagged matches must be selected.  Mirrors the
+        production widget which is built in MultiSelection mode by
+        WidgetFactory._create_multi_select_object_widget."""
+        from PyQt6.QtWidgets import QAbstractItemView
+
+        w = QListWidget()
+        w.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+        known = QListWidgetItem("Known")
+        known.setData(Qt.ItemDataRole.UserRole, "dyn:Known")
+        w.addItem(known)
+        qtbot.addWidget(w)
+
+        handler.set_widget_value(w, ["dyn:Known", "dyn:Unknown"])
+
+        assert w.count() == 2
+        assert known.isSelected()
+        injected = w.item(1)
+        assert injected.isSelected()
+        assert injected.data(handler._INJECTED_ITEM_ROLE) is True
+
+    def test_reset_removes_injected_keeps_catalog(self, handler, qtbot):
+        """After load → reset (e.g. user clicks New), injected entries
+        must be physically removed so they don't leak onto the next
+        record; catalog items survive."""
+        w = QListWidget()
+        catalog = QListWidgetItem("Catalog")
+        catalog.setData(Qt.ItemDataRole.UserRole, "dyn:Catalog")
+        w.addItem(catalog)
+        qtbot.addWidget(w)
+
+        handler.set_widget_value(w, ["dyn:Catalog", "dyn:Injected"])
+        assert w.count() == 2
+
+        handler.reset_widget_value(w)
+        assert w.count() == 1
+        assert w.item(0).data(Qt.ItemDataRole.UserRole) == "dyn:Catalog"
+        assert not w.item(0).isSelected()
 
 
 # ============================================================================
