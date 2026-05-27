@@ -433,3 +433,23 @@ class TestConnectTriggerSignal:
         w.setText("typed")
         # textChanged fires synchronously on programmatic setText
         assert len(calls) >= 1
+
+    def test_quantity_value_widget_refires_on_unit_change(self, qtbot):
+        """When the user changes only the unit on a QV trigger field,
+        the calculation should refire so the derived target's unit
+        follows the trigger (e.g. cross-section unit tracks diameter
+        unit via _derive_compositional_target_unit in DependencyManager).
+
+        Regression for 2026-05-26: pre-fix, only ``valueChanged`` and
+        ``uncertaintyChanged`` were wired, so unit-only edits left the
+        cross-section unit stale.
+        """
+        from dynamat.gui.widgets.base.quantity_value_widget import (
+            QuantityValueWidget,
+        )
+        w = QuantityValueWidget()
+        qtbot.addWidget(w)
+        calls = []
+        connect_trigger_signal(w, lambda: calls.append(1))
+        w.unitChanged.emit("unit:CentiM")
+        assert len(calls) >= 1

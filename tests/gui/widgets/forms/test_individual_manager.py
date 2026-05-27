@@ -656,6 +656,88 @@ class TestUriStrategyBar:
         )
         assert out == "dyn:IncidentBar_ExoticAlloy_42_8ft_0375in"
 
+    def test_form_path_resolves_subclass_from_combo(
+        self, widget, _bar_diameter_qv, qtbot,
+    ):
+        """When the URI generator is invoked with parent ``dyn:Bar``
+        (the class-selector entry shows only Bar, not the three
+        subclasses), the {ClassName} URI segment comes from the
+        Class Type combo's selection via _resolve_actual_class_uri.
+        Mirrors the Material -> AluminiumAlloy / SteelAlloy / ...
+        dispatch pattern.
+        """
+        from PyQt6.QtWidgets import QComboBox
+        widget.class_type_combo = QComboBox()
+        qtbot.addWidget(widget.class_type_combo)
+        widget.class_type_combo.addItem("Striker Bar", _DYN + "StrikerBar")
+        widget.class_type_combo.setCurrentIndex(0)
+        out = widget._generate_individual_uri(
+            _DYN + "Bar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+                "dyn:hasOriginalLength": self._length_qv(304.8),
+            },
+        )
+        assert out == "dyn:StrikerBar_SC350_12in_0375in"
+
+    def test_qv_value_in_inches_converted_to_mm(self, widget, qtbot):
+        """The user can pick a non-default unit on the diameter / length
+        spinbox.  The URI generator must normalise to mm before the
+        imperial-segment helpers run — otherwise an inch-input would
+        be treated as mm and produce a wrong URI.
+
+        Regression for 2026-05-26: the first Bar authored via the
+        editor used the inch unit on both spinboxes; URI came out
+        ``dyn:StrikerBar_SC350_0in_0015in`` because the generator
+        treated 0.375 inch as 0.375 mm.  After the fix the URI is
+        composed from the mm-converted values regardless of the unit
+        the user picked.
+        """
+        from PyQt6.QtWidgets import QComboBox
+        widget.class_type_combo = QComboBox()
+        qtbot.addWidget(widget.class_type_combo)
+        widget.class_type_combo.addItem("Striker Bar", _DYN + "StrikerBar")
+        widget.class_type_combo.setCurrentIndex(0)
+        inch_diam = {
+            "pattern": "quantity_value",
+            "value": 0.375,
+            "unit": "http://qudt.org/vocab/unit/IN",
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
+        }
+        inch_length = {
+            "pattern": "quantity_value",
+            "value": 9.0,
+            "unit": "http://qudt.org/vocab/unit/IN",
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
+        }
+        out = widget._generate_individual_uri(
+            _DYN + "Bar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": inch_diam,
+                "dyn:hasOriginalLength": inch_length,
+            },
+        )
+        assert out == "dyn:StrikerBar_SC350_9in_0375in"
+
+    def test_form_path_falls_through_when_combo_not_set(
+        self, widget, _bar_diameter_qv,
+    ):
+        """Parent ``dyn:Bar`` without a class-type combo means the URI
+        composer cannot pick a subclass; should fall through to label
+        / fallback strategies rather than emit ``dyn:Bar_...``."""
+        out = widget._generate_individual_uri(
+            _DYN + "Bar",
+            {
+                "dyn:hasMaterial": _DYN + "C350_Maraging",
+                "dyn:hasOriginalDiameter": _bar_diameter_qv,
+                "dyn:hasOriginalLength": self._length_qv(2438.4),
+            },
+        )
+        # Composed bar form NOT produced.
+        assert "_8ft_0375in" not in out
+
 
 # ============================================================================
 # _generate_individual_uri — strategy 3: rdfs:label

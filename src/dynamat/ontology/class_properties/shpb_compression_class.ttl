@@ -364,33 +364,35 @@ dyn:hasSegmentThreshRatio rdf:type owl:DatatypeProperty ,
 #################################################################
 
 ###  https://dynamat.utep.edu/ontology#Bar
+# The class-selector entry for SHPB bars.  Concrete subclasses
+# (IncidentBar, StrikerBar, TransmissionBar) surface in the Class
+# Type combo on the form via the same subclass-dispatch path used by
+# dyn:Material -> AluminiumAlloy/SteelAlloy/Composite/...
 dyn:Bar rdf:type owl:Class ;
         rdfs:label "Bar"@en ;
-        rdfs:comment "Base class for all SHPB bars"@en .
+        rdfs:comment "Base class for all SHPB bars"@en ;
+        gui:allowsUserCreation true .
 
 
 ###  https://dynamat.utep.edu/ontology#StrikerBar
 dyn:StrikerBar rdf:type owl:Class ;
                rdfs:subClassOf dyn:Bar ;
                rdfs:label "Striker Bar"@en ;
-               rdfs:comment "Striker bar that impacts the incident bar to generate the stress pulse"@en ;
-               gui:allowsUserCreation true .
+               rdfs:comment "Striker bar that impacts the incident bar to generate the stress pulse"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#IncidentBar
 dyn:IncidentBar rdf:type owl:Class ;
                 rdfs:subClassOf dyn:Bar ;
                 rdfs:label "Incident Bar"@en ;
-                rdfs:comment "Incident (input) bar that transmits the stress pulse to the specimen"@en ;
-                gui:allowsUserCreation true .
+                rdfs:comment "Incident (input) bar that transmits the stress pulse to the specimen"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#TransmissionBar
 dyn:TransmissionBar rdf:type owl:Class ;
                     rdfs:subClassOf dyn:Bar ;
                     rdfs:label "Transmission Bar"@en ;
-                    rdfs:comment "Transmission (output) bar that receives the stress pulse through the specimen"@en ;
-                    gui:allowsUserCreation true .
+                    rdfs:comment "Transmission (output) bar that receives the stress pulse through the specimen"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#MomentumTrap

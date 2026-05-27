@@ -965,6 +965,61 @@ class IndividualManagerWidget(QWidget):
         else:
             return class_uri
 
+    def _qv_value_in_unit(self, entry: Any, to_unit_uri: str) -> float | None:
+        """Return the numeric value from a QV dict converted to *to_unit_uri*.
+
+        Used by the URI generators that compose imperial / metric segments
+        from form-data dicts.  The form widget's ``value`` field is in
+        whatever unit the user picked on the unit combo (could be inches,
+        mm, cm, ...).  Without converting first, a user who selects
+        inches and types ``0.375`` would have the URI generator treat
+        ``0.375`` as if it were millimetres — emitting nonsense URIs
+        like ``dyn:StrikerBar_SC350_0in_0015in`` for what should be a
+        9.525 mm diameter.
+
+        Parameters
+        ----------
+        entry : Any
+            A QV dict (``{'value': float, 'unit': str, ...}``) or a bare
+            scalar.  Bare scalars are returned unchanged (no unit
+            information available; programmatic callers / tests pass
+            them already in the target unit).
+        to_unit_uri : str
+            Target unit URI (e.g. ``unit:MilliM`` full form).
+
+        Returns
+        -------
+        float or None
+            Converted value, or ``None`` when the entry is missing /
+            non-numeric / has an unknown unit.
+        """
+        if isinstance(entry, dict):
+            raw = entry.get("value")
+            if raw is None:
+                return None
+            try:
+                raw = float(raw)
+            except (TypeError, ValueError):
+                return None
+            source_unit = entry.get("unit", "")
+            if not source_unit or source_unit == to_unit_uri:
+                return raw
+            try:
+                from dynamat.ontology.qudt import QUDTConverter
+                converter = QUDTConverter(self.ontology_manager.qudt_manager)
+                return converter.convert(raw, source_unit, to_unit_uri)
+            except Exception:
+                self.logger.warning(
+                    "Unit conversion failed for URI generator: "
+                    f"{raw} {source_unit} -> {to_unit_uri}; "
+                    "falling back to raw value"
+                )
+                return raw
+        try:
+            return float(entry) if entry is not None else None
+        except (TypeError, ValueError):
+            return None
+
     def _material_code_for_uri(self, material_uri: str) -> str | None:
         """Look up ``dyn:hasMaterialCode`` for a Material individual.
 
@@ -1450,32 +1505,23 @@ class IndividualManagerWidget(QWidget):
             # Compose URI from material code + integer mm diameter + integer
             # um thickness so the user-facing convention stays clean:
             # dyn:PulseShaper_CU101_3mm_381um.  Reads hasMaterial ->
-            # hasMaterialCode, hasOriginalDiameter (mm), hasThickness (mm).
+            # hasMaterialCode, hasOriginalDiameter (-> mm), hasThickness
+            # (-> mm).  Values are normalised to mm via
+            # :meth:`_qv_value_in_unit` so the URI is unit-stable even
+            # when the user picks a non-default unit on the spinbox.
             # Falls through to Strategy 3 (rdfs:label) if any field is
             # missing, the material lookup fails, or value coercion fails.
             DYN = "https://dynamat.utep.edu/ontology#"
+            MM = "http://qudt.org/vocab/unit/MilliM"
 
             def _kv(local: str):
                 return form_data.get(
                     f"dyn:{local}", form_data.get(f"{DYN}{local}")
                 )
 
-            def _qv_value(entry) -> float | None:
-                """Extract the numeric value from a QV dict or a bare scalar."""
-                if isinstance(entry, dict):
-                    v = entry.get("value")
-                    try:
-                        return float(v) if v is not None else None
-                    except (TypeError, ValueError):
-                        return None
-                try:
-                    return float(entry) if entry is not None else None
-                except (TypeError, ValueError):
-                    return None
-
             mat = _kv("hasMaterial")
-            diam = _qv_value(_kv("hasOriginalDiameter"))
-            thick = _qv_value(_kv("hasThickness"))
+            diam = self._qv_value_in_unit(_kv("hasOriginalDiameter"), MM)
+            thick = self._qv_value_in_unit(_kv("hasThickness"), MM)
 
             if mat and diam is not None and thick is not None:
                 mat_code = self._material_code_for_uri(str(mat))
@@ -1491,34 +1537,33 @@ class IndividualManagerWidget(QWidget):
                             f"{mat_code}_{diam_mm}mm_{thick_um}um"
                         )
 
-        elif class_name in ("IncidentBar", "StrikerBar", "TransmissionBar"):
+        elif class_name in ("Bar", "IncidentBar", "StrikerBar", "TransmissionBar"):
             # Compose URI from material code + imperial length + imperial
             # diameter so new bar individuals match the lab's existing
             # cataloguing convention (dyn:IncidentBar_SC350_8ft_0375in).
             # Length: integer-feet when divisible by 12, else integer-
             # inches (8ft, 12in, 18in, 6ft).  Diameter: 4-digit
             # zero-padded thousandths-of-inch ("0375in" for 0.375").
+            #
+            # Subclass dispatch: the class selector shows only dyn:Bar;
+            # the user picks the concrete subclass via the Class Type
+            # combo (same pattern as Material -> AluminiumAlloy/...).
+            # When invoked with the parent ``"Bar"`` we resolve the
+            # combo selection via _resolve_actual_class_uri to pick
+            # the {ClassName} segment of the URI.  When invoked
+            # directly with a subclass name (test path, programmatic
+            # callers) we use it as-is.
+            #
             # Reads hasMaterial -> hasMaterialCode, hasOriginalDiameter
             # (mm), hasOriginalLength (mm).  Falls through to label
             # strategies if any field is missing or value coercion fails.
             DYN = "https://dynamat.utep.edu/ontology#"
+            MM = "http://qudt.org/vocab/unit/MilliM"
 
             def _kv(local: str):
                 return form_data.get(
                     f"dyn:{local}", form_data.get(f"{DYN}{local}")
                 )
-
-            def _qv_value(entry) -> float | None:
-                if isinstance(entry, dict):
-                    v = entry.get("value")
-                    try:
-                        return float(v) if v is not None else None
-                    except (TypeError, ValueError):
-                        return None
-                try:
-                    return float(entry) if entry is not None else None
-                except (TypeError, ValueError):
-                    return None
 
             def _length_to_imperial(mm: float) -> str:
                 """Render a length in mm as the lab's imperial segment.
@@ -1548,11 +1593,25 @@ class IndividualManagerWidget(QWidget):
                 thousandths = int(round(inches * 1000))
                 return f"{thousandths:04d}in"
 
-            mat = _kv("hasMaterial")
-            diam = _qv_value(_kv("hasOriginalDiameter"))
-            length = _qv_value(_kv("hasOriginalLength"))
+            # Resolve subclass when invoked with the parent dyn:Bar.
+            if class_name == "Bar":
+                resolved_uri = self._resolve_actual_class_uri()
+                resolved = (
+                    self._get_class_name(resolved_uri) if resolved_uri else None
+                )
+                uri_class_name = (
+                    resolved
+                    if resolved in ("IncidentBar", "StrikerBar", "TransmissionBar")
+                    else None
+                )
+            else:
+                uri_class_name = class_name
 
-            if mat and diam is not None and length is not None:
+            mat = _kv("hasMaterial")
+            diam = self._qv_value_in_unit(_kv("hasOriginalDiameter"), MM)
+            length = self._qv_value_in_unit(_kv("hasOriginalLength"), MM)
+
+            if uri_class_name and mat and diam is not None and length is not None:
                 mat_code = self._material_code_for_uri(str(mat))
                 if mat_code:
                     try:
@@ -1562,7 +1621,7 @@ class IndividualManagerWidget(QWidget):
                         length_seg = diam_seg = None
                     if length_seg and diam_seg:
                         return (
-                            f"dyn:{class_name}_"
+                            f"dyn:{uri_class_name}_"
                             f"{mat_code}_{length_seg}_{diam_seg}"
                         )
 

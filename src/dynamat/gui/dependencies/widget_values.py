@@ -313,9 +313,14 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> boo
 
     Each widget type has its own "value changed" notification:
     ``QComboBox.currentTextChanged``, ``QSpinBox.valueChanged``, etc.
-    For :class:`QuantityValueWidget` both ``valueChanged`` and
-    ``uncertaintyChanged`` are connected so uncertainty propagation
-    re-fires when the user adjusts the uncertainty alone.
+    For :class:`QuantityValueWidget` three signals are connected:
+    ``valueChanged``, ``uncertaintyChanged``, and ``unitChanged``.
+    The third lets calculations re-fire when the user changes only
+    the unit on a trigger field, so derived targets (e.g. the
+    cross-section computed from diameter) follow the trigger's unit
+    instead of stranding the user with a stale unit on the read-only
+    output.  Without this the ``_derive_compositional_target_unit``
+    path in DependencyManager would only run on value changes.
 
     Parameters
     ----------
@@ -338,6 +343,7 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> boo
     elif isinstance(widget, QuantityValueWidget):
         widget.valueChanged.connect(lambda *_: callback())
         widget.uncertaintyChanged.connect(lambda *_: callback())
+        widget.unitChanged.connect(lambda *_: callback())
     elif isinstance(widget, QLineEdit):
         widget.textChanged.connect(lambda *_: callback())
     elif isinstance(widget, QCheckBox):
