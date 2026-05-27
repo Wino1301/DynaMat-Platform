@@ -19,17 +19,20 @@ classifiers = [
 ]
 dependencies = [
     "PyQt6>=6.7.0",
+    "PyQt6-WebEngine>=6.7.0",      # PlotlyPlotWidget host
     "rdflib>=7.0.0",
+    "pyshacl>=0.23.0",
     "numpy>=2.0.0",
     "scipy>=1.15.0",
+    "pandas>=2.0.0",
     "matplotlib>=3.10.0",
     "plotly>=6.0.0",
     "platformdirs>=4.0.0",
     "pydantic>=2.0.0",
-    "pandas>=2.0.0",
     "pyyaml>=6.0.0",
-    "pyshacl>=0.23.0", # Added for SHACL validation
-    "PyQt6-WebEngine>=6.7.0", # Added for PlotlyPlotWidget
+    "torch>=2.5.0",                # JC-PINN training + forward solver
+    "scikit-image>=0.24.0",        # lattice marching_cubes (STL export)
+    "trimesh>=4.0.0",              # lattice mesh decimation + STL I/O
 ]
 
 [project.optional-dependencies]

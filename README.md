@@ -25,7 +25,24 @@ For the ontology curation workflow, see `.claude/agents/ontology-semantic-valida
 
 ## Installation
 
-Requires Python 3.11+ and a working PyQt6 install (with a system-level Qt 6 if your platform doesn't ship one).
+Requires Python 3.11+ and a working PyQt6 install (with a system-level Qt 6 if your platform doesn't ship one). Pick one of the two paths below.
+
+### Option A — conda (recommended for GPU / PyTorch users)
+
+`environment.yml` provisions Python 3.11, the Qt 6 + PyQt6 stack, PyTorch + CUDA 12.1 (Linux/Windows), and the heavy numeric stack in one shot. macOS gets CPU PyTorch automatically.
+
+```bash
+git clone https://github.com/utep-research/DynaMat-Platform.git
+cd DynaMat-Platform
+
+conda env create -f environment.yml          # creates `pinn311`
+conda activate pinn311
+pip install -e .                             # registers the `dynamat` console script
+```
+
+To refresh an existing env after a pull: `conda env update -f environment.yml --prune`.
+
+### Option B — pip / venv (lighter, CPU-only PyTorch)
 
 ```bash
 git clone https://github.com/utep-research/DynaMat-Platform.git
@@ -38,7 +55,21 @@ python -m venv .venv
 pip install -e .
 ```
 
-The first import will populate the QUDT unit cache (~10 MB) under the platform-appropriate per-user data directory; subsequent loads are instant.
+`pip install -e .` reads `pyproject.toml` and pulls the full runtime stack (PyQt6 + WebEngine, rdflib + pyshacl, NumPy / SciPy / pandas, matplotlib + plotly, PyTorch, scikit-image, trimesh). A flat dep list mirroring this lives in `requirements.txt` for callers that prefer it.
+
+For CUDA-enabled PyTorch under venv: `pip install torch --index-url https://download.pytorch.org/whl/cu121` before `pip install -e .`.
+
+### First-run note
+
+The first ontology load will populate the QUDT unit cache (~10 MB) under the platform-appropriate per-user data directory; subsequent loads are instant.
+
+### Verify
+
+```bash
+dynamat --info        # Python / PyQt / paths
+dynamat --validate    # confirm the ontology loads + dyn:Specimen form resolves
+dynamat               # launch the GUI
+```
 
 ## Quick Start
 
@@ -115,6 +146,7 @@ Every Python subpackage under `src/dynamat/` carries its own `README.md` written
 | Internal developer | `CLAUDE.md` |
 | Per-module API | `src/dynamat/<module>/README.md` |
 | Docstring + README standard | `docs/DOCUMENTATION_STANDARDS.md` |
+| JC-PINN concepts (architecture, losses, curriculum) | `docs/JC_PINN_WORKFLOW.md` |
 | Ontology curation workflow | `.claude/agents/ontology-semantic-validator.md` |
 | Tutorial notebooks | `guides/` |
 | Knowledge-graph build | `tools/kg/README.md` |
