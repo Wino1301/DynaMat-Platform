@@ -299,11 +299,21 @@ class _VoxelPreviewPanel(QWidget):
                 spine.set_visible(False)
             plot.canvas.draw_idle()
 
-    def update_from_npz(self, npz_path: Path) -> None:
+    def update_from_npz(
+        self,
+        npz_path: Path,
+        *,
+        extra_summary_lines: list[str] | None = None,
+    ) -> None:
         """Load *npz_path* and render both tabs' figures.
 
         Silently bails (with a status update) when matplotlib is
         unavailable or the file does not exist.
+
+        ``extra_summary_lines`` are appended to the Summary tab below
+        the standard VoxelResult stats — used by the FEA Run-preview
+        path to surface MeshStats (element/node counts) and porosity
+        targets when the GenerationResult carries them.
         """
         if (not _MATPLOTLIB_AVAILABLE
                 or self.cross_plot is None or self.longitudinal_plot is None):
@@ -331,7 +341,7 @@ class _VoxelPreviewPanel(QWidget):
         self._render_longitudinal(phases, ny)
         self.cross_plot.canvas.draw_idle()
         self.longitudinal_plot.canvas.draw_idle()
-        self._update_summary(result, npz_path)
+        self._update_summary(result, npz_path, extra_lines=extra_summary_lines)
 
         if self.placeholder is not None:
             total = phases.size
@@ -357,8 +367,19 @@ class _VoxelPreviewPanel(QWidget):
         if self.ttl_edit is not None:
             self.ttl_edit.setPlainText(ttl_text)
 
-    def _update_summary(self, voxel_result, npz_path: Path) -> None:
-        """Populate the Summary tab from a loaded :class:`VoxelResult`."""
+    def _update_summary(
+        self,
+        voxel_result,
+        npz_path: Path,
+        *,
+        extra_lines: list[str] | None = None,
+    ) -> None:
+        """Populate the Summary tab from a loaded :class:`VoxelResult`.
+
+        ``extra_lines`` are appended verbatim below the standard
+        voxel-stats block — typically MeshStats + porosity targets
+        from the calling widget.  Empty / None → no extras.
+        """
         if self.summary_edit is None:
             return
         phases = voxel_result.phases
@@ -385,6 +406,9 @@ class _VoxelPreviewPanel(QWidget):
             "",
             f"Source: {Path(npz_path).name}",
         ]
+        if extra_lines:
+            lines.append("")
+            lines.extend(extra_lines)
         self.summary_edit.setPlainText("\n".join(lines))
 
     def _render_cross_section(self, phases, nz: int, title: str) -> None:
@@ -1260,8 +1284,23 @@ class _ManufacturingSubForm(QWidget):
         self._pending_run = payload
         npz_entries = payload.export_paths.get("npz") or []
         if self.preview_panel is not None and npz_entries:
+            # Surface MeshStats + any specimen transform on the Summary
+            # tab.  Manufacturing instances don't carry porosity_config
+            # (porosity is FEA-only), so the porosity block stays empty.
+            from ...parsers.lattice_writer_helpers import (
+                format_run_summary_lines,
+            )
+            kfile_stats = (payload.export_stats.get("kfile") or [None])[0]
+            extras = format_run_summary_lines(
+                porosity_config=None,
+                mesh_stats=kfile_stats,
+                specimen_transform=getattr(payload, "specimen_transform", None),
+            )
             try:
-                self.preview_panel.update_from_npz(Path(str(npz_entries[0])))
+                self.preview_panel.update_from_npz(
+                    Path(str(npz_entries[0])),
+                    extra_summary_lines=extras,
+                )
             except Exception as exc:
                 logger.warning("Preview render failed: %s", exc, exc_info=True)
 

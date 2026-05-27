@@ -919,6 +919,94 @@ class ModelGenFile:
     mesh_stats: "MeshStats | None" = None
 
 
+def format_run_summary_lines(
+    *,
+    porosity_config=None,
+    mesh_stats: "MeshStats | None" = None,
+    specimen_transform: dict | None = None,
+) -> list[str]:
+    """Build extra-summary text lines for the preview Summary tab.
+
+    Surfaces user-relevant context from a staged GenerationResult that
+    the raw VoxelResult stats don't carry: porosity targets the user
+    asked for, the realised k-file element + node count (when k-file
+    was in the run), and any specimen transform applied.
+
+    Empty sections are skipped — a fresh fully-aligned monolithic run
+    with no porosity returns ``[]``, keeping the summary uncluttered.
+
+    Parameters
+    ----------
+    porosity_config
+        :class:`PorosityConfig` / :class:`MonolithicPorosityConfig`
+        (FEA runs).  ``None`` for manufacturing or when porosity is
+        disabled on this run.
+    mesh_stats
+        :class:`MeshStats` from the k-file exporter, when k-file was
+        in the run's output formats.
+    specimen_transform
+        ``{"translation_mm": (x, y, z), "rotation_deg": (x, y, z)}``
+        — only non-identity entries surface.
+
+    Returns
+    -------
+    list[str]
+        Pre-formatted lines; the preview panel writes them verbatim.
+    """
+    lines: list[str] = []
+
+    if mesh_stats is not None:
+        lines.append("K-file mesh (realised):")
+        if mesh_stats.element_count is not None:
+            lines.append(f"  Elements: {mesh_stats.element_count:,}")
+        if mesh_stats.node_count is not None:
+            lines.append(f"  Nodes:    {mesh_stats.node_count:,}")
+        if mesh_stats.mean_element_size_mm is not None:
+            lines.append(
+                f"  Mean element size: {mesh_stats.mean_element_size_mm:.4f} mm"
+            )
+        if mesh_stats.element_type_uri:
+            etype = mesh_stats.element_type_uri.split(":")[-1].split("#")[-1]
+            lines.append(f"  Element type: {etype}")
+
+    if porosity_config is not None:
+        porosity_lines: list[str] = []
+        for attr, label in [
+            ("interface_fraction", "Interface void target"),
+            ("bulk_fraction_phase1", "Phase 1 bulk void target"),
+            ("bulk_fraction_phase2", "Phase 2 bulk void target"),
+            ("bulk_fraction", "Bulk void target"),  # monolithic
+        ]:
+            val = getattr(porosity_config, attr, None)
+            if val is not None and val > 0:
+                porosity_lines.append(f"  {label}: {val:.2%}")
+        if porosity_lines:
+            if lines:
+                lines.append("")
+            lines.append("Porosity targets:")
+            lines.extend(porosity_lines)
+
+    if specimen_transform:
+        tx = specimen_transform.get("translation_mm", (0.0, 0.0, 0.0))
+        rx = specimen_transform.get("rotation_deg", (0.0, 0.0, 0.0))
+        if any(v for v in tx) or any(v for v in rx):
+            if lines:
+                lines.append("")
+            lines.append("Specimen transform:")
+            if any(v for v in tx):
+                lines.append(
+                    f"  Translation (mm): "
+                    f"X={tx[0]:.3f}  Y={tx[1]:.3f}  Z={tx[2]:.3f}"
+                )
+            if any(v for v in rx):
+                lines.append(
+                    f"  Rotation (°):    "
+                    f"X={rx[0]:.2f}  Y={rx[1]:.2f}  Z={rx[2]:.2f}"
+                )
+
+    return lines
+
+
 def build_model_gen_files(
     export_paths: dict[str, list[Path]],
     *,
