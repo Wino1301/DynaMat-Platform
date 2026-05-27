@@ -118,6 +118,13 @@ class CalculationEngine:
             'pulse_speed': self._calc_pulse_speed,
             'pulse_strain_amplitude': self._calc_pulse_strain_amplitude,
             'pulse_stress_amplitude': self._calc_pulse_stress_amplitude,
+
+            # FEA-mesh bbox-upper-bound estimates (SI lengths in metres
+            # → dimensionless integer counts).  Pre-run sanity checks
+            # for the k-file output path; the realised counts land on
+            # each saved bundle's dyn:FEAMeshDescriptor post-Run.
+            'estimate_kfile_element_count': self._calc_estimate_kfile_element_count,
+            'estimate_kfile_node_count': self._calc_estimate_kfile_node_count,
         }
 
         # Uncertainty propagation rules (function_name -> propagation method)
@@ -401,3 +408,57 @@ class CalculationEngine:
             bar_density=bar_density,
             striker_velocity=striker_velocity,
         ).pulse_stress_amplitude
+
+    # ------------------------------------------------------------------
+    # FEA-mesh bbox-upper-bound estimates
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _bbox_voxel_dims(**kwargs) -> tuple[int, int, int] | None:
+        """Resolve (nx, ny, nz) voxel-count per axis from the kwargs.
+
+        Reads SizeX/Y/Z + VoxelSize via fuzzy kwarg matching (all in
+        SI metres after the dependency-manager pre-resolution), then
+        rounds each to a positive int.  Returns ``None`` when any
+        input is missing or non-positive — the calc engine logs and
+        skips on ``None`` return.
+        """
+        size_x = _extract_kwarg(kwargs, 'SizeX')
+        size_y = _extract_kwarg(kwargs, 'SizeY')
+        size_z = _extract_kwarg(kwargs, 'SizeZ')
+        voxel = _extract_kwarg(kwargs, 'VoxelSize')
+        if not all(v and v > 0 for v in (size_x, size_y, size_z, voxel)):
+            return None
+        # Round up so the estimate is a true upper bound on the count
+        # the writer would emit.
+        nx = math.ceil(size_x / voxel)
+        ny = math.ceil(size_y / voxel)
+        nz = math.ceil(size_z / voxel)
+        return nx, ny, nz
+
+    def _calc_estimate_kfile_element_count(self, **kwargs) -> float | None:
+        """Bbox upper bound on k-file element count = ``nx * ny * nz``.
+
+        One hex element per non-void voxel; a fully filled bbox is the
+        upper bound on the realised count.  For a lattice topology the
+        actual is typically 30-50% of this (strut) or ~50% (TPMS).
+        """
+        dims = self._bbox_voxel_dims(**kwargs)
+        if dims is None:
+            return None
+        nx, ny, nz = dims
+        return float(nx * ny * nz)
+
+    def _calc_estimate_kfile_node_count(self, **kwargs) -> float | None:
+        """Bbox upper bound on k-file node count = ``(nx+1)*(ny+1)*(nz+1)``.
+
+        For a conforming hex mesh of a fully filled bbox, the corner
+        lattice has one more node than elements along each axis.  Real
+        meshes with voids have fewer nodes; this is a strict upper
+        bound.
+        """
+        dims = self._bbox_voxel_dims(**kwargs)
+        if dims is None:
+            return None
+        nx, ny, nz = dims
+        return float((nx + 1) * (ny + 1) * (nz + 1))

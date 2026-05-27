@@ -51,6 +51,8 @@ class TestRegistry:
             "pulse_speed",
             "pulse_strain_amplitude",
             "pulse_stress_amplitude",
+            "estimate_kfile_element_count",
+            "estimate_kfile_node_count",
         }
 
 
@@ -285,3 +287,72 @@ class TestCalculateWithUncertainty:
         )
         assert result is None
         assert abs_unc is None
+
+
+# ============================================================================
+# K-file mesh-size estimates (bbox upper bounds)
+# ============================================================================
+
+
+class TestEstimateKFileMesh:
+    """Bbox upper bound on element + node count for the k-file output.
+
+    Inputs are SI lengths in metres (the dependency-manager pre-resolves
+    QV widget values into SI before dispatch).  Outputs are
+    dimensionless integer counts wrapped in floats (the calc-engine
+    contract).
+    """
+
+    def _kwargs(self, size_mm: float, voxel_mm: float) -> dict[str, float]:
+        m_per_mm = 1e-3
+        return {
+            "hasModelSizeX": size_mm * m_per_mm,
+            "hasModelSizeY": size_mm * m_per_mm,
+            "hasModelSizeZ": size_mm * m_per_mm,
+            "hasVoxelSize": voxel_mm * m_per_mm,
+        }
+
+    def test_element_count_5mm_at_0p05_pitch(self, engine):
+        """5³ mm cube at 0.05 mm pitch → 100³ = 1,000,000 elements."""
+        result = engine.calculate(
+            "estimate_kfile_element_count", **self._kwargs(5.0, 0.05),
+        )
+        assert result == 100 * 100 * 100
+
+    def test_node_count_5mm_at_0p05_pitch(self, engine):
+        """5³ mm cube at 0.05 mm pitch → 101³ = 1,030,301 nodes."""
+        result = engine.calculate(
+            "estimate_kfile_node_count", **self._kwargs(5.0, 0.05),
+        )
+        assert result == 101 * 101 * 101
+
+    def test_rounds_up_on_non_integer_division(self, engine):
+        """6.34 mm at 0.05 mm pitch → 127 voxels (ceil(126.8)), per axis."""
+        result = engine.calculate(
+            "estimate_kfile_element_count", **self._kwargs(6.34, 0.05),
+        )
+        assert result == 127 * 127 * 127
+
+    def test_returns_none_on_missing_input(self, engine):
+        """Missing voxel size → calc returns None (no partial estimate)."""
+        kwargs = self._kwargs(5.0, 0.05)
+        del kwargs["hasVoxelSize"]
+        result = engine.calculate("estimate_kfile_element_count", **kwargs)
+        assert result is None
+
+    def test_returns_none_on_zero_voxel(self, engine):
+        """Zero / negative voxel size → calc returns None."""
+        kwargs = self._kwargs(5.0, 0.0)
+        result = engine.calculate("estimate_kfile_element_count", **kwargs)
+        assert result is None
+
+    def test_estimate_is_upper_bound_on_realised_count(self, engine):
+        """For a 5³ mm cube at 0.05 mm pitch, the realised k-file
+        count on a gyroid (~50% relative density) is ~500k elements;
+        the bbox estimate is 1,000,000 — must always be >=.
+        """
+        est = engine.calculate(
+            "estimate_kfile_element_count", **self._kwargs(5.0, 0.05),
+        )
+        realised_typical = 500_000  # gyroid ~50% density
+        assert est >= realised_typical

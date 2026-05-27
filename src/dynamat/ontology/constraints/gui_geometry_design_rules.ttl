@@ -267,3 +267,54 @@ gui:instance_c010 a gui:Constraint ;
     gui:showFields () ;
     gui:hideFields (dyn:hasMeshStepSize dyn:hasMeshSimplify) ;
     gui:priority 31 .
+
+#================================================================
+# 7.0 SpecimenModel — K-file mesh estimates (bbox upper bound)
+#     Pre-run sanity check on element + node count when the user
+#     plans to emit a k-file.  Two separate constraints (one per
+#     estimate field) because each calculation has its own
+#     calculation_target.  Both share the show/hide visibility
+#     pattern of c009/c010 (mirror for KFileFormat membership).
+#================================================================
+
+gui:instance_c013 a gui:Constraint ;
+    rdfs:label "K-file output selected: show + estimate element count" ;
+    rdfs:comment "When dyn:KFileFormat is in hasOutputFormat, show the read-only Estimated Element Count field and populate it via the estimate_kfile_element_count calc (bbox upper bound = nx*ny*nz, inputs SizeX/Y/Z + VoxelSize)." ;
+    dc:created "2026-05-26"^^xsd:date ;
+    gui:forClass dyn:SpecimenModel ;
+    gui:triggers (dyn:hasOutputFormat dyn:hasModelSizeX dyn:hasModelSizeY dyn:hasModelSizeZ dyn:hasVoxelSize) ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue (dyn:KFileFormat gui:anyValue gui:anyValue gui:anyValue gui:anyValue) ;
+    gui:showFields (dyn:hasEstimatedElementCount) ;
+    gui:hideFields () ;
+    gui:calculationFunction "estimate_kfile_element_count" ;
+    gui:calculationTarget dyn:hasEstimatedElementCount ;
+    gui:calculationInputs (dyn:hasModelSizeX dyn:hasModelSizeY dyn:hasModelSizeZ dyn:hasVoxelSize) ;
+    gui:priority 40 .
+
+gui:instance_c014 a gui:Constraint ;
+    rdfs:label "K-file output selected: show + estimate node count" ;
+    rdfs:comment "Companion to instance_c013 — shows + populates the Estimated Node Count field via estimate_kfile_node_count ((nx+1)*(ny+1)*(nz+1) for a conforming hex mesh of a fully-filled bbox)." ;
+    dc:created "2026-05-26"^^xsd:date ;
+    gui:forClass dyn:SpecimenModel ;
+    gui:triggers (dyn:hasOutputFormat dyn:hasModelSizeX dyn:hasModelSizeY dyn:hasModelSizeZ dyn:hasVoxelSize) ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue (dyn:KFileFormat gui:anyValue gui:anyValue gui:anyValue gui:anyValue) ;
+    gui:showFields (dyn:hasEstimatedNodeCount) ;
+    gui:hideFields () ;
+    gui:calculationFunction "estimate_kfile_node_count" ;
+    gui:calculationTarget dyn:hasEstimatedNodeCount ;
+    gui:calculationInputs (dyn:hasModelSizeX dyn:hasModelSizeY dyn:hasModelSizeZ dyn:hasVoxelSize) ;
+    gui:priority 41 .
+
+gui:instance_c015 a gui:Constraint ;
+    rdfs:label "K-file output not selected: hide mesh estimates" ;
+    rdfs:comment "When dyn:KFileFormat is absent from hasOutputFormat, hide the read-only estimate fields — they're meaningless without a k-file export.  Mirrors the c010 pattern (fires on the other format individuals)." ;
+    dc:created "2026-05-26"^^xsd:date ;
+    gui:forClass dyn:SpecimenModel ;
+    gui:triggers dyn:hasOutputFormat ;
+    gui:triggerLogic gui:ANY ;
+    gui:whenValue (dyn:STLFormat dyn:OBJFormat dyn:NPZFormat) ;
+    gui:showFields () ;
+    gui:hideFields (dyn:hasEstimatedElementCount dyn:hasEstimatedNodeCount) ;
+    gui:priority 42 .
