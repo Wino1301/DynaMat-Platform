@@ -1206,6 +1206,7 @@ class _FEASubForm(QWidget):
 
         export = self._build_export_config(form_data)
         operator_uri = self._current_user_uri()
+        specimen_transform = self._build_specimen_transform(form_data)
         kwargs = {
             "specimen_uri": self._specimen_uri,
             "specimen_id": self._specimen_id,
@@ -1218,6 +1219,7 @@ class _FEASubForm(QWidget):
             "wasinformedby_batch_uri": (
                 self._resolved_chain.batch_uri if self._resolved_chain else None
             ),
+            "specimen_transform": specimen_transform,
         }
         return target, kwargs
 
@@ -1230,6 +1232,32 @@ class _FEASubForm(QWidget):
         except Exception as exc:
             logger.warning("Form read failed: %s", exc)
             return {}
+
+    def _build_specimen_transform(
+        self, form_data: dict[str, Any],
+    ) -> dict[str, tuple[float, float, float]]:
+        """Extract the per-specimen lattice transform (mm + deg) from form data.
+
+        Returns the canonical shape consumed by
+        :class:`GenerationResult.specimen_transform` — ``translation_mm``
+        and ``rotation_deg`` triples, each defaulting to ``(0.0, 0.0, 0.0)``
+        when the corresponding form fields aren't set.  The widget
+        composes the translation into ``LatticeConfig.origin_offset_frac``
+        upstream of the writer call; this helper is the raw-value
+        carrier used for TTL round-trip + edit-existing replay.
+        """
+        translation = tuple(
+            self._qv_value(form_data, f"hasSpecimenTranslation{axis}") or 0.0
+            for axis in ("X", "Y", "Z")
+        )
+        rotation = tuple(
+            self._scalar_value(form_data, f"hasSpecimenRotation{axis}", float) or 0.0
+            for axis in ("X", "Y", "Z")
+        )
+        return {
+            "translation_mm": translation,
+            "rotation_deg": rotation,
+        }
 
     def _build_lattice_config(
         self,
@@ -1250,6 +1278,32 @@ class _FEASubForm(QWidget):
         interface_depth = self._qv_value(form_data, "hasInterfaceShellDepth")
         if interface_depth is not None:
             config_kwargs["interface_depth_mm"] = interface_depth
+
+        # Specimen-transform composition.  Per-specimen translation
+        # (mm) is converted to a cell-fractional offset
+        # (translation_mm / cell_length_mm) mod 1 and summed with the
+        # design's hasOriginOffsetFracX/Y/Z so the as-machined
+        # surface phase matches what was cut from the stock.  Defaults
+        # to identity (0,0,0) when no specimen transform is set.
+        # Rotation is recorded in TTL (round-trips through the
+        # writer + reader) but not yet composed into the pipeline.
+        cell_lengths = config_kwargs.get("cell_lengths_mm")
+        if cell_lengths is not None:
+            spec_tx_mm = (
+                self._qv_value(form_data, "hasSpecimenTranslationX") or 0.0,
+                self._qv_value(form_data, "hasSpecimenTranslationY") or 0.0,
+                self._qv_value(form_data, "hasSpecimenTranslationZ") or 0.0,
+            )
+            if any(v != 0.0 for v in spec_tx_mm):
+                design_offset = config_kwargs.get(
+                    "origin_offset_frac", (0.0, 0.0, 0.0),
+                )
+                composed = tuple(
+                    ((d + (tx / cell)) % 1.0) if cell else d
+                    for d, tx, cell in zip(design_offset, spec_tx_mm, cell_lengths)
+                )
+                config_kwargs["origin_offset_frac"] = composed
+
         # Geometry comes from the specimen — writer overrides at run-time.
         config_kwargs.setdefault("specimen_size_mm", (1.0, 1.0, 1.0))
         config_kwargs.setdefault("specimen_shape", "block")
@@ -1427,8 +1481,24 @@ class _FEASubForm(QWidget):
         if self.preview_panel is not None:
             npz_paths = result.export_paths.get("npz") or []
             if npz_paths:
+                # Build extra-summary lines from the GenerationResult —
+                # MeshStats (when k-file ran), porosity targets, and
+                # any non-identity specimen transform.  Empty list is
+                # fine — Summary tab just shows the standard voxel
+                # stats in that case.
+                from ...parsers.lattice_writer_helpers import (
+                    format_run_summary_lines,
+                )
+                kfile_stats = (result.export_stats.get("kfile") or [None])[0]
+                extras = format_run_summary_lines(
+                    porosity_config=result.porosity_config,
+                    mesh_stats=kfile_stats,
+                    specimen_transform=result.specimen_transform,
+                )
                 try:
-                    self.preview_panel.update_from_npz(npz_paths[0])
+                    self.preview_panel.update_from_npz(
+                        npz_paths[0], extra_summary_lines=extras,
+                    )
                 except Exception as exc:
                     logger.warning("Preview render failed: %s", exc)
             try:

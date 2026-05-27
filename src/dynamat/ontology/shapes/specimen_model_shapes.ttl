@@ -125,7 +125,24 @@ dyn:ModelInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasRingThickness ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
     sh:property [ sh:path dyn:hasOuterRing ;            sh:maxCount 0 ; ] ;
     sh:property [ sh:path dyn:hasRingExtension ;        sh:maxCount 0 ; ] ;
-    sh:property [ sh:path dyn:hasRingExtensionDepth ;   sh:maxCount 0 ; ] .
+    sh:property [ sh:path dyn:hasRingExtensionDepth ;   sh:maxCount 0 ; ] ;
+
+    # Specimen transform — per-specimen lattice-origin shift (mm) +
+    # rotation (deg).  Translation composes into the design's
+    # hasOriginOffsetFracX/Y/Z at pipeline build time; rotation is
+    # persisted for traceability only.  All six optional, default 0.
+    sh:property [ sh:path dyn:hasSpecimenTranslationX ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasSpecimenTranslationY ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasSpecimenTranslationZ ; sh:node dyn:QuantityValueShape ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasSpecimenRotationX ;    sh:datatype xsd:double ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasSpecimenRotationY ;    sh:datatype xsd:double ; sh:maxCount 1 ; ] ;
+    sh:property [ sh:path dyn:hasSpecimenRotationZ ;    sh:datatype xsd:double ; sh:maxCount 1 ; ] ;
+
+    # K-file mesh estimates — read-only, populated by the constraint
+    # engine pre-Run; optional (only emitted when k-file is in
+    # hasOutputFormat).
+    sh:property [ sh:path dyn:hasEstimatedElementCount ; sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ; ] ;
+    sh:property [ sh:path dyn:hasEstimatedNodeCount ;    sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ; ] .
 
 #################################################################
 #    3. MonolithicManufacturingInstanceShape

@@ -199,6 +199,89 @@ dyn:hasSymmetryMode rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Symmetry crop applied to the voxel grid before export. Geometry-only — boundary conditions are not emitted."@en .
 
 #################################################################
+#    Properties — SpecimenModel: specimen transform
+#    Models the as-machined surface phase / position.  Each physical
+#    specimen cut from the same stock lands at a different position
+#    within the lattice unit cell (the saw lands wherever it lands),
+#    so the surface faces of the model vary specimen-by-specimen.
+#    The translation fields compose additively with the linked
+#    LatticeDesign's dyn:hasOriginOffsetFracX/Y/Z at pipeline build
+#    time: cell-fractional shift = (specimen_translation_mm /
+#    cell_length_mm) % 1, then summed with the design's fraction.
+#    Rotation fields are persisted for traceability but pipeline
+#    composition with the design's dyn:hasOrientationH/K/L is
+#    deferred (proper hkl-basis rotation composition is non-trivial).
+#    All six default 0 — identity transform = perfectly aligned with
+#    design intent.
+#################################################################
+
+dyn:hasSpecimenTranslationX rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Specimen Translation X"@en ;
+    gui:hasDisplayName "Translation X" ;
+    gui:hasFormGroup "SpecimenTransform" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 1 ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Per-specimen lattice origin shift along X (mm), modelling how this physical specimen was cut from the lattice stock.  Composed additively with the design's hasOriginOffsetFracX as (translation_mm / cell_length_x_mm) mod 1.  Default 0 = aligned with design intent."@en .
+
+dyn:hasSpecimenTranslationY rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Specimen Translation Y"@en ;
+    gui:hasDisplayName "Translation Y" ;
+    gui:hasFormGroup "SpecimenTransform" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 2 ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Per-specimen lattice origin shift along Y (mm).  See hasSpecimenTranslationX for the composition rule."@en .
+
+dyn:hasSpecimenTranslationZ rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Length ;
+    rdfs:label "Specimen Translation Z"@en ;
+    gui:hasDisplayName "Translation Z" ;
+    gui:hasFormGroup "SpecimenTransform" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 3 ;
+    dyn:hasUnit "unit:MilliM" ;
+    rdfs:comment "Per-specimen lattice origin shift along Z (mm).  See hasSpecimenTranslationX for the composition rule."@en .
+
+dyn:hasSpecimenRotationX rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
+    rdfs:range xsd:double ;
+    rdfs:label "Specimen Rotation X (deg)"@en ;
+    gui:hasDisplayName "Rotation X (°)" ;
+    gui:hasFormGroup "SpecimenTransform" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Per-specimen rotation about the X axis (degrees).  Recorded for traceability of as-machined orientation; pipeline composition with the design's hasOrientationH/K/L is not yet wired.  Default 0."@en .
+
+dyn:hasSpecimenRotationY rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
+    rdfs:range xsd:double ;
+    rdfs:label "Specimen Rotation Y (deg)"@en ;
+    gui:hasDisplayName "Rotation Y (°)" ;
+    gui:hasFormGroup "SpecimenTransform" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "Per-specimen rotation about the Y axis (degrees).  See hasSpecimenRotationX."@en .
+
+dyn:hasSpecimenRotationZ rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
+    rdfs:range xsd:double ;
+    rdfs:label "Specimen Rotation Z (deg)"@en ;
+    gui:hasDisplayName "Rotation Z (°)" ;
+    gui:hasFormGroup "SpecimenTransform" ;
+    gui:hasGroupOrder 3 ;
+    gui:hasDisplayOrder 6 ;
+    rdfs:comment "Per-specimen rotation about the Z axis (degrees).  See hasSpecimenRotationX."@en .
+
+#################################################################
 #    Properties — SpecimenModel: export configuration (formats + decimation)
 #    Drives what artifacts the ModelGenerationActivity will produce
 #    when this instance is realised. The per-file dyn:ModelGenArtifact
@@ -237,6 +320,37 @@ dyn:hasMeshSimplify rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 99 ;
     gui:hasDisplayOrder 5 ;
     rdfs:comment "Quadric Error Metric (QEM) decimation target fraction in (0, 1]. e.g. 0.3 keeps ~30% of the marching-cubes faces. Only applied when an STL / OBJ format is selected. Leave at 1.0 (or unset) to skip simplification."@en .
+
+# Read-only k-file mesh estimates — bbox upper bound on element + node
+# count, populated by the constraint engine when dyn:KFileFormat is in
+# hasOutputFormat.  The actual realised counts land on each saved
+# bundle's dyn:FEAMeshDescriptor (one per ModelGenArtifact); these
+# estimate fields are a pre-run sanity check ("am I about to make a
+# 100M-element file or a 1M one?").  Bbox-based: assumes the lattice
+# fills the entire specimen volume — actual counts are typically
+# 30-50% of the estimate for a strut topology, ~50% for TPMS.
+
+dyn:hasEstimatedElementCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SpecimenModel ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Estimated Element Count"@en ;
+    gui:hasDisplayName "Est. Element Count (bbox upper bound)" ;
+    gui:hasFormGroup "ExportConfig" ;
+    gui:hasGroupOrder 99 ;
+    gui:hasDisplayOrder 6 ;
+    gui:isReadOnly true ;
+    rdfs:comment "Bbox upper bound on the k-file element count.  Computed from hasModelSize{X,Y,Z} / hasVoxelSize^3 (cell volume).  Read-only — populated by the constraint engine when dyn:KFileFormat is in hasOutputFormat; hidden otherwise.  The actual realised count lives on each saved bundle's dyn:FEAMeshDescriptor + dyn:hasElementCount."@en .
+
+dyn:hasEstimatedNodeCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SpecimenModel ;
+    rdfs:range xsd:integer ;
+    rdfs:label "Estimated Node Count"@en ;
+    gui:hasDisplayName "Est. Node Count (bbox upper bound)" ;
+    gui:hasFormGroup "ExportConfig" ;
+    gui:hasGroupOrder 99 ;
+    gui:hasDisplayOrder 7 ;
+    gui:isReadOnly true ;
+    rdfs:comment "Bbox upper bound on the k-file node count.  Computed from (hasModelSize/hasVoxelSize + 1)^3 (corner-lattice cardinality of a fully filled bbox).  Read-only — populated by the constraint engine alongside hasEstimatedElementCount."@en .
 
 #################################################################
 #    Properties — LatticeManufacturingInstance: ring features

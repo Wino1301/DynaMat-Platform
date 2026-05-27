@@ -181,6 +181,19 @@ class GenerationResult:
     # so each ModelGenArtifact for which stats exist gets a
     # FEAMeshDescriptor BNode in the TTL.
     export_stats: dict[str, list] = field(default_factory=dict)
+    # Per-specimen lattice transform — the raw mm / deg values the
+    # user entered on the form.  The widget composes the translation
+    # into LatticeConfig.origin_offset_frac (so it drives the
+    # pipeline), but the raw values are persisted here for round-trip
+    # display on the edit-existing flow.  Keys: ``translation_mm``
+    # (3-tuple, mm) and ``rotation_deg`` (3-tuple, degrees).  Both
+    # default to ``(0.0, 0.0, 0.0)`` — identity.
+    specimen_transform: dict[str, tuple[float, float, float]] = field(
+        default_factory=lambda: {
+            "translation_mm": (0.0, 0.0, 0.0),
+            "rotation_deg": (0.0, 0.0, 0.0),
+        },
+    )
 
 
 # ----------------------------------------------------------------------
@@ -516,6 +529,34 @@ def _write_model_bundle(
     ontology_manager.bump_disk_reload_count()
     logger.info("Wrote model bundle to %s", output_ttl_path)
     return output_ttl_path
+
+
+def _inject_specimen_transform(
+    instance_form: dict,
+    specimen_transform: dict | None,
+) -> None:
+    """Inject dyn:hasSpecimenTranslation/Rotation triples into a form dict.
+
+    Reads the raw mm / deg values the user entered (round-tripped on
+    GenerationResult) and writes them under the corresponding
+    dyn:hasSpecimen{Translation,Rotation}{X,Y,Z} keys.  Identity
+    transforms (all zeros) are skipped so default-aligned specimens
+    don't clutter the bundle TTL with redundant ``0.0`` triples.
+    Translation values are wrapped in QuantityValueDicts (mm /
+    qkdv:Length); rotations are scalar doubles (degrees).
+    """
+    if not specimen_transform:
+        return
+    tx = specimen_transform.get("translation_mm", (0.0, 0.0, 0.0))
+    rx = specimen_transform.get("rotation_deg", (0.0, 0.0, 0.0))
+    for axis, value in zip(("X", "Y", "Z"), tx):
+        if value:
+            instance_form[f"dyn:hasSpecimenTranslation{axis}"] = qv(
+                float(value), "unit:MilliM", "qkdv:Length",
+            )
+    for axis, value in zip(("X", "Y", "Z"), rx):
+        if value:
+            instance_form[f"dyn:hasSpecimenRotation{axis}"] = float(value)
 
 
 def _activity_extra(
@@ -1233,6 +1274,7 @@ class FEAModelWriter:
         operator_uri: str | None = None,
         wasinformedby_batch_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
+        specimen_transform: dict | None = None,
     ) -> GenerationResult:
         """
         Run the lattice-FEA pipeline and stage artifacts into *temp_dir*.
@@ -1264,6 +1306,7 @@ class FEAModelWriter:
             operator_uri=operator_uri,
             wasinformedby_batch_uri=wasinformedby_batch_uri,
             progress_callback=progress_callback,
+            specimen_transform=specimen_transform,
         )
 
     def generate_monolithic_fea_artifacts(
@@ -1280,6 +1323,7 @@ class FEAModelWriter:
         operator_uri: str | None = None,
         wasinformedby_batch_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
+        specimen_transform: dict | None = None,
     ) -> GenerationResult:
         """Monolithic counterpart of :meth:`generate_lattice_fea_artifacts`."""
         from dynamat.lattice_generation.monolithic import MonolithicGenerator
@@ -1298,6 +1342,7 @@ class FEAModelWriter:
             operator_uri=operator_uri,
             wasinformedby_batch_uri=wasinformedby_batch_uri,
             progress_callback=progress_callback,
+            specimen_transform=specimen_transform,
         )
 
     def _generate_fea(
@@ -1316,6 +1361,7 @@ class FEAModelWriter:
         operator_uri: str | None,
         wasinformedby_batch_uri: str | None,
         progress_callback: Callable[[str], None] | None,
+        specimen_transform: dict | None = None,
     ) -> GenerationResult:
         """Shared lattice + monolithic FEA generate plumbing."""
         from dataclasses import replace as dc_replace
@@ -1349,7 +1395,7 @@ class FEAModelWriter:
         ).generate(progress_callback=progress_callback)
         end = datetime.now(timezone.utc)
 
-        return GenerationResult(
+        gr_kwargs: dict[str, Any] = dict(
             family=family,
             config=runtime_config,
             design_uri=design_uri,
@@ -1366,6 +1412,9 @@ class FEAModelWriter:
             specimen_folder=specimen_folder,
             porosity_config=porosity_config,
         )
+        if specimen_transform:
+            gr_kwargs["specimen_transform"] = specimen_transform
+        return GenerationResult(**gr_kwargs)
 
     def finalize_lattice_fea_model(
         self,
@@ -1521,6 +1570,7 @@ class FEAModelWriter:
         # Set the back-link to the specimen — programmatic, not user
         # input, so it bypasses the form-data builder's user-facing dict.
         instance_form["dyn:wasDerivedFromSpecimen"] = generation_result.specimen_uri
+        _inject_specimen_transform(instance_form, generation_result.specimen_transform)
 
         activity_extra = _activity_extra(
             start_time=generation_result.start_time,
@@ -1586,6 +1636,7 @@ class FEAModelWriter:
             porosity_config=generation_result.porosity_config,
         )
         instance_form["dyn:wasDerivedFromSpecimen"] = generation_result.specimen_uri
+        _inject_specimen_transform(instance_form, generation_result.specimen_transform)
 
         if generation_result.family == "lattice":
             phase_uris = get_phase_uris_for_design(
