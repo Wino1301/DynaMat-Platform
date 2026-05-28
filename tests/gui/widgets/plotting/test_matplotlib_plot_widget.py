@@ -424,6 +424,60 @@ class TestStyling:
         widget.set_ylim(-1.0, 1.0)
         assert widget._axes[0].get_ylim() == (-1.0, 1.0)
 
+    def test_plot_traces_autoscales_over_stale_ylim(self, widget):
+        """Pin the 2026-05-28 fix for the SHPB pulse-detection cap:
+        ``plot_traces`` must refit the view to the new data even when
+        a prior ``set_ylim`` (or a toolbar zoom) left ylim narrower than
+        the data range.  Without ``autoscale_view``, matplotlib's
+        autoscale flag stayed disabled and voltage signals beyond ±4V
+        rendered as flat-topped traces.
+        """
+        from dynamat.gui.widgets.plotting import TraceSpec
+
+        # Stale narrow ylim from a prior render or a toolbar zoom.
+        widget.set_ylim(-4.0, 4.0)
+        assert widget._axes[0].get_ylim() == (-4.0, 4.0)
+
+        # New data extends beyond the stale range on both sides.
+        x = np.linspace(0.0, 1.0, 100)
+        y = np.array([-6.0, 6.0] + [0.0] * 98)
+        widget.plot_traces([TraceSpec(x=x, y=y, label="signal")])
+
+        ymin, ymax = widget._axes[0].get_ylim()
+        assert ymin <= -6.0, f"ylim lower={ymin} did not expand to fit -6.0"
+        assert ymax >= 6.0, f"ylim upper={ymax} did not expand to fit 6.0"
+
+    def test_plot_traces_autoscale_false_preserves_ylim(self, widget):
+        """Opt-out path: ``autoscale=False`` keeps the existing view."""
+        from dynamat.gui.widgets.plotting import TraceSpec
+
+        widget.set_ylim(-4.0, 4.0)
+        x = np.linspace(0.0, 1.0, 100)
+        y = np.array([-6.0, 6.0] + [0.0] * 98)
+        widget.plot_traces(
+            [TraceSpec(x=x, y=y, label="signal")], autoscale=False,
+        )
+        assert widget._axes[0].get_ylim() == (-4.0, 4.0)
+
+    def test_autoscale_view_resets_data_limits(self, widget):
+        """``autoscale_view`` recomputes from current artists, not the
+        cumulative dataLim — so removed traces stop influencing the
+        view.  Pin this so a future change to clear_traces (which
+        does not currently call ``ax.relim``) cannot regress here."""
+        widget.add_trace(
+            np.array([0.0, 1.0]), np.array([-10.0, 10.0]), label="wide",
+        )
+        widget.clear_traces()
+        widget.add_trace(
+            np.array([0.0, 1.0]), np.array([-1.0, 1.0]), label="narrow",
+        )
+        widget.autoscale_view()
+        ymin, ymax = widget._axes[0].get_ylim()
+        # The wide trace was removed; view should fit the narrow one,
+        # not the union of both.
+        assert ymin > -10.0
+        assert ymax < 10.0
+
     def test_enable_legend_creates_legend_when_labels_exist(self, widget):
         widget.add_trace(np.array([0.0]), np.array([0.0]), label="A")
         widget.enable_legend(visible=True)

@@ -516,6 +516,7 @@ class BasePlotWidget(QWidget):
         clear: bool = True,
         grid: bool = True,
         legend: bool = True,
+        autoscale: bool = True,
         subplot_idx: int = None
     ) -> List[str]:
         """
@@ -640,6 +641,15 @@ class BasePlotWidget(QWidget):
             self.enable_grid(subplot_idx=subplot_idx)
         if legend:
             self.enable_legend(subplot_idx=subplot_idx)
+        if autoscale:
+            # Force the visible axis range to fit the freshly-drawn data.
+            # Matplotlib disables autoscale after a manual set_*lim or a
+            # toolbar zoom; without this call those limits stick across
+            # clear_traces + redraw, capping the displayed range even
+            # when new data extends further (observed on the SHPB pulse
+            # detection page: voltage signals beyond ±4V rendered as
+            # flat-topped traces because a prior view fixed ylim there).
+            self.autoscale_view(subplot_idx=subplot_idx)
         self.refresh()
 
         return trace_ids
@@ -666,6 +676,17 @@ class BasePlotWidget(QWidget):
 
     def set_ylim(self, ymin: float = None, ymax: float = None, subplot_idx: int = None):
         """Set y-axis limits."""
+        pass
+
+    def autoscale_view(self, subplot_idx: int = None):
+        """Reset the view limits to fit the current data.
+
+        Backend hook called by :meth:`plot_traces` after rendering so
+        the visible range always reflects what is actually drawn.
+        Default is a no-op; backends that need explicit autoscale (e.g.
+        Matplotlib after a toolbar zoom or a prior ``set_ylim`` call)
+        override this with the real implementation.
+        """
         pass
 
     def enable_legend(

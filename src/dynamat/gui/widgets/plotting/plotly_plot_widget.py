@@ -787,6 +787,12 @@ class PlotlyPlotWidget(BasePlotWidget):
         range_val = [ymin, ymax] if ymin is not None or ymax is not None else None
         self.fig.update_yaxes(range=range_val, **subplot_kwargs)
 
+    def autoscale_view(self, subplot_idx: int = None):
+        """Reset both axes to autorange so the view fits the data."""
+        subplot_kwargs = self._get_subplot_kwargs(subplot_idx)
+        self.fig.update_xaxes(autorange=True, **subplot_kwargs)
+        self.fig.update_yaxes(autorange=True, **subplot_kwargs)
+
     def enable_legend(
         self,
         visible: bool = True,

@@ -619,6 +619,21 @@ class MatplotlibPlotWidget(BasePlotWidget):
         ax = self._get_ax(subplot_idx)
         ax.set_xlim(xmin, xmax)
 
+    def autoscale_view(self, subplot_idx: int = None):
+        """Refit the axes to the current data.
+
+        Re-enables autoscale on both axes (clears any sticky disabled
+        flag from a prior ``set_xlim`` / ``set_ylim`` call or a toolbar
+        zoom), recomputes the data limits from the surviving artists,
+        and rescales the view to match.  Called from
+        :meth:`plot_traces` so every redraw lands inside data range.
+        """
+        ax = self._get_ax(subplot_idx)
+        ax.set_autoscalex_on(True)
+        ax.set_autoscaley_on(True)
+        ax.relim()
+        ax.autoscale_view()
+
     def set_ylim(self, ymin: float = None, ymax: float = None, subplot_idx: int = None):
         """Set y-axis limits."""
         ax = self._get_ax(subplot_idx)
