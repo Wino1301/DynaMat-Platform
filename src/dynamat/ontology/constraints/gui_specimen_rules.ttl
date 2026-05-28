@@ -405,3 +405,18 @@ gui:specimen_c021 a gui:Constraint ;
     gui:excludeClass dyn:MonolithicStructure ;
     gui:priority 5 .
 
+#================================================================
+# 7.2 Lattice Topology Visibility
+#================================================================
+
+gui:specimen_c022 a gui:Constraint ;
+    rdfs:label "Show lattice topology when structure is Lattice" ;
+    rdfs:comment "Displays the lattice topology selector (dyn:hasLatticeType, range dyn:LatticeType) on the Specimen form when hasStructure is set to dyn:LatticeStructure. Hidden by default for monolithic specimens and when no structure has been picked. Mirrors the composite-phase visibility pattern in gui:specimen_c004 — single trigger / single whenValue / showFields list, with the engine's default-inverse rule keeping the field hidden when the condition is not met. The property itself is permitted on dyn:Specimen via the owl:unionOf domain widening in specimen_class.ttl (2026-05-28) and was already allowed by SpecimenShape (sh:maxCount 1, specimen_shapes.ttl). Renders in its own \"Topology\" group at the top of the form — the property's GUI annotations are global, so on this form it does not sit next to hasStructure." ;
+    dc:created "2026-05-28"^^xsd:date ;
+    gui:forClass dyn:Specimen ;
+    gui:triggers dyn:hasStructure ;
+    gui:triggerLogic gui:ALL ;
+    gui:whenValue dyn:LatticeStructure ;
+    gui:showFields (dyn:hasLatticeType) ;
+    gui:priority 22 .
+

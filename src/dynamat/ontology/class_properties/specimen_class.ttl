@@ -588,12 +588,21 @@ dyn:hasSurfaceRoughness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 #    the GUI.
 #
 #    dyn:hasStructure is retained domain-Specimen for SPARQL filtering
-#    (consumed by mechanical/shpb/io/specimen_loader.py) but its GUI
-#    annotations were stripped so it no longer appears on the form.
+#    (consumed by mechanical/shpb/io/specimen_loader.py) AND is rendered
+#    on the Specimen form (MaterialProperties group) — the earlier note
+#    that its annotations were "stripped" was incorrect; check the
+#    property definition for the live annotations.
 #    dyn:hasLatticeType was re-domained onto dyn:LatticeDesign 2026-05-22
-#    so the OntologyFormBuilder picks it up as the Topology selector on
-#    the lattice-design form (form builder discovers properties via
-#    rdfs:domain — domain-free properties are invisible to it).
+#    so the form-builder picked it up as the Topology selector on the
+#    design form; 2026-05-28 it was widened via owl:unionOf to include
+#    dyn:Specimen so the same property surfaces on the specimen form
+#    too — gated visible by gui:specimen_c022 when hasStructure=
+#    LatticeStructure.  Its GUI annotations (Topology group, group
+#    order 1) are global to the property, so on the specimen form the
+#    field renders in a "Topology" group at the top rather than next
+#    to hasStructure — accepted because per-form annotation overrides
+#    are not part of the current vocabulary and introducing a parallel
+#    specimen-side property would duplicate vocabulary.
 #    dyn:hasVoxelSize and dyn:hasRingThickness remain domain-free
 #    and live on dyn:SpecimenModel subclass forms (see
 #    specimen_model_class.ttl).
@@ -612,7 +621,7 @@ dyn:hasStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Structural classifier of the specimen (Monolithic / Lattice). Composite materials always come with a structural design — the GUI constraint gui:specimen_c021 hides the Monolithic option from the dropdown when the selected material is of class dyn:Composite. Geometry / topology details live on dyn:GeometryDesign reached through dyn:hasModel → dyn:SpecimenModel → prov:used."@en .
 
 dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:LatticeDesign ;
+    rdfs:domain [ owl:unionOf ( dyn:LatticeDesign dyn:Specimen ) ] ;
     rdfs:range dyn:LatticeType ;
     rdfs:label "Lattice Topology"@en ;
     gui:hasDisplayName "Lattice Topology" ;
@@ -622,7 +631,7 @@ dyn:hasLatticeType rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasSelectorRole "column" ;
     gui:hasSelectorRole "detail" ;
     gui:hasSelectorRole "filter" ;
-    rdfs:comment "Unit-cell topology of the lattice design (gyroid, simple_cubic, monoclinic_p, etc.). Drives conditional visibility of TPMS vs strut parameters and the monoclinic beta angle — see gui_geometry_design_rules.ttl (design_c001–c004). Re-domained onto LatticeDesign 2026-05-22 (previously domain-free) so the OntologyFormBuilder surfaces it as the topology selector at the top of the design form."@en .
+    rdfs:comment "Unit-cell topology of the lattice (gyroid, simple_cubic, monoclinic_p, etc.). Surfaced on TWO forms via owl:unionOf domain — the LatticeDesign form (topology selector at the top of design authoring, drives TPMS-vs-strut conditional visibility per gui_geometry_design_rules.ttl design_c001–c004) and the Specimen form (renders in its own \"Topology\" group, gated visible by gui_specimen_rules.ttl specimen_c022 when hasStructure=dyn:LatticeStructure). The 2026-05-22 re-domain onto LatticeDesign-only was widened 2026-05-28 to include Specimen via owl:unionOf — the SpecimenShape already permitted hasLatticeType (sh:maxCount 1, specimen_shapes.ttl), so this only re-enables the form-builder to pick it up. Value optional; specimens linked to a LatticeDesign through hasModel→prov:used inherit the design's topology at read time."@en .
 
 dyn:hasVoxelSize rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
