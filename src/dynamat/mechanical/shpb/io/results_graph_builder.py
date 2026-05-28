@@ -176,10 +176,17 @@ def build_series_graph(
     g = Graph()
     rdf_core.setup_namespaces(g, ns)
 
+    # Filter BEFORE enumerating so indices match the CSV/parquet column
+    # positions written by export_page.py, which drops scalar uncertainty
+    # channels via the same `hasattr(v, "__len__")` filter before
+    # constructing the DataFrame.  The earlier shape (enumerate over the
+    # raw dict, then filter) counted skipped scalars in `idx`, producing
+    # off-by-N indices on every array entry past the first scalar.
     csv_col_lookup = {
         k: idx
-        for idx, (k, v) in enumerate(results.items())
-        if hasattr(v, "__len__")
+        for idx, k in enumerate(
+            k for k, v in results.items() if hasattr(v, "__len__")
+        )
     }
     first_key = next(iter(results))
     n_points = len(results[first_key])
