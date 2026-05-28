@@ -961,6 +961,7 @@ def validate_graph(
     ontology_manager,
     *,
     skip_validation: bool = False,
+    scope_to_data: bool = True,
 ):
     """
     Run SHACL validation against *data_graph* using the platform shapes.
@@ -985,6 +986,17 @@ def validate_graph(
     skip_validation : bool, optional
         When ``True``, returns a conforming stub result without
         invoking pyshacl. Default ``False``.
+    scope_to_data : bool, optional
+        When ``True`` (default), drop violations whose focus node is
+        not a subject of the original *data_graph*.  The augmentation
+        in :func:`build_validation_graph` inlines every referenced
+        catalog individual so ``sh:targetClass`` traversal resolves;
+        pyshacl then walks those individuals as focus nodes and
+        reports their pre-existing data-quality issues, which the
+        current save does not own and cannot fix.  Scoping mirrors
+        the SHPB / calibration export pattern (commit ``ac25b7f``).
+        Set to ``False`` for audit-style flows that intentionally
+        want every reported issue.
 
     Returns
     -------
@@ -1003,11 +1015,22 @@ def validate_graph(
         logger.debug("SHACL validation skipped")
         return ValidationResult(conforms=True, raw_report="Validation skipped")
 
+    # Capture original data-graph subjects BEFORE augmentation so the
+    # post-validation scope filter can drop violations on inlined
+    # catalog individuals.  BNode subjects (QuantityValue blank nodes,
+    # etc.) are included so intra-instance shape violations survive.
+    scope_subjects: set[str] | None = None
+    if scope_to_data:
+        scope_subjects = {str(s) for s in data_graph.subjects()}
+
     validation_graph = build_validation_graph(data_graph, ontology_manager.graph)
 
     validator = SHACLValidator(ontology_manager)
     logger.info("Running SHACL validation on instance graph...")
     result = validator.validate(validation_graph)
+
+    if scope_subjects is not None:
+        result = _scope_result_to_subjects(result, scope_subjects)
 
     if result.conforms:
         logger.info("SHACL validation passed")
@@ -1015,6 +1038,57 @@ def validate_graph(
         logger.warning("SHACL validation found issues: %s", result.get_summary())
 
     return result
+
+
+def _scope_result_to_subjects(result, scope_subjects: set[str]):
+    """Drop issues whose focus node is not a subject the caller owns.
+
+    A URI focus node is kept only when it appears in *scope_subjects*
+    (i.e., it was a subject of the original pre-augmentation data
+    graph).  Shape-level issues (``focus_node is None``) and BNode
+    focus nodes pass unconditionally — BNodes always originate from
+    the data graph since :func:`build_validation_graph` only inlines
+    URI-keyed triples.
+    """
+    from ..core import ValidationResult  # lazy: cycle break
+
+    def keep(issue) -> bool:
+        fn = issue.focus_node
+        if fn is None:
+            return True
+        # Catalog individuals are always full URIs; BNodes serialise
+        # as bare identifiers (``Nabc...``) without an ``http`` scheme.
+        if not (fn.startswith("http://") or fn.startswith("https://")):
+            return True
+        return fn in scope_subjects
+
+    scoped_violations = [i for i in result.violations if keep(i)]
+    scoped_warnings = [i for i in result.warnings if keep(i)]
+    scoped_infos = [i for i in result.infos if keep(i)]
+
+    dropped = (
+        (len(result.violations) - len(scoped_violations))
+        + (len(result.warnings) - len(scoped_warnings))
+        + (len(result.infos) - len(scoped_infos))
+    )
+    if dropped:
+        logger.info(
+            "Scoped validation report: dropped %d issue(s) on referenced "
+            "catalog individuals; %d violation(s) / %d warning(s) / %d info "
+            "remain on caller-owned subjects.",
+            dropped,
+            len(scoped_violations),
+            len(scoped_warnings),
+            len(scoped_infos),
+        )
+
+    return ValidationResult(
+        conforms=len(scoped_violations) == 0,
+        violations=scoped_violations,
+        warnings=scoped_warnings,
+        infos=scoped_infos,
+        raw_report=result.raw_report,
+    )
 
 
 # ──────────────────── Unified Value Dispatch ──────────────────

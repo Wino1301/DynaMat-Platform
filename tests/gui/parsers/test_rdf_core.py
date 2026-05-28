@@ -716,3 +716,101 @@ class TestValidateGraph:
         # Empty data graph trivially conforms — but the return is a
         # real ValidationResult, not the stub
         assert hasattr(result, "conforms")
+
+
+# ── _scope_result_to_subjects (catalog-side filtering) ────────
+
+class TestScopeResultToSubjects:
+    """Pin the behaviour added 2026-05-28 to fix the
+    composite-specimen save bug: editing an existing specimen that
+    references SHPB tests / catalog materials produced 64 violations
+    because ``build_validation_graph`` inlined every referenced URI's
+    triples and SHACL walked them all as focus nodes.  Scoping drops
+    violations whose focus node is not a subject the caller owns."""
+
+    def _make_issue(self, focus_node, severity_kind="violation"):
+        from dynamat.gui.core import ValidationIssue, ValidationSeverity
+        sev = {
+            "violation": ValidationSeverity.VIOLATION,
+            "warning": ValidationSeverity.WARNING,
+            "info": ValidationSeverity.INFO,
+        }[severity_kind]
+        return ValidationIssue(severity=sev, message="m", focus_node=focus_node)
+
+    def _make_result(self, violations=(), warnings=(), infos=()):
+        from dynamat.gui.core import ValidationResult
+        return ValidationResult(
+            conforms=not violations,
+            violations=list(violations),
+            warnings=list(warnings),
+            infos=list(infos),
+            raw_report="",
+        )
+
+    def test_keeps_in_scope_uri(self):
+        owned = "https://dynamat.utep.edu/ontology#DYNML_X_0001"
+        result = self._make_result(
+            violations=[self._make_issue(owned)]
+        )
+        scoped = rdf_core._scope_result_to_subjects(result, {owned})
+        assert len(scoped.violations) == 1
+        assert scoped.conforms is False
+
+    def test_drops_out_of_scope_uri(self):
+        """Catalog individual violation (referenced but not owned)
+        must be dropped and the result flipped to conforming."""
+        owned = "https://dynamat.utep.edu/ontology#DYNML_X_0001"
+        catalog = "https://dynamat.utep.edu/ontology#TestRef_SHPB_01"
+        result = self._make_result(
+            violations=[self._make_issue(catalog)]
+        )
+        scoped = rdf_core._scope_result_to_subjects(result, {owned})
+        assert scoped.violations == []
+        assert scoped.conforms is True
+
+    def test_keeps_none_focus_node(self):
+        """Shape-level issues (no focus node) survive scoping."""
+        result = self._make_result(
+            violations=[self._make_issue(None)]
+        )
+        scoped = rdf_core._scope_result_to_subjects(result, set())
+        assert len(scoped.violations) == 1
+
+    def test_keeps_bnode_focus_node(self):
+        """BNode focus nodes (QV blank nodes etc.) survive scoping
+        because they always originate from the data graph; pyshacl
+        emits them as bare identifiers, not URIs."""
+        result = self._make_result(
+            violations=[self._make_issue("Nf3a8a8b9c0d14e22")]
+        )
+        scoped = rdf_core._scope_result_to_subjects(result, set())
+        assert len(scoped.violations) == 1
+
+    def test_mixed_buckets_filtered_independently(self):
+        owned = "https://dynamat.utep.edu/ontology#DYNML_X_0001"
+        catalog = "https://dynamat.utep.edu/ontology#TestRef_SHPB_01"
+        result = self._make_result(
+            violations=[
+                self._make_issue(owned),
+                self._make_issue(catalog),
+            ],
+            warnings=[self._make_issue(catalog, "warning")],
+            infos=[self._make_issue(owned, "info")],
+        )
+        scoped = rdf_core._scope_result_to_subjects(result, {owned})
+        assert len(scoped.violations) == 1
+        assert scoped.violations[0].focus_node == owned
+        assert scoped.warnings == []
+        assert len(scoped.infos) == 1
+
+    def test_conforms_recomputed_after_filter(self):
+        """When the only violation was on a catalog individual, the
+        scoped result must report conforms=True even though the input
+        had conforms=False."""
+        catalog = "https://dynamat.utep.edu/ontology#TestRef_SHPB_01"
+        result = self._make_result(
+            violations=[self._make_issue(catalog)]
+        )
+        assert result.conforms is False
+        scoped = rdf_core._scope_result_to_subjects(result, set())
+        assert scoped.conforms is True
