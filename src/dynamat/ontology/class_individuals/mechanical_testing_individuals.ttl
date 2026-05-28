@@ -1,5 +1,7 @@
+@prefix dcterms: <http://purl.org/dc/terms/> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
 @prefix qudt: <http://qudt.org/schema/qudt/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -62,6 +64,100 @@ dyn:MomentumTrap_TailoredGap a owl:NamedIndividual,
     dyn:hasName "Tailored Gap Momentum Trap"@en ;
     dyn:hasTrapState "Tailored Gap"@en .
 
+dyn:PulseShaper_CU101_3mm_381um dyn:hasRiseTime [ a qudt:QuantityValue ;
+            dcterms:source "Consensus" ;
+            qudt:hasQuantityKind qkdv:Time ;
+            qudt:numericValue 1.782229e+01 ;
+            qudt:standardUncertainty 1.485091e-03 ;
+            qudt:unit unit:MicroSEC ;
+            prov:wasDerivedFrom dyn:DYNML_A356_0002_SHPBTest,
+                dyn:DYNML_A356_0003_SHPBTest,
+                dyn:DYNML_A356_0004_SHPBTest,
+                dyn:DYNML_A356_0005_SHPBTest,
+                dyn:DYNML_A356_0006_SHPBTest,
+                dyn:DYNML_A356_0007_SHPBTest,
+                dyn:DYNML_A356_0008_SHPBTest,
+                dyn:DYNML_A356_0009_SHPBTest,
+                dyn:DYNML_A356_0010_SHPBTest,
+                dyn:DYNML_A356_0011_SHPBTest,
+                dyn:DYNML_A356_0012_SHPBTest,
+                dyn:DYNML_A356_0013_SHPBTest,
+                dyn:DYNML_A356_0014_SHPBTest,
+                dyn:DYNML_A356_0015_SHPBTest,
+                dyn:DYNML_A356_0016_SHPBTest,
+                dyn:DYNML_A356_0017_SHPBTest,
+                dyn:DYNML_A356_0018_SHPBTest,
+                dyn:DYNML_A356_0019_SHPBTest,
+                dyn:DYNML_A356_0020_SHPBTest,
+                dyn:DYNML_A356_0021_SHPBTest,
+                dyn:DYNML_A356_0022_SHPBTest,
+                dyn:DYNML_A356_0023_SHPBTest,
+                dyn:DYNML_A356_0024_SHPBTest,
+                dyn:DYNML_A356_0025_SHPBTest,
+                dyn:DYNML_A356_0026_SHPBTest,
+                dyn:DYNML_AL6061T6_0001_SHPBTest,
+                dyn:DYNML_SS316A356_0001_SHPBTest,
+                dyn:DYNML_SS316A356_0002_SHPBTest,
+                dyn:DYNML_SS316A356_0006_SHPBTest,
+                dyn:DYNML_SS316A356_0007_SHPBTest,
+                dyn:DYNML_SS316A356_0008_SHPBTest,
+                dyn:DYNML_SS316A356_0009_SHPBTest,
+                dyn:DYNML_SS316A356_0010_SHPBTest,
+                dyn:DYNML_SS316A356_0011_SHPBTest,
+                dyn:DYNML_SS316A356_0012_SHPBTest,
+                dyn:DYNML_SS316A356_0013_SHPBTest,
+                dyn:DYNML_SS316A356_0014_SHPBTest,
+                dyn:DYNML_SS316A356_0015_SHPBTest,
+                dyn:DYNML_SS316A356_0016_SHPBTest,
+                dyn:DYNML_SS316A356_0017_SHPBTest,
+                dyn:DYNML_SS316A356_0018_SHPBTest,
+                dyn:DYNML_SS316A356_0019_SHPBTest,
+                dyn:DYNML_SS316A356_0020_SHPBTest,
+                dyn:DYNML_SS316A356_0021_SHPBTest,
+                dyn:DYNML_SS316A356_0022_SHPBTest,
+                dyn:DYNML_SS316A356_0023_SHPBTest,
+                dyn:DYNML_SS316A356_0024_SHPBTest,
+                dyn:DYNML_SS316A356_0025_SHPBTest,
+                dyn:DYNML_SS316A356_0026_SHPBTest,
+                dyn:DYNML_SS316A356_0027_SHPBTest,
+                dyn:DYNML_SS316A356_0028_SHPBTest,
+                dyn:DYNML_SS316A356_0029_SHPBTest,
+                dyn:DYNML_SS316A356_0030_SHPBTest,
+                dyn:DYNML_SS316_0009_SHPBTest,
+                dyn:DYNML_SS316_0016_SHPBTest,
+                dyn:DYNML_SS316_0017_SHPBTest,
+                dyn:DYNML_SS316_0018_SHPBTest,
+                dyn:DYNML_SS316_0019_SHPBTest,
+                dyn:DYNML_SS316_0020_SHPBTest,
+                dyn:DYNML_SS316_0021_SHPBTest,
+                dyn:DYNML_SS316_0022_SHPBTest,
+                dyn:DYNML_SS316_0023_SHPBTest,
+                dyn:DYNML_SS316_0024_SHPBTest,
+                dyn:DYNML_SS316_0025_SHPBTest,
+                dyn:DYNML_SS316_0026_SHPBTest,
+                dyn:DYNML_SS316_0027_SHPBTest,
+                dyn:DYNML_SS316_0028_SHPBTest,
+                dyn:DYNML_SS316_0039_SHPBTest,
+                dyn:DYNML_SS316_0040_SHPBTest,
+                dyn:DYNML_SS316_0041_SHPBTest ] .
+
+dyn:PulseShaper_CU101_3mm_635um dyn:hasRiseTime [ a qudt:QuantityValue ;
+            dcterms:source "Consensus" ;
+            qudt:hasQuantityKind qkdv:Time ;
+            qudt:numericValue 2.686106e+01 ;
+            qudt:standardUncertainty 3.919644e-03 ;
+            qudt:unit unit:MicroSEC ;
+            prov:wasDerivedFrom dyn:DYNML_AL6061T6_0002_SHPBTest,
+                dyn:DYNML_AL6061T6_0003_SHPBTest,
+                dyn:DYNML_AL6061T6_0004_SHPBTest,
+                dyn:DYNML_AL6061T6_0005_SHPBTest,
+                dyn:DYNML_AL6061T6_0006_SHPBTest,
+                dyn:DYNML_AL6061T6_0007_SHPBTest,
+                dyn:DYNML_AL6061T6_0008_SHPBTest,
+                dyn:DYNML_AL6061T6_0009_SHPBTest,
+                dyn:DYNML_SS316A356_0003_SHPBTest,
+                dyn:DYNML_SS316A356_0004_SHPBTest ] .
+
 dyn:QuestionableTest a owl:NamedIndividual,
         dyn:TestValidity ;
     rdfs:label "Questionable Test"@en ;
@@ -79,7 +175,6 @@ dyn:SpecimenTest a owl:NamedIndividual,
     rdfs:label "Specimen Test"@en ;
     dyn:hasDescription "Material characterization test using specimens"@en ;
     dyn:hasName "Material Specimen Test"@en .
-
 
 dyn:UTM_Instron_5982 a owl:NamedIndividual,
         dyn:Equipment ;

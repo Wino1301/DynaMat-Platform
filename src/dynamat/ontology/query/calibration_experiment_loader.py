@@ -473,12 +473,17 @@ class CalibrationExperimentLoader:
         # Resolve material URI
         material_full = self._resolve_uri(material_uri)
 
-        # Extract material code for folder filtering (e.g. "dyn:A356" → "A356")
-        # Handle both prefixed ("dyn:SS316") and full URIs ("…ontology#SS316")
-        if "#" in material_uri:
-            material_code = material_uri.rsplit("#", 1)[-1]
-        else:
-            material_code = material_uri.rsplit("/", 1)[-1].replace("dyn:", "")
+        # Folder filter uses the material's authoritative dyn:hasMaterialCode
+        # (e.g. "AL6061T6" for dyn:Al6061_T6) — URI local-names can carry
+        # underscores the folder names don't, so deriving the code from the
+        # URI breaks the substring match.  Fall back to the URI local name
+        # when no hasMaterialCode is asserted.
+        material_code = self._query_material_code(material_full)
+        if not material_code:
+            if "#" in material_uri:
+                material_code = material_uri.rsplit("#", 1)[-1]
+            else:
+                material_code = material_uri.rsplit("/", 1)[-1].replace("dyn:", "")
 
         # 1. Load specimen TTL files into graph (filtered by material code)
         self._load_specimen_files(specimens_dir, material_code=material_code)
@@ -692,6 +697,18 @@ class CalibrationExperimentLoader:
     def _resolve_uri(self, uri: str) -> str:
         """Expand a prefixed URI to full form via :class:`NamespaceManager`."""
         return str(self.ns.resolve_prefixed_uri(uri))
+
+    def _query_material_code(self, material_full: str) -> Optional[str]:
+        """Return ``dyn:hasMaterialCode`` literal for the material, or ``None``."""
+        query = f"""
+        PREFIX dyn: <https://dynamat.utep.edu/ontology#>
+        SELECT ?code WHERE {{
+            <{material_full}> dyn:hasMaterialCode ?code .
+        }} LIMIT 1
+        """
+        for row in self.sparql.execute_query(query):
+            return str(row["code"])
+        return None
 
     def _load_specimen_files(
         self, specimens_dir: Path, material_code: Optional[str] = None

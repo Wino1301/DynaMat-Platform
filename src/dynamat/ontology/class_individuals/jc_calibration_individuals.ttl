@@ -320,6 +320,37 @@ dyn:SS316_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
         qudt:upperBound "1.2"^^xsd:double
     ] .
 
+###  Level 2 — Al6061-T6 (literature-based ranges)
+dyn:Al6061_T6_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
+    rdfs:label "Al6061-T6 JC Bounds"@en ;
+    rdfs:comment "Level 2 bounds for Al6061-T6 aluminum alloy. Ranges copied from SS316 as a starting point — tune from literature."@en ;
+    dyn:hasMaterialClass dyn:AluminiumAlloy ;
+    dyn:hasTargetMaterial dyn:Al6061_T6 ;
+    dyn:hasYieldStrength [
+        qudt:lowerBound "150.0"^^xsd:double ;
+        qudt:upperBound "400.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasHardeningConstant [
+        qudt:lowerBound "300.0"^^xsd:double ;
+        qudt:upperBound "800.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasHardeningExponent [
+        qudt:lowerBound "0.10"^^xsd:double ;
+        qudt:upperBound "0.50"^^xsd:double
+    ] ;
+    dyn:hasStrainRateCoefficient [
+        qudt:lowerBound "0.01"^^xsd:double ;
+        qudt:upperBound "0.06"^^xsd:double
+    ] ;
+    dyn:hasThermalSofteningCoefficient [
+        qudt:lowerBound "0.9"^^xsd:double ;
+        qudt:upperBound "1.2"^^xsd:double
+    ] .
+
 #################################################################
 #    ActivationFunction Individuals (3) — hidden-layer choices
 #################################################################
