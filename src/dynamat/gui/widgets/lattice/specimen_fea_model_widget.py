@@ -1315,7 +1315,12 @@ class _FEASubForm(QWidget):
         form_data: dict[str, Any],
     ) -> MonolithicConfig:
         design_uri, mat_uri = load_monolithic_design_material(design_info.path)
-        kwargs: dict[str, Any] = {"material_uri": mat_uri}
+        # MonolithicConfig carries a human-readable material *name* for
+        # k-file comments / mesh-file suffixes; material provenance is
+        # re-derived writer-side from design_uri's hasDesignMaterial.
+        kwargs: dict[str, Any] = {}
+        if mat_uri:
+            kwargs["material_name"] = NamespaceManager.extract_local_name(mat_uri)
         voxel = self._qv_value(form_data, "hasVoxelSize")
         if voxel is not None:
             kwargs["voxel_size_mm"] = voxel
