@@ -181,7 +181,6 @@ def plot_residual_overlay_arrays(
                     plot_widget.add_reference_line(
                         "v", float(win_strains[0]),
                         color=window_color, linestyle=":", alpha=0.5,
-                        label="window start",
                     )
                     plot_widget.add_reference_line(
                         "v", float(win_strains[-1]),

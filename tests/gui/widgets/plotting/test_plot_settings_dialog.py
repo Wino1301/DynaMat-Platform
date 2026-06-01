@@ -107,6 +107,7 @@ def custom_config():
     return PlottingConfig(
         figsize=(7.5, 5.5),
         dpi=180,
+        title="My Figure",
         line_width=2.25,
         line_style="--",
         grid_visible=False,
@@ -159,6 +160,15 @@ class TestConstruction:
 # ============================================================================
 
 class TestWidgetPopulation:
+
+    def test_title_text_round_trips(self, dialog):
+        assert dialog._edit_title.text() == "My Figure"
+
+    def test_title_none_renders_empty(self, qtbot):
+        cfg = PlottingConfig(title=None)
+        d = PlotSettingsDialog(cfg)
+        qtbot.addWidget(d)
+        assert d._edit_title.text() == ""
 
     def test_title_font_size_round_trips(self, dialog):
         assert dialog._spin_title_fs.value() == pytest.approx(17.0)
@@ -288,6 +298,16 @@ class TestBuildConfigFromWidgets:
         dialog._edit_legend_title.setText("Custom")
         out = dialog._build_config_from_widgets()
         assert out.legend_title == "Custom"
+
+    def test_title_text_kept(self, dialog):
+        dialog._edit_title.setText("New Title")
+        out = dialog._build_config_from_widgets()
+        assert out.title == "New Title"
+
+    def test_title_empty_becomes_none(self, dialog):
+        dialog._edit_title.setText("   ")  # whitespace-only
+        out = dialog._build_config_from_widgets()
+        assert out.title is None
 
     def test_figsize_tuple_assembled(self, dialog):
         dialog._spin_fig_width.setValue(12.0)

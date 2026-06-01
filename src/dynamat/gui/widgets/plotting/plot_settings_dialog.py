@@ -126,6 +126,14 @@ class PlotSettingsDialog(QDialog):
         tab = QWidget()
         outer = QVBoxLayout(tab)
 
+        # Title
+        title_group = QGroupBox("Title")
+        title_form = QFormLayout(title_group)
+        self._edit_title = QLineEdit()
+        self._edit_title.setPlaceholderText("Keep page title")
+        title_form.addRow("Text", self._edit_title)
+        outer.addWidget(title_group)
+
         # Font Sizes
         font_group = QGroupBox("Font Sizes")
         font_form = QFormLayout(font_group)
@@ -265,6 +273,7 @@ class PlotSettingsDialog(QDialog):
 
     def _load_from_config(self, cfg: PlottingConfig):
         """Populate widgets from a PlottingConfig."""
+        self._edit_title.setText(cfg.title or "")
         self._spin_title_fs.setValue(cfg.title_font_size)
         self._spin_axis_fs.setValue(cfg.axis_label_font_size)
         self._spin_tick_fs.setValue(cfg.tick_label_font_size)
@@ -306,6 +315,8 @@ class PlotSettingsDialog(QDialog):
         """Build a new PlottingConfig from current widget values."""
         cfg = copy.deepcopy(self._config)
 
+        title_text = self._edit_title.text().strip()
+        cfg.title = title_text if title_text else None
         cfg.title_font_size = self._spin_title_fs.value()
         cfg.axis_label_font_size = self._spin_axis_fs.value()
         cfg.tick_label_font_size = self._spin_tick_fs.value()

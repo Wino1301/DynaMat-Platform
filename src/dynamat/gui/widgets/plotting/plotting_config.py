@@ -50,6 +50,10 @@ class PlottingConfig:
         Grid line width; default ``0.5``.
     title_font_size, axis_label_font_size, tick_label_font_size, legend_font_size, legend_title_font_size : float
         Font sizes in points.
+    title : str or None
+        Optional figure title override. When set, it replaces the title
+        the plotting code assigned; when ``None`` the plot keeps whatever
+        title (if any) the calling page set. Mirrors ``legend_title``.
     legend_visible : bool
         Default legend visibility.
     legend_location : str
@@ -86,6 +90,9 @@ class PlottingConfig:
     grid_visible: bool = True
     grid_alpha: float = 0.3
     grid_line_width: float = 0.5
+
+    # Title (None = keep whatever title the calling page set)
+    title: Optional[str] = None
 
     # Font sizes
     title_font_size: float = 16.0

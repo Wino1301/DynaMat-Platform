@@ -384,7 +384,10 @@ class PlotlyPlotWidget(BasePlotWidget):
         subplot_kwargs = self._get_subplot_kwargs(subplot_idx)
         self.fig.add_trace(trace, **subplot_kwargs)
 
-        # Store trace info (explicit_* = caller-specified, protected from config changes)
+        # Store trace info. explicit_color is caller-specified and survives
+        # the color-cycle reassignment in apply_config; explicit_linewidth is
+        # retained for reference but the settings dialog overrides width
+        # globally (see _apply_config_to_plot).
         self._traces[trace_id] = {
             'trace_index': len(self.fig.data) - 1,
             'uri': uri,
@@ -926,8 +929,11 @@ class PlotlyPlotWidget(BasePlotWidget):
         self.fig.update_xaxes(**axis_update)
         self.fig.update_yaxes(**axis_update)
 
-        # Title font size
-        if self.fig.layout.title and self.fig.layout.title.text:
+        # Title: override when set (mirrors legend_title); otherwise just
+        # re-style any title the page already set.
+        if cfg.title is not None:
+            self.fig.update_layout(title_text=cfg.title, title_font_size=cfg.title_font_size)
+        elif self.fig.layout.title and self.fig.layout.title.text:
             self.fig.update_layout(title_font_size=cfg.title_font_size)
 
         # Legend
@@ -956,8 +962,10 @@ class PlotlyPlotWidget(BasePlotWidget):
             fig_trace = self.fig.data[idx]
 
             update = {}
-            if trace_info.get('explicit_linewidth') is None:
-                update['width'] = cfg.line_width
+            # Line width follows the config globally (settings dialog is the
+            # only apply_config caller; its single Width control overrides
+            # every line). Per-call widths still apply at add_trace time.
+            update['width'] = cfg.line_width
             if trace_info.get('explicit_color') is None and cycle_colors:
                 update['color'] = cycle_colors[color_idx % len(cycle_colors)]
                 color_idx += 1

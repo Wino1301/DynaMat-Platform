@@ -311,7 +311,10 @@ class MatplotlibPlotWidget(BasePlotWidget):
         # Generate trace ID
         trace_id = str(uuid.uuid4())[:8]
 
-        # Store trace info (explicit_* = caller-specified, protected from config changes)
+        # Store trace info. explicit_color is caller-specified and survives
+        # the color-cycle reassignment in apply_config; explicit_linewidth is
+        # retained for reference but the settings dialog overrides width
+        # globally (see _apply_config_to_plot).
         self._traces[trace_id] = {
             'line': line,
             'uri': uri,
@@ -744,7 +747,7 @@ class MatplotlibPlotWidget(BasePlotWidget):
         self.figure.set_dpi(cfg.dpi)
 
         for ax in self._axes:
-            # Title font size
+            # Title font size (re-style any title the page already set)
             if ax.get_title():
                 ax.set_title(ax.get_title(), fontsize=cfg.title_font_size)
 
@@ -777,6 +780,11 @@ class MatplotlibPlotWidget(BasePlotWidget):
                 if legend:
                     legend.remove()
 
+        # Figure title override (mirrors legend_title): when set, replace
+        # the active subplot's title; when None keep whatever the page set.
+        if cfg.title is not None:
+            self._get_active_ax().set_title(cfg.title, fontsize=cfg.title_font_size)
+
         # Build color cycle from config (or matplotlib default)
         if cfg.color_cycle:
             cycle_colors = cfg.color_cycle
@@ -784,14 +792,18 @@ class MatplotlibPlotWidget(BasePlotWidget):
             import matplotlib.pyplot as plt
             cycle_colors = [c['color'] for c in plt.rcParams['axes.prop_cycle']]
 
-        # Update traces: only modify non-explicit attributes
+        # Update traces. Line width follows the config globally: the
+        # settings dialog is the only caller of apply_config, and its
+        # single Width control is a deliberate override of every line
+        # (per-call widths are still honoured at add_trace draw time).
+        # Color keeps the explicit guard so per-trace semantic colours
+        # survive the color-cycle reassignment below.
         color_idx = 0
         for trace_info in self._traces.values():
             line = trace_info['line']
 
-            # Line width
-            if trace_info.get('explicit_linewidth') is None:
-                line.set_linewidth(cfg.line_width)
+            # Line width (global override)
+            line.set_linewidth(cfg.line_width)
 
             # Color
             if trace_info.get('explicit_color') is None:

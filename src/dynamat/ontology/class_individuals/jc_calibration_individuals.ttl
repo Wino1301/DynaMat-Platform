@@ -296,20 +296,20 @@ dyn:SS316_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
     dyn:hasMaterialClass dyn:SteelAlloy ;
     dyn:hasTargetMaterial dyn:SS316 ;
     dyn:hasYieldStrength [
-        qudt:lowerBound "150.0"^^xsd:double ;
-        qudt:upperBound "400.0"^^xsd:double ;
+        qudt:lowerBound "220.0"^^xsd:double ;
+        qudt:upperBound "450.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasHardeningConstant [
-        qudt:lowerBound "800.0"^^xsd:double ;
+        qudt:lowerBound "1000.0"^^xsd:double ;
         qudt:upperBound "1500.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasHardeningExponent [
         qudt:lowerBound "0.10"^^xsd:double ;
-        qudt:upperBound "0.50"^^xsd:double
+        qudt:upperBound "0.45"^^xsd:double
     ] ;
     dyn:hasStrainRateCoefficient [
         qudt:lowerBound "0.01"^^xsd:double ;

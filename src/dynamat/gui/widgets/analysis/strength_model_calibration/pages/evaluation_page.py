@@ -752,11 +752,15 @@ class EvaluationPage(BaseWizardPage):
     def _plot_losses_ensemble(self, plot) -> None:
         """Median trace + IQR band per loss type across seeds.
 
-        Falls back to matplotlib's ``fill_between`` for the bands —
-        the plot widget's ``plot_traces`` doesn't expose a ribbon
-        API.  When the backend isn't matplotlib (rare in this
-        wizard), the bands are skipped and only the median traces
-        render.
+        Median lines are drawn through the plot widget's tracked
+        ``add_trace`` API (no explicit linewidth) so the Plot Settings
+        dialog's global line-width / style overrides reach them via
+        ``apply_config``; the IQR band uses the portable
+        ``fill_between`` (a filled collection, not a line — unaffected
+        by the width control).  The log y-scale is still applied via the
+        matplotlib Axes — the plot widget exposes no ``set_yscale``; on
+        non-matplotlib backends that step is skipped, matching the
+        single-seed path.
         """
         all_seeds = self._read_all_seed_epoch_metrics()
         if not all_seeds:
@@ -779,25 +783,23 @@ class EvaluationPage(BaseWizardPage):
                 mask = median > 0
                 if not mask.any():
                     continue
-                if ax is not None:
-                    ax.fill_between(
-                        epochs[mask], q1[mask], q3[mask],
-                        color=color, alpha=0.18,
-                    )
-                    ax.plot(
-                        epochs[mask], median[mask],
-                        color=color, linewidth=1.1, label=f"{label} (median)",
-                    )
-                else:
-                    # Non-matplotlib backend — single trace only.
-                    plot.plot_traces(multi_signal_specs([SignalSpec(
-                        label=f"{label} (median)",
-                        x=epochs[mask], y=median[mask],
-                        color=color, linewidth=1.1,
-                    )]))
+                # IQR band first so the median line sits on top.
+                plot.fill_between(
+                    epochs[mask], q1[mask], q3[mask],
+                    color=color, alpha=0.18,
+                )
+                # Median line via the tracked add_trace API (no explicit
+                # linewidth) so it inherits config.line_width and stays
+                # overridable from the settings dialog.
+                plot.add_trace(
+                    epochs[mask], median[mask],
+                    label=f"{label} (median)", color=color,
+                )
+            # Log scale lives on the Axes (widget has no set_yscale);
+            # skipped on non-matplotlib backends, as in the single path.
             if ax is not None:
                 ax.set_yscale("log")
-                ax.legend()
+            plot.enable_legend()
             self._finalise_loss_plot(plot)
         except Exception as e:
             logger.warning("Failed to plot ensemble loss curves: %s", e)
@@ -969,14 +971,19 @@ class EvaluationPage(BaseWizardPage):
             logger.warning("Failed to plot RMSE tracking: %s", e)
 
     def _plot_rmse_tracking_ensemble(self, plot) -> None:
-        """Median + IQR band per RMSE type across seeds."""
+        """Median + IQR band per RMSE type across seeds.
+
+        Median lines go through the tracked ``add_trace`` API (no
+        explicit linewidth) so the Plot Settings dialog's global width /
+        style overrides reach them via ``apply_config``; the IQR band
+        uses the portable ``fill_between``.
+        """
         all_seeds = self._read_all_seed_epoch_metrics()
         if not all_seeds:
             return
         try:
             import numpy as np
 
-            ax = plot.get_axes() if hasattr(plot, "get_axes") else None
             for col, label, color in self._RMSE_SPECS:
                 stacked = _stack_seed_column(all_seeds, col)
                 if stacked is None:
@@ -989,23 +996,18 @@ class EvaluationPage(BaseWizardPage):
                 mask = median > 0
                 if not mask.any():
                     continue
-                if ax is not None:
-                    ax.fill_between(
-                        epochs[mask], q1[mask], q3[mask],
-                        color=color, alpha=0.18,
-                    )
-                    ax.plot(
-                        epochs[mask], median[mask],
-                        color=color, linewidth=1.1, label=f"{label} (median)",
-                    )
-                else:
-                    plot.plot_traces(multi_signal_specs([SignalSpec(
-                        label=f"{label} (median)",
-                        x=epochs[mask], y=median[mask],
-                        color=color, linewidth=1.1,
-                    )]))
-            if ax is not None:
-                ax.legend()
+                # IQR band first so the median line sits on top.
+                plot.fill_between(
+                    epochs[mask], q1[mask], q3[mask],
+                    color=color, alpha=0.18,
+                )
+                # Median line via tracked add_trace (no explicit
+                # linewidth) — overridable from the settings dialog.
+                plot.add_trace(
+                    epochs[mask], median[mask],
+                    label=f"{label} (median)", color=color,
+                )
+            plot.enable_legend()
             self._finalise_rmse_plot(plot)
         except Exception as e:
             logger.warning("Failed to plot ensemble RMSE tracking: %s", e)
@@ -1292,28 +1294,37 @@ class EvaluationPage(BaseWizardPage):
             nn_mean = gaussian_filter1d(np.nanmean(nn_arr, axis=0), 10)
             jc_mean = gaussian_filter1d(np.nanmean(jc_arr, axis=0), 10)
 
-            # Drop into matplotlib for the ribbon — fill_between is a
-            # native Axes call and the plot widget's plot_traces path
-            # has no portable axvspan/fill ribbon equivalent.
-            if not hasattr(plot, "get_axes"):
-                logger.info(
-                    "Aggregate σ-ε needs matplotlib backend; skipping.",
-                )
-                plot.refresh()
-                return
-            ax = plot.get_axes()
-            ax.fill_between(
+            # Render the three mean lines through the plot widget's
+            # tracked add_trace API (not raw Axes.plot) so they register
+            # as traces — that is what lets the Plot Settings dialog's
+            # global line-width / style overrides reach them via
+            # apply_config.  Raw ax.plot lines live outside self._traces
+            # and the settings dialog can never restyle them.  The ±1σ
+            # ribbon uses the widget's portable fill_between (a filled
+            # collection, not a line — unaffected by the width control).
+            plot.fill_between(
                 eps_grid, obs_mean - obs_std, obs_mean + obs_std,
-                alpha=0.25, color="gray", label="Data ± 1σ",
+                color="gray", alpha=0.25, label="Data ± 1σ",
             )
-            ax.plot(eps_grid, obs_mean, "k-", linewidth=1.5, label="Data (mean)")
-            ax.plot(eps_grid, nn_mean, "b-", linewidth=1.5, label="NN (mean)")
-            ax.plot(eps_grid, jc_mean, "r--", linewidth=1.5, label="JC (mean)")
-            ax.set_xlabel("Strain")
-            ax.set_ylabel("Stress (MPa)")
-            ax.set_title(f"Aggregate Stress-Strain ({len(obs_interp)} tests)")
-            ax.legend()
-            ax.grid(True, alpha=0.3)
+            # No explicit linewidth: traces inherit config.line_width and
+            # stay overridable from the settings dialog.
+            plot.add_trace(
+                eps_grid, obs_mean, label="Data (mean)",
+                color="black", linestyle="-",
+            )
+            plot.add_trace(
+                eps_grid, nn_mean, label="NN (mean)",
+                color="blue", linestyle="-",
+            )
+            plot.add_trace(
+                eps_grid, jc_mean, label="JC (mean)",
+                color="red", linestyle="--",
+            )
+            plot.set_xlabel("Strain")
+            plot.set_ylabel("Stress (MPa)")
+            plot.set_title(f"Aggregate Stress-Strain ({len(obs_interp)} tests)")
+            plot.enable_legend()
+            plot.enable_grid()
             plot.refresh()
         except Exception as e:
             logger.warning("Failed to plot aggregate stress-strain: %s", e)

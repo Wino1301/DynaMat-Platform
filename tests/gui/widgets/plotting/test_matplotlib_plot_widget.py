@@ -551,13 +551,27 @@ class TestApplyConfig:
         after = widget._traces[trace_id]["line"].get_color()
         assert after == before
 
-    def test_explicit_linewidth_preserved_through_config(self, widget):
+    def test_explicit_linewidth_overridden_by_config(self, widget):
         trace_id = widget.add_trace(
             np.array([0.0]), np.array([0.0]),
             linewidth=4.0,
         )
         widget._apply_config_to_plot()
-        assert widget._traces[trace_id]["line"].get_linewidth() == 4.0
+        # Contract: apply_config is the settings-dialog action; its single
+        # Width control overrides every line globally, including traces whose
+        # width was set explicitly at add_trace time. Per-call widths still
+        # apply at draw time; only apply_config flattens them to the config.
+        assert widget._traces[trace_id]["line"].get_linewidth() == 1.5
+
+    def test_config_title_overrides_subplot_title(self, widget):
+        widget.set_title("Page Title")
+        widget.apply_config(PlottingConfig(title="Custom Title"))
+        assert widget._get_active_ax().get_title() == "Custom Title"
+
+    def test_config_title_none_keeps_page_title(self, widget):
+        widget.set_title("Page Title")
+        widget.apply_config(PlottingConfig(title=None))
+        assert widget._get_active_ax().get_title() == "Page Title"
 
 
 # ============================================================================

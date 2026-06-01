@@ -540,15 +540,22 @@ class TestApplyConfig:
         widget.add_trace(np.array([0.0]), np.array([0.0]), label="A")
         widget._apply_config_to_plot()
 
-    def test_explicit_linewidth_preserved(self, widget):
+    def test_explicit_linewidth_overridden_by_config(self, widget):
         trace_id = widget.add_trace(
             np.array([0.0]), np.array([0.0]),
             linewidth=4.0,
         )
         widget._apply_config_to_plot()
         idx = widget._traces[trace_id]["trace_index"]
-        # Explicit linewidth must not be overwritten by the config sweep.
-        assert widget.fig.data[idx].line.width == 4.0
+        # Contract: apply_config (settings-dialog action) overrides line
+        # width globally, including explicit per-trace widths. Mirrors the
+        # matplotlib backend.
+        assert widget.fig.data[idx].line.width == 1.5
+
+    def test_config_title_overrides_figure_title(self, widget):
+        widget.set_title("Page Title")
+        widget.apply_config(PlottingConfig(title="Custom Title"))
+        assert widget.fig.layout.title.text == "Custom Title"
 
     def test_explicit_color_preserved(self, widget):
         trace_id = widget.add_trace(
