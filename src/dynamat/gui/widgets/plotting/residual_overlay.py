@@ -185,7 +185,6 @@ def plot_residual_overlay_arrays(
                     plot_widget.add_reference_line(
                         "v", float(win_strains[-1]),
                         color=window_color, linestyle=":", alpha=0.5,
-                        label="window end",
                     )
                 except Exception:
                     pass
