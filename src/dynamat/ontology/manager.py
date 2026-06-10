@@ -56,7 +56,7 @@ Related Modules
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence
 
 # Import specialized components
 from .core import NamespaceManager, OntologyLoader
@@ -590,7 +590,7 @@ class OntologyManager:
 
     def get_instance_index(
         self,
-        directory: Path,
+        directory: "Path | Sequence[Path]",
         class_uri: str,
         file_pattern: str = "*.ttl",
         *,
@@ -602,7 +602,7 @@ class OntologyManager:
         Registry-style accessor that replaces per-widget
         ``InstanceQueryBuilder(om)`` + ``builder.scan_and_index(...)``
         boilerplate.  Cache key is
-        ``(resolved_directory, class_uri, file_pattern, recursive)``;
+        ``(resolved_directories, class_uri, file_pattern, recursive)``;
         first call for a key constructs the builder and scans, later
         calls return the same builder.  When :attr:`disk_reload_count`
         has advanced since the last scan (a writer bumped it), the
@@ -612,10 +612,14 @@ class OntologyManager:
 
         Parameters
         ----------
-        directory : pathlib.Path
-            Directory to scan.  Missing directories are tolerated — the
-            builder is registered with an empty index and the caller
-            sees zero instances on lookup.
+        directory : pathlib.Path or sequence of pathlib.Path
+            Directory (or directories) to scan.  A sequence indexes
+            every directory into the same builder — the export-control
+            read-union case, e.g. ``config.specimen_roots()`` so
+            restricted specimens appear alongside syncable ones.
+            Missing directories are tolerated — the builder is
+            registered with an empty (or partial) index and the caller
+            sees only what exists on disk.
         class_uri : str
             Full class URI to filter on, forwarded to
             :meth:`InstanceQueryBuilder.scan_and_index`.
@@ -631,8 +635,12 @@ class OntologyManager:
             Shared builder for the requested key.  Multiple callers
             that request the same key receive the same instance.
         """
+        directories = (
+            [Path(directory)] if isinstance(directory, (str, Path))
+            else [Path(d) for d in directory]
+        )
         key = (
-            str(Path(directory).resolve()),
+            tuple(str(d.resolve()) for d in directories),
             class_uri,
             file_pattern,
             recursive,
@@ -647,18 +655,20 @@ class OntologyManager:
             # not cleared before rescanning, mirroring the long-standing
             # behaviour of pre-Layer-2 callers that called
             # ``scan_and_index`` again on the same builder after a save.
-            if Path(directory).exists():
-                builder.scan_and_index(
-                    directory, class_uri, file_pattern, recursive=recursive,
-                )
+            for d in directories:
+                if d.exists():
+                    builder.scan_and_index(
+                        d, class_uri, file_pattern, recursive=recursive,
+                    )
             self._instance_indices[key] = (builder, self.disk_reload_count)
             return builder
 
         builder = self._InstanceQueryBuilder(self)
-        if Path(directory).exists():
-            builder.scan_and_index(
-                directory, class_uri, file_pattern, recursive=recursive,
-            )
+        for d in directories:
+            if d.exists():
+                builder.scan_and_index(
+                    d, class_uri, file_pattern, recursive=recursive,
+                )
         self._instance_indices[key] = (builder, self.disk_reload_count)
         return builder
     

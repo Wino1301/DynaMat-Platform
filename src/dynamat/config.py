@@ -69,6 +69,14 @@ class Config:
         Subdirectories under ``USER_DATA_DIR`` holding specimen TTLs,
         elastic-test artefacts, user-defined catalog individuals, and
         promoted strength-model calibration activities.
+    RESTRICTED_DATA_DIR : Path
+        Local-only sibling of ``USER_DATA_DIR`` for export-controlled
+        material data.  Never synced, never a git repository.
+    RESTRICTED_SPECIMENS_DIR, RESTRICTED_INDIVIDUALS_DIR, RESTRICTED_CALIBRATION_DIR : Path
+        Restricted twins of the specimen / individuals / calibration
+        subdirectories.  Writers route here when the governing material
+        carries ``dyn:isExportControlled true``; readers union both
+        roots (see :func:`specimen_roots` and friends).
     MIN_CONSENSUS_TESTS : int
         Minimum measured tests before the consensus aggregator will
         replace a Consensus QV BNode (see
@@ -111,6 +119,19 @@ class Config:
     USER_INDIVIDUALS_DIR: Path = USER_DATA_DIR / "individuals"
     CALIBRATION_DIR: Path = USER_DATA_DIR / "calibration"
 
+    # Export-controlled data lives in a sibling tree OUTSIDE the syncable
+    # USER_DATA_DIR so the git/sync boundary and the export-control
+    # boundary are the same filesystem boundary.  This tree is never a
+    # git repository and must never be added to one.  Material-scoped:
+    # a material flagged dyn:isExportControlled routes its individual,
+    # specimens, and calibration runs here (see
+    # dynamat.ontology.query.export_control).  ELASTIC_DIR has no
+    # restricted twin — bar/equipment calibration is not material-derived.
+    RESTRICTED_DATA_DIR: Path = USER_DATA_ROOT / "data_restricted"
+    RESTRICTED_SPECIMENS_DIR: Path = RESTRICTED_DATA_DIR / "specimens"
+    RESTRICTED_INDIVIDUALS_DIR: Path = RESTRICTED_DATA_DIR / "individuals"
+    RESTRICTED_CALIBRATION_DIR: Path = RESTRICTED_DATA_DIR / "calibration"
+
     # Consensus aggregator settings
     MIN_CONSENSUS_TESTS: int = 3
     CONSENSUS_TRIGGER_INTERVAL: int = 5
@@ -142,8 +163,9 @@ class Config:
         :mod:`dynamat.__main__` so first-run installations land the user-data
         tree before any writer hits it. ``USER_DATA_ROOT`` itself is created
         by :mod:`platformdirs` at class-import time via the ``ensure_exists``
-        flag, so this only needs to create the QUDT cache and the four
-        ``USER_DATA_DIR`` subdirectories.
+        flag, so this only needs to create the QUDT cache, the four
+        ``USER_DATA_DIR`` subdirectories, and the three restricted twins
+        under ``RESTRICTED_DATA_DIR``.
         """
         cls.QUDT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         cls.USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -151,6 +173,57 @@ class Config:
         cls.ELASTIC_DIR.mkdir(parents=True, exist_ok=True)
         cls.USER_INDIVIDUALS_DIR.mkdir(parents=True, exist_ok=True)
         cls.CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
+        cls.RESTRICTED_SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
+        cls.RESTRICTED_INDIVIDUALS_DIR.mkdir(parents=True, exist_ok=True)
+        cls.RESTRICTED_CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
+
+    # The root-pair helpers below are instance methods on purpose —
+    # call them via the module-level ``config`` singleton.  Reading
+    # through ``self`` means a monkeypatched instance attribute (the
+    # established test pattern) is respected, with normal fallback to
+    # the class attribute when only that is patched.
+
+    def specimen_roots(self) -> tuple[Path, Path]:
+        """Both specimen roots, open (syncable) first."""
+        return (self.SPECIMENS_DIR, self.RESTRICTED_SPECIMENS_DIR)
+
+    def calibration_roots(self) -> tuple[Path, Path]:
+        """Both calibration roots, open (syncable) first."""
+        return (self.CALIBRATION_DIR, self.RESTRICTED_CALIBRATION_DIR)
+
+    def individuals_roots(self) -> tuple[Path, Path]:
+        """Both user-individuals roots, open (syncable) first."""
+        return (self.USER_INDIVIDUALS_DIR, self.RESTRICTED_INDIVIDUALS_DIR)
+
+    def resolve_specimen_dir(self, specimen_id: str) -> Path:
+        """
+        Return the folder for *specimen_id*, searching both specimen roots.
+
+        Existence-based resolution for specimens that already have a
+        folder on disk — no ontology lookup needed.  Checks the open
+        (syncable) root first, then the restricted root.  When neither
+        holds the folder, returns the open-root path so new unrestricted
+        specimens default to the syncable tree; *creation* of restricted
+        specimens must instead route through
+        :func:`dynamat.ontology.query.export_control.specimens_root_for_material`,
+        which consults the material's ``dyn:isExportControlled`` flag.
+
+        Parameters
+        ----------
+        specimen_id : str
+            Specimen folder name, e.g. ``DYNML-A356-00001``.
+
+        Returns
+        -------
+        Path
+            Existing folder under whichever root holds it, else the
+            (possibly not-yet-created) open-root path.
+        """
+        for root in self.specimen_roots():
+            candidate = root / specimen_id
+            if candidate.exists():
+                return candidate
+        return self.SPECIMENS_DIR / specimen_id
 
 
 config = Config()

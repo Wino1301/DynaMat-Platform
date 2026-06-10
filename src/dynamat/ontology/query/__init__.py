@@ -26,6 +26,8 @@ Submodules
 - :mod:`.batch_inheritance` — canonical set of predicates owned by
   ``dyn:SpecimenBatchID`` and inherited by linked specimens; helpers
   for strip-on-export and merge-on-read.
+- :mod:`.export_control` — ``dyn:isExportControlled`` flag lookup and
+  restricted-root path routing for export-controlled materials.
 """
 
 from .batch_inheritance import (
@@ -43,6 +45,14 @@ from .calibration_experiment_loader import (
     TestManifestEntry,
 )
 from .domain_queries import DomainQueries, discover_elastic_tests
+from .export_control import (
+    calibration_root_for_material,
+    controlled_material_codes,
+    controlled_material_uris,
+    individuals_dir_for_flag,
+    is_material_export_controlled,
+    specimens_root_for_material,
+)
 from .instance_query_builder import InstanceQueryBuilder
 from .quantity_helpers import extract_numeric_value, extract_uncertainty_value
 from .shpb_domain_queries import SHPBDomainQueries
@@ -73,4 +83,11 @@ __all__ = [
     "BATCH_OWNED_PREDICATE_URIS",
     "merge_batch_inherited",
     "strip_batch_owned_for_export",
+    # Export-control routing
+    "is_material_export_controlled",
+    "specimens_root_for_material",
+    "calibration_root_for_material",
+    "individuals_dir_for_flag",
+    "controlled_material_uris",
+    "controlled_material_codes",
 ]

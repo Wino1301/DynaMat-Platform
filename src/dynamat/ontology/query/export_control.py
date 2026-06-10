@@ -1,0 +1,200 @@
+"""
+Export-control routing — material flag lookup and restricted-root path selection.
+
+Role
+----
+Single source of truth for the platform's export-control boundary.  A
+material flagged ``dyn:isExportControlled true`` routes its individual,
+its specimens, and its calibration runs into the local-only restricted
+data tree (``Config.RESTRICTED_DATA_DIR``) instead of the syncable
+``Config.USER_DATA_DIR``.  Writers call the ``*_root_for_material``
+helpers here at save time; readers union both roots via
+``Config.specimen_roots()`` / ``Config.calibration_roots()`` /
+``Config.individuals_roots()`` and need nothing from this module.
+
+The restricted tree is a sibling of the syncable tree on purpose: the
+git/sync boundary and the export-control boundary are the same
+filesystem boundary, so the (future) SyncManager cannot commit
+restricted data even in the presence of ignore-rule bugs.
+
+Ontology Terms
+--------------
+- ``dyn:isExportControlled`` — boolean flag on ``dyn:Material``
+  (material_class.ttl); the routing root for everything here.
+- ``dyn:hasMaterialCode`` — read by :func:`controlled_material_codes`
+  so the boundary validator can match specimen folder names
+  (``DYNML-{code}-{NNNNN}``) against controlled materials.
+
+Related Modules
+---------------
+- :mod:`dynamat.config` — owns the open/restricted directory pairs.
+- :mod:`dynamat.gui.widgets.forms.specimen_form` — routes specimen
+  bundles through :func:`specimens_root_for_material`.
+- :mod:`dynamat.gui.widgets.forms.individual_manager` — routes catalog
+  individual files through :func:`individuals_dir_for_flag`.
+- :mod:`dynamat.ontology.consensus.consensus_runner` — routes consensus
+  writes for flagged materials to the restricted individuals file.
+- ``tools/validate_export_boundary.py`` — standalone leak check over
+  the syncable tree; consumes :func:`controlled_material_uris` /
+  :func:`controlled_material_codes`.
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from rdflib import Literal, URIRef
+
+from dynamat.config import config
+
+if TYPE_CHECKING:
+    from dynamat.ontology.manager import OntologyManager
+
+logger = logging.getLogger(__name__)
+
+_EXPORT_CONTROLLED_PREFIXED = "dyn:isExportControlled"
+_MATERIAL_CODE_PREFIXED = "dyn:hasMaterialCode"
+
+
+def is_material_export_controlled(
+    ontology_manager: "OntologyManager", material_uri: str
+) -> bool:
+    """
+    Return ``True`` when *material_uri* carries ``dyn:isExportControlled true``.
+
+    Direct graph lookup (no SPARQL) — the flag is a functional boolean
+    datatype property, so a single ``graph.value`` call suffices.  Any
+    absent, non-literal, or falsy value reads as not-controlled, which
+    is the safe default for routing: unrestricted data lands in the
+    syncable tree exactly as it did before the flag existed.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Active manager; supplies the loaded graph and namespace
+        resolution.
+    material_uri : str
+        Prefixed (``dyn:FakeAlloy``) or full material URI.
+
+    Returns
+    -------
+    bool
+        ``True`` only for an explicit boolean-true flag value.
+    """
+    if not material_uri:
+        return False
+    ns = ontology_manager.namespace_manager
+    subject = URIRef(str(ns.resolve_prefixed_uri(material_uri)))
+    predicate = URIRef(str(ns.resolve_prefixed_uri(_EXPORT_CONTROLLED_PREFIXED)))
+    value = ontology_manager.graph.value(subject, predicate)
+    if isinstance(value, Literal):
+        return bool(value.toPython())
+    return False
+
+
+def specimens_root_for_material(
+    ontology_manager: "OntologyManager", material_uri: str | None
+) -> Path:
+    """
+    Return the specimen root a new bundle for *material_uri* must land in.
+
+    Restricted root when the material is flagged; the syncable
+    ``Config.SPECIMENS_DIR`` otherwise (including when *material_uri*
+    is ``None`` — a specimen with no material yet cannot be controlled).
+
+    See Also
+    --------
+    dynamat.config.Config.resolve_specimen_dir : existence-based
+        resolution for specimens that already have a folder.
+    """
+    if material_uri and is_material_export_controlled(ontology_manager, material_uri):
+        return config.RESTRICTED_SPECIMENS_DIR
+    return config.SPECIMENS_DIR
+
+
+def calibration_root_for_material(
+    ontology_manager: "OntologyManager", material_uri: str | None
+) -> Path:
+    """
+    Return the calibration root a new run for *material_uri* must land in.
+
+    Restricted root when the material is flagged; the syncable
+    ``Config.CALIBRATION_DIR`` otherwise.
+    """
+    if material_uri and is_material_export_controlled(ontology_manager, material_uri):
+        return config.RESTRICTED_CALIBRATION_DIR
+    return config.CALIBRATION_DIR
+
+
+def individuals_dir_for_flag(export_controlled: bool) -> Path:
+    """
+    Return the user-individuals directory for a catalog entry being saved.
+
+    Takes the flag value directly (not a URI) because at material
+    *creation* time the individual does not exist in the graph yet —
+    the checkbox state in the form is the only source.
+
+    Parameters
+    ----------
+    export_controlled : bool
+        The ``dyn:isExportControlled`` checkbox state from the form.
+
+    Returns
+    -------
+    Path
+        ``Config.RESTRICTED_INDIVIDUALS_DIR`` when flagged, else
+        ``Config.USER_INDIVIDUALS_DIR``.
+    """
+    if export_controlled:
+        return config.RESTRICTED_INDIVIDUALS_DIR
+    return config.USER_INDIVIDUALS_DIR
+
+
+def controlled_material_uris(ontology_manager: "OntologyManager") -> list[str]:
+    """
+    Return the full URI of every material flagged ``dyn:isExportControlled true``.
+
+    Returns
+    -------
+    list of str
+        Full URIs, sorted for stable output.  Empty when no material
+        is flagged (the expected steady state for most labs).
+    """
+    ns = ontology_manager.namespace_manager
+    predicate = URIRef(str(ns.resolve_prefixed_uri(_EXPORT_CONTROLLED_PREFIXED)))
+    uris = {
+        str(subject)
+        for subject, value in ontology_manager.graph.subject_objects(predicate)
+        if isinstance(value, Literal) and bool(value.toPython())
+    }
+    return sorted(uris)
+
+
+def controlled_material_codes(ontology_manager: "OntologyManager") -> list[str]:
+    """
+    Return the ``dyn:hasMaterialCode`` of every flagged material.
+
+    Used by the boundary validator to match specimen folder names
+    (``DYNML-{code}-{NNNNN}``) in the syncable tree against controlled
+    materials.  Flagged materials without a code are skipped with a
+    warning — they cannot mint specimen IDs anyway.
+
+    Returns
+    -------
+    list of str
+        Material codes, sorted for stable output.
+    """
+    ns = ontology_manager.namespace_manager
+    code_predicate = URIRef(str(ns.resolve_prefixed_uri(_MATERIAL_CODE_PREFIXED)))
+    codes: set[str] = set()
+    for uri in controlled_material_uris(ontology_manager):
+        code = ontology_manager.graph.value(URIRef(uri), code_predicate)
+        if code is None:
+            logger.warning(
+                f"Export-controlled material {uri} has no dyn:hasMaterialCode; "
+                f"folder-name matching cannot cover it"
+            )
+            continue
+        codes.add(str(code))
+    return sorted(codes)

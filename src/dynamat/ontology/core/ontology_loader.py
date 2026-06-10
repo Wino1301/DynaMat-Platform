@@ -156,7 +156,8 @@ class OntologyLoader:
         defined before properties reference them and shapes before
         individuals are validated.  After the ontology tree is loaded,
         appends user-contributed individuals from
-        ``config.USER_INDIVIDUALS_DIR`` when available.
+        ``config.USER_INDIVIDUALS_DIR`` and the restricted twin
+        ``config.RESTRICTED_INDIVIDUALS_DIR`` when available.
 
         Returns
         -------
@@ -200,19 +201,27 @@ class OntologyLoader:
                 if ttl_file.exists():
                     self._load_ttl_file(ttl_file)
 
-        # Load user-created individuals from user_data/individuals/
+        # Load user-created individuals from user_data/individuals/ and
+        # the restricted twin (export-controlled materials live there;
+        # they must still enter the graph so dropdowns, routing, and
+        # validation see them — the restriction is a sync boundary, not
+        # a visibility boundary on the local machine).
         if config and hasattr(config, 'USER_INDIVIDUALS_DIR'):
-            user_individuals_dir = config.USER_INDIVIDUALS_DIR
-            if user_individuals_dir.exists():
-                loaded_before_user = self._files_loaded
+            user_individual_dirs = [config.USER_INDIVIDUALS_DIR]
+            if hasattr(config, 'RESTRICTED_INDIVIDUALS_DIR'):
+                user_individual_dirs.append(config.RESTRICTED_INDIVIDUALS_DIR)
+            loaded_before_user = self._files_loaded
+            for user_individuals_dir in user_individual_dirs:
+                if not user_individuals_dir.exists():
+                    continue
                 for ttl_file in sorted(user_individuals_dir.glob("*.ttl")):
                     # Skip .gitkeep files
                     if ttl_file.name != ".gitkeep":
                         self._load_ttl_file(ttl_file)
 
-                user_files_loaded = self._files_loaded - loaded_before_user
-                if user_files_loaded > 0:
-                    logger.info(f"Loaded {user_files_loaded} user-created individual files")
+            user_files_loaded = self._files_loaded - loaded_before_user
+            if user_files_loaded > 0:
+                logger.info(f"Loaded {user_files_loaded} user-created individual files")
 
         if self._files_loaded == 0 and not self._failed_files:
             raise ValueError("No TTL files found in ontology directory")
