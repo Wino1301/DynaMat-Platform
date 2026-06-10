@@ -8,7 +8,11 @@ gate evaluation (with DQV query helpers monkeypatched to isolated stubs).
 The SPARQL- and filesystem-driven methods (``load``, ``_discover_tests``,
 ``_get_material_properties``, ``_load_csv``, ``_resolve_jc_bounds``,
 etc.) need full ontology graphs + processed CSV fixtures and belong in
-a future integration pass. They are deliberately not exercised here.
+a future integration pass. They are deliberately not exercised here —
+with one exception: ``_extract_reference_strain_rate`` runs against the
+session ``ontology_manager`` fixture (real graph, no specimen files
+needed) to pin the bounds-card ``dyn:hasReferenceStrainRate``
+round-trip for both annotated (SS316) and unannotated (A356) cards.
 
 Validates that:
 - ``TestData``, ``TestManifestEntry``, ``JCBounds``, and
@@ -193,6 +197,8 @@ class TestCalibrationDataset:
         assert ds.density == 2700.0
 
     def test_edot_ref_defaults_one(self):
+        """Quasi-static convention (1.0 /s) when no bounds-card
+        ``dyn:hasReferenceStrainRate`` annotation overrides it."""
         ds = self._make_minimal()
         assert ds.edot_ref == 1.0
 
@@ -578,6 +584,36 @@ class TestApplyQualityGateUriNormalization:
             "dyn:Test_X", None, {full_uri: True},
         )
         assert passed is True
+
+
+class TestExtractReferenceStrainRate:
+    """Bounds-card ``dyn:hasReferenceStrainRate`` extraction against the
+    real ontology graph (session fixture — no specimen files needed).
+
+    SS316's card was re-authored 2026-06-09 in the dynamic convention
+    and declares 2000 /s; A356's card carries no annotation and must
+    return ``None`` so the loader keeps its 1.0 /s fallback (back-compat
+    for quasi-static-convention cards)."""
+
+    @pytest.fixture
+    def real_loader(self, ontology_manager) -> CalibrationExperimentLoader:
+        return CalibrationExperimentLoader(ontology_manager)
+
+    def test_ss316_card_declares_2000(self, real_loader):
+        value = real_loader._extract_reference_strain_rate(
+            "https://dynamat.utep.edu/ontology#SS316_JCBounds"
+        )
+        assert value == pytest.approx(2000.0)
+
+    def test_a356_card_without_annotation_returns_none(self, real_loader):
+        value = real_loader._extract_reference_strain_rate(
+            "https://dynamat.utep.edu/ontology#A356_JCBounds"
+        )
+        assert value is None
+
+    def test_empty_uri_returns_none(self, loader):
+        # Guard path — no SPARQL call, works on the stub loader.
+        assert loader._extract_reference_strain_rate("") is None
 
 
 class TestApplyQualityGateReturnShape:

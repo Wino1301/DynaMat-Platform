@@ -47,6 +47,14 @@ import math
 import torch
 import torch.nn as nn
 
+# Numerical floor on |edot| before the log — prevents log(0) without
+# flattening sub-reference rates (the old clamp-to-edot_ref behavior).
+_EDOT_FLOOR = 1e-3
+
+# Lower clamp on the JC rate factor (1 + C·ln(edot/edot_ref)) so it can
+# never go <= 0 for rates far below the reference rate.
+_RATE_FACTOR_FLOOR = 0.05
+
 
 class JCParameterLayer(nn.Module):
     """Differentiable Johnson-Cook equation with sigmoid-bounded parameters.
@@ -58,9 +66,13 @@ class JCParameterLayer(nn.Module):
         cover all 5 parameter names: ``A``, ``B``, ``n``, ``C``, ``m``.
     edot_ref : float, default 1.0
         Reference strain rate ε̇₀ (per second).  The rate term
-        evaluates ``ln(|ε̇| / ε̇₀)``; values of |ε̇| below ε̇₀ are
-        clamped to ε̇₀ before the log so the rate factor never
-        contributes a negative or NaN value to the JC product.
+        evaluates ``ln(|ε̇| / ε̇₀)``; rates below ε̇₀ are NOT
+        flattened — they produce a genuine sub-unity rate factor,
+        floored at :data:`_RATE_FACTOR_FLOOR` so the JC product never
+        receives a non-positive factor.  Comes from the bounds card's
+        ``dyn:hasReferenceStrainRate`` via
+        ``CalibrationDataset.edot_ref`` (1.0 = quasi-static
+        convention when the card has no annotation).
     init_params : dict[str, float] or None, default None
         Optional warm-start: maps parameter name → physical θ value.
         Each provided key is inverted through the sigmoid mapping to
@@ -105,8 +117,16 @@ class JCParameterLayer(nn.Module):
 
     - ``eps_safe = clamp(eps, min=1e-10)`` — prevents
       ``pow(0, fractional_n)`` undefined behavior.
-    - ``edot_safe = clamp(|edot|, min=edot_ref)`` — keeps the rate
-      term non-negative (and real-valued) when |ε̇| < ε̇₀.
+    - ``edot_safe = clamp(|edot|, min=_EDOT_FLOOR)`` — numerical floor
+      (``1e-3`` /s) on |ε̇| before the log, preventing ``log(0)``.
+      Deliberately NOT clamped to ε̇₀: with a dynamic-convention
+      reference rate (e.g. 2000 /s for SS316) a clamp-to-ε̇₀ would
+      flatten every point below the reference and erase the low-rate
+      group's lever arm on C.
+    - ``rate = clamp(1 + C·ln(ε̇/ε̇₀), min=_RATE_FACTOR_FLOOR)`` —
+      lower clamp (``0.05``) on the rate factor so the JC product
+      never receives a zero or negative factor at extreme low rate /
+      high C combinations.
     - ``Tstar_safe = clamp(Tstar, min=0, max=1-1e-7)`` — prevents
       ``pow(1, m) = 1`` exactly, which would zero out the thermal
       term and break the chain rule for the Hessian SE computation.
@@ -218,8 +238,10 @@ class JCParameterLayer(nn.Module):
             internally for the ``ε^n`` term.
         edot : torch.Tensor
             True strain rate (per second), shape ``(N,)``.
-            ``|edot|`` is taken before the log; values below
-            ``edot_ref`` are clamped up.
+            ``|edot|`` is taken before the log and floored at
+            :data:`_EDOT_FLOOR`; rates below ``edot_ref`` reduce the
+            rate factor (down to :data:`_RATE_FACTOR_FLOOR`) rather
+            than being clamped up.
         Tstar : torch.Tensor
             Homologous temperature ``T* = (T - T_room) / (T_melt -
             T_room)``, shape ``(N,)``.  Clamped to ``[0, 1−1e-7]``.
@@ -239,9 +261,13 @@ class JCParameterLayer(nn.Module):
         eps_safe = torch.clamp(eps, min=1e-10)
         hardening = A + B * torch.pow(eps_safe, n)
 
-        # Rate sensitivity: (1 + C·ln(ε̇/ε̇₀))
-        edot_safe = torch.clamp(torch.abs(edot), min=self.edot_ref)
-        rate = 1.0 + C * torch.log(edot_safe / self.edot_ref)
+        # Rate sensitivity: (1 + C·ln(ε̇/ε̇₀)), floored so the factor
+        # stays positive for rates far below the reference rate.
+        edot_safe = torch.clamp(torch.abs(edot), min=_EDOT_FLOOR)
+        rate = torch.clamp(
+            1.0 + C * torch.log(edot_safe / self.edot_ref),
+            min=_RATE_FACTOR_FLOOR,
+        )
 
         # Thermal softening: (1 − T*^m)
         Tstar_safe = torch.clamp(Tstar, min=0.0, max=1.0 - 1e-7)

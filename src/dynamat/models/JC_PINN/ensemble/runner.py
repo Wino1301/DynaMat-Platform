@@ -744,6 +744,7 @@ class EnsembleRunner:
             "is_active": False,  # seed cards are not active, ensemble card is
             "jc_params": training_result.jc_params,
             "standard_errors": uncertainty["standard_errors"],
+            "edot_ref": self.dataset.edot_ref,
             "applicability": self._build_applicability(),
             # Per-seed DQV — required by JCParameterCardShape
             # (minCount 1 on dqv:hasQualityMeasurement).  Reshapes the
@@ -765,6 +766,7 @@ class EnsembleRunner:
             "seed": seed,
             "seed_index": seed_index,
             "jc_params": training_result.jc_params,
+            "edot_ref": self.dataset.edot_ref,
             "sigmoid_values": training_result.sigmoid_values,
             "standard_errors": uncertainty["standard_errors"],
             "covariance_matrix": uncertainty["covariance_matrix"],
@@ -1097,6 +1099,7 @@ class EnsembleRunner:
             "seed_card_uris": [f"dyn:{sr.card_id}" for sr in result.seed_results],
             "jc_params": result.consensus_params,
             "standard_errors": result.consensus_se,
+            "edot_ref": self.dataset.edot_ref,
             "ensemble_iqr": result.param_iqr,
             "dqv_metrics": [
                 {"metric_uri": "dyn:ParamSpreadMetric", "value": result.param_spread},
@@ -1148,6 +1151,7 @@ class EnsembleRunner:
             "seeds": [sr.seed for sr in result.seed_results],
             "consensus_params": result.consensus_params,
             "consensus_se": result.consensus_se,
+            "edot_ref": self.dataset.edot_ref,
             "param_iqr": result.param_iqr,
             "param_spread": result.param_spread,
             "surface_uncertainty": result.surface_uncertainty,

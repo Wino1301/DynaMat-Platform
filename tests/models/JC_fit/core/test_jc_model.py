@@ -20,8 +20,11 @@ Validates that:
   ``T* → 1``.
 - ``eps_safe`` guard: zero / negative strains produce finite stress
   (clamped to 1e-10 internally).
-- ``edot_safe`` guard: sub-floor / negative strain rates produce a
-  rate factor of exactly 1.0 (clamped to ``eps_dot_0``).
+- ``edot_safe`` guard: |eps_dot| is floored at ``_EDOT_FLOOR`` (1e-3)
+  before the log — NOT clamped up to ``eps_dot_0`` — so sub-reference
+  rates are genuinely rate-softened (lever arm on C preserved) and
+  the rate factor is floored at ``_RATE_FACTOR_FLOOR`` (0.05) so the
+  JC product never receives a non-positive factor.
 - ``Tstar_safe`` guard: ``T* ≥ 1`` is clipped to ``1 - 1e-7`` so the
   thermal term never goes to zero exactly.
 - ``jc_stress_callable`` returns a function with the documented
@@ -36,6 +39,8 @@ import numpy as np
 import pytest
 
 from dynamat.models.JC_fit.core.jc_model import (
+    _EDOT_FLOOR,
+    _RATE_FACTOR_FLOOR,
     PARAM_NAMES,
     jc_stress,
     jc_stress_callable,
@@ -184,16 +189,44 @@ class TestNumericalGuards:
         )
         assert np.isfinite(result).all()
 
-    def test_zero_strain_rate_clamped_to_eps_dot_0(self):
-        # |eps_dot| < eps_dot_0 -> clamped to eps_dot_0 -> rate = 1.0.
+    def test_zero_strain_rate_floored_at_edot_floor(self):
+        # eps_dot = 0 -> |eps_dot| floored at _EDOT_FLOOR (1e-3) before
+        # the log; the rate factor reflects the floor value rather than
+        # being clamped up to eps_dot_0 (sub-reference rates keep their
+        # lever arm on C).
         params = np.array([100.0, 50.0, 0.3, 0.05, 1.0])
         eps = np.array([0.1])
-        # eps_dot = 0 -> after abs + max with eps_dot_0=1.0 -> 1.0 -> log = 0.
         result = jc_stress(
             params, eps, np.array([0.0]), np.array([0.0]), eps_dot_0=1.0,
         )
         hardening = 100.0 + 50.0 * (0.1 ** 0.3)
-        assert result[0] == pytest.approx(hardening, rel=1e-9)
+        rate = max(1.0 + 0.05 * np.log(_EDOT_FLOOR / 1.0), _RATE_FACTOR_FLOOR)
+        assert result[0] == pytest.approx(hardening * rate, rel=1e-9)
+        assert np.isfinite(result).all()
+
+    def test_sub_reference_rates_not_flattened(self):
+        # Two different rates below eps_dot_0 give two different
+        # stresses (the old clamp-to-eps_dot_0 collapsed them both to
+        # the at-reference stress).
+        params = np.array([100.0, 50.0, 0.3, 0.05, 1.0])
+        eps = np.array([0.1])
+        T_star = np.array([0.0])
+        low = jc_stress(params, eps, np.array([100.0]), T_star, eps_dot_0=2000.0)
+        mid = jc_stress(params, eps, np.array([500.0]), T_star, eps_dot_0=2000.0)
+        ref = jc_stress(params, eps, np.array([2000.0]), T_star, eps_dot_0=2000.0)
+        assert low[0] < mid[0] < ref[0]
+
+    def test_rate_factor_never_nonpositive(self):
+        # Extreme low rate + high C -> unclamped factor negative ->
+        # floored at _RATE_FACTOR_FLOOR so the product stays positive.
+        params = np.array([100.0, 50.0, 0.3, 0.1, 1.0])
+        eps = np.array([0.1])
+        result = jc_stress(
+            params, eps, np.array([1e-6]), np.array([0.0]), eps_dot_0=2000.0,
+        )
+        hardening = 100.0 + 50.0 * (0.1 ** 0.3)
+        assert result[0] == pytest.approx(hardening * _RATE_FACTOR_FLOOR, rel=1e-9)
+        assert result[0] > 0.0
 
     def test_negative_t_star_clipped_to_zero(self):
         # T* < 0 -> clipped to 0 -> thermal = 1.0.

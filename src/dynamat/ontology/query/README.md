@@ -50,7 +50,7 @@ Classes:
 - `CalibrationExperimentLoader` — JC-PINN dataset builder
 
 Dataclasses (returned by `CalibrationExperimentLoader.load`):
-- `CalibrationDataset` — top-level payload (material props, tests, manifest, JC bounds, normalisation ranges)
+- `CalibrationDataset` — top-level payload (material props, tests, manifest, JC bounds, `edot_ref` from the bounds card's `dyn:hasReferenceStrainRate` annotation when present, normalisation ranges)
 - `TestData` — per-test array bundle
 - `TestManifestEntry` — per-test audit record (included + excluded)
 - `JCBounds` — sigmoid bounds for the 5 Johnson-Cook parameters

@@ -177,6 +177,9 @@ def write_outputs(
         "is_active": True,
         "jc_params": fit_result.params,
         "standard_errors": uncertainty_result.standard_errors,
+        # Reference strain rate the fitted C is expressed against —
+        # emitted as dyn:hasReferenceStrainRate on the card TTL.
+        "edot_ref": getattr(dataset, "edot_ref", 1.0),
         "applicability": _build_applicability(dataset),
         "dqv_metrics": diagnostics_result.dqv_metrics,
         "identifiability_flag_m": uncertainty_result.identifiability_flag_m,
@@ -207,6 +210,7 @@ def write_outputs(
         "bounds": bounds_dict,
         "bounds_source": dataset.jc_bounds.source_uri,
         "bounds_level": dataset.jc_bounds.level,
+        "edot_ref": getattr(dataset, "edot_ref", 1.0),
         "optimizer": {
             "type": "scipy.optimize.least_squares",
             "method": fit_config.method if fit_config is not None else "trf",

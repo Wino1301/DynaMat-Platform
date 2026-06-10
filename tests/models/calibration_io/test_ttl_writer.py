@@ -24,6 +24,8 @@ helper — no torch.  Tests cover:
   method warns + skips emission (graceful degradation contract).
 - ``write_activity`` / ``write_parameter_card`` produce valid TTL
   with the documented type + property triples.
+- ``edot_ref`` payload key emits a ``dyn:hasReferenceStrainRate``
+  QV BNode on the card; absent key emits nothing (legacy payloads).
 - ``JC_PARAM_MAP`` constant has the documented 5 JC parameters with
   ontology-property + quantity-kind + unit triples.
 """
@@ -686,6 +688,49 @@ class TestWriteParameterCard:
         DYN = writer._ns.DYN
         card_uri = DYN["TestCard_Default"]
         assert list(g.objects(card_uri, DYN.hasMAT224Table)) == []
+
+
+class TestWriteParameterCardReferenceStrainRate:
+    """``edot_ref`` in the payload emits a ``dyn:hasReferenceStrainRate``
+    QV BNode (numericValue + unit:PER-SEC + qkdv:StrainRate) so the
+    fitted C travels with its reference-rate convention."""
+
+    def test_edot_ref_emits_qv_bnode(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "TestCard_EdotRef",
+            "material_uri": "dyn:SS316",
+            "jc_params": {"A": 622.0, "B": 1457.0, "n": 0.82, "C": 0.062, "m": 1.0},
+            "edot_ref": 2000.0,
+        }
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        QUDT = writer._ns.QUDT
+        card_uri = DYN["TestCard_EdotRef"]
+        qvs = list(g.objects(card_uri, DYN.hasReferenceStrainRate))
+        assert len(qvs) == 1
+        value = list(g.objects(qvs[0], QUDT.numericValue))[0]
+        assert float(value) == pytest.approx(2000.0, rel=1e-9)
+        unit = list(g.objects(qvs[0], QUDT.unit))[0]
+        assert str(unit).endswith("PER-SEC")
+        qk = list(g.objects(qvs[0], QUDT.hasQuantityKind))[0]
+        assert str(qk).endswith("StrainRate")
+
+    def test_absent_edot_ref_emits_nothing(self, writer, tmp_path):
+        # Legacy payloads without the key stay valid — no triple.
+        out = tmp_path / "card.ttl"
+        data = {"card_id": "TestCard_NoEdotRef", "material_uri": "dyn:A356"}
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        assert list(
+            g.objects(DYN["TestCard_NoEdotRef"], DYN.hasReferenceStrainRate)
+        ) == []
 
 
 class TestWriteParameterCardParentLink:

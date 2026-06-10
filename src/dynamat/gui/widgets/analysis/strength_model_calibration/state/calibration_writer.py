@@ -692,6 +692,9 @@ def _build_card_data(
         "is_active": bool(is_active),
         "jc_params": jc_params,
         "standard_errors": se,
+        # Reference strain rate the fitted C is expressed against —
+        # emitted as dyn:hasReferenceStrainRate on the card TTL.
+        "edot_ref": getattr(state.dataset, "edot_ref", 1.0),
         "applicability": _build_applicability(state.dataset),
         "dqv_metrics": dqv_metrics,
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
@@ -785,6 +788,9 @@ def _build_json_data(
         "bounds": bounds_payload,
         "bounds_source": bounds_source,
         "bounds_level": bounds_level,
+        # JC reference strain rate the bounds / fitted C are expressed
+        # against (1.0 = quasi-static convention when dataset absent).
+        "edot_ref": getattr(dataset, "edot_ref", 1.0) if dataset is not None else 1.0,
         "optimizer": _build_optimizer_block(state, method_label),
         "jc_params": jc_params,
         "standard_errors": se,

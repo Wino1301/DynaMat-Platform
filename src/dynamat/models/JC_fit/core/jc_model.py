@@ -7,8 +7,8 @@ NumPy function plus a thin callable adapter that bakes a parameter
 dict into a ``(eps, eps_dot, T_star)``-only signature for use with
 forward solvers that expect a curve-of-best-fit callable.
 
-The numerical guards (small-strain clamp + minimum strain-rate +
-homologous-temperature ceiling) mirror those in
+The numerical guards (small-strain clamp + strain-rate log floor +
+rate-factor floor + homologous-temperature ceiling) mirror those in
 :mod:`dynamat.models.JC_PINN.core.jc_layer` so the simplified-fit
 path produces stresses comparable to the PINN's differentiable JC
 layer for the same parameter vector.  See
@@ -58,6 +58,16 @@ import numpy as np
 
 PARAM_NAMES: tuple[str, ...] = ("A", "B", "n", "C", "m")
 
+# Numerical floor on |eps_dot| before the log — prevents log(0) without
+# flattening sub-reference rates.  Mirrors jc_layer._EDOT_FLOOR (kept
+# as a local copy so this module stays torch-free).
+_EDOT_FLOOR = 1e-3
+
+# Lower clamp on the rate factor (1 + C·ln(edot/edot_ref)) so it never
+# goes <= 0 far below the reference rate.  Mirrors
+# jc_layer._RATE_FACTOR_FLOOR.
+_RATE_FACTOR_FLOOR = 0.05
+
 
 def jc_stress(
     params: np.ndarray,
@@ -86,9 +96,10 @@ def jc_stress(
         shape ``(N,)``.  Clipped to ``[0, 1 - 1e-7]`` to keep the
         thermal-softening term real-valued at melting.
     eps_dot_0 : float, default 1.0
-        Reference strain rate (units must match ``eps_dot``).  Acts as
-        the floor for ``|eps_dot|`` to keep ``ln(.)`` finite when the
-        signal crosses zero.
+        Reference strain rate (units must match ``eps_dot``).  Rates
+        below ``eps_dot_0`` are NOT flattened — they yield a genuine
+        sub-unity rate factor, floored at :data:`_RATE_FACTOR_FLOOR`;
+        only :data:`_EDOT_FLOOR` guards the log against zero rates.
 
     Returns
     -------
@@ -97,8 +108,8 @@ def jc_stress(
 
     Notes
     -----
-    The three numerical guards (``eps_safe``, ``edot_safe``,
-    ``Tstar_safe``) are exactly those used by
+    The numerical guards (``eps_safe``, ``edot_safe`` +
+    rate-factor floor, ``Tstar_safe``) are exactly those used by
     :class:`dynamat.models.JC_PINN.core.jc_layer.JCParameterLayer` so
     a parameter vector calibrated by either method evaluates to the
     same numerical stress here.
@@ -108,8 +119,10 @@ def jc_stress(
     eps_safe = np.maximum(eps, 1e-10)
     hardening = A + B * np.power(eps_safe, n)
 
-    edot_safe = np.maximum(np.abs(eps_dot), eps_dot_0)
-    rate = 1.0 + C * np.log(edot_safe / eps_dot_0)
+    edot_safe = np.maximum(np.abs(eps_dot), _EDOT_FLOOR)
+    rate = np.maximum(
+        1.0 + C * np.log(edot_safe / eps_dot_0), _RATE_FACTOR_FLOOR,
+    )
 
     Tstar_safe = np.clip(T_star, 0.0, 1.0 - 1e-7)
     thermal = 1.0 - np.power(Tstar_safe, m)

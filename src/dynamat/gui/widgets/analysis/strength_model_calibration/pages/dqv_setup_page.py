@@ -365,7 +365,16 @@ class DQVSetupPage(BaseWizardPage):
                     lo, hi = getattr(bounds, name)
                     self._bounds_table.setItem(row, 1, QTableWidgetItem(f"{lo:.4g}"))
                     self._bounds_table.setItem(row, 2, QTableWidgetItem(f"{hi:.4g}"))
-                self.set_status(f"Bounds loaded (Level {bounds.level})")
+                # Surface the card's reference-strain-rate convention —
+                # the C corridor is meaningless without it.  Cards
+                # without the annotation are quasi-static (1.0 /s).
+                edot_ref = loader._extract_reference_strain_rate(
+                    bounds.source_uri
+                )
+                self.set_status(
+                    f"Bounds loaded (Level {bounds.level}, "
+                    f"reference strain rate {edot_ref or 1.0:g} /s)"
+                )
             else:
                 self._clear_bounds()
                 self.set_status("No bounds found for this material", is_error=True)

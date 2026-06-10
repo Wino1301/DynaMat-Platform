@@ -48,6 +48,9 @@ Writes:
   ``dyn:hasHardeningExponent`` / ``dyn:hasStrainRateCoefficient``
   / ``dyn:hasThermalSofteningCoefficient`` (the 5 JC parameter
   properties).
+- ``dyn:hasReferenceStrainRate`` — QV BNode recording the
+  ``edot_ref`` convention the fitted C is expressed against
+  (emitted when the payload carries ``edot_ref``).
 - ``dyn:hasApplicabilityCondition`` / ``dyn:hasAnalysisFile`` /
   ``dyn:hasFilePath``.
 - 33 ``dyn:has*`` PINN hyperparameter properties (full list in
@@ -362,6 +365,9 @@ class CalibrationTTLWriter:
             - ``is_active`` : bool — ``dyn:isActive`` flag.
             - ``jc_params`` : ``dict[str, float]`` — ``{A, B, n, C, m}``.
             - ``standard_errors`` : ``dict[str, float]`` — Hessian SE per param.
+            - ``edot_ref`` : float, optional — JC reference strain
+              rate (/s); emitted as a ``dyn:hasReferenceStrainRate``
+              QV BNode so the C value travels with its convention.
             - ``applicability`` : list[dict] — bounds QV with
               ``{quantity_kind, lower, upper, unit}``.
             - ``dqv_metrics`` : list[dict] — ``{metric_uri, value}``.
@@ -415,6 +421,9 @@ class CalibrationTTLWriter:
                     g, jc_params[param_name], unit, qk, se.get(param_name),
                 )
                 g.add((card_uri, DYN[ont_prop], bnode))
+
+        # Reference strain rate — the convention C is expressed against
+        self._write_reference_strain_rate(g, card_uri, data)
 
         # Applicability conditions (bounds QV)
         for cond in data.get("applicability", []):
@@ -541,6 +550,30 @@ class CalibrationTTLWriter:
         ):
             value_dict["uncertainty"] = float(uncertainty)
         return create_quantity_value(graph, value_dict, ns_manager=self._ns)
+
+    def _write_reference_strain_rate(
+        self,
+        graph: Graph,
+        card_uri: URIRef,
+        data: dict[str, Any],
+    ) -> None:
+        """Attach a ``dyn:hasReferenceStrainRate`` QV BNode when present.
+
+        The JC C parameter is only meaningful relative to its reference
+        strain rate, so every parameter card records the ``edot_ref``
+        the run trained against (mirroring the bounds card's
+        declaration).  Shared by :meth:`write_parameter_card` and
+        :meth:`EnsembleTTLWriter.write_ensemble_parameter_card`.
+        Skipped silently when the payload carries no ``edot_ref`` key
+        (legacy callers / partial test payloads).
+        """
+        edot_ref = data.get("edot_ref")
+        if edot_ref is None:
+            return
+        bnode = self._jc_param_qv(
+            graph, float(edot_ref), "unit:PER-SEC", "qkdv:StrainRate", None,
+        )
+        graph.add((card_uri, self._ns.DYN.hasReferenceStrainRate, bnode))
 
     def _write_calibration_config(
         self,

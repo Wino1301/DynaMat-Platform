@@ -88,6 +88,8 @@ class TrainingCardWriter:
             - ``bounds`` : ``dict[str, tuple[float, float]]`` —
               JC parameter bounds with keys A/B/n/C/m.
             - ``bounds_source``, ``bounds_level`` — provenance.
+            - ``edot_ref`` : float — JC reference strain rate (/s)
+              the bounds / fitted C are expressed against.
             - ``architecture`` : ``dict`` — network arch params.
             - ``curriculum`` : ``dict`` — phase / epoch boundaries.
             - ``optimizer`` : ``dict`` — optimizer choice + LR

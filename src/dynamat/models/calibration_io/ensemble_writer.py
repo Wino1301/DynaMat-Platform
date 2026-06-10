@@ -225,6 +225,8 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             - ``jc_params`` : ``dict[str, float]`` — consensus median.
             - ``standard_errors`` : ``dict[str, float]`` — Hessian SE
               from the median seed.
+            - ``edot_ref`` : float, optional — JC reference strain
+              rate (/s); emitted as ``dyn:hasReferenceStrainRate``.
             - ``ensemble_iqr`` : ``dict[str, float]`` — across-seed IQR.
             - ``dqv_metrics`` : list[dict] — 3 ensemble DQV metrics.
             - ``identifiability_flag_m`` : str.
@@ -302,6 +304,10 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
                     g.add((bnode, DYN.hasEnsembleIQR,
                            Literal(float(iqr_val), datatype=XSD.double)))
                 g.add((card_uri, DYN[ont_prop], bnode))
+
+        # Reference strain rate — convention C is expressed against
+        # (parent helper; skipped when payload has no edot_ref key)
+        self._write_reference_strain_rate(g, card_uri, data)
 
         # Applicability conditions (parent helper)
         for cond in data.get("applicability", []):

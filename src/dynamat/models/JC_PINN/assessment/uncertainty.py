@@ -69,6 +69,8 @@ from typing import TYPE_CHECKING, TypedDict
 import numpy as np
 import torch
 
+from ..core.jc_layer import _EDOT_FLOOR, _RATE_FACTOR_FLOOR
+
 if TYPE_CHECKING:
     from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
 
@@ -282,8 +284,11 @@ class HessianUncertainty:
         # have finite second derivatives: d²(x^n)/dn² = x^n·ln(x)² which
         # is NaN at x=0 because ln(0)=-inf.
         eps_safe = torch.clamp(eps_h, min=1e-6).cpu().double()
+        # Mirror JCParameterLayer.forward: floor |edot| numerically
+        # (NOT at edot_ref — sub-reference rates keep their lever arm
+        # on C) and floor the rate factor below.
         edot_safe = torch.clamp(
-            torch.abs(edot_h), min=self.jc_layer.edot_ref,
+            torch.abs(edot_h), min=_EDOT_FLOOR,
         ).cpu().double()
         Tstar_safe = torch.clamp(Tstar_h, min=1e-6, max=1.0 - 1e-7).cpu().double()
         target_cpu = target_h.cpu().double()
@@ -304,7 +309,10 @@ class HessianUncertainty:
             theta = theta_min + (theta_max - theta_min) * torch.sigmoid(d)
             A, B, n, C, m = theta[0], theta[1], theta[2], theta[3], theta[4]
             hardening = A + B * torch.pow(eps_safe, n)
-            rate = 1.0 + C * torch.log(edot_safe / edot_ref)
+            rate = torch.clamp(
+                1.0 + C * torch.log(edot_safe / edot_ref),
+                min=_RATE_FACTOR_FLOOR,
+            )
             thermal = 1.0 - torch.pow(Tstar_safe, m)
             return hardening * rate * thermal  # (M,)
 

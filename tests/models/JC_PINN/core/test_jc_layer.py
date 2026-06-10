@@ -26,9 +26,15 @@ Validates that:
     ``A + B·ε^n``.
   - Rate term ``1 + C·ln(edot/edot_ref)`` is monotone in edot.
   - Thermal softening ``1 - Tstar^m`` drives stress to ~0 at Tstar=1.
-- Three numerical safety clamps:
+- Numerical safety clamps:
   - ``eps`` clamped at 1e-10 (avoid pow(0, n) issues).
-  - ``|edot|`` clamped at ``edot_ref`` (avoid ln of small number).
+  - ``|edot|`` floored at ``_EDOT_FLOOR`` (1e-3) before the log —
+    NOT at ``edot_ref``: sub-reference rates are genuinely
+    rate-softened, not flattened, so the low-rate group keeps its
+    lever arm on C under dynamic-convention bounds cards.
+  - rate factor ``1 + C·ln(edot/edot_ref)`` floored at
+    ``_RATE_FACTOR_FLOOR`` (0.05) so the JC product never receives
+    a zero or negative factor.
   - ``Tstar`` clamped at ``1 - 1e-7`` (avoid pow(1, m) = 1 exactly
     which would zero the thermal term for chain rule).
 - Forward output requires gradient when ``delta.requires_grad``
@@ -43,7 +49,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer  # noqa: E402
+from dynamat.models.JC_PINN.core.jc_layer import (  # noqa: E402
+    _EDOT_FLOOR,
+    _RATE_FACTOR_FLOOR,
+    JCParameterLayer,
+)
 
 
 _BOUNDS = {
@@ -255,8 +265,31 @@ class TestNumericalClamps:
         neg = layer(eps, torch.tensor([-1000.0]), Tstar).item()
         assert pos == pytest.approx(neg, rel=1e-4)
 
-    def test_edot_below_reference_clamped(self):
-        # |edot| < edot_ref -> clamp up -> ln(1) = 0 -> rate factor = 1.
+    def test_sub_reference_rates_not_flattened(self):
+        # Rates below edot_ref must NOT collapse to the same stress —
+        # the old clamp-to-edot_ref flattened the entire low-rate
+        # striker group under a dynamic-convention reference (2000 /s),
+        # erasing its lever arm on C.
+        layer = JCParameterLayer(
+            _BOUNDS,
+            init_params={"A": 250.0, "B": 100.0, "n": 0.3, "C": 0.05, "m": 1.0},
+            edot_ref=2000.0,
+        )
+        eps = torch.tensor([0.1])
+        Tstar = torch.tensor([0.0])
+        low = layer(eps, torch.tensor([100.0]), Tstar).item()
+        mid = layer(eps, torch.tensor([500.0]), Tstar).item()
+        ref = layer(eps, torch.tensor([2000.0]), Tstar).item()
+        # Two different sub-reference rates give different stresses,
+        # both genuinely rate-softened below the at-reference stress.
+        assert low < mid < ref
+        hardening = 250.0 + 100.0 * 0.1 ** 0.3
+        expected_low = hardening * (1.0 + 0.05 * math.log(100.0 / 2000.0))
+        assert low == pytest.approx(expected_low, rel=1e-4)
+
+    def test_zero_rate_floored_at_edot_floor(self):
+        # edot = 0 -> |edot| floored at _EDOT_FLOOR before the log
+        # (prevents log(0)); the rate factor reflects the floor value.
         layer = JCParameterLayer(
             _BOUNDS,
             init_params={"A": 250.0, "B": 100.0, "n": 0.3, "C": 0.05, "m": 1.0},
@@ -265,8 +298,27 @@ class TestNumericalClamps:
         eps = torch.tensor([0.1])
         Tstar = torch.tensor([0.0])
         out = layer(eps, torch.tensor([0.0]), Tstar).item()
-        expected = 250.0 + 100.0 * 0.1 ** 0.3
-        assert out == pytest.approx(expected, rel=1e-4)
+        hardening = 250.0 + 100.0 * 0.1 ** 0.3
+        rate = max(1.0 + 0.05 * math.log(_EDOT_FLOOR / 1.0), _RATE_FACTOR_FLOOR)
+        assert out == pytest.approx(hardening * rate, rel=1e-4)
+        assert math.isfinite(out)
+
+    def test_rate_factor_never_nonpositive(self):
+        # Extreme low rate + high C would push (1 + C·ln(edot/edot_ref))
+        # negative; the _RATE_FACTOR_FLOOR clamp keeps it at 0.05 so the
+        # JC product never receives a zero or negative factor.
+        layer = JCParameterLayer(
+            _BOUNDS,
+            init_params={"A": 250.0, "B": 100.0, "n": 0.3, "C": 0.1, "m": 1.0},
+            edot_ref=2000.0,
+        )
+        eps = torch.tensor([0.1])
+        Tstar = torch.tensor([0.0])
+        # Unclamped factor: 1 + 0.1·ln(1e-3 / 2000) ≈ -0.45 → floored.
+        out = layer(eps, torch.tensor([1e-6]), Tstar).item()
+        hardening = 250.0 + 100.0 * 0.1 ** 0.3
+        assert out == pytest.approx(hardening * _RATE_FACTOR_FLOOR, rel=1e-4)
+        assert out > 0.0
 
     def test_tstar_at_one_clipped_below_unity(self):
         # Tstar = 1 would give thermal = 0; clamp to 1-1e-7 keeps it > 0.

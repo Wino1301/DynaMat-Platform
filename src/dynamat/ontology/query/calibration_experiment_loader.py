@@ -37,7 +37,7 @@ Properties:
 - ``dyn:hasTargetMaterial``, ``dyn:hasMaterialClass``,
   ``dyn:hasYieldStrength``, ``dyn:hasHardeningConstant``,
   ``dyn:hasHardeningExponent``, ``dyn:hasStrainRateCoefficient``,
-  ``dyn:hasThermalSofteningCoefficient``
+  ``dyn:hasThermalSofteningCoefficient``, ``dyn:hasReferenceStrainRate``
 - ``qudt:numericValue``, ``qudt:lowerBound``, ``qudt:upperBound``
 - ``dqv:hasQualityMeasurement``, ``dqv:isMeasurementOf``, ``dqv:value``,
   ``dqv:hasQualityAnnotation``
@@ -263,7 +263,13 @@ class CalibrationDataset:
     jc_bounds : JCBounds
         Resolved Johnson-Cook bounds card.
     edot_ref : float, default 1.0
-        Reference strain rate (code constant, not from ontology).
+        JC reference strain rate (/s).  Read from the resolved bounds
+        card's ``dyn:hasReferenceStrainRate`` QuantityValue when the
+        annotation is present; falls back to the ``load(edot_ref=...)``
+        argument (default 1.0, the quasi-static convention) otherwise.
+        C bounds and ``edot_ref`` are inseparable — a C corridor is
+        meaningless without its reference rate — so the card-declared
+        value always wins over the caller argument.
     elastic_modulus : float or None
         Elastic modulus in MPa when available from the ontology.
     strain_range, strain_rate_range, T_star_range : (float, float)
@@ -294,7 +300,8 @@ class CalibrationDataset:
     # JC parameter bounds
     jc_bounds: JCBounds
 
-    # Reference strain rate (code constant, not from ontology)
+    # Reference strain rate (/s) — from the bounds card's
+    # dyn:hasReferenceStrainRate when present, else the load() argument
     edot_ref: float = 1.0
 
     # Elastic modulus (MPa, from ontology material card)
@@ -428,7 +435,12 @@ class CalibrationExperimentLoader:
             When supplied, only specimens linked to one of these
             :class:`dyn:SpecimenBatchID` URIs are included.
         edot_ref : float, optional
-            Reference strain rate (code constant, default ``1.0``).
+            Fallback JC reference strain rate (default ``1.0``,
+            the quasi-static convention).  Only used when the resolved
+            bounds card carries no ``dyn:hasReferenceStrainRate``
+            annotation — a card-declared value always overrides this
+            argument (C bounds and their reference rate travel
+            together).
         specimens_dir : Path, optional
             Override for the specimen data directory.  Defaults to
             :data:`config.SPECIMENS_DIR`.
@@ -508,6 +520,23 @@ class CalibrationExperimentLoader:
 
         # 4. Resolve JC bounds (Level 2 → Level 1 fallback)
         jc_bounds = self._resolve_jc_bounds(material_full)
+
+        # 4b. Reference strain rate: the bounds card's declared
+        # convention always wins over the edot_ref argument — C bounds
+        # are meaningless without their reference rate.
+        card_edot_ref = self._extract_reference_strain_rate(jc_bounds.source_uri)
+        if card_edot_ref is not None:
+            edot_ref = card_edot_ref
+            logger.info(
+                "Reference strain rate edot_ref = %.6g /s "
+                "(declared on bounds card %s)", edot_ref, jc_bounds.source_uri,
+            )
+        else:
+            logger.info(
+                "Reference strain rate edot_ref = %.6g /s "
+                "(bounds card %s has no dyn:hasReferenceStrainRate; "
+                "using fallback)", edot_ref, jc_bounds.source_uri,
+            )
 
         # 5. Process each test
         tests: List[TestData] = []
@@ -666,6 +695,16 @@ class CalibrationExperimentLoader:
                 float(np.max(np.abs(all_rate))),
             )
             T_star_range = (float(np.min(all_Tstar)), float(np.max(all_Tstar)))
+
+            # Diagnostic only — surface a gross edot_ref/data mismatch
+            # in the wizard logs without gating or failing the load.
+            nonzero_rates = np.abs(all_rate[all_rate != 0])
+            if nonzero_rates.size:
+                geo_mean_rate = float(np.exp(np.mean(np.log(nonzero_rates))))
+                logger.info(
+                    "edot_ref = %.6g /s vs geometric mean of in-pulse "
+                    "strain rates = %.6g /s", edot_ref, geo_mean_rate,
+                )
         else:
             strain_range = (0.0, 1.0)
             strain_rate_range = (1.0, 1.0)
@@ -1453,3 +1492,47 @@ class CalibrationExperimentLoader:
             param_bounds[param_name] = (lower, upper)
 
         return JCBounds(**param_bounds)
+
+    def _extract_reference_strain_rate(self, bounds_uri: str) -> Optional[float]:
+        """Read ``dyn:hasReferenceStrainRate`` (/s) from a bounds card.
+
+        The annotation is a standard point :class:`qudt:QuantityValue`
+        (``qudt:numericValue``, not lower/upper bounds); the query
+        COALESCEs the BNode's numeric value so legacy flat literals
+        would also resolve.  Cards authored in the quasi-static
+        convention (A356, Al6061-T6) carry no annotation and return
+        ``None`` — the caller keeps its fallback default.
+
+        Parameters
+        ----------
+        bounds_uri : str
+            Full URI of the resolved :class:`dyn:JCParameterBounds`
+            individual.
+
+        Returns
+        -------
+        float or None
+            Reference strain rate in /s, or ``None`` when the card
+            has no ``dyn:hasReferenceStrainRate`` annotation.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``bounds_uri`` → ``URIRef`` in subject position.
+        """
+        if not bounds_uri:
+            return None
+        bindings: dict = {}
+        bounds_ref = bind_uri(bindings, bounds_uri)
+
+        query = f"""
+        SELECT ?edotRef WHERE {{
+            {bounds_ref} dyn:hasReferenceStrainRate ?raw .
+            OPTIONAL {{ ?raw qudt:numericValue ?qv }}
+            BIND(COALESCE(?qv, ?raw) AS ?edotRef)
+        }} LIMIT 1
+        """
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
+        if not results:
+            return None
+        return extract_numeric_value(results[0]["edotRef"])

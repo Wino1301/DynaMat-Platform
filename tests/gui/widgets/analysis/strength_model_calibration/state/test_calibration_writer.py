@@ -714,6 +714,25 @@ class TestBuildCardData:
         assert len(data["dqv_metrics"]) == 1
         assert data["dqv_metrics"][0]["metric_uri"] == "dyn:RMSEMetric"
 
+    def test_edot_ref_from_dataset(self):
+        # Dynamic-convention dataset (e.g. SS316 bounds card) — the
+        # card payload carries it for dyn:hasReferenceStrainRate.
+        s = CalibrationState(
+            method_uri=METHOD_PINN,
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            dataset=SimpleNamespace(edot_ref=2000.0),
+        )
+        data = cw._build_card_data(state=s, activity_id="A", card_id="C")
+        assert data["edot_ref"] == 2000.0
+
+    def test_edot_ref_defaults_to_one_without_dataset(self):
+        s = CalibrationState(
+            method_uri=METHOD_PINN,
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+        )
+        data = cw._build_card_data(state=s, activity_id="A", card_id="C")
+        assert data["edot_ref"] == 1.0
+
 
 # ============================================================================
 # _build_mat224_tables

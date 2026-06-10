@@ -334,6 +334,43 @@ class TestTrainingCardJsonContents:
         for key in ("test_id", "specimen_id", "n_points", "strain_rate_mean"):
             assert key in first
 
+    def test_edot_ref_defaults_to_one_when_dataset_lacks_it(
+        self, tmp_path, ontology_manager,
+    ):
+        # SimpleNamespace dataset without edot_ref -> quasi-static 1.0.
+        result = write_outputs(
+            _make_fit_result(), _make_uncertainty_result(),
+            _make_diagnostics_result(), _make_dataset(),
+            output_dir=tmp_path, ontology_manager=ontology_manager,
+        )
+        loaded = json.loads(result["training_card_json"].read_text())
+        assert loaded["edot_ref"] == pytest.approx(1.0)
+
+    def test_edot_ref_propagates_to_json_and_card_ttl(
+        self, tmp_path, ontology_manager,
+    ):
+        # Dynamic-convention dataset: edot_ref lands in the JSON card
+        # AND as a dyn:hasReferenceStrainRate QV on the card TTL.
+        ds = _make_dataset()
+        ds.edot_ref = 2000.0
+        result = write_outputs(
+            _make_fit_result(), _make_uncertainty_result(),
+            _make_diagnostics_result(), ds,
+            output_dir=tmp_path, ontology_manager=ontology_manager,
+        )
+        loaded = json.loads(result["training_card_json"].read_text())
+        assert loaded["edot_ref"] == pytest.approx(2000.0)
+
+        g = Graph()
+        g.parse(str(result["parameter_card_ttl"]), format="turtle")
+        ns = ontology_manager.namespace_manager
+        DYN, QUDT = ns.DYN, ns.QUDT
+        card = DYN["JCCard_A356_fit"]
+        qvs = list(g.objects(card, DYN.hasReferenceStrainRate))
+        assert len(qvs) == 1
+        value = list(g.objects(qvs[0], QUDT.numericValue))[0]
+        assert float(value) == pytest.approx(2000.0)
+
 
 # ============================================================================
 # fit_config dispatch
