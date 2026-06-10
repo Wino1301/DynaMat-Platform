@@ -14,7 +14,7 @@
 # =============================================================================
 # JC CALIBRATION CLASS PROPERTIES
 # For DynaMat Platform - JC-PINN Calibration Ontology
-# 8 classes + 25 properties for Johnson-Cook constitutive model calibration
+# 8 classes + 26 properties for Johnson-Cook constitutive model calibration
 #
 # Classes: CalibrationActivity, JCCalibrationActivity, JCParameterCard,
 #          JCParameterBounds, CalibrationConfig, EnsembleCalibrationActivity,
@@ -245,6 +245,15 @@ dyn:hasTargetMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range dyn:Material ;
     rdfs:label "Target Material"@en ;
     rdfs:comment "Specific material for Level 2 bounds (e.g., dyn:A356 for A356-T6 alloy)."@en .
+
+dyn:hasReferenceStrainRate rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:JCParameterCard ) ] ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:StrainRate ;
+    dyn:hasUnit "unit:PER-SEC" ;
+    rdfs:label "Reference Strain Rate"@en ;
+    rdfs:comment "Johnson-Cook reference strain rate (epsilon-dot-zero, /s) that the C bounds / C value are expressed against. C is meaningless without its reference rate, so the two travel together: a bounds card declares the convention its C corridor was authored in, and the parameter card it produces records the same value for downstream consumers (LS-DYNA EPS0, forward solvers). Absent annotation means the quasi-static convention (1.0 /s) — the loader default."@en .
 
 #################################################################
 #    Properties — EnsembleCalibrationActivity

@@ -224,6 +224,9 @@ dyn:TotalLoss rdf:type owl:NamedIndividual, dyn:SeriesType ;
 # Level 1 (material class) provides wide fallback ranges.
 # Level 2 (target material) provides tighter literature-based ranges.
 # All instances carry hasMaterialClass per JCParameterBoundsShape.
+# Optional dyn:hasReferenceStrainRate is a standard POINT QuantityValue
+# (typed, qudt:numericValue) declaring the edot_ref convention the C
+# corridor was authored in; cards without it default to 1.0 /s.
 #################################################################
 
 ###  Level 1 — All Metals (wide fallback)
@@ -289,31 +292,37 @@ dyn:A356_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
     ] .
 
 
-###  Level 2 — SS316L (literature-based ranges)
+###  Level 2 — SS316L (dynamic-convention corridor)
 dyn:SS316_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
     rdfs:label "SS316 JC Bounds"@en ;
-    rdfs:comment "Level 2 bounds for SS316L austenitic stainless steel. Ranges from published JC studies."@en ;
+    rdfs:comment "Level 2 bounds for SS316L austenitic stainless steel. Re-authored 2026-06-09 in the DYNAMIC convention (reference strain rate 2000 /s, declared via dyn:hasReferenceStrainRate) — the prior quasi-static-convention corridor (edot_ref = 1 /s) made the rate factor nearly collinear with A and B over the SHPB rate band and pinned C at its lower wall (JCPINN_SS316_008). Corridor widths informed by an unbounded reference fit on the SS316 SHPB dataset (A=622±58, B=1457±232, n=0.82±0.19, C=0.062±0.012 at edot_ref=2000 /s)."@en ;
     dyn:hasMaterialClass dyn:SteelAlloy ;
     dyn:hasTargetMaterial dyn:SS316 ;
+    dyn:hasReferenceStrainRate [
+        a qudt:QuantityValue ;
+        qudt:numericValue "2000.0"^^xsd:double ;
+        qudt:unit unit:PER-SEC ;
+        qudt:hasQuantityKind qkdv:StrainRate
+    ] ;
     dyn:hasYieldStrength [
-        qudt:lowerBound "220.0"^^xsd:double ;
-        qudt:upperBound "450.0"^^xsd:double ;
+        qudt:lowerBound "450.0"^^xsd:double ;
+        qudt:upperBound "800.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasHardeningConstant [
-        qudt:lowerBound "1000.0"^^xsd:double ;
-        qudt:upperBound "1500.0"^^xsd:double ;
+        qudt:lowerBound "800.0"^^xsd:double ;
+        qudt:upperBound "2200.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
     dyn:hasHardeningExponent [
-        qudt:lowerBound "0.10"^^xsd:double ;
-        qudt:upperBound "0.45"^^xsd:double
+        qudt:lowerBound "0.25"^^xsd:double ;
+        qudt:upperBound "1.0"^^xsd:double
     ] ;
     dyn:hasStrainRateCoefficient [
-        qudt:lowerBound "0.01"^^xsd:double ;
-        qudt:upperBound "0.06"^^xsd:double
+        qudt:lowerBound "0.0"^^xsd:double ;
+        qudt:upperBound "0.12"^^xsd:double
     ] ;
     dyn:hasThermalSofteningCoefficient [
         qudt:lowerBound "0.9"^^xsd:double ;

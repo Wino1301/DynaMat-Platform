@@ -114,6 +114,22 @@ dyn:JCParameterCardShape a sh:NodeShape ;
         ] ;
     ] ;
 
+    # Optional reference strain rate — records the edot_ref convention
+    # the fitted C value is expressed against (mirrors the bounds card).
+    sh:property [
+        sh:path dyn:hasReferenceStrainRate ;
+        sh:node dyn:QuantityValueShape ;
+        sh:maxCount 1 ;
+        sh:name "Reference Strain Rate" ;
+        sh:description "JC reference strain rate (epsilon-dot-zero) the fitted C is expressed against; optional, 1.0 /s convention when absent" ;
+        sh:node [
+            sh:property [
+                sh:path qudt:numericValue ;
+                sh:minExclusive 0 ;
+            ] ;
+        ] ;
+    ] ;
+
     # Identification and provenance
     sh:property [
         sh:path dyn:forMaterial ;
@@ -468,6 +484,23 @@ dyn:JCParameterBoundsShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:name "Thermal Softening Coefficient Bounds (m)" ;
         sh:description "Bounds for Johnson-Cook m parameter" ;
+    ] ;
+
+    # Optional reference strain rate — POINT QuantityValue (not bounds).
+    # Declares the edot_ref convention the C corridor was authored in;
+    # absent means the quasi-static convention (1.0 /s, loader default).
+    sh:property [
+        sh:path dyn:hasReferenceStrainRate ;
+        sh:node dyn:QuantityValueShape ;
+        sh:maxCount 1 ;
+        sh:name "Reference Strain Rate" ;
+        sh:description "JC reference strain rate (epsilon-dot-zero) for the C bounds; optional, defaults to 1.0 /s when absent" ;
+        sh:node [
+            sh:property [
+                sh:path qudt:numericValue ;
+                sh:minExclusive 0 ;
+            ] ;
+        ] ;
     ] .
 
 
