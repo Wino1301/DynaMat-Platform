@@ -115,6 +115,15 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         self._elastic_btn.clicked.connect(self._start_elastic_test)
         layout.addWidget(self._elastic_btn)
 
+        self._delete_test_btn = QPushButton("Delete Selected Test")
+        self._delete_test_btn.setToolTip(
+            "Permanently delete the SHPB test recorded on the selected "
+            "specimen (its TTL + raw/processed data), or the selected "
+            "elastic test. Blocked when a calibration trained on the test."
+        )
+        self._delete_test_btn.clicked.connect(self._delete_selected_test)
+        layout.addWidget(self._delete_test_btn)
+
     # ------------------------------------------------------------------
     # Pathway state reset
     # ------------------------------------------------------------------
@@ -479,3 +488,150 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
                 return matches[0]
 
         return None
+
+    # ------------------------------------------------------------------
+    # Test deletion
+    # ------------------------------------------------------------------
+
+    def _delete_selected_test(self) -> None:
+        """Permanently delete the test on the currently selected specimen / elastic row.
+
+        For a specimen SHPB test: removes the test TTL plus every
+        ``{TestID}*`` artefact under the specimen folder root, ``raw/``,
+        and ``processed/``, then strips the
+        ``dyn:hasSHPBCompressionTest`` back-link from the specimen TTL.
+        For an elastic test: removes the whole ``ELASTIC_{TestID}/``
+        folder (no specimen back-link exists).
+
+        Blocked — with the dependent named — when a calibration activity
+        still lists the test via ``prov:used``.
+        """
+        from ......ontology.query import calibrations_using_tests
+
+        data = self.state.specimen_data or {}
+
+        # Elastic test path: the row carries its own file_path; the test
+        # is a self-contained folder under ELASTIC_DIR.
+        if self.state.is_elastic:
+            test_id = data.get(f"{DYN_NS}hasTestID", "")
+            file_path_str = data.get("file_path")
+            if not file_path_str:
+                self.show_warning("No Test Selected", "Select an elastic test row to delete.")
+                return
+            test_dir = Path(file_path_str).parent
+            test_uri = str(data.get("uri", ""))
+            blockers = calibrations_using_tests(self.ontology_manager, {test_uri})
+            if self._block_on_referrers(blockers):
+                return
+            if not self._confirm_test_delete(test_id or test_dir.name, [test_dir]):
+                return
+            self._do_delete([test_dir], specimen_ttl=None, link_pred=None, test_uri=None)
+            return
+
+        # Specimen SHPB test path.
+        test_ref = data.get(f"{DYN_NS}hasSHPBCompressionTest")
+        if not test_ref:
+            self.show_warning(
+                "No Test To Delete",
+                "The selected specimen has no recorded SHPB test.",
+            )
+            return
+        if isinstance(test_ref, list):
+            test_ref = test_ref[0]
+        test_uri = str(test_ref)
+
+        ttl_path = self._find_test_ttl(test_uri)
+        if ttl_path is None:
+            self.show_warning(
+                "File Not Found",
+                "Could not locate the test TTL file to delete.",
+            )
+            return
+
+        blockers = calibrations_using_tests(self.ontology_manager, {test_uri})
+        if self._block_on_referrers(blockers):
+            return
+
+        specimen_dir = ttl_path.parent
+        test_id = ttl_path.stem  # e.g. DYNML_SS316_0040_SHPBTest
+        artifacts = self._gather_test_artifacts(specimen_dir, test_id)
+
+        if not self._confirm_test_delete(test_id, artifacts):
+            return
+
+        specimen_ttl = next(iter(specimen_dir.glob("*_specimen.ttl")), None)
+        self._do_delete(
+            artifacts,
+            specimen_ttl=specimen_ttl,
+            link_pred=f"{DYN_NS}hasSHPBCompressionTest",
+            test_uri=test_uri,
+        )
+
+    def _gather_test_artifacts(self, specimen_dir: Path, test_id: str) -> List[Path]:
+        """Return every ``{test_id}*`` file under the specimen folder root / raw / processed."""
+        artifacts: List[Path] = []
+        artifacts.extend(specimen_dir.glob(f"{test_id}*.ttl"))
+        for sub in ("raw", "processed"):
+            subdir = specimen_dir / sub
+            if subdir.exists():
+                artifacts.extend(subdir.glob(f"{test_id}*"))
+        return sorted(set(artifacts))
+
+    def _block_on_referrers(self, blockers) -> bool:
+        """If *blockers* is non-empty, show a blocking dialog and return True."""
+        if not blockers:
+            return False
+        ns = self.ontology_manager.namespace_manager
+        names = "\n".join(
+            f"  • {ns.extract_local_name(b.referrer_uri)} "
+            f"(uses {ns.extract_local_name(b.target_uri)})"
+            for b in blockers
+        )
+        self.show_warning(
+            "Delete Blocked — Calibration Depends On This",
+            "This test cannot be deleted because it is used by a "
+            f"calibration activity:\n\n{names}\n\n"
+            "Delete the dependent calibration run(s) first, then retry.",
+        )
+        return True
+
+    def _confirm_test_delete(self, test_id: str, artifacts: List[Path]) -> bool:
+        """Show the confirm dialog listing *artifacts*; return True on Yes."""
+        listing = "\n".join(f"  • {p.name}" for p in artifacts) or "  (no files found)"
+        reply = QMessageBox.question(
+            self,
+            "Confirm Delete Test",
+            f"Permanently delete test {test_id}?\n\n"
+            f"The following will be removed:\n{listing}\n\nThis cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
+    def _do_delete(self, artifacts, specimen_ttl, link_pred, test_uri) -> None:
+        """Delete *artifacts*, strip the specimen back-link, refresh state."""
+        from ....parsers import rdf_core
+
+        try:
+            for path in artifacts:
+                rdf_core.safe_delete_path(path)
+            if specimen_ttl is not None and link_pred and test_uri:
+                specimen_uri = self.state.specimen_uri
+                rdf_core.remove_triple(
+                    specimen_ttl, specimen_uri, link_pred, test_uri,
+                    self.ontology_manager.namespace_manager,
+                )
+        except Exception as e:
+            self.logger.error(f"Failed to delete test: {e}", exc_info=True)
+            self.show_warning("Delete Failed", f"Failed to delete test:\n\n{e}")
+            return
+
+        self.ontology_manager.bump_disk_reload_count()
+        # Drop the now-gone link from the in-memory selection so the
+        # load-previous prompt does not re-offer it.
+        if self.state.specimen_data and link_pred:
+            self.state.specimen_data.pop(link_pred, None)
+        self.state.reset_from_stage(2)
+        self.state._loaded_from_previous = False
+        self.set_status("Test deleted")
+        QMessageBox.information(self, "Deleted", "The test was permanently deleted.")

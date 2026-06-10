@@ -488,6 +488,16 @@ class LatticeDesignFormWidget(QWidget):
         save_action.triggered.connect(self._on_save)
         toolbar.addAction(save_action)
 
+        toolbar.addSeparator()
+
+        delete_action = QAction("Delete", self)
+        delete_action.setToolTip(
+            "Permanently delete the loaded design's TTL. Blocked when a "
+            "manufacturing or FEA model was built from it."
+        )
+        delete_action.triggered.connect(self._on_delete)
+        toolbar.addAction(delete_action)
+
         parent_layout.addWidget(toolbar)
 
     def _on_load_existing(self) -> None:
@@ -531,6 +541,85 @@ class LatticeDesignFormWidget(QWidget):
             self.status_label.setText("New design")
         if self.preview_edit is not None:
             self.preview_edit.clear()
+
+    def _on_delete(self) -> None:
+        """Permanently delete the loaded design's TTL.
+
+        Acts on the design loaded via Load Existing on the active tab.
+        Blocked — with the dependent model named — when any manufacturing
+        or FEA model still lists the design via ``dyn:usedDesign``;
+        deleting the design out from under a model would dangle that
+        link.  The design TTL is located across both
+        ``lattice_designs`` roots (syncable + restricted).
+        """
+        from ...parsers import rdf_core
+        from ....ontology.query import models_using_design
+
+        sub = self._active_form()
+        design_uri = sub.loaded_design_uri()
+        if not design_uri:
+            QMessageBox.information(
+                self, "No Design Loaded",
+                "Load an existing design (Load Existing) before deleting.",
+            )
+            return
+
+        name = NamespaceManager.extract_local_name(design_uri)
+        ttl_path = next(
+            (
+                root / f"{name}.ttl"
+                for root in app_config.lattice_designs_roots()
+                if (root / f"{name}.ttl").exists()
+            ),
+            None,
+        )
+        if ttl_path is None:
+            QMessageBox.warning(
+                self, "Not On Disk",
+                f"No design file found for '{name}'. Nothing to delete.",
+            )
+            return
+
+        blockers = models_using_design(self.ontology_manager, design_uri)
+        if blockers:
+            ns = self.ontology_manager.namespace_manager
+            names = "\n".join(
+                f"  • {ns.extract_local_name(b.referrer_uri)}" for b in blockers
+            )
+            QMessageBox.warning(
+                self, "Delete Blocked — Models Depend On This Design",
+                "This design cannot be deleted because one or more models "
+                f"were built from it:\n\n{names}\n\n"
+                "Delete the dependent model(s) first, then retry.",
+            )
+            return
+
+        reply = QMessageBox.question(
+            self, "Confirm Delete Design",
+            f"Permanently delete design '{name}'?\n\n"
+            f"File: {ttl_path}\n\nThis cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            rdf_core.safe_delete_path(ttl_path)
+        except Exception as exc:
+            self.logger.error("Failed to delete design %s: %s", name, exc, exc_info=True)
+            QMessageBox.critical(self, "Delete Failed", str(exc))
+            return
+
+        self.ontology_manager.bump_disk_reload_count()
+        sub.clear()
+        if self.preview_edit is not None:
+            self.preview_edit.clear()
+        if self.status_label is not None:
+            self.status_label.setText(f"Deleted design '{name}'")
+        QMessageBox.information(
+            self, "Deleted", f"Design '{name}' was permanently deleted.",
+        )
 
     def _on_preview(self) -> None:
         """Render the active tab's current form state as TTL in the right pane.

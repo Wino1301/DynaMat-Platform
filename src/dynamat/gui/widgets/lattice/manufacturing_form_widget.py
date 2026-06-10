@@ -112,7 +112,7 @@ from ....ontology import OntologyManager
 from ....ontology.core.namespace_manager import NamespaceManager
 from ....ontology.query import InstanceQueryBuilder
 from ...builders import OntologyFormBuilder
-from ...parsers import GenerationResult, ManufacturingModelWriter
+from ...parsers import GenerationResult, ManufacturingModelWriter, rdf_core
 from ...parsers.lattice_writer_helpers import (
     DesignFileInfo,
     load_lattice_design_fields,
@@ -1584,6 +1584,16 @@ class ManufacturingFormWidget(QWidget):
         refresh_action.setShortcut("F5")
         refresh_action.triggered.connect(self._refresh_active)
         toolbar.addAction(refresh_action)
+
+        toolbar.addSeparator()
+
+        delete_action = QAction("Delete Model", self)
+        delete_action.setToolTip(
+            "Permanently delete the loaded model bundle (its _ModelGen_NNN/ "
+            "folder under the batch). Load Existing a model first."
+        )
+        delete_action.triggered.connect(self._on_delete)
+        toolbar.addAction(delete_action)
         layout.addWidget(toolbar)
 
         self.tabs = QTabWidget()
@@ -1616,6 +1626,55 @@ class ManufacturingFormWidget(QWidget):
         sub = self.lattice_form if self.tabs.currentIndex() == 0 else self.monolithic_form
         if sub is not None:
             sub.refresh()
+
+    def _on_delete(self) -> None:
+        """Permanently delete the loaded manufacturing-model bundle.
+
+        Acts on the model loaded via Load Existing on the active tab.
+        Removes the whole ``{BatchID}_ModelGen_NNN/`` folder (TTL, mesh
+        NPZ, k-file, artefacts). A manufacturing model is a leaf — it
+        points at a design via ``dyn:usedDesign`` but nothing references
+        it back — so no referential check is needed.
+        """
+        if self.tabs is None:
+            return
+        sub = self.lattice_form if self.tabs.currentIndex() == 0 else self.monolithic_form
+        if sub is None:
+            return
+
+        bundle_path = sub._loaded_bundle_path
+        if not bundle_path:
+            QMessageBox.information(
+                self, "No Model Loaded",
+                "Load an existing model bundle (Load Existing) before deleting.",
+            )
+            return
+        model_dir = Path(bundle_path).parent
+
+        reply = QMessageBox.question(
+            self, "Confirm Delete Model",
+            f"Permanently delete model bundle {model_dir.name}?\n\n"
+            f"Folder: {model_dir}\n\nThis cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            rdf_core.safe_delete_path(model_dir)
+        except Exception as exc:
+            self.logger.error("Failed to delete model %s: %s", model_dir, exc, exc_info=True)
+            QMessageBox.critical(self, "Delete Failed", str(exc))
+            return
+
+        self.ontology_manager.bump_disk_reload_count()
+        sub._loaded_model_uri = None
+        sub._loaded_bundle_path = None
+        sub.refresh()
+        QMessageBox.information(
+            self, "Deleted", f"Model bundle {model_dir.name} was permanently deleted.",
+        )
 
     def _on_load_existing(self) -> None:
         """Delegate to the active sub-form's :meth:`_ManufacturingSubForm.load_existing`."""

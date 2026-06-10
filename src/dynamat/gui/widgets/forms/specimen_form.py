@@ -246,6 +246,17 @@ class SpecimenFormWidget(QWidget):
         save_action.triggered.connect(self.save_specimen)
         toolbar.addAction(save_action)
 
+        toolbar.addSeparator()
+
+        # Delete action — removes the whole specimen folder. Enabled
+        # only when a saved specimen is loaded (a fresh form has nothing
+        # on disk to delete); mirrors IndividualManager's delete_action
+        # visibility discipline.
+        self.delete_action = QAction("Delete", self)
+        self.delete_action.triggered.connect(self.delete_specimen)
+        self.delete_action.setEnabled(False)
+        toolbar.addAction(self.delete_action)
+
         # The "Add FEA Model" action lived here through 2026-05-26.
         # FEA-model authoring moved to the dedicated Model Designer
         # activity (Specimen FEA Model tab); the specimen form keeps
@@ -524,6 +535,7 @@ class SpecimenFormWidget(QWidget):
             self.current_specimen_uri = None
             self.is_modified = False
             self.original_data = self.form_builder.get_form_data(self.form_widget)
+            self.delete_action.setEnabled(False)
             self.status_label.setText("New specimen form")
             self.logger.info("New specimen form created")
 
@@ -572,6 +584,9 @@ class SpecimenFormWidget(QWidget):
                 # Update current specimen URI
                 self.current_specimen_uri = data.get('uri')
 
+                # A saved specimen is now on disk → enable delete.
+                self.delete_action.setEnabled(True)
+
                 # Update status
                 specimen_id = data.get(f'{ns.DYN}hasSpecimenID', 'Unknown')
                 self.status_label.setText(f"Loaded specimen: {specimen_id}")
@@ -587,6 +602,118 @@ class SpecimenFormWidget(QWidget):
                 f"See log for details."
             )
     
+    def delete_specimen(self):
+        """Permanently delete the loaded specimen's folder and all its contents.
+
+        Removes the entire ``DYNML-{code}-{seq}/`` bundle — the specimen
+        TTL, every test TTL, raw/processed data, and any FEA model
+        subfolders. Guarded three ways: a loaded specimen is required,
+        any calibration that trained on one of the specimen's tests
+        (``prov:used``) blocks the delete and is named, and a
+        confirmation dialog lists exactly what will be removed.
+
+        Sequence numbering is intentionally untouched: the next-ID
+        allocator (:meth:`GenerationEngine._get_next_specimen_sequence`)
+        re-scans folders as ``max(N)+1`` on every call, so deleting the
+        highest-numbered specimen frees that ID for reuse on the next add
+        while deleting a mid-sequence specimen leaves a permanent gap
+        (never back-filled). No counter state exists to update.
+        """
+        if not self.current_specimen_uri:
+            return
+
+        from ....config import config
+        from ....ontology.query import calibrations_using_tests
+        from ...parsers import rdf_core
+
+        ns = self.ontology_manager.namespace_manager
+        data = self.form_builder.get_form_data(self.form_widget)
+        specimen_id = self._extract_specimen_id(data)
+        if not specimen_id:
+            specimen_id = ns.extract_local_name(self.current_specimen_uri).replace("_", "-")
+        clean_id = specimen_id.replace(" ", "-").replace("_", "-")
+
+        folder = config.resolve_specimen_dir(clean_id)
+        if not folder.exists():
+            QMessageBox.warning(
+                self, "Not on Disk",
+                f"No specimen folder found for {clean_id}. Nothing to delete.",
+            )
+            return
+
+        # Enumerate contained tests + models for the confirm message and
+        # the referential-integrity check.
+        test_ttls = sorted(folder.glob("*_SHPBTest*.ttl"))
+        model_dirs = sorted(p for p in folder.glob("*_ModelGen_*") if p.is_dir())
+        test_uris = {
+            f"{ns.DYN}{t.stem}" for t in test_ttls
+        }
+
+        blockers = calibrations_using_tests(self.ontology_manager, test_uris)
+        if blockers:
+            names = "\n".join(
+                f"  • {ns.extract_local_name(b.referrer_uri)} "
+                f"(uses {ns.extract_local_name(b.target_uri)})"
+                for b in blockers
+            )
+            QMessageBox.warning(
+                self, "Delete Blocked — Calibration Depends On This",
+                "This specimen cannot be deleted because one or more of its "
+                "tests are used by a calibration activity:\n\n"
+                f"{names}\n\n"
+                "Delete the dependent calibration run(s) first, then retry.",
+            )
+            self.status_label.setText("Delete blocked — calibration dependency")
+            return
+
+        detail = [f"Folder: {folder}"]
+        if test_ttls:
+            detail.append(f"{len(test_ttls)} test(s) will also be removed")
+        if model_dirs:
+            detail.append(f"{len(model_dirs)} FEA model bundle(s) will also be removed")
+
+        reply = QMessageBox.question(
+            self, "Confirm Delete Specimen",
+            f"Permanently delete specimen {clean_id}?\n\n"
+            + "\n".join(detail)
+            + "\n\nThis cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            rdf_core.safe_delete_path(folder)
+        except Exception as e:
+            self.logger.error(f"Failed to delete specimen {clean_id}: {e}", exc_info=True)
+            QMessageBox.critical(self, "Delete Failed", f"Failed to delete specimen:\n\n{e}")
+            return
+
+        self.logger.info(f"Deleted specimen folder: {folder}")
+
+        # Clear modified flag so the clear-form step doesn't prompt about
+        # unsaved changes for a specimen that no longer exists.
+        self.is_modified = False
+
+        # Refresh the shared index so the selector and every sibling
+        # widget drop the now-gone specimen on next read.
+        self.ontology_manager.bump_disk_reload_count()
+        try:
+            self.instance_query_builder = self.ontology_manager.get_instance_index(
+                config.specimen_roots(),
+                "https://dynamat.utep.edu/ontology#Specimen",
+                "*_specimen.ttl",
+            )
+        except Exception as e:
+            self.logger.warning(f"Could not refresh specimen index after delete: {e}")
+
+        self.new_specimen()
+        self.status_label.setText(f"Deleted specimen {clean_id}")
+        QMessageBox.information(
+            self, "Deleted", f"Specimen {clean_id} was permanently deleted.",
+        )
+
     def validate_form(self):
         """Validate current form data"""
         try:

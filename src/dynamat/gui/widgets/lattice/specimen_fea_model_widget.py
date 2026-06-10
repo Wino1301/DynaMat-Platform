@@ -641,6 +641,7 @@ class _FEASubForm(QWidget):
     """Per-family FEA config form + voxel preview + staging state."""
 
     model_created = pyqtSignal(str, str)  # (model_uri, model_ttl_path)
+    model_deleted = pyqtSignal(str)  # (model_uri)
 
     def __init__(
         self,
@@ -689,6 +690,7 @@ class _FEASubForm(QWidget):
         self.preview_panel: _VoxelPreviewPanel | None = None
         self.run_btn: QPushButton | None = None
         self.save_btn: QPushButton | None = None
+        self.delete_model_btn: QPushButton | None = None
         self.status_label: QLabel | None = None
         self.progress_bar: QProgressBar | None = None
         self._design_files: list[DesignFileInfo] = []
@@ -757,6 +759,16 @@ class _FEASubForm(QWidget):
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self._on_save)
         bottom.addWidget(self.save_btn)
+
+        self.delete_model_btn = QPushButton("Delete Model")
+        self.delete_model_btn.setToolTip(
+            "Permanently delete the loaded model's bundle folder and "
+            "unlink it from the specimen. Enabled only when editing an "
+            "existing model."
+        )
+        self.delete_model_btn.setEnabled(False)
+        self.delete_model_btn.clicked.connect(self._on_delete_model)
+        bottom.addWidget(self.delete_model_btn)
 
         self.status_label = QLabel("Ready")
         self.status_label.setStyleSheet("padding-left: 16px;")
@@ -921,6 +933,10 @@ class _FEASubForm(QWidget):
         # and the writer overrides at generate-time.
         if bundle_form_data:
             self._apply_bundle_data_to_form(bundle_form_data)
+
+        # Delete is only meaningful for a model already on disk.
+        if self.delete_model_btn is not None:
+            self.delete_model_btn.setEnabled(edit_target is not None)
 
         # Save button label reflects the mode.
         if self.save_btn is not None:
@@ -1555,6 +1571,59 @@ class _FEASubForm(QWidget):
         if model_uri:
             self.model_created.emit(model_uri, str(ttl_path))
 
+    def _on_delete_model(self) -> None:
+        """Delete the loaded existing model's bundle folder and unlink the specimen.
+
+        Only reachable in edit mode (``self._edit_target`` set). Removes
+        the ``_ModelGen_{NNN}/`` bundle via the guarded
+        :func:`rdf_core.safe_delete_path` and strips the specimen's
+        ``dyn:hasModel`` link. FEA models carry no calibration referrers,
+        so no block-on-referrer check is needed.
+        """
+        target = self._edit_target
+        if target is None:
+            return
+
+        folder = target.activity_folder
+        model_uri = target.model_uri
+        reply = QMessageBox.question(
+            self, "Confirm Delete Model",
+            f"Permanently delete model {folder.name}?\n\n"
+            f"Folder: {folder}\n\n"
+            "The whole bundle (TTL, mesh NPZ, k-file, artifacts) is "
+            "removed and the specimen's dyn:hasModel link is dropped.\n\n"
+            "This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            rdf_core.safe_delete_path(folder)
+            if self._specimen_folder and self._specimen_id and self._specimen_uri:
+                specimen_ttl = (
+                    self._specimen_folder / f"{self._specimen_id}_specimen.ttl"
+                )
+                rdf_core.remove_triple(
+                    specimen_ttl, self._specimen_uri,
+                    f"{_DYN_NS}hasModel", model_uri,
+                    self.ontology_manager.namespace_manager,
+                )
+        except Exception as exc:
+            logger.error("Failed to delete model: %s", exc, exc_info=True)
+            QMessageBox.critical(self, "Delete Failed", str(exc))
+            return
+
+        self.ontology_manager.bump_disk_reload_count()
+        self._edit_target = None
+        if self.delete_model_btn is not None:
+            self.delete_model_btn.setEnabled(False)
+        if self.save_btn is not None:
+            self.save_btn.setEnabled(False)
+        self._update_status(f"Deleted model {folder.name}.")
+        self.model_deleted.emit(model_uri)
+
     def _on_worker_failed(self, msg: str) -> None:
         logger.error("FEA worker failed: %s", msg)
         self._update_status(f"Failed: {msg}")
@@ -1619,6 +1688,7 @@ class _FEAConfigStep(QWidget):
 
     back_requested = pyqtSignal()
     model_created = pyqtSignal(str, str)
+    model_deleted = pyqtSignal(str)
 
     def __init__(
         self,
@@ -1663,6 +1733,8 @@ class _FEAConfigStep(QWidget):
         )
         self.lattice_form.model_created.connect(self.model_created)
         self.monolithic_form.model_created.connect(self.model_created)
+        self.lattice_form.model_deleted.connect(self.model_deleted)
+        self.monolithic_form.model_deleted.connect(self.model_deleted)
         self.tabs.addTab(self.lattice_form, "Lattice")
         self.tabs.addTab(self.monolithic_form, "Monolithic")
         layout.addWidget(self.tabs, stretch=1)
@@ -1739,9 +1811,14 @@ class SpecimenFEAModelWidget(QWidget):
         ``(model_uri, model_ttl_path)`` after a successful Save.  Phase 4
         will hook this into the specimen form's listing of attached
         models.
+    model_deleted : pyqtSignal[str]
+        ``(model_uri)`` after a model bundle is deleted; the widget
+        returns to the specimen picker and re-scans so the dropped model
+        disappears.
     """
 
     model_created = pyqtSignal(str, str)
+    model_deleted = pyqtSignal(str)
 
     def __init__(
         self,
@@ -1780,6 +1857,7 @@ class SpecimenFEAModelWidget(QWidget):
         )
         self.config_step.back_requested.connect(self._on_back_from_config)
         self.config_step.model_created.connect(self.model_created)
+        self.config_step.model_deleted.connect(self._on_model_deleted)
 
         self.stack.addWidget(self.picker_step)
         self.stack.addWidget(self.config_step)
@@ -1949,5 +2027,13 @@ class SpecimenFEAModelWidget(QWidget):
         return None
 
     def _on_back_from_config(self) -> None:
+        if self.stack is not None and self.picker_step is not None:
+            self.stack.setCurrentWidget(self.picker_step)
+
+    def _on_model_deleted(self, model_uri: str) -> None:
+        """Return to the picker and re-scan after a model bundle was deleted."""
+        self.model_deleted.emit(model_uri)
+        if self.picker_step is not None:
+            self.picker_step.refresh()
         if self.stack is not None and self.picker_step is not None:
             self.stack.setCurrentWidget(self.picker_step)

@@ -66,6 +66,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
 )
@@ -155,6 +156,7 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_load: QPushButton | None = None
         self._btn_fork: QPushButton | None = None
         self._btn_continue: QPushButton | None = None
+        self._btn_delete: QPushButton | None = None
         # Target page for the next ``wizard().next()`` call.  Action
         # handlers set this before navigating so the launcher's
         # ``nextId()`` override sends the user to the right page
@@ -194,6 +196,15 @@ class CalibrationLauncherPage(BaseWizardPage):
         self._btn_continue = QPushButton("Continue Training")
         self._btn_continue.clicked.connect(self._on_continue_clicked)
         actions_row.addWidget(self._btn_continue)
+
+        self._btn_delete = QPushButton("Delete Run")
+        self._btn_delete.setToolTip(
+            "Permanently delete the selected run's folder (TTLs, "
+            "checkpoints, logs). A single-seed run referenced by an "
+            "ensemble is blocked until the ensemble is removed first."
+        )
+        self._btn_delete.clicked.connect(self._on_delete_clicked)
+        actions_row.addWidget(self._btn_delete)
 
         layout.addLayout(actions_row)
 
@@ -254,6 +265,8 @@ class CalibrationLauncherPage(BaseWizardPage):
             self._btn_fork.setEnabled(has_selection)
         if self._btn_continue is not None:
             self._btn_continue.setEnabled(has_selection)
+        if self._btn_delete is not None:
+            self._btn_delete.setEnabled(has_selection)
 
     # Action handlers --------------------------------------------------
 
@@ -461,6 +474,72 @@ class CalibrationLauncherPage(BaseWizardPage):
             checkpoint_path,
         )
         wizard.next()
+
+    def _on_delete_clicked(self) -> None:
+        """Permanently delete the selected calibration run's folder.
+
+        A single-seed run that an ensemble aggregates (``prov:hadMember``)
+        is blocked — with the ensemble named — until the ensemble is
+        removed first.  Ensemble runs are always deletable: their
+        constituent single-seed runs live in the sibling
+        ``single_seed/`` tree and survive the aggregate's removal.
+        """
+        summary = self._selected_summary
+        if summary is None:
+            return
+
+        from dynamat.gui.parsers import rdf_core
+        from dynamat.ontology.query import ensembles_referencing
+
+        run_dir = Path(summary.run_dir)
+
+        if not summary.is_ensemble:
+            blockers = ensembles_referencing(self.ontology_manager, summary.card_uri)
+            if blockers:
+                ns = self.ontology_manager.namespace_manager
+                names = "\n".join(
+                    f"  • {ns.extract_local_name(b.referrer_uri)}" for b in blockers
+                )
+                self.show_error(
+                    "Delete Blocked — Ensemble Depends On This",
+                    "This single-seed run cannot be deleted because an "
+                    f"ensemble aggregates it:\n\n{names}\n\n"
+                    "Delete the ensemble run(s) first, then retry.",
+                )
+                return
+
+        reply = QMessageBox.question(
+            self, "Confirm Delete Run",
+            f"Permanently delete calibration run {summary.run_name}?\n\n"
+            f"Folder: {run_dir}\n\n"
+            "Every TTL, checkpoint, and log in this run is removed. "
+            "This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            rdf_core.safe_delete_path(run_dir)
+        except Exception as e:
+            logger.error("Failed to delete run %s: %s", run_dir, e, exc_info=True)
+            self.show_error(
+                "Delete failed", f"Could not delete run: {e}", details=str(run_dir),
+            )
+            return
+
+        self.ontology_manager.bump_disk_reload_count()
+        self._selected_summary = None
+        # Re-query the panel for the current material so the row drops.
+        material_uri = (
+            self._material_combo.currentData() if self._material_combo else None
+        )
+        if material_uri and self._browse_panel is not None:
+            self._browse_panel.set_material(material_uri)
+        self._update_action_buttons()
+        self.set_status(f"Deleted run {summary.run_name}")
+        logger.info("CalibrationLauncherPage: deleted run %s", run_dir)
 
     @staticmethod
     def _resolve_parent_checkpoint(
