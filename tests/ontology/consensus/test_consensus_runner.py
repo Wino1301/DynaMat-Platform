@@ -51,12 +51,16 @@ DC = Namespace("http://purl.org/dc/terms/")
 
 
 # ============================================================================
-# Stub OntologyManager — runner only reads .graph
+# Stub OntologyManager — runner reads .graph and (since the export-control
+# routing of the target file) .namespace_manager for URI resolution.
 # ============================================================================
 
 class StubOM:
     def __init__(self, graph: Optional[Graph] = None):
+        from dynamat.ontology import NamespaceManager
+
         self.graph = graph if graph is not None else Graph()
+        self.namespace_manager = NamespaceManager(self.graph)
 
 
 # ============================================================================
@@ -158,14 +162,26 @@ def env(tmp_path, monkeypatch):
     specimens = tmp_path / "specimens"
     ontology = tmp_path / "ontology"
     catalog_dir = ontology / "class_individuals"
+    user_individuals = tmp_path / "individuals"
+    restricted_specimens = tmp_path / "restricted" / "specimens"
+    restricted_individuals = tmp_path / "restricted" / "individuals"
     elastic.mkdir()
     specimens.mkdir()
     catalog_dir.mkdir(parents=True)
+    user_individuals.mkdir()
+    restricted_specimens.mkdir(parents=True)
+    restricted_individuals.mkdir(parents=True)
 
     monkeypatch.setattr(config, "ELASTIC_DIR", elastic)
     monkeypatch.setattr(config, "SPECIMENS_DIR", specimens)
     monkeypatch.setattr(config, "ONTOLOGY_DIR", ontology)
     monkeypatch.setattr(config, "MIN_CONSENSUS_TESTS", 3)
+    # The runner unions both specimen roots and routes the target file
+    # through the user / restricted individuals dirs — keep all of them
+    # inside the tmp tree so tests never touch real user data.
+    monkeypatch.setattr(config, "USER_INDIVIDUALS_DIR", user_individuals)
+    monkeypatch.setattr(config, "RESTRICTED_SPECIMENS_DIR", restricted_specimens)
+    monkeypatch.setattr(config, "RESTRICTED_INDIVIDUALS_DIR", restricted_individuals)
 
     return {
         "elastic": elastic,
