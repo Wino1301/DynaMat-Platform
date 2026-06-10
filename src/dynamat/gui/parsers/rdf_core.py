@@ -826,6 +826,133 @@ def remove_bnode_tree(graph: Graph, bnode: BNode) -> None:
     graph.remove((bnode, None, None))
 
 
+def remove_triple(
+    ttl_path: Path,
+    subject_uri: str,
+    predicate_uri: str,
+    object_uri: str,
+    ns_manager: NamespaceManager | None = None,
+) -> bool:
+    """
+    Remove a single ``(subject, predicate, object)`` URI triple from a TTL file.
+
+    Back-link cleanup for delete flows: when a test or model is deleted,
+    the owning specimen's ``dyn:hasSHPBCompressionTest`` /
+    ``dyn:hasModel`` link must be stripped so the specimen record does
+    not point at a gone URI.  All three terms are resolved through
+    :func:`resolve_uri`, so prefixed or full forms both work.  The file
+    is re-serialised through :func:`save_graph` only when a matching
+    triple was actually present.
+
+    Parameters
+    ----------
+    ttl_path : pathlib.Path
+        TTL file to load, mutate, and overwrite.
+    subject_uri, predicate_uri, object_uri : str
+        Prefixed or full URIs identifying the triple to remove.
+    ns_manager : NamespaceManager, optional
+        Namespace registry for URI resolution.
+
+    Returns
+    -------
+    bool
+        ``True`` if the triple was found and removed (file rewritten),
+        ``False`` if the file is missing or the triple was absent
+        (no write performed).
+    """
+    ttl_path = Path(ttl_path)
+    if not ttl_path.exists():
+        logger.warning(f"remove_triple: file not found {ttl_path}")
+        return False
+
+    s = resolve_uri(subject_uri, ns_manager)
+    p = resolve_uri(predicate_uri, ns_manager)
+    o = resolve_uri(object_uri, ns_manager)
+
+    graph = Graph()
+    setup_namespaces(graph, ns_manager)
+    graph.parse(ttl_path, format="turtle")
+
+    if (s, p, o) not in graph:
+        logger.debug(f"remove_triple: ({s}, {p}, {o}) absent from {ttl_path}")
+        return False
+
+    graph.remove((s, p, o))
+    save_graph(graph, ttl_path)
+    logger.info(f"Removed triple ({p} -> {o}) from {ttl_path}")
+    return True
+
+
+# ──────────────────── Filesystem Deletion ─────────────────────
+
+
+def _resolved_data_roots() -> list[Path]:
+    """Return the resolved syncable + restricted data roots for the delete guard."""
+    from ...config import config
+
+    roots: list[Path] = []
+    for attr in ("USER_DATA_ROOT", "RESTRICTED_DATA_DIR"):
+        root = getattr(config, attr, None)
+        if root is not None:
+            roots.append(Path(root).resolve())
+    return roots
+
+
+def safe_delete_path(path: Path) -> bool:
+    """
+    Permanently delete *path* (file or directory tree), guarded to the data roots.
+
+    The single chokepoint for every GUI delete action.  Resolves *path*
+    and refuses — raising :class:`ValueError` — unless it sits under
+    ``config.USER_DATA_ROOT`` or ``config.RESTRICTED_DATA_DIR``.  This
+    guard is what makes a standing hard-delete feature safe: no caller
+    can ``rmtree`` a path outside the user-data trees even through a
+    bug, and nothing else in the codebase calls ``shutil.rmtree`` /
+    ``unlink`` on user data directly.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        File or directory to remove.
+
+    Returns
+    -------
+    bool
+        ``True`` when something was removed; ``False`` when *path* did
+        not exist (idempotent — deleting an already-gone artefact is not
+        an error).
+
+    Raises
+    ------
+    ValueError
+        When *path* resolves outside every data root.  The deletion is
+        not attempted.
+    """
+    import shutil
+
+    path = Path(path).resolve()
+    roots = _resolved_data_roots()
+    if not any(path == root or root in path.parents for root in roots):
+        logger.error(
+            f"safe_delete_path refused {path}: outside data roots {roots}"
+        )
+        raise ValueError(
+            f"Refusing to delete {path}: not under a DynaMat data root. "
+            f"Deletes are confined to {roots}."
+        )
+
+    if not path.exists():
+        logger.debug(f"safe_delete_path: {path} already absent")
+        return False
+
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+    logger.info(f"Deleted {path}")
+    return True
+
+
 # ──────────────────── Graph Serialization ─────────────────────
 
 # Scientific notation: (leading whitespace)(number in e-notation)(trailing punct).

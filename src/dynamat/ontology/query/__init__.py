@@ -28,6 +28,9 @@ Submodules
   for strip-on-export and merge-on-read.
 - :mod:`.export_control` — ``dyn:isExportControlled`` flag lookup and
   restricted-root path routing for export-controlled materials.
+- :mod:`.reference_check` — block-on-referrer integrity checks for
+  delete flows (calibration ``prov:used`` tests, ensemble
+  ``prov:hadMember`` seed cards).
 """
 
 from .batch_inheritance import (
@@ -58,6 +61,12 @@ from .export_control import (
 )
 from .instance_query_builder import InstanceQueryBuilder
 from .quantity_helpers import extract_numeric_value, extract_uncertainty_value
+from .reference_check import (
+    Referrer,
+    calibrations_using_tests,
+    ensembles_referencing,
+    models_using_design,
+)
 from .shpb_domain_queries import SHPBDomainQueries
 from .sparql_executor import SPARQLExecutor
 
@@ -96,4 +105,9 @@ __all__ = [
     "individuals_dir_for_flag",
     "controlled_material_uris",
     "controlled_material_codes",
+    # Delete-flow referential integrity
+    "Referrer",
+    "calibrations_using_tests",
+    "ensembles_referencing",
+    "models_using_design",
 ]
