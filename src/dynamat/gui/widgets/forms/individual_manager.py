@@ -1777,18 +1777,52 @@ class IndividualManagerWidget(QWidget):
                 return value.strip().lower() == "true"
         return False
 
+    def _form_references_controlled_material(self, form_data: Dict[str, Any]) -> bool:
+        """Return ``True`` when any URI-valued field links to a controlled material.
+
+        The derived-individual closure rule: a ``dyn:SpecimenBatchID``
+        carrying ``dyn:hasMaterial`` → controlled material, or a
+        ``dyn:PhaseDescription`` whose ``hasPhase1/2Material`` is
+        flagged, must itself live in the restricted individuals file —
+        its triples reference the controlled URI.  Predicate-agnostic:
+        every URI-shaped string value (scalar or list element) is
+        flag-checked, so future material-link properties are covered
+        without touching this method.
+        """
+        from dynamat.ontology.query import is_material_export_controlled
+        from dynamat.ontology import NamespaceManager
+
+        candidates: list[str] = []
+        for value in form_data.values():
+            items = value if isinstance(value, list) else [value]
+            for item in items:
+                if isinstance(item, str) and (
+                    NamespaceManager.looks_like_uri(item) or item.startswith("dyn:")
+                ):
+                    candidates.append(item)
+        return any(
+            is_material_export_controlled(self.ontology_manager, uri)
+            for uri in candidates
+        )
+
     def _get_output_path(
         self, class_uri: str, form_data: Dict[str, Any] | None = None
     ) -> Path:
         """Determine output file path for class, routing by export-control flag.
 
-        A truthy ``dyn:isExportControlled`` in *form_data* routes the
-        file into ``Config.RESTRICTED_INDIVIDUALS_DIR`` — the local-only
-        tree excluded from lab-hub sync — so a controlled material's
-        catalog entry never shares a file with syncable individuals.
+        A truthy ``dyn:isExportControlled`` in *form_data* — or any
+        URI-valued field referencing a controlled material (batches,
+        phase descriptions) — routes the file into
+        ``Config.RESTRICTED_INDIVIDUALS_DIR``, the local-only tree
+        excluded from lab-hub sync, so a controlled material's catalog
+        entry and everything that links to it never share a file with
+        syncable individuals.
         """
         filename = self._individuals_filename(class_uri)
-        if form_data is not None and self._form_export_flag(form_data):
+        if form_data is not None and (
+            self._form_export_flag(form_data)
+            or self._form_references_controlled_material(form_data)
+        ):
             return config.RESTRICTED_INDIVIDUALS_DIR / filename
         return config.USER_INDIVIDUALS_DIR / filename
 

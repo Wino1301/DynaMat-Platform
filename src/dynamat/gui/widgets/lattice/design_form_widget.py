@@ -229,10 +229,9 @@ class _DesignSubForm(QWidget):
         the indexed-instance count for the design class, or ``0`` when
         the directory does not exist or the call raises.
         """
-        designs_dir = app_config.USER_DATA_DIR / "lattice_designs"
         try:
             self.instance_query_builder = self.ontology_manager.get_instance_index(
-                designs_dir, self.class_uri, "*.ttl",
+                app_config.lattice_designs_roots(), self.class_uri, "*.ttl",
             )
             stats = self.instance_query_builder.indexed_classes.get(self.class_uri)
             return stats["count"] if stats else 0
@@ -627,7 +626,21 @@ class LatticeDesignFormWidget(QWidget):
             if metadata is None:
                 return  # Helper already showed a warning popup.
 
-            output_dir = app_config.USER_DATA_DIR / "lattice_designs"
+            # Route by the design's material anchor: a monolithic
+            # design's hasDesignMaterial or a lattice design's
+            # hasPhaseDescription (whose phase materials are checked one
+            # hop away).  Controlled → restricted design root, never
+            # synced.
+            from dynamat.ontology.query import lattice_designs_root_for_materials
+            sub_data = sub.get_form_data()
+            routing_uris = [
+                sub_data.get("https://dynamat.utep.edu/ontology#hasPhaseDescription"),
+                sub_data.get("https://dynamat.utep.edu/ontology#hasDesignMaterial"),
+            ]
+            output_dir = lattice_designs_root_for_materials(
+                self.ontology_manager,
+                [str(u) if u else None for u in routing_uris],
+            )
             output_dir.mkdir(parents=True, exist_ok=True)
 
             # Two distinct save-time gates:
@@ -668,8 +681,31 @@ class LatticeDesignFormWidget(QWidget):
 
             # Confirm overwrite of an existing design so an accidental
             # name clash doesn't silently clobber prior work. Skipped
-            # when the loaded-design gate already fired above.
+            # when the loaded-design gate already fired above.  The
+            # clash check covers BOTH design roots — a name that exists
+            # in the other (restricted vs syncable) root would produce
+            # two same-named designs with different URIs in the union
+            # index.
             target_path = output_dir / f"{name}.ttl"
+            clashing = next(
+                (
+                    root / f"{name}.ttl"
+                    for root in app_config.lattice_designs_roots()
+                    if (root / f"{name}.ttl").exists()
+                ),
+                None,
+            )
+            if clashing is not None and clashing != target_path and not is_overwrite_of_loaded:
+                QMessageBox.warning(
+                    self, "Name In Use",
+                    f"A design named '{name}.ttl' already exists in the "
+                    f"{'restricted' if 'restricted' in str(clashing.parent).lower() else 'shared'} "
+                    f"design tree:\n\n{clashing}\n\nPick a different name — "
+                    f"designs must be uniquely named across both trees.",
+                )
+                if self.status_label is not None:
+                    self.status_label.setText("Save cancelled — name in use in the other design tree")
+                return
             if target_path.exists() and not is_overwrite_of_loaded:
                 reply = QMessageBox.question(
                     self, "Overwrite Design?",

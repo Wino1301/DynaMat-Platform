@@ -25,6 +25,12 @@ Workflow steps:
      catalog → in-package ``class_individuals/``.
   8. The boundary validator exits 0 on a clean tree and 1 when a
      controlled bundle or URI reference leaks into the syncable tree.
+  9. Derived artifacts: ``references_export_controlled_material``
+     walks one object hop (batches via ``dyn:hasMaterial``, phase
+     descriptions via ``hasPhase1/2Material``); design and batch
+     bundle roots route accordingly; ``resolve_batch_dir`` finds
+     existing bundles in either root; the validator flags a design
+     TTL in the syncable tree that references the controlled material.
 
 Fixtures used:
   - ``ontology_manager`` (session) — namespace registry + the
@@ -64,11 +70,14 @@ import dynamat.config as _cfg
 from dynamat.gui.dependencies.generation_engine import GenerationEngine
 from dynamat.ontology.consensus import ConsensusRunner
 from dynamat.ontology.query.export_control import (
+    batches_root_for_batch,
     calibration_root_for_material,
     controlled_material_codes,
     controlled_material_uris,
     individuals_dir_for_flag,
     is_material_export_controlled,
+    lattice_designs_root_for_materials,
+    references_export_controlled_material,
     specimens_root_for_material,
 )
 
@@ -102,6 +111,26 @@ dyn:OpenAlloy a owl:NamedIndividual, dyn:Material ;
     dyn:isExportControlled false .
 """
 
+# Derived-individual anchors: a batch and a phase description linking
+# (one object hop) to the controlled / open materials.
+DERIVED_INDIVIDUALS_TTL = """\
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+dyn:Batch_FCX_001 a owl:NamedIndividual, dyn:SpecimenBatchID ;
+    dyn:hasMaterial dyn:FakeControlledAlloy .
+
+dyn:Batch_OPN_001 a owl:NamedIndividual, dyn:SpecimenBatchID ;
+    dyn:hasMaterial dyn:OpenAlloy .
+
+dyn:PD_FCX_OPN a owl:NamedIndividual, dyn:PhaseDescription ;
+    dyn:hasPhase1Material dyn:OpenAlloy ;
+    dyn:hasPhase2Material dyn:FakeControlledAlloy .
+
+dyn:PD_OPN_only a owl:NamedIndividual, dyn:PhaseDescription ;
+    dyn:hasPhase1Material dyn:OpenAlloy .
+"""
+
 
 class _StubOM:
     """Minimal stand-in for OntologyManager: graph + namespace registry.
@@ -128,10 +157,14 @@ def routed_roots(tmp_path, monkeypatch):
         "SPECIMENS_DIR": tmp_path / "data" / "specimens",
         "USER_INDIVIDUALS_DIR": tmp_path / "data" / "individuals",
         "CALIBRATION_DIR": tmp_path / "data" / "calibration",
+        "LATTICE_DESIGNS_DIR": tmp_path / "data" / "lattice_designs",
+        "BATCHES_DIR": tmp_path / "data" / "batches",
         "RESTRICTED_DATA_DIR": tmp_path / "data_restricted",
         "RESTRICTED_SPECIMENS_DIR": tmp_path / "data_restricted" / "specimens",
         "RESTRICTED_INDIVIDUALS_DIR": tmp_path / "data_restricted" / "individuals",
         "RESTRICTED_CALIBRATION_DIR": tmp_path / "data_restricted" / "calibration",
+        "RESTRICTED_LATTICE_DESIGNS_DIR": tmp_path / "data_restricted" / "lattice_designs",
+        "RESTRICTED_BATCHES_DIR": tmp_path / "data_restricted" / "batches",
     }
     for attr, path in roots.items():
         path.mkdir(parents=True, exist_ok=True)
@@ -142,10 +175,12 @@ def routed_roots(tmp_path, monkeypatch):
 
 @pytest.fixture
 def stub_om(ontology_manager):
-    """Stub manager whose graph holds one flagged + one open material."""
+    """Stub manager whose graph holds one flagged + one open material
+    plus the derived batch / phase-description anchors."""
     g = Graph()
     g.parse(data=MATERIALS_TTL, format="turtle")
     g.parse(data=OPEN_MATERIAL_TTL, format="turtle")
+    g.parse(data=DERIVED_INDIVIDUALS_TTL, format="turtle")
     return _StubOM(g, ontology_manager.namespace_manager)
 
 
@@ -358,4 +393,95 @@ def test_step_8_validator_detects_leaks(routed_roots):
     )
     assert result.returncode == 1, result.stdout + result.stderr
     assert "folder-name:" in result.stdout
+    assert "uri-reference:" in result.stdout
+
+
+# ============================================================================
+# Step 9: derived artifacts — designs, batches, indirect material links
+# ============================================================================
+
+def test_step_9_one_hop_material_reference(stub_om):
+    """Batches and phase descriptions linking to the controlled material
+    read as controlled; open-only anchors do not."""
+    assert references_export_controlled_material(stub_om, f"{DYN}Batch_FCX_001")
+    assert references_export_controlled_material(stub_om, f"{DYN}PD_FCX_OPN")
+    assert not references_export_controlled_material(stub_om, f"{DYN}Batch_OPN_001")
+    assert not references_export_controlled_material(stub_om, f"{DYN}PD_OPN_only")
+    assert not references_export_controlled_material(stub_om, None)
+    # The material itself also reads as controlled (zero-hop case).
+    assert references_export_controlled_material(stub_om, CONTROLLED_URI)
+
+
+def test_step_9_batches_root_routing(stub_om, routed_roots):
+    """A batch on the controlled material routes its bundle folder to the
+    restricted batches root; an open batch keeps the syncable root."""
+    assert (
+        batches_root_for_batch(stub_om, f"{DYN}Batch_FCX_001")
+        == routed_roots["RESTRICTED_BATCHES_DIR"]
+    )
+    assert (
+        batches_root_for_batch(stub_om, f"{DYN}Batch_OPN_001")
+        == routed_roots["BATCHES_DIR"]
+    )
+    assert batches_root_for_batch(stub_om, None) == routed_roots["BATCHES_DIR"]
+
+
+def test_step_9_designs_root_routing(stub_om, routed_roots):
+    """Designs route by ANY material anchor: a lattice design's phase
+    description with a controlled phase 2, or a monolithic design's
+    direct material; open-only anchors keep the syncable root."""
+    assert (
+        lattice_designs_root_for_materials(stub_om, [f"{DYN}PD_FCX_OPN", None])
+        == routed_roots["RESTRICTED_LATTICE_DESIGNS_DIR"]
+    )
+    assert (
+        lattice_designs_root_for_materials(stub_om, [None, CONTROLLED_URI])
+        == routed_roots["RESTRICTED_LATTICE_DESIGNS_DIR"]
+    )
+    assert (
+        lattice_designs_root_for_materials(stub_om, [f"{DYN}PD_OPN_only", OPEN_URI])
+        == routed_roots["LATTICE_DESIGNS_DIR"]
+    )
+    assert (
+        lattice_designs_root_for_materials(stub_om, [None, None])
+        == routed_roots["LATTICE_DESIGNS_DIR"]
+    )
+
+
+def test_step_9_resolve_batch_dir_prefers_existing(routed_roots):
+    """Existing batch folders resolve in either root; missing defaults open."""
+    (routed_roots["RESTRICTED_BATCHES_DIR"] / "Batch_FCX_001").mkdir(parents=True)
+    (routed_roots["BATCHES_DIR"] / "Batch_OPN_001").mkdir(parents=True)
+
+    assert (
+        _cfg.config.resolve_batch_dir("Batch_FCX_001")
+        == routed_roots["RESTRICTED_BATCHES_DIR"] / "Batch_FCX_001"
+    )
+    assert (
+        _cfg.config.resolve_batch_dir("Batch_OPN_001")
+        == routed_roots["BATCHES_DIR"] / "Batch_OPN_001"
+    )
+    assert (
+        _cfg.config.resolve_batch_dir("Batch_NEW_001")
+        == routed_roots["BATCHES_DIR"] / "Batch_NEW_001"
+    )
+
+
+def test_step_9_validator_catches_derived_leaks(routed_roots):
+    """A design TTL or batch bundle in the syncable tree referencing the
+    controlled material is reported as a uri-reference leak."""
+    (routed_roots["RESTRICTED_INDIVIDUALS_DIR"] / "material_individuals.ttl").write_text(
+        MATERIALS_TTL, encoding="utf-8",
+    )
+    (routed_roots["LATTICE_DESIGNS_DIR"]).mkdir(parents=True, exist_ok=True)
+    (routed_roots["LATTICE_DESIGNS_DIR"] / "LeakyDesign.ttl").write_text(
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        "dyn:LeakyDesign dyn:hasDesignMaterial dyn:FakeControlledAlloy .\n",
+        encoding="utf-8",
+    )
+    result = _run_validator(
+        routed_roots["USER_DATA_DIR"], routed_roots["RESTRICTED_DATA_DIR"],
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "LeakyDesign.ttl" in result.stdout
     assert "uri-reference:" in result.stdout

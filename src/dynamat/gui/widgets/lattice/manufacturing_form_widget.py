@@ -848,12 +848,14 @@ class _ManufacturingSubForm(QWidget):
         self.design_combo.clear()
         self.design_combo.addItem("Select Design...", None)
 
-        designs_dir = app_config.USER_DATA_DIR / "lattice_designs"
-        try:
-            all_designs = scan_design_files(designs_dir)
-        except Exception as exc:
-            logger.warning("Failed to scan designs dir: %s", exc)
-            all_designs = []
+        # Both design roots — restricted-material designs are listed
+        # like any other on the local machine.
+        all_designs = []
+        for designs_dir in app_config.lattice_designs_roots():
+            try:
+                all_designs.extend(scan_design_files(designs_dir))
+            except Exception as exc:
+                logger.warning("Failed to scan designs dir %s: %s", designs_dir, exc)
 
         self._design_files = [
             d for d in all_designs if d.class_uri == self.design_class_uri
@@ -863,7 +865,8 @@ class _ManufacturingSubForm(QWidget):
 
         if not self._design_files:
             self.design_combo.addItem(
-                f"(no {self.family} designs found in {designs_dir})", None,
+                f"(no {self.family} designs found in "
+                f"{app_config.LATTICE_DESIGNS_DIR})", None,
             )
 
     def _populate_batch_combo(self) -> None:
@@ -914,10 +917,9 @@ class _ManufacturingSubForm(QWidget):
         versa).  Returns the indexed-instance count for this class, or
         ``0`` when the directory does not exist or the call raises.
         """
-        batches_dir = app_config.USER_DATA_DIR / "batches"
         try:
             self.instance_query_builder = self.ontology_manager.get_instance_index(
-                batches_dir, self.instance_class_uri, "*.ttl",
+                app_config.batches_roots(), self.instance_class_uri, "*.ttl",
                 recursive=True,
             )
             stats = self.instance_query_builder.indexed_classes.get(
@@ -1429,9 +1431,20 @@ class _ManufacturingSubForm(QWidget):
         return kwargs
 
     def _batch_folder_for(self, batch_uri: str) -> tuple[Path, str]:
-        """Resolve the batch folder + local id from a batch URI."""
+        """Resolve the batch folder + local id from a batch URI.
+
+        An existing folder (either root) wins so re-runs append bundles
+        where the batch already lives; a new batch routes by its
+        ``dyn:hasMaterial`` link — controlled material → restricted
+        batches root, never synced.
+        """
+        from dynamat.ontology.query import batches_root_for_batch
+
         batch_id = NamespaceManager.extract_local_name(batch_uri)
-        folder = app_config.USER_DATA_DIR / "batches" / batch_id
+        existing = app_config.resolve_batch_dir(batch_id)
+        if existing.exists():
+            return existing, batch_id
+        folder = batches_root_for_batch(self.ontology_manager, batch_uri) / batch_id
         return folder, batch_id
 
     def _build_lattice_generate_call(

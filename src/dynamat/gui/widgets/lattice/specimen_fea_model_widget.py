@@ -234,8 +234,9 @@ def _resolve_chain(
 
     # 2) Batch → ManufacturingInstance via parsing the batch's ModelGen
     # bundles. Multiple bundles may exist (sensitivity sweep); pick the
-    # most recent by file mtime.
-    batches_dir = app_config.USER_DATA_DIR / "batches" / chain.batch_id
+    # most recent by file mtime.  Resolved across both batch roots
+    # (syncable + restricted).
+    batches_dir = app_config.resolve_batch_dir(chain.batch_id)
     if not batches_dir.exists():
         chain.add_note(
             f"Batch folder {batches_dir} not on disk — no manufacturing models indexed."
@@ -279,10 +280,17 @@ def _resolve_chain(
 
     # 4) Resolve design class + name from the main ontology graph + the
     # design's own TTL. The design ttl lives at
-    # user_data/lattice_designs/{name}.ttl.
+    # {designs_root}/{name}.ttl — searched in both design roots
+    # (syncable + restricted).
     chain.design_name = NamespaceManager.extract_local_name(design_uri)
-    designs_dir = app_config.USER_DATA_DIR / "lattice_designs"
-    design_ttl = designs_dir / f"{chain.design_name}.ttl"
+    design_ttl = next(
+        (
+            root / f"{chain.design_name}.ttl"
+            for root in app_config.lattice_designs_roots()
+            if (root / f"{chain.design_name}.ttl").exists()
+        ),
+        app_config.LATTICE_DESIGNS_DIR / f"{chain.design_name}.ttl",
+    )
     design_graph = Graph()
     if design_ttl.exists():
         try:
@@ -1081,12 +1089,14 @@ class _FEASubForm(QWidget):
         self.design_combo.clear()
         self.design_combo.addItem("Select Design...", None)
 
-        designs_dir = app_config.USER_DATA_DIR / "lattice_designs"
-        try:
-            all_designs = scan_design_files(designs_dir)
-        except Exception as exc:
-            logger.warning("Failed to scan designs dir: %s", exc)
-            all_designs = []
+        # Both design roots — restricted-material designs are listed
+        # like any other on the local machine.
+        all_designs = []
+        for designs_dir in app_config.lattice_designs_roots():
+            try:
+                all_designs.extend(scan_design_files(designs_dir))
+            except Exception as exc:
+                logger.warning("Failed to scan designs dir %s: %s", designs_dir, exc)
         self._design_files = [
             d for d in all_designs if d.class_uri == self.design_class_uri
         ]
