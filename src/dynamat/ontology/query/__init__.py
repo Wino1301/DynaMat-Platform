@@ -46,11 +46,14 @@ from .calibration_experiment_loader import (
 )
 from .domain_queries import DomainQueries, discover_elastic_tests
 from .export_control import (
+    batches_root_for_batch,
     calibration_root_for_material,
     controlled_material_codes,
     controlled_material_uris,
     individuals_dir_for_flag,
     is_material_export_controlled,
+    lattice_designs_root_for_materials,
+    references_export_controlled_material,
     specimens_root_for_material,
 )
 from .instance_query_builder import InstanceQueryBuilder
@@ -85,8 +88,11 @@ __all__ = [
     "strip_batch_owned_for_export",
     # Export-control routing
     "is_material_export_controlled",
+    "references_export_controlled_material",
     "specimens_root_for_material",
     "calibration_root_for_material",
+    "lattice_designs_root_for_materials",
+    "batches_root_for_batch",
     "individuals_dir_for_flag",
     "controlled_material_uris",
     "controlled_material_codes",

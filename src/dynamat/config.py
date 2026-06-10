@@ -72,11 +72,16 @@ class Config:
     RESTRICTED_DATA_DIR : Path
         Local-only sibling of ``USER_DATA_DIR`` for export-controlled
         material data.  Never synced, never a git repository.
-    RESTRICTED_SPECIMENS_DIR, RESTRICTED_INDIVIDUALS_DIR, RESTRICTED_CALIBRATION_DIR : Path
-        Restricted twins of the specimen / individuals / calibration
-        subdirectories.  Writers route here when the governing material
-        carries ``dyn:isExportControlled true``; readers union both
-        roots (see :func:`specimen_roots` and friends).
+    LATTICE_DESIGNS_DIR, BATCHES_DIR : Path
+        Derived-artifact subdirectories under ``USER_DATA_DIR`` for
+        geometry designs and manufacturing-batch model bundles.
+    RESTRICTED_SPECIMENS_DIR, RESTRICTED_INDIVIDUALS_DIR, RESTRICTED_CALIBRATION_DIR, RESTRICTED_LATTICE_DESIGNS_DIR, RESTRICTED_BATCHES_DIR : Path
+        Restricted twins of the specimen / individuals / calibration /
+        design / batch subdirectories.  Writers route here when the
+        governing material carries ``dyn:isExportControlled true``
+        (directly or one object-link away — phase descriptions,
+        batches); readers union both roots (see :func:`specimen_roots`
+        and friends).
     MIN_CONSENSUS_TESTS : int
         Minimum measured tests before the consensus aggregator will
         replace a Consensus QV BNode (see
@@ -118,6 +123,8 @@ class Config:
     ELASTIC_DIR: Path = USER_DATA_DIR / "shpb_elastic"
     USER_INDIVIDUALS_DIR: Path = USER_DATA_DIR / "individuals"
     CALIBRATION_DIR: Path = USER_DATA_DIR / "calibration"
+    LATTICE_DESIGNS_DIR: Path = USER_DATA_DIR / "lattice_designs"
+    BATCHES_DIR: Path = USER_DATA_DIR / "batches"
 
     # Export-controlled data lives in a sibling tree OUTSIDE the syncable
     # USER_DATA_DIR so the git/sync boundary and the export-control
@@ -131,6 +138,8 @@ class Config:
     RESTRICTED_SPECIMENS_DIR: Path = RESTRICTED_DATA_DIR / "specimens"
     RESTRICTED_INDIVIDUALS_DIR: Path = RESTRICTED_DATA_DIR / "individuals"
     RESTRICTED_CALIBRATION_DIR: Path = RESTRICTED_DATA_DIR / "calibration"
+    RESTRICTED_LATTICE_DESIGNS_DIR: Path = RESTRICTED_DATA_DIR / "lattice_designs"
+    RESTRICTED_BATCHES_DIR: Path = RESTRICTED_DATA_DIR / "batches"
 
     # Consensus aggregator settings
     MIN_CONSENSUS_TESTS: int = 3
@@ -173,9 +182,13 @@ class Config:
         cls.ELASTIC_DIR.mkdir(parents=True, exist_ok=True)
         cls.USER_INDIVIDUALS_DIR.mkdir(parents=True, exist_ok=True)
         cls.CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
+        cls.LATTICE_DESIGNS_DIR.mkdir(parents=True, exist_ok=True)
+        cls.BATCHES_DIR.mkdir(parents=True, exist_ok=True)
         cls.RESTRICTED_SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
         cls.RESTRICTED_INDIVIDUALS_DIR.mkdir(parents=True, exist_ok=True)
         cls.RESTRICTED_CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
+        cls.RESTRICTED_LATTICE_DESIGNS_DIR.mkdir(parents=True, exist_ok=True)
+        cls.RESTRICTED_BATCHES_DIR.mkdir(parents=True, exist_ok=True)
 
     # The root-pair helpers below are instance methods on purpose —
     # call them via the module-level ``config`` singleton.  Reading
@@ -194,6 +207,32 @@ class Config:
     def individuals_roots(self) -> tuple[Path, Path]:
         """Both user-individuals roots, open (syncable) first."""
         return (self.USER_INDIVIDUALS_DIR, self.RESTRICTED_INDIVIDUALS_DIR)
+
+    def lattice_designs_roots(self) -> tuple[Path, Path]:
+        """Both lattice-design roots, open (syncable) first."""
+        return (self.LATTICE_DESIGNS_DIR, self.RESTRICTED_LATTICE_DESIGNS_DIR)
+
+    def batches_roots(self) -> tuple[Path, Path]:
+        """Both manufacturing-batch roots, open (syncable) first."""
+        return (self.BATCHES_DIR, self.RESTRICTED_BATCHES_DIR)
+
+    def resolve_batch_dir(self, batch_id: str) -> Path:
+        """
+        Return the folder for *batch_id*, searching both batch roots.
+
+        Existence-based twin of :meth:`resolve_specimen_dir` for
+        manufacturing-batch bundles.  Checks the open (syncable) root
+        first, then the restricted root; when neither holds the folder,
+        returns the open-root path.  Creation of restricted batch
+        folders routes through
+        :func:`dynamat.ontology.query.export_control.batches_root_for_batch`,
+        which consults the batch's material flag.
+        """
+        for root in self.batches_roots():
+            candidate = root / batch_id
+            if candidate.exists():
+                return candidate
+        return self.BATCHES_DIR / batch_id
 
     def resolve_specimen_dir(self, specimen_id: str) -> Path:
         """

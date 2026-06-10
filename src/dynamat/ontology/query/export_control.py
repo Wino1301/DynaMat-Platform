@@ -24,6 +24,11 @@ Ontology Terms
 - ``dyn:hasMaterialCode`` — read by :func:`controlled_material_codes`
   so the boundary validator can match specimen folder names
   (``DYNML-{code}-{NNNNN}``) against controlled materials.
+- ``dyn:hasMaterial`` / ``dyn:hasDesignMaterial`` /
+  ``dyn:hasPhase1Material`` / ``dyn:hasPhase2Material`` — the one-hop
+  material links walked (predicate-agnostically) by
+  :func:`references_export_controlled_material` for derived artifacts
+  anchored on batches, designs, and phase descriptions.
 
 Related Modules
 ---------------
@@ -125,6 +130,81 @@ def calibration_root_for_material(
     if material_uri and is_material_export_controlled(ontology_manager, material_uri):
         return config.RESTRICTED_CALIBRATION_DIR
     return config.CALIBRATION_DIR
+
+
+def references_export_controlled_material(
+    ontology_manager: "OntologyManager", uri: str | None
+) -> bool:
+    """
+    Return ``True`` when *uri* is, or links one hop to, a controlled material.
+
+    Covers the indirect-material individuals that anchor derived
+    artifacts: a ``dyn:PhaseDescription`` (links via
+    ``dyn:hasPhase1Material`` / ``dyn:hasPhase2Material``), a
+    ``dyn:SpecimenBatchID`` (links via ``dyn:hasMaterial``), or any
+    future individual that references materials by object property.
+    The walk is deliberately predicate-agnostic — every URI-valued
+    object one hop from *uri* is flag-checked — so a new material link
+    property is covered without touching this module.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Active manager; supplies the loaded graph (restricted
+        individuals included) and namespace resolution.
+    uri : str or None
+        Prefixed or full URI of the individual (or material) to check.
+        ``None`` / empty reads as not-controlled.
+
+    Returns
+    -------
+    bool
+        ``True`` when *uri* itself is flagged or any directly linked
+        URI is a flagged material.
+    """
+    if not uri:
+        return False
+    if is_material_export_controlled(ontology_manager, uri):
+        return True
+    ns = ontology_manager.namespace_manager
+    subject = URIRef(str(ns.resolve_prefixed_uri(uri)))
+    for obj in ontology_manager.graph.objects(subject, None):
+        if isinstance(obj, URIRef) and is_material_export_controlled(
+            ontology_manager, str(obj)
+        ):
+            return True
+    return False
+
+
+def lattice_designs_root_for_materials(
+    ontology_manager: "OntologyManager", material_uris: "list[str | None]"
+) -> Path:
+    """
+    Return the design root a new geometry design must land in.
+
+    Restricted root when ANY of *material_uris* is (or one-hop links
+    to) a controlled material — a lattice design passes its
+    ``dyn:hasPhaseDescription`` URI here, a monolithic design its
+    ``dyn:hasDesignMaterial`` URI.  Falsy entries are skipped.
+    """
+    for uri in material_uris:
+        if uri and references_export_controlled_material(ontology_manager, uri):
+            return config.RESTRICTED_LATTICE_DESIGNS_DIR
+    return config.LATTICE_DESIGNS_DIR
+
+
+def batches_root_for_batch(
+    ontology_manager: "OntologyManager", batch_uri: str | None
+) -> Path:
+    """
+    Return the batch root a new model bundle for *batch_uri* must land in.
+
+    Restricted root when the ``dyn:SpecimenBatchID`` individual links
+    (via ``dyn:hasMaterial``, one hop) to a controlled material.
+    """
+    if batch_uri and references_export_controlled_material(ontology_manager, batch_uri):
+        return config.RESTRICTED_BATCHES_DIR
+    return config.BATCHES_DIR
 
 
 def individuals_dir_for_flag(export_controlled: bool) -> Path:
