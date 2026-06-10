@@ -157,6 +157,8 @@ _ENSEMBLE_SUBDIR = "ensemble"
 def resolve_calibration_destination(
     state: "CalibrationState",
     base_dir: Path | str | None = None,
+    *,
+    ontology_manager: "OntologyManager | None" = None,
 ) -> Path:
     """Compute the canonical destination path for a finished calibration.
 
@@ -189,7 +191,13 @@ def resolve_calibration_destination(
     base_dir : pathlib.Path or str or None, default None
         Override for the calibration root.  When ``None``, defaults to
         :attr:`dynamat.config.Config.CALIBRATION_DIR`
-        (``user_data/calibration/``).
+        (``user_data/calibration/``) — or to
+        :attr:`Config.RESTRICTED_CALIBRATION_DIR` when
+        *ontology_manager* is provided and ``state.material_uri``
+        carries ``dyn:isExportControlled true``.
+    ontology_manager : OntologyManager or None, default None
+        Enables export-control routing of the default root.  When
+        ``None`` (legacy callers), the open root is used unchanged.
 
     Returns
     -------
@@ -202,6 +210,11 @@ def resolve_calibration_destination(
 
     if base_dir is None:
         base = Path(Config.CALIBRATION_DIR)
+        if ontology_manager is not None and state.material_uri:
+            from dynamat.ontology.query.export_control import (
+                calibration_root_for_material,
+            )
+            base = calibration_root_for_material(ontology_manager, state.material_uri)
     else:
         base = Path(base_dir)
 
@@ -368,7 +381,9 @@ def prepare_calibration_artefacts(
         )
 
     if destination is None:
-        destination = resolve_calibration_destination(state)
+        destination = resolve_calibration_destination(
+            state, ontology_manager=ontology_manager,
+        )
     run_name = Path(destination).name
 
     with log_wall_time("calibration_export.prepare"):

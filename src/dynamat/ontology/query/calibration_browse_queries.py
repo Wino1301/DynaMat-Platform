@@ -130,8 +130,10 @@ class CalibrationBrowseQueries:
         Used to resolve prefixed material URIs and look up the
         material's ``rdfs:label`` for slug derivation.
     calibration_root : pathlib.Path or None, optional
-        Override for the calibration output root.  Defaults to
-        :attr:`dynamat.config.Config.CALIBRATION_DIR`.
+        Override for the calibration output root.  Defaults to both
+        roots from :meth:`dynamat.config.Config.calibration_roots`
+        (the syncable tree plus the restricted export-controlled twin)
+        so runs on flagged materials are listed like any other.
 
     Notes
     -----
@@ -148,9 +150,12 @@ class CalibrationBrowseQueries:
     ):
         self._om = ontology_manager
         if calibration_root is None:
-            from dynamat.config import Config
-            calibration_root = Path(Config.CALIBRATION_DIR)
-        self._calibration_root = Path(calibration_root)
+            from dynamat.config import config
+            self._calibration_roots: tuple[Path, ...] = tuple(
+                Path(p) for p in config.calibration_roots()
+            )
+        else:
+            self._calibration_roots = (Path(calibration_root),)
 
     def list_runs_for_material(
         self, material_uri: str,
@@ -197,25 +202,26 @@ class CalibrationBrowseQueries:
             return []
 
         slug = self._slug_for_material(resolved)
-        material_root = self._calibration_root / slug
-        if not material_root.is_dir():
-            logger.debug(
-                "No calibration runs at %s for material %s",
-                material_root, resolved,
-            )
-            return []
-
         summaries: list[CalibrationRunSummary] = []
-        for sub_name, is_ensemble in (("single_seed", False), ("ensemble", True)):
-            sub = material_root / sub_name
-            if not sub.is_dir():
+        for calibration_root in self._calibration_roots:
+            material_root = calibration_root / slug
+            if not material_root.is_dir():
+                logger.debug(
+                    "No calibration runs at %s for material %s",
+                    material_root, resolved,
+                )
                 continue
-            for run_dir in sorted(sub.iterdir()):
-                if not run_dir.is_dir():
+
+            for sub_name, is_ensemble in (("single_seed", False), ("ensemble", True)):
+                sub = material_root / sub_name
+                if not sub.is_dir():
                     continue
-                summary = _parse_run(run_dir, resolved, is_ensemble)
-                if summary is not None:
-                    summaries.append(summary)
+                for run_dir in sorted(sub.iterdir()):
+                    if not run_dir.is_dir():
+                        continue
+                    summary = _parse_run(run_dir, resolved, is_ensemble)
+                    if summary is not None:
+                        summaries.append(summary)
         return summaries
 
     def _slug_for_material(self, material_uri: str) -> str:

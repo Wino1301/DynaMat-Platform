@@ -212,12 +212,13 @@ def _resolve_chain(
         # form for any future specimen whose folder name happens to use
         # underscores.
         hyphen_form = local.replace("_", "-")
-        if (app_config.SPECIMENS_DIR / hyphen_form).exists():
+        if app_config.resolve_specimen_dir(hyphen_form).exists():
             specimen_id = hyphen_form
         else:
             specimen_id = local
     chain.specimen_id = specimen_id
-    chain.specimen_folder = app_config.SPECIMENS_DIR / specimen_id
+    # Resolved across both specimen roots (syncable + restricted).
+    chain.specimen_folder = app_config.resolve_specimen_dir(specimen_id)
 
     # 1) Specimen → SpecimenBatchID via dyn:hasSpecimenBatchID. The
     # selector populates specimen_data with a flat dict; the value may
@@ -552,9 +553,11 @@ class _SpecimenPickerStep(QWidget):
     def refresh(self) -> None:
         """(Re)build the specimen index and rebind it to the selector."""
         try:
-            self.query_builder.scan_and_index(
-                app_config.SPECIMENS_DIR, _SPECIMEN_CLASS_URI, "*_specimen.ttl",
-            )
+            for specimens_root in app_config.specimen_roots():
+                if specimens_root.exists():
+                    self.query_builder.scan_and_index(
+                        specimens_root, _SPECIMEN_CLASS_URI, "*_specimen.ttl",
+                    )
             self._index_built = True
         except Exception as exc:
             logger.warning("Failed to index specimens: %s", exc, exc_info=True)

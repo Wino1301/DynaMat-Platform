@@ -65,7 +65,7 @@ from PyQt6.QtWidgets import (
 from ....config import config
 from ....ontology import OntologyManager
 from ....ontology.qudt import QUDTManager
-from ....ontology.query import InstanceQueryBuilder
+from ....ontology.query import InstanceQueryBuilder, specimens_root_for_material
 from ...builders import LayoutStyle, OntologyFormBuilder
 from ...core.form_validator import ValidationResult
 from ...parsers import InstanceWriter
@@ -176,7 +176,7 @@ class SpecimenFormWidget(QWidget):
             config.SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
         try:
             self.instance_query_builder = ontology_manager.get_instance_index(
-                config.SPECIMENS_DIR,
+                config.specimen_roots(),
                 "https://dynamat.utep.edu/ontology#Specimen",
                 "*_specimen.ttl",
             )
@@ -410,6 +410,17 @@ class SpecimenFormWidget(QWidget):
         self.logger.warning("Specimen ID not found in form data")
         return None
 
+    def _extract_material_uri(self, form_data: Dict[str, Any]) -> Optional[str]:
+        """Return the ``dyn:hasMaterial`` individual URI from form data, or ``None``."""
+        for key in (
+            "https://dynamat.utep.edu/ontology#hasMaterial",
+            "dyn:hasMaterial",
+        ):
+            value = form_data.get(key)
+            if value:
+                return str(value)
+        return None
+
     def _compute_specimen_output_path(self, form_data: Dict[str, Any]) -> Optional[Path]:
         """
         Compute output file path for specimen TTL file (without creating directories).
@@ -418,6 +429,13 @@ class SpecimenFormWidget(QWidget):
         after validation passes to avoid leaving empty directories when validation fails.
 
         Path structure: specimens/SPN-{MaterialID}-{XXX}/SPN-{MaterialID}-{XXX}_specimen.ttl
+
+        The specimens root is routed by the selected material's
+        ``dyn:isExportControlled`` flag: flagged materials land under
+        ``Config.RESTRICTED_SPECIMENS_DIR`` (local-only, never synced),
+        everything else under ``Config.SPECIMENS_DIR``. For a specimen
+        that already exists on disk, the existing folder wins so an
+        edit never silently duplicates the bundle into the other root.
 
         Args:
             form_data: Dictionary of form data
@@ -435,9 +453,17 @@ class SpecimenFormWidget(QWidget):
         # Clean specimen ID (replace spaces and special characters)
         clean_id = specimen_id.replace(" ", "-").replace("_", "-")
 
-        # Compute directory structure (no folder creation)
-        # user_data/specimens/SPN-{MaterialID}-{XXX}/
-        specimen_folder = config.SPECIMENS_DIR / clean_id
+        # Existing bundle wins: an edit re-saves where the specimen
+        # already lives.  New specimens route by the material flag.
+        existing = config.resolve_specimen_dir(clean_id)
+        if existing.exists():
+            specimen_folder = existing
+        else:
+            material_uri = self._extract_material_uri(form_data)
+            specimens_root = specimens_root_for_material(
+                self.ontology_manager, material_uri
+            )
+            specimen_folder = specimens_root / clean_id
 
         # Compute output file path
         # user_data/specimens/SPN-{MaterialID}-{XXX}/SPN-{MaterialID}-{XXX}_specimen.ttl
@@ -766,7 +792,7 @@ class SpecimenFormWidget(QWidget):
             # cache entry without a second explicit scan_and_index.
             try:
                 self.instance_query_builder = self.ontology_manager.get_instance_index(
-                    config.SPECIMENS_DIR,
+                    config.specimen_roots(),
                     "https://dynamat.utep.edu/ontology#Specimen",
                     "*_specimen.ttl",
                 )

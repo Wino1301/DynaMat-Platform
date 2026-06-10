@@ -146,49 +146,56 @@ class SpecimenLoader:
     def load_specimen_files(self, specimens_dir: Optional[Path] = None) -> int:
         """Parse every specimen TTL file into the manager's graph.
 
-        Walks ``specimens_dir`` (defaults to ``config.SPECIMENS_DIR``)
-        and parses every ``*.ttl`` inside each first-level subfolder
-        into ``ontology_manager.loader.graph``.  Files that fail to
-        parse are logged but do not abort the load.
+        Walks ``specimens_dir`` and parses every ``*.ttl`` inside each
+        first-level subfolder into ``ontology_manager.loader.graph``.
+        When omitted, walks both specimen roots
+        (``config.specimen_roots()`` — the syncable tree plus the
+        restricted export-controlled twin) so flagged specimens load
+        like any other.  Files that fail to parse are logged but do
+        not abort the load.
 
         Parameters
         ----------
         specimens_dir : pathlib.Path, optional
             Directory containing per-specimen subfolders.  Defaults to
-            :attr:`dynamat.config.config.SPECIMENS_DIR` when omitted.
+            both roots from
+            :meth:`dynamat.config.Config.specimen_roots` when omitted.
 
         Returns
         -------
         int
-            Count of TTL files successfully parsed.  ``0`` when the
-            directory is missing.
+            Count of TTL files successfully parsed.  ``0`` when no
+            directory exists.
         """
         from dynamat.config import config
 
         if specimens_dir is None:
-            specimens_dir = config.SPECIMENS_DIR
-
-        if not specimens_dir.exists():
-            logger.warning(f"Specimens directory not found: {specimens_dir}")
-            return 0
+            scan_dirs = config.specimen_roots()
+        else:
+            scan_dirs = (specimens_dir,)
 
         files_loaded = 0
 
-        logger.info(f"Loading specimen files from: {specimens_dir}")
+        for scan_dir in scan_dirs:
+            if not scan_dir.exists():
+                logger.warning(f"Specimens directory not found: {scan_dir}")
+                continue
 
-        for specimen_folder in specimens_dir.iterdir():
-            if specimen_folder.is_dir():
-                # Each specimen has its own folder with TTL files
-                for ttl_file in specimen_folder.glob("*.ttl"):
-                    try:
-                        self.ontology_manager.loader.graph.parse(ttl_file, format="turtle")
-                        logger.debug(f"Loaded: {ttl_file.name}")
-                        files_loaded += 1
-                    except (OSError, SyntaxError) as e:
-                        # OSError covers I/O failures; SyntaxError is the
-                        # base of rdflib.plugins.parsers.notation3.BadSyntax
-                        # (raised on malformed Turtle input).
-                        logger.error(f"Error loading {ttl_file.name}: {e}")
+            logger.info(f"Loading specimen files from: {scan_dir}")
+
+            for specimen_folder in scan_dir.iterdir():
+                if specimen_folder.is_dir():
+                    # Each specimen has its own folder with TTL files
+                    for ttl_file in specimen_folder.glob("*.ttl"):
+                        try:
+                            self.ontology_manager.loader.graph.parse(ttl_file, format="turtle")
+                            logger.debug(f"Loaded: {ttl_file.name}")
+                            files_loaded += 1
+                        except (OSError, SyntaxError) as e:
+                            # OSError covers I/O failures; SyntaxError is the
+                            # base of rdflib.plugins.parsers.notation3.BadSyntax
+                            # (raised on malformed Turtle input).
+                            logger.error(f"Error loading {ttl_file.name}: {e}")
 
         logger.info(f"Total specimen files loaded: {files_loaded}")
         return files_loaded

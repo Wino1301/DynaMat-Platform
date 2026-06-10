@@ -11,6 +11,15 @@ individual.  The literature BNode (``dc:source "Literature"``) is never
 modified — only the consensus BNode (``dc:source "Consensus"``) is
 replaced on each update.
 
+The write target is routed per individual (see
+:meth:`ConsensusRunner._resolve_target_file`): export-controlled
+materials → the restricted user-individuals file (local-only);
+user-created individuals → the open user-individuals file; packaged
+catalog individuals (bars, pulse shapers) → the in-package
+``class_individuals/`` tree.  Specimen scanning covers both specimen
+roots so tests on restricted specimens contribute to their material's
+(restricted) consensus.
+
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` — test class scanned as the source of measured values
@@ -32,8 +41,11 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.consensus.aggregation` — pure-math aggregator consumed here.
-- :mod:`dynamat.config` — supplies ``ELASTIC_DIR``, ``SPECIMENS_DIR``,
-  ``ONTOLOGY_DIR``, and ``MIN_CONSENSUS_TESTS``.
+- :mod:`dynamat.config` — supplies ``ELASTIC_DIR``, ``specimen_roots()``,
+  ``ONTOLOGY_DIR``, the user/restricted individuals dirs, and
+  ``MIN_CONSENSUS_TESTS``.
+- :mod:`dynamat.ontology.query.export_control` — flag lookup for the
+  restricted-file routing branch.
 - :mod:`dynamat.gui.widgets.shpb.pages.export_page` — current caller;
   invokes :meth:`ConsensusRunner.run` after a test export.
 """
@@ -197,9 +209,7 @@ class ConsensusRunner:
             )
             return False
 
-        target_file = (
-            config.ONTOLOGY_DIR / "class_individuals" / cfg["target_file"]
-        )
+        target_file = self._resolve_target_file(individual_uri, cfg["target_file"])
 
         self._write_consensus(
             individual_uri=individual_uri,
@@ -219,6 +229,45 @@ class ConsensusRunner:
         return True
 
     # ── Private helpers ──────────────────────────────────────────────────
+
+    def _resolve_target_file(self, individual_uri: str, filename: str) -> Path:
+        """Pick the catalog file the consensus BNode must be written to.
+
+        Routing, in priority order:
+
+        1. **Export-controlled individual** → the restricted user file
+           (``Config.RESTRICTED_INDIVIDUALS_DIR / filename``).  Consensus
+           on a controlled material carries ``prov:wasDerivedFrom`` test
+           URIs — it must never leave the local-only tree.
+        2. **User-created individual** (subject present in the open
+           user file) → ``Config.USER_INDIVIDUALS_DIR / filename``.
+           Writing user-material consensus into the packaged
+           ``class_individuals/`` tree would put lab-derived data into
+           the code repository (which is mirrored publicly).
+        3. **Packaged catalog individual** (bars, pulse shapers, shipped
+           materials) → ``Config.ONTOLOGY_DIR / class_individuals /
+           filename`` — the pre-existing behaviour.
+        """
+        from dynamat.ontology.query.export_control import (
+            is_material_export_controlled,
+        )
+
+        if is_material_export_controlled(self.om, individual_uri):
+            return config.RESTRICTED_INDIVIDUALS_DIR / filename
+
+        user_file = config.USER_INDIVIDUALS_DIR / filename
+        if user_file.exists():
+            try:
+                g = Graph()
+                g.parse(user_file, format="turtle")
+                if (URIRef(individual_uri), None, None) in g:
+                    return user_file
+            except Exception as e:
+                logger.warning(
+                    f"Could not parse {user_file} while routing consensus: {e}"
+                )
+
+        return config.ONTOLOGY_DIR / "class_individuals" / filename
 
     def _collect_measurements(
         self, individual_uri: str, property_name: str,
@@ -245,8 +294,10 @@ class ConsensusRunner:
         if property_name == "hasWaveSpeed":
             scan_dirs = [config.ELASTIC_DIR]
         else:
-            # Rise time: elastic + specimen tests
-            scan_dirs = [config.ELASTIC_DIR, config.SPECIMENS_DIR]
+            # Rise time: elastic + specimen tests (both specimen roots —
+            # tests on export-controlled specimens contribute too; the
+            # write side routes their consensus to the restricted file).
+            scan_dirs = [config.ELASTIC_DIR, *config.specimen_roots()]
 
         measurements: List[Tuple[float, float, str]] = []
 

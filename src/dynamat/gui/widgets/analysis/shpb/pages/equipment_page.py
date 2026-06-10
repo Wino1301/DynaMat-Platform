@@ -282,9 +282,9 @@ class EquipmentPage(BaseSHPBPage):
         try:
             self.specimen_loader = SpecimenLoader(self.ontology_manager)
 
-            # Load specimen files if available
-            if config.SPECIMENS_DIR.exists():
-                self.specimen_loader.load_specimen_files(config.SPECIMENS_DIR)
+            # Load specimen files if available — no-arg form walks both
+            # specimen roots (syncable + restricted).
+            self.specimen_loader.load_specimen_files()
 
             self.logger.info("Specimen loader initialized")
 

@@ -28,7 +28,7 @@ Related Modules
 - :mod:`dynamat.gui.dependencies.dependency_manager` — sole consumer.
   Calls :meth:`generate_with_material_code` for specimen-ID
   templates and :meth:`generate` for plain templates.
-- :mod:`dynamat.config` — supplies ``Config.SPECIMENS_DIR`` for
+- :mod:`dynamat.config` — supplies ``config.specimen_roots()`` for
   filesystem-driven sequence numbering.
 - :mod:`dynamat.ontology.core` — :class:`NamespaceManager` for
   bare-local-name fallbacks on material URI extraction.
@@ -62,7 +62,7 @@ from typing import TYPE_CHECKING, Any
 
 from rdflib import URIRef
 
-from dynamat.config import Config
+from dynamat.config import config
 from dynamat.ontology import NamespaceManager
 
 if TYPE_CHECKING:
@@ -307,12 +307,13 @@ class GenerationEngine:
         """
         Return the next sequence number for *material_code*.
 
-        Scans ``Config.SPECIMENS_DIR`` for ``DYNML-{code}-{N}`` folders
-        and returns ``max(N) + 1``.  A missing directory or no
-        matching folders both return ``1`` (legitimate first-specimen
-        case).  Unexpected I/O errors are *not* swallowed — they
-        propagate to the caller so silent corruption of sequence
-        numbering surfaces loudly.
+        Scans both specimen roots (``config.specimen_roots()`` — the
+        syncable tree and the restricted export-controlled twin) for
+        ``DYNML-{code}-{N}`` folders and returns ``max(N) + 1`` over
+        the union.  Missing directories or no matching folders return
+        ``1`` (legitimate first-specimen case).  Unexpected I/O errors
+        are *not* swallowed — they propagate to the caller so silent
+        corruption of sequence numbering surfaces loudly.
 
         Parameters
         ----------
@@ -322,25 +323,16 @@ class GenerationEngine:
         Returns
         -------
         int
-            ``max(found) + 1``, or ``1`` when no folders match or the
-            directory does not yet exist.
+            ``max(found) + 1``, or ``1`` when no folders match or
+            neither directory exists yet.
 
         Raises
         ------
         OSError
-            Re-raised when iterating ``Config.SPECIMENS_DIR`` fails
-            for reasons other than the directory simply not existing
-            (permission denied, network share unreachable, etc.).
+            Re-raised when iterating a specimen root fails for reasons
+            other than the directory simply not existing (permission
+            denied, network share unreachable, etc.).
         """
-        specimens_dir = Config.SPECIMENS_DIR
-        self.logger.debug(f"Looking for specimens in: {specimens_dir}")
-
-        if not specimens_dir.exists():
-            self.logger.info(
-                f"Specimens directory not found at {specimens_dir}, starting sequence at 1"
-            )
-            return 1
-
         pattern = re.compile(
             rf"DYNML-{re.escape(material_code)}-(\d+)",
             re.IGNORECASE,
@@ -348,18 +340,22 @@ class GenerationEngine:
 
         max_sequence = 0
         found_count = 0
-        # Let OSError propagate — silent fallback to 1 on permission/network
-        # errors would corrupt sequence numbering invisibly.
-        for folder in specimens_dir.iterdir():
-            if not folder.is_dir():
+        for specimens_dir in config.specimen_roots():
+            self.logger.debug(f"Looking for specimens in: {specimens_dir}")
+            if not specimens_dir.exists():
                 continue
-            match = pattern.match(folder.name)
-            if not match:
-                continue
-            # `\d+` guarantees match.group(1) parses as int — no try/except needed.
-            sequence_num = int(match.group(1))
-            max_sequence = max(max_sequence, sequence_num)
-            found_count += 1
+            # Let OSError propagate — silent fallback to 1 on permission/network
+            # errors would corrupt sequence numbering invisibly.
+            for folder in specimens_dir.iterdir():
+                if not folder.is_dir():
+                    continue
+                match = pattern.match(folder.name)
+                if not match:
+                    continue
+                # `\d+` guarantees match.group(1) parses as int — no try/except needed.
+                sequence_num = int(match.group(1))
+                max_sequence = max(max_sequence, sequence_num)
+                found_count += 1
 
         next_sequence = max_sequence + 1
         self.logger.info(

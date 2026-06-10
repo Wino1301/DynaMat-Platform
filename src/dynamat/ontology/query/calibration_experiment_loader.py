@@ -443,7 +443,9 @@ class CalibrationExperimentLoader:
             together).
         specimens_dir : Path, optional
             Override for the specimen data directory.  Defaults to
-            :data:`config.SPECIMENS_DIR`.
+            both roots from :meth:`config.specimen_roots` (the
+            syncable tree plus the restricted export-controlled twin)
+            so calibration on a flagged material finds its specimens.
         stress_drop_fraction : float, optional
             Loading-window end threshold — window closes when stress
             drops below this fraction of peak stress.  Defaults to
@@ -475,7 +477,10 @@ class CalibrationExperimentLoader:
         but callers should be aware the graph is mutated as a
         side-effect.
         """
-        specimens_dir = specimens_dir or config.SPECIMENS_DIR
+        if specimens_dir is not None:
+            specimen_scan_dirs = (Path(specimens_dir),)
+        else:
+            specimen_scan_dirs = config.specimen_roots()
         drop_frac = (stress_drop_fraction if stress_drop_fraction is not None
                      else self.DEFAULT_STRESS_DROP_FRACTION)
 
@@ -498,7 +503,8 @@ class CalibrationExperimentLoader:
                 material_code = material_uri.rsplit("/", 1)[-1].replace("dyn:", "")
 
         # 1. Load specimen TTL files into graph (filtered by material code)
-        self._load_specimen_files(specimens_dir, material_code=material_code)
+        for specimen_scan_dir in specimen_scan_dirs:
+            self._load_specimen_files(specimen_scan_dir, material_code=material_code)
 
         # Resolve batch URIs to full form
         resolved_batch_uris = None

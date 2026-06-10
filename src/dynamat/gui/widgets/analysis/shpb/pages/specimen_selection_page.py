@@ -449,10 +449,12 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         if not self.state.specimen_id:
             return None
 
-        specimen_dir = config.SPECIMENS_DIR / self.state.specimen_id
+        # resolve_specimen_dir searches both specimen roots (syncable +
+        # restricted) so tests on export-controlled specimens are found.
+        specimen_dir = config.resolve_specimen_dir(self.state.specimen_id)
 
         specimen_id_underscore = self.state.specimen_id.replace("-", "_")
-        alt_specimen_dir = config.SPECIMENS_DIR / specimen_id_underscore
+        alt_specimen_dir = config.resolve_specimen_dir(specimen_id_underscore)
 
         for sdir in (specimen_dir, alt_specimen_dir):
             if not sdir.exists():

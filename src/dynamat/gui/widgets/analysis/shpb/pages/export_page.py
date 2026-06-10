@@ -545,7 +545,10 @@ class ExportPage(BaseSHPBPage):
                 specimen_id = self.state.specimen_id
                 if not specimen_id:
                     raise ValueError("No specimen ID available")
-                save_dir = config.SPECIMENS_DIR / specimen_id
+                # Resolved across both specimen roots — a test on an
+                # export-controlled specimen saves into the restricted
+                # bundle, never the syncable tree.
+                save_dir = config.resolve_specimen_dir(specimen_id)
                 if not save_dir.exists():
                     raise FileNotFoundError(f"Specimen directory not found: {save_dir}")
 
@@ -1318,7 +1321,9 @@ class ExportPage(BaseSHPBPage):
             else:
                 specimen_id = self.state.specimen_id
                 if specimen_id:
-                    output_path = config.SPECIMENS_DIR / specimen_id / f"{test_id_clean}.ttl"
+                    output_path = (
+                        config.resolve_specimen_dir(specimen_id) / f"{test_id_clean}.ttl"
+                    )
                 else:
                     output_path = None
 

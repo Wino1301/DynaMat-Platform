@@ -193,9 +193,10 @@ class RawDataPage(BaseSHPBPage):
         """Initialize page when it becomes current."""
         super().initializePage()
 
-        # Set default directory to specimen's raw folder
+        # Set default directory to specimen's raw folder (resolved
+        # across both specimen roots — restricted specimens included)
         if self.state.specimen_id:
-            raw_dir = config.SPECIMENS_DIR / self.state.specimen_id / "raw"
+            raw_dir = config.resolve_specimen_dir(self.state.specimen_id) / "raw"
             if raw_dir.exists():
                 self._loader.set_default_directory(raw_dir)
             else:

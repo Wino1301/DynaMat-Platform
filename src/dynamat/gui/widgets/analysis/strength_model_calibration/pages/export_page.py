@@ -677,9 +677,14 @@ class ExportPage(BaseWizardPage):
         The destination is fixed — no user override — so every export
         from this wizard lands in the same place, which keeps the on-
         disk layout predictable for downstream tools and audits.
+        Runs on an export-controlled material route to
+        :attr:`Config.RESTRICTED_CALIBRATION_DIR` instead (local-only,
+        never synced).
         """
         from ..state.calibration_writer import resolve_calibration_destination
-        return resolve_calibration_destination(self.state)
+        return resolve_calibration_destination(
+            self.state, ontology_manager=self.ontology_manager,
+        )
 
     def _ensemble_assessment_fallback(self) -> dict | None:
         """Pick the median seed's assessment for ensemble runs."""

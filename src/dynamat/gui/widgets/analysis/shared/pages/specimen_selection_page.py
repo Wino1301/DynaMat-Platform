@@ -339,7 +339,7 @@ class SpecimenSelectionPageBase(BaseWizardPage):
             if not config.SPECIMENS_DIR.exists():
                 self.logger.warning("Specimens directory not found")
             self.query_builder = self.ontology_manager.get_instance_index(
-                config.SPECIMENS_DIR,
+                config.specimen_roots(),
                 f"{self._dyn_ns}Specimen",
                 "*_specimen.ttl",
             )

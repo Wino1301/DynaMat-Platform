@@ -10,7 +10,11 @@ populates dynamically; the form regenerates per selected class via
 :class:`OntologyFormBuilder`.  Saves route through
 :class:`IndividualWriter` to ``Config.USER_INDIVIDUALS_DIR /
 {class_name}_individuals.ttl`` and trigger an ontology reload so the
-new individual appears in dropdowns elsewhere immediately.
+new individual appears in dropdowns elsewhere immediately.  Entries
+carrying a truthy ``dyn:isExportControlled`` (materials only, per the
+ontology) route to ``Config.RESTRICTED_INDIVIDUALS_DIR`` instead — the
+local-only tree excluded from lab-hub sync; toggling the flag on edit
+moves the entry between the two files (delete + fresh write).
 
 Layout is a horizontal :class:`QSplitter` with the generated form on
 the left and a read-only TTL preview pane on the right.  The preview
@@ -1260,8 +1264,10 @@ class IndividualManagerWidget(QWidget):
             else:
                 individual_uri = self._generate_individual_uri(self.current_class_uri, data)
 
-            # Determine output path
-            output_path = self._get_output_path(self.current_class_uri)
+            # Determine output path — routes to the restricted
+            # (local-only) individuals tree when the form carries a
+            # truthy dyn:isExportControlled.
+            output_path = self._get_output_path(self.current_class_uri, form_data=data)
 
             # Entity provenance stamp (dyn:hasCreatedBy / hasCreatedDate /
             # hasAppVersion on new, hasModifiedBy / hasModifiedDate on
@@ -1304,15 +1310,36 @@ class IndividualManagerWidget(QWidget):
             rdf_metadata_triples = self._rdf_metadata_triples(individual_uri)
 
             if self.is_edit_mode and self.current_individual_uri:
-                # Update existing — pass the resolved class so a combo
-                # change (e.g. Metal → AluminiumAlloy) is reflected on disk.
-                self.individual_writer.update_individual(
-                    individual_uri=self.current_individual_uri,
-                    form_data=data,
-                    output_path=output_path,
-                    extra_triples=rdf_metadata_triples,
-                    class_uri=actual_class_uri,
+                # The on-disk file follows the export-control flag at
+                # LAST save; if the flag was toggled in this edit the
+                # individual must move between the syncable and the
+                # restricted individuals file (delete + fresh write),
+                # not be updated in place.
+                previous_path = self._locate_individual_file(
+                    self.current_class_uri, self.current_individual_uri
                 )
+                if previous_path is not None and previous_path != output_path:
+                    self.individual_writer.delete_individual(
+                        individual_uri=self.current_individual_uri,
+                        output_path=previous_path,
+                    )
+                    self.individual_writer.write_individual(
+                        class_uri=actual_class_uri,
+                        individual_uri=individual_uri,
+                        form_data=data,
+                        output_path=output_path,
+                        extra_triples=rdf_metadata_triples,
+                    )
+                else:
+                    # Update existing — pass the resolved class so a combo
+                    # change (e.g. Metal → AluminiumAlloy) is reflected on disk.
+                    self.individual_writer.update_individual(
+                        individual_uri=self.current_individual_uri,
+                        form_data=data,
+                        output_path=output_path,
+                        extra_triples=rdf_metadata_triples,
+                        class_uri=actual_class_uri,
+                    )
                 mode_text = "updated"
             else:
                 # Create new
@@ -1386,7 +1413,12 @@ class IndividualManagerWidget(QWidget):
             return
 
         try:
-            output_path = self._get_output_path(self.current_class_uri)
+            # Find the file that actually holds the individual — it may
+            # live in the restricted tree if its export-control flag was
+            # set at last save.
+            output_path = self._locate_individual_file(
+                self.current_class_uri, self.current_individual_uri
+            ) or self._get_output_path(self.current_class_uri)
 
             self.individual_writer.delete_individual(
                 individual_uri=self.current_individual_uri,
@@ -1706,8 +1738,8 @@ class IndividualManagerWidget(QWidget):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         return f"dyn:{prefix}{timestamp}"
 
-    def _get_output_path(self, class_uri: str) -> Path:
-        """Determine output file path for class.
+    def _individuals_filename(self, class_uri: str) -> str:
+        """Return the snake_case individuals filename for *class_uri*.
 
         Filenames follow the platform's snake_case convention so
         ``dyn:StrainGauge`` lands in ``strain_gauge_individuals.ttl``
@@ -1724,7 +1756,71 @@ class IndividualManagerWidget(QWidget):
         # splits lower-to-upper transitions.
         step1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", class_name)
         snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", step1).lower()
-        return config.USER_INDIVIDUALS_DIR / f"{snake}_individuals.ttl"
+        return f"{snake}_individuals.ttl"
+
+    @staticmethod
+    def _form_export_flag(form_data: Dict[str, Any]) -> bool:
+        """Read the ``dyn:isExportControlled`` checkbox state from form data.
+
+        Form-data keys appear in prefixed or full-URI form depending on
+        the builder path, so both spellings are checked.  Values may be
+        ``bool`` (checkbox) or a string literal after a load round-trip.
+        """
+        for key in (
+            "dyn:isExportControlled",
+            "https://dynamat.utep.edu/ontology#isExportControlled",
+        ):
+            value = form_data.get(key)
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str):
+                return value.strip().lower() == "true"
+        return False
+
+    def _get_output_path(
+        self, class_uri: str, form_data: Dict[str, Any] | None = None
+    ) -> Path:
+        """Determine output file path for class, routing by export-control flag.
+
+        A truthy ``dyn:isExportControlled`` in *form_data* routes the
+        file into ``Config.RESTRICTED_INDIVIDUALS_DIR`` — the local-only
+        tree excluded from lab-hub sync — so a controlled material's
+        catalog entry never shares a file with syncable individuals.
+        """
+        filename = self._individuals_filename(class_uri)
+        if form_data is not None and self._form_export_flag(form_data):
+            return config.RESTRICTED_INDIVIDUALS_DIR / filename
+        return config.USER_INDIVIDUALS_DIR / filename
+
+    def _locate_individual_file(self, class_uri: str, individual_uri: str) -> Path | None:
+        """Return the individuals file that actually contains *individual_uri*.
+
+        Searches the open (syncable) root first, then the restricted
+        root.  Needed for edit and delete: the on-disk location follows
+        the flag value at last save, which the current form state does
+        not necessarily reflect.  Returns ``None`` when neither file
+        holds the URI (e.g. catalog individuals shipped in the package's
+        ``class_individuals/`` tree, which this editor never rewrites).
+        """
+        from rdflib import Graph
+
+        filename = self._individuals_filename(class_uri)
+        full_uri = URIRef(
+            str(self.ontology_manager.namespace_manager.resolve_prefixed_uri(individual_uri))
+        )
+        for root in config.individuals_roots():
+            candidate = root / filename
+            if not candidate.exists():
+                continue
+            try:
+                g = Graph()
+                g.parse(candidate, format="turtle")
+            except Exception as e:
+                self.logger.warning(f"Could not parse {candidate} while locating individual: {e}")
+                continue
+            if (full_uri, None, None) in g:
+                return candidate
+        return None
 
     def _show_shacl_violations(self, result):
         """Surface SHACL violations from a ValidationResult to the user."""
