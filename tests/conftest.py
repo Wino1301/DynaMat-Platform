@@ -6,6 +6,13 @@ from pathlib import Path
 # Ensure the src directory is in the path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
+# Hard off-switch for in-app hub sync during tests.  MainWindow builds a
+# SyncManager on the real Config.USER_DATA_DIR (now a live git clone) and
+# wires pull-on-launch / push-on-exit; without this, any GUI test that
+# pumps the event loop or calls closeEvent would fire real network git
+# against the production data repository.  Set before dynamat imports.
+os.environ.setdefault("DYNAMAT_NO_SYNC", "1")
+
 # Preload PyQt6.QtWebEngineWidgets before any QCoreApplication is created.
 # Required for PlotlyPlotWidget tests: PyQt6 enforces "QtWebEngineWidgets
 # must be imported or Qt.AA_ShareOpenGLContexts must be set before a

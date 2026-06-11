@@ -1,0 +1,171 @@
+"""
+Qt adapter for :class:`dynamat.sync.SyncManager`.
+
+Bridges the Qt-free, fail-soft sync core to the GUI:
+
+- :class:`SyncStatusIndicator` — a compact, colour-coded toolbar label
+  that tells the user, at a glance, whether the local data is in step
+  with the hub.
+- :func:`start_background_sync` — run a sync operation off the UI thread
+  and deliver its report back on the UI thread.  Used for both the launch
+  pull (so startup never blocks on the network) and the exit push (via
+  the main window's async-close pattern: the close is deferred, the push
+  runs in the background with a "syncing…" indicator, and the window
+  closes when it finishes — no nested event loop, no UI freeze).
+
+All git/network work happens inside :class:`SyncManager`; this module
+only marshals it on and off the Qt event loop and renders the resulting
+:class:`SyncReport`.  Nothing here raises on a sync failure — an offline
+hub renders as an amber "saved locally" state, not an error dialog.
+
+Related Modules
+---------------
+- :mod:`dynamat.sync.manager` — the orchestration core
+- :mod:`dynamat.gui.main_window` — owns the indicator and wires launch /
+  exit sync into the window lifecycle
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+
+from PyQt6.QtCore import QObject, QThread, pyqtSignal
+from PyQt6.QtWidgets import QLabel, QWidget
+
+from ..sync import SyncReport, SyncStatus
+
+logger = logging.getLogger(__name__)
+
+# Indicator palette (hex, emoji-free — colour carries the state).
+_COLOUR_OK = "#2e7d32"       # green
+_COLOUR_OFFLINE = "#e65100"  # amber
+_COLOUR_CONFLICT = "#c62828"  # red
+_COLOUR_IDLE = "#777777"     # grey
+
+
+class SyncStatusIndicator(QLabel):
+    """
+    Toolbar label reflecting the hub-sync posture.
+
+    A passive read-out — it never triggers sync itself.  The window
+    drives it via the ``set_*`` methods as launch / exit sync runs.  The
+    text is short (fits the toolbar) and the colour encodes severity:
+    green = in step, amber = offline (work saved locally), red =
+    reconciliation needed, grey = idle / not a synced folder.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setText("Hub: —")
+        self._apply(_COLOUR_IDLE)
+
+    def _apply(self, colour: str) -> None:
+        self.setStyleSheet(f"color: {colour}; padding: 0 8px;")
+
+    def set_checking(self) -> None:
+        self.setText("Hub: checking…")
+        self.setToolTip("Checking the data hub for updates")
+        self._apply(_COLOUR_IDLE)
+
+    def set_syncing(self) -> None:
+        self.setText("Hub: syncing…")
+        self.setToolTip("Sending your changes to the data hub")
+        self._apply(_COLOUR_IDLE)
+
+    def set_report(self, report: SyncReport) -> None:
+        """Render the outcome of a pull / sync_out."""
+        if report.ok:
+            if report.new_specimen_count:
+                self.setText(f"Hub: up to date ({report.new_specimen_count} new)")
+            else:
+                self.setText("Hub: up to date")
+            self.setToolTip(report.message)
+            self._apply(_COLOUR_OK)
+        elif report.conflict:
+            self.setText("Hub: reconcile needed")
+            self.setToolTip(report.message)
+            self._apply(_COLOUR_CONFLICT)
+        else:
+            self.setText("Hub: offline (saved locally)")
+            self.setToolTip(report.message)
+            self._apply(_COLOUR_OFFLINE)
+
+    def set_off(self) -> None:
+        """Render the deliberate 'sync turned off' state."""
+        self.setText("Hub: sync off")
+        self.setToolTip("Hub sync is disabled for this session")
+        self._apply(_COLOUR_IDLE)
+
+    def set_disabled(self, status: SyncStatus) -> None:
+        """Render a non-syncable state (no git, not a repo, no remote)."""
+        if not status.git_available:
+            text, tip = "Hub: git not found", "git is not installed; data is local only"
+        elif not status.is_repo:
+            text, tip = "Hub: local only", "This data folder is not linked to a hub"
+        else:  # repo but no remote
+            text, tip = "Hub: no remote", "No data hub is configured for this folder"
+        self.setText(text)
+        self.setToolTip(tip)
+        self._apply(_COLOUR_IDLE)
+
+
+class _SyncTask(QObject):
+    """Runs one sync callable on a worker thread and emits its report."""
+
+    finished = pyqtSignal(object)  # SyncReport
+
+    def __init__(self, fn: Callable[[], SyncReport]) -> None:
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        try:
+            report = self._fn()
+        except Exception as exc:  # defensive: the core is fail-soft, but never crash the UI
+            logger.error("Background sync task failed: %s", exc, exc_info=True)
+            report = SyncReport(action="error", ok=False, message="Sync failed unexpectedly.")
+        self.finished.emit(report)
+
+
+def start_background_sync(
+    owner: QObject,
+    fn: Callable[[], SyncReport],
+    on_done: Callable[[SyncReport], None],
+) -> None:
+    """
+    Run ``fn`` on a worker thread; call ``on_done`` with its report on the
+    UI thread when finished.  Non-blocking — returns immediately.
+
+    ``on_done`` MUST be a bound method of a main-thread :class:`QObject`
+    (e.g. a ``MainWindow`` method) so PyQt delivers the
+    ``finished`` signal as a queued connection on the UI thread — a plain
+    closure would instead run on the worker thread and crash on any GUI
+    access.  The thread and task are parked on ``owner._sync_threads`` so
+    they are not garbage-collected mid-run; finished entries are pruned on
+    the next call.
+
+    Notes
+    -----
+    Uses the canonical Qt worker-object pattern: the task is moved to the
+    thread, ``finished`` drives both the callback and ``thread.quit``, and
+    object teardown is deferred via ``deleteLater``.
+    """
+    threads = getattr(owner, "_sync_threads", None)
+    if threads is None:
+        threads = []
+        owner._sync_threads = threads
+    # Prune references to threads that have already finished.
+    owner._sync_threads = [(t, k) for (t, k) in threads if t.isRunning()]
+
+    thread = QThread()
+    task = _SyncTask(fn)
+    task.moveToThread(thread)
+    owner._sync_threads.append((thread, task))
+
+    thread.started.connect(task.run)
+    task.finished.connect(on_done)        # bound method → queued onto the UI thread
+    task.finished.connect(thread.quit)
+    task.finished.connect(task.deleteLater)
+    thread.finished.connect(thread.deleteLater)
+    thread.start()

@@ -268,6 +268,14 @@ Examples:
             'platforms.'
         ),
     )
+    parser.add_argument(
+        '--no-sync', action='store_true',
+        help=(
+            'Disable in-app hub sync for this session (no pull on launch, '
+            'no push on exit).  The app is fully usable offline; the data '
+            'tree stays exactly as it is on disk.'
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -288,6 +296,8 @@ Examples:
     Config.ensure_directories()
     if args.allow_power_throttling:
         Config.DISABLE_POWER_THROTTLING = False
+    if args.no_sync:
+        Config.SYNC_ENABLED = False
     setup_logging(args.debug)
     logger = logging.getLogger(__name__)
 

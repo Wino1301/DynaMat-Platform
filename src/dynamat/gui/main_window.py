@@ -30,9 +30,10 @@ Related Modules
 """
 
 import logging
+import os
 from typing import Optional
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QFont
 from PyQt6.QtWidgets import (
     QComboBox,
@@ -44,8 +45,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..config import Config
 from ..ontology import OntologyManager
 from ..ontology.core.namespace_manager import NamespaceManager
+from ..sync import SyncManager
+from .sync_ui import SyncStatusIndicator, start_background_sync
 from .widgets.analysis.shpb import SHPBAnalysisWizard
 from .widgets.forms.individual_manager import IndividualManagerWidget
 from .widgets.forms.specimen_form import SpecimenFormWidget
@@ -55,6 +59,12 @@ logger = logging.getLogger(__name__)
 
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 _USER_CLASS_URI = f"{_DYN_NS}User"
+
+# Bound the GUI's tolerance for a hung hub: each launch/exit git network
+# call gives up after this many seconds (shorter than the headless/CLI
+# default so startup and shutdown never wedge).  Real failures (no route,
+# refused) return in seconds; this ceiling only bites a black-hole TCP.
+_SYNC_NETWORK_TIMEOUT = 90
 
 
 class MainWindow(QMainWindow):
@@ -96,6 +106,8 @@ class MainWindow(QMainWindow):
         self,
         ontology_manager: OntologyManager,
         parent: Optional[QWidget] = None,
+        *,
+        sync_manager: Optional[SyncManager] = None,
     ) -> None:
         super().__init__(parent)
 
@@ -103,7 +115,23 @@ class MainWindow(QMainWindow):
         self.current_activity = None
         self.activity_widgets = {}
         self.content_widget = None
-        
+
+        # Hub sync.  Enabled by default; an injected manager (tests) wins,
+        # otherwise it is constructed unless gated off by Config or the
+        # DYNAMAT_NO_SYNC env var (test conftest / ``--no-sync``) — that
+        # gate is what keeps automated runs from touching the network or
+        # the real data repository.  When off, ``sync_manager`` is None
+        # and every launch/exit hook is a no-op.
+        self._exit_synced = False
+        if sync_manager is not None:
+            self.sync_manager = sync_manager
+        elif Config.SYNC_ENABLED and not os.environ.get("DYNAMAT_NO_SYNC"):
+            # Bounded network timeout keeps launch/exit responsive.
+            # Operates on Config.USER_DATA_DIR (the syncable tree).
+            self.sync_manager = SyncManager(network_timeout=_SYNC_NETWORK_TIMEOUT)
+        else:
+            self.sync_manager = None
+
         # Setup window
         self._setup_window()
         
@@ -118,7 +146,11 @@ class MainWindow(QMainWindow):
         
         # Initialize with specimen activity (create immediately)
         self._switch_activity("specimen")
-        
+
+        # Pull from the hub once the event loop is running, off the UI
+        # thread, so startup never blocks on the network.
+        QTimer.singleShot(0, self._start_launch_sync)
+
         logger.info("Main window initialized")
     
     def _setup_window(self) -> None:
@@ -185,6 +217,11 @@ class MainWindow(QMainWindow):
         self.activity_toolbar.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextOnly
         )
+
+        # ----- Hub sync indicator (far left, before the user selector) -----
+        self.sync_indicator = SyncStatusIndicator()
+        self.activity_toolbar.addWidget(self.sync_indicator)
+        self.activity_toolbar.addSeparator()
 
         # ----- User selector (left-aligned) -----
         self.activity_toolbar.addWidget(QLabel("User:"))
@@ -657,18 +694,93 @@ class MainWindow(QMainWindow):
         else:
             logger.info(message)
     
+    def _start_launch_sync(self) -> None:
+        """
+        Pull from the hub on startup, off the UI thread.
+
+        Skips silently (rendering a neutral indicator state) when the data
+        folder is not a synced clone — the app is fully usable offline /
+        unlinked.  On a real sync, the indicator updates and any newly
+        arrived specimens are announced once in the status bar.
+        """
+        if self.sync_manager is None:
+            self.sync_indicator.set_off()
+            return
+        status = self.sync_manager.status()
+        if not status.ready:
+            self.sync_indicator.set_disabled(status)
+            return
+        # Make git status fast (fsmonitor + untracked cache) so the
+        # ignored multi-GB processed/ tree is not re-scanned on every
+        # dirty check.  Idempotent; cheap when already configured.
+        self.sync_manager.configure_fast_status()
+        self.sync_indicator.set_checking()
+        start_background_sync(self, self.sync_manager.pull, self._on_launch_synced)
+
+    def _on_launch_synced(self, report) -> None:
+        """Render the launch-pull result; announce new specimens once."""
+        self.sync_indicator.set_report(report)
+        if report.ok and report.new_specimen_count:
+            self.status_message.emit(report.message)
+
     def closeEvent(self, event) -> None:
-        """Hide cached activity widgets and accept the close event."""
+        """
+        Push to the hub (blocking), hide cached widgets, then close.
+
+        The exit push runs synchronously on the UI thread (per the chosen
+        "wait for the push before closing" UX): brief by design — a small
+        incremental push is seconds, and the network timeout bounds the
+        worst case.  A synchronous call avoids both a nested modal event
+        loop and a deferred async close, either of which races badly with
+        Qt teardown.  Any still-running launch-pull thread is joined first
+        so no worker outlives the window.
+        """
         try:
+            self._join_background_syncs()
+            self._sync_on_exit()
+
             # Clean up cached widgets properly
             for activity_id, widget in self.activity_widgets.items():
                 if widget and not widget.isHidden():
                     widget.hide()
-            
+
             # Accept the close event
             event.accept()
             logger.info("Main window closed")
-            
+
         except Exception as e:
             logger.error(f"Error during window close: {e}")
             event.accept()  # Close anyway
+
+    def _join_background_syncs(self) -> None:
+        """Wait briefly for any in-flight launch-pull worker to finish."""
+        for thread, _task in list(getattr(self, "_sync_threads", [])):
+            if thread.isRunning():
+                thread.quit()
+                thread.wait(2000)
+        self._sync_threads = []
+
+    def _sync_on_exit(self) -> None:
+        """
+        Commit touched bundles and push to the hub before closing.
+
+        Skips entirely when the folder is not a synced clone or when there
+        is nothing to push (clean tree, nothing ahead) — avoiding a
+        needless network round trip on every close.  Fail-soft: an offline
+        hub leaves work committed locally and still lets the window close.
+        """
+        if self._exit_synced or self.sync_manager is None:
+            return
+        status = self.sync_manager.status()
+        if not status.ready:
+            return
+        if not (self.sync_manager.is_dirty() or status.ahead > 0):
+            return
+
+        self._exit_synced = True
+        self.sync_indicator.set_syncing()
+        self.sync_indicator.repaint()  # synchronous paint; no event re-entrancy
+        report = self.sync_manager.sync_out("Save data changes")
+        self.sync_indicator.set_report(report)
+        if not report.ok:
+            logger.warning("Exit sync did not complete: %s", report.message)

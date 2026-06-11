@@ -120,7 +120,14 @@ class TestPathResolution:
         assert Config.QUDT_CACHE_DIR == Config.ONTOLOGY_DIR / "qudt" / "cache"
 
     def test_user_data_dir_under_root(self):
-        assert Config.USER_DATA_DIR == Config.USER_DATA_ROOT / "data"
+        # Contract: USER_DATA_DIR is USER_DATA_ROOT/data UNLESS a
+        # machine-local ``data_dir`` override (paths.json) relocates it,
+        # in which case it equals the override verbatim.
+        overrides = Config._PATH_OVERRIDES
+        if "data_dir" in overrides:
+            assert Config.USER_DATA_DIR == Path(overrides["data_dir"])
+        else:
+            assert Config.USER_DATA_DIR == Config.USER_DATA_ROOT / "data"
 
     def test_user_data_subdir_layout(self):
         # Four named subdirectories documented in the class docstring.

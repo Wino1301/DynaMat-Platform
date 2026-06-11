@@ -249,6 +249,16 @@ class Config:
     USE_METADATA_CACHE: bool = True
     USE_SCHEMA_CACHE: bool = True
 
+    # Hub sync: gate for the in-app SyncManager wiring in the main
+    # window (pull on launch, commit+push on exit).  Default on; the GUI
+    # additionally treats a non-empty ``DYNAMAT_NO_SYNC`` environment
+    # variable as a hard off-switch (used by the test-suite conftest and
+    # by ``dynamat --no-sync``) so automated runs and deliberate
+    # offline-only sessions never touch the network or the real data
+    # repository.  When off, the app is fully usable; the toolbar shows a
+    # neutral "sync off" indicator.
+    SYNC_ENABLED: bool = True
+
     # Windows-only: opt out of EcoQoS / process power throttling so
     # background calibration training doesn't get slowed to a crawl
     # when the window loses focus.  Default ``True`` (= opt out;

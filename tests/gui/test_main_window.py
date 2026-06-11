@@ -49,6 +49,7 @@ from PyQt6.QtWidgets import QComboBox, QLabel, QMainWindow, QWidget
 
 from dynamat.gui import main_window as mw_mod
 from dynamat.gui.main_window import MainWindow
+from dynamat.sync import SyncReport, SyncStatus
 
 
 # ============================================================================
@@ -429,4 +430,115 @@ class TestCloseEvent:
 
         evt = _SpyEvent()
         window.closeEvent(evt)
+        assert evt.accepted is True
+
+
+# ============================================================================
+# Hub sync wiring (injected fake manager — no git, no network)
+# ============================================================================
+
+class _FakeSyncManager:
+    """Stand-in for SyncManager that records calls and returns canned data."""
+
+    def __init__(self, *, report: SyncReport, status: SyncStatus, dirty: bool = True):
+        self._report = report
+        self._status = status
+        self._dirty = dirty
+        self.pull_called = False
+        self.sync_out_called = False
+        self.sync_out_message: str | None = None
+
+    def status(self) -> SyncStatus:
+        return self._status
+
+    def configure_fast_status(self) -> bool:
+        return True
+
+    def is_dirty(self) -> bool:
+        return self._dirty
+
+    def pull(self) -> SyncReport:
+        self.pull_called = True
+        return self._report
+
+    def sync_out(self, message: str) -> SyncReport:
+        self.sync_out_called = True
+        self.sync_out_message = message
+        return self._report
+
+
+_READY = SyncStatus(
+    git_available=True, lfs_available=True, is_repo=True,
+    has_remote=True, branch="main", ahead=0,
+)
+
+
+class TestSyncWiring:
+
+    def test_disabled_when_gated_off(self, qtbot, patch_activity_widgets, ontology_manager):
+        # Conftest sets DYNAMAT_NO_SYNC=1, so no injection => no manager.
+        w = MainWindow(ontology_manager)
+        qtbot.addWidget(w)
+        assert w.sync_manager is None
+        qtbot.waitUntil(lambda: "off" in w.sync_indicator.text().lower(), timeout=2000)
+
+    def test_launch_pull_updates_indicator(
+        self, qtbot, patch_activity_widgets, ontology_manager
+    ):
+        report = SyncReport(
+            action="pull", ok=True, message="2 new specimen(s) from Bob.",
+            new_specimens=("DYNML-A356-0050", "DYNML-A356-0051"),
+            contributors=(("Bob", 2),),
+        )
+        fake = _FakeSyncManager(report=report, status=_READY)
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+        # Launch pull is scheduled via QTimer.singleShot(0) in __init__.
+        qtbot.waitUntil(lambda: fake.pull_called, timeout=3000)
+        qtbot.waitUntil(
+            lambda: "up to date" in w.sync_indicator.text().lower(), timeout=3000
+        )
+        assert "2 new" in w.sync_indicator.text()
+
+    def test_exit_syncs_when_dirty(
+        self, qtbot, patch_activity_widgets, ontology_manager
+    ):
+        report = SyncReport(action="sync_out", ok=True, message="Synced to hub.",
+                            committed=True, pushed=True)
+        fake = _FakeSyncManager(report=report, status=_READY, dirty=True)
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+
+        class _SpyEvent:
+            def __init__(self):
+                self.accepted = False
+
+            def accept(self):
+                self.accepted = True
+
+        evt = _SpyEvent()
+        w.closeEvent(evt)
+        assert fake.sync_out_called is True
+        assert fake.sync_out_message == "Save data changes"
+        assert evt.accepted is True
+
+    def test_exit_skips_when_clean(
+        self, qtbot, patch_activity_widgets, ontology_manager
+    ):
+        report = SyncReport(action="sync_out", ok=True, message="ok")
+        fake = _FakeSyncManager(report=report, status=_READY, dirty=False)
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+
+        class _SpyEvent:
+            def __init__(self):
+                self.accepted = False
+
+            def accept(self):
+                self.accepted = True
+
+        evt = _SpyEvent()
+        w.closeEvent(evt)
+        # Clean tree, nothing ahead => no push attempted.
+        assert fake.sync_out_called is False
         assert evt.accepted is True
