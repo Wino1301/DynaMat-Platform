@@ -69,6 +69,7 @@ from ....ontology.query import InstanceQueryBuilder, specimens_root_for_material
 from ...builders import LayoutStyle, OntologyFormBuilder
 from ...core.form_validator import ValidationResult
 from ...parsers import InstanceWriter
+from ...sync_ui import start_background_sync
 from ...widgets.base.entity_selector import (
     EntitySelectorConfig,
     EntitySelectorDialog,
@@ -767,6 +768,10 @@ class SpecimenFormWidget(QWidget):
 
             self.logger.info(f"Extracted specimen ID: {specimen_id}")
 
+            # Capture new-vs-edit before the write sets current_specimen_uri —
+            # drives both the overwrite guard and the hub ID claim below.
+            was_new = self.current_specimen_uri is None
+
             # Compute output path (does not create folders yet)
             output_path = self._compute_specimen_output_path(data)
             if not output_path:
@@ -783,7 +788,7 @@ class SpecimenFormWidget(QWidget):
             # one already on disk would silently overwrite it.  Editing a
             # loaded specimen (current_specimen_uri set) re-saves its own
             # folder, which is expected — no warning there.
-            if self.current_specimen_uri is None and output_path.exists():
+            if was_new and output_path.exists():
                 reply = QMessageBox.warning(
                     self, "Specimen already exists",
                     f"A specimen with ID '{specimen_id}' already exists:\n\n"
@@ -935,6 +940,12 @@ class SpecimenFormWidget(QWidget):
 
             self.logger.info(f"Specimen {specimen_id} saved successfully to {saved_path}")
 
+            # Opportunistic hub claim: for a NEW specimen, try to claim its
+            # ID at the hub (push its folder). The badge on the ID field
+            # reflects confirmed / provisional / contested.
+            if was_new:
+                self._attempt_id_claim(specimen_id, Path(saved_path).parent)
+
             # InstanceWriter.write_instance bumps om.disk_reload_count
             # on save, so the next call to om.get_instance_index(...)
             # — here and in every sibling widget — re-scans lazily.
@@ -1019,6 +1030,65 @@ class SpecimenFormWidget(QWidget):
             if uri.endswith("hasSpecimenID") and hasattr(field.widget, "setReadOnly"):
                 field.widget.setReadOnly(read_only)
                 return
+
+    def _set_id_confirmation(self, state: str) -> None:
+        """Set the hub-claim badge on the specimen-ID widget (no-op if absent)."""
+        if not self.form_widget or not hasattr(self.form_widget, "form_fields"):
+            return
+        for field in self.form_widget.form_fields.values():
+            uri = getattr(field.property_metadata, "uri", "") or ""
+            if uri.endswith("hasSpecimenID") and hasattr(
+                field.widget, "set_confirmation_state"
+            ):
+                field.widget.set_confirmation_state(state)
+                return
+
+    def _attempt_id_claim(self, specimen_id: str, specimen_folder: Path) -> None:
+        """
+        Claim a new specimen's ID at the hub by pushing its folder.
+
+        Runs only when hub sync is enabled and the specimen lives inside
+        the syncable tree — export-controlled specimens go to the
+        restricted tree, which is never synced, so they stay local with no
+        badge. The push is the atomic counter: accepted → confirmed,
+        rebase-conflict on the folder → contested (the hub already holds
+        the ID), unreachable → provisional (retried at the next sync).
+        Non-blocking: the push runs on a worker thread and the badge
+        updates via :meth:`_on_id_claimed` when it returns.
+        """
+        mgr = getattr(self.main_window, "sync_manager", None) if self.main_window else None
+        if mgr is None:
+            return  # sync off / not configured — ID stays local-only
+        try:
+            repo = Path(mgr.repo_dir).resolve()
+            if not specimen_folder.resolve().is_relative_to(repo):
+                return  # restricted / outside the synced tree
+        except (OSError, ValueError):
+            return
+
+        self._set_id_confirmation("claiming")
+        message = f"Add specimen {specimen_id}"
+        start_background_sync(
+            self,
+            lambda: mgr.sync_out(message, paths=[specimen_folder]),
+            self._on_id_claimed,
+        )
+
+    def _on_id_claimed(self, report) -> None:
+        """Map a claim :class:`SyncReport` to the ID badge."""
+        if report is not None and report.ok and report.pushed:
+            self._set_id_confirmation("confirmed")
+        elif report is not None and report.conflict:
+            self._set_id_confirmation("contested")
+            QMessageBox.warning(
+                self, "Specimen ID already taken",
+                "Another workstation has already claimed this specimen ID at "
+                "the hub.\n\nYour data is saved locally. Change the sequence "
+                "number to a free value and save again to claim a unique ID.",
+            )
+        else:
+            # offline / push failed — saved locally, claim retries on next sync
+            self._set_id_confirmation("provisional")
 
     def load_specimen_data(self, data: Dict[str, Any]):
         """Load specimen data into form"""

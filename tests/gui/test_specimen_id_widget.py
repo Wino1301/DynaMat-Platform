@@ -75,6 +75,40 @@ class TestSetAndCompose:
         assert w.sequence_spinbox.value() == 9999
 
 
+class TestConfirmationBadge:
+    def test_states_render_text(self, qtbot):
+        w = SpecimenIDWidget()
+        qtbot.addWidget(w)
+        w.set_confirmation_state("confirmed")
+        assert w.badge_label.text() == "confirmed"
+        w.set_confirmation_state("contested")
+        assert w.badge_label.text() == "ID taken"
+        w.set_confirmation_state("none")
+        assert w.badge_label.text() == ""
+
+    def test_unknown_state_falls_back_to_none(self, qtbot):
+        w = SpecimenIDWidget()
+        qtbot.addWidget(w)
+        w.set_confirmation_state("bogus")
+        assert w.badge_label.text() == ""
+
+    def test_editing_sequence_clears_badge(self, qtbot):
+        w = SpecimenIDWidget()
+        qtbot.addWidget(w)
+        w.set_specimen_id("DYNML-A356-0001")
+        w.set_confirmation_state("confirmed")
+        w.sequence_spinbox.setValue(7)  # editing invalidates the claim
+        assert w.badge_label.text() == ""
+
+    def test_reassigning_id_clears_badge(self, qtbot):
+        w = SpecimenIDWidget()
+        qtbot.addWidget(w)
+        w.set_specimen_id("DYNML-A356-0001")
+        w.set_confirmation_state("confirmed")
+        w.set_specimen_id("DYNML-SS316-0002")
+        assert w.badge_label.text() == ""
+
+
 class TestReadOnly:
     def test_set_read_only_locks_spinbox(self, qtbot):
         w = SpecimenIDWidget()

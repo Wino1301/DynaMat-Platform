@@ -248,6 +248,35 @@ class TestPushRoundTrip:
         assert report.new_specimens == ("DYNML-TEST-0003",)
         assert ("Alice", 1) in report.contributors
 
+    def test_claim_scoped_to_one_specimen_folder(self, clone_factory):
+        # Opportunistic ID claim: sync_out(paths=[folder]) commits only that
+        # specimen's bundle, leaving other new specimens uncommitted.
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        folder_a = alice / "specimens" / "DYNML-A356-0001"
+        rel_a = _specimen(alice, "DYNML-A356-0001")
+        _specimen(alice, "DYNML-A356-0002")  # a second, NOT part of this claim
+
+        out = SyncManager(alice).sync_out("claim 1", paths=[folder_a])
+        assert out.ok is True and out.pushed is True
+        # specimen 2 remains uncommitted (only specimen 1 was claimed)
+        porcelain = _git(alice, "status", "--porcelain")
+        assert "DYNML-A356-0002" in porcelain
+        assert "DYNML-A356-0001" not in porcelain
+
+    def test_competing_claim_on_same_id_is_contested(self, clone_factory):
+        # Two workstations claim the same ID with different content -> the
+        # second sees conflict=True ("ID taken"), the badge's contested state.
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        bob = clone_factory("bob", "Bob", "bob@example.com")
+
+        _specimen(alice, "DYNML-A356-0001", content="# alice\n")
+        assert SyncManager(alice).sync_out("alice claims 1").pushed is True
+
+        _specimen(bob, "DYNML-A356-0001", content="# bob differs\n")
+        report = SyncManager(bob).sync_out("bob claims 1")
+        assert report.ok is False
+        assert report.conflict is True
+
     def test_push_conflict_aborts_clean(self, clone_factory):
         alice = clone_factory("alice", "Alice", "alice@example.com")
         bob = clone_factory("bob", "Bob", "bob@example.com")

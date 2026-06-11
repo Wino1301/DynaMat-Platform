@@ -51,6 +51,16 @@ _SEQUENCE_MIN = 1
 _SEQUENCE_MAX = 9999
 _PLACEHOLDER_PREFIX = "DYNML-…-"  # shown before a material is chosen
 
+# Hub-confirmation badge: state -> (text, colour). Colour-only severity,
+# emoji-free, mirroring the toolbar hub indicator.
+_BADGE = {
+    "none": ("", "#777777"),
+    "claiming": ("claiming…", "#777777"),
+    "confirmed": ("confirmed", "#2e7d32"),    # green — uniquely claimed at the hub
+    "provisional": ("provisional", "#e65100"),  # amber — saved, claim pending (offline)
+    "contested": ("ID taken", "#c62828"),     # red — the hub already has this ID
+}
+
 
 class SpecimenIDWidget(QWidget):
     """
@@ -92,7 +102,14 @@ class SpecimenIDWidget(QWidget):
             "override to match the lab book."
         )
         self.sequence_spinbox.valueChanged.connect(self.sequenceChanged)
+        # Editing the sequence invalidates any prior hub claim.
+        self.sequence_spinbox.valueChanged.connect(
+            lambda *_: self.set_confirmation_state("none")
+        )
         layout.addWidget(self.sequence_spinbox, 0)
+
+        self.badge_label = QLabel("")
+        layout.addWidget(self.badge_label, 0)
         layout.addStretch(1)
 
     # -- value I/O -----------------------------------------------------
@@ -110,6 +127,8 @@ class SpecimenIDWidget(QWidget):
         if not text:
             self.clear()
             return
+        # A (re)assigned ID is unclaimed until the next save attempts a hub claim.
+        self.set_confirmation_state("none")
         head, sep, tail = text.rpartition("-")
         if sep and tail.isdigit():
             self._prefix = head + "-"
@@ -126,11 +145,27 @@ class SpecimenIDWidget(QWidget):
             return ""
         return f"{self._prefix}{self.sequence_spinbox.value():0{_SEQUENCE_WIDTH}d}"
 
+    def set_confirmation_state(self, state: str) -> None:
+        """
+        Render the hub-claim badge.
+
+        ``state`` is one of ``none`` / ``claiming`` / ``confirmed`` /
+        ``provisional`` / ``contested`` (see the roadmap's opportunistic
+        confirmation: a saved ID is *confirmed* once the hub accepts the
+        push, *provisional* while the hub is unreachable, *contested* when
+        the hub already holds that ID). Unknown states fall back to
+        ``none``.
+        """
+        text, colour = _BADGE.get(state, _BADGE["none"])
+        self.badge_label.setText(text)
+        self.badge_label.setStyleSheet(f"color: {colour}; padding: 0 6px;")
+
     def clear(self) -> None:
         """Reset to the no-material placeholder state."""
         self._prefix = ""
         self.prefix_label.setText(_PLACEHOLDER_PREFIX)
         self.sequence_spinbox.setValue(_SEQUENCE_MIN)
+        self.set_confirmation_state("none")
 
     def setReadOnly(self, read_only: bool) -> None:
         """
