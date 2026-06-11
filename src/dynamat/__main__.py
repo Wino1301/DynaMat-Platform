@@ -128,6 +128,62 @@ def validate_ontology() -> bool:
         return False
 
 
+def show_data_paths() -> None:
+    """
+    Print resolved data locations and any active relocation overrides.
+
+    Used by ``--show-paths``.  Shows the syncable + restricted roots as
+    resolved this run, the pointer-file location, and which trees (if any)
+    are currently relocated via ``paths.json``.  CLI-tool style (stdout).
+    """
+    overrides = Config.active_overrides()
+    print("DynaMat data locations")
+    print("======================")
+    print(f"Data tree (syncable):   {config.USER_DATA_DIR}")
+    print(f"Restricted tree:        {config.RESTRICTED_DATA_DIR}")
+    print(f"Pointer file:           {Config.pointer_file()}")
+    if overrides:
+        print("\nActive overrides (paths.json):")
+        for key, value in overrides.items():
+            print(f"  {key} = {value}")
+    else:
+        print("\nNo overrides set — both trees use the default platformdirs location.")
+
+
+def set_data_path(*, data_dir: str | None = None, restricted_dir: str | None = None) -> None:
+    """
+    Write a relocation override to the machine-local pointer file.
+
+    Used by ``--set-data-dir`` / ``--set-restricted-dir``.  The sentinel
+    string ``"default"`` clears the override (reverts that tree to the
+    platformdirs location).  CLI-tool style (stdout).
+
+    Parameters
+    ----------
+    data_dir : str or None, optional
+        New syncable-tree path, ``"default"`` to clear, or None to leave
+        unchanged.
+    restricted_dir : str or None, optional
+        New restricted-tree path, ``"default"`` to clear, or None to leave
+        unchanged.
+    """
+    kwargs: dict[str, str | None] = {}
+    if data_dir is not None:
+        kwargs["data_dir"] = None if data_dir.lower() == "default" else data_dir
+    if restricted_dir is not None:
+        kwargs["restricted_dir"] = (
+            None if restricted_dir.lower() == "default" else restricted_dir
+        )
+    pointer = Config.set_path_overrides(**kwargs)
+    print(f"Updated {pointer}")
+    for key, value in kwargs.items():
+        if value is None:
+            print(f"  {key} reverted to default")
+        else:
+            print(f"  {key} -> {value}")
+    print("Restart the application for the change to take effect.")
+
+
 def show_system_info() -> None:
     """
     Print Python, platform, PyQt6, and project-path diagnostics to stdout.
@@ -182,6 +238,27 @@ Examples:
     parser.add_argument('--info', action='store_true', help='Show system information and exit')
     parser.add_argument('--nogui', action='store_true', help='Run without GUI (command-line mode)')
     parser.add_argument(
+        '--show-paths', action='store_true',
+        help='Show resolved data locations + any active relocation overrides, then exit',
+    )
+    parser.add_argument(
+        '--set-data-dir', metavar='PATH',
+        help=(
+            'Relocate the syncable data tree to PATH (e.g. an external '
+            'device carrying the Gitea repo).  Writes the machine-local '
+            'paths.json pointer file and exits; takes effect next launch.  '
+            'Pass "default" to revert to the platformdirs location.'
+        ),
+    )
+    parser.add_argument(
+        '--set-restricted-dir', metavar='PATH',
+        help=(
+            'Relocate the export-controlled (restricted) data tree to PATH, '
+            'independently of --set-data-dir.  Writes paths.json and exits.  '
+            'Pass "default" to revert to the platformdirs location.'
+        ),
+    )
+    parser.add_argument(
         '--allow-power-throttling', action='store_true',
         help=(
             'Honour the OS default background-app throttling.  '
@@ -193,6 +270,20 @@ Examples:
     )
 
     args = parser.parse_args()
+
+    # Path-management commands run before ensure_directories: the user may
+    # be setting a location precisely because the current one is missing
+    # (unmounted device), and they write-and-exit without touching the
+    # data tree.
+    if args.set_data_dir is not None or args.set_restricted_dir is not None:
+        set_data_path(
+            data_dir=args.set_data_dir,
+            restricted_dir=args.set_restricted_dir,
+        )
+        return 0
+    if args.show_paths:
+        show_data_paths()
+        return 0
 
     Config.ensure_directories()
     if args.allow_power_throttling:

@@ -27,6 +27,11 @@ Validates that:
 - ``main(["--nogui"])`` returns 0 with the documented CLI banner.
 - ``main()`` catches KeyboardInterrupt and returns 0.
 - ``main()`` catches generic exceptions, logs them, and returns 1.
+- ``--show-paths`` prints the resolved data locations and any active
+  relocation overrides; ``--set-data-dir`` / ``--set-restricted-dir``
+  write the machine-local ``paths.json`` (with ``"default"`` reverting
+  to the platformdirs location) and short-circuit before
+  ``ensure_directories``.
 """
 
 from __future__ import annotations
@@ -38,12 +43,16 @@ from pathlib import Path
 import pytest
 
 from dynamat import __main__ as cli_mod
+from dynamat import config as config_mod
 from dynamat.__main__ import (
     main,
+    set_data_path,
     setup_logging,
+    show_data_paths,
     show_system_info,
     validate_ontology,
 )
+from dynamat.config import Config
 
 
 # ============================================================================
@@ -266,3 +275,73 @@ class TestMainDispatch:
         out = capsys.readouterr().out
         assert "Error" in out
         assert "synthetic" in out
+
+
+# ============================================================================
+# Path-relocation CLI commands
+# ============================================================================
+
+@pytest.fixture
+def isolated_pointer(tmp_path, monkeypatch):
+    """Redirect the machine-local paths.json to a tmp config dir."""
+    cfg_dir = tmp_path / "config"
+    pointer = cfg_dir / "paths.json"
+    monkeypatch.setattr(config_mod, "_CONFIG_DIR", cfg_dir)
+    monkeypatch.setattr(config_mod, "_PATHS_FILE", pointer)
+    return pointer
+
+
+class TestDataPathCommands:
+
+    def test_show_paths_no_overrides(self, capsys, isolated_pointer):
+        show_data_paths()
+        out = capsys.readouterr().out
+        assert "DynaMat data locations" in out
+        assert "Data tree (syncable)" in out
+        assert "Restricted tree" in out
+        assert "No overrides set" in out
+
+    def test_show_paths_with_override(self, capsys, isolated_pointer):
+        Config.set_path_overrides(data_dir="E:/dynamat-data")
+        show_data_paths()
+        out = capsys.readouterr().out
+        assert "Active overrides" in out
+        assert "data_dir" in out
+
+    def test_set_data_dir_writes_override(self, capsys, isolated_pointer):
+        set_data_path(data_dir="E:/dynamat-data")
+        import json
+        assert json.loads(isolated_pointer.read_text())["data_dir"] == str(
+            Path("E:/dynamat-data")
+        )
+        assert "Restart the application" in capsys.readouterr().out
+
+    def test_set_default_reverts(self, capsys, isolated_pointer):
+        Config.set_path_overrides(data_dir="E:/d")
+        set_data_path(data_dir="default")
+        import json
+        assert "data_dir" not in json.loads(isolated_pointer.read_text())
+        assert "reverted to default" in capsys.readouterr().out
+
+    def test_main_set_data_dir_exits_zero_before_ensure_dirs(
+        self, capsys, isolated_log_dir, isolated_pointer, monkeypatch,
+    ):
+        # The path command must short-circuit before ensure_directories,
+        # so patch ensure_directories to fail and confirm it is NOT hit.
+        def _boom():
+            raise AssertionError("ensure_directories should not run")
+        monkeypatch.setattr(Config, "ensure_directories", staticmethod(_boom))
+        monkeypatch.setattr(
+            sys, "argv", ["dynamat", "--set-data-dir", "E:/d"],
+        )
+        result = main()
+        assert result == 0
+        assert "Updated" in capsys.readouterr().out
+
+    def test_main_show_paths_exits_zero(
+        self, capsys, isolated_log_dir, isolated_pointer, monkeypatch,
+    ):
+        monkeypatch.setattr(sys, "argv", ["dynamat", "--show-paths"])
+        result = main()
+        assert result == 0
+        assert "DynaMat data locations" in capsys.readouterr().out

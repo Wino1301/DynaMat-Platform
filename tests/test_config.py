@@ -25,10 +25,19 @@ Validates that:
   ``USE_SCHEMA_CACHE=True``.
 - ``ensure_directories`` is idempotent and creates the documented
   six target directories under a monkeypatched ``USER_DATA_DIR``.
+- The machine-local ``paths.json`` relocation mechanism: missing /
+  malformed / non-object pointer files yield no overrides; unknown
+  keys and empty values are dropped; ``set_path_overrides`` writes,
+  merges, clears (``None``), and leaves omitted keys unchanged;
+  ``active_overrides`` / ``pointer_file`` accessors.
+- The mount guard ``_verify_relocated_volumes`` is a no-op without an
+  override, raises on a relocated-but-unmounted volume, passes on a
+  mounted one, and is invoked by ``ensure_directories``.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -36,6 +45,21 @@ import pytest
 from dynamat import config as config_mod
 from dynamat.__version__ import __version__ as MODULE_VERSION
 from dynamat.config import Config, config
+
+
+@pytest.fixture
+def isolated_pointer(tmp_path, monkeypatch):
+    """Redirect the machine-local paths.json to a tmp config dir.
+
+    Yields the (not-yet-created) pointer-file Path.  Patches both the
+    module-level ``_CONFIG_DIR`` and ``_PATHS_FILE`` so reads and writes
+    target the tmp location instead of the real user-config dir.
+    """
+    cfg_dir = tmp_path / "config"
+    pointer = cfg_dir / "paths.json"
+    monkeypatch.setattr(config_mod, "_CONFIG_DIR", cfg_dir)
+    monkeypatch.setattr(config_mod, "_PATHS_FILE", pointer)
+    return pointer
 
 
 # ============================================================================
@@ -190,3 +214,121 @@ class TestEnsureDirectories:
 
         for path in targets.values():
             assert path.is_dir()
+
+
+# ============================================================================
+# Path-relocation overrides (machine-local paths.json pointer file)
+# ============================================================================
+
+class TestPathOverrides:
+    """The ``data_dir`` / ``restricted_dir`` relocation mechanism."""
+
+    def test_no_pointer_file_yields_no_overrides(self, isolated_pointer):
+        assert not isolated_pointer.exists()
+        assert config_mod._load_path_overrides() == {}
+
+    def test_malformed_pointer_ignored(self, isolated_pointer):
+        isolated_pointer.parent.mkdir(parents=True)
+        isolated_pointer.write_text("{ not json", encoding="utf-8")
+        # Corrupt pointer must never block startup — treated as no overrides.
+        assert config_mod._load_path_overrides() == {}
+
+    def test_non_object_pointer_ignored(self, isolated_pointer):
+        isolated_pointer.parent.mkdir(parents=True)
+        isolated_pointer.write_text(json.dumps(["E:/data"]), encoding="utf-8")
+        assert config_mod._load_path_overrides() == {}
+
+    def test_unknown_keys_and_empty_values_dropped(self, isolated_pointer):
+        isolated_pointer.parent.mkdir(parents=True)
+        isolated_pointer.write_text(
+            json.dumps({"data_dir": "E:/d", "bogus": "x", "restricted_dir": ""}),
+            encoding="utf-8",
+        )
+        # Only the recognised, non-empty key survives.
+        assert config_mod._load_path_overrides() == {"data_dir": "E:/d"}
+
+    def test_set_path_overrides_writes_pointer(self, isolated_pointer):
+        returned = Config.set_path_overrides(data_dir="E:/dynamat-data")
+        assert returned == isolated_pointer
+        assert isolated_pointer.is_file()
+        assert json.loads(isolated_pointer.read_text()) == {
+            "data_dir": str(Path("E:/dynamat-data"))
+        }
+
+    def test_set_path_overrides_merges_without_clobbering(self, isolated_pointer):
+        Config.set_path_overrides(data_dir="E:/d")
+        # Setting only restricted_dir must preserve the existing data_dir.
+        Config.set_path_overrides(restricted_dir="F:/r")
+        assert json.loads(isolated_pointer.read_text()) == {
+            "data_dir": str(Path("E:/d")),
+            "restricted_dir": str(Path("F:/r")),
+        }
+
+    def test_set_path_overrides_none_clears_one_key(self, isolated_pointer):
+        Config.set_path_overrides(data_dir="E:/d", restricted_dir="F:/r")
+        Config.set_path_overrides(data_dir=None)
+        assert json.loads(isolated_pointer.read_text()) == {
+            "restricted_dir": str(Path("F:/r"))
+        }
+
+    def test_omitted_arg_leaves_value_unchanged(self, isolated_pointer):
+        Config.set_path_overrides(data_dir="E:/d")
+        # No args at all: file unchanged.
+        Config.set_path_overrides()
+        assert json.loads(isolated_pointer.read_text()) == {
+            "data_dir": str(Path("E:/d"))
+        }
+
+    def test_active_overrides_reads_current_file(self, isolated_pointer):
+        assert Config.active_overrides() == {}
+        Config.set_path_overrides(restricted_dir="F:/r")
+        assert Config.active_overrides() == {"restricted_dir": str(Path("F:/r"))}
+
+    def test_pointer_file_accessor(self, isolated_pointer):
+        assert Config.pointer_file() == isolated_pointer
+
+
+# ============================================================================
+# Mount guard: relocated-but-unmounted volume fails loudly
+# ============================================================================
+
+class TestVerifyRelocatedVolumes:
+
+    def test_no_override_is_noop(self, monkeypatch):
+        # No override registered -> guard does nothing even if the path
+        # is bogus.
+        monkeypatch.setattr(Config, "_PATH_OVERRIDES", {})
+        Config._verify_relocated_volumes()  # must not raise
+
+    def test_unmounted_override_raises(self, monkeypatch):
+        monkeypatch.setattr(Config, "_PATH_OVERRIDES", {"data_dir": "Z:/nope"})
+        monkeypatch.setattr(Config, "USER_DATA_DIR", Path("Z:/nope/data"))
+        with pytest.raises(RuntimeError, match="not.*available"):
+            Config._verify_relocated_volumes()
+
+    def test_mounted_override_passes(self, monkeypatch, tmp_path):
+        # tmp_path is on a mounted volume -> guard passes.
+        target = tmp_path / "relocated"
+        monkeypatch.setattr(Config, "_PATH_OVERRIDES", {"data_dir": str(target)})
+        monkeypatch.setattr(Config, "USER_DATA_DIR", target)
+        Config._verify_relocated_volumes()  # must not raise
+
+    def test_ensure_directories_invokes_guard(self, monkeypatch):
+        called = []
+        monkeypatch.setattr(
+            Config, "_verify_relocated_volumes",
+            classmethod(lambda cls: called.append(True)),
+        )
+        # Redirect the mkdir targets so the real tree isn't touched.
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        for attr in (
+            "QUDT_CACHE_DIR", "USER_DATA_DIR", "SPECIMENS_DIR", "ELASTIC_DIR",
+            "USER_INDIVIDUALS_DIR", "CALIBRATION_DIR", "LATTICE_DESIGNS_DIR",
+            "BATCHES_DIR", "RESTRICTED_SPECIMENS_DIR", "RESTRICTED_INDIVIDUALS_DIR",
+            "RESTRICTED_CALIBRATION_DIR", "RESTRICTED_LATTICE_DESIGNS_DIR",
+            "RESTRICTED_BATCHES_DIR",
+        ):
+            monkeypatch.setattr(Config, attr, tmp / attr)
+        Config.ensure_directories()
+        assert called == [True]
