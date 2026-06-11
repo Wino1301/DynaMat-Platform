@@ -20,12 +20,26 @@ These describe the hub as provisioned on 2026-06-10. Adjust if the hub moves.
 
 | Item | Value |
 |------|-------|
-| Clone URL | `https://129.108.17.51:3000/ecazares3/dynamat-data.git` |
-| Web UI | `https://129.108.17.51:3000/` |
+| Clone URL | `https://ENGM203-184290:3000/ecazares3/dynamat-data.git` |
+| Web UI | `https://ENGM203-184290:3000/` |
+| Hostname | `ENGM203-184290` (resolves on campus DNS / VPN to the current lease) |
+| Current IP | `129.108.17.51` — **DHCP-leased, can change; do NOT hard-code it** |
 | Transport | HTTPS with a **self-signed** certificate (must be trusted once) |
 | Cert file (on hub) | `D:\gitea\dynamat-hub-cert.pem` |
-| Cert SHA256 | `E6C90FBFD8AA30F677CA7F523734A92F603654D5E7981DFB474870D204C18410` |
+| Cert PEM SHA256 | `E6C90FBFD8AA30F677CA7F523734A92F603654D5E7981DFB474870D204C18410` |
 | Reachability | UTEP campus network or VPN only (firewall: Domain profile) |
+
+> **Always address the hub by its hostname `ENGM203-184290`, not the IP.** The
+> IP is DHCP-leased (not durable), and the cert is valid for the **hostname**,
+> so strict-TLS clients (Windows schannel) accept `https://ENGM203-184290:3000`
+> but reject the bare IP. Campus DNS resolves the short name (via the
+> `utep.edu` search suffix) to whatever the current lease is.
+>
+> **SHA256 note.** The value above is the hash of the **`.pem` file** (base64
+> text). A browser / `openssl x509 -fingerprint` shows the **DER** fingerprint,
+> which is a *different* hash of the *same* cert — encoding differs, so the two
+> numbers will not match. Verify the `.pem` with `Get-FileHash` against the
+> value above; don't compare it to a browser fingerprint.
 
 ## Before you start — carry two things to the personal machine
 
@@ -38,42 +52,45 @@ These describe the hub as provisioned on 2026-06-10. Adjust if the hub moves.
    New Token**, scope **`write:repository`**. **Leave "Public only" UNCHECKED** —
    `dynamat-data` is a **private** repo, and a public-only token (even with
    `write:repository`) is rejected with **403 Forbidden** on push and sees the
-   repo as **404** via the API. Copy the token once — you paste it as the
-   **password** when Git prompts (safer than your account password; the Git
-   credential helper will remember it). Username stays `ecazares3`.
+   repo as **404** via the API. Save the token to a file (e.g.
+   `D:\dynamat-data\dynamat-token.txt`); Step 1 wires a credential helper that
+   reads it from there, so you are **never prompted**. Username stays
+   `ecazares3`.
 
-## Step 1 — Install Git LFS and trust the cert (scoped to this host)
+## Step 1 — Install Git LFS, trust the cert, and store the token (silent auth)
+
+All three are scoped to the **hostname** URL `https://ENGM203-184290:3000`.
 
 ```
 git lfs install
-git config --global http."https://129.108.17.51:3000/".sslCAInfo "C:/path/to/dynamat-hub-cert.pem"
+
+# Trust the self-signed cert for the hub host only (does NOT weaken TLS
+# anywhere else; never use http.sslVerify=false — that is global).
+git config --global http."https://ENGM203-184290:3000/".sslCAInfo "C:/path/to/dynamat-hub-cert.pem"
+
+# Silent credential helper: read the token from a file, bypass GCM.
+# Reset the helper list for this host (empty value) so Git Credential
+# Manager is skipped, then add a one-line helper that prints the token.
+# Adjust the token path to wherever you keep it.
+git config --global credential."https://ENGM203-184290:3000".helper ""
+git config --global --add credential."https://ENGM203-184290:3000".helper \
+  '!f() { echo username=ecazares3; printf "password=%s\n" "$(tr -d " \r\n" < /d/dynamat-data/dynamat-token.txt)"; }; f'
 ```
 
-The `sslCAInfo` is scoped to **this URL only**, so it does not weaken TLS
-verification for any other site. Do **not** use `http.sslVerify=false` — that
-disables MITM protection globally.
+After this, **every** `git pull`/`git push` to the hub authenticates with no
+prompt. To rotate the token, just overwrite the token file.
 
-> **Cert SAN caveat.** The hub cert (as provisioned 2026-06-10) lists the
-> hostnames `ENGM203-184290` and `localhost` in its SAN, **not** the IP
-> `129.108.17.51`. Git's own push transport tolerates the mismatch, but
-> **strict-TLS clients reject it** — Windows `curl`/schannel and `git clone`
-> from a fresh workstation fail with *"connection hostname did not match
-> certificate name"*. If you hit that, either connect via the cert hostname
-> with a `--resolve`/hosts mapping to the IP, or (better, long-term) regenerate
-> the hub cert with `IP:129.108.17.51` added to the SAN. This does not block
-> the *push* from this machine; it bites *cloners* (see `README.md`).
+> **Why the helper, not GCM.** Git for Windows defaults to Git Credential
+> Manager — a separate .NET process that (a) pops a **browser/OAuth prompt**
+> on every operation when nothing is cached (which silently *hangs* the app's
+> background sync), and (b) does **not** honour `sslCAInfo`, failing the
+> self-signed cert with *"could not establish trust relationship for the
+> SSL/TLS secure channel"*. The host-scoped helper above sidesteps both.
 >
-> **Credential Manager caveat.** Git for Windows defaults to Git Credential
-> Manager (GCM), a separate .NET process that does **not** honour `sslCAInfo`
-> and fails the self-signed cert with *"could not establish trust relationship
-> for the SSL/TLS secure channel"*. To bypass GCM for a single push and supply
-> the token inline (clearing the helper list with a leading empty value):
-> ```
-> TOKEN=$(cat /path/to/token.txt)
-> git -c credential.helper= \
->     -c credential.helper="!f() { echo username=ecazares3; echo password=$TOKEN; }; f" \
->     push -u origin main
-> ```
+> The helper keeps the token in **one file** rather than baking it into a
+> remote URL or `~/.git-credentials`. The token file is plaintext — fine for a
+> scoped `write:repository` token on a single-user workstation; revoke/rotate
+> it in the hub UI if it leaks.
 
 ## Step 2 — Find the data tree root  ⚠️ critical safety step
 
@@ -115,14 +132,20 @@ git lfs install
 git branch -M main
 git add .
 git commit -m "Initial DynaMat data import"
-git remote add origin https://129.108.17.51:3000/ecazares3/dynamat-data.git
+git remote add origin https://ENGM203-184290:3000/ecazares3/dynamat-data.git
 git push -u origin main
+
+# Make `git status` fast: without this, git re-scans the multi-GB ignored
+# processed/ tree on every status (~11 s); with it, ~30 ms.  (The app's
+# SyncManager also sets these on launch, but set them now for the seeding.)
+git config core.fsmonitor true
+git config core.untrackedCache true
 ```
 
-When prompted: username `ecazares3`, password = the **token** from the prep
-step. The push sends **metadata via plain git** and **raw signals +
-checkpoints via LFS**; the regenerable derived data is excluded by
-`.gitignore`, so you are not pushing the multi-GB `processed/` tree.
+With Step 1's helper in place the push is **silent** (no prompt). It sends
+**metadata via plain git** and **raw signals + checkpoints via LFS**; the
+regenerable derived data is excluded by `.gitignore`, so you are not pushing
+the multi-GB `processed/` tree.
 
 ## Verify
 
@@ -140,12 +163,21 @@ checkpoints via LFS**; the regenerable derived data is excluded by
 | `fatal: unable to access ... Could not resolve host` / timeout | Not on UTEP network/VPN, or the hub service is down. Hub must be on the UTEP network; the firewall rule is Domain-profile only. |
 | Auth fails repeatedly | Use the **token** as the password, not your account password; ensure its scope includes `write:repository`. |
 | `remote: Forbidden` / `403` on push (but TLS is fine) | Token has **"Public only"** set. Regenerate it with Public-only **unchecked** — a public-only token cannot write a private repo. Confirm via API: `GET /api/v1/repos/ecazares3/dynamat-data` returns **404** for a public-only token, **200** once fixed. |
-| `could not establish trust relationship for the SSL/TLS secure channel` | Git Credential Manager (.NET) is intercepting and ignores `sslCAInfo`. Bypass it with the inline-helper one-liner in Step 1's "Credential Manager caveat". |
+| `could not establish trust relationship for the SSL/TLS secure channel` | Git Credential Manager (.NET) is intercepting and ignores `sslCAInfo`. Configure the host-scoped helper in Step 1 (it resets the helper list, skipping GCM). |
+| A **browser / OAuth pop-up** appears on pull/push, or the app's hub indicator hangs on "checking…" | No credential is stored, so GCM prompts and the background sync blocks on it. Configure the Step 1 credential helper; verify silent auth with `git ls-remote origin` (should print refs, no prompt). |
+| `git status` / app exit is slow (~10 s+) | git is re-scanning the ignored `processed/` tree. Run `git config core.fsmonitor true` and `git config core.untrackedCache true` in the data tree (needs git ≥ 2.37). |
+| `connection hostname did not match certificate name` | You used the **IP** instead of the hostname. Use `https://ENGM203-184290:3000/...` — the cert is valid for the hostname, not the DHCP IP. |
 | Push is huge / slow | Confirm `.gitattributes` is present **before** `git add` so raw signals go to LFS, and `.gitignore` is excluding `processed/`. If you committed before adding them, re-do `git add` after fixing, or reset the initial commit. |
 | `LFS: Client error` on push | The hub has `LFS_START_SERVER = true`; confirm `git lfs install` ran on this machine and the remote URL is HTTPS (not SSH). |
 
-## Not automated yet
+## After seeding — ongoing sync is automatic
 
-There is no `SyncManager` / `dynamat --init-data-repo` yet (see
-`tools/gitea/README.md`, "Not yet built"). This manual runbook is the interim
-path. Once that enabler ships, it will replace Steps 2–4.
+Once the hub is seeded, the in-app **SyncManager** (`dynamat.sync`) handles the
+day-to-day: it pulls from the hub on launch and pushes your changes on exit,
+shows a hub-status indicator in the toolbar, and configures fast `git status`
+itself. You do not run git by hand again on this machine. Disable it for a
+session with `dynamat --no-sync` if you want to work fully offline.
+
+This runbook remains the **one-time seeding** path (turning the canonical tree
+into the repo and pushing it up). A `dynamat --init-data-repo` that automates
+Steps 2–4 (template drop + init + first push) is still not built.
