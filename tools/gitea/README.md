@@ -22,16 +22,35 @@ point it at the **cloned data repo** instead. See `src/dynamat/config.py`.
    git lfs install
    ```
 
-2. **Clone the data repo** from Gitea to a path of your choice (internal disk
+2. **Trust the hub's self-signed cert** (scoped to the hub URL only). Get
+   `dynamat-hub-cert.pem` from the hub admin, verify its SHA256, then:
+   ```
+   git config --global http."https://<hub-host>:3000/".sslCAInfo "C:/path/to/dynamat-hub-cert.pem"
+   ```
+   > **Cert SAN caveat.** The hub cert (provisioned 2026-06-10) covers the
+   > hostnames `ENGM203-184290` and `localhost`, **not** the IP
+   > `129.108.17.51`. Cloning by IP with a strict-TLS client (Windows
+   > `git`/`curl` via schannel) fails with *"connection hostname did not match
+   > certificate name"*. Until the hub cert is reissued with
+   > `IP:129.108.17.51` in its SAN, clone via the cert **hostname** and map it
+   > to the IP — add a hosts entry (`129.108.17.51  ENGM203-184290`) and use
+   > `https://ENGM203-184290:3000/...` as the clone URL.
+
+3. **Get a read token** from the hub (Settings → Applications → Generate New
+   Token, scope `read:repository`). Because `dynamat-data` is **private**,
+   leave **"Public only" UNCHECKED** — a public-only token cannot see or pull a
+   private repo. Username `ecazares3` (or your hub account), password = token.
+
+4. **Clone the data repo** from Gitea to a path of your choice (internal disk
    or external device), then pull LFS objects:
    ```
-   git clone <gitea-url>/dynamat-data.git E:\dynamat-data
+   git clone https://ENGM203-184290:3000/ecazares3/dynamat-data.git E:\dynamat-data
    cd E:\dynamat-data && git lfs pull
    ```
    The clone root IS the data tree: it contains `specimens/`, `calibration/`,
    `individuals/`, `lattice_designs/`, `batches/`, `shpb_elastic/`.
 
-3. **Point the app at the clone** (writes a machine-local pointer file in the
+5. **Point the app at the clone** (writes a machine-local pointer file in the
    OS config dir — never committed, travels with the machine not the project):
    ```
    python -m dynamat --set-data-dir "E:\dynamat-data"
@@ -41,14 +60,14 @@ point it at the **cloned data repo** instead. See `src/dynamat/config.py`.
    platformdirs location. Full mechanism: `src/dynamat/config.py` module
    docstring, "Relocation" section.
 
-4. **Export-controlled data stays LOCAL.** The restricted tree
+6. **Export-controlled data stays LOCAL.** The restricted tree
    (`data_restricted/`) is never part of the Gitea repo and must never be
    added to one. It has its own independent override (`--set-restricted-dir`)
    and defaults to the internal disk even when the data tree is relocated.
    The app refuses to start if the two trees overlap. Do not place
    `restricted_dir` inside the cloned data repo.
 
-5. **Regenerate processed data.** A fresh clone intentionally lacks
+7. **Regenerate processed data.** A fresh clone intentionally lacks
    `processed/` signal data, generated FEA geometry (`*.k`, `*.npz`), and
    other regenerable artifacts (see `data-repo/.gitignore.template`). The
    test TTLs reference processed files that do not exist yet. Regenerate them

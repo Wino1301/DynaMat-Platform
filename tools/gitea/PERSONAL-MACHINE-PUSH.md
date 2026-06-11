@@ -35,7 +35,10 @@ These describe the hub as provisioned on 2026-06-10. Adjust if the hub moves.
    Get-FileHash .\dynamat-hub-cert.pem -Algorithm SHA256
    ```
 2. **A push token.** In the hub web UI: **Settings → Applications → Generate
-   New Token**, scope **`write:repository`**. Copy it once — you paste it as the
+   New Token**, scope **`write:repository`**. **Leave "Public only" UNCHECKED** —
+   `dynamat-data` is a **private** repo, and a public-only token (even with
+   `write:repository`) is rejected with **403 Forbidden** on push and sees the
+   repo as **404** via the API. Copy the token once — you paste it as the
    **password** when Git prompts (safer than your account password; the Git
    credential helper will remember it). Username stays `ecazares3`.
 
@@ -49,6 +52,28 @@ git config --global http."https://129.108.17.51:3000/".sslCAInfo "C:/path/to/dyn
 The `sslCAInfo` is scoped to **this URL only**, so it does not weaken TLS
 verification for any other site. Do **not** use `http.sslVerify=false` — that
 disables MITM protection globally.
+
+> **Cert SAN caveat.** The hub cert (as provisioned 2026-06-10) lists the
+> hostnames `ENGM203-184290` and `localhost` in its SAN, **not** the IP
+> `129.108.17.51`. Git's own push transport tolerates the mismatch, but
+> **strict-TLS clients reject it** — Windows `curl`/schannel and `git clone`
+> from a fresh workstation fail with *"connection hostname did not match
+> certificate name"*. If you hit that, either connect via the cert hostname
+> with a `--resolve`/hosts mapping to the IP, or (better, long-term) regenerate
+> the hub cert with `IP:129.108.17.51` added to the SAN. This does not block
+> the *push* from this machine; it bites *cloners* (see `README.md`).
+>
+> **Credential Manager caveat.** Git for Windows defaults to Git Credential
+> Manager (GCM), a separate .NET process that does **not** honour `sslCAInfo`
+> and fails the self-signed cert with *"could not establish trust relationship
+> for the SSL/TLS secure channel"*. To bypass GCM for a single push and supply
+> the token inline (clearing the helper list with a leading empty value):
+> ```
+> TOKEN=$(cat /path/to/token.txt)
+> git -c credential.helper= \
+>     -c credential.helper="!f() { echo username=ecazares3; echo password=$TOKEN; }; f" \
+>     push -u origin main
+> ```
 
 ## Step 2 — Find the data tree root  ⚠️ critical safety step
 
@@ -114,6 +139,8 @@ checkpoints via LFS**; the regenerable derived data is excluded by
 | `SSL certificate problem: self signed certificate` | Cert not trusted — re-check the `sslCAInfo` path in Step 1 and that the file copied intact (SHA256). |
 | `fatal: unable to access ... Could not resolve host` / timeout | Not on UTEP network/VPN, or the hub service is down. Hub must be on the UTEP network; the firewall rule is Domain-profile only. |
 | Auth fails repeatedly | Use the **token** as the password, not your account password; ensure its scope includes `write:repository`. |
+| `remote: Forbidden` / `403` on push (but TLS is fine) | Token has **"Public only"** set. Regenerate it with Public-only **unchecked** — a public-only token cannot write a private repo. Confirm via API: `GET /api/v1/repos/ecazares3/dynamat-data` returns **404** for a public-only token, **200** once fixed. |
+| `could not establish trust relationship for the SSL/TLS secure channel` | Git Credential Manager (.NET) is intercepting and ignores `sslCAInfo`. Bypass it with the inline-helper one-liner in Step 1's "Credential Manager caveat". |
 | Push is huge / slow | Confirm `.gitattributes` is present **before** `git add` so raw signals go to LFS, and `.gitignore` is excluding `processed/`. If you committed before adding them, re-do `git add` after fixing, or reset the initial commit. |
 | `LFS: Client error` on push | The hub has `LFS_START_SERVER = true`; confirm `git lfs install` ran on this machine and the remote URL is HTTPS (not SSH). |
 
