@@ -643,3 +643,48 @@ class TestApplyQualityGateReturnShape:
         assert passed is False
         assert metrics == {"dyn:Metric_X": 0.5}
         assert anns == {"dyn:SomeAnnotation"}
+
+
+class TestResolveCsvPathMultiRoot:
+    """Pin the multi-root CSV resolution + the ``None``-default fix.
+
+    Regression: ``_resolve_csv_path`` previously took a single
+    ``specimens_dir`` that defaulted to ``None`` in :meth:`load`, crashing
+    on ``None / folder_name`` (and could not see the restricted root after
+    the export-control union-reads refactor).  It now takes the
+    ``specimen_scan_dirs`` tuple and searches every root in order.  Both
+    tests force the glob-fallback branch by stubbing the SPARQL executor to
+    return no AnalysisFile rows.
+    """
+
+    class _NoHitSparql:
+        def execute_query(self, *args, **kwargs):
+            return []
+
+    def test_globs_processed_csv_under_second_root(self, loader, tmp_path):
+        """A CSV present only under the restricted (second) root resolves."""
+        loader.sparql = self._NoHitSparql()
+        open_root = tmp_path / "specimens"
+        restricted_root = tmp_path / "restricted" / "specimens"
+        sid = "DYNML-A356-0001"
+        proc = restricted_root / sid / "processed"
+        proc.mkdir(parents=True)
+        csv = proc / f"{sid}_SHPBTest_processed.csv"
+        csv.write_text("time_windowed,true_stress_1w\n0,0\n")
+
+        found = loader._resolve_csv_path(
+            "https://dynamat.utep.edu/ontology#DYNML_A356_0001_SHPBTest",
+            sid,
+            (open_root, restricted_root),
+        )
+        assert found == csv
+
+    def test_returns_none_when_absent_under_all_roots(self, loader, tmp_path):
+        """No crash + ``None`` when the specimen folder is under no root."""
+        loader.sparql = self._NoHitSparql()
+        found = loader._resolve_csv_path(
+            "https://dynamat.utep.edu/ontology#DYNML_A356_0001_SHPBTest",
+            "DYNML-A356-0001",
+            (tmp_path / "a", tmp_path / "b"),
+        )
+        assert found is None

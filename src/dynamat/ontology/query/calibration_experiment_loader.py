@@ -577,7 +577,7 @@ class CalibrationExperimentLoader:
                     continue
 
                 # Resolve processed CSV path
-                csv_path = self._resolve_csv_path(test_uri, specimen_id, specimens_dir)
+                csv_path = self._resolve_csv_path(test_uri, specimen_id, specimen_scan_dirs)
                 if csv_path is None:
                     entry.exclusion_reason = "processed CSV not found"
                     manifest.append(entry)
@@ -1231,14 +1231,18 @@ class CalibrationExperimentLoader:
         return None
 
     def _resolve_csv_path(
-        self, test_uri: str, specimen_id: str, specimens_dir: Path
+        self, test_uri: str, specimen_id: str,
+        specimen_dirs: tuple[Path, ...],
     ) -> Optional[Path]:
         """
         Locate the processed CSV file for a test.
 
         Tries the ontology first (``dyn:hasAnalysisFile`` →
         ``dyn:hasFilePath`` with ``FILTER(CONTAINS(..., "processed"))``).
-        Falls back to globbing ``{specimens_dir}/{specimen_id}/processed/*_processed.csv``.
+        Falls back to globbing ``{root}/{specimen_id}/processed/*_processed.csv``.
+        Every candidate root in *specimen_dirs* is searched in order (open
+        syncable root first, restricted root second), so export-controlled
+        specimens resolve from the restricted tree without a separate call.
 
         Parameters
         ----------
@@ -1246,14 +1250,18 @@ class CalibrationExperimentLoader:
             Full test URI.
         specimen_id : str
             Specimen short ID, used to resolve the folder.
-        specimens_dir : Path
-            Root specimens directory.
+        specimen_dirs : tuple of Path
+            Candidate specimen roots, searched in order — the same tuple
+            :meth:`load` builds from an explicit ``specimens_dir`` override
+            or :func:`config.specimen_roots`.  Replaces the prior single
+            ``specimens_dir`` argument, which crashed on the ``None``
+            default and could not see the restricted root.
 
         Returns
         -------
         Path or None
             Path to the processed CSV, or ``None`` if neither source
-            yields a file.
+            yields a file under any root.
         """
         # Try SPARQL first: look for AnalysisFile with hasFilePath.
         #
@@ -1276,22 +1284,19 @@ class CalibrationExperimentLoader:
         }}
         """
         results = self.sparql.execute_query(query, bindings=finalize(bindings))
-        if results:
-            rel_path = str(results[0]["filePath"])
-            # Normalize path separators
-            rel_path = rel_path.replace("\\", "/")
-            # specimen_id format: "DYNML-A356-0001"
-            folder_name = specimen_id if specimen_id else None
-            if folder_name:
-                full_path = specimens_dir / folder_name / rel_path
+        if results and specimen_id:
+            # specimen_id format: "DYNML-A356-0001"; rel_path is stored
+            # relative to the specimen folder (e.g. "processed/..._processed.csv").
+            rel_path = str(results[0]["filePath"]).replace("\\", "/")
+            for root in specimen_dirs:
+                full_path = root / specimen_id / rel_path
                 if full_path.exists():
                     return full_path
 
-        # Fallback: glob for processed CSV in specimen folder
+        # Fallback: glob for processed CSV in specimen folder under any root
         if specimen_id:
-            folder = specimens_dir / specimen_id
-            if folder.exists():
-                processed_dir = folder / "processed"
+            for root in specimen_dirs:
+                processed_dir = root / specimen_id / "processed"
                 if processed_dir.exists():
                     csvs = list(processed_dir.glob("*_processed.csv"))
                     if csvs:
