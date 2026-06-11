@@ -1,0 +1,552 @@
+"""
+Headless git orchestration for the syncable user-data tree.
+
+:class:`SyncManager` wraps the handful of git operations the application
+performs against the Gitea-hosted ``dynamat-data`` repository so that the
+GUI can keep data in sync without ever exposing git to the user (roadmap
+Track 0, "SyncManager (in-app)").  It is deliberately **Qt-free and
+fail-soft**: every public method returns a structured :class:`SyncReport`
+or :class:`SyncStatus` and never raises on a git, network, or environment
+failure — a stalled hub or a missing ``git`` binary degrades to an
+``ok=False`` report the caller can surface as a passive indicator rather
+than an exception that interrupts lab work.
+
+The repository root is :attr:`Config.USER_DATA_DIR` (the syncable data
+tree).  The export-controlled :attr:`Config.RESTRICTED_DATA_DIR` is a
+sibling *outside* this tree and is therefore structurally invisible to
+every git command here — the sync boundary is the filesystem boundary
+(see :mod:`dynamat.config`).
+
+Credential and TLS configuration (the self-signed hub cert, the push
+token) live in the machine's ambient git config, established once during
+workstation setup (``tools/gitea/PERSONAL-MACHINE-PUSH.md``).  This class
+shells out to ``git`` and inherits that configuration; it never handles
+secrets itself.
+
+Notes
+-----
+This is the git-orchestration core only.  The opportunistic specimen-ID
+confirmation (push-as-atomic-counter) and the sync-time collision
+reconciliation dialog described in the roadmap are downstream consumers
+that build on :meth:`SyncManager.pull` / :meth:`SyncManager.sync_out`;
+they are not implemented here.
+
+Ontology Terms
+--------------
+None directly.  Operates on specimen *bundle* paths
+(``specimens/<DYNML-...>/``) by filename convention, not by ontology
+query.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+from ..config import Config
+
+logger = logging.getLogger(__name__)
+
+# Default subprocess timeouts (seconds).  Local inspection commands are
+# fast; network operations (pull/push) can move LFS blobs and are given a
+# generous ceiling so a normal incremental sync never trips it while a
+# genuinely hung connection still eventually returns control.
+_LOCAL_TIMEOUT = 30
+_NETWORK_TIMEOUT = 600
+
+# Return code used when the git binary cannot be launched at all
+# (missing executable, OS error) — distinct from any code git itself
+# emits, so callers can tell "git absent" from "git ran and failed".
+_NO_GIT_RC = 127
+
+# Specimen bundles live at ``specimens/<ID>/<ID>_specimen.ttl``; a newly
+# added file matching this suffix marks a newly synced specimen.
+_SPECIMEN_SUFFIX = "_specimen.ttl"
+_SPECIMENS_DIRNAME = "specimens"
+
+
+@dataclass(frozen=True)
+class _CmdResult:
+    """Outcome of one ``git`` invocation (internal)."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+    @property
+    def ok(self) -> bool:
+        return self.returncode == 0
+
+
+@dataclass(frozen=True)
+class SyncStatus:
+    """
+    Snapshot of the local repository's sync posture.
+
+    Cheap to compute (local git commands only, no network).  ``ahead`` /
+    ``behind`` are measured against the configured upstream and may be
+    stale relative to the hub until a fetch/pull runs.
+
+    Attributes
+    ----------
+    git_available, lfs_available : bool
+        Whether the ``git`` binary and the ``git-lfs`` extension are
+        installed and runnable.
+    is_repo : bool
+        Whether :attr:`repo_dir` is inside a git working tree.
+    has_remote : bool
+        Whether at least one remote is configured.
+    branch : str | None
+        Current branch name, or ``None`` if not on a branch / not a repo.
+    ahead, behind : int
+        Commits the local branch is ahead of / behind its upstream
+        (``0`` when there is no upstream).
+    """
+
+    git_available: bool
+    lfs_available: bool
+    is_repo: bool
+    has_remote: bool
+    branch: str | None = None
+    ahead: int = 0
+    behind: int = 0
+
+    @property
+    def ready(self) -> bool:
+        """True when a sync could actually run (git + repo + a remote)."""
+        return self.git_available and self.is_repo and self.has_remote
+
+
+@dataclass(frozen=True)
+class SyncReport:
+    """
+    Result of a sync action, shaped for both UI display and logging.
+
+    Attributes
+    ----------
+    action : str
+        Which operation produced this report (``"pull"``, ``"commit"``,
+        ``"push"``, ``"sync_out"``).
+    ok : bool
+        Whether the operation completed as intended.  Fail-soft: a
+        ``False`` value is the normal way an offline hub or a rejected
+        fast-forward is reported — not an exception.
+    message : str
+        Human-readable one-liner suitable for a status bar or dialog.
+    new_specimens : tuple[str, ...]
+        Specimen IDs newly arrived in the working tree as a result of a
+        pull (empty for non-pull actions or when nothing new arrived).
+    contributors : tuple[tuple[str, int], ...]
+        ``(author, commit_count)`` pairs for the commits integrated by a
+        pull, sorted by count descending — the "from X" in the launch
+        report.
+    committed, pushed : bool
+        Whether a commit was actually created / a push actually reached
+        the remote.
+    conflict : bool
+        Whether the operation could not complete because local and remote
+        history diverged (a non-fast-forward or rebase conflict) — the
+        trigger for the reconciliation path.
+    detail : str
+        Raw git stderr (truncated) retained for logs / debugging; not for
+        end-user display.
+    """
+
+    action: str
+    ok: bool
+    message: str
+    new_specimens: tuple[str, ...] = ()
+    contributors: tuple[tuple[str, int], ...] = ()
+    committed: bool = False
+    pushed: bool = False
+    conflict: bool = False
+    detail: str = ""
+
+    @property
+    def new_specimen_count(self) -> int:
+        return len(self.new_specimens)
+
+
+class SyncManager:
+    """
+    Run pull / commit / push against the syncable data tree, fail-soft.
+
+    Parameters
+    ----------
+    repo_dir : Path | None, optional
+        Git working-tree root.  Defaults to :attr:`Config.USER_DATA_DIR`
+        (the syncable data tree).  Injectable for testing.
+    remote : str, optional
+        Remote name to sync against (default ``"origin"``).
+    branch : str, optional
+        Branch to track (default ``"main"``).
+    network_timeout : int, optional
+        Seconds to allow each network git operation (pull/push) before
+        giving up.  Defaults to :data:`_NETWORK_TIMEOUT` (generous, for
+        CLI/headless bulk transfers); the GUI passes a shorter value so a
+        hung hub cannot freeze launch/exit indefinitely.
+
+    Notes
+    -----
+    The instance resolves the ``git`` executable once at construction via
+    :func:`shutil.which`; if git is absent, every method still returns a
+    structured report rather than raising.
+    """
+
+    def __init__(
+        self,
+        repo_dir: Path | None = None,
+        *,
+        remote: str = "origin",
+        branch: str = "main",
+        network_timeout: int = _NETWORK_TIMEOUT,
+    ) -> None:
+        self.repo_dir = Path(repo_dir) if repo_dir is not None else Config.USER_DATA_DIR
+        self.remote = remote
+        self.branch = branch
+        self.network_timeout = network_timeout
+        self._git = shutil.which("git")
+
+    # -- low-level -----------------------------------------------------
+
+    def _run(self, *args: str, timeout: int = _LOCAL_TIMEOUT) -> _CmdResult:
+        """
+        Invoke ``git -C <repo_dir> <args>``, capturing output.
+
+        Never raises: a missing binary, OS error, or timeout collapses to
+        a :class:`_CmdResult` with returncode :data:`_NO_GIT_RC` and the
+        error text in ``stderr``.
+        """
+        if self._git is None:
+            return _CmdResult(_NO_GIT_RC, "", "git executable not found on PATH")
+        cmd = [self._git, "-C", str(self.repo_dir), *args]
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=timeout
+            )
+        except subprocess.TimeoutExpired:
+            logger.warning("git timed out after %ss: %s", timeout, " ".join(args[:2]))
+            return _CmdResult(_NO_GIT_RC, "", f"git timed out after {timeout}s")
+        except OSError as exc:
+            logger.warning("git could not be launched: %s", exc)
+            return _CmdResult(_NO_GIT_RC, "", str(exc))
+        return _CmdResult(proc.returncode, proc.stdout, proc.stderr)
+
+    def _head(self) -> str | None:
+        """Current HEAD commit SHA, or None if unavailable."""
+        res = self._run("rev-parse", "HEAD")
+        return res.stdout.strip() if res.ok else None
+
+    # -- status --------------------------------------------------------
+
+    def status(self) -> SyncStatus:
+        """
+        Compute a local-only snapshot of sync posture.
+
+        Returns
+        -------
+        SyncStatus
+            See the dataclass.  Performs no network access, so
+            ``ahead`` / ``behind`` reflect the last fetch.
+        """
+        git_available = self._git is not None
+        if not git_available:
+            return SyncStatus(False, False, False, False)
+
+        lfs_available = self._run("lfs", "version").ok
+        is_repo = self._run("rev-parse", "--is-inside-work-tree").stdout.strip() == "true"
+        if not is_repo:
+            return SyncStatus(True, lfs_available, False, False)
+
+        has_remote = bool(self._run("remote").stdout.strip())
+        branch_res = self._run("rev-parse", "--abbrev-ref", "HEAD")
+        branch = branch_res.stdout.strip() if branch_res.ok else None
+
+        ahead = behind = 0
+        counts = self._run("rev-list", "--left-right", "--count", "HEAD...@{u}")
+        if counts.ok:
+            parts = counts.stdout.split()
+            if len(parts) == 2:
+                ahead, behind = int(parts[0]), int(parts[1])
+
+        return SyncStatus(
+            git_available=True,
+            lfs_available=lfs_available,
+            is_repo=True,
+            has_remote=has_remote,
+            branch=branch,
+            ahead=ahead,
+            behind=behind,
+        )
+
+    def is_dirty(self) -> bool:
+        """
+        Whether the working tree has uncommitted changes.
+
+        Cheap, local-only.  Used by the GUI to decide whether an exit
+        sync is worth running (a clean tree with nothing ahead needs no
+        push).  Returns ``False`` when the directory is not a git repo.
+        """
+        res = self._run("status", "--porcelain")
+        return bool(res.ok and res.stdout.strip())
+
+    def configure_fast_status(self) -> bool:
+        """
+        Enable git's filesystem monitor + untracked cache on the repo.
+
+        Without these, ``git status`` (and so :meth:`is_dirty` and the
+        pull/push working-tree checks) re-scans the entire tree on every
+        call — and the data repo ignores a multi-GB ``processed/`` tree,
+        which made a single status take ~11 s.  ``core.fsmonitor`` (git
+        >= 2.37) plus ``core.untrackedCache`` cut that to tens of
+        milliseconds by tracking changes incrementally.
+
+        Idempotent and local-only: writes each key only when it is not
+        already ``true``, so it is safe to call on every launch.  Returns
+        ``True`` when the repo is configured (now or already), ``False``
+        when there is no git or the directory is not a repo.
+
+        Notes
+        -----
+        Repo-local config only; touches no global config and no secrets.
+        A clone that predates this call benefits the next time the app
+        runs.
+        """
+        if self._git is None:
+            return False
+        if self._run("rev-parse", "--is-inside-work-tree").stdout.strip() != "true":
+            return False
+        for key in ("core.fsmonitor", "core.untrackedCache"):
+            if self._run("config", "--get", key).stdout.strip().lower() != "true":
+                self._run("config", key, "true")
+        return True
+
+    # -- pull ----------------------------------------------------------
+
+    def pull(self) -> SyncReport:
+        """
+        Fast-forward the local tree from the hub and report what arrived.
+
+        Runs ``git pull --ff-only``; on success, diffs the integrated
+        range to extract newly added specimen IDs and per-author commit
+        counts for the launch report.  A non-fast-forward (local and
+        remote diverged) returns ``ok=False, conflict=True`` rather than
+        attempting an automatic merge — divergence is the human-judged
+        reconciliation path.
+
+        Returns
+        -------
+        SyncReport
+            ``action="pull"``.  ``new_specimens`` / ``contributors`` are
+            populated only when commits were integrated.
+        """
+        before = self._head()
+        pull_res = self._run("pull", "--ff-only", self.remote, self.branch,
+                             timeout=self.network_timeout)
+        if not pull_res.ok:
+            conflict = "non-fast-forward" in pull_res.stderr.lower() or \
+                       "diverge" in pull_res.stderr.lower()
+            msg = ("Local and hub history diverged — reconciliation needed."
+                   if conflict else "Could not reach the data hub; working offline.")
+            return SyncReport(
+                action="pull", ok=False, message=msg,
+                conflict=conflict, detail=pull_res.stderr.strip()[:500],
+            )
+
+        after = self._head()
+        if not before or not after or before == after:
+            return SyncReport(action="pull", ok=True, message="Already up to date.")
+
+        new_specimens, contributors = self._summarize_range(before, after)
+        if new_specimens:
+            who = ", ".join(a for a, _ in contributors) or "the hub"
+            msg = f"{len(new_specimens)} new specimen(s) from {who}."
+        else:
+            msg = "Synced; no new specimens."
+        return SyncReport(
+            action="pull", ok=True, message=msg,
+            new_specimens=new_specimens, contributors=contributors,
+        )
+
+    def _summarize_range(
+        self, old: str, new: str
+    ) -> tuple[tuple[str, ...], tuple[tuple[str, int], ...]]:
+        """
+        Extract new specimen IDs and author commit counts for ``old..new``.
+
+        Added specimen bundles are detected by the
+        ``specimens/<ID>/<ID>_specimen.ttl`` filename convention; authors
+        come from ``git log --format=%an``.
+        """
+        new_specimens: list[str] = []
+        diff = self._run("diff", "--name-status", "--diff-filter=A", old, new)
+        if diff.ok:
+            for line in diff.stdout.splitlines():
+                parts = line.split("\t")
+                if len(parts) < 2:
+                    continue
+                path = parts[-1]
+                sid = self._specimen_id_from_path(path)
+                if sid is not None and sid not in new_specimens:
+                    new_specimens.append(sid)
+
+        contributors: tuple[tuple[str, int], ...] = ()
+        log = self._run("log", "--format=%an", f"{old}..{new}")
+        if log.ok:
+            counts = Counter(
+                name.strip() for name in log.stdout.splitlines() if name.strip()
+            )
+            contributors = tuple(counts.most_common())
+
+        return tuple(new_specimens), contributors
+
+    @staticmethod
+    def _specimen_id_from_path(path: str) -> str | None:
+        """
+        Return the specimen ID for a ``specimens/<ID>/<ID>_specimen.ttl``
+        path, or ``None`` if the path is not a specimen bundle file.
+
+        The ID is the bundle *folder* — the file's immediate parent — and
+        that folder must sit under ``specimens/``.  A ``*_specimen.ttl``
+        directly inside ``specimens/`` (no ID folder) is rejected.
+        """
+        if not path.endswith(_SPECIMEN_SUFFIX):
+            return None
+        parts = Path(path).parts
+        if len(parts) < 2:
+            return None
+        parent = parts[-2]
+        ancestors = parts[:-1]
+        if _SPECIMENS_DIRNAME not in ancestors or parent == _SPECIMENS_DIRNAME:
+            return None
+        return parent
+
+    # -- commit / push -------------------------------------------------
+
+    def commit(self, message: str, paths: list[Path | str] | None = None) -> SyncReport:
+        """
+        Stage and commit local changes.
+
+        Parameters
+        ----------
+        message : str
+            Commit message.
+        paths : list[Path | str] | None, optional
+            Specific paths to stage.  ``None`` stages every change in the
+            working tree (``git add -A``).
+
+        Returns
+        -------
+        SyncReport
+            ``action="commit"``.  ``ok=True`` with ``committed=False`` and
+            a "nothing to commit" message when there is nothing staged —
+            an empty save is not a failure.
+        """
+        if paths is None:
+            add = self._run("add", "-A")
+        else:
+            add = self._run("add", "--", *[str(p) for p in paths])
+        if not add.ok:
+            return SyncReport(
+                action="commit", ok=False, message="Could not stage changes.",
+                detail=add.stderr.strip()[:500],
+            )
+
+        if self._run("diff", "--cached", "--quiet").ok:
+            return SyncReport(action="commit", ok=True, message="Nothing to commit.")
+
+        commit = self._run("commit", "-m", message)
+        if not commit.ok:
+            return SyncReport(
+                action="commit", ok=False, message="Commit failed.",
+                detail=commit.stderr.strip()[:500],
+            )
+        return SyncReport(
+            action="commit", ok=True, committed=True, message="Saved locally.",
+        )
+
+    def push(self) -> SyncReport:
+        """
+        Integrate remote work and publish local commits.
+
+        Runs ``git pull --rebase`` then ``git push``.  A rebase that hits
+        a conflict, or a push rejected as non-fast-forward, returns
+        ``ok=False, conflict=True`` after aborting any partial rebase, so
+        the working tree is left clean for the reconciliation path.
+
+        Returns
+        -------
+        SyncReport
+            ``action="push"``.
+        """
+        rebase = self._run("pull", "--rebase", self.remote, self.branch,
+                           timeout=self.network_timeout)
+        if not rebase.ok:
+            conflict = "conflict" in rebase.stderr.lower()
+            if conflict:
+                self._run("rebase", "--abort")
+                return SyncReport(
+                    action="push", ok=False, conflict=True,
+                    message="Hub changes conflict with local edits — reconciliation needed.",
+                    detail=rebase.stderr.strip()[:500],
+                )
+            return SyncReport(
+                action="push", ok=False,
+                message="Could not reach the data hub; changes are saved locally.",
+                detail=rebase.stderr.strip()[:500],
+            )
+
+        push = self._run("push", self.remote, self.branch, timeout=self.network_timeout)
+        if not push.ok:
+            return SyncReport(
+                action="push", ok=False,
+                message="Could not reach the data hub; changes are saved locally.",
+                detail=push.stderr.strip()[:500],
+            )
+        return SyncReport(action="push", ok=True, pushed=True, message="Synced to hub.")
+
+    def sync_out(
+        self, message: str, paths: list[Path | str] | None = None
+    ) -> SyncReport:
+        """
+        Commit local changes then push them — the save/exit path.
+
+        Convenience wrapper combining :meth:`commit` and :meth:`push`.
+        If there is nothing to commit, still attempts a push (to publish
+        commits made earlier in the session).  Returns the push report on
+        a successful or attempted publish, or the commit report if commit
+        itself failed.
+
+        Parameters
+        ----------
+        message : str
+            Commit message for any staged changes.
+        paths : list[Path | str] | None, optional
+            Paths to stage; ``None`` stages everything.
+
+        Returns
+        -------
+        SyncReport
+            ``action="sync_out"``; carries ``committed`` and ``pushed``
+            flags reflecting what actually happened.
+        """
+        commit = self.commit(message, paths)
+        if not commit.ok:
+            return SyncReport(
+                action="sync_out", ok=False, message=commit.message,
+                detail=commit.detail,
+            )
+        push = self.push()
+        return SyncReport(
+            action="sync_out",
+            ok=push.ok,
+            message=push.message,
+            committed=commit.committed,
+            pushed=push.pushed,
+            conflict=push.conflict,
+            detail=push.detail,
+        )

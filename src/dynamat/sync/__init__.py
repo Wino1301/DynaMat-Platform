@@ -1,0 +1,16 @@
+"""
+In-app git synchronization for the syncable user-data tree.
+
+Exposes :class:`SyncManager` — the Qt-free, fail-soft git-orchestration
+core that keeps the local ``dynamat-data`` tree in step with the Gitea
+hub (pull on launch, commit + push on save/exit) without exposing git to
+the user.  See :mod:`dynamat.sync.manager` for the full contract and
+:mod:`dynamat.config` for the repository-root / export-control boundary
+it operates within.
+"""
+
+from __future__ import annotations
+
+from .manager import SyncManager, SyncReport, SyncStatus
+
+__all__ = ["SyncManager", "SyncReport", "SyncStatus"]

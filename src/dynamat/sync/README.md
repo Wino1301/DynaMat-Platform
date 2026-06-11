@@ -1,0 +1,71 @@
+# dynamat.sync
+
+In-app git synchronization for the syncable user-data tree. Keeps the
+local `dynamat-data` working copy in step with the Gitea hub — pull on
+launch, commit + push on save/exit — **without exposing git to the
+user** (roadmap Track 0, "SyncManager (in-app)").
+
+## Public API
+
+```python
+from dynamat.sync import SyncManager, SyncStatus, SyncReport
+
+mgr = SyncManager()                      # repo_dir defaults to Config.USER_DATA_DIR
+status = mgr.status()                    # local posture (no network)
+report = mgr.pull()                      # ff-only pull + "N new specimens from X"
+report = mgr.sync_out("save: DYNML-...") # commit touched bundles, pull --rebase, push
+```
+
+| Symbol | Purpose |
+|--------|---------|
+| `SyncManager` | git-orchestration core (pull / commit / push / sync_out / status) |
+| `SyncStatus` | local snapshot: git+lfs present, is-repo, has-remote, branch, ahead/behind |
+| `SyncReport` | result of an action: `ok`, `message`, `new_specimens`, `contributors`, `committed`, `pushed`, `conflict`, `detail` |
+
+## Design contract
+
+- **Qt-free.** No PyQt import; the GUI layer consumes these reports. This
+  keeps the core unit-testable against throwaway repos and lets the
+  later ID-confirmation / reconciliation features reuse it.
+- **Fail-soft.** Every method returns a structured report; a missing
+  `git` binary, an unreachable hub, or a rejected fast-forward becomes
+  `ok=False` (never an exception). An offline hub must not interrupt lab
+  work — "changes are saved locally" is a normal outcome.
+- **Divergence is not auto-merged.** A non-fast-forward pull or a
+  conflicting rebase returns `conflict=True` with the working tree left
+  clean (any partial rebase is aborted). Reconciliation is the
+  human-judged path (downstream, not in this module).
+- **Credential/TLS-agnostic.** The self-signed hub cert and the push
+  token live in the machine's ambient git config (set up once per
+  `tools/gitea/PERSONAL-MACHINE-PUSH.md`); this module shells out to
+  `git` and inherits them. It never handles secrets.
+
+## Boundaries
+
+- **Repository root** is `Config.USER_DATA_DIR` — the syncable data tree.
+- **Export-controlled data** (`Config.RESTRICTED_DATA_DIR`) is a sibling
+  *outside* this tree and is structurally invisible to every git command
+  here; the sync boundary is the filesystem boundary. See
+  `dynamat/config.py`.
+- **New-specimen detection** keys off the
+  `specimens/<ID>/<ID>_specimen.ttl` filename convention, not an
+  ontology query.
+
+## Not in this module (downstream consumers)
+
+- GUI lifecycle wiring lives in `dynamat/gui/sync_ui.py` (the Qt adapter:
+  status indicator + threaded runners) and `MainWindow` (pull-on-launch
+  in the background, blocking push-on-exit, the toolbar hub indicator).
+  Gated by `Config.SYNC_ENABLED` / `DYNAMAT_NO_SYNC` / `--no-sync`.
+- Opportunistic specimen-ID confirmation (push-as-atomic-counter) and the
+  sync-time collision reconciliation dialog — build on `pull` /
+  `sync_out`.
+- `individuals/` shared-write conflict handling — the one shared-write
+  area flagged in the roadmap; surfaces as a readable dialog at the GUI
+  layer.
+
+## Tests
+
+`tests/sync/test_manager.py` — exercises pull/commit/push/sync_out and the
+conflict path against a real bare "hub" plus working clones (skips when
+`git` is absent).

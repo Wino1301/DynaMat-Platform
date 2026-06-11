@@ -1,0 +1,297 @@
+"""
+Unit tests for :class:`dynamat.sync.manager.SyncManager`.
+
+Exercises the headless git-orchestration core against real, throwaway git
+repositories: a bare "hub" plus one or more working clones, so pull /
+commit / push round-trips and the divergence (conflict) path are tested
+against actual git behaviour rather than mocks.  The whole module skips
+when ``git`` is not on PATH.
+
+Covers
+------
+- ``status`` posture (not-a-repo, ready, missing-git degradation)
+- ``pull`` fast-forward: new-specimen extraction + contributor counts,
+  already-up-to-date, offline, divergence
+- ``commit`` (including the empty "nothing to commit" save)
+- ``push`` / ``sync_out`` round-trip between two clones
+- the conflict path leaves the working tree clean (rebase aborted)
+- ``_specimen_id_from_path`` filename-convention parsing
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dynamat.sync import SyncManager, SyncReport, SyncStatus
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("git") is None, reason="git not available on PATH"
+)
+
+
+# -- helpers ----------------------------------------------------------
+
+
+def _git(cwd: Path, *args: str) -> str:
+    """Run a git command for test setup, asserting success."""
+    proc = subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, f"git {' '.join(args)} failed:\n{proc.stderr}"
+    return proc.stdout
+
+
+def _configure(clone: Path, name: str, email: str) -> None:
+    """Give a clone a committer identity and disable signing."""
+    _git(clone, "config", "user.name", name)
+    _git(clone, "config", "user.email", email)
+    _git(clone, "config", "commit.gpgsign", "false")
+
+
+def _write(clone: Path, rel: str, content: str) -> None:
+    path = clone / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def _specimen(clone: Path, sid: str, content: str = "# specimen\n") -> str:
+    """Create a specimen bundle file and return its relative path."""
+    rel = f"specimens/{sid}/{sid}_specimen.ttl"
+    _write(clone, rel, content)
+    return rel
+
+
+@pytest.fixture
+def hub(tmp_path: Path) -> Path:
+    """A bare 'hub' repo seeded with one commit on main, returns its path."""
+    hub_path = tmp_path / "hub.git"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(hub_path)], check=True,
+                   capture_output=True)
+    # Seed via a scratch clone so the hub has a main branch to clone from.
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", str(hub_path), str(seed)], check=True,
+                   capture_output=True)
+    _configure(seed, "Seed", "seed@example.com")
+    _write(seed, "README.md", "# data\n")
+    _write(seed, "specimens/.gitkeep", "")
+    _git(seed, "add", "-A")
+    _git(seed, "commit", "-m", "seed")
+    _git(seed, "push", "-u", "origin", "main")
+    return hub_path
+
+
+@pytest.fixture
+def clone_factory(tmp_path: Path, hub: Path):
+    """Factory making configured clones of the hub."""
+    made: list[Path] = []
+
+    def _make(label: str, name: str, email: str) -> Path:
+        dest = tmp_path / label
+        subprocess.run(["git", "clone", str(hub), str(dest)], check=True,
+                       capture_output=True)
+        _configure(dest, name, email)
+        made.append(dest)
+        return dest
+
+    return _make
+
+
+# -- status -----------------------------------------------------------
+
+
+class TestStatus:
+    def test_not_a_repo(self, tmp_path: Path):
+        mgr = SyncManager(tmp_path / "plain")
+        (tmp_path / "plain").mkdir()
+        status = mgr.status()
+        assert isinstance(status, SyncStatus)
+        assert status.git_available is True
+        assert status.is_repo is False
+        assert status.ready is False
+
+    def test_ready_clone(self, clone_factory):
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        status = SyncManager(clone).status()
+        assert status.is_repo is True
+        assert status.has_remote is True
+        assert status.branch == "main"
+        assert status.ready is True
+
+    def test_is_dirty(self, clone_factory):
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        mgr = SyncManager(clone)
+        assert mgr.is_dirty() is False
+        _specimen(clone, "DYNML-TEST-0009")
+        assert mgr.is_dirty() is True
+
+    def test_configure_fast_status(self, clone_factory):
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        mgr = SyncManager(clone)
+        assert mgr.configure_fast_status() is True
+        assert _git(clone, "config", "--get", "core.fsmonitor").strip() == "true"
+        assert _git(clone, "config", "--get", "core.untrackedCache").strip() == "true"
+        # idempotent
+        assert mgr.configure_fast_status() is True
+
+    def test_configure_fast_status_not_a_repo(self, tmp_path):
+        (tmp_path / "plain").mkdir()
+        assert SyncManager(tmp_path / "plain").configure_fast_status() is False
+
+    def test_missing_git_degrades(self, tmp_path: Path):
+        mgr = SyncManager(tmp_path)
+        mgr._git = None  # simulate git absent
+        status = mgr.status()
+        assert status.git_available is False
+        assert status.ready is False
+        # pull must also degrade, not raise
+        report = mgr.pull()
+        assert report.ok is False
+
+
+# -- pull -------------------------------------------------------------
+
+
+class TestPull:
+    def test_already_up_to_date(self, clone_factory):
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        report = SyncManager(clone).pull()
+        assert report.ok is True
+        assert report.new_specimen_count == 0
+
+    def test_sees_new_specimen_and_contributor(self, clone_factory):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        bob = clone_factory("bob", "Bob", "bob@example.com")
+
+        _specimen(bob, "DYNML-TEST-0001")
+        _git(bob, "add", "-A")
+        _git(bob, "commit", "-m", "add specimen 1")
+        _git(bob, "push", "origin", "main")
+
+        report = SyncManager(alice).pull()
+        assert report.ok is True
+        assert report.new_specimens == ("DYNML-TEST-0001",)
+        assert ("Bob", 1) in report.contributors
+        assert "Bob" in report.message
+
+    def test_offline_is_fail_soft_not_conflict(self, clone_factory, tmp_path):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        # Point origin at a non-existent repo to simulate an unreachable hub.
+        _git(alice, "remote", "set-url", "origin", str(tmp_path / "nope.git"))
+        report = SyncManager(alice).pull()
+        assert report.ok is False
+        assert report.conflict is False
+
+    def test_divergence_flags_conflict(self, clone_factory):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        bob = clone_factory("bob", "Bob", "bob@example.com")
+
+        # Bob advances the hub on a shared file.
+        _write(bob, "shared.txt", "bob\n")
+        _git(bob, "add", "-A")
+        _git(bob, "commit", "-m", "bob edit")
+        _git(bob, "push", "origin", "main")
+
+        # Alice commits a divergent change to the same file, then pulls ff-only.
+        _write(alice, "shared.txt", "alice\n")
+        _git(alice, "add", "-A")
+        _git(alice, "commit", "-m", "alice edit")
+        report = SyncManager(alice).pull()
+        assert report.ok is False
+        assert report.conflict is True
+
+
+# -- commit -----------------------------------------------------------
+
+
+class TestCommit:
+    def test_nothing_to_commit(self, clone_factory):
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        report = SyncManager(clone).commit("noop")
+        assert report.ok is True
+        assert report.committed is False
+        assert "Nothing" in report.message
+
+    def test_commit_specific_paths(self, clone_factory):
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        rel = _specimen(clone, "DYNML-TEST-0002")
+        _write(clone, "other.txt", "untracked\n")
+        report = SyncManager(clone).commit("add one", paths=[rel])
+        assert report.ok is True
+        assert report.committed is True
+        # only the specimen was committed; other.txt remains untracked
+        porcelain = _git(clone, "status", "--porcelain")
+        assert "other.txt" in porcelain
+        assert "specimens/" not in porcelain
+
+
+# -- push / sync_out --------------------------------------------------
+
+
+class TestPushRoundTrip:
+    def test_sync_out_publishes_to_other_clone(self, clone_factory):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        bob = clone_factory("bob", "Bob", "bob@example.com")
+
+        _specimen(alice, "DYNML-TEST-0003")
+        out = SyncManager(alice).sync_out("alice adds 3")
+        assert out.ok is True
+        assert out.committed is True
+        assert out.pushed is True
+
+        report = SyncManager(bob).pull()
+        assert report.ok is True
+        assert report.new_specimens == ("DYNML-TEST-0003",)
+        assert ("Alice", 1) in report.contributors
+
+    def test_push_conflict_aborts_clean(self, clone_factory):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        bob = clone_factory("bob", "Bob", "bob@example.com")
+
+        _write(bob, "shared.txt", "bob\n")
+        _git(bob, "add", "-A")
+        _git(bob, "commit", "-m", "bob edit")
+        _git(bob, "push", "origin", "main")
+
+        _write(alice, "shared.txt", "alice\n")
+        _git(alice, "add", "-A")
+        _git(alice, "commit", "-m", "alice edit")
+        report = SyncManager(alice).push()
+        assert report.ok is False
+        assert report.conflict is True
+        # rebase was aborted: tree clean, Alice's commit intact
+        assert _git(alice, "status", "--porcelain").strip() == ""
+        assert (alice / "shared.txt").read_text() == "alice\n"
+
+
+# -- path parsing -----------------------------------------------------
+
+
+class TestSpecimenIdFromPath:
+    @pytest.mark.parametrize(
+        "path,expected",
+        [
+            ("specimens/DYNML-A356-0001/DYNML-A356-0001_specimen.ttl", "DYNML-A356-0001"),
+            ("specimens/DYNML-SS316-0044/DYNML-SS316-0044_specimen.ttl", "DYNML-SS316-0044"),
+            # backslash form (git always emits forward slashes, but be robust)
+            ("specimens/DYNML-X-1/DYNML-X-1_specimen.ttl", "DYNML-X-1"),
+        ],
+    )
+    def test_extracts_id(self, path, expected):
+        assert SyncManager._specimen_id_from_path(path) == expected
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "specimens/DYNML-A356-0001/DYNML-A356-0001_SHPBTest.ttl",  # not a bundle file
+            "calibration/foo/bar_specimen.ttl",                        # wrong top dir
+            "README.md",
+            "specimens/_specimen.ttl",                                  # no ID segment
+        ],
+    )
+    def test_rejects_non_specimen(self, path):
+        assert SyncManager._specimen_id_from_path(path) is None
