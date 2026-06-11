@@ -1,0 +1,317 @@
+"""
+Specimen-bundle reconciliation: classify and merge two copies of a
+specimen that share an ID.
+
+When two workstations independently produce a ``DYNML-{code}-{seq}``
+specimen bundle with the same ID, one of three things is true and this
+module decides which (roadmap Track 0, "reconcile"):
+
+- **DEDUPE** — the two bundles are the same data (every shared TTL is
+  RDF-isomorphic and neither side has extra files). Drop one.
+- **UNION** — complementary additions: the shared TTLs match, but one
+  side has extra files the other lacks (the common case — a collaborator
+  copied a base specimen folder and added their own test TTLs). Merge by
+  copying the missing files in.
+- **CONFLICT** — a *shared* file differs between the two (e.g. both
+  recorded the same specimen with different geometry). A human must pick
+  which one renumbers; :func:`rename_specimen` then rewrites the loser's
+  bundle to a free ID.
+
+Why file-centric, not triple-diff
+----------------------------------
+Every measurement in a specimen is a ``qudt:QuantityValue`` blank node,
+so a triple-level ``graph_diff`` is dominated by BNode-matching noise and
+cannot cleanly separate "complementary" from "contradictory". Comparing
+**per-file graph isomorphism** for shared files, plus **file-set
+presence**, maps directly onto the three real cases and is BNode-robust
+(isomorphism handles blank nodes correctly).
+
+The two consumers are the bundle-merge CLI (``tools/reconcile_user_data.py``)
+and the sync collision dialog (raised when a ``contested`` ID claim comes
+back from the hub).
+
+Ontology Terms
+--------------
+None queried directly — the specimen identity token
+(``DYNML_{code}_{seq}`` / ``DYNML-{code}-{seq}``) is embedded in every
+URI, literal, filename and folder of a bundle, so :func:`rename_specimen`
+rewrites that token throughout rather than reasoning about specific
+predicates.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+
+from rdflib import Graph, Literal, URIRef
+from rdflib.compare import isomorphic, to_isomorphic
+
+logger = logging.getLogger(__name__)
+
+_TTL_GLOB = "*.ttl"
+
+
+class Verdict(Enum):
+    """Outcome of comparing two same-ID specimen bundles."""
+
+    DEDUPE = "dedupe"
+    UNION = "union"
+    CONFLICT = "conflict"
+
+
+@dataclass(frozen=True)
+class BundleComparison:
+    """
+    Result of :func:`classify` for one specimen ID present in two trees.
+
+    Attributes
+    ----------
+    specimen_id : str
+        The shared specimen ID (``DYNML-{code}-{seq}``).
+    verdict : Verdict
+        DEDUPE / UNION / CONFLICT — see the module docstring.
+    conflicting_files : tuple[str, ...]
+        Bundle-relative paths of shared TTLs that differ (non-empty iff
+        CONFLICT).
+    extra_in_incoming, extra_in_local : tuple[str, ...]
+        Bundle-relative paths present on only one side (drive UNION).
+    """
+
+    specimen_id: str
+    verdict: Verdict
+    conflicting_files: tuple[str, ...] = ()
+    extra_in_incoming: tuple[str, ...] = ()
+    extra_in_local: tuple[str, ...] = ()
+
+    @property
+    def summary(self) -> str:
+        if self.verdict is Verdict.DEDUPE:
+            return f"{self.specimen_id}: identical (dedupe)"
+        if self.verdict is Verdict.UNION:
+            n = len(self.extra_in_incoming) + len(self.extra_in_local)
+            return f"{self.specimen_id}: complementary, {n} file(s) to union"
+        return (
+            f"{self.specimen_id}: CONFLICT in "
+            f"{', '.join(self.conflicting_files)}"
+        )
+
+
+# -- helpers ----------------------------------------------------------
+
+
+def _rel_files(bundle_dir: Path, *, pattern: str | None = None) -> dict[str, Path]:
+    """
+    Map bundle-relative POSIX path → absolute path for files in a bundle.
+
+    ``pattern`` (e.g. ``"*.ttl"``) restricts by glob; ``None`` includes
+    every file. Directories are not entries.
+    """
+    out: dict[str, Path] = {}
+    if not bundle_dir.exists():
+        return out
+    it = bundle_dir.rglob(pattern) if pattern else bundle_dir.rglob("*")
+    for path in it:
+        if path.is_file():
+            out[path.relative_to(bundle_dir).as_posix()] = path
+    return out
+
+
+def _graphs_isomorphic(a: Path, b: Path) -> bool:
+    """Whether two TTL files parse to RDF-isomorphic graphs."""
+    ga, gb = Graph(), Graph()
+    ga.parse(str(a), format="turtle")
+    gb.parse(str(b), format="turtle")
+    return isomorphic(to_isomorphic(ga), to_isomorphic(gb))
+
+
+# -- classification ---------------------------------------------------
+
+
+def classify(local_dir: Path, incoming_dir: Path) -> BundleComparison:
+    """
+    Classify two same-ID specimen bundles as DEDUPE / UNION / CONFLICT.
+
+    Parameters
+    ----------
+    local_dir, incoming_dir : Path
+        The two bundle folders (``DYNML-{code}-{seq}/``) to compare.
+
+    Returns
+    -------
+    BundleComparison
+        The verdict plus the file-set evidence behind it.
+
+    Notes
+    -----
+    A shared TTL that fails isomorphism makes the verdict CONFLICT
+    regardless of any complementary files. Extra files (TTL or data) on
+    either side with no conflicting shared TTL make it UNION. Identical
+    file sets with all shared TTLs isomorphic make it DEDUPE.
+    """
+    specimen_id = local_dir.name
+
+    local_ttls = _rel_files(local_dir, pattern=_TTL_GLOB)
+    incoming_ttls = _rel_files(incoming_dir, pattern=_TTL_GLOB)
+    shared_ttls = sorted(set(local_ttls) & set(incoming_ttls))
+
+    conflicting = tuple(
+        rel for rel in shared_ttls
+        if not _graphs_isomorphic(local_ttls[rel], incoming_ttls[rel])
+    )
+
+    # File-set presence over ALL files (data included), so an added raw
+    # CSV counts toward UNION just like an added TTL.
+    local_all = set(_rel_files(local_dir))
+    incoming_all = set(_rel_files(incoming_dir))
+    extra_incoming = tuple(sorted(incoming_all - local_all))
+    extra_local = tuple(sorted(local_all - incoming_all))
+
+    if conflicting:
+        verdict = Verdict.CONFLICT
+    elif extra_incoming or extra_local:
+        verdict = Verdict.UNION
+    else:
+        verdict = Verdict.DEDUPE
+
+    return BundleComparison(
+        specimen_id=specimen_id,
+        verdict=verdict,
+        conflicting_files=conflicting,
+        extra_in_incoming=extra_incoming,
+        extra_in_local=extra_local,
+    )
+
+
+# -- union ------------------------------------------------------------
+
+
+def union_into(local_dir: Path, incoming_dir: Path) -> list[str]:
+    """
+    Copy files present only in ``incoming_dir`` into ``local_dir``.
+
+    The UNION execution primitive: brings a collaborator's extra files
+    (e.g. their test TTLs added to a copied base specimen) into the local
+    bundle without touching files that already exist locally. Shared files
+    are left as-is (classification guarantees they were isomorphic).
+
+    Returns
+    -------
+    list[str]
+        Bundle-relative paths copied in.
+    """
+    local_all = set(_rel_files(local_dir))
+    incoming = _rel_files(incoming_dir)
+    copied: list[str] = []
+    for rel, src in sorted(incoming.items()):
+        if rel in local_all:
+            continue
+        dest = local_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        copied.append(rel)
+    logger.info("Unioned %d file(s) into %s", len(copied), local_dir.name)
+    return copied
+
+
+# -- rename -----------------------------------------------------------
+
+
+def _identity_tokens(old_id: str, new_id: str) -> list[tuple[str, str]]:
+    """
+    Replacement pairs for both spellings of the specimen identity token.
+
+    URIs use the underscore form (``DYNML_A356_0001``); the
+    ``hasSpecimenID`` literal and filenames/folders use the hyphen form
+    (``DYNML-A356-0001``). Both are rewritten.
+    """
+    return [
+        (old_id.replace("-", "_"), new_id.replace("-", "_")),
+        (old_id, new_id),
+    ]
+
+
+def _rewrite_term(term: object, replacements: list[tuple[str, str]]) -> object:
+    """Rewrite the identity token inside a URIRef or Literal; pass others through."""
+    if isinstance(term, URIRef):
+        s = str(term)
+        for old, new in replacements:
+            s = s.replace(old, new)
+        return URIRef(s)
+    if isinstance(term, Literal):
+        s = str(term)
+        new_s = s
+        for old, new in replacements:
+            new_s = new_s.replace(old, new)
+        if new_s != s:
+            return Literal(new_s, datatype=term.datatype, lang=term.language)
+    return term
+
+
+def rename_specimen(bundle_dir: Path, old_id: str, new_id: str) -> Path:
+    """
+    Rewrite a specimen bundle to a new ID, in graph content and on disk.
+
+    Rewrites the identity token (both ``_`` and ``-`` spellings) across
+    every URI and literal in every TTL of the bundle — specimen, tests,
+    FEA models, every derived DataSeries and data-file reference, and the
+    ``hasSpecimenID`` literal — then renames the matching files and
+    folders, and finally the bundle folder itself.
+
+    Parameters
+    ----------
+    bundle_dir : Path
+        The bundle folder to rewrite (``DYNML-{code}-{seq}/``).
+    old_id, new_id : str
+        Hyphen-form IDs, e.g. ``DYNML-A356-0001`` → ``DYNML-A356-0099``.
+
+    Returns
+    -------
+    Path
+        The new bundle folder path after the rename.
+
+    Notes
+    -----
+    Bundle-scoped: rewrites references *within* the bundle. Cross-bundle
+    referrers (e.g. a calibration run that ``prov:used`` one of this
+    specimen's tests) are out of scope here — the tree-level driver is
+    responsible for those.
+    """
+    replacements = _identity_tokens(old_id, new_id)
+
+    # 1. Rewrite graph content in place (parse → rewrite terms → serialize).
+    for ttl in _rel_files(bundle_dir, pattern=_TTL_GLOB).values():
+        graph = Graph()
+        graph.parse(str(ttl), format="turtle")
+        rewritten = Graph()
+        for prefix, ns in graph.namespaces():
+            rewritten.bind(prefix, ns)
+        for s, p, o in graph:
+            rewritten.add((
+                _rewrite_term(s, replacements),
+                _rewrite_term(p, replacements),
+                _rewrite_term(o, replacements),
+            ))
+        rewritten.serialize(destination=str(ttl), format="turtle")
+
+    # 2. Rename files + nested folders bottom-up (deepest first), so a
+    #    parent rename never invalidates a child path mid-walk.
+    old_u, new_u = old_id.replace("-", "_"), new_id.replace("-", "_")
+
+    def _renamed(name: str) -> str:
+        return name.replace(old_u, new_u).replace(old_id, new_id)
+
+    for path in sorted(bundle_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        new_name = _renamed(path.name)
+        if new_name != path.name:
+            path.rename(path.with_name(new_name))
+
+    # 3. Rename the bundle folder itself.
+    new_dir = bundle_dir.with_name(_renamed(bundle_dir.name))
+    if new_dir != bundle_dir:
+        bundle_dir.rename(new_dir)
+    logger.info("Renamed specimen %s → %s", old_id, new_id)
+    return new_dir

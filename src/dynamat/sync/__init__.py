@@ -12,5 +12,21 @@ it operates within.
 from __future__ import annotations
 
 from .manager import SyncManager, SyncReport, SyncStatus
+from .reconcile import (
+    BundleComparison,
+    Verdict,
+    classify,
+    rename_specimen,
+    union_into,
+)
 
-__all__ = ["SyncManager", "SyncReport", "SyncStatus"]
+__all__ = [
+    "SyncManager",
+    "SyncReport",
+    "SyncStatus",
+    "BundleComparison",
+    "Verdict",
+    "classify",
+    "rename_specimen",
+    "union_into",
+]
