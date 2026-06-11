@@ -532,6 +532,9 @@ class SpecimenFormWidget(QWidget):
             # read-only fields (gui:isReadOnly true, e.g. dyn:hasModel)
             # keep their lock via _set_group_read_only.
             self._set_group_read_only(self._LOCKED_GROUPS_ON_LOAD, False)
+            # New specimen: the ID sequence is user-editable (override the
+            # suggested next number to match the lab book).
+            self._lock_specimen_id(False)
             self.current_specimen_uri = None
             self.is_modified = False
             self.original_data = self.form_builder.get_form_data(self.form_widget)
@@ -776,6 +779,26 @@ class SpecimenFormWidget(QWidget):
 
             self.logger.info(f"Computed output path: {output_path}")
 
+            # Overwrite guard: a NEW specimen whose chosen ID collides with
+            # one already on disk would silently overwrite it.  Editing a
+            # loaded specimen (current_specimen_uri set) re-saves its own
+            # folder, which is expected — no warning there.
+            if self.current_specimen_uri is None and output_path.exists():
+                reply = QMessageBox.warning(
+                    self, "Specimen already exists",
+                    f"A specimen with ID '{specimen_id}' already exists:\n\n"
+                    f"{output_path.parent}\n\n"
+                    "Saving will OVERWRITE it. Continue?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    self.status_label.setText("Save cancelled — specimen ID already exists")
+                    self.logger.info(
+                        f"Save cancelled: {specimen_id} exists and user declined overwrite"
+                    )
+                    return
+
             # === ADD METADATA TRACKING ===
             # Add metadata for creation/modification tracking
             from datetime import datetime
@@ -978,6 +1001,25 @@ class SpecimenFormWidget(QWidget):
             else:
                 widget.setEnabled(not effective)
 
+    def _lock_specimen_id(self, read_only: bool) -> None:
+        """Lock or unlock the editable specimen-ID sequence field.
+
+        The ID is a :class:`SpecimenIDWidget` (prefix label + sequence
+        spin box). It is editable when creating a new specimen — so the
+        user can override the auto-suggested next sequence to match the
+        physical lab book — and locked when editing a saved specimen,
+        whose ID is fixed (changing it would orphan its on-disk folder).
+        Field-scoped rather than group-scoped: the ``Identification`` group
+        holds other fields that stay editable on load.
+        """
+        if not self.form_widget or not hasattr(self.form_widget, "form_fields"):
+            return
+        for field in self.form_widget.form_fields.values():
+            uri = getattr(field.property_metadata, "uri", "") or ""
+            if uri.endswith("hasSpecimenID") and hasattr(field.widget, "setReadOnly"):
+                field.widget.setReadOnly(read_only)
+                return
+
     def load_specimen_data(self, data: Dict[str, Any]):
         """Load specimen data into form"""
         try:
@@ -1007,6 +1049,9 @@ class SpecimenFormWidget(QWidget):
                 # Lock TestHistory / GeometryModels — those records are
                 # owned by the SHPB wizard / SpecimenFEAModelWidget, not this form.
                 self._set_group_read_only(self._LOCKED_GROUPS_ON_LOAD, True)
+                # A saved specimen's ID is fixed: changing the sequence would
+                # orphan its on-disk DYNML-{code}-{seq}/ folder.
+                self._lock_specimen_id(True)
 
                 self.original_data = data.copy()
                 self.is_modified = False

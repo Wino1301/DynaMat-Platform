@@ -49,6 +49,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..widgets.base.quantity_value_widget import QuantityValueWidget
+from ..widgets.base.specimen_id_widget import SpecimenIDWidget
 
 if TYPE_CHECKING:
     from ..core.form_field import FormField
@@ -102,6 +103,8 @@ def extract_widget_value(widget: QWidget) -> Any:
         return widget.value()
     if isinstance(widget, QuantityValueWidget):
         return widget.getValue()
+    if isinstance(widget, SpecimenIDWidget):
+        return widget.getData()
     if isinstance(widget, QCheckBox):
         return widget.isChecked()
     return None
@@ -180,6 +183,9 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
             widget.setData(value)
         else:
             widget.setValue(float(value))
+        return
+    if isinstance(widget, SpecimenIDWidget):
+        widget.set_specimen_id(str(value))
         return
     if isinstance(widget, QCheckBox):
         widget.setChecked(bool(value))
@@ -267,6 +273,8 @@ def reset_widget_to_default(widget: QWidget) -> None:
         widget.setValue(0.0)
     elif isinstance(widget, QuantityValueWidget):
         widget.setValue(0.0)
+    elif isinstance(widget, SpecimenIDWidget):
+        widget.clear()
     elif isinstance(widget, QCheckBox):
         widget.setChecked(False)
 
@@ -344,6 +352,8 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> boo
         widget.valueChanged.connect(lambda *_: callback())
         widget.uncertaintyChanged.connect(lambda *_: callback())
         widget.unitChanged.connect(lambda *_: callback())
+    elif isinstance(widget, SpecimenIDWidget):
+        widget.sequenceChanged.connect(lambda *_: callback())
     elif isinstance(widget, QLineEdit):
         widget.textChanged.connect(lambda *_: callback())
     elif isinstance(widget, QCheckBox):

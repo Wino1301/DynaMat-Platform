@@ -428,6 +428,9 @@ class FormDataHandler:
             if self._is_quantity_value_widget(widget):
                 return self._extract_quantity_value_widget_value(widget)
 
+            if self._is_specimen_id_widget(widget):
+                return widget.getData()
+
             widget_type = type(widget)
             if widget_type in self.value_extractors:
                 return self.value_extractors[widget_type](widget)
@@ -468,6 +471,10 @@ class FormDataHandler:
 
             if self._is_quantity_value_widget(widget):
                 return self._set_quantity_value_widget_value(widget, value)
+
+            if self._is_specimen_id_widget(widget):
+                widget.set_specimen_id(str(value))
+                return True
 
             widget_type = type(widget)
             if widget_type in self.value_setters:
@@ -890,6 +897,10 @@ class FormDataHandler:
                 widget.clear()
                 return True
 
+            if self._is_specimen_id_widget(widget):
+                widget.clear()
+                return True
+
             if isinstance(widget, (QLineEdit, QLabel)):
                 widget.setText("")
                 return True
@@ -946,6 +957,20 @@ class FormDataHandler:
         """
         from ..widgets.base.quantity_value_widget import QuantityValueWidget
         return isinstance(widget, QuantityValueWidget)
+
+    def _is_specimen_id_widget(self, widget: QWidget) -> bool:
+        """
+        Return True when *widget* is a :class:`SpecimenIDWidget`.
+
+        Routes extraction/setting to ``getData`` / ``set_specimen_id`` so
+        the composed ``DYNML-{code}-{NNNN}`` value is read whole — without
+        this the compound-widget fallback would read only the prefix
+        label (``DYNML-{code}-``) and drop the sequence. Deferred import
+        for the same circular-import reason as
+        :meth:`_is_quantity_value_widget`.
+        """
+        from ..widgets.base.specimen_id_widget import SpecimenIDWidget
+        return isinstance(widget, SpecimenIDWidget)
 
     def get_form_summary(self, form_widget: QWidget) -> Dict[str, Any]:
         """

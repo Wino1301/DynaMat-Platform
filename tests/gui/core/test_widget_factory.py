@@ -191,7 +191,7 @@ class TestFactoryConstruction:
         expected = {
             "label", "line_edit", "text_area", "combo", "object_combo",
             "object_multi_select", "spinbox", "double_spinbox",
-            "checkbox", "date", "unit_value",
+            "checkbox", "date", "unit_value", "specimen_id",
         }
         assert set(factory.widget_creators) == expected
 

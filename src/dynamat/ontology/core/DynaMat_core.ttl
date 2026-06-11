@@ -253,7 +253,7 @@ dyn:hasSpecimenID rdf:type owl:DatatypeProperty ;
                   gui:hasGroupOrder 1 ;
                   gui:hasDisplayOrder 1 ;
                   gui:hasFormGroup "Identification" ;
-                  gui:isReadOnly true .
+                  dyn:hasWidgetType "specimen_id" .
 
 
 ###  https://dynamat.utep.edu/ontology#hasTestCondition

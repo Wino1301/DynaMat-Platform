@@ -267,6 +267,7 @@ class WidgetFactory:
             'checkbox': self._create_checkbox_widget,
             'date': self._create_date_widget,
             'unit_value': self._create_quantity_value_widget,
+            'specimen_id': self._create_specimen_id_widget,
         }
 
         # Statistics (always-on)
@@ -380,6 +381,22 @@ class WidgetFactory:
         if prop.description:
             widget.setToolTip(prop.description)
 
+        return widget
+
+    def _create_specimen_id_widget(self, prop: PropertyMetadata) -> QWidget:
+        """Create the editable specimen-ID widget (prefix + sequence spin box).
+
+        Selected via ``dyn:hasWidgetType "specimen_id"`` on
+        ``dyn:hasSpecimenID``. The ID generation constraint feeds it the
+        full generated string; only the sequence number is user-editable.
+        Lazy import mirrors :meth:`_create_quantity_value_widget` to keep
+        widget-module load order flexible.
+        """
+        from ...gui.widgets.base.specimen_id_widget import SpecimenIDWidget
+
+        widget = SpecimenIDWidget()
+        if prop.description:
+            widget.setToolTip(prop.description)
         return widget
 
     def _create_line_edit_widget(self, prop: PropertyMetadata) -> QLineEdit:
