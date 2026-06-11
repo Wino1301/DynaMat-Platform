@@ -509,3 +509,22 @@ class TestReadOnlyLockOnLoad:
 
         assert combo.focusPolicy() == Qt.FocusPolicy.NoFocus
         assert combo.isEditable() is False
+
+
+# ============================================================================
+# Contested-ID resolution helper (reconcile layer)
+# ============================================================================
+
+class TestNextFreeSpecimenId:
+    """`_next_free_specimen_id` scans specimen roots for max+1 of a code."""
+
+    def test_first_when_none_exist(self, widget):
+        # A code with no existing folders -> sequence 1.
+        assert widget._next_free_specimen_id("ZZUNIQUE") == "DYNML-ZZUNIQUE-0001"
+
+    def test_returns_max_plus_one(self, widget, tmp_path):
+        sdir = tmp_path / "specimens"
+        sdir.mkdir(exist_ok=True)
+        for n in (1, 2, 7):
+            (sdir / f"DYNML-ZZUNIQUE-{n:04d}").mkdir()
+        assert widget._next_free_specimen_id("ZZUNIQUE") == "DYNML-ZZUNIQUE-0008"

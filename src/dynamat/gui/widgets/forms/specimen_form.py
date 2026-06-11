@@ -45,6 +45,7 @@ Related Modules
 """
 
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -1066,6 +1067,7 @@ class SpecimenFormWidget(QWidget):
         except (OSError, ValueError):
             return
 
+        self._pending_claim = (specimen_id, specimen_folder)
         self._set_id_confirmation("claiming")
         message = f"Add specimen {specimen_id}"
         start_background_sync(
@@ -1080,15 +1082,86 @@ class SpecimenFormWidget(QWidget):
             self._set_id_confirmation("confirmed")
         elif report is not None and report.conflict:
             self._set_id_confirmation("contested")
-            QMessageBox.warning(
-                self, "Specimen ID already taken",
-                "Another workstation has already claimed this specimen ID at "
-                "the hub.\n\nYour data is saved locally. Change the sequence "
-                "number to a free value and save again to claim a unique ID.",
-            )
+            self._resolve_contested_id()
         else:
             # offline / push failed — saved locally, claim retries on next sync
             self._set_id_confirmation("provisional")
+
+    def _next_free_specimen_id(self, material_code: str) -> str:
+        """Next un-used ``DYNML-{code}-{NNNN}`` across both specimen roots."""
+        pattern = re.compile(rf"^DYNML-{re.escape(material_code)}-(\d+)$", re.IGNORECASE)
+        hi = 0
+        for root in config.specimen_roots():
+            if not root.exists():
+                continue
+            for child in root.iterdir():
+                m = pattern.match(child.name)
+                if child.is_dir() and m:
+                    hi = max(hi, int(m.group(1)))
+        return f"DYNML-{material_code}-{hi + 1:04d}"
+
+    def _resolve_contested_id(self) -> None:
+        """
+        Offer to renumber a contested specimen to a free ID and re-claim.
+
+        The hub already holds the just-claimed ID (a different specimen).
+        Rather than dead-ending at a warning, propose the next free local
+        ID, and on confirmation rename the on-disk bundle in place
+        (:func:`rename_specimen` rewrites the token throughout), update the
+        form's ID widget + current URI, and re-attempt the claim.
+        """
+        pending = getattr(self, "_pending_claim", None)
+        if not pending:
+            return
+        contested_id, folder = pending
+        m = re.match(r"^DYNML-(?P<code>.+)-\d+$", contested_id)
+        if not m:
+            QMessageBox.warning(
+                self, "Specimen ID already taken",
+                f"'{contested_id}' is already claimed at the hub. Your data is "
+                "saved locally; pick a different ID and save again.",
+            )
+            return
+
+        free_id = self._next_free_specimen_id(m.group("code"))
+        reply = QMessageBox.question(
+            self, "Specimen ID already taken",
+            f"'{contested_id}' is already claimed at the hub by another "
+            f"workstation.\n\nRenumber this specimen to '{free_id}' and "
+            "re-claim it?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            self.status_label.setText("Saved locally with a contested ID")
+            return
+
+        from ...sync.reconcile import rename_specimen
+        from ...parsers import rdf_core
+        try:
+            new_folder = rename_specimen(folder, contested_id, free_id)
+        except Exception as exc:
+            self.logger.error(f"Failed to renumber {contested_id} -> {free_id}: {exc}")
+            QMessageBox.critical(self, "Renumber failed", str(exc))
+            return
+
+        self._set_specimen_id_value(free_id)
+        self.current_specimen_uri = str(
+            rdf_core.create_instance_uri(free_id, self.ontology_manager.namespace_manager)
+        )
+        self.status_label.setText(f"Renumbered to {free_id} — re-claiming")
+        self.logger.info(f"Renumbered contested {contested_id} -> {free_id}")
+        self._attempt_id_claim(free_id, new_folder)
+
+    def _set_specimen_id_value(self, full_id: str) -> None:
+        """Push a new composed ID into the specimen-ID widget (no-op if absent)."""
+        if not self.form_widget or not hasattr(self.form_widget, "form_fields"):
+            return
+        for field in self.form_widget.form_fields.values():
+            uri = getattr(field.property_metadata, "uri", "") or ""
+            if uri.endswith("hasSpecimenID") and hasattr(field.widget, "set_specimen_id"):
+                field.widget.set_specimen_id(full_id)
+                return
 
     def load_specimen_data(self, data: Dict[str, Any]):
         """Load specimen data into form"""
