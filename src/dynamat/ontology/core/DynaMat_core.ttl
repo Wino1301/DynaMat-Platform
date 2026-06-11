@@ -122,9 +122,10 @@ qudt:QuantityValue rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#hasUser
 dyn:hasUser rdf:type owl:ObjectProperty ;
+            rdfs:subPropertyOf prov:wasAssociatedWith ;
             rdfs:domain dyn:Activity ;
             rdfs:range dyn:User ;
-            rdfs:comment "Person who performed the activity (multiple users allowed)"@en ;
+            rdfs:comment "Person who performed the activity (multiple users allowed). Specialises the W3C PROV-O activity-agent relation prov:wasAssociatedWith: every dyn:hasUser assertion entails the standard prov:wasAssociatedWith, so PROV-aware tools read the provenance without DynaMat-specific knowledge while the GUI keeps using the annotated dyn: term."@en ;
             rdfs:label "User"@en ;
             gui:hasDisplayName "User" ;
             gui:hasFormGroup "UserSelection" ;
@@ -135,9 +136,10 @@ dyn:hasUser rdf:type owl:ObjectProperty ;
 ###  https://dynamat.utep.edu/ontology#hasCreatedBy
 dyn:hasCreatedBy rdf:type owl:ObjectProperty ,
                           owl:FunctionalProperty ;
+                 rdfs:subPropertyOf prov:wasAttributedTo ;
                  rdfs:domain dyn:Entity ;
                  rdfs:range dyn:User ;
-                 rdfs:comment "User who created this entity"@en ;
+                 rdfs:comment "User who created this entity. Specialises the W3C PROV-O entity-agent relation prov:wasAttributedTo: every dyn:hasCreatedBy assertion entails the standard prov:wasAttributedTo, so PROV-aware tools read attribution without DynaMat-specific knowledge. (dyn:hasModifiedBy has no PROV-O equivalent — PROV models modification as a separate revision activity — so it stays a pure dyn: term.)"@en ;
                  rdfs:label "Created By"@en .
 
 
@@ -417,7 +419,8 @@ dyn:EDSTest rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#Entity
 dyn:Entity rdf:type owl:Class ;
-           rdfs:comment "Top-level class for all entities in the system"@en ;
+           rdfs:subClassOf prov:Entity ;
+           rdfs:comment "Top-level class for all entities in the system. Aligned with W3C PROV-O (prov:Entity) so that attribution via dyn:hasCreatedBy -> prov:wasAttributedTo type-checks, mirroring dyn:Activity rdfs:subClassOf prov:Activity."@en ;
            rdfs:label "Entity"@en .
 
 
@@ -645,8 +648,8 @@ dyn:TestConfiguration rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#User
 dyn:User rdf:type owl:Class ;
-         rdfs:subClassOf dyn:Entity ;
-         rdfs:comment "Person who performs tests or analysis"@en ;
+         rdfs:subClassOf dyn:Entity , prov:Agent ;
+         rdfs:comment "Person who performs tests or analysis. Aligned with W3C PROV-O (prov:Agent) so the range of dyn:hasUser -> prov:wasAssociatedWith and dyn:hasCreatedBy -> prov:wasAttributedTo type-checks."@en ;
          rdfs:label "User"@en .
 
 

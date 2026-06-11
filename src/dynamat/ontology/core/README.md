@@ -37,6 +37,7 @@ Terms declared in the co-located TTL files:
 - `gui:hasDisplayName`, `gui:hasDisplayOrder`, `gui:hasFormGroup`, `gui:hasGroupOrder`, `gui:allowsUserCreation`, `gui:hasValidValues`, `gui:isReadOnly` — GUI form-annotation properties consumed by the schema builder
 - `dyn:hasUnit` — annotation property; the default-unit hint read by the form builder for measurement widgets
 - `dyn:appliesTo`, `dyn:hasDataSeries`, `dyn:hasUser` — core object properties that link tests, series, and activities
+- **PROV-O alignment** — `dyn:hasUser rdfs:subPropertyOf prov:wasAssociatedWith` and `dyn:hasCreatedBy rdfs:subPropertyOf prov:wasAttributedTo`, with `dyn:User rdfs:subClassOf prov:Agent` and `dyn:Entity rdfs:subClassOf prov:Entity` (mirroring the existing `dyn:Activity rdfs:subClassOf prov:Activity`). The DynaMat terms stay primary (they carry the GUI annotations + domain/range the form builder reads); a PROV-aware consumer running RDFS inference derives the standard `prov:` triples for free. `dyn:hasModifiedBy` has no PROV-O equivalent and is intentionally left unmapped.
 
 ## Public API
 
