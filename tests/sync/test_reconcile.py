@@ -9,17 +9,37 @@ model folder, with the identity token embedded in URIs, the
 - ``union_into`` copies only the complementary files
 - ``rename_specimen`` rewrites the identity token everywhere — graph
   URIs, literals, filenames, nested folders, and the bundle folder
+- ``rewrite_referrers`` retargets cross-bundle references (a calibration
+  run that ``prov:used`` a renamed specimen's test) and skips the bundle
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from rdflib import Graph
+from rdflib import Graph, URIRef
 
-from dynamat.sync import classify, rename_specimen, union_into, Verdict
+from dynamat.sync import (
+    classify,
+    rename_specimen,
+    rewrite_referrers,
+    union_into,
+    Verdict,
+)
 
 _DYN = "https://dynamat.utep.edu/ontology#"
+_PROV_USED = URIRef("http://www.w3.org/ns/prov#used")
+
+
+def _calibration_ttl(*sids: str) -> str:
+    """A calibration activity that ``prov:used`` each specimen's SHPB test."""
+    used = " ,\n        ".join(f"dyn:{s.replace('-', '_')}_SHPBTest" for s in sids)
+    return (
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        "@prefix prov: <http://www.w3.org/ns/prov#> .\n\n"
+        "dyn:JCPINN_A356_001_calibration_activity a dyn:JCCalibrationActivity ;\n"
+        f"    prov:used {used} .\n"
+    )
 
 
 def _specimen_ttl(sid: str, *, note: str | None = None) -> str:
@@ -138,3 +158,78 @@ class TestRenameSpecimen:
                 text = path.read_text(encoding="utf-8")
                 assert "DYNML_A356_0001" not in text
                 assert "DYNML-A356-0001" not in text
+
+
+class TestRewriteReferrers:
+    def test_retargets_calibration_prov_used(self, tmp_path):
+        old, new = "DYNML-SS316-0009", "DYNML-SS316-0099"
+        specimens = tmp_path / "specimens"
+        calibration = tmp_path / "calibration"
+        calibration.mkdir(parents=True)
+        bundle = _make_bundle(specimens, old, with_test=True)
+        cal = calibration / "run.ttl"
+        cal.write_text(_calibration_ttl(old), encoding="utf-8")
+
+        new_dir = rename_specimen(bundle, old, new)
+        modified = rewrite_referrers(
+            old, new, (specimens, calibration), skip_dir=new_dir,
+        )
+
+        assert cal in modified
+        g = Graph()
+        g.parse(str(cal), format="turtle")
+        used = {str(o) for o in g.objects(None, _PROV_USED)}
+        assert f"{_DYN}DYNML_SS316_0099_SHPBTest" in used
+        assert f"{_DYN}DYNML_SS316_0009_SHPBTest" not in used
+
+    def test_skips_the_renamed_bundle(self, tmp_path):
+        # The bundle's own TTLs are already rewritten by rename_specimen;
+        # passing the bundle root via skip_dir must leave them out of the
+        # returned set (no double-processing).
+        old, new = "DYNML-SS316-0009", "DYNML-SS316-0099"
+        specimens = tmp_path / "specimens"
+        bundle = _make_bundle(specimens, old, with_test=True)
+        new_dir = rename_specimen(bundle, old, new)
+
+        modified = rewrite_referrers(old, new, (specimens,), skip_dir=new_dir)
+        assert modified == []
+
+    def test_no_referrers_is_noop(self, tmp_path):
+        old, new = "DYNML-SS316-0009", "DYNML-SS316-0099"
+        specimens = tmp_path / "specimens"
+        calibration = tmp_path / "calibration"
+        calibration.mkdir(parents=True)
+        # a calibration run that used a DIFFERENT specimen must be untouched
+        cal = calibration / "other.ttl"
+        cal.write_text(_calibration_ttl("DYNML-SS316-0010"), encoding="utf-8")
+        before = cal.read_text(encoding="utf-8")
+
+        bundle = _make_bundle(specimens, old, with_test=True)
+        new_dir = rename_specimen(bundle, old, new)
+        modified = rewrite_referrers(
+            old, new, (specimens, calibration), skip_dir=new_dir,
+        )
+
+        assert modified == []
+        assert cal.read_text(encoding="utf-8") == before
+
+    def test_substring_safe_against_sibling_sequence(self, tmp_path):
+        # Renaming -0009 must not touch a referrer that used -0099 (no
+        # substring bleed; equal-length zero-padded sequences are safe).
+        old, new = "DYNML-SS316-0009", "DYNML-SS316-0500"
+        specimens = tmp_path / "specimens"
+        calibration = tmp_path / "calibration"
+        calibration.mkdir(parents=True)
+        cal = calibration / "run.ttl"
+        cal.write_text(_calibration_ttl("DYNML-SS316-0009", "DYNML-SS316-0099"), encoding="utf-8")
+
+        bundle = _make_bundle(specimens, old, with_test=True)
+        new_dir = rename_specimen(bundle, old, new)
+        rewrite_referrers(old, new, (specimens, calibration), skip_dir=new_dir)
+
+        g = Graph()
+        g.parse(str(cal), format="turtle")
+        used = {str(o) for o in g.objects(None, _PROV_USED)}
+        assert f"{_DYN}DYNML_SS316_0500_SHPBTest" in used  # renamed
+        assert f"{_DYN}DYNML_SS316_0099_SHPBTest" in used  # untouched sibling
+        assert f"{_DYN}DYNML_SS316_0009_SHPBTest" not in used

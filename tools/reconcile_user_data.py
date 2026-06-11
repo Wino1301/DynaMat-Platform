@@ -32,9 +32,15 @@ Caveat — cross-bundle references
 --------------------------------
 ``--rename-conflicts`` rewrites the renamed specimen's own bundle. A
 referrer in another tree (e.g. a calibration run that ``prov:used`` one
-of its tests) is NOT updated here; re-run any dependent export or fix
-such references manually after a conflict rename. The common merge
+of its tests) is NOT updated here — and deliberately so: in a two-tree
+merge a referrer authored against the *base* tree's specimen of the same
+ID must not be redirected to the renamed incoming one. The common merge
 (new + dedupe + union) has no such references.
+
+To renumber a specimen *within a single coherent tree* and fix every
+cross-bundle referrer (calibration runs, models) at the same time, use
+``tools/rename_specimen.py`` instead — that path is unambiguous and
+rewrites referrers via :func:`dynamat.sync.reconcile.rewrite_referrers`.
 """
 
 from __future__ import annotations

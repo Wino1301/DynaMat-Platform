@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -277,8 +278,9 @@ def rename_specimen(bundle_dir: Path, old_id: str, new_id: str) -> Path:
     -----
     Bundle-scoped: rewrites references *within* the bundle. Cross-bundle
     referrers (e.g. a calibration run that ``prov:used`` one of this
-    specimen's tests) are out of scope here — the tree-level driver is
-    responsible for those.
+    specimen's tests) are handled by :func:`rewrite_referrers`, the
+    tree-level companion — call it after this when renumbering within a
+    single coherent data tree.
     """
     replacements = _identity_tokens(old_id, new_id)
 
@@ -315,3 +317,114 @@ def rename_specimen(bundle_dir: Path, old_id: str, new_id: str) -> Path:
         bundle_dir.rename(new_dir)
     logger.info("Renamed specimen %s → %s", old_id, new_id)
     return new_dir
+
+
+# -- cross-bundle referrers -------------------------------------------
+
+
+def _is_within(path: Path, directory: Path) -> bool:
+    """Whether *path* lives inside *directory* (both resolved)."""
+    try:
+        return path.resolve().is_relative_to(directory.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def rewrite_referrers(
+    old_id: str,
+    new_id: str,
+    search_roots: Iterable[Path],
+    *,
+    skip_dir: Path | None = None,
+) -> list[Path]:
+    """
+    Rewrite a renamed specimen's identity token in TTLs *outside* its bundle.
+
+    The tree-level companion to :func:`rename_specimen`, which only
+    rewrites references *within* the renamed bundle.  A specimen's tests
+    are referenced from elsewhere in the data tree — most commonly a
+    ``dyn:JCCalibrationActivity`` that ``prov:used`` one of its
+    ``dyn:SHPBCompression`` tests — and those references would dangle
+    after a rename.  This walks every ``*.ttl`` under *search_roots*,
+    skipping the already-renamed bundle, and rewrites the same identity
+    token (both the ``DYNML_{code}_{seq}`` URI spelling and the
+    ``DYNML-{code}-{seq}`` literal/filename spelling) wherever it appears.
+
+    Safety — single coherent tree only
+    ----------------------------------
+    Call this only when *every* reference to *old_id* across
+    *search_roots* unambiguously means the renamed specimen — i.e. a
+    **local renumber within one user's data tree** (the in-app contested
+    re-claim, or ``tools/rename_specimen.py``).  Do **not** use it during
+    a two-tree merge: there a referrer authored against the *base* tree's
+    specimen of the same ID would be wrongly redirected to the renamed
+    incoming one.  The merge CLI keeps its documented manual-fix caveat.
+
+    Parameters
+    ----------
+    old_id, new_id : str
+        Hyphen-form specimen IDs (e.g. ``DYNML-SS316-0009`` →
+        ``DYNML-SS316-0099``).
+    search_roots : Iterable[Path]
+        Directories to scan recursively for referring TTLs (typically
+        ``config.specimen_roots()`` + ``calibration_roots()`` +
+        ``batches_roots()``).  Non-existent roots are skipped.
+    skip_dir : Path, optional
+        The renamed bundle's folder; any TTL inside it is left untouched
+        (``rename_specimen`` already rewrote it, and its references are
+        intra-bundle, not referrers).
+
+    Returns
+    -------
+    list[Path]
+        The TTL files that were modified.  Empty when nothing referenced
+        the specimen (the common case for a freshly created one).
+
+    Notes
+    -----
+    A cheap substring pre-check skips files that never mention the token,
+    so untouched TTLs are neither parsed nor re-serialised (no spurious
+    git churn).  The token spellings are equal-length, zero-padded
+    sequences, so no ID is a substring-prefix of another — the same
+    rewrite assumption :func:`rename_specimen` relies on.
+    """
+    replacements = _identity_tokens(old_id, new_id)
+    needles = [old for old, _ in replacements]
+    modified: list[Path] = []
+    seen: set[Path] = set()
+
+    for root in search_roots:
+        root = Path(root)
+        if not root.exists():
+            continue
+        for ttl in root.rglob(_TTL_GLOB):
+            resolved = ttl.resolve()
+            if resolved in seen:  # overlapping roots — rewrite once
+                continue
+            seen.add(resolved)
+            if skip_dir is not None and _is_within(ttl, skip_dir):
+                continue
+            try:
+                text = ttl.read_text(encoding="utf-8")
+            except OSError as exc:
+                logger.warning("rewrite_referrers: could not read %s: %s", ttl, exc)
+                continue
+            if not any(needle in text for needle in needles):
+                continue
+
+            graph = Graph()
+            graph.parse(str(ttl), format="turtle")
+            rewritten = Graph()
+            for prefix, ns in graph.namespaces():
+                rewritten.bind(prefix, ns)
+            for s, p, o in graph:
+                rewritten.add((
+                    _rewrite_term(s, replacements),
+                    _rewrite_term(p, replacements),
+                    _rewrite_term(o, replacements),
+                ))
+            rewritten.serialize(destination=str(ttl), format="turtle")
+            modified.append(ttl)
+            logger.info("Rewrote referrer %s (%s → %s)", ttl.name, old_id, new_id)
+
+    return modified

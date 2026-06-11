@@ -1136,10 +1136,25 @@ class SpecimenFormWidget(QWidget):
             self.status_label.setText("Saved locally with a contested ID")
             return
 
-        from ...sync.reconcile import rename_specimen
+        from ...sync.reconcile import rename_specimen, rewrite_referrers
         from ...parsers import rdf_core
         try:
             new_folder = rename_specimen(folder, contested_id, free_id)
+            # Retarget any cross-bundle referrer (e.g. a calibration run
+            # that prov:used one of this specimen's tests) within the
+            # local tree.  Safe here: this is a renumber inside one
+            # coherent data tree, so every reference unambiguously means
+            # this specimen.  Usually a no-op for a freshly created one.
+            referrers = rewrite_referrers(
+                contested_id, free_id,
+                (*config.specimen_roots(), *config.calibration_roots(),
+                 *config.batches_roots()),
+                skip_dir=new_folder,
+            )
+            if referrers:
+                self.logger.info(
+                    f"Retargeted {len(referrers)} referrer(s) to {free_id}"
+                )
         except Exception as exc:
             self.logger.error(f"Failed to renumber {contested_id} -> {free_id}: {exc}")
             QMessageBox.critical(self, "Renumber failed", str(exc))

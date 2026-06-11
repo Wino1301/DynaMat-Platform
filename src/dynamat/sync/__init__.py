@@ -17,6 +17,7 @@ from .reconcile import (
     Verdict,
     classify,
     rename_specimen,
+    rewrite_referrers,
     union_into,
 )
 
@@ -28,5 +29,6 @@ __all__ = [
     "Verdict",
     "classify",
     "rename_specimen",
+    "rewrite_referrers",
     "union_into",
 ]
