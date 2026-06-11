@@ -590,10 +590,10 @@ class TestExtractReferenceStrainRate:
     """Bounds-card ``dyn:hasReferenceStrainRate`` extraction against the
     real ontology graph (session fixture — no specimen files needed).
 
-    SS316's card was re-authored 2026-06-09 in the dynamic convention
-    and declares 2000 /s; A356's card carries no annotation and must
-    return ``None`` so the loader keeps its 1.0 /s fallback (back-compat
-    for quasi-static-convention cards)."""
+    SS316's card was re-authored 2026-06-09 and A356's 2026-06-11, both in
+    the dynamic convention (2000 /s and 3000 /s respectively); Al6061-T6's
+    card carries no annotation and must return ``None`` so the loader keeps
+    its 1.0 /s fallback (back-compat for quasi-static-convention cards)."""
 
     @pytest.fixture
     def real_loader(self, ontology_manager) -> CalibrationExperimentLoader:
@@ -605,9 +605,15 @@ class TestExtractReferenceStrainRate:
         )
         assert value == pytest.approx(2000.0)
 
-    def test_a356_card_without_annotation_returns_none(self, real_loader):
+    def test_a356_card_declares_3000(self, real_loader):
         value = real_loader._extract_reference_strain_rate(
             "https://dynamat.utep.edu/ontology#A356_JCBounds"
+        )
+        assert value == pytest.approx(3000.0)
+
+    def test_al6061_card_without_annotation_returns_none(self, real_loader):
+        value = real_loader._extract_reference_strain_rate(
+            "https://dynamat.utep.edu/ontology#Al6061_T6_JCBounds"
         )
         assert value is None
 
