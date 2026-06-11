@@ -33,6 +33,11 @@ Validates that:
 - The mount guard ``_verify_relocated_volumes`` is a no-op without an
   override, raises on a relocated-but-unmounted volume, passes on a
   mounted one, and is invoked by ``ensure_directories``.
+- The export-control boundary guard ``_check_export_boundary`` rejects
+  equal / nested syncable-vs-restricted roots (passes siblings and the
+  real defaults), is enforced by ``set_path_overrides`` before any write
+  (leaving the pointer unchanged on rejection), and is invoked by
+  ``ensure_directories``.
 """
 
 from __future__ import annotations
@@ -287,6 +292,62 @@ class TestPathOverrides:
     def test_pointer_file_accessor(self, isolated_pointer):
         assert Config.pointer_file() == isolated_pointer
 
+    def test_set_rejects_restricted_nested_in_data(self, isolated_pointer):
+        # Setting restricted_dir inside an existing data_dir override must
+        # be rejected, and the pointer left untouched.
+        Config.set_path_overrides(data_dir="E:/dynamat-data")
+        before = isolated_pointer.read_text()
+        with pytest.raises(ValueError, match="boundary violation"):
+            Config.set_path_overrides(restricted_dir="E:/dynamat-data/restricted")
+        assert isolated_pointer.read_text() == before  # unchanged
+
+    def test_set_rejects_data_nested_in_restricted(self, isolated_pointer):
+        with pytest.raises(ValueError, match="boundary violation"):
+            Config.set_path_overrides(
+                data_dir="E:/d/inner", restricted_dir="E:/d",
+            )
+        # Rejected before any write -> no pointer file created.
+        assert not isolated_pointer.exists()
+
+    def test_set_allows_disjoint_trees(self, isolated_pointer):
+        Config.set_path_overrides(data_dir="E:/data", restricted_dir="F:/restricted")
+        assert json.loads(isolated_pointer.read_text()) == {
+            "data_dir": str(Path("E:/data")),
+            "restricted_dir": str(Path("F:/restricted")),
+        }
+
+
+# ============================================================================
+# Export-control boundary guard (relocation overlap)
+# ============================================================================
+
+class TestExportBoundary:
+
+    def test_equal_paths_raise(self, tmp_path):
+        with pytest.raises(ValueError, match="boundary violation"):
+            Config._check_export_boundary(tmp_path, tmp_path)
+
+    def test_restricted_inside_data_raises(self, tmp_path):
+        with pytest.raises(ValueError, match="boundary violation"):
+            Config._check_export_boundary(tmp_path, tmp_path / "restricted")
+
+    def test_data_inside_restricted_raises(self, tmp_path):
+        with pytest.raises(ValueError, match="boundary violation"):
+            Config._check_export_boundary(tmp_path / "inner", tmp_path)
+
+    def test_sibling_paths_pass(self, tmp_path):
+        # The default layout: data/ and data_restricted/ as siblings.
+        Config._check_export_boundary(
+            tmp_path / "data", tmp_path / "data_restricted",
+        )  # must not raise
+
+    def test_default_layout_passes(self):
+        # The real resolved defaults must never trip the guard.
+        Config._check_export_boundary(
+            Config.USER_DATA_ROOT / "data",
+            Config.USER_DATA_ROOT / "data_restricted",
+        )
+
 
 # ============================================================================
 # Mount guard: relocated-but-unmounted volume fails loudly
@@ -312,6 +373,26 @@ class TestVerifyRelocatedVolumes:
         monkeypatch.setattr(Config, "_PATH_OVERRIDES", {"data_dir": str(target)})
         monkeypatch.setattr(Config, "USER_DATA_DIR", target)
         Config._verify_relocated_volumes()  # must not raise
+
+    def test_invokes_boundary_check(self, monkeypatch):
+        # ensure_directories must also run the export-boundary check.
+        called = []
+        monkeypatch.setattr(
+            Config, "_check_export_boundary",
+            staticmethod(lambda d, r: called.append((d, r))),
+        )
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        for attr in (
+            "QUDT_CACHE_DIR", "USER_DATA_DIR", "SPECIMENS_DIR", "ELASTIC_DIR",
+            "USER_INDIVIDUALS_DIR", "CALIBRATION_DIR", "LATTICE_DESIGNS_DIR",
+            "BATCHES_DIR", "RESTRICTED_SPECIMENS_DIR", "RESTRICTED_INDIVIDUALS_DIR",
+            "RESTRICTED_CALIBRATION_DIR", "RESTRICTED_LATTICE_DESIGNS_DIR",
+            "RESTRICTED_BATCHES_DIR",
+        ):
+            monkeypatch.setattr(Config, attr, tmp / attr)
+        Config.ensure_directories()
+        assert len(called) == 1
 
     def test_ensure_directories_invokes_guard(self, monkeypatch):
         called = []

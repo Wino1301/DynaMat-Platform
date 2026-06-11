@@ -27,7 +27,9 @@ structure below each anchor is unchanged by relocation.  Write it with
 :meth:`Config.active_overrides` / ``dynamat --show-paths``.  Overrides are
 read once at import; changes take effect on the next start.  A relocated
 tree whose volume is not mounted fails loudly at startup rather than
-silently writing to the default location.
+silently writing to the default location, and the two roots are forbidden
+from overlapping (equal or nested) so export-controlled data can never
+land inside the synced repository.
 
 Ontology Terms
 --------------
@@ -277,8 +279,13 @@ class Config:
             If a relocated tree (``data_dir`` / ``restricted_dir``
             override) points at a volume that is not currently mounted —
             see :meth:`_verify_relocated_volumes`.
+        ValueError
+            If the syncable and restricted trees overlap (a hand-edited
+            pointer could nest one inside the other) — see
+            :meth:`_check_export_boundary`.
         """
         cls._verify_relocated_volumes()
+        cls._check_export_boundary(cls.USER_DATA_DIR, cls.RESTRICTED_DATA_DIR)
         cls.QUDT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         cls.USER_DATA_DIR.mkdir(parents=True, exist_ok=True)
         cls.SPECIMENS_DIR.mkdir(parents=True, exist_ok=True)
@@ -323,6 +330,43 @@ class Config:
                     f"across two roots."
                 )
 
+    @staticmethod
+    def _check_export_boundary(data_dir: Path, restricted_dir: Path) -> None:
+        """
+        Raise if the syncable and restricted trees overlap.
+
+        The export-control invariant requires the restricted tree to lie
+        entirely *outside* the syncable (git / Gitea) tree, so the sync
+        boundary and the export-control boundary remain the same
+        filesystem boundary.  Equal paths, or either nested inside the
+        other, would place export-controlled data inside the synced
+        repository.  Both paths are resolved before comparison so relative
+        segments or symlinks cannot sneak an overlap past the check.
+
+        Parameters
+        ----------
+        data_dir, restricted_dir : Path
+            The effective syncable and restricted roots to compare.
+
+        Raises
+        ------
+        ValueError
+            If the two roots are equal or one is nested in the other.
+        """
+        data = data_dir.resolve()
+        restricted = restricted_dir.resolve()
+        if (
+            data == restricted
+            or data.is_relative_to(restricted)
+            or restricted.is_relative_to(data)
+        ):
+            raise ValueError(
+                f"Export-control boundary violation: data_dir ({data_dir}) "
+                f"and restricted_dir ({restricted_dir}) must not overlap. "
+                f"The restricted tree must lie entirely outside the syncable "
+                f"tree so export-controlled data never enters the synced repo."
+            )
+
     @classmethod
     def set_path_overrides(
         cls,
@@ -356,6 +400,14 @@ class Config:
         -------
         Path
             The pointer file that was written.
+
+        Raises
+        ------
+        ValueError
+            If the resulting syncable and restricted roots would overlap —
+            see :meth:`_check_export_boundary`.  Validated before the
+            pointer is written, so a rejected call leaves the file
+            unchanged.
         """
         overrides = _load_path_overrides()
         for key, value in (
@@ -368,6 +420,18 @@ class Config:
                 overrides.pop(key, None)
             else:
                 overrides[key] = str(Path(value))
+        # Validate the EFFECTIVE pair (override or platformdirs default for
+        # whichever key is absent) before writing, so the pointer can never
+        # persist an export-control boundary violation.
+        effective_data = (
+            Path(overrides["data_dir"]) if "data_dir" in overrides
+            else cls.USER_DATA_ROOT / "data"
+        )
+        effective_restricted = (
+            Path(overrides["restricted_dir"]) if "restricted_dir" in overrides
+            else cls.USER_DATA_ROOT / "data_restricted"
+        )
+        cls._check_export_boundary(effective_data, effective_restricted)
         _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         _PATHS_FILE.write_text(
             json.dumps(overrides, indent=2) + "\n", encoding="utf-8"

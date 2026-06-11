@@ -1,0 +1,27 @@
+# === DynaMat data repository ===
+# Dropped into the data-tree root (USER_DATA_DIR) at `git init` time.
+# Plain git tracks the FAIR core (*.ttl, *.json, small calibration
+# logs/surfaces). Git LFS tracks irreplaceable bulk (raw signals,
+# checkpoints) -- see .gitattributes. Everything below is regenerable or
+# tool-junk and is NOT synced.
+
+# Processed signal data -- fully reproducible from raw/ + the test TTL.
+# PulseDetectionParams / SegmentationParams / AlignmentParams (incl. the
+# stored shift VALUES) / ScienceWindow are all persisted in the TTL, and
+# TestTTLLoader re-hydrates them. NOTE: regeneration must APPLY the stored
+# alignment shift values, never re-run the differential-evolution search
+# (it is stochastic / unseeded), so derived metric triplets are conserved.
+processed/
+
+# Generated FEA geometry -- rebuilds deterministically from the design
+# TTL + generator.
+*.k
+*.npz
+
+# LS-DYNA post-processor session / log junk.
+lspost.*
+
+# OS / tooling noise.
+.DS_Store
+Thumbs.db
+__pycache__/

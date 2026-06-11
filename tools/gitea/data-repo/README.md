@@ -1,0 +1,41 @@
+# Data-repository git templates
+
+Canonical `.gitignore` / `.gitattributes` for the **DynaMat data repository**
+(the Gitea-tracked `USER_DATA_DIR` tree), staged here so a future init path
+(`dynamat --init-data-repo` / SyncManager) copies them into the data-tree
+root at `git init` time. Rename `.template` off on copy.
+
+These govern the **data** repo, not this code repo.
+
+## Sync policy
+
+| Category | Files | Disposition | Rationale |
+|----------|-------|-------------|-----------|
+| FAIR metadata | `*.ttl`, `*.json` | **plain git** | Small (~8 MB), diffable, the source of truth |
+| Calibration logs/surfaces | `calibration/**/*.csv` (logs, surfaces, assessment) | **plain git** | Small text, part of run provenance |
+| Raw signals | `**/raw/**` (`*.csv`, ~4.6 MB each) | **Git LFS** | Irreplaceable experimental source |
+| Checkpoints | `*.pt` (~31 MB) | **Git LFS** | Expensive to retrain, not bit-reproducible |
+| Processed signals | `processed/` (`*.csv` + `*.parquet`, ~3 GB) | **ignored** | Reproducible from `raw/ + TTL` (see caveat) |
+| FEA geometry | `*.k` (up to 218 MB), `*.npz` | **ignored** | Regenerable from design TTL + generator |
+| Tool junk | `lspost.*` | **ignored** | LS-DYNA post-processor session/log files |
+
+Net effect on the current tree: ~3.6 GB -> well under 1 GB, with plain-git
+history reduced to reviewable metadata.
+
+## Regeneration caveat (processed signals)
+
+Ignoring `processed/` is safe **only** because every analysis parameter is
+persisted in the test TTL (`PulseDetectionParams`, `SegmentationParams`,
+`AlignmentParams` including the stored shift VALUES, `ScienceWindow`).
+
+The alignment shifts are produced by an **unseeded** stochastic optimizer
+(`scipy.optimize.differential_evolution` in
+`mechanical/shpb/core/pulse_alignment.py`). Re-running that search can yield
+different shifts. Therefore any reprocessor that regenerates `processed/`
+**must apply the stored shift values directly** (the deterministic
+`_shift_signal` path / a public `apply_shifts`), never re-run the search --
+otherwise derived metric triplets drift. The same constraint applies to the
+wizard's reload-existing-test path.
+
+A fresh clone's TTLs reference `processed/` files that do not exist until
+regenerated; that is the trigger for the headless reprocessor enabler.
