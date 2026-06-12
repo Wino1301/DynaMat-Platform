@@ -202,3 +202,128 @@ class TestNodeCoordinatesScaled:
         assert set(round(v, 6) for v in xs) == {0.5, 1.0}
         assert set(round(v, 6) for v in ys) == {0.5, 1.0}
         assert set(round(v, 6) for v in zs) == {0.5, 1.0}
+
+
+# ============================================================================
+# Boundary sets (SHPB simulation faces — loading axis = Z)
+# ============================================================================
+
+from dynamat.lattice_generation.io.kfile import (  # noqa: E402
+    SET_NODE_BACK_FACE,
+    SET_NODE_LOADING_FACE,
+    SET_SEGMENT_LOADING_FACE,
+)
+
+
+def _node_z_map(text: str) -> dict[int, float]:
+    """Map nid -> z-coord by parsing the fixed-format ``*NODE`` block."""
+    lines = text.splitlines()
+    out: dict[int, float] = {}
+    mode = False
+    for ln in lines:
+        if ln.startswith("*NODE"):
+            mode = True
+            continue
+        if ln.startswith("*"):
+            mode = False
+        if mode and ln and not ln.startswith("$"):
+            nid = int(ln[0:8])
+            z = float(ln[40:56])  # nid(8) x(16) y(16) z(16)
+            out[nid] = round(z, 6)
+    return out
+
+
+def _parse_node_sets(text: str) -> list[tuple[int, str, list[int]]]:
+    """Return ``(sid, title, [node_ids])`` for each ``*SET_NODE_LIST_TITLE``."""
+    lines = text.splitlines()
+    out = []
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("*SET_NODE_LIST_TITLE"):
+            title = lines[i + 1]
+            sid = int(lines[i + 3][0:10])
+            j = i + 5
+            ids: list[int] = []
+            while j < len(lines) and not lines[j].startswith("*"):
+                row = lines[j].rstrip()
+                ids += [int(row[c:c + 10]) for c in range(0, len(row), 10)]
+                j += 1
+            out.append((sid, title, ids))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def _parse_segments(text: str) -> tuple[int, list[list[int]]]:
+    """Return ``(sid, [[n1,n2,n3,n4], ...])`` for the ``*SET_SEGMENT_TITLE``."""
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        if lines[i].startswith("*SET_SEGMENT_TITLE"):
+            sid = int(lines[i + 3][0:10])
+            j = i + 5
+            segs = []
+            while j < len(lines) and not lines[j].startswith("*"):
+                row = lines[j]
+                segs.append([int(row[c:c + 10]) for c in range(0, 40, 10)])
+                j += 1
+            return sid, segs
+        i += 1
+    return -1, []
+
+
+class TestBoundarySets:
+    """Back (min-Z) + loading (max-Z) node/segment sets, loading axis Z."""
+
+    def test_sets_present_with_locked_ids(self):
+        # 2x2 in XY, 3 voxels deep along Z (the loading axis).
+        vr = _FakeVoxelResult(np.ones((2, 2, 3), dtype=int), (0.5, 0.5, 0.5))
+        text = self._export_text(vr)
+        node_sets = {sid: (title, ids) for sid, title, ids in _parse_node_sets(text)}
+        assert set(node_sets) == {SET_NODE_BACK_FACE, SET_NODE_LOADING_FACE}
+        seg_sid, _ = _parse_segments(text)
+        assert seg_sid == SET_SEGMENT_LOADING_FACE
+
+    def test_back_face_is_min_z_loading_is_max_z(self):
+        vr = _FakeVoxelResult(np.ones((2, 2, 3), dtype=int), (0.5, 0.5, 0.5))
+        text = self._export_text(vr)
+        zmap = _node_z_map(text)
+        node_sets = {sid: ids for sid, _t, ids in _parse_node_sets(text)}
+        back_z = {zmap[n] for n in node_sets[SET_NODE_BACK_FACE]}
+        load_z = {zmap[n] for n in node_sets[SET_NODE_LOADING_FACE]}
+        assert back_z == {0.0}
+        assert load_z == {1.5}  # 3 voxels * 0.5 mm pitch
+        # A 2x2 voxel face has a 3x3 node grid.
+        assert len(node_sets[SET_NODE_BACK_FACE]) == 9
+        assert len(node_sets[SET_NODE_LOADING_FACE]) == 9
+
+    def test_loading_segment_count_matches_top_layer(self):
+        vr = _FakeVoxelResult(np.ones((3, 2, 4), dtype=int), (1.0, 1.0, 1.0))
+        text = self._export_text(vr)
+        _sid, segs = _parse_segments(text)
+        # Top voxel layer is the full 3x2 XY footprint -> 6 quads.
+        assert len(segs) == 6
+        # Each segment is 4 nodes, all on the max-Z plane.
+        zmap = _node_z_map(text)
+        for seg in segs:
+            assert {zmap[n] for n in seg} == {4.0}  # 4 voxels * 1.0
+
+    def test_disabled_emits_no_sets(self):
+        vr = _FakeVoxelResult(np.ones((2, 2, 2), dtype=int), (0.5, 0.5, 0.5))
+        text = self._export_text(vr, emit_boundary_sets=False)
+        assert "*SET_NODE_LIST" not in text
+        assert "*SET_SEGMENT" not in text
+
+    def test_sets_precede_end(self):
+        vr = _FakeVoxelResult(np.ones((2, 2, 2), dtype=int), (0.5, 0.5, 0.5))
+        text = self._export_text(vr)
+        assert text.index("*SET_NODE_LIST_TITLE") < text.rindex("*END")
+        assert text.index("*SET_SEGMENT_TITLE") < text.rindex("*END")
+
+    @staticmethod
+    def _export_text(vr, **kwargs) -> str:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            path, _ = KFileExporter().export(vr, Path(td) / "m.k", **kwargs)
+            return path.read_text()

@@ -23,6 +23,15 @@ are emitted so the file is runnable as-is. Production solves should
 override the materials via the ``materials=`` parameter or by
 ``*INCLUDE`` of a companion keyword file.
 
+When ``emit_boundary_sets`` is on (the default) the mesh is
+**simulation-ready**: a ``*SET_NODE_LIST`` for each of the back (min-Z)
+and loading (max-Z) faces plus a ``*SET_SEGMENT`` for the loading-face
+quads are appended, with the fixed ID contract in
+:data:`SET_NODE_BACK_FACE` / :data:`SET_NODE_LOADING_FACE` /
+:data:`SET_SEGMENT_LOADING_FACE`. The loading axis is Z. The SHPB deck
+assembler (:mod:`dynamat.mechanical.shpb.sim`) references those IDs from
+its ``*BOUNDARY_*`` / ``*DATABASE_*`` cards.
+
 For multi-material ALE/Eulerian workflows, see the sibling
 :class:`AleKFileExporter` (MMALE, ``ELFORM=11``).
 
@@ -66,6 +75,21 @@ _DEFAULT_MATERIALS: tuple[tuple[float, float, float], ...] = (
 #: ``ValueError`` rather than silently truncating.
 _ID_LIMIT: int = 99_999_999
 
+# Boundary-set ID contract for the SHPB simulation deck. The loading
+# axis is Z (locked): the back face is the min-Z plane, the loading face
+# is the max-Z plane. These IDs are published so the deck assembler
+# (mechanical.shpb.sim) can reference the sets blind — they must match
+# the *BOUNDARY_* / *DATABASE_* cards it emits.
+#: ``*SET_NODE_LIST`` id for the back (min-Z) face — *BOUNDARY_SPC_SET*
+#: (fixed in Z) + *DATABASE_NODAL_FORCE_GROUP* (transmitted force).
+SET_NODE_BACK_FACE: int = 1
+#: ``*SET_NODE_LIST`` id for the loading (max-Z) face —
+#: *DATABASE_HISTORY_NODE_SET* (loading-face displacement).
+SET_NODE_LOADING_FACE: int = 2
+#: ``*SET_SEGMENT`` id for the loading (max-Z) face —
+#: *BOUNDARY_PRESCRIBED_MOTION_SET_SEGMENT* (incident-velocity BC).
+SET_SEGMENT_LOADING_FACE: int = 1
+
 
 class KFileExporter:
     """
@@ -104,6 +128,7 @@ class KFileExporter:
         path,
         phase_names: tuple[str, str] = ("Phase1", "Phase2"),
         materials: Sequence[tuple[float, float, float]] | None = None,
+        emit_boundary_sets: bool = True,
     ) -> tuple[Path, MeshStats]:
         """
         Write an LS-DYNA solid-element keyword file from a voxel grid.
@@ -123,6 +148,15 @@ class KFileExporter:
             aluminium placeholders in mm-tonne-s-MPa units. Must
             provide at least two entries; extras beyond two are
             ignored.
+        emit_boundary_sets : bool, optional
+            When ``True`` (default), append the SHPB boundary sets so the
+            mesh is simulation-ready: a ``*SET_NODE_LIST`` for the back
+            (min-Z) face (id :data:`SET_NODE_BACK_FACE`) and the loading
+            (max-Z) face (id :data:`SET_NODE_LOADING_FACE`), plus a
+            ``*SET_SEGMENT`` for the loading-face quads (id
+            :data:`SET_SEGMENT_LOADING_FACE`). The loading axis is Z. The
+            deck assembler references these IDs blind. Set ``False`` for a
+            bare mesh (e.g. when sets are supplied separately).
 
         Returns
         -------
@@ -297,6 +331,9 @@ class KFileExporter:
                 delimiter="", comments="",
             )
 
+            if emit_boundary_sets:
+                self._write_boundary_sets(f, conn, uz, node_ids)
+
             f.write("*END\n")
 
         # Mean element size = voxel pitch (cubic hex elements; one per
@@ -316,3 +353,81 @@ class KFileExporter:
             n_nodes, n_elems, max_nid, max_eid, path,
         )
         return path, stats
+
+    # ------------------------------------------------------------------
+    # Boundary sets (SHPB simulation faces — loading axis = Z)
+    # ------------------------------------------------------------------
+
+    def _write_boundary_sets(self, f, conn, uz, node_ids) -> None:
+        """Append the back-face / loading-face node + segment sets.
+
+        The loading axis is Z: the back face is the min-Z node plane
+        (SPC + force group), the loading face is the max-Z node plane
+        (history) and the max-Z element quads (prescribed-motion
+        segments). ``uz`` carries the integer grid-Z coordinate per
+        unique node, aligned with ``node_ids`` (node ``node_ids[i]`` has
+        grid-Z ``uz[i]``); ``conn`` is the 1-based hex connectivity
+        ``(n_elems, 8)`` in the standard offset order (corners 4..7 are
+        the +Z top face).
+        """
+        min_z, max_z = int(uz.min()), int(uz.max())
+        back_node_ids = node_ids[uz == min_z]
+        loading_node_ids = node_ids[uz == max_z]
+
+        # Loading-face segments: the +Z top quad (corners 4..7) of every
+        # element whose four top nodes all sit on the max-Z plane.
+        top_quads = conn[:, 4:8]
+        top_z = uz[top_quads - 1]
+        loading_segments = top_quads[np.all(top_z == max_z, axis=1)]
+
+        self._write_node_set(
+            f, SET_NODE_BACK_FACE, "BackSurface", back_node_ids,
+        )
+        self._write_node_set(
+            f, SET_NODE_LOADING_FACE, "LoadingSurface", loading_node_ids,
+        )
+        self._write_segment_set(
+            f, SET_SEGMENT_LOADING_FACE, "LoadingSurface", loading_segments,
+        )
+
+    @staticmethod
+    def _write_node_set(f, sid: int, title: str, node_ids) -> None:
+        """Write one ``*SET_NODE_LIST_TITLE`` card (8 I10 node IDs/line)."""
+        f.write("*SET_NODE_LIST_TITLE\n")
+        f.write(f"{title}\n")
+        f.write(
+            "$#     sid       da1       da2       da3       da4    "
+            "solver       its         -\n"
+        )
+        f.write(
+            f"{sid:10d}       0.0       0.0       0.0       0.0MECH"
+            "               1          \n"
+        )
+        f.write(
+            "$#    nid1      nid2      nid3      nid4      nid5      "
+            "nid6      nid7      nid8\n"
+        )
+        for i in range(0, len(node_ids), 8):
+            row = node_ids[i:i + 8]
+            f.write("".join(f"{int(n):10d}" for n in row) + "\n")
+
+    @staticmethod
+    def _write_segment_set(f, sid: int, title: str, segments) -> None:
+        """Write one ``*SET_SEGMENT_TITLE`` card (4 I10 nodes + 4 F10.1/line)."""
+        f.write("*SET_SEGMENT_TITLE\n")
+        f.write(f"{title}\n")
+        f.write(
+            "$#     sid       da1       da2       da3       da4    "
+            "solver       its         -\n"
+        )
+        f.write(
+            f"{sid:10d}       0.0       0.0       0.0       0.0MECH"
+            "               0          \n"
+        )
+        f.write(
+            "$#      n1        n2        n3        n4        a1        "
+            "a2        a3        a4\n"
+        )
+        for seg in segments:
+            nodes = "".join(f"{int(n):10d}" for n in seg)
+            f.write(nodes + "       0.0       0.0       0.0       0.0\n")
