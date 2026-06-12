@@ -41,6 +41,14 @@ test = [
     "pytest-qt>=4.0.0",
     "pytest-cov>=4.0.0",
 ]
+# LS-DYNA simulation: deck assembly (ansys.dyna.core) + binout
+# post-processing (ansys.dpf.core). Workstation-only — required to build
+# and run SHPB simulation decks (the FEA Batch Runner); the rest of the
+# platform imports without these.
+sim = [
+    "ansys-dyna-core>=0.8.0",
+    "ansys-dpf-core>=0.10.0",
+]
 
 [project.urls]
 "Homepage" = "https://github.com/utep-research/DynaMat-Platform"

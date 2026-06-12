@@ -1,0 +1,75 @@
+"""Tests for the incident-velocity IC reader.
+
+Pure pandas — reads ``time_windowed`` + ``input_face_velocity`` from a
+processed SHPB parquet, dropping NaN-padded rows. No ansys dependency.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from dynamat.mechanical.shpb.sim.ic import read_incident_velocity
+
+
+def _write_parquet(path: Path, time, velocity, extra_cols=None) -> Path:
+    import pandas as pd
+    data = {"time_windowed": time, "input_face_velocity": velocity}
+    if extra_cols:
+        data.update(extra_cols)
+    pd.DataFrame(data).to_parquet(path)
+    return path
+
+
+class TestReadIncidentVelocity:
+
+    def test_reads_columns(self, tmp_path):
+        p = _write_parquet(
+            tmp_path / "t.parquet",
+            time=[0.0, 1.0, 2.0], velocity=[0.0, 10.0, 20.0],
+        )
+        ic = read_incident_velocity(p)
+        assert np.allclose(ic.time, [0.0, 1.0, 2.0])
+        assert np.allclose(ic.velocity, [0.0, 10.0, 20.0])
+        assert ic.source == p
+        assert len(ic) == 3
+
+    def test_drops_nan_rows(self, tmp_path):
+        p = _write_parquet(
+            tmp_path / "t.parquet",
+            time=[0.0, 1.0, np.nan, 3.0],
+            velocity=[0.0, 10.0, 15.0, np.nan],
+        )
+        ic = read_incident_velocity(p)
+        # Rows 2 and 3 each have a NaN -> dropped; rows 0,1 survive.
+        assert np.allclose(ic.time, [0.0, 1.0])
+        assert np.allclose(ic.velocity, [0.0, 10.0])
+
+    def test_missing_file_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            read_incident_velocity(tmp_path / "nope.parquet")
+
+    def test_missing_column_raises(self, tmp_path):
+        import pandas as pd
+        p = tmp_path / "t.parquet"
+        pd.DataFrame({"time_windowed": [0.0, 1.0]}).to_parquet(p)
+        with pytest.raises(KeyError, match="input_face_velocity"):
+            read_incident_velocity(p)
+
+    def test_all_nan_raises(self, tmp_path):
+        p = _write_parquet(
+            tmp_path / "t.parquet",
+            time=[np.nan, np.nan], velocity=[np.nan, np.nan],
+        )
+        with pytest.raises(ValueError, match="no finite"):
+            read_incident_velocity(p)
+
+    def test_ignores_other_columns(self, tmp_path):
+        p = _write_parquet(
+            tmp_path / "t.parquet",
+            time=[0.0, 1.0], velocity=[1.0, 2.0],
+            extra_cols={"true_stress_1w": [100.0, 200.0]},
+        )
+        ic = read_incident_velocity(p)
+        assert len(ic) == 2

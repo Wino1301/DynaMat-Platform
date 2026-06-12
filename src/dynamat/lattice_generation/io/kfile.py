@@ -129,6 +129,7 @@ class KFileExporter:
         phase_names: tuple[str, str] = ("Phase1", "Phase2"),
         materials: Sequence[tuple[float, float, float]] | None = None,
         emit_boundary_sets: bool = True,
+        emit_materials: bool = True,
     ) -> tuple[Path, MeshStats]:
         """
         Write an LS-DYNA solid-element keyword file from a voxel grid.
@@ -157,6 +158,14 @@ class KFileExporter:
             :data:`SET_SEGMENT_LOADING_FACE`). The loading axis is Z. The
             deck assembler references these IDs blind. Set ``False`` for a
             bare mesh (e.g. when sets are supplied separately).
+        emit_materials : bool, optional
+            When ``True`` (default) emit placeholder ``*MAT_ELASTIC`` cards
+            so the file runs standalone. Set ``False`` for the SHPB-sim
+            flow, where the deck assembler ``*INCLUDE``s this mesh and
+            supplies the real (calibrated) material per ``mid`` — a
+            duplicate ``mid`` in both files would error in LS-DYNA. The
+            ``*PART`` / ``*SECTION_SOLID`` cards (which reference the mids)
+            are always written.
 
         Returns
         -------
@@ -294,11 +303,15 @@ class KFileExporter:
             for secid in (1, 2):
                 f.write(f"{secid:8d}{1:8d}\n")
 
-            # Materials — mid, ro, e, pr (placeholder values)
-            f.write("*MAT_ELASTIC\n")
-            f.write("$#     mid              ro               e              pr\n")
-            for mid, (ro, e, pr) in enumerate(materials[:2], start=1):
-                f.write(f"{mid:8d}{ro:16.4e}{e:16.4e}{pr:16.4f}\n")
+            # Materials — mid, ro, e, pr (placeholder values). Omitted for
+            # the SHPB-sim flow, where the deck assembler supplies the real
+            # (calibrated) material card for each mid — a duplicate mid in
+            # both the *INCLUDE'd mesh and the deck would error in LS-DYNA.
+            if emit_materials:
+                f.write("*MAT_ELASTIC\n")
+                f.write("$#     mid              ro               e              pr\n")
+                for mid, (ro, e, pr) in enumerate(materials[:2], start=1):
+                    f.write(f"{mid:8d}{ro:16.4e}{e:16.4e}{pr:16.4f}\n")
 
             # Nodes — 56 chars/line.  np.savetxt vectorises the row
             # formatting at C speed; the %8d / %16.6f mix is fed as a

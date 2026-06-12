@@ -1,0 +1,52 @@
+"""
+SHPB LS-DYNA simulation deck assembly + initial conditions.
+
+Builds a full LS-DYNA SHPB simulation deck programmatically (no template
+include) from a material-free mesh, calibrated material card(s), and the
+incident-velocity initial condition read from a specimen's processed
+parquet. ``ansys.dyna.core`` is required only for the deck *assembly*
+(:func:`build_deck` / :func:`export_deck`) and is imported lazily there,
+so the config / IC / material-spec surfaces import without it.
+
+Public API
+----------
+- :class:`SimDeckConfig` — run-invariant deck settings (mm-ms-kg).
+- :class:`IncidentVelocity`, :func:`read_incident_velocity` — the IC.
+- :class:`MaterialCardSpec`, :func:`build_material_card`,
+  :func:`register_material_builder`, :func:`to_deck_units` — modular
+  material cards.
+- :func:`build_deck`, :func:`export_deck` — deck assembly (needs ansys).
+"""
+from __future__ import annotations
+
+from .deck_config import SimDeckConfig
+from .ic import IncidentVelocity, read_incident_velocity
+from .material_cards import (
+    MaterialCardSpec,
+    available_models,
+    build_material_card,
+    register_material_builder,
+    to_deck_units,
+)
+
+__all__ = [
+    "SimDeckConfig",
+    "IncidentVelocity",
+    "read_incident_velocity",
+    "MaterialCardSpec",
+    "available_models",
+    "build_material_card",
+    "register_material_builder",
+    "to_deck_units",
+    "build_deck",
+    "export_deck",
+]
+
+
+def __getattr__(name: str):
+    # Lazy re-export of the ansys-dependent deck builders so importing the
+    # package never pulls ansys.dyna.core unless the deck is assembled.
+    if name in ("build_deck", "export_deck"):
+        from . import deck_builder
+        return getattr(deck_builder, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
