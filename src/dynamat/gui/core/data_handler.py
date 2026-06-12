@@ -428,6 +428,13 @@ class FormDataHandler:
             if self._is_quantity_value_widget(widget):
                 return self._extract_quantity_value_widget_value(widget)
 
+            if self._is_bounds_widget(widget):
+                # Must precede the compound-widget fallback below: a bounds
+                # widget has a layout, so the fallback would recurse into
+                # its first sub-widget (the lower spinbox) and silently
+                # drop the upper bound.
+                return widget.getData()
+
             if self._is_specimen_id_widget(widget):
                 return widget.getData()
 
@@ -471,6 +478,12 @@ class FormDataHandler:
 
             if self._is_quantity_value_widget(widget):
                 return self._set_quantity_value_widget_value(widget, value)
+
+            if self._is_bounds_widget(widget):
+                if isinstance(value, dict):
+                    widget.setData(value)
+                    return True
+                return False
 
             if self._is_specimen_id_widget(widget):
                 widget.set_specimen_id(str(value))
@@ -897,6 +910,10 @@ class FormDataHandler:
                 widget.clear()
                 return True
 
+            if self._is_bounds_widget(widget):
+                widget.clear()
+                return True
+
             if self._is_specimen_id_widget(widget):
                 widget.clear()
                 return True
@@ -957,6 +974,22 @@ class FormDataHandler:
         """
         from ..widgets.base.quantity_value_widget import QuantityValueWidget
         return isinstance(widget, QuantityValueWidget)
+
+    def _is_bounds_widget(self, widget: QWidget) -> bool:
+        """
+        Return True when *widget* is a :class:`BoundsQuantityValueWidget`.
+
+        A bounds widget is deliberately not a :class:`QuantityValueWidget`
+        subclass, so it needs its own probe — routed to ``getData`` /
+        ``setData`` / ``clear`` (the lower/upper corridor dict) rather than
+        the single-value QV path or the compound-widget fallback that would
+        read only the lower spinbox.  Deferred import for the same
+        circular-import reason as :meth:`_is_quantity_value_widget`.
+        """
+        from ..widgets.base.bounds_quantity_value_widget import (
+            BoundsQuantityValueWidget,
+        )
+        return isinstance(widget, BoundsQuantityValueWidget)
 
     def _is_specimen_id_widget(self, widget: QWidget) -> bool:
         """

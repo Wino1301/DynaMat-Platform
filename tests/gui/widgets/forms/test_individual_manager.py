@@ -500,6 +500,137 @@ class TestUriStrategyPulseShaper:
 
 
 # ============================================================================
+# _generate_individual_uri — strategy 2: JCParameterBounds
+# ============================================================================
+
+class TestUriStrategyJCBounds:
+    """Compose URI from the bounds identity, keyed on the material's URI
+    local-name (NOT hasMaterialCode).
+
+    Level 2 (``hasTargetMaterial`` set) → ``dyn:{TargetLocalName}_JCBounds``;
+    Level 1 (``hasMaterialClass`` only) → ``dyn:{ClassLocalName}JCBounds``.
+    The local-name keying is deliberate: ``Al6061_T6``'s material code is
+    ``AL6061T6`` but the shipped card is ``dyn:Al6061_T6_JCBounds``, so the
+    local name reproduces all three Level-2 fixtures exactly while code
+    would not.  Class is in ``NO_CLASS_PREFIX_CLASSES`` so no class prefix.
+    """
+
+    def test_level2_a356(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "JCParameterBounds",
+            {_DYN + "hasTargetMaterial": _DYN + "A356"},
+        )
+        assert out == "dyn:A356_JCBounds"
+
+    def test_level2_al6061_uses_local_name_not_code(self, widget):
+        # hasMaterialCode for Al6061_T6 is "AL6061T6"; the URI must use
+        # the local name so it matches the shipped dyn:Al6061_T6_JCBounds.
+        out = widget._generate_individual_uri(
+            _DYN + "JCParameterBounds",
+            {_DYN + "hasTargetMaterial": _DYN + "Al6061_T6"},
+        )
+        assert out == "dyn:Al6061_T6_JCBounds"
+
+    def test_target_wins_over_material_class(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "JCParameterBounds",
+            {
+                _DYN + "hasTargetMaterial": _DYN + "SS316",
+                _DYN + "hasMaterialClass": _DYN + "SteelAlloy",
+            },
+        )
+        assert out == "dyn:SS316_JCBounds"
+
+    def test_level1_material_class_only(self, widget):
+        out = widget._generate_individual_uri(
+            _DYN + "JCParameterBounds",
+            {_DYN + "hasMaterialClass": _DYN + "Metal"},
+        )
+        assert out == "dyn:MetalJCBounds"
+
+    def test_prefixed_key_composes(self, widget):
+        # Object-combo values are always full URIs; only the form-data
+        # *key* varies between prefixed and full forms (handled by _kv).
+        out = widget._generate_individual_uri(
+            _DYN + "JCParameterBounds",
+            {"dyn:hasTargetMaterial": _DYN + "A356"},
+        )
+        assert out == "dyn:A356_JCBounds"
+
+    def test_no_identity_falls_through(self, widget):
+        # Neither identity field set → cannot compose; must not crash and
+        # must not produce a *_JCBounds composed URI.
+        out = widget._generate_individual_uri(
+            _DYN + "JCParameterBounds",
+            {_DYN + "hasYieldStrength": {"lower_bound": 100.0, "upper_bound": 500.0}},
+        )
+        assert "_JCBounds" not in out
+
+
+# ============================================================================
+# _conflicting_bounds_card — one Level-2 bounds set per material
+# ============================================================================
+
+class TestDuplicateBoundsGuard:
+    """Block a second JCParameterBounds card for an already-targeted material.
+
+    Reads the session ontology graph for existing ``dyn:hasTargetMaterial``
+    links, so these tests rely on the migrated Level-2 cards (A356, SS316,
+    Al6061-T6) being present in the loaded user catalog.
+    """
+
+    def _set(self, widget, *, edit_uri):
+        widget.current_class_uri = _DYN + "JCParameterBounds"
+        widget.current_individual_uri = edit_uri  # None == new save
+        widget.is_edit_mode = edit_uri is not None
+
+    def test_new_save_for_existing_target_blocks(self, widget):
+        # A new card for A356 must be caught even though its derived URI
+        # equals the existing card's URI (would otherwise overwrite it).
+        self._set(widget, edit_uri=None)
+        conflict = widget._conflicting_bounds_card(
+            {_DYN + "hasTargetMaterial": _DYN + "A356"}
+        )
+        assert conflict == _DYN + "A356_JCBounds"
+
+    def test_new_save_for_unclaimed_target_allowed(self, widget):
+        self._set(widget, edit_uri=None)
+        conflict = widget._conflicting_bounds_card(
+            {_DYN + "hasTargetMaterial": _DYN + "Ti6Al4V"}
+        )
+        assert conflict is None
+
+    def test_editing_own_card_allowed(self, widget):
+        # Re-saving the loaded A356 card keeps its own target — not a conflict.
+        self._set(widget, edit_uri="dyn:A356_JCBounds")
+        conflict = widget._conflicting_bounds_card(
+            {_DYN + "hasTargetMaterial": _DYN + "A356"}
+        )
+        assert conflict is None
+
+    def test_retarget_to_claimed_material_blocks(self, widget):
+        # Editing A356's card but pointing it at SS316 (owned by another
+        # card) must block.
+        self._set(widget, edit_uri="dyn:A356_JCBounds")
+        conflict = widget._conflicting_bounds_card(
+            {_DYN + "hasTargetMaterial": _DYN + "SS316"}
+        )
+        assert conflict == _DYN + "SS316_JCBounds"
+
+    def test_no_target_returns_none(self, widget):
+        # A card with no target (e.g. a Level-1 fallback) is never flagged.
+        self._set(widget, edit_uri=None)
+        assert widget._conflicting_bounds_card({}) is None
+
+    def test_non_bounds_class_returns_none(self, widget):
+        widget.current_class_uri = _DYN + "Material"
+        widget.current_individual_uri = None
+        assert widget._conflicting_bounds_card(
+            {_DYN + "hasTargetMaterial": _DYN + "A356"}
+        ) is None
+
+
+# ============================================================================
 # _generate_individual_uri — strategy 2: Bar (Incident / Striker / Transmission)
 # ============================================================================
 

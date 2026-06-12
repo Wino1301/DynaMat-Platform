@@ -277,8 +277,9 @@ class IndividualWriter:
                 raw[pred_str].append(str(obj))
             elif isinstance(obj, BNode) and (obj, RDF.type, _QUDT.QuantityValue) in graph:
                 raw[pred_str].append(self._extract_quantity_value(graph, obj))
-            # Other BNode shapes (bounds, etc.) not yet emitted by
-            # catalog writers; revisit when materials land.
+            elif isinstance(obj, BNode) and (obj, _QUDT.lowerBound, None) in graph:
+                raw[pred_str].append(self._extract_bounds(graph, obj))
+            # Other BNode shapes not yet emitted by catalog writers.
 
         return {
             pred: values[0] if len(values) == 1 else values
@@ -333,6 +334,38 @@ class IndividualWriter:
                 result['created'] = obj.toPython()
             else:
                 result['created'] = str(obj)
+            break
+        return result
+
+    @staticmethod
+    def _extract_bounds(graph: Graph, bnode: BNode) -> dict[str, Any]:
+        """Return a bounds dict from a ``qudt:lowerBound``/``upperBound`` BNode.
+
+        Inverse of :func:`rdf_core.create_bounds_quantity_value`.  The keys
+        (``lower_bound``, ``upper_bound``, optional ``unit`` /
+        ``quantity_kind``) are exactly what the writer's
+        :func:`rdf_core.add_value_to_graph` ``is_bounds_dict`` branch
+        consumes, so a :class:`dyn:JCParameterBounds` card round-trips
+        load → edit → save without reshaping.  Tagged ``'pattern': 'bounds'``
+        for widget-dispatch parity with the ``'quantity_value'`` pattern.
+        Unit / quantity-kind are absent for dimensionless corridors
+        (``hasHardeningExponent`` and the C / m coefficients).
+        """
+        result: dict[str, Any] = {'pattern': 'bounds'}
+        for obj in graph.objects(bnode, _QUDT.lowerBound):
+            if isinstance(obj, Literal):
+                result['lower_bound'] = float(obj.toPython())
+            break
+        for obj in graph.objects(bnode, _QUDT.upperBound):
+            if isinstance(obj, Literal):
+                result['upper_bound'] = float(obj.toPython())
+            break
+        for obj in graph.objects(bnode, _QUDT.unit):
+            result['unit'] = str(obj)
+            result['reference_unit'] = str(obj)
+            break
+        for obj in graph.objects(bnode, _QUDT.hasQuantityKind):
+            result['quantity_kind'] = str(obj)
             break
         return result
 

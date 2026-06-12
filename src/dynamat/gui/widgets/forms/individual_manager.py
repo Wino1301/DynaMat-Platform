@@ -120,7 +120,7 @@ RDF_METADATA_LANGUAGES: list[tuple[str, str | None]] = [
 # When the form's selector points at one of these classes, Strategy 0/1/3/4/5
 # in :meth:`IndividualManagerWidget._generate_individual_uri` drop the
 # "{ClassName}_" prefix.
-NO_CLASS_PREFIX_CLASSES = {"Material", "SpecimenBatchID"}
+NO_CLASS_PREFIX_CLASSES = {"Material", "SpecimenBatchID", "JCParameterBounds"}
 
 # Class names exempt from the active-user-required check at save time.
 # These are bootstrap classes that may need to be authored before any
@@ -1058,6 +1058,60 @@ class IndividualManagerWidget(QWidget):
             )
             return None
 
+    def _conflicting_bounds_card(self, form_data: Dict[str, Any]) -> str | None:
+        """Return an existing JCParameterBounds card targeting the same material.
+
+        Enforces one Level-2 (target-material) bounds set per material:
+        the JC optimisation corridor is a single curated artefact per
+        material, so a second card for the same ``dyn:hasTargetMaterial``
+        is rejected at save time.  The Level-1 class fallback
+        (``dyn:MetalJCBounds``, keyed on ``dyn:hasMaterialClass`` with no
+        target) is the deliberate exception and is never flagged.
+
+        Excludes only the card actually being edited
+        (:attr:`current_individual_uri`, which is ``None`` on a new save).
+        That distinction matters because the derived URI for a target is
+        deterministic (``dyn:A356_JCBounds`` for A356): a *new* card for a
+        material that already has one must be caught here rather than
+        silently overwriting the existing card at the same URI, while
+        re-saving the loaded card is allowed.
+
+        Parameters
+        ----------
+        form_data : dict
+            Extracted form data; read for ``dyn:hasTargetMaterial``.
+
+        Returns
+        -------
+        str or None
+            Full URI of the conflicting card, or ``None`` when the class
+            is not ``JCParameterBounds``, no target is set, or the target
+            is unclaimed by any other card.
+        """
+        if self._get_class_name(self.current_class_uri) != "JCParameterBounds":
+            return None
+
+        DYN = "https://dynamat.utep.edu/ontology#"
+        target = form_data.get(
+            "dyn:hasTargetMaterial", form_data.get(f"{DYN}hasTargetMaterial")
+        )
+        if not target:
+            return None
+
+        ns = self.ontology_manager.namespace_manager
+        target_ref = rdf_core.resolve_uri(str(target), ns)
+        self_ref = (
+            rdf_core.resolve_uri(str(self.current_individual_uri), ns)
+            if self.current_individual_uri
+            else None
+        )
+        pred = URIRef(f"{DYN}hasTargetMaterial")
+
+        for subj in self.ontology_manager.graph.subjects(pred, target_ref):
+            if subj != self_ref:
+                return str(subj)
+        return None
+
     def new_individual(self):
         """Clear form for new individual"""
         if not self.current_form_widget:
@@ -1263,6 +1317,31 @@ class IndividualManagerWidget(QWidget):
                 individual_uri = self.current_individual_uri
             else:
                 individual_uri = self._generate_individual_uri(self.current_class_uri, data)
+
+            # One Level-2 bounds set per material: block a save that would
+            # create a second JCParameterBounds card for a target material
+            # that already has one.  The optimisation corridor is a single
+            # curated artefact per material; a duplicate would shadow it
+            # (and, since the URI derives from the target, silently
+            # overwrite it).  The Level-1 class fallback (dyn:MetalJCBounds)
+            # is the deliberate exception and is never flagged.
+            conflict = self._conflicting_bounds_card(data)
+            if conflict:
+                ns_mgr = self.ontology_manager.namespace_manager
+                conflict_local = ns_mgr.extract_local_name(conflict)
+                target_local = ns_mgr.extract_local_name(
+                    str(data.get("dyn:hasTargetMaterial")
+                        or data.get(f"{self.ontology_manager.DYN}hasTargetMaterial"))
+                )
+                QMessageBox.warning(
+                    self, "Bounds Already Exist",
+                    f"A JC parameter bounds set already exists for "
+                    f"{target_local} ({conflict_local}).\n\n"
+                    "Keep one corridor per material — load and edit the "
+                    "existing entry instead of creating a second."
+                )
+                self.status_label.setText("Duplicate bounds target")
+                return
 
             # Determine output path — routes to the restricted
             # (local-only) individuals tree when the form carries a
@@ -1691,6 +1770,42 @@ class IndividualManagerWidget(QWidget):
                             f"dyn:PhaseDescription_"
                             f"{p1_code}_{p1_pct}_{p2_code}_{p2_pct}"
                         )
+
+        elif class_name == "JCParameterBounds":
+            # Compose URI from the bounds identity, matching the existing
+            # fixture convention exactly:
+            #   Level 2 (hasTargetMaterial set) -> dyn:{TargetLocalName}_JCBounds
+            #       (dyn:A356_JCBounds, dyn:SS316_JCBounds, dyn:Al6061_T6_JCBounds)
+            #   Level 1 (hasMaterialClass only)  -> dyn:{ClassLocalName}JCBounds
+            #       (dyn:MetalJCBounds)
+            # NOTE: keyed on the material's URI *local-name*, NOT
+            # hasMaterialCode — Al6061_T6's code is "AL6061T6" but the
+            # shipped card is dyn:Al6061_T6_JCBounds; the local name
+            # reproduces all three existing Level-2 URIs.  Class is in
+            # NO_CLASS_PREFIX_CLASSES so the prefix is empty.  Falls
+            # through to the label strategies when neither identity field
+            # is set.
+            DYN = "https://dynamat.utep.edu/ontology#"
+
+            def _kv(local: str):
+                return form_data.get(
+                    f"dyn:{local}", form_data.get(f"{DYN}{local}")
+                )
+
+            def _local_name(uri: str) -> str:
+                return str(uri).split("#")[-1].split("/")[-1]
+
+            target = _kv("hasTargetMaterial")
+            mat_class = _kv("hasMaterialClass")
+
+            if target:
+                seg = _local_name(target)
+                if seg:
+                    return f"dyn:{seg}_JCBounds"
+            if mat_class:
+                seg = _local_name(mat_class)
+                if seg:
+                    return f"dyn:{seg}JCBounds"
 
         # Strategy 0: rdfs:label from the hardcoded RDF Metadata band.
         # Runs AFTER class-specific composition so Strategy 2 wins when

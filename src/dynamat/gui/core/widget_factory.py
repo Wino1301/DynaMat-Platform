@@ -692,6 +692,32 @@ class WidgetFactory:
             compatible_units = prop.compatible_units or []
             default_unit = prop.default_unit
 
+            # Bounds corridors (lower/upper) take priority over both the
+            # plain and provenanced point-value widgets, and over the
+            # no-units fallback below: a dimensionless corridor still needs
+            # two spinboxes, not a single double spinbox.  is_bounds is set
+            # per class from the SHACL shape (see PropertyMetadata.is_bounds)
+            # so the same property renders as a point value on dyn:Material
+            # but a corridor on dyn:JCParameterBounds.
+            if prop.is_bounds:
+                from ..widgets.base.bounds_quantity_value_widget import (
+                    BoundsQuantityValueWidget,
+                )
+
+                widget = BoundsQuantityValueWidget(
+                    default_unit=default_unit,
+                    available_units=compatible_units,
+                    property_uri=prop.uri,
+                    quantity_kind=prop.quantity_kind,
+                )
+                if prop.description:
+                    widget.setToolTip(prop.description)
+                if prop.min_value is not None:
+                    widget.setMinimum(prop.min_value)
+                if prop.max_value is not None:
+                    widget.setMaximum(prop.max_value)
+                return widget
+
             if not compatible_units:
                 logger.warning(f"No compatible units for {prop.name}, falling back to double spinbox")
                 return self._create_double_spinbox_widget(prop)

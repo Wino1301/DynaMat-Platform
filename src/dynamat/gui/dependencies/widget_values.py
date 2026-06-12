@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..widgets.base.bounds_quantity_value_widget import BoundsQuantityValueWidget
 from ..widgets.base.quantity_value_widget import QuantityValueWidget
 from ..widgets.base.specimen_id_widget import SpecimenIDWidget
 
@@ -101,6 +102,8 @@ def extract_widget_value(widget: QWidget) -> Any:
         return widget.text()
     if isinstance(widget, (QSpinBox, QDoubleSpinBox)):
         return widget.value()
+    if isinstance(widget, BoundsQuantityValueWidget):
+        return widget.getData()
     if isinstance(widget, QuantityValueWidget):
         return widget.getValue()
     if isinstance(widget, SpecimenIDWidget):
@@ -177,6 +180,10 @@ def set_widget_value(widget: QWidget, value: Any, *, logger: logging.Logger) -> 
         return
     if isinstance(widget, QDoubleSpinBox):
         widget.setValue(float(value))
+        return
+    if isinstance(widget, BoundsQuantityValueWidget):
+        if isinstance(value, dict):
+            widget.setData(value)
         return
     if isinstance(widget, QuantityValueWidget):
         if isinstance(value, dict):
@@ -271,6 +278,8 @@ def reset_widget_to_default(widget: QWidget) -> None:
         widget.setValue(0)
     elif isinstance(widget, QDoubleSpinBox):
         widget.setValue(0.0)
+    elif isinstance(widget, BoundsQuantityValueWidget):
+        widget.clear()
     elif isinstance(widget, QuantityValueWidget):
         widget.setValue(0.0)
     elif isinstance(widget, SpecimenIDWidget):
@@ -348,6 +357,10 @@ def connect_trigger_signal(widget: QWidget, callback: Callable[[], None]) -> boo
         widget.currentTextChanged.connect(lambda *_: callback())
     elif isinstance(widget, (QDoubleSpinBox, QSpinBox)):
         widget.valueChanged.connect(lambda *_: callback())
+    elif isinstance(widget, BoundsQuantityValueWidget):
+        widget.lowerBoundChanged.connect(lambda *_: callback())
+        widget.upperBoundChanged.connect(lambda *_: callback())
+        widget.unitChanged.connect(lambda *_: callback())
     elif isinstance(widget, QuantityValueWidget):
         widget.valueChanged.connect(lambda *_: callback())
         widget.uncertaintyChanged.connect(lambda *_: callback())
