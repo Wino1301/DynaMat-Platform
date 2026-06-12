@@ -745,13 +745,15 @@ class CalibrationExperimentLoader:
 
     def _query_material_code(self, material_full: str) -> Optional[str]:
         """Return ``dyn:hasMaterialCode`` literal for the material, or ``None``."""
+        bindings: dict = {}
+        material_ref = bind_uri(bindings, material_full)
         query = f"""
         PREFIX dyn: <https://dynamat.utep.edu/ontology#>
         SELECT ?code WHERE {{
-            <{material_full}> dyn:hasMaterialCode ?code .
+            {material_ref} dyn:hasMaterialCode ?code .
         }} LIMIT 1
         """
-        for row in self.sparql.execute_query(query):
+        for row in self.sparql.execute_query(query, bindings=finalize(bindings)):
             return str(row["code"])
         return None
 
