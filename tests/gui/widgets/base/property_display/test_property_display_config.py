@@ -156,35 +156,35 @@ class TestGetNormalizedProperties:
 class TestFromOntology:
 
     def test_builds_config_for_real_class(self, ontology_manager):
-        # CompositePhaseDescription is one of the classes that ships with
-        # gui:hasDisplayName annotations.
+        # PhaseDescription (renamed from CompositePhaseDescription 2026-05-22)
+        # is one of the classes that ships with gui:hasDisplayName annotations.
         cfg = PropertyDisplayConfig.from_ontology(
-            "dyn:CompositePhaseDescription", ontology_manager,
+            "dyn:PhaseDescription", ontology_manager,
         )
         assert isinstance(cfg, PropertyDisplayConfig)
 
     def test_default_title_is_title_cased_with_properties_suffix(self, ontology_manager):
         cfg = PropertyDisplayConfig.from_ontology(
-            "dyn:CompositePhaseDescription", ontology_manager,
+            "dyn:PhaseDescription", ontology_manager,
         )
-        # CompositePhaseDescription -> "Composite Phase Description Properties"
-        assert cfg.title == "Composite Phase Description Properties"
+        # PhaseDescription -> "Phase Description Properties"
+        assert cfg.title == "Phase Description Properties"
 
     def test_explicit_title_overrides_auto_generated(self, ontology_manager):
         cfg = PropertyDisplayConfig.from_ontology(
-            "dyn:CompositePhaseDescription", ontology_manager, title="Custom",
+            "dyn:PhaseDescription", ontology_manager, title="Custom",
         )
         assert cfg.title == "Custom"
 
     def test_properties_list_non_empty(self, ontology_manager):
         cfg = PropertyDisplayConfig.from_ontology(
-            "dyn:CompositePhaseDescription", ontology_manager,
+            "dyn:PhaseDescription", ontology_manager,
         )
         assert len(cfg.properties) > 0
 
     def test_labels_populated_for_annotated_properties(self, ontology_manager):
         cfg = PropertyDisplayConfig.from_ontology(
-            "dyn:CompositePhaseDescription", ontology_manager,
+            "dyn:PhaseDescription", ontology_manager,
         )
         # Every label value is a non-empty string
         for uri, label in cfg.property_labels.items():
@@ -192,13 +192,13 @@ class TestFromOntology:
             assert label != ""
 
     def test_full_uri_input_form_also_works(self, ontology_manager):
-        full_uri = "https://dynamat.utep.edu/ontology#CompositePhaseDescription"
+        full_uri = "https://dynamat.utep.edu/ontology#PhaseDescription"
         cfg = PropertyDisplayConfig.from_ontology(full_uri, ontology_manager)
         assert cfg.properties  # populated
 
     def test_kwargs_forwarded_to_dataclass(self, ontology_manager):
         cfg = PropertyDisplayConfig.from_ontology(
-            "dyn:CompositePhaseDescription",
+            "dyn:PhaseDescription",
             ontology_manager,
             follow_links={"dyn:hasMaterial": ["dyn:hasElasticModulus"]},
             show_empty=True,

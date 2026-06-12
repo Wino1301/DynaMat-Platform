@@ -193,8 +193,11 @@ class TestCreateQuantityValue:
             g, {'value': 5.0, 'unit': 'unit:M',
                 'source': 'manual', 'activity': 'dyn:TestActivity'})
         prov = rdf_core._FALLBACK_NS['prov']
-        dce = rdf_core._FALLBACK_NS['dce']
-        assert (bnode, dce.source, Literal("manual", datatype=XSD.string)) in g
+        # Provenance source is written under DC Terms (http://purl.org/dc/terms/),
+        # matching the platform `dc` binding — not DC Elements 1.1 (`dce`).
+        # See the namespace note in rdf_core.create_quantity_value.
+        dc = rdf_core._FALLBACK_NS['dc']
+        assert (bnode, dc.source, Literal("manual", datatype=XSD.string)) in g
         assert (bnode, prov.wasGeneratedBy,
                 URIRef(DYN["TestActivity"])) in g
 
