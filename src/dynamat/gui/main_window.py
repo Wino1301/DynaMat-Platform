@@ -40,6 +40,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QLabel,
     QMainWindow,
+    QSizePolicy,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -318,9 +319,12 @@ class MainWindow(QMainWindow):
 
         self.content_title = QLabel("Specimen Management")
         title_font = QFont()
-        title_font.setPointSize(14)
+        title_font.setPointSize(12)
         title_font.setBold(True)
         self.content_title.setFont(title_font)
+        self.content_title.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
+        )
         self.content_layout.addWidget(self.content_title)
 
         self.content_widget = QWidget()
