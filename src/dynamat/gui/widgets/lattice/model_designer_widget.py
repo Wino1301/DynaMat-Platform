@@ -113,7 +113,7 @@ class ModelDesignerWidget(QWidget):
             parent=self,
         )
         self.batch_widget.run_completed.connect(self.run_completed)
-        self.tabs.addTab(self.batch_widget, "Batch Manufacturing")
+        self.tabs.addTab(self.batch_widget, "Batch Model Designer")
 
         # Tab 2 — Specimen FEA Model: two-step picker → config flow.
         self.specimen_fea_widget = SpecimenFEAModelWidget(
@@ -121,7 +121,7 @@ class ModelDesignerWidget(QWidget):
             main_window=self.main_window,
             parent=self,
         )
-        self.tabs.addTab(self.specimen_fea_widget, "Specimen FEA Model")
+        self.tabs.addTab(self.specimen_fea_widget, "Specimen Model Designer")
 
         layout.addWidget(self.tabs, stretch=1)
 

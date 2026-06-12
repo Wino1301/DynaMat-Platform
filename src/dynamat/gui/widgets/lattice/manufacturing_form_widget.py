@@ -67,6 +67,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QFont
 from PyQt6.QtWidgets import (
     QComboBox,
+    QDialog,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -106,13 +107,18 @@ except ImportError:
     _PHASE_LABELS = ()
 
 from ....config import config as app_config
-from ....lattice_generation import ExportConfig, LatticeConfig
-from ....lattice_generation.monolithic import MonolithicConfig
+from ....lattice_generation import ExportConfig, LatticeConfig, PorosityConfig
+from ....lattice_generation.monolithic import MonolithicConfig, MonolithicPorosityConfig
 from ....ontology import OntologyManager
 from ....ontology.core.namespace_manager import NamespaceManager
 from ....ontology.query import InstanceQueryBuilder
 from ...builders import OntologyFormBuilder
-from ...parsers import GenerationResult, ManufacturingModelWriter, rdf_core
+from ...parsers import (
+    FEAModelWriter,
+    GenerationResult,
+    ManufacturingModelWriter,
+    rdf_core,
+)
 from ...parsers.lattice_writer_helpers import (
     DesignFileInfo,
     load_lattice_design_fields,
@@ -129,16 +135,40 @@ logger = logging.getLogger(__name__)
 
 _LATTICE_INSTANCE_CLASS_URI = "https://dynamat.utep.edu/ontology#LatticeManufacturingInstance"
 _MONOLITHIC_INSTANCE_CLASS_URI = "https://dynamat.utep.edu/ontology#MonolithicManufacturingInstance"
+# Per-realisation FEA model class — family-agnostic (lattice vs monolithic
+# is carried by the referenced design). Same class the per-specimen FEA
+# widget renders; the batch-FEA variant mode re-roots it at a batch.
+_MODEL_INSTANCE_CLASS_URI = "https://dynamat.utep.edu/ontology#ModelInstance"
 _LATTICE_DESIGN_CLASS_URI = "https://dynamat.utep.edu/ontology#LatticeDesign"
 _MONOLITHIC_DESIGN_CLASS_URI = "https://dynamat.utep.edu/ontology#MonolithicDesign"
 _BATCH_CLASS_URI = "https://dynamat.utep.edu/ontology#SpecimenBatchID"
 
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 
+# Model-kind toggle values — drives which class the sub-form renders +
+# which writer it dispatches to (manufacturing as-built vs FEA mesh variant).
+_KIND_MANUFACTURING = "manufacturing"
+_KIND_FEA = "fea"
+
 
 def _form_value(form_data: dict[str, Any], local_name: str) -> Any:
     """Return form_data value for a ``dyn:`` property identified by local name."""
     return form_data.get(_DYN_NS + local_name)
+
+
+def _scalar_value(form_data: dict[str, Any], local_name: str, cast):
+    """Cast a plain-scalar ``dyn:`` form field, or ``None`` when absent/blank.
+
+    Mirrors the helper in the per-specimen FEA widget — used by the
+    batch-FEA porosity / export builders to read float / int knobs.
+    """
+    raw = form_data.get(_DYN_NS + local_name)
+    if raw is None or raw == "":
+        return None
+    try:
+        return cast(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def _qv_value(form_data: dict[str, Any], local_name: str) -> float | None:
@@ -561,10 +591,18 @@ class _ManufacturingSubForm(QWidget):
         self.ontology_manager = ontology_manager
         self.main_window = main_window
         self.writer = ManufacturingModelWriter(ontology_manager)
+        # FEA-variant writer — the model-kind toggle re-roots the FEA
+        # per-realisation flow at this batch (geometry user-input, model
+        # back-linked by dyn:hasModelBatch, bundle under batches/{id}/).
+        self.fea_writer = FEAModelWriter(ontology_manager)
+        # "manufacturing" (as-built, default) | "fea" (mesh variant).
+        self.model_kind = _KIND_MANUFACTURING
 
         self.form_builder = OntologyFormBuilder(ontology_manager)
+        self.model_kind_combo: QComboBox | None = None
         self.design_combo: QComboBox | None = None
         self.batch_combo: QComboBox | None = None
+        self.form_scroll: QScrollArea | None = None
         self.form_widget: QWidget | None = None
         self.run_btn: QPushButton | None = None
         self.save_btn: QPushButton | None = None
@@ -591,10 +629,15 @@ class _ManufacturingSubForm(QWidget):
         self.instance_query_builder: InstanceQueryBuilder | None = None
         self._loaded_model_uri: str | None = None
         self._loaded_bundle_path: Path | None = None
+        # Edit-existing (overwrite) state — set by load_existing, consumed
+        # by _on_save (force_model_number + preserved/modified provenance).
+        self._edit_model_number: int | None = None
+        self._edit_created: dict[str, Any] | None = None
 
         self._build_ui()
-        self._populate_design_combo()
+        # Batch first — the design list filters on the selected batch.
         self._populate_batch_combo()
+        self._populate_design_combo()
 
     # ------------------------------------------------------------------
     # UI construction
@@ -623,21 +666,8 @@ class _ManufacturingSubForm(QWidget):
         # inline QCheckBox row).
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        try:
-            self.form_widget = self.form_builder.build_form(
-                self.instance_class_uri, scroll,
-            )
-            scroll.setWidget(self.form_widget)
-            self._filter_unsupported_shapes()
-        except Exception as exc:
-            logger.error(
-                "Failed to build %s form: %s",
-                self.instance_class_uri, exc, exc_info=True,
-            )
-            err = QLabel(f"Failed to build form for {self.instance_class_uri}:\n{exc}")
-            err.setStyleSheet("color: red; padding: 12px;")
-            err.setWordWrap(True)
-            scroll.setWidget(err)
+        self.form_scroll = scroll
+        self._rebuild_form()
         left_layout.addWidget(scroll, stretch=1)
 
         self.preview_panel = _VoxelPreviewPanel(self.ontology_manager, self)
@@ -687,6 +717,68 @@ class _ManufacturingSubForm(QWidget):
         bottom.addWidget(self.progress_bar)
         layout.addLayout(bottom)
 
+    def _active_class_uri(self) -> str:
+        """Form-render target for the current model kind.
+
+        FEA variants render the family-agnostic ``dyn:ModelInstance``
+        (porosity + transform groups, editable geometry); the
+        manufacturing kind renders this sub-form's manufacturing
+        instance class (ring features, no porosity).
+        """
+        if self.model_kind == _KIND_FEA:
+            return _MODEL_INSTANCE_CLASS_URI
+        return self.instance_class_uri
+
+    def _rebuild_form(self) -> None:
+        """(Re)build the ontology form against the active model kind's class.
+
+        Called once at construction and again whenever the model-kind
+        toggle flips. Swaps the scroll-area's inner widget so the form
+        groups match the selected class.
+        """
+        if self.form_scroll is None:
+            return
+        class_uri = self._active_class_uri()
+        try:
+            self.form_widget = self.form_builder.build_form(class_uri, self.form_scroll)
+            self.form_scroll.setWidget(self.form_widget)
+            self._filter_unsupported_shapes()
+        except Exception as exc:
+            logger.error("Failed to build %s form: %s", class_uri, exc, exc_info=True)
+            err = QLabel(f"Failed to build form for {class_uri}:\n{exc}")
+            err.setStyleSheet("color: red; padding: 12px;")
+            err.setWordWrap(True)
+            self.form_scroll.setWidget(err)
+            self.form_widget = None
+
+    def _on_model_kind_changed(self) -> None:
+        """Swap form class + writer target when the model-kind toggle flips.
+
+        Discards any staged run (its config no longer matches the new
+        form), rebuilds the form, resets the preview, and relabels the
+        Save button. Both kinds persist to the batch folder — the
+        manufacturing kind as the single as-built model, the FEA kind as
+        one of N mesh variants.
+        """
+        if self.model_kind_combo is None:
+            return
+        self.model_kind = self.model_kind_combo.currentData() or _KIND_MANUFACTURING
+        self._clear_edit_context()
+        self._discard_staged_run()
+        self._rebuild_form()
+        if self.preview_panel is not None:
+            self.preview_panel.reset()
+            self.preview_panel.set_ttl_preview("")
+        is_fea = self.model_kind == _KIND_FEA
+        if self.save_btn is not None:
+            self.save_btn.setText("Save FEA Variant" if is_fea else "Save to Batch")
+        if self.status_label is not None:
+            self.status_label.setText(
+                "FEA mesh variant mode — geometry is user input; each "
+                "Run then Save adds a variant to the batch."
+                if is_fea else "Ready"
+            )
+
     def _build_aux_panel(self) -> QGroupBox:
         """Build the Structure Metadata group — design + batch selectors.
 
@@ -702,6 +794,21 @@ class _ManufacturingSubForm(QWidget):
         box = QGroupBox("Structure Metadata")
         form = QFormLayout(box)
 
+        # Model-kind toggle — swaps the whole sub-form between the
+        # as-built manufacturing model (one per batch) and FEA mesh
+        # variants (N per batch; porosity + transform groups, geometry
+        # user-input). See _on_model_kind_changed.
+        self.model_kind_combo = QComboBox()
+        self.model_kind_combo.addItem("Manufacturing (as-built)", _KIND_MANUFACTURING)
+        self.model_kind_combo.addItem("FEA mesh variant", _KIND_FEA)
+        self.model_kind_combo.setToolTip(
+            "Manufacturing: the single as-built model for this batch.\n"
+            "FEA mesh variant: a porosity x transform sweep variant — each "
+            "Run -> Save adds one variant under the batch folder."
+        )
+        self.model_kind_combo.currentIndexChanged.connect(self._on_model_kind_changed)
+        form.addRow("Model Kind:", self.model_kind_combo)
+
         design_label = self._ontology_display_label(
             "https://dynamat.utep.edu/ontology#usedDesign",
             fallback="Design",
@@ -711,21 +818,39 @@ class _ManufacturingSubForm(QWidget):
             fallback="Batch ID",
         )
 
+        # Batch first — the design list is filtered by the selected
+        # batch's already-attributed designs, so the user picks a batch
+        # before a design.
+        self.batch_combo = QComboBox()
+        self.batch_combo.setToolTip(
+            "Pick the SpecimenBatchID this run is for. Catalog batches plus "
+            "any user-defined batches in the ontology graph. The Design list "
+            "below filters to the designs already attributed to this batch."
+        )
+        self.batch_combo.currentIndexChanged.connect(self._on_batch_changed)
+        form.addRow(f"{batch_label}:", self.batch_combo)
+
         self.design_combo = QComboBox()
         self.design_combo.setToolTip(
-            f"Pick a {self.family} design from user_data/lattice_designs/. "
-            "Refreshed every time the widget is shown."
+            f"Pick a {self.family} design. Filtered to designs already used by "
+            "the selected batch's models; an empty/new batch shows all "
+            f"{self.family} designs so the first model attributes one."
         )
         form.addRow(f"{design_label}:", self.design_combo)
 
-        self.batch_combo = QComboBox()
-        self.batch_combo.setToolTip(
-            "Pick the SpecimenBatchID this manufacturing run is for. "
-            "Catalog batches plus any user-defined batches in the ontology graph."
-        )
-        form.addRow(f"{batch_label}:", self.batch_combo)
-
         return box
+
+    def _on_batch_changed(self) -> None:
+        """Re-filter the design combo when the selected batch changes.
+
+        The design list is constrained to designs already attributed to
+        the batch (its models' ``dyn:usedDesign``) — see
+        :meth:`_populate_design_combo`. A batch switch also drops any
+        edit-existing context (the loaded model belonged to the prior
+        batch).
+        """
+        self._clear_edit_context()
+        self._populate_design_combo()
 
     def _ontology_display_label(self, property_uri: str, *, fallback: str) -> str:
         """Resolve a property's user-visible label from its ontology annotations.
@@ -841,10 +966,46 @@ class _ManufacturingSubForm(QWidget):
 
         return ExportConfig(**kwargs)
 
+    def _batch_design_uris(self, batch_uri: str | None) -> set[str]:
+        """Designs already attributed to a batch — its models' ``dyn:usedDesign``.
+
+        Scans the batch folder's ``_ModelGen_{NNN}/`` bundles (both
+        manufacturing and FEA variants) for ``dyn:usedDesign`` objects.
+        Returns an empty set when no batch is selected or the batch has
+        no models yet — the caller treats that as "no constraint" so the
+        first model can attribute a design to the batch.
+        """
+        if not batch_uri:
+            return set()
+        folder, _ = self._batch_folder_for(batch_uri)
+        if not folder.exists():
+            return set()
+        from rdflib import Graph, URIRef
+        used = URIRef(f"{_DYN_NS}usedDesign")
+        uris: set[str] = set()
+        for ttl in folder.glob("*_ModelGen_*/*_ModelGen_*.ttl"):
+            try:
+                g = Graph()
+                g.parse(ttl, format="turtle")
+                for _, _, o in g.triples((None, used, None)):
+                    uris.add(str(o))
+            except Exception as exc:
+                logger.debug("Design scan failed for %s: %s", ttl, exc)
+        return uris
+
     def _populate_design_combo(self) -> None:
-        """Scan user_data/lattice_designs/ and populate the combo."""
+        """Populate the design combo, filtered to the selected batch's designs.
+
+        The list is constrained to designs already attributed to the
+        selected batch (its models' ``dyn:usedDesign``) so an unrelated
+        design can't be saved against a batch. A batch with no models yet
+        (or no batch selected) shows all designs of this family — that's
+        the legitimate moment the first manufacturing model attributes a
+        design to the batch.
+        """
         if self.design_combo is None:
             return
+        self.design_combo.blockSignals(True)
         self.design_combo.clear()
         self.design_combo.addItem("Select Design...", None)
 
@@ -857,22 +1018,44 @@ class _ManufacturingSubForm(QWidget):
             except Exception as exc:
                 logger.warning("Failed to scan designs dir %s: %s", designs_dir, exc)
 
-        self._design_files = [
+        family_designs = [
             d for d in all_designs if d.class_uri == self.design_class_uri
         ]
+
+        batch_uri = self.batch_combo.currentData() if self.batch_combo else None
+        allowed = self._batch_design_uris(batch_uri)
+        if allowed:
+            self._design_files = [
+                d for d in family_designs if d.design_uri in allowed
+            ]
+        else:
+            self._design_files = family_designs
+
         for d in self._design_files:
             self.design_combo.addItem(d.name, d.design_uri)
 
         if not self._design_files:
-            self.design_combo.addItem(
-                f"(no {self.family} designs found in "
-                f"{app_config.LATTICE_DESIGNS_DIR})", None,
-            )
+            if allowed:
+                # Batch has models, but none of this family — e.g. a
+                # lattice batch viewed under the Monolithic sub-tab.
+                self.design_combo.addItem(
+                    f"(no {self.family} design attributed to this batch)", None,
+                )
+            else:
+                self.design_combo.addItem(
+                    f"(no {self.family} designs found in "
+                    f"{app_config.LATTICE_DESIGNS_DIR})", None,
+                )
+        self.design_combo.blockSignals(False)
 
     def _populate_batch_combo(self) -> None:
         """Populate the batch combo from `domain_queries.get_instances_of_class`."""
         if self.batch_combo is None:
             return
+        # Block signals during repopulation so the per-item churn doesn't
+        # fire _on_batch_changed (and rescan batch folders) on every add;
+        # the caller refreshes the design combo explicitly afterwards.
+        self.batch_combo.blockSignals(True)
         self.batch_combo.clear()
         self.batch_combo.addItem("Select Batch...", None)
         try:
@@ -887,15 +1070,17 @@ class _ManufacturingSubForm(QWidget):
                 self.batch_combo.addItem(label, uri)
         except Exception as exc:
             logger.warning("Failed to populate batch combo: %s", exc)
+        self.batch_combo.blockSignals(False)
 
     # ------------------------------------------------------------------
     # Public refresh
     # ------------------------------------------------------------------
 
     def refresh(self) -> None:
-        """Refresh design + batch combos. Call on activity re-entry."""
-        self._populate_design_combo()
+        """Refresh batch + design combos. Call on activity re-entry."""
+        # Batch first — the design list filters on the selected batch.
         self._populate_batch_combo()
+        self._populate_design_combo()
         # Force a rescan of saved bundles on next Load Existing —
         # external file drops, manual cleanup, etc.  Writers bump on
         # save themselves so this is only the manual-refresh path.
@@ -905,43 +1090,46 @@ class _ManufacturingSubForm(QWidget):
     # Load existing — saved-bundle round-trip
     # ------------------------------------------------------------------
 
-    def _ensure_models_index(self) -> int:
-        """
-        Fetch the shared saved-Model index lazily.
+    def _selector_source_for_kind(self, kind: str):
+        """Build ``(EntitySelectorConfig, InstanceQueryBuilder)`` for a model kind.
 
-        Delegates to :meth:`OntologyManager.get_instance_index` with
-        ``recursive=True`` so the
-        ``{BatchID}/{BatchID}_ModelGen_{NNN}/{BatchID}_ModelGen_{NNN}.ttl``
-        bundle layout is walked.  Filters by this sub-form's instance
-        class so the Lattice tab only sees Lattice models (and vice
-        versa).  Returns the indexed-instance count for this class, or
-        ``0`` when the directory does not exist or the call raises.
+        Indexes the batch folders for the kind's class (manufacturing
+        instance vs ``dyn:ModelInstance``) — both families' bundles
+        share the batch folder, so the class filter is what separates
+        as-built models from FEA variants. Used both for the initial
+        Load Existing source and for the in-dialog kind swap.
         """
-        try:
-            self.instance_query_builder = self.ontology_manager.get_instance_index(
-                app_config.batches_roots(), self.instance_class_uri, "*.ttl",
-                recursive=True,
-            )
-            stats = self.instance_query_builder.indexed_classes.get(
-                self.instance_class_uri,
-            )
-            return stats["count"] if stats else 0
-        except Exception as exc:
-            logger.warning(
-                "Could not build model index for %s: %s",
-                self.instance_class_uri, exc,
-            )
-            return 0
+        class_uri = (
+            _MODEL_INSTANCE_CLASS_URI if kind == _KIND_FEA else self.instance_class_uri
+        )
+        qb = self.ontology_manager.get_instance_index(
+            app_config.batches_roots(), class_uri, "*.ttl", recursive=True,
+        )
+        config = EntitySelectorConfig.from_ontology(
+            class_uri=class_uri,
+            ontology_manager=self.ontology_manager,
+            show_details_panel=True,
+        )
+        return config, qb
+
+    def _set_model_kind(self, kind: str) -> None:
+        """Set the panel model-kind toggle (fires :meth:`_on_model_kind_changed`)."""
+        if self.model_kind_combo is None:
+            self.model_kind = kind
+            return
+        idx = self.model_kind_combo.findData(kind)
+        if idx >= 0:
+            self.model_kind_combo.setCurrentIndex(idx)
 
     def load_existing(self) -> bool:
-        """Open the selector and load a saved manufacturing-Model bundle.
+        """Open the selector and load a saved Model bundle for editing.
 
-        Populates the form fields via ``set_form_data``, syncs the
-        Structure Metadata combos (design + batch), and re-renders the
-        voxel preview from the saved NPZ artefact. The Save button stays
-        disabled until the next Run because we don't keep a
-        ``GenerationResult`` from disk — Load Existing is read-only
-        round-trip, not a resumable session.
+        The dialog carries a Manufacturing/FEA **kind chooser** on its
+        search bar so the user can flip between as-built models and FEA
+        mesh variants without reopening — picking a model switches the
+        panel's model-kind to match before populating the form. Syncs
+        the Structure Metadata combos + voxel preview, then arms the
+        edit-overwrite flow (Run → Save Changes overwrites the slot).
 
         Returns
         -------
@@ -949,14 +1137,20 @@ class _ManufacturingSubForm(QWidget):
             ``True`` when a model was loaded; ``False`` on cancel /
             empty index / load failure.
         """
-        self._ensure_models_index()
+        # Kind chooser on the dialog's search bar.
+        header = QWidget()
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.addWidget(QLabel("Model Kind:"))
+        kind_combo = QComboBox()
+        kind_combo.addItem("Manufacturing (as-built)", _KIND_MANUFACTURING)
+        kind_combo.addItem("FEA mesh variant", _KIND_FEA)
+        kind_combo.setCurrentIndex(1 if self.model_kind == _KIND_FEA else 0)
+        header_layout.addWidget(kind_combo)
+        header_layout.addStretch(1)
 
         try:
-            selector_config = EntitySelectorConfig.from_ontology(
-                class_uri=self.instance_class_uri,
-                ontology_manager=self.ontology_manager,
-                show_details_panel=True,
-            )
+            selector_config, qb = self._selector_source_for_kind(self.model_kind)
         except Exception as exc:
             logger.error("Could not build selector config: %s", exc, exc_info=True)
             QMessageBox.warning(
@@ -964,16 +1158,35 @@ class _ManufacturingSubForm(QWidget):
                 f"Could not configure the model selector: {exc}",
             )
             return False
+        self.instance_query_builder = qb
 
-        data = EntitySelectorDialog.select_entity(
+        dialog = EntitySelectorDialog(
             config=selector_config,
-            query_builder=self.instance_query_builder,
+            query_builder=qb,
             ontology_manager=self.ontology_manager,
-            title=f"Load Existing {self.instance_class_uri.rsplit('#', 1)[-1]}",
+            title="Load Existing Model",
             parent=self,
+            header_widget=header,
         )
+
+        def _on_dialog_kind_changed() -> None:
+            k = kind_combo.currentData() or _KIND_MANUFACTURING
+            try:
+                cfg2, qb2 = self._selector_source_for_kind(k)
+            except Exception as exc:
+                logger.warning("Could not switch selector to %s: %s", k, exc)
+                return
+            self.instance_query_builder = qb2
+            dialog.rebuild_selector(cfg2, qb2, self.ontology_manager)
+
+        kind_combo.currentIndexChanged.connect(_on_dialog_kind_changed)
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        data = dialog.get_selected_data()
         if not data:
             return False
+        chosen_kind = kind_combo.currentData() or _KIND_MANUFACTURING
 
         model_uri = data.get("uri")
         if not model_uri:
@@ -991,6 +1204,12 @@ class _ManufacturingSubForm(QWidget):
             return False
         bundle_path = Path(bundle_path)
 
+        # Switch the panel to the loaded model's kind BEFORE populating the
+        # form so the form groups (porosity / rings) match. _set_model_kind
+        # rebuilds the form via _on_model_kind_changed.
+        if chosen_kind != self.model_kind:
+            self._set_model_kind(chosen_kind)
+
         if self.form_widget is not None:
             self.form_builder.clear_form(self.form_widget)
             try:
@@ -1006,22 +1225,91 @@ class _ManufacturingSubForm(QWidget):
                     f"populated:\n\n{exc}",
                 )
 
-        self._sync_design_combo_from_model(data)
+        # Batch first — setting it re-filters the design list to that
+        # batch's designs (via _on_batch_changed); then select the
+        # model's design within that filtered list.
         self._sync_batch_combo_from_bundle(bundle_path)
+        self._sync_design_combo_from_model(data)
         self._render_preview_from_bundle(bundle_path)
 
         self._loaded_model_uri = str(model_uri)
         self._loaded_bundle_path = bundle_path
 
-        # Save button is for staged Runs only — loading a saved bundle
-        # is read-only round-trip. User must Run again to enable Save.
+        # Arm edit mode — Run (Preview) then Save will overwrite this
+        # bundle's _ModelGen_{NNN} slot, preserving the original creation
+        # provenance and stamping dyn:hasModifiedBy / hasModifiedDate.
+        self._enter_edit_mode(bundle_path)
+
+        # Save stays disabled until a Run stages fresh artifacts.
         if self.save_btn is not None:
             self.save_btn.setEnabled(False)
         if self.status_label is not None:
             self.status_label.setText(
-                f"Loaded model: {NamespaceManager.extract_local_name(str(model_uri))}"
+                f"Loaded {NamespaceManager.extract_local_name(str(model_uri))} — "
+                "edit, Run (Preview), then Save Changes to overwrite."
             )
         return True
+
+    # ------------------------------------------------------------------
+    # Edit-existing (overwrite) state
+    # ------------------------------------------------------------------
+
+    def _enter_edit_mode(self, bundle_path: Path) -> None:
+        """Arm overwrite-on-save for a loaded bundle.
+
+        Records the bundle's ``_ModelGen_{NNN}`` slot number and reads
+        its original creation provenance so the overwrite can preserve
+        ``dyn:hasCreatedBy`` / ``hasCreatedDate`` and add the
+        modification stamp. Relabels Save to make the overwrite explicit.
+        """
+        self._edit_model_number = self._parse_model_number(bundle_path)
+        self._edit_created = self._read_activity_created(bundle_path)
+        if self.save_btn is not None and self._edit_model_number is not None:
+            self.save_btn.setText("Save Changes (Overwrite)")
+
+    def _clear_edit_context(self) -> None:
+        """Drop edit-existing state so the next Save mints a new slot."""
+        self._edit_model_number = None
+        self._edit_created = None
+        self._loaded_model_uri = None
+        self._loaded_bundle_path = None
+        if self.save_btn is not None:
+            self.save_btn.setText(
+                "Save FEA Variant" if self.model_kind == _KIND_FEA else "Save to Batch"
+            )
+
+    @staticmethod
+    def _parse_model_number(bundle_path: Path) -> int | None:
+        """Extract ``NNN`` from a ``..._ModelGen_{NNN}/...ttl`` bundle path."""
+        try:
+            return int(bundle_path.parent.name.rsplit("_", 1)[-1])
+        except (ValueError, AttributeError):
+            return None
+
+    def _read_activity_created(self, bundle_path: Path) -> dict[str, Any]:
+        """Read original creation provenance off the bundle's Activity.
+
+        Returns ``{dyn:hasCreatedBy, dyn:hasCreatedDate, dyn:hasAppVersion}``
+        (only the keys present) so an overwrite re-emits them verbatim
+        instead of re-minting creation provenance.
+        """
+        out: dict[str, Any] = {}
+        try:
+            from rdflib import Graph, URIRef
+            from rdflib.namespace import RDF
+            g = Graph()
+            g.parse(bundle_path, format="turtle")
+            activity_cls = URIRef(f"{_DYN_NS}ModelGenerationActivity")
+            activity = next(g.subjects(RDF.type, activity_cls), None)
+            if activity is None:
+                return out
+            for local in ("hasCreatedBy", "hasCreatedDate", "hasAppVersion"):
+                val = next(g.objects(activity, URIRef(f"{_DYN_NS}{local}")), None)
+                if val is not None:
+                    out[f"dyn:{local}"] = str(val)
+        except Exception as exc:
+            logger.debug("Could not read creation provenance from %s: %s", bundle_path, exc)
+        return out
 
     def _sync_design_combo_from_model(self, model_data: dict[str, Any]) -> None:
         """Set the design combo to match the loaded model's ``dyn:usedDesign``."""
@@ -1164,7 +1452,16 @@ class _ManufacturingSubForm(QWidget):
             self._discard_staged_run()
             self._temp_dir = Path(tempfile.mkdtemp(prefix=f"dynamat_{self.family}_"))
 
-            if self.family == "lattice":
+            if self.model_kind == _KIND_FEA:
+                if self.family == "lattice":
+                    target, kwargs = self._build_lattice_fea_generate_call(
+                        design_info, batch_uri, form_data,
+                    )
+                else:
+                    target, kwargs = self._build_monolithic_fea_generate_call(
+                        design_info, batch_uri, form_data,
+                    )
+            elif self.family == "lattice":
                 target, kwargs = self._build_lattice_generate_call(
                     design_info, batch_uri, form_data,
                 )
@@ -1218,17 +1515,50 @@ class _ManufacturingSubForm(QWidget):
         # call reads operator_uri off the GenerationResult.
         self._pending_run.operator_uri = operator_uri
 
+        # Edit-existing: overwrite the loaded slot. Confirm, then stamp
+        # the modification provenance (preserving the original creation
+        # provenance) onto the staged result and pass force_model_number.
+        editing = self._edit_model_number is not None
+        if editing:
+            confirm = QMessageBox.question(
+                self, "Overwrite existing model?",
+                f"Overwrite ModelGen_{self._edit_model_number:03d} with the "
+                "edited run?\n\nThe bundle TTL + artifacts in that slot are "
+                "replaced; the original creation provenance is preserved and "
+                "the change is stamped with dyn:hasModifiedBy / hasModifiedDate."
+                "\n\nThis cannot be undone.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if confirm != QMessageBox.StandardButton.Yes:
+                return
+            self._pending_run.modified_by_uri = operator_uri
+            self._pending_run.preserved_created = self._edit_created
+
         batch_folder, _ = self._batch_folder_for(self._pending_run.batch_uri)
 
-        target_method = (
-            self.writer.finalize_lattice_model
-            if self._pending_run.family == "lattice"
-            else self.writer.finalize_monolithic_model
-        )
+        # Discriminate FEA variant vs manufacturing off the staged result
+        # itself (porosity_config is FEA-only) rather than the live toggle,
+        # so a mid-run toggle flip can't misroute the save.
+        is_fea = self._pending_run.porosity_config is not None
+        if is_fea:
+            target_method = (
+                self.fea_writer.finalize_lattice_batch_fea_model
+                if self._pending_run.family == "lattice"
+                else self.fea_writer.finalize_monolithic_batch_fea_model
+            )
+        else:
+            target_method = (
+                self.writer.finalize_lattice_model
+                if self._pending_run.family == "lattice"
+                else self.writer.finalize_monolithic_model
+            )
         kwargs = dict(
             generation_result=self._pending_run,
             batch_folder=batch_folder,
         )
+        if editing:
+            kwargs["force_model_number"] = self._edit_model_number
         self._dispatch_worker(target_method, kwargs, op="save")
 
     # ------------------------------------------------------------------
@@ -1284,17 +1614,20 @@ class _ManufacturingSubForm(QWidget):
             logger.warning("Generate succeeded with non-GenerationResult: %r", payload)
             return
         self._pending_run = payload
+        # FEA variants carry a porosity_config (manufacturing runs don't),
+        # which both selects the porosity summary block and routes the TTL
+        # preview to the batch-FEA bundle builder.
+        is_fea = payload.porosity_config is not None
         npz_entries = payload.export_paths.get("npz") or []
         if self.preview_panel is not None and npz_entries:
-            # Surface MeshStats + any specimen transform on the Summary
-            # tab.  Manufacturing instances don't carry porosity_config
-            # (porosity is FEA-only), so the porosity block stays empty.
+            # Surface MeshStats, porosity targets (FEA only), and any
+            # specimen transform on the Summary tab.
             from ...parsers.lattice_writer_helpers import (
                 format_run_summary_lines,
             )
             kfile_stats = (payload.export_stats.get("kfile") or [None])[0]
             extras = format_run_summary_lines(
-                porosity_config=None,
+                porosity_config=payload.porosity_config if is_fea else None,
                 mesh_stats=kfile_stats,
                 specimen_transform=getattr(payload, "specimen_transform", None),
             )
@@ -1311,7 +1644,11 @@ class _ManufacturingSubForm(QWidget):
         # Save would write to disk, minus the validation + persistence.
         if self.preview_panel is not None:
             try:
-                graph = self.writer.build_preview_graph(payload)
+                graph = (
+                    self.fea_writer.build_batch_fea_preview_graph(payload)
+                    if is_fea
+                    else self.writer.build_preview_graph(payload)
+                )
                 ttl = graph.serialize(format="turtle")
                 self.preview_panel.set_ttl_preview(ttl)
             except Exception as exc:
@@ -1334,7 +1671,7 @@ class _ManufacturingSubForm(QWidget):
         self.run_completed.emit(payload)
         QMessageBox.information(
             self, "Saved",
-            f"Manufacturing model written:\n{ttl}\n\n"
+            f"Model written:\n{ttl}\n\n"
             + "\n".join(
                 f"{fmt}: {p}" for fmt, p in payload.items() if fmt != "ttl"
             ),
@@ -1344,6 +1681,9 @@ class _ManufacturingSubForm(QWidget):
         # old (now non-existent) paths. Discard staged state so a
         # subsequent Save without a Re-Run is blocked.
         self._discard_staged_run()
+        # An overwrite is done — drop edit context so the next Save mints
+        # a fresh slot unless the user loads another model.
+        self._clear_edit_context()
 
     def _on_failure(self, msg: str) -> None:
         title = "Save Failed" if self._current_op == "save" else "Run Failed"
@@ -1506,6 +1846,153 @@ class _ManufacturingSubForm(QWidget):
             operator_uri=self._current_user_uri(),
         )
         return self.writer.generate_monolithic_artifacts, kwargs
+
+    # ------------------------------------------------------------------
+    # FEA mesh-variant generate calls (batch-scoped)
+    #
+    # NOTE: the porosity / transform builders below mirror the
+    # per-specimen FEA widget (`specimen_fea_model_widget._FEASubForm`).
+    # They are pure form_data -> config transforms; a future pass should
+    # converge both into a shared module (single source of truth). Kept
+    # local for now so the live per-specimen path stays untouched while
+    # the batch path is proven. See [[batch-mesh-models-migration]].
+    # ------------------------------------------------------------------
+
+    def _build_lattice_fea_generate_call(
+        self, design_info: DesignFileInfo, batch_uri: str, form_data: dict[str, Any],
+    ) -> tuple[Any, dict[str, Any]]:
+        """Return ``(target, kwargs)`` for a staged batch lattice-FEA run.
+
+        Unlike the per-specimen FEA flow, geometry is read from the form
+        (user input — a batch has no single precise specimen size) via
+        :meth:`_runtime_kwargs`. Porosity + per-specimen-style transform
+        come from the FEA form groups.
+        """
+        design_fields = load_lattice_design_fields(
+            design_info.path, self.ontology_manager.graph,
+        )
+        runtime_kwargs = self._runtime_kwargs(form_data)  # geometry from form
+        config_kwargs = {**design_fields, **runtime_kwargs}
+
+        interface_depth = _qv_value(form_data, "hasInterfaceShellDepth")
+        if interface_depth is not None:
+            config_kwargs["interface_depth_mm"] = interface_depth
+        self._compose_transform_offset(config_kwargs, form_data)
+        config = LatticeConfig(**config_kwargs)
+
+        _, batch_id = self._batch_folder_for(batch_uri)
+        kwargs = dict(
+            batch_id=batch_id,
+            batch_uri=batch_uri,
+            base_config=config,
+            porosity_config=self._build_lattice_porosity(form_data),
+            design_uri=design_info.design_uri,
+            export_config=self._build_export_config(form_data),
+            temp_dir=self._temp_dir,
+            operator_uri=self._current_user_uri(),
+            specimen_transform=self._build_specimen_transform(form_data),
+        )
+        return self.fea_writer.generate_lattice_batch_fea_artifacts, kwargs
+
+    def _build_monolithic_fea_generate_call(
+        self, design_info: DesignFileInfo, batch_uri: str, form_data: dict[str, Any],
+    ) -> tuple[Any, dict[str, Any]]:
+        """Return ``(target, kwargs)`` for a staged batch monolithic-FEA run."""
+        design_uri, mat_uri = load_monolithic_design_material(design_info.path)
+        material_name = NamespaceManager.extract_local_name(mat_uri)
+
+        runtime_kwargs = self._runtime_kwargs(form_data)  # geometry from form
+        config = MonolithicConfig(material_name=material_name, **runtime_kwargs)
+
+        _, batch_id = self._batch_folder_for(batch_uri)
+        kwargs = dict(
+            batch_id=batch_id,
+            batch_uri=batch_uri,
+            base_config=config,
+            porosity_config=self._build_monolithic_porosity(form_data),
+            design_uri=design_uri,
+            export_config=self._build_export_config(form_data),
+            temp_dir=self._temp_dir,
+            operator_uri=self._current_user_uri(),
+            specimen_transform=self._build_specimen_transform(form_data),
+        )
+        return self.fea_writer.generate_monolithic_batch_fea_artifacts, kwargs
+
+    def _compose_transform_offset(
+        self, config_kwargs: dict[str, Any], form_data: dict[str, Any],
+    ) -> None:
+        """Fold the per-specimen translation (mm) into ``origin_offset_frac``.
+
+        Converts ``hasSpecimenTranslation{X,Y,Z}`` (mm) to a
+        cell-fractional offset (``tx / cell_length``) ``mod 1`` and sums
+        it with the design's ``origin_offset_frac``. No-op when no
+        translation is set or the design carries no cell lengths.
+        Orientation is design-owned (hasOrientationH/K/L); no rotation.
+        """
+        cell_lengths = config_kwargs.get("cell_lengths_mm")
+        if cell_lengths is None:
+            return
+        spec_tx_mm = tuple(
+            _qv_value(form_data, f"hasSpecimenTranslation{axis}") or 0.0
+            for axis in ("X", "Y", "Z")
+        )
+        if not any(v != 0.0 for v in spec_tx_mm):
+            return
+        design_offset = config_kwargs.get("origin_offset_frac", (0.0, 0.0, 0.0))
+        config_kwargs["origin_offset_frac"] = tuple(
+            ((d + (tx / cell)) % 1.0) if cell else d
+            for d, tx, cell in zip(design_offset, spec_tx_mm, cell_lengths)
+        )
+
+    def _build_specimen_transform(
+        self, form_data: dict[str, Any],
+    ) -> dict[str, tuple[float, float, float]]:
+        """Raw ``translation_mm`` triple for TTL round-trip (default identity)."""
+        translation = tuple(
+            _qv_value(form_data, f"hasSpecimenTranslation{axis}") or 0.0
+            for axis in ("X", "Y", "Z")
+        )
+        return {"translation_mm": translation}
+
+    def _build_lattice_porosity(self, form_data: dict[str, Any]) -> PorosityConfig:
+        """Translate the lattice porosity form fields into a PorosityConfig."""
+        kwargs: dict[str, Any] = {}
+        for predicate, field in [
+            ("hasInterfaceFraction", "interface_fraction"),
+            ("hasInterfaceWidthFraction", "interface_width_pct"),
+            ("hasInterfaceClusterSigma", "interface_cluster_size"),
+            ("hasBulkFractionPhase1", "bulk_fraction_phase1"),
+            ("hasBulkFractionPhase2", "bulk_fraction_phase2"),
+            ("hasBulkClusterSigma", "bulk_cluster_size"),
+        ]:
+            v = _scalar_value(form_data, predicate, float)
+            if v is not None:
+                kwargs[field] = v
+        for predicate, field in [
+            ("hasInterfaceSeed", "interface_seed"),
+            ("hasBulkSeedPhase1", "bulk_seed_phase1"),
+            ("hasBulkSeedPhase2", "bulk_seed_phase2"),
+        ]:
+            v = _scalar_value(form_data, predicate, int)
+            if v is not None:
+                kwargs[field] = v
+        return PorosityConfig(**kwargs)
+
+    def _build_monolithic_porosity(
+        self, form_data: dict[str, Any],
+    ) -> MonolithicPorosityConfig:
+        """Monolithic reuses Phase-1 bulk fraction as the single porosity."""
+        kwargs: dict[str, Any] = {}
+        bulk = _scalar_value(form_data, "hasBulkFractionPhase1", float)
+        if bulk is not None:
+            kwargs["bulk_fraction"] = bulk
+        cluster = _scalar_value(form_data, "hasBulkClusterSigma", float)
+        if cluster is not None:
+            kwargs["bulk_cluster_size"] = cluster
+        seed = _scalar_value(form_data, "hasBulkSeedPhase1", int)
+        if seed is not None:
+            kwargs["bulk_seed"] = seed
+        return MonolithicPorosityConfig(**kwargs)
 
     def _current_user_uri(self) -> str | None:
         """Return the active user URI via the main window, or ``None`` when unavailable."""
