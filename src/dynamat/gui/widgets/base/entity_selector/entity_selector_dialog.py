@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
 
 from .entity_selector_config import EntitySelectorConfig
@@ -87,7 +88,8 @@ class EntitySelectorDialog(QDialog):
         query_builder=None,
         ontology_manager=None,
         title: str = "Select Entity",
-        parent=None
+        parent=None,
+        header_widget: Optional[QWidget] = None,
     ):
         """
         Initialize the entity selector dialog.
@@ -98,6 +100,11 @@ class EntitySelectorDialog(QDialog):
             ontology_manager: OntologyManager for loading individuals
             title: Dialog window title
             parent: Parent widget
+            header_widget: Optional caller-owned widget inserted above the
+                embedded selector (e.g. a kind chooser on the search bar).
+                Purely additive — omit for the standard single-class dialog.
+                Pair with :meth:`rebuild_selector` to swap the underlying
+                source when the header widget changes.
         """
         super().__init__(parent)
 
@@ -106,23 +113,27 @@ class EntitySelectorDialog(QDialog):
 
         # Selected data
         self._selected_data: Optional[Dict[str, Any]] = None
+        self._ontology_manager = ontology_manager
+        self._main_layout: Optional[QVBoxLayout] = None
 
         # Setup dialog
         self.setWindowTitle(title)
         self.setModal(True)
         self.resize(900, 600)
 
-        self._setup_ui(config, query_builder, ontology_manager)
+        self._setup_ui(config, query_builder, ontology_manager, header_widget)
 
     def _setup_ui(
         self,
         config: EntitySelectorConfig,
         query_builder,
-        ontology_manager
+        ontology_manager,
+        header_widget: Optional[QWidget] = None,
     ):
         """Setup the dialog UI."""
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
+        self._main_layout = layout
 
         # Title/instruction label
         title_label = QLabel("Select an entity:")
@@ -131,6 +142,12 @@ class EntitySelectorDialog(QDialog):
         title_font.setBold(True)
         title_label.setFont(title_font)
         layout.addWidget(title_label)
+
+        # Optional caller-supplied header (e.g. a kind chooser). Inserted
+        # between the title and the selector so it reads as a search-bar
+        # control. No-op for the standard single-class dialog.
+        if header_widget is not None:
+            layout.addWidget(header_widget)
 
         # Entity selector widget
         self._selector = EntitySelectorWidget(
@@ -232,6 +249,52 @@ class EntitySelectorDialog(QDialog):
             The EntitySelectorWidget instance
         """
         return self._selector
+
+    def rebuild_selector(
+        self,
+        config: EntitySelectorConfig,
+        query_builder=None,
+        ontology_manager=None,
+    ):
+        """Swap the embedded selector for a new source (class + index).
+
+        Used with ``header_widget`` to let a caller-owned control (e.g. a
+        Manufacturing/FEA kind chooser) re-target the dialog at a
+        different class without reopening it. Replaces the embedded
+        :class:`EntitySelectorWidget` in place, reconnecting the standard
+        signals; the Load button resets to disabled until a new row is
+        picked.
+
+        Parameters
+        ----------
+        config : EntitySelectorConfig
+            New selector config (columns / filters for the new class).
+        query_builder : InstanceQueryBuilder, optional
+            Index over the new class's instances.
+        ontology_manager : OntologyManager, optional
+            Falls back to the manager passed at construction.
+        """
+        if self._main_layout is None or self._selector is None:
+            return
+        om = ontology_manager if ontology_manager is not None else self._ontology_manager
+        self.config = config
+
+        new_selector = EntitySelectorWidget(
+            config=config,
+            query_builder=query_builder,
+            ontology_manager=om,
+            parent=self,
+        )
+        new_selector.entity_selected.connect(self._on_entity_selected)
+        new_selector.selection_changed.connect(self._on_selection_changed)
+        new_selector.error_occurred.connect(self._on_error)
+
+        self._main_layout.replaceWidget(self._selector, new_selector)
+        self._selector.deleteLater()
+        self._selector = new_selector
+        self._selected_data = None
+        if self._load_button is not None:
+            self._load_button.setEnabled(False)
 
     def refresh(self):
         """Refresh the entity list."""

@@ -266,3 +266,63 @@ class TestErrorSurfacing:
         assert len(calls) == 1
         # Args: (parent, title, message)
         assert "disk full" in calls[0][0][2]
+
+
+# ============================================================================
+# Header widget + rebuild_selector (kind-chooser support)
+# ============================================================================
+
+class TestHeaderWidgetAndRebuild:
+    """Additive hooks for a caller-owned chooser on the dialog's search bar.
+
+    ``header_widget`` inserts a caller widget above the embedded
+    selector; ``rebuild_selector`` swaps the embedded selector for a new
+    source without reopening the dialog. Both are opt-in — the standard
+    single-class dialog never touches them. Used by the Batch Model
+    Designer's Manufacturing/FEA kind chooser.
+    """
+
+    def test_header_widget_is_child_of_dialog(self, qtbot, patch_selector):
+        header = QWidget()
+        cfg = EntitySelectorConfig(class_uri="dyn:Specimen")
+        d = EntitySelectorDialog(config=cfg, header_widget=header)
+        qtbot.addWidget(d)
+        # The header was re-parented into the dialog's layout.
+        assert header.parent() is d
+
+    def test_rebuild_selector_swaps_embedded_instance(self, qtbot, patch_selector):
+        cfg = EntitySelectorConfig(class_uri="dyn:Specimen")
+        d = EntitySelectorDialog(config=cfg)
+        qtbot.addWidget(d)
+        original = d.get_selector()
+
+        new_cfg = EntitySelectorConfig(class_uri="dyn:ModelInstance")
+        d.rebuild_selector(new_cfg)
+
+        swapped = d.get_selector()
+        assert swapped is not original
+        assert isinstance(swapped, _StubSelector)
+        # New config is adopted; the swapped-in selector carries it.
+        assert d.config is new_cfg
+        assert swapped.config is new_cfg
+
+    def test_rebuild_resets_load_button(self, qtbot, patch_selector):
+        cfg = EntitySelectorConfig(class_uri="dyn:Specimen")
+        d = EntitySelectorDialog(config=cfg)
+        qtbot.addWidget(d)
+        # Enable Load via a selection, then rebuild — it must reset.
+        d.get_selector().selection_changed.emit({"uri": "dyn:X"})
+        assert d._load_button.isEnabled() is True
+
+        d.rebuild_selector(EntitySelectorConfig(class_uri="dyn:ModelInstance"))
+        assert d._load_button.isEnabled() is False
+
+    def test_rebuilt_selector_signals_wired(self, qtbot, patch_selector):
+        """Signals on the swapped-in selector drive the dialog (load gating)."""
+        cfg = EntitySelectorConfig(class_uri="dyn:Specimen")
+        d = EntitySelectorDialog(config=cfg)
+        qtbot.addWidget(d)
+        d.rebuild_selector(EntitySelectorConfig(class_uri="dyn:ModelInstance"))
+        # selection_changed on the NEW selector still enables Load.
+        d.get_selector().selection_changed.emit({"uri": "dyn:Y"})
+        assert d._load_button.isEnabled() is True
