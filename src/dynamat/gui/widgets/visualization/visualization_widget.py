@@ -5,10 +5,12 @@ Role
 ----
 Fills the previously-empty Visualize activity.  The user picks a specimen
 from the saved data tree, chooses its raw or processed file, then selects an
-X and a Y column; the plot redraws with ontology-resolved axis labels and
-units.  The platform's existing plotting stack does the rendering and the
-settings dialog, so this widget is mostly orchestration: discovery, file
-load, two axis combos, and a redraw callback.
+X column and one *or more* Y columns; the plot redraws with ontology-resolved
+axis labels and units, one trace per checked Y column (e.g. the incident and
+transmitted pulses of a raw file overlaid against time).  The platform's
+existing plotting stack does the rendering and the settings dialog, so this
+widget is mostly orchestration: discovery, file load, the X/Y selectors, and
+a redraw callback.
 
 The internal state holds a ``list[PlotDataSource]`` even though the v1 UI
 loads exactly one source at a time.  Overlaying multiple experiments (the
@@ -37,7 +39,6 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QComboBox,
     QFileDialog,
-    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -59,15 +60,20 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Preferred default axes per source kind, first match wins.
+# Preferred default X column per source kind, first match wins.
 _DEFAULT_X = {
     "raw": ("time",),
     "processed": ("strain_1w", "true_strain_1w", "strain_3w", "time_windowed"),
 }
+# Preferred default Y columns per source kind.  For "raw" every listed
+# column present is checked (so both pulses overlay out of the box); for
+# "processed" only the first present column is checked.
 _DEFAULT_Y = {
     "raw": ("incident", "transmitted"),
     "processed": ("stress_1w", "true_stress_1w", "stress_3w"),
 }
+# Kinds whose defaults should all be checked rather than just the first.
+_CHECK_ALL_DEFAULTS = {"raw"}
 
 
 class VisualizationWidget(QWidget):
@@ -138,6 +144,16 @@ class VisualizationWidget(QWidget):
         kind_layout.addWidget(self.processed_radio)
         layout.addWidget(kind_box)
 
+        layout.addWidget(QLabel("X axis"))
+        self.x_combo = QComboBox()
+        self.x_combo.currentIndexChanged.connect(self._redraw)
+        layout.addWidget(self.x_combo)
+
+        layout.addWidget(QLabel("Y axis (check one or more)"))
+        self.y_list = QListWidget()
+        self.y_list.itemChanged.connect(self._on_y_item_changed)
+        layout.addWidget(self.y_list, stretch=1)
+
         self.open_file_btn = QPushButton("Open File…")
         self.open_file_btn.setToolTip(
             "Load an arbitrary CSV / parquet file outside the specimen tree"
@@ -151,23 +167,15 @@ class VisualizationWidget(QWidget):
         panel = QWidget()
         layout = QVBoxLayout(panel)
 
-        # Axis selectors + actions row.
+        # Actions row (axis selectors live in the left source panel).
         controls = QHBoxLayout()
-        form = QFormLayout()
-        self.x_combo = QComboBox()
-        self.y_combo = QComboBox()
-        self.x_combo.currentIndexChanged.connect(self._redraw)
-        self.y_combo.currentIndexChanged.connect(self._redraw)
-        form.addRow("X axis", self.x_combo)
-        form.addRow("Y axis", self.y_combo)
-        controls.addLayout(form, stretch=1)
-
+        controls.addStretch(1)
         self.settings_btn = QPushButton("Plot Settings…")
         self.settings_btn.clicked.connect(self._on_settings)
         self.save_btn = QPushButton("Save Image…")
         self.save_btn.clicked.connect(self._on_save_image)
-        controls.addWidget(self.settings_btn, alignment=Qt.AlignmentFlag.AlignTop)
-        controls.addWidget(self.save_btn, alignment=Qt.AlignmentFlag.AlignTop)
+        controls.addWidget(self.settings_btn)
+        controls.addWidget(self.save_btn)
         layout.addLayout(controls)
 
         self.plot = create_plot_widget(self.ontology_manager, self.qudt_manager)
@@ -225,7 +233,7 @@ class VisualizationWidget(QWidget):
             self._show_placeholder(f"Could not load {kind} data:\n{exc}")
             return
         self._sources = [source]
-        self._populate_axis_combos(source)
+        self._populate_selectors(source)
         self._redraw()
 
     def _on_open_file(self) -> None:
@@ -256,82 +264,156 @@ class VisualizationWidget(QWidget):
             return
         self.specimen_list.setCurrentItem(None)
         self._sources = [source]
-        self._populate_axis_combos(source)
+        self._populate_selectors(source)
         self._redraw()
 
-    # -------------------------------------------------------- axis combos
+    # ----------------------------------------------------- axis selectors
+    def _unit_symbol(self, unit_uri: str | None) -> str | None:
+        """QUDT unit symbol for *unit_uri*, or None when absent/unitless."""
+        if not unit_uri or unit_uri.rstrip("/").upper().endswith("UNITLESS"):
+            return None
+        try:
+            unit = self.qudt_manager.get_unit_by_uri(unit_uri)
+            return getattr(unit, "symbol", None) or None
+        except Exception:  # noqa: BLE001 - label decoration is best-effort
+            logger.debug("Unit symbol lookup failed for %s", unit_uri)
+            return None
+
     def _column_label(self, source: ds.PlotDataSource, column: str) -> str:
-        """Human combo label for *column*: legend name + unit symbol when known."""
+        """Human combo/list label for *column*: legend name + unit symbol when known."""
         meta = source.column_meta.get(column)
         if not meta:
             return column.replace("_", " ").title()
         text = meta.get("legend_name", column)
-        unit_uri = meta.get("unit")
-        if unit_uri and not unit_uri.rstrip("/").upper().endswith("UNITLESS"):
-            try:
-                unit = self.qudt_manager.get_unit_by_uri(unit_uri)
-                symbol = getattr(unit, "symbol", None)
-                if symbol:
-                    text = f"{text} [{symbol}]"
-            except Exception:  # noqa: BLE001 - label decoration is best-effort
-                logger.debug("Unit symbol lookup failed for %s", unit_uri)
-        return text
+        symbol = self._unit_symbol(meta.get("unit"))
+        return f"{text} [{symbol}]" if symbol else text
 
-    def _populate_axis_combos(self, source: ds.PlotDataSource) -> None:
-        for combo, defaults in (
-            (self.x_combo, _DEFAULT_X.get(source.kind, ())),
-            (self.y_combo, _DEFAULT_Y.get(source.kind, ())),
-        ):
-            combo.blockSignals(True)
-            combo.clear()
-            for column in source.columns:
-                combo.addItem(self._column_label(source, column), column)
-            self._select_default(combo, source, defaults)
-            combo.blockSignals(False)
+    def _populate_selectors(self, source: ds.PlotDataSource) -> None:
+        """Fill the X combo and the checkable Y list, applying kind defaults."""
+        self.x_combo.blockSignals(True)
+        self.x_combo.clear()
+        for column in source.columns:
+            self.x_combo.addItem(self._column_label(source, column), column)
+        self._select_default_x(source)
+        self.x_combo.blockSignals(False)
 
-    @staticmethod
-    def _select_default(
-        combo: QComboBox, source: ds.PlotDataSource, defaults: tuple[str, ...]
-    ) -> None:
-        for candidate in defaults:
-            idx = combo.findData(candidate)
+        self.y_list.blockSignals(True)
+        self.y_list.clear()
+        defaults = _DEFAULT_Y.get(source.kind, ())
+        check_all = source.kind in _CHECK_ALL_DEFAULTS
+        checked_any = False
+        for column in source.columns:
+            item = QListWidgetItem(self._column_label(source, column))
+            item.setData(Qt.ItemDataRole.UserRole, column)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            want = column in defaults and (check_all or not checked_any)
+            item.setCheckState(
+                Qt.CheckState.Checked if want else Qt.CheckState.Unchecked
+            )
+            checked_any = checked_any or want
+            self.y_list.addItem(item)
+        self.y_list.blockSignals(False)
+
+    def _select_default_x(self, source: ds.PlotDataSource) -> None:
+        for candidate in _DEFAULT_X.get(source.kind, ()):
+            idx = self.x_combo.findData(candidate)
             if idx >= 0:
-                combo.setCurrentIndex(idx)
+                self.x_combo.setCurrentIndex(idx)
                 return
         # No preferred column present — leave on the first entry.
+
+    def _selected_y_columns(self) -> list[str]:
+        return [
+            self.y_list.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(self.y_list.count())
+            if self.y_list.item(i).checkState() == Qt.CheckState.Checked
+        ]
+
+    def _on_y_item_changed(self, _item: QListWidgetItem) -> None:
+        self._redraw()
 
     # ------------------------------------------------------------- drawing
     def _redraw(self, *_args: Any) -> None:
         if not self._sources:
             return
         x_col = self.x_combo.currentData()
-        y_col = self.y_combo.currentData()
-        if not x_col or not y_col:
+        y_cols = self._selected_y_columns()
+        if not x_col or not y_cols:
             return
 
+        multi_source = len(self._sources) > 1
+        trace_count = 0
         self.plot.clear()
         for source in self._sources:
             df = source.dataframe
-            if x_col not in df.columns or y_col not in df.columns:
+            if x_col not in df.columns:
                 continue
             x_meta = source.column_meta.get(x_col, {})
-            y_meta = source.column_meta.get(y_col, {})
-            self.plot.add_ontology_trace(
-                df[x_col].to_numpy(),
-                df[y_col].to_numpy(),
-                x_series_type_uri=x_meta.get("series_type"),
-                y_series_type_uri=y_meta.get("series_type"),
-                x_unit_uri=x_meta.get("unit"),
-                y_unit_uri=y_meta.get("unit"),
-                analysis_method=y_meta.get("analysis_method"),
-                label=source.label if len(self._sources) > 1 else None,
-            )
-        # Bare-column fallback labels when the ontology had no metadata.
-        if x_col not in self._sources[0].column_meta:
-            self.plot.set_xlabel(self.x_combo.currentText())
-        if y_col not in self._sources[0].column_meta:
-            self.plot.set_ylabel(self.y_combo.currentText())
+            for y_col in y_cols:
+                if y_col not in df.columns:
+                    continue
+                y_meta = source.column_meta.get(y_col, {})
+                self.plot.add_ontology_trace(
+                    df[x_col].to_numpy(),
+                    df[y_col].to_numpy(),
+                    x_series_type_uri=x_meta.get("series_type"),
+                    y_series_type_uri=y_meta.get("series_type"),
+                    x_unit_uri=x_meta.get("unit"),
+                    y_unit_uri=y_meta.get("unit"),
+                    analysis_method=y_meta.get("analysis_method"),
+                    label=self._trace_label(source, y_col, multi_source),
+                )
+                trace_count += 1
+
+        self._apply_axis_labels(x_col, y_cols)
+        self.plot.enable_legend(trace_count > 1)
         self.plot.refresh()
+
+    def _trace_label(
+        self, source: ds.PlotDataSource, y_col: str, multi_source: bool
+    ) -> str:
+        """Legend label for one trace: column name, source-qualified when needed."""
+        meta = source.column_meta.get(y_col)
+        base = meta.get("legend_name", y_col) if meta else y_col.replace("_", " ").title()
+        return f"{source.label} — {base}" if multi_source else base
+
+    def _apply_axis_labels(self, x_col: str, y_cols: list[str]) -> None:
+        """
+        Set axis labels deterministically.
+
+        ``add_ontology_trace`` sets the Y label from each trace's series type,
+        so with several Y columns the last one wins.  That is only correct
+        when every selected Y column maps to the *same* series type.  The
+        rules, in order:
+
+        * one Y column, ontology-resolved -> keep the auto label (e.g.
+          ``"Stress (MPa)"``);
+        * all selected Y share one series type -> keep the auto label (every
+          trace set the same string anyway);
+        * otherwise, if they share a single unit -> label the axis with that
+          unit symbol (``"(V)"``) and let the legend name each series;
+        * mixed units, or any column the ontology does not recognise ->
+          neutral ``"Value"``.
+
+        X always reflects its own column.
+        """
+        primary = self._sources[0]
+        if x_col not in primary.column_meta:
+            self.plot.set_xlabel(self.x_combo.currentText())
+
+        metas = [primary.column_meta.get(c) for c in y_cols]
+        if any(m is None for m in metas):
+            self.plot.set_ylabel("Value")
+            return
+        series_types = {m.get("series_type") for m in metas}
+        if len(series_types) == 1:
+            return  # auto label is already correct for every trace
+        units = {m.get("unit") for m in metas}
+        if len(units) == 1:
+            symbol = self._unit_symbol(next(iter(units)))
+            self.plot.set_ylabel(f"({symbol})" if symbol else "Value")
+        else:
+            self.plot.set_ylabel("Value")
 
     def _on_settings(self) -> None:
         self.plot.open_settings_dialog()
@@ -346,7 +428,7 @@ class VisualizationWidget(QWidget):
     def _show_placeholder(self, message: str) -> None:
         """Clear the plot and show *message* as the axis title."""
         self.x_combo.clear()
-        self.y_combo.clear()
+        self.y_list.clear()
         self.plot.clear()
         self.plot.set_title(message)
         self.plot.refresh()
