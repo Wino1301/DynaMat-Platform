@@ -69,43 +69,89 @@ _UNSET = object()
 # The pointer file lives in the OS per-user *config* dir — NOT the repo and
 # NOT the data tree — so it is machine-local, never committed, and travels
 # with the machine rather than the project.  It optionally relocates the
-# syncable data tree and/or the export-controlled tree without any code or
-# committed-config change.  Schema (both keys optional):
-#     {"data_dir": "E:/dynamat-data", "restricted_dir": "C:/dynamat-restricted"}
+# syncable data tree and/or the export-controlled tree, and carries the
+# workstation-specific LS-DYNA solver settings, without any code or
+# committed-config change.  Schema (all keys optional):
+#     {
+#       "data_dir": "E:/dynamat-data",
+#       "restricted_dir": "C:/dynamat-restricted",
+#       "lsdyna_exe": "C:/Program Files/ANSYS Inc/v241/ansys/bin/winx64/lsdyna_dp.exe",
+#       "sim_ncpu": 24,
+#       "sim_memory_gb": 80
+#     }
 _CONFIG_DIR: Path = Path(platformdirs.user_config_dir(appname="dynamat", appauthor=""))
 _PATHS_FILE: Path = _CONFIG_DIR / "paths.json"
 
+# LS-DYNA solver defaults — conservative; a workstation overrides them
+# (along with the exe path) via Config.set_solver_settings / the GUI.
+_DEFAULT_SIM_NCPU: int = 4
+_DEFAULT_SIM_MEMORY_GB: int = 16
 
-def _load_path_overrides() -> dict[str, str]:
+
+def _read_pointer_file() -> dict:
     """
-    Read the machine-local ``paths.json`` pointer file.
+    Parse the machine-local ``paths.json`` pointer file into a raw dict.
 
-    Returns the override mapping (a subset of ``{"data_dir",
-    "restricted_dir"}``) with non-empty string values only.  A missing
-    file is the common case (no relocation) and yields an empty dict
-    silently; an unreadable or malformed file is logged and treated as
-    "no overrides" so a corrupt pointer never blocks startup.
+    Single source of truth for reading the pointer file shared by the
+    path-override and solver-settings loaders.  A missing file is the
+    common case and yields an empty dict silently; an unreadable or
+    malformed file is logged and treated as "no settings" so a corrupt
+    pointer never blocks startup.
     """
     try:
         raw = _PATHS_FILE.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        logger.warning("Could not read path overrides at %s: %s", _PATHS_FILE, exc)
+        logger.warning("Could not read pointer file at %s: %s", _PATHS_FILE, exc)
         return {}
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        logger.warning("Ignoring malformed path overrides at %s: %s", _PATHS_FILE, exc)
+        logger.warning("Ignoring malformed pointer file at %s: %s", _PATHS_FILE, exc)
         return {}
     if not isinstance(data, dict):
-        logger.warning("Ignoring non-object path overrides at %s", _PATHS_FILE)
+        logger.warning("Ignoring non-object pointer file at %s", _PATHS_FILE)
         return {}
+    return data
+
+
+def _load_path_overrides() -> dict[str, str]:
+    """
+    Read the data-tree relocation overrides from the pointer file.
+
+    Returns the override mapping (a subset of ``{"data_dir",
+    "restricted_dir"}``) with non-empty string values only.
+    """
+    data = _read_pointer_file()
     return {
         key: value
         for key, value in data.items()
         if key in ("data_dir", "restricted_dir") and isinstance(value, str) and value
     }
+
+
+def _load_solver_settings() -> dict:
+    """
+    Read the LS-DYNA solver settings from the pointer file.
+
+    Returns a subset of ``{"lsdyna_exe": str, "sim_ncpu": int,
+    "sim_memory_gb": int}`` with only well-typed positive values; absent
+    or malformed entries are dropped so callers fall back to defaults.
+    """
+    data = _read_pointer_file()
+    out: dict = {}
+    exe = data.get("lsdyna_exe")
+    if isinstance(exe, str) and exe:
+        out["lsdyna_exe"] = exe
+    for key in ("sim_ncpu", "sim_memory_gb"):
+        value = data.get(key)
+        # bool is an int subclass — exclude it explicitly.
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value > 0:
+            out[key] = int(value)
+    return out
 
 
 class Config:
@@ -419,7 +465,9 @@ class Config:
             pointer is written, so a rejected call leaves the file
             unchanged.
         """
-        overrides = _load_path_overrides()
+        # Start from the FULL pointer file (not just the path keys) so a
+        # rewrite preserves any sibling solver settings (lsdyna_exe etc.).
+        overrides = _read_pointer_file()
         for key, value in (
             ("data_dir", data_dir),
             ("restricted_dir", restricted_dir),
@@ -457,6 +505,95 @@ class Config:
     def active_overrides(cls) -> dict[str, str]:
         """Path overrides currently on disk, freshly read from the pointer file."""
         return _load_path_overrides()
+
+    # ------------------------------------------------------------------
+    # LS-DYNA solver settings (machine-local, in the same paths.json)
+    #
+    # Read fresh on each call rather than resolved at import time: the
+    # user may set the exe path / core / memory via the GUI mid-session,
+    # and the FEA Batch Runner must pick it up without a restart.
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def lsdyna_exe(cls) -> Path | None:
+        """The configured LS-DYNA executable path, or ``None`` when unset.
+
+        Workstation-specific (the solver binary differs per machine), so
+        it lives in the machine-local ``paths.json`` rather than committed
+        config. ``None`` means the FEA Batch Runner cannot solve here —
+        the deck still assembles, but the run step is unavailable.
+        """
+        exe = _load_solver_settings().get("lsdyna_exe")
+        return Path(exe) if exe else None
+
+    @classmethod
+    def sim_ncpu(cls) -> int:
+        """Configured solver core count (defaults to ``_DEFAULT_SIM_NCPU``)."""
+        return _load_solver_settings().get("sim_ncpu", _DEFAULT_SIM_NCPU)
+
+    @classmethod
+    def sim_memory_gb(cls) -> int:
+        """Configured solver memory allocation in GB (defaults to ``_DEFAULT_SIM_MEMORY_GB``)."""
+        return _load_solver_settings().get("sim_memory_gb", _DEFAULT_SIM_MEMORY_GB)
+
+    @classmethod
+    def set_solver_settings(
+        cls,
+        *,
+        lsdyna_exe: str | Path | None = _UNSET,
+        sim_ncpu: int | None = _UNSET,
+        sim_memory_gb: int | None = _UNSET,
+    ) -> Path:
+        """
+        Persist LS-DYNA solver settings to the machine-local ``paths.json``.
+
+        Mirrors :meth:`set_path_overrides`: pass a value to set it,
+        ``None`` to clear it, or omit the argument (the ``_UNSET``
+        sentinel) to leave it unchanged. Preserves any sibling path
+        overrides (``data_dir`` / ``restricted_dir``) by rewriting the
+        full pointer file.
+
+        Parameters
+        ----------
+        lsdyna_exe : str or Path or None, optional
+            LS-DYNA executable path, ``None`` to clear, or omit to leave.
+        sim_ncpu : int or None, optional
+            Solver core count (must be positive), ``None`` to clear.
+        sim_memory_gb : int or None, optional
+            Solver memory allocation in GB (must be positive), ``None`` to
+            clear.
+
+        Returns
+        -------
+        Path
+            The pointer file that was written.
+
+        Raises
+        ------
+        ValueError
+            If ``sim_ncpu`` or ``sim_memory_gb`` is non-positive.
+        """
+        data = _read_pointer_file()
+        if lsdyna_exe is not _UNSET:
+            if lsdyna_exe is None:
+                data.pop("lsdyna_exe", None)
+            else:
+                data["lsdyna_exe"] = str(Path(lsdyna_exe))
+        for key, value in (("sim_ncpu", sim_ncpu), ("sim_memory_gb", sim_memory_gb)):
+            if value is _UNSET:
+                continue
+            if value is None:
+                data.pop(key, None)
+            else:
+                ivalue = int(value)
+                if ivalue <= 0:
+                    raise ValueError(f"{key} must be positive, got {value!r}")
+                data[key] = ivalue
+        _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        _PATHS_FILE.write_text(
+            json.dumps(data, indent=2) + "\n", encoding="utf-8"
+        )
+        return _PATHS_FILE
 
     # The root-pair helpers below are instance methods on purpose —
     # call them via the module-level ``config`` singleton.  Reading

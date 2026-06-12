@@ -420,3 +420,84 @@ class TestVerifyRelocatedVolumes:
             monkeypatch.setattr(Config, attr, tmp / attr)
         Config.ensure_directories()
         assert called == [True]
+
+
+# ============================================================================
+# LS-DYNA solver settings (machine-local paths.json)
+# ============================================================================
+
+class TestSolverSettings:
+    """Config.lsdyna_exe / sim_ncpu / sim_memory_gb + set_solver_settings.
+
+    Workstation-specific LS-DYNA settings share the machine-local
+    paths.json with the data-tree relocation overrides. Read fresh on
+    each call (the user may set them via the GUI mid-session); the two
+    setters preserve each other's keys.
+    """
+
+    def test_defaults_when_unset(self, isolated_pointer):
+        assert Config.lsdyna_exe() is None
+        assert Config.sim_ncpu() == config_mod._DEFAULT_SIM_NCPU
+        assert Config.sim_memory_gb() == config_mod._DEFAULT_SIM_MEMORY_GB
+
+    def test_set_and_read_round_trip(self, isolated_pointer):
+        Config.set_solver_settings(
+            lsdyna_exe="C:/ANSYS/lsdyna_dp.exe", sim_ncpu=24, sim_memory_gb=80,
+        )
+        assert Config.lsdyna_exe() == Path("C:/ANSYS/lsdyna_dp.exe")
+        assert Config.sim_ncpu() == 24
+        assert Config.sim_memory_gb() == 80
+        # Persisted as JSON under the documented keys.
+        data = json.loads(isolated_pointer.read_text(encoding="utf-8"))
+        assert data["sim_ncpu"] == 24
+        assert data["sim_memory_gb"] == 80
+        assert data["lsdyna_exe"].endswith("lsdyna_dp.exe")
+
+    def test_omitted_args_leave_unchanged(self, isolated_pointer):
+        Config.set_solver_settings(lsdyna_exe="C:/a.exe", sim_ncpu=8)
+        Config.set_solver_settings(sim_memory_gb=32)  # only memory
+        assert Config.lsdyna_exe() == Path("C:/a.exe")
+        assert Config.sim_ncpu() == 8
+        assert Config.sim_memory_gb() == 32
+
+    def test_none_clears_one_key(self, isolated_pointer):
+        Config.set_solver_settings(lsdyna_exe="C:/a.exe", sim_ncpu=8)
+        Config.set_solver_settings(lsdyna_exe=None)
+        assert Config.lsdyna_exe() is None
+        assert Config.sim_ncpu() == 8  # untouched
+
+    def test_non_positive_cores_rejected(self, isolated_pointer):
+        with pytest.raises(ValueError, match="sim_ncpu must be positive"):
+            Config.set_solver_settings(sim_ncpu=0)
+
+    def test_non_positive_memory_rejected(self, isolated_pointer):
+        with pytest.raises(ValueError, match="sim_memory_gb must be positive"):
+            Config.set_solver_settings(sim_memory_gb=-5)
+
+    def test_malformed_value_falls_back_to_default(self, isolated_pointer):
+        # A hand-edited pointer with a bogus core count is ignored.
+        isolated_pointer.parent.mkdir(parents=True, exist_ok=True)
+        isolated_pointer.write_text(
+            json.dumps({"sim_ncpu": "lots", "sim_memory_gb": 64}) + "\n",
+            encoding="utf-8",
+        )
+        assert Config.sim_ncpu() == config_mod._DEFAULT_SIM_NCPU
+        assert Config.sim_memory_gb() == 64
+
+    def test_solver_and_path_overrides_coexist(self, isolated_pointer):
+        # Setting solver settings preserves path overrides and vice versa.
+        Config.set_path_overrides(data_dir="E:/dynamat-data")
+        Config.set_solver_settings(lsdyna_exe="C:/a.exe", sim_ncpu=16)
+        Config.set_path_overrides(restricted_dir="F:/restricted")
+
+        data = json.loads(isolated_pointer.read_text(encoding="utf-8"))
+        assert data["data_dir"] == str(Path("E:/dynamat-data"))
+        assert data["restricted_dir"] == str(Path("F:/restricted"))
+        assert data["lsdyna_exe"] == str(Path("C:/a.exe"))
+        assert data["sim_ncpu"] == 16
+        # Both views read their own keys back cleanly.
+        assert Config.active_overrides() == {
+            "data_dir": str(Path("E:/dynamat-data")),
+            "restricted_dir": str(Path("F:/restricted")),
+        }
+        assert Config.sim_ncpu() == 16
