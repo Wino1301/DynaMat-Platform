@@ -126,6 +126,12 @@ dyn:hasUnit rdf:type owl:AnnotationProperty ;
             rdfs:label "Unit"@en ;
             rdfs:range xsd:string .
 
+###  https://dynamat.utep.edu/ontology#hasWidgetType
+dyn:hasWidgetType rdf:type owl:AnnotationProperty ;
+                  rdfs:comment "Explicit widget-type override for a property's form field, bypassing type-based inference (e.g., 'specimen_id'). Consumed by the GUI schema builder."@en ;
+                  rdfs:label "Widget Type"@en ;
+                  rdfs:range xsd:string .
+
 ###  http://qudt.org/schema/qudt/hasQuantityKind
 qudt:hasQuantityKind rdf:type owl:AnnotationProperty ;
                      rdfs:comment "QUDT quantity kind for measurement properties (e.g., qkdv:Length, qkdv:Stress). Used to categorize physical quantities and enable unit conversions."@en ;
