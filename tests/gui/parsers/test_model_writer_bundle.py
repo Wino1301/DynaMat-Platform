@@ -627,3 +627,78 @@ class TestActivityExtraStamps:
         assert dur["pattern"] == "quantity_value"
         assert dur["unit"] == "unit:SEC"
         assert dur["value"] == 5.0
+
+
+class TestActivityExtraEditMode:
+    """Edit/overwrite preserves creation provenance + adds modification stamps.
+
+    Mirrors the specimen-form save contract: an edit keeps the original
+    ``hasCreatedBy`` / ``hasCreatedDate`` (from ``preserved_created``)
+    and adds ``hasModifiedBy`` / ``hasModifiedDate``.
+    """
+
+    _START = datetime(2026, 6, 12, 12, 0, 0, tzinfo=timezone.utc)
+    _END = datetime(2026, 6, 12, 12, 0, 5, tzinfo=timezone.utc)
+
+    def test_preserved_created_reused_and_modified_added(self):
+        preserved = {
+            "dyn:hasCreatedBy": "dyn:User_Original",
+            "dyn:hasCreatedDate": "2026-01-01T00:00:00+00:00",
+            "dyn:hasAppVersion": "0.0.9",
+        }
+        extra = _activity_extra(
+            start_time=self._START, end_time=self._END,
+            operator_uri="dyn:User_Editor",
+            max_workers=1,
+            modified_by="dyn:User_Editor",
+            preserved_created=preserved,
+        )
+        # Creation provenance taken verbatim from preserved (not re-minted).
+        assert extra["dyn:hasCreatedBy"] == "dyn:User_Original"
+        assert extra["dyn:hasCreatedDate"] == "2026-01-01T00:00:00+00:00"
+        assert extra["dyn:hasAppVersion"] == "0.0.9"
+        # Modification provenance added.
+        assert extra["dyn:hasModifiedBy"] == "dyn:User_Editor"
+        assert extra["dyn:hasModifiedDate"] == self._END.isoformat()
+        # Operator still mirrors the active user.
+        assert extra["dyn:hasOperator"] == "dyn:User_Editor"
+
+    def test_modified_at_overrides_default(self):
+        mod_at = datetime(2026, 6, 12, 13, 0, 0, tzinfo=timezone.utc)
+        extra = _activity_extra(
+            start_time=self._START, end_time=self._END,
+            operator_uri="dyn:User_Editor",
+            max_workers=1,
+            modified_by="dyn:User_Editor",
+            modified_at=mod_at,
+            preserved_created={"dyn:hasCreatedBy": "dyn:User_Original"},
+        )
+        assert extra["dyn:hasModifiedDate"] == mod_at.isoformat()
+
+    def test_edit_without_preserved_mints_created_and_modified(self):
+        """An edit lacking preserved provenance still stamps both halves."""
+        extra = _activity_extra(
+            start_time=self._START, end_time=self._END,
+            operator_uri="dyn:User_Editor",
+            max_workers=1,
+            app_version="0.1.0-test",
+            modified_by="dyn:User_Editor",
+            preserved_created=None,
+        )
+        # Falls back to minting creation provenance from the operator.
+        assert extra["dyn:hasCreatedBy"] == "dyn:User_Editor"
+        assert extra["dyn:hasCreatedDate"] == self._END.isoformat()
+        assert extra["dyn:hasAppVersion"] == "0.1.0-test"
+        # Modification stamps still present.
+        assert extra["dyn:hasModifiedBy"] == "dyn:User_Editor"
+        assert "dyn:hasModifiedDate" in extra
+
+    def test_fresh_save_has_no_modification_stamps(self):
+        """No modified_by → a plain creation record, no modification keys."""
+        extra = _activity_extra(
+            start_time=self._START, end_time=self._END,
+            operator_uri="dyn:User_X",
+            max_workers=1,
+        )
+        assert "dyn:hasModifiedBy" not in extra
+        assert "dyn:hasModifiedDate" not in extra

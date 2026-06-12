@@ -193,6 +193,15 @@ class GenerationResult:
             "translation_mm": (0.0, 0.0, 0.0),
         },
     )
+    # Edit-existing provenance — set by the GUI when finalizing an
+    # overwrite (force_model_number) of a previously-saved model. When
+    # ``modified_by_uri`` is set, the Activity carries dyn:hasModifiedBy
+    # + dyn:hasModifiedDate (mirroring the specimen-form edit stamp) and
+    # ``preserved_created`` (the original {hasCreatedBy, hasCreatedDate,
+    # hasAppVersion} read off the existing bundle) re-emits the creation
+    # provenance instead of minting it fresh. Both ``None`` on a new save.
+    modified_by_uri: str | None = None
+    preserved_created: dict[str, Any] | None = None
 
 
 # ----------------------------------------------------------------------
@@ -530,6 +539,162 @@ def _write_model_bundle(
     return output_ttl_path
 
 
+def _promote_fea_bundle(
+    *,
+    ontology,
+    generation_result: GenerationResult,
+    root_folder: Path,
+    base_id: str,
+    n: int,
+    instance_class_uri: str,
+    instance_form_builder: Callable,
+    backlink: tuple[str, str] | None,
+    emit_model_batch_link: bool,
+    skip_validation: bool,
+) -> dict[str, Path]:
+    """
+    Shared promote-and-write tail for both FEA finalize paths.
+
+    Moves the staged artifacts from :attr:`GenerationResult.temp_dir`
+    into ``root_folder/{base_id}_ModelGen_{NNN}/`` (renaming the
+    ``model_000`` stub to ``Model_{NNN}``), builds the
+    :class:`dyn:ModelInstance` form-data, injects the derivation
+    back-link + specimen transform, and writes the validated TTL
+    bundle.
+
+    The two FEA callers differ only in their *root* + *back-link*:
+
+    - per-specimen override → ``root_folder`` is the specimen folder,
+      ``backlink=("dyn:wasDerivedFromSpecimen", specimen_uri)``,
+      ``emit_model_batch_link=False``;
+    - batch-scoped variant → ``root_folder`` is the batch folder,
+      ``backlink=None`` (the batch link is the denormalised
+      ``dyn:hasModelBatch`` emitted via ``emit_model_batch_link=True``).
+
+    Both share the ``dyn:ModelInstance`` class, the porosity-bearing
+    form-data builders (``is_manufacturing=False``), and the
+    specimen-transform injection.  Callers compute the model number
+    *n* (next-free or forced-overwrite) and pre-create *root_folder*;
+    this helper owns the activity-subfolder lifecycle (it ``rmtree``s
+    an existing slot so the forced-overwrite path lands clean — a
+    next-free slot never exists, so the guard is a no-op there).
+
+    Parameters
+    ----------
+    ontology
+        :class:`OntologyManager` — namespaces + graph for QV
+        normalisation, phase resolution, SHACL validation.
+    generation_result
+        The staged run; supplies config, design URI, porosity config,
+        export paths/stats, timestamps, operator, and transform.
+    root_folder
+        Specimen or batch folder the activity subfolder lands in.
+    base_id
+        URI/filename prefix (specimen id or batch id).
+    n
+        Model-generation counter for this bundle.
+    instance_class_uri
+        Model subclass — ``"dyn:ModelInstance"`` for both FEA flows.
+    instance_form_builder
+        ``lattice_instance_form_data`` / ``monolithic_instance_form_data``.
+    backlink
+        ``(predicate, object)`` derivation edge to stamp on the Model,
+        or ``None`` when the batch link is carried by
+        ``emit_model_batch_link``.
+    emit_model_batch_link
+        Emit the denormalised ``dyn:hasModelBatch`` edge (batch flow).
+    skip_validation
+        Bypass SHACL (tests / replay).
+
+    Returns
+    -------
+    dict[str, Path]
+        ``{"ttl": Path, <fmt>: Path, ...}`` of every written artifact.
+    """
+    activity_local = activity_local_name(base_id, n)
+    model_local = model_local_name(base_id, n)
+
+    activity_dir = root_folder / activity_folder_name(base_id, n)
+    # Forced-overwrite lands on an existing slot — clear it first. A
+    # next-free slot never exists, so this is a no-op on that path.
+    if activity_dir.exists():
+        shutil.rmtree(activity_dir)
+    activity_dir.mkdir(parents=True, exist_ok=True)
+
+    final_export_paths: dict[str, list[Path]] = {}
+    old_stem = "model_000"
+    new_stem = f"Model_{n:03d}"
+    for fmt, paths in generation_result.export_paths.items():
+        moved: list[Path] = []
+        for src in paths:
+            src = Path(src)
+            new_name = src.name.replace(old_stem, new_stem, 1)
+            dst = activity_dir / new_name
+            shutil.move(str(src), str(dst))
+            moved.append(dst)
+        final_export_paths[fmt] = moved
+
+    # Per-file ModelGenArtifact records. Lattice designs carry a
+    # PhaseDescription; monolithic does not, so phase_uris is omitted.
+    if generation_result.family == "lattice":
+        phase_uris = get_phase_uris_for_design(
+            generation_result.design_uri, ontology.graph,
+        )
+        files = build_model_gen_files(
+            final_export_paths, phase_uris=phase_uris,
+            export_stats=generation_result.export_stats,
+        )
+    else:
+        files = build_model_gen_files(
+            final_export_paths,
+            export_stats=generation_result.export_stats,
+        )
+
+    instance_form = instance_form_builder(
+        generation_result.config,
+        design_uri=generation_result.design_uri,
+        ontology_graph=ontology.graph,
+        is_manufacturing=False,
+        porosity_config=generation_result.porosity_config,
+    )
+    if backlink is not None:
+        pred, obj = backlink
+        instance_form[pred] = obj
+    _inject_specimen_transform(instance_form, generation_result.specimen_transform)
+
+    activity_extra = _activity_extra(
+        start_time=generation_result.start_time,
+        end_time=generation_result.end_time,
+        operator_uri=generation_result.operator_uri,
+        max_workers=generation_result.config.max_workers,
+        modified_by=generation_result.modified_by_uri,
+        preserved_created=generation_result.preserved_created,
+    )
+
+    output_ttl = activity_dir / activity_ttl_filename(base_id, n)
+    _write_model_bundle(
+        ontology_manager=ontology,
+        instance_class_uri=instance_class_uri,
+        instance_form_data=instance_form,
+        activity_local=activity_local,
+        model_local=model_local,
+        activity_folder=activity_dir,
+        files=files,
+        design_uri=generation_result.design_uri,
+        batch_uri=generation_result.batch_uri,
+        activity_form_data_extra=activity_extra,
+        output_ttl_path=output_ttl,
+        skip_validation=skip_validation,
+        emit_model_batch_link=emit_model_batch_link,
+    )
+
+    artifacts: dict[str, Path] = {"ttl": output_ttl}
+    for fmt, paths in final_export_paths.items():
+        for p in paths:
+            artifacts.setdefault(fmt, p)
+    return artifacts
+
+
 def _inject_specimen_transform(
     instance_form: dict,
     specimen_transform: dict | None,
@@ -562,6 +727,9 @@ def _activity_extra(
     max_workers: int,
     app_version: str | None = None,
     created_at: datetime | None = None,
+    modified_by: str | None = None,
+    modified_at: datetime | None = None,
+    preserved_created: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Build the activity-specific form-data block.
@@ -571,12 +739,19 @@ def _activity_extra(
     specimen-form pattern) so the ModelGenerationActivity ttl is
     self-describing for downstream readers.
 
+    On an edit/overwrite (``modified_by`` set), the creation stamps are
+    taken from ``preserved_created`` (read off the existing bundle)
+    rather than re-minted, and ``dyn:hasModifiedBy`` /
+    ``dyn:hasModifiedDate`` are added — the same preserve-creation /
+    add-modification contract :mod:`specimen_form` applies on edit.
+
     Parameters
     ----------
     operator_uri
-        User URI; also stamped as ``dyn:hasCreatedBy`` when supplied.
-        GUI callers block save before reaching the writer when no
-        user is selected; tests may pass ``None`` to skip the stamp.
+        User URI; also stamped as ``dyn:hasCreatedBy`` on a fresh save
+        when supplied. GUI callers block save before reaching the
+        writer when no user is selected; tests may pass ``None`` to
+        skip the stamp.
     app_version
         Defaults to :data:`dynamat.config.config.VERSION` when
         ``None``; provide explicitly only to override (tests, replay).
@@ -584,6 +759,17 @@ def _activity_extra(
         TTL authoring timestamp; defaults to the activity's
         ``end_time`` so the stamp coincides with the wall-clock
         moment the run finished.
+    modified_by
+        User URI for an edit/overwrite; when set, stamps
+        ``dyn:hasModifiedBy`` + ``dyn:hasModifiedDate`` and switches
+        the creation stamps to *preserved* mode.
+    modified_at
+        Modification timestamp; defaults to ``end_time``.
+    preserved_created
+        Original ``{dyn:hasCreatedBy, dyn:hasCreatedDate,
+        dyn:hasAppVersion}`` read from the existing bundle. Re-emitted
+        verbatim on edit so the creation provenance survives the
+        overwrite.
     """
     from datetime import datetime as _dt
     from ...config import config as _config
@@ -597,14 +783,36 @@ def _activity_extra(
     }
     if operator_uri is not None:
         extra["dyn:hasOperator"] = operator_uri
-        extra["dyn:hasCreatedBy"] = operator_uri
-    stamp = (created_at if created_at is not None else end_time)
-    if not isinstance(stamp, _dt):
-        stamp = end_time
-    extra["dyn:hasCreatedDate"] = stamp.isoformat()
-    extra["dyn:hasAppVersion"] = (
-        app_version if app_version is not None else _config.VERSION
-    )
+
+    is_edit = modified_by is not None
+    if is_edit and preserved_created:
+        # Preserve the original creation provenance verbatim.
+        for key in ("dyn:hasCreatedBy", "dyn:hasCreatedDate", "dyn:hasAppVersion"):
+            if preserved_created.get(key) is not None:
+                extra[key] = preserved_created[key]
+    else:
+        # Fresh save — mint creation provenance.
+        if operator_uri is not None:
+            extra["dyn:hasCreatedBy"] = operator_uri
+        stamp = (created_at if created_at is not None else end_time)
+        if not isinstance(stamp, _dt):
+            stamp = end_time
+        extra["dyn:hasCreatedDate"] = stamp.isoformat()
+        extra["dyn:hasAppVersion"] = (
+            app_version if app_version is not None else _config.VERSION
+        )
+
+    if is_edit:
+        extra["dyn:hasModifiedBy"] = modified_by
+        mod_stamp = modified_at if isinstance(modified_at, _dt) else end_time
+        extra["dyn:hasModifiedDate"] = mod_stamp.isoformat()
+        # An edit that lacked a preserved app version still records the
+        # version it was last written with.
+        extra.setdefault(
+            "dyn:hasAppVersion",
+            app_version if app_version is not None else _config.VERSION,
+        )
+
     return extra
 
 
@@ -760,6 +968,7 @@ class ManufacturingModelWriter:
         batch_folder: Path,
         skip_validation: bool = False,
         progress_callback: Callable[[str], None] | None = None,
+        force_model_number: int | None = None,
     ) -> dict[str, Path]:
         """
         Promote a staged lattice run into a saved instance.
@@ -769,6 +978,11 @@ class ManufacturingModelWriter:
         on a valid graph. The finalizer scans *batch_folder* for the
         next free ``_model_{NNN}.ttl`` slot so multiple Saves never
         collide. Raises :class:`ValueError` if validation blocks.
+
+        ``force_model_number`` lands the bundle in a specific
+        ``_ModelGen_{NNN}`` slot instead of the next free one — the
+        edit-existing overwrite path (the writer ``rmtree``s the target
+        folder before re-creating it).
         """
         if generation_result.family != "lattice":
             raise ValueError(
@@ -781,6 +995,7 @@ class ManufacturingModelWriter:
             instance_form_builder=lattice_instance_form_data,
             skip_validation=skip_validation,
             progress_callback=progress_callback,
+            force_model_number=force_model_number,
         )
 
     def finalize_monolithic_model(
@@ -790,6 +1005,7 @@ class ManufacturingModelWriter:
         batch_folder: Path,
         skip_validation: bool = False,
         progress_callback: Callable[[str], None] | None = None,
+        force_model_number: int | None = None,
     ) -> dict[str, Path]:
         """Monolithic counterpart of :meth:`finalize_lattice_model`."""
         if generation_result.family != "monolithic":
@@ -803,6 +1019,7 @@ class ManufacturingModelWriter:
             instance_form_builder=monolithic_instance_form_data,
             skip_validation=skip_validation,
             progress_callback=progress_callback,
+            force_model_number=force_model_number,
         )
 
     def _finalize(
@@ -814,29 +1031,42 @@ class ManufacturingModelWriter:
         instance_form_builder: Callable,
         skip_validation: bool,
         progress_callback: Callable[[str], None] | None,
+        force_model_number: int | None = None,
     ) -> dict[str, Path]:
         """
         Shared finalize plumbing for both lattice + monolithic manufacturing flows.
 
         Promotes a staged run into ``batches/{batch_id}/{batch_id}_ModelGen_{NNN}/``:
         scans the batch parent folder for the next free ``_ModelGen_{NNN}``
-        slot, creates the activity subfolder, moves + renames the staged
+        slot (or uses ``force_model_number`` — the edit-overwrite path),
+        creates the activity subfolder, moves + renames the staged
         artifacts (``model_000`` → ``Model_{NNN}``), and writes the
         activity ttl bundle inside the subfolder.
         """
         batch_folder = Path(batch_folder)
         batch_folder.mkdir(parents=True, exist_ok=True)
 
-        n = next_model_number(batch_folder, generation_result.batch_id)
+        n = (
+            force_model_number
+            if force_model_number is not None
+            else next_model_number(batch_folder, generation_result.batch_id)
+        )
         activity_local = activity_local_name(generation_result.batch_id, n)
         model_local = model_local_name(generation_result.batch_id, n)
 
         if progress_callback is not None:
-            progress_callback(f"Promoting staged artifacts to model {n:03d}...")
+            if force_model_number is not None:
+                progress_callback(f"Overwriting model {n:03d}...")
+            else:
+                progress_callback(f"Promoting staged artifacts to model {n:03d}...")
 
         activity_dir = batch_folder / activity_folder_name(
             generation_result.batch_id, n,
         )
+        # Overwrite path: clear the existing slot first so the new bundle
+        # lands clean. No-op on the next-free path (folder doesn't exist).
+        if force_model_number is not None and activity_dir.exists():
+            shutil.rmtree(activity_dir)
         activity_dir.mkdir(parents=True, exist_ok=True)
 
         # Move + rename every staged artifact from temp_dir into the new
@@ -876,6 +1106,8 @@ class ManufacturingModelWriter:
             end_time=generation_result.end_time,
             operator_uri=generation_result.operator_uri,
             max_workers=generation_result.config.max_workers,
+            modified_by=generation_result.modified_by_uri,
+            preserved_created=generation_result.preserved_created,
         )
 
         output_ttl = activity_dir / activity_ttl_filename(
@@ -945,6 +1177,8 @@ class ManufacturingModelWriter:
             end_time=generation_result.end_time,
             operator_uri=generation_result.operator_uri,
             max_workers=generation_result.config.max_workers,
+            modified_by=generation_result.modified_by_uri,
+            preserved_created=generation_result.preserved_created,
         )
         return _build_model_bundle_graph(
             ontology_manager=self.ontology,
@@ -1503,57 +1737,303 @@ class FEAModelWriter:
             if force_model_number is not None
             else next_model_number(specimen_folder, specimen_id)
         )
-        activity_local = activity_local_name(specimen_id, n)
-        model_local = model_local_name(specimen_id, n)
-
         if progress_callback is not None:
             if force_model_number is not None:
                 progress_callback(f"Overwriting model {n:03d}...")
             else:
                 progress_callback(f"Promoting staged artifacts to model {n:03d}...")
 
-        activity_dir = specimen_folder / activity_folder_name(specimen_id, n)
-        # Overwrite path: rmtree the existing folder so the new bundle
-        # lands on a clean slot.  No-op when the folder does not exist
-        # (force_model_number could still point at an unused slot —
-        # caller's choice).
-        if force_model_number is not None and activity_dir.exists():
-            shutil.rmtree(activity_dir)
-        activity_dir.mkdir(parents=True, exist_ok=True)
+        # Per-specimen override: rooted at the specimen folder, back-linked
+        # by dyn:wasDerivedFromSpecimen (no denormalised batch edge — the
+        # batch is reachable via the specimen's isMemberOfBatch).
+        return _promote_fea_bundle(
+            ontology=self.ontology,
+            generation_result=generation_result,
+            root_folder=specimen_folder,
+            base_id=specimen_id,
+            n=n,
+            instance_class_uri=instance_class_uri,
+            instance_form_builder=instance_form_builder,
+            backlink=("dyn:wasDerivedFromSpecimen", generation_result.specimen_uri),
+            emit_model_batch_link=False,
+            skip_validation=skip_validation,
+        )
 
-        # Move + rename every staged artifact from temp_dir into the new
-        # activity folder, swapping the ``model_000`` stub for the
-        # ``Model_{NNN}`` slug. Track the final paths so the bundle
-        # builder sees them.
-        final_export_paths: dict[str, list[Path]] = {}
-        old_stem = "model_000"
-        new_stem = f"Model_{n:03d}"
-        for fmt, paths in generation_result.export_paths.items():
-            moved: list[Path] = []
-            for src in paths:
-                src = Path(src)
-                new_name = src.name.replace(old_stem, new_stem, 1)
-                dst = activity_dir / new_name
-                shutil.move(str(src), str(dst))
-                moved.append(dst)
-            final_export_paths[fmt] = moved
+    # ──────────────────────────────────────────────────────────────
+    # Batch-scoped FEA variant API (per-batch mesh-model migration P2)
+    #
+    # Re-roots the FEA flow from a specimen to a SpecimenBatchID: geometry
+    # is user-input (a batch is a collection of specimens, so no single
+    # precise size is extractable — the manufacturing instance is also at
+    # the wrong scale), the model is back-linked by dyn:hasModelBatch, and
+    # the bundle lands under batches/{batch_id}/{batch_id}_ModelGen_{NNN}/.
+    # Each variant is finalised independently (one Run→Save per variant).
+    # ──────────────────────────────────────────────────────────────
 
-        # Per-file ModelGenArtifact records. Lattice designs have a
-        # PhaseDescription; monolithic does not, so phase_uris falls
-        # back to None and build_model_gen_files handles that.
+    def generate_lattice_batch_fea_artifacts(
+        self,
+        *,
+        batch_id: str,
+        batch_uri: str,
+        base_config,
+        porosity_config,
+        design_uri: str,
+        export_config,
+        temp_dir: Path,
+        operator_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
+        specimen_transform: dict | None = None,
+    ) -> GenerationResult:
+        """
+        Run the lattice-FEA pipeline for a batch variant and stage artifacts.
+
+        Mirrors :meth:`generate_lattice_fea_artifacts` but rooted at a
+        batch: geometry comes straight from ``base_config`` (user input),
+        not from a specimen TTL.  Pair with
+        :meth:`finalize_lattice_batch_fea_model`.
+        """
+        from dynamat.lattice_generation import LatticeGenerator
+
+        return self._generate_batch_fea(
+            family="lattice",
+            generator_cls=LatticeGenerator,
+            batch_id=batch_id,
+            batch_uri=batch_uri,
+            config=base_config,
+            porosity_config=porosity_config,
+            design_uri=design_uri,
+            export_config=export_config,
+            temp_dir=Path(temp_dir),
+            operator_uri=operator_uri,
+            progress_callback=progress_callback,
+            specimen_transform=specimen_transform,
+        )
+
+    def generate_monolithic_batch_fea_artifacts(
+        self,
+        *,
+        batch_id: str,
+        batch_uri: str,
+        base_config,
+        porosity_config,
+        design_uri: str,
+        export_config,
+        temp_dir: Path,
+        operator_uri: str | None = None,
+        progress_callback: Callable[[str], None] | None = None,
+        specimen_transform: dict | None = None,
+    ) -> GenerationResult:
+        """Monolithic counterpart of :meth:`generate_lattice_batch_fea_artifacts`."""
+        from dynamat.lattice_generation.monolithic import MonolithicGenerator
+
+        return self._generate_batch_fea(
+            family="monolithic",
+            generator_cls=MonolithicGenerator,
+            batch_id=batch_id,
+            batch_uri=batch_uri,
+            config=base_config,
+            porosity_config=porosity_config,
+            design_uri=design_uri,
+            export_config=export_config,
+            temp_dir=Path(temp_dir),
+            operator_uri=operator_uri,
+            progress_callback=progress_callback,
+            specimen_transform=specimen_transform,
+        )
+
+    def _generate_batch_fea(
+        self,
+        *,
+        family: str,
+        generator_cls,
+        batch_id: str,
+        batch_uri: str,
+        config,
+        porosity_config,
+        design_uri: str,
+        export_config,
+        temp_dir: Path,
+        operator_uri: str | None,
+        progress_callback: Callable[[str], None] | None,
+        specimen_transform: dict | None = None,
+    ) -> GenerationResult:
+        """
+        Shared lattice + monolithic batch-FEA generate plumbing.
+
+        Unlike :meth:`_generate_fea`, geometry is *not* derived from a
+        specimen — ``config`` already carries the user-input
+        ``specimen_size_mm`` / ``specimen_shape`` / ``cylinder_radius_mm``.
+        Sets ``batch_id`` / ``batch_uri`` and leaves the ``specimen_*``
+        fields ``None`` so the batch finalizer keys off the batch pair.
+        """
+        from dataclasses import replace as dc_replace
+
+        temp_dir.mkdir(parents=True, exist_ok=True)
+
+        # Same staged-export convention as every other flow: name the temp
+        # artifacts ``model_000`` so the finalizer can spot + rename them.
+        runtime_export = dc_replace(
+            export_config,
+            output_dir=str(temp_dir),
+            project_name=batch_id,
+            specimen_name="model_000",
+        )
+
+        start = datetime.now(timezone.utc)
+        result = generator_cls(
+            config, porosity=porosity_config, export=runtime_export,
+        ).generate(progress_callback=progress_callback)
+        end = datetime.now(timezone.utc)
+
+        gr_kwargs: dict[str, Any] = dict(
+            family=family,
+            config=config,
+            design_uri=design_uri,
+            batch_id=batch_id,
+            batch_uri=batch_uri,
+            operator_uri=operator_uri,
+            temp_dir=temp_dir,
+            export_paths=dict(result.export_paths),
+            export_stats=dict(getattr(result, "export_stats", {}) or {}),
+            start_time=start,
+            end_time=end,
+            porosity_config=porosity_config,
+        )
+        if specimen_transform:
+            gr_kwargs["specimen_transform"] = specimen_transform
+        return GenerationResult(**gr_kwargs)
+
+    def finalize_lattice_batch_fea_model(
+        self,
+        *,
+        generation_result: GenerationResult,
+        batch_folder: Path,
+        skip_validation: bool = False,
+        progress_callback: Callable[[str], None] | None = None,
+        force_model_number: int | None = None,
+    ) -> dict[str, Path]:
+        """
+        Promote a staged batch lattice-FEA run into a saved variant.
+
+        Lands the bundle under
+        ``batches/{batch_id}/{batch_id}_ModelGen_{NNN}/`` and back-links
+        the Model to the batch via ``dyn:hasModelBatch``.  See
+        :meth:`finalize_lattice_fea_model` for the validation + overwrite
+        semantics (``force_model_number``).
+        """
+        if generation_result.family != "lattice":
+            raise ValueError(
+                "finalize_lattice_batch_fea_model requires a lattice GenerationResult"
+            )
+        return self._finalize_batch_fea(
+            generation_result=generation_result,
+            batch_folder=Path(batch_folder),
+            instance_form_builder=lattice_instance_form_data,
+            skip_validation=skip_validation,
+            progress_callback=progress_callback,
+            force_model_number=force_model_number,
+        )
+
+    def finalize_monolithic_batch_fea_model(
+        self,
+        *,
+        generation_result: GenerationResult,
+        batch_folder: Path,
+        skip_validation: bool = False,
+        progress_callback: Callable[[str], None] | None = None,
+        force_model_number: int | None = None,
+    ) -> dict[str, Path]:
+        """Monolithic counterpart of :meth:`finalize_lattice_batch_fea_model`."""
+        if generation_result.family != "monolithic":
+            raise ValueError(
+                "finalize_monolithic_batch_fea_model requires a monolithic GenerationResult"
+            )
+        return self._finalize_batch_fea(
+            generation_result=generation_result,
+            batch_folder=Path(batch_folder),
+            instance_form_builder=monolithic_instance_form_data,
+            skip_validation=skip_validation,
+            progress_callback=progress_callback,
+            force_model_number=force_model_number,
+        )
+
+    def _finalize_batch_fea(
+        self,
+        *,
+        generation_result: GenerationResult,
+        batch_folder: Path,
+        instance_form_builder: Callable,
+        skip_validation: bool,
+        progress_callback: Callable[[str], None] | None,
+        force_model_number: int | None = None,
+    ) -> dict[str, Path]:
+        """
+        Shared finalize plumbing for both batch lattice + monolithic FEA flows.
+
+        Batch counterpart of :meth:`_finalize_fea`: rooted at
+        ``batches/{batch_id}/`` and back-linked by the denormalised
+        ``dyn:hasModelBatch`` edge (``emit_model_batch_link=True``)
+        rather than ``dyn:wasDerivedFromSpecimen``.
+        """
+        if generation_result.batch_id is None or generation_result.batch_uri is None:
+            raise ValueError(
+                "Batch FEA finalize requires batch_id and batch_uri on the GenerationResult"
+            )
+
+        batch_id = generation_result.batch_id
+        batch_folder = Path(batch_folder)
+        batch_folder.mkdir(parents=True, exist_ok=True)
+
+        n = (
+            force_model_number
+            if force_model_number is not None
+            else next_model_number(batch_folder, batch_id)
+        )
+
+        if progress_callback is not None:
+            if force_model_number is not None:
+                progress_callback(f"Overwriting batch model {n:03d}...")
+            else:
+                progress_callback(f"Promoting staged artifacts to batch model {n:03d}...")
+
+        return _promote_fea_bundle(
+            ontology=self.ontology,
+            generation_result=generation_result,
+            root_folder=batch_folder,
+            base_id=batch_id,
+            n=n,
+            instance_class_uri="dyn:ModelInstance",
+            instance_form_builder=instance_form_builder,
+            backlink=None,  # batch link carried by emit_model_batch_link
+            emit_model_batch_link=True,
+            skip_validation=skip_validation,
+        )
+
+    def build_batch_fea_preview_graph(
+        self,
+        generation_result: GenerationResult,
+    ) -> Graph:
+        """
+        Build the in-memory TTL bundle for a staged batch-FEA run — no save.
+
+        Batch counterpart of :meth:`build_fea_preview_graph`: uses the
+        batch id for the staged ``ModelGen_000`` / ``Model_000`` URI
+        stubs and emits the ``dyn:hasModelBatch`` back-link instead of
+        ``dyn:wasDerivedFromSpecimen``.
+        """
+        if generation_result.batch_id is None:
+            raise ValueError(
+                "Batch FEA preview graph requires batch_id on the GenerationResult"
+            )
+
         if generation_result.family == "lattice":
-            phase_uris = get_phase_uris_for_design(
-                generation_result.design_uri, self.ontology.graph,
-            )
-            files = build_model_gen_files(
-                final_export_paths, phase_uris=phase_uris,
-                export_stats=generation_result.export_stats,
-            )
+            instance_form_builder = lattice_instance_form_data
         else:
-            files = build_model_gen_files(
-                final_export_paths,
-                export_stats=generation_result.export_stats,
-            )
+            instance_form_builder = monolithic_instance_form_data
+
+        batch_id = generation_result.batch_id
+        activity_local = activity_local_name(batch_id, 0)
+        model_local = model_local_name(batch_id, 0)
 
         instance_form = instance_form_builder(
             generation_result.config,
@@ -1562,39 +2042,43 @@ class FEAModelWriter:
             is_manufacturing=False,
             porosity_config=generation_result.porosity_config,
         )
-        # Set the back-link to the specimen — programmatic, not user
-        # input, so it bypasses the form-data builder's user-facing dict.
-        instance_form["dyn:wasDerivedFromSpecimen"] = generation_result.specimen_uri
         _inject_specimen_transform(instance_form, generation_result.specimen_transform)
+
+        if generation_result.family == "lattice":
+            phase_uris = get_phase_uris_for_design(
+                generation_result.design_uri, self.ontology.graph,
+            )
+            files = build_model_gen_files(
+                generation_result.export_paths, phase_uris=phase_uris,
+                export_stats=generation_result.export_stats,
+            )
+        else:
+            files = build_model_gen_files(
+                generation_result.export_paths,
+                export_stats=generation_result.export_stats,
+            )
 
         activity_extra = _activity_extra(
             start_time=generation_result.start_time,
             end_time=generation_result.end_time,
             operator_uri=generation_result.operator_uri,
             max_workers=generation_result.config.max_workers,
+            modified_by=generation_result.modified_by_uri,
+            preserved_created=generation_result.preserved_created,
         )
-
-        output_ttl = activity_dir / activity_ttl_filename(specimen_id, n)
-        _write_model_bundle(
+        return _build_model_bundle_graph(
             ontology_manager=self.ontology,
-            instance_class_uri=instance_class_uri,
+            instance_class_uri="dyn:ModelInstance",
             instance_form_data=instance_form,
             activity_local=activity_local,
             model_local=model_local,
-            activity_folder=activity_dir,
+            activity_folder=generation_result.temp_dir,
             files=files,
             design_uri=generation_result.design_uri,
-            batch_uri=generation_result.batch_uri,  # wasInformedBy for FEA
+            batch_uri=generation_result.batch_uri,
             activity_form_data_extra=activity_extra,
-            output_ttl_path=output_ttl,
-            skip_validation=skip_validation,
+            emit_model_batch_link=True,
         )
-
-        artifacts: dict[str, Path] = {"ttl": output_ttl}
-        for fmt, paths in final_export_paths.items():
-            for p in paths:
-                artifacts.setdefault(fmt, p)
-        return artifacts
 
     def build_fea_preview_graph(
         self,
@@ -1652,6 +2136,8 @@ class FEAModelWriter:
             end_time=generation_result.end_time,
             operator_uri=generation_result.operator_uri,
             max_workers=generation_result.config.max_workers,
+            modified_by=generation_result.modified_by_uri,
+            preserved_created=generation_result.preserved_created,
         )
         return _build_model_bundle_graph(
             ontology_manager=self.ontology,
