@@ -15,12 +15,14 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 28 individuals:
+# 26 individuals:
 #   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
 #   - 4 DQV Dimensions (quality assessment categories)
 #   - 12 DQV Metrics (9 single-run + 3 ensemble)
 #   - 7 SeriesType individuals (PINN output series)
-#   - 3 JCParameterBounds instances (Level 1 + Level 2 bounds)
+#   - 1 JCParameterBounds instance (Level 1 fallback only — Level 2
+#     material-specific cards live in the user catalog at
+#     user_data/individuals/jc_parameter_bounds_individuals.ttl)
 # =============================================================================
 
 #################################################################
@@ -259,112 +261,6 @@ dyn:MetalJCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
         qudt:upperBound "2.5"^^xsd:double
     ] .
 
-
-###  Level 2 — A356-T6 (dynamic-convention corridor)
-dyn:A356_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
-    rdfs:label "A356 JC Bounds"@en ;
-    rdfs:comment "Level 2 bounds for A356-T6 aluminum casting alloy. Re-authored 2026-06-11 in the DYNAMIC convention (reference strain rate 3000 /s, declared via dyn:hasReferenceStrainRate), mirroring the SS316 fix — the prior quasi-static-convention corridor (edot_ref = 1 /s) made the rate factor collinear with A and B over the SHPB band and pinned A, C, and m at their walls in a bounded reference fit. Corridor widths informed by an unbounded reference fit on the A356 SHPB dataset (drop_frac = 0.995 loading window, near plastic-perfect response): A=173, B=136, n=0.36, C=0.16 at edot_ref=3000 /s. C ceiling widened 0.05->0.30 to clear the collinearity wall. m pinned to the A356-T6 literature band [1.0, 1.5]: the room-temperature adiabatic T* range tops out at ~0.13, so m is statistically unidentifiable from this dataset (the fit drives it to ~2.6 only to null out a thermal term it cannot see); the literature pin gives a physical high-temperature extrapolation for LS-DYNA MAT_015 without changing the RT fit by more than ~1%."@en ;
-    dyn:hasMaterialClass dyn:AluminiumAlloy ;
-    dyn:hasTargetMaterial dyn:A356 ;
-    dyn:hasReferenceStrainRate [
-        a qudt:QuantityValue ;
-        qudt:numericValue "3000.0"^^xsd:double ;
-        qudt:unit unit:PER-SEC ;
-        qudt:hasQuantityKind qkdv:StrainRate
-    ] ;
-    dyn:hasYieldStrength [
-        qudt:lowerBound "100.0"^^xsd:double ;
-        qudt:upperBound "500.0"^^xsd:double ;
-        qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
-    ] ;
-    dyn:hasHardeningConstant [
-        qudt:lowerBound "100.0"^^xsd:double ;
-        qudt:upperBound "800.0"^^xsd:double ;
-        qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
-    ] ;
-    dyn:hasHardeningExponent [
-        qudt:lowerBound "0.05"^^xsd:double ;
-        qudt:upperBound "0.5"^^xsd:double
-    ] ;
-    dyn:hasStrainRateCoefficient [
-        qudt:lowerBound "0.0"^^xsd:double ;
-        qudt:upperBound "0.30"^^xsd:double
-    ] ;
-    dyn:hasThermalSofteningCoefficient [
-        qudt:lowerBound "1.0"^^xsd:double ;
-        qudt:upperBound "1.5"^^xsd:double
-    ] .
-
-
-###  Level 2 — SS316L (dynamic-convention corridor)
-dyn:SS316_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
-    rdfs:label "SS316 JC Bounds"@en ;
-    rdfs:comment "Level 2 bounds for SS316L austenitic stainless steel. Re-authored 2026-06-09 in the DYNAMIC convention (reference strain rate 2000 /s, declared via dyn:hasReferenceStrainRate) — the prior quasi-static-convention corridor (edot_ref = 1 /s) made the rate factor nearly collinear with A and B over the SHPB rate band and pinned C at its lower wall (JCPINN_SS316_008). Corridor widths informed by an unbounded reference fit on the SS316 SHPB dataset (A=622±58, B=1457±232, n=0.82±0.19, C=0.062±0.012 at edot_ref=2000 /s)."@en ;
-    dyn:hasMaterialClass dyn:SteelAlloy ;
-    dyn:hasTargetMaterial dyn:SS316 ;
-    dyn:hasReferenceStrainRate [
-        a qudt:QuantityValue ;
-        qudt:numericValue "2000.0"^^xsd:double ;
-        qudt:unit unit:PER-SEC ;
-        qudt:hasQuantityKind qkdv:StrainRate
-    ] ;
-    dyn:hasYieldStrength [
-        qudt:lowerBound "450.0"^^xsd:double ;
-        qudt:upperBound "800.0"^^xsd:double ;
-        qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
-    ] ;
-    dyn:hasHardeningConstant [
-        qudt:lowerBound "800.0"^^xsd:double ;
-        qudt:upperBound "2200.0"^^xsd:double ;
-        qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
-    ] ;
-    dyn:hasHardeningExponent [
-        qudt:lowerBound "0.25"^^xsd:double ;
-        qudt:upperBound "1.0"^^xsd:double
-    ] ;
-    dyn:hasStrainRateCoefficient [
-        qudt:lowerBound "0.0"^^xsd:double ;
-        qudt:upperBound "0.12"^^xsd:double
-    ] ;
-    dyn:hasThermalSofteningCoefficient [
-        qudt:lowerBound "0.9"^^xsd:double ;
-        qudt:upperBound "1.2"^^xsd:double
-    ] .
-
-###  Level 2 — Al6061-T6 (literature-based ranges)
-dyn:Al6061_T6_JCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
-    rdfs:label "Al6061-T6 JC Bounds"@en ;
-    rdfs:comment "Level 2 bounds for Al6061-T6 aluminum alloy. Ranges copied from SS316 as a starting point — tune from literature."@en ;
-    dyn:hasMaterialClass dyn:AluminiumAlloy ;
-    dyn:hasTargetMaterial dyn:Al6061_T6 ;
-    dyn:hasYieldStrength [
-        qudt:lowerBound "150.0"^^xsd:double ;
-        qudt:upperBound "400.0"^^xsd:double ;
-        qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
-    ] ;
-    dyn:hasHardeningConstant [
-        qudt:lowerBound "300.0"^^xsd:double ;
-        qudt:upperBound "800.0"^^xsd:double ;
-        qudt:unit unit:MegaPA ;
-        qudt:hasQuantityKind qkdv:ForcePerArea
-    ] ;
-    dyn:hasHardeningExponent [
-        qudt:lowerBound "0.10"^^xsd:double ;
-        qudt:upperBound "0.50"^^xsd:double
-    ] ;
-    dyn:hasStrainRateCoefficient [
-        qudt:lowerBound "0.01"^^xsd:double ;
-        qudt:upperBound "0.06"^^xsd:double
-    ] ;
-    dyn:hasThermalSofteningCoefficient [
-        qudt:lowerBound "0.9"^^xsd:double ;
-        qudt:upperBound "1.2"^^xsd:double
-    ] .
 
 #################################################################
 #    ActivationFunction Individuals (3) — hidden-layer choices

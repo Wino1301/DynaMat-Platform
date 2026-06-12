@@ -159,6 +159,17 @@ class PropertyMetadata:
         catalog-class measurement properties (Material, StrainGauge,
         future PhaseDescriptor) where the user authors values and must
         record source / citation / contributor up-front.
+    is_bounds : bool
+        ``True`` when the class being formed constrains this property
+        with ``sh:node dyn:BoundsQuantityValueShape`` — i.e. the value
+        is a lower/upper corridor, not a point measurement.  Class-
+        contextual (the same property is a point ``qudt:QuantityValue``
+        on ``dyn:Material`` but a bounds BNode on
+        ``dyn:JCParameterBounds``), so it is resolved per class at
+        metadata-build time from the SHACL shape, not from a property-
+        global annotation.  Dispatches the widget factory to
+        :class:`BoundsQuantityValueWidget` and takes priority over
+        ``requires_provenance``.
     quantity_kind : str or None
         ``qudt:hasQuantityKind`` URI for measurement properties.
     compatible_units : list of UnitInfo or None
@@ -193,6 +204,7 @@ class PropertyMetadata:
     group_order: int | None = None
     is_read_only: bool = False
     requires_provenance: bool = False
+    is_bounds: bool = False
 
     # Unit-related fields
     quantity_kind: str | None = None

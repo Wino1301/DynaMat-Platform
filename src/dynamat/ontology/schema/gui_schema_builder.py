@@ -300,6 +300,15 @@ class GUISchemaBuilder:
         # Get all properties with metadata
         properties = self._get_class_properties_for_class(class_uri)
 
+        # Mark bounds-shaped properties (class-contextual: the SHACL shape
+        # for this class decides whether a shared property like
+        # dyn:hasYieldStrength is a point value or a lower/upper corridor).
+        bounds_uris = self._bounds_property_uris(class_uri)
+        if bounds_uris:
+            for prop in properties:
+                if prop.uri in bounds_uris:
+                    prop.is_bounds = True
+
         # Organize properties into form groups
         form_groups = self._organize_properties_into_groups(properties)
 
@@ -372,6 +381,41 @@ class GUISchemaBuilder:
             is_abstract=any(r.get('isAbstract') == 'true' for r in results),
         )
     
+    def _bounds_property_uris(self, class_uri: str) -> set[str]:
+        """Return property URIs the class's SHACL shape constrains as bounds.
+
+        A :class:`dyn:JCParameterBounds`-style card constrains its JC
+        parameter paths with ``sh:node dyn:BoundsQuantityValueShape``
+        (a lower/upper corridor) rather than the point
+        ``dyn:QuantityValueShape``.  Resolving the set here — per class,
+        from the shape — keeps the discrimination class-contextual: the
+        same property (e.g. ``dyn:hasYieldStrength``) is a point value on
+        ``dyn:Material`` but a bounds corridor on
+        ``dyn:JCParameterBounds``.  Returns an empty set for classes with
+        no bounds-shaped paths (the overwhelming majority), so the
+        caller's per-property loop is a no-op.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``class_uri`` → ``URIRef`` in the ``sh:targetClass`` position.
+        """
+        if not class_uri.startswith("http"):
+            class_uri = f"{self.ns.DYN}{class_uri.split(':')[-1]}"
+
+        bindings: dict = {}
+        class_ref = bind_uri(bindings, class_uri)
+        query = f"""
+        SELECT DISTINCT ?path WHERE {{
+            ?shape sh:targetClass {class_ref} ;
+                   sh:property ?propShape .
+            ?propShape sh:path ?path ;
+                       sh:node dyn:BoundsQuantityValueShape .
+        }}
+        """
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
+        return {r['path'] for r in results if r.get('path')}
+
     def _get_class_properties_for_class(self, class_uri: str) -> List[PropertyMetadata]:
         """
         Discover all properties in a class's domain and wrap each as :class:`PropertyMetadata`.

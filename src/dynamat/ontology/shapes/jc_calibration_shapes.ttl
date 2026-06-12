@@ -423,21 +423,31 @@ dyn:JCParameterBoundsShape a sh:NodeShape ;
     sh:targetClass dyn:JCParameterBounds ;
     rdfs:comment "Validates JC parameter bounds instances (Level 1 and Level 2)" ;
 
+    # Identity: every card must carry at least one of hasTargetMaterial
+    # (Level 2, the catalog-editor default) or hasMaterialClass (Level 1
+    # fallback, e.g. dyn:MetalJCBounds).  hasMaterialClass is no longer
+    # required on its own — Level-2 cards omit it (the class is derivable
+    # from the target's rdf:type and is never read on a target card by
+    # CalibrationExperimentLoader._resolve_jc_bounds).
+    sh:or (
+        [ sh:path dyn:hasTargetMaterial ; sh:minCount 1 ]
+        [ sh:path dyn:hasMaterialClass ; sh:minCount 1 ]
+    ) ;
+
     sh:property [
         sh:path dyn:hasMaterialClass ;
         sh:nodeKind sh:IRI ;
-        sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Material Class" ;
-        sh:description "Material class for bounds (e.g., dyn:Metal, dyn:AluminiumAlloy)" ;
+        sh:description "Material class for Level 1 fallback bounds (e.g., dyn:Metal). Optional — omitted on Level-2 target-material cards." ;
     ] ;
 
     sh:property [
         sh:path dyn:hasTargetMaterial ;
-        sh:class dyn:Material ;
+        sh:nodeKind sh:IRI ;  # Must be a URI reference (not sh:class to allow subclasses — A356 is typed dyn:AluminiumAlloy; the validator runs no RDFS inference, mirroring SpecimenShape:hasMaterial)
         sh:maxCount 1 ;
         sh:name "Target Material" ;
-        sh:description "Specific material for Level 2 bounds (present only on material-specific bounds)" ;
+        sh:description "Specific material for Level 2 bounds (the catalog-editor default)" ;
     ] ;
 
     # 5 JC parameter bounds — required, validated by BoundsQuantityValueShape

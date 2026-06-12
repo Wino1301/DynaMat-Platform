@@ -52,6 +52,7 @@ dyn:JCParameterCard rdf:type owl:Class ;
 
 dyn:JCParameterBounds rdf:type owl:Class ;
     rdfs:label "JC Parameter Bounds"@en ;
+    gui:allowsUserCreation true ;
     rdfs:comment "Sigmoid bounds for Johnson-Cook parameter optimization. Supports 2-level hierarchy: Level 1 (material class, e.g. Metal) and Level 2 (specific material, e.g. A356)."@en .
 
 dyn:CalibrationConfig rdf:type owl:Class ;
@@ -234,16 +235,29 @@ dyn:hasForwardEvalPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 #    Properties — JCParameterBounds
 #################################################################
 
+# dyn:hasMaterialClass — intentionally NOT GUI-annotated.  The catalog
+# editor authors Level-2 (target-material) cards only; the material class
+# is derivable from the target's rdf:type and is never read on a Level-2
+# card by CalibrationExperimentLoader._resolve_jc_bounds (Level 2 matches
+# on hasTargetMaterial alone).  It survives on the shipped Level-1
+# fallback dyn:MetalJCBounds, which is not user-editable.  Range stays
+# dyn:Material although the *values* are Material subclasses (dyn:Metal);
+# this is why surfacing it as an object combo listed individuals — the
+# field was removed rather than given a bespoke subclass-listing widget.
 dyn:hasMaterialClass rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:JCParameterBounds ;
     rdfs:range dyn:Material ;
     rdfs:label "Material Class"@en ;
-    rdfs:comment "Material class for Level 1 bounds fallback (e.g., dyn:Metal for all metals)."@en .
+    rdfs:comment "Material class for Level 1 bounds fallback (e.g., dyn:Metal for all metals). Set only on Level-1 fallback cards; Level-2 cards derive it from hasTargetMaterial."@en .
 
 dyn:hasTargetMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:JCParameterBounds ;
     rdfs:range dyn:Material ;
     rdfs:label "Target Material"@en ;
+    gui:hasDisplayName "Target Material" ;
+    gui:hasFormGroup "BoundsIdentification" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
     rdfs:comment "Specific material for Level 2 bounds (e.g., dyn:A356 for A356-T6 alloy)."@en .
 
 dyn:hasReferenceStrainRate rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
@@ -253,6 +267,10 @@ dyn:hasReferenceStrainRate rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     qudt:hasQuantityKind qkdv:StrainRate ;
     dyn:hasUnit "unit:PER-SEC" ;
     rdfs:label "Reference Strain Rate"@en ;
+    gui:hasDisplayName "Reference Strain Rate (edot_ref)" ;
+    gui:hasFormGroup "BoundsIdentification" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
     rdfs:comment "Johnson-Cook reference strain rate (epsilon-dot-zero, /s) that the C bounds / C value are expressed against. C is meaningless without its reference rate, so the two travel together: a bounds card declares the convention its C corridor was authored in, and the parameter card it produces records the same value for downstream consumers (LS-DYNA EPS0, forward solvers). Absent annotation means the quasi-static convention (1.0 /s) — the loader default."@en .
 
 #################################################################

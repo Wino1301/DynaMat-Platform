@@ -317,3 +317,71 @@ class TestGetClassMetadataSummary:
     def test_summary_success_rate_bounded(self, ontology_manager):
         summary = ontology_manager.gui_schema_builder.get_class_metadata_summary()
         assert 0.0 <= summary["unit_lookup_success_rate"] <= 1.0
+
+
+# ============================================================================
+# is_bounds — class-contextual bounds discrimination from the SHACL shape
+# ============================================================================
+
+class TestBoundsDiscrimination:
+    """``PropertyMetadata.is_bounds`` is set per class from the SHACL shape.
+
+    A :class:`dyn:JCParameterBounds` card constrains its five Johnson-Cook
+    parameter paths with ``sh:node dyn:BoundsQuantityValueShape``; the same
+    properties are point ``qudt:QuantityValue`` values on
+    :class:`dyn:Material`.  The flag must therefore depend on the class
+    being formed, not on a property-global annotation.
+    """
+
+    _BOUNDS_PARAMS = {
+        "hasYieldStrength",
+        "hasHardeningConstant",
+        "hasHardeningExponent",
+        "hasStrainRateCoefficient",
+        "hasThermalSofteningCoefficient",
+    }
+
+    def test_jc_params_are_bounds_on_jcparameterbounds(self, ontology_manager):
+        md = ontology_manager.get_class_metadata_for_form(
+            str(ontology_manager.DYN.JCParameterBounds)
+        )
+        flagged = {p.name for p in md.properties if p.is_bounds}
+        assert flagged == self._BOUNDS_PARAMS
+
+    def test_reference_strain_rate_is_not_bounds(self, ontology_manager):
+        # hasReferenceStrainRate is a point QuantityValue on the same form;
+        # it must NOT be flagged as bounds.
+        md = ontology_manager.get_class_metadata_for_form(
+            str(ontology_manager.DYN.JCParameterBounds)
+        )
+        ref = next(p for p in md.properties if p.name == "hasReferenceStrainRate")
+        assert ref.is_bounds is False
+
+    def test_same_params_are_not_bounds_on_material(self, ontology_manager):
+        # The class-contextual guarantee: hasYieldStrength is a point value
+        # on Material even though it is a bounds corridor on JCParameterBounds.
+        md = ontology_manager.get_class_metadata_for_form(
+            str(ontology_manager.DYN.Material)
+        )
+        for p in md.properties:
+            if p.name in self._BOUNDS_PARAMS:
+                assert p.is_bounds is False
+
+    def test_specimen_has_no_bounds_properties(self, ontology_manager):
+        # A class with no bounds-shaped paths leaves every flag False.
+        md = ontology_manager.get_class_metadata_for_form(
+            str(ontology_manager.DYN.Specimen)
+        )
+        assert all(p.is_bounds is False for p in md.properties)
+
+    def test_material_class_not_on_bounds_form(self, ontology_manager):
+        # The catalog editor authors Level-2 (target-material) cards only;
+        # hasMaterialClass is intentionally un-annotated (derivable from the
+        # target, never read on a Level-2 card) so it must NOT surface on
+        # the form, while hasTargetMaterial must.
+        md = ontology_manager.get_class_metadata_for_form(
+            str(ontology_manager.DYN.JCParameterBounds)
+        )
+        names = {p.name for p in md.properties}
+        assert "hasMaterialClass" not in names
+        assert "hasTargetMaterial" in names
