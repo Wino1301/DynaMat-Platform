@@ -3,19 +3,21 @@ Top-level "Visualize" activity widget: browse a saved experiment and plot it.
 
 Role
 ----
-Fills the previously-empty Visualize activity.  The user picks a specimen
-from the saved data tree, chooses its raw or processed file, then selects an
-X column and one *or more* Y columns; the plot redraws with ontology-resolved
-axis labels and units, one trace per checked Y column (e.g. the incident and
-transmitted pulses of a raw file overlaid against time).  The platform's
-existing plotting stack does the rendering and the settings dialog, so this
-widget is mostly orchestration: discovery, file load, the X/Y selectors, and
-a redraw callback.
+Fills the previously-empty Visualize activity.  The user picks one *or more*
+specimens from the saved data tree, chooses raw or processed data, then
+selects an X column and one *or more* Y columns; the plot redraws with
+ontology-resolved axis labels and units.  One trace is drawn per
+(source, checked-Y) pair — so a raw file's incident and transmitted pulses
+overlay against time, and several specimens' stress-strain curves overlay on
+one axis.  The platform's existing plotting stack does the rendering and the
+settings dialog, so this widget is mostly orchestration: discovery, file
+load, the X/Y selectors, and a redraw callback.
 
-The internal state holds a ``list[PlotDataSource]`` even though the v1 UI
-loads exactly one source at a time.  Overlaying multiple experiments (the
-next step) becomes additive: append more sources and let the redraw loop
-iterate them.
+The internal state is a ``list[PlotDataSource]`` (one per selected test under
+the active kind).  The redraw loop iterates ``sources x checked-Y``; legend
+labels are source-qualified once more than one source is loaded.  Selectors
+populate from the columns common to every selected source and preserve the
+current X/Y choice across reloads.
 
 Ontology Terms
 --------------
@@ -37,6 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QComboBox,
     QFileDialog,
     QGroupBox,
@@ -116,10 +119,13 @@ class VisualizationWidget(QWidget):
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         outer.addWidget(splitter)
 
-        splitter.addWidget(self._build_source_panel())
+        source_panel = self._build_source_panel()
+        source_panel.setMaximumWidth(360)
+        splitter.addWidget(source_panel)
         splitter.addWidget(self._build_plot_panel())
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
@@ -129,9 +135,12 @@ class VisualizationWidget(QWidget):
         panel = QWidget()
         layout = QVBoxLayout(panel)
 
-        layout.addWidget(QLabel("Specimen"))
+        layout.addWidget(QLabel("Specimens (Ctrl/Shift-click for several)"))
         self.specimen_list = QListWidget()
-        self.specimen_list.currentItemChanged.connect(self._on_specimen_changed)
+        self.specimen_list.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+        self.specimen_list.itemSelectionChanged.connect(self._on_selection_changed)
         layout.addWidget(self.specimen_list, stretch=1)
 
         kind_box = QGroupBox("Data")
@@ -197,44 +206,76 @@ class VisualizationWidget(QWidget):
             self._show_placeholder("No saved experiments found in the data tree.")
 
     # ------------------------------------------------------------- actions
-    def _current_test(self) -> ds.TestFiles | None:
-        item = self.specimen_list.currentItem()
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+    def _selected_tests(self) -> list[ds.TestFiles]:
+        return [
+            item.data(Qt.ItemDataRole.UserRole)
+            for item in self.specimen_list.selectedItems()
+        ]
 
     def _current_kind(self) -> str:
         return "raw" if self.raw_radio.isChecked() else "processed"
 
-    def _on_specimen_changed(self, *_args: Any) -> None:
-        test = self._current_test()
-        if test is None:
+    def _on_selection_changed(self, *_args: Any) -> None:
+        tests = self._selected_tests()
+        if not tests:
+            self._sources = []
+            self._show_placeholder("Select one or more specimens.")
             return
-        # Enable kinds the test actually has; prefer processed.
-        self.raw_radio.setEnabled(test.has_raw)
-        self.processed_radio.setEnabled(test.has_processed)
-        if self._current_kind() == "raw" and not test.has_raw:
+        # Enable the kinds at least one selected test provides; if the
+        # current kind is unavailable across the whole selection, flip to
+        # the other (without re-triggering a second load).
+        any_raw = any(t.has_raw for t in tests)
+        any_proc = any(t.has_processed for t in tests)
+        self.raw_radio.blockSignals(True)
+        self.processed_radio.blockSignals(True)
+        self.raw_radio.setEnabled(any_raw)
+        self.processed_radio.setEnabled(any_proc)
+        if self._current_kind() == "raw" and not any_raw and any_proc:
             self.processed_radio.setChecked(True)
-        elif self._current_kind() == "processed" and not test.has_processed:
+        elif self._current_kind() == "processed" and not any_proc and any_raw:
             self.raw_radio.setChecked(True)
-        self._load_current()
+        self.raw_radio.blockSignals(False)
+        self.processed_radio.blockSignals(False)
+        self._load_selected()
 
     def _on_kind_changed(self, _checked: bool) -> None:
-        # Only react to the radio that became active to avoid double loads.
-        self._load_current()
+        # raw_radio.toggled fires once per change (the off->on of one radio);
+        # reload the current selection under the new kind.
+        self._load_selected()
 
-    def _load_current(self) -> None:
-        test = self._current_test()
-        if test is None:
+    def _load_selected(self) -> None:
+        """Load every selected test under the current kind into ``_sources``."""
+        tests = self._selected_tests()
+        if not tests:
             return
         kind = self._current_kind()
-        try:
-            source = ds.load_source(test, kind, self.ontology_manager)
-        except (ValueError, OSError) as exc:
-            logger.error("Failed to load %s (%s): %s", test.test_id, kind, exc)
-            self._show_placeholder(f"Could not load {kind} data:\n{exc}")
+        sources: list[ds.PlotDataSource] = []
+        for test in tests:
+            if (kind == "raw" and not test.has_raw) or (
+                kind == "processed" and not test.has_processed
+            ):
+                continue
+            try:
+                sources.append(ds.load_source(test, kind, self.ontology_manager))
+            except (ValueError, OSError) as exc:
+                logger.error("Failed to load %s (%s): %s", test.test_id, kind, exc)
+        if not sources:
+            self._sources = []
+            self._show_placeholder(f"No {kind} data for the selected specimen(s).")
             return
-        self._sources = [source]
-        self._populate_selectors(source)
+        self._sources = sources
+        self._populate_selectors(self._common_columns(sources))
         self._redraw()
+
+    @staticmethod
+    def _common_columns(sources: list[ds.PlotDataSource]) -> list[str]:
+        """Columns present in every source, ordered by the first source."""
+        if not sources:
+            return []
+        shared = set(sources[0].columns)
+        for src in sources[1:]:
+            shared &= set(src.columns)
+        return [c for c in sources[0].columns if c in shared]
 
     def _on_open_file(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
@@ -262,9 +303,11 @@ class VisualizationWidget(QWidget):
             logger.error("Failed to open %s: %s", path, exc)
             self._show_placeholder(f"Could not load file:\n{exc}")
             return
-        self.specimen_list.setCurrentItem(None)
+        self.specimen_list.blockSignals(True)
+        self.specimen_list.clearSelection()
+        self.specimen_list.blockSignals(False)
         self._sources = [source]
-        self._populate_selectors(source)
+        self._populate_selectors(source.columns)
         self._redraw()
 
     # ----------------------------------------------------- axis selectors
@@ -288,25 +331,43 @@ class VisualizationWidget(QWidget):
         symbol = self._unit_symbol(meta.get("unit"))
         return f"{text} [{symbol}]" if symbol else text
 
-    def _populate_selectors(self, source: ds.PlotDataSource) -> None:
-        """Fill the X combo and the checkable Y list, applying kind defaults."""
+    def _populate_selectors(self, columns: list[str]) -> None:
+        """
+        Fill the X combo and checkable Y list over *columns*.
+
+        *columns* is the set common to all loaded sources; labels come from
+        the first source (sources of one kind share a schema).  Prior X and
+        Y selections are preserved across reloads (adding/removing a test);
+        only a fresh load with no prior selection applies the kind defaults.
+        """
+        primary = self._sources[0]
+        prev_x = self.x_combo.currentData()
+        prev_y = set(self._selected_y_columns())
+
         self.x_combo.blockSignals(True)
         self.x_combo.clear()
-        for column in source.columns:
-            self.x_combo.addItem(self._column_label(source, column), column)
-        self._select_default_x(source)
+        for column in columns:
+            self.x_combo.addItem(self._column_label(primary, column), column)
+        if prev_x in columns:
+            self.x_combo.setCurrentIndex(self.x_combo.findData(prev_x))
+        else:
+            self._select_default_x(primary.kind, columns)
         self.x_combo.blockSignals(False)
 
+        keep_y = prev_y & set(columns)
         self.y_list.blockSignals(True)
         self.y_list.clear()
-        defaults = _DEFAULT_Y.get(source.kind, ())
-        check_all = source.kind in _CHECK_ALL_DEFAULTS
+        defaults = _DEFAULT_Y.get(primary.kind, ())
+        check_all = primary.kind in _CHECK_ALL_DEFAULTS
         checked_any = False
-        for column in source.columns:
-            item = QListWidgetItem(self._column_label(source, column))
+        for column in columns:
+            item = QListWidgetItem(self._column_label(primary, column))
             item.setData(Qt.ItemDataRole.UserRole, column)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            want = column in defaults and (check_all or not checked_any)
+            if keep_y:
+                want = column in keep_y
+            else:
+                want = column in defaults and (check_all or not checked_any)
             item.setCheckState(
                 Qt.CheckState.Checked if want else Qt.CheckState.Unchecked
             )
@@ -314,11 +375,10 @@ class VisualizationWidget(QWidget):
             self.y_list.addItem(item)
         self.y_list.blockSignals(False)
 
-    def _select_default_x(self, source: ds.PlotDataSource) -> None:
-        for candidate in _DEFAULT_X.get(source.kind, ()):
-            idx = self.x_combo.findData(candidate)
-            if idx >= 0:
-                self.x_combo.setCurrentIndex(idx)
+    def _select_default_x(self, kind: str, columns: list[str]) -> None:
+        for candidate in _DEFAULT_X.get(kind, ()):
+            if candidate in columns:
+                self.x_combo.setCurrentIndex(self.x_combo.findData(candidate))
                 return
         # No preferred column present — leave on the first entry.
 
