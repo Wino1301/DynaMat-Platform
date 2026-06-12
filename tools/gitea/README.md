@@ -118,6 +118,12 @@ indicator (`Hub: up to date` / `offline` / `reconcile needed`); on exit it
 commits touched bundles and pushes. Divergence is never auto-merged — it
 surfaces as a conflict for human reconciliation. See `src/dynamat/sync/README.md`.
 
+> **Sync times out over VPN?** If launch/exit sync hangs and the hub indicator
+> sticks despite the hub being reachable (it pings, the web UI loads), this is a
+> **hub-side** fix, not a client one — the hub needs its adapter MTU lowered to
+> 1300 so its packets fit the VPN tunnel. See the "Hub network" section in
+> `tools/gitea/PERSONAL-MACHINE-PUSH.md`. No per-client configuration is needed.
+
 ## Not yet built (do not assume these exist)
 
 - **Automated init** — `dynamat --init-data-repo` (template drop + `git init` +

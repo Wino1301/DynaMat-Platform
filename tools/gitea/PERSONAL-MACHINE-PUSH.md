@@ -41,6 +41,49 @@ These describe the hub as provisioned on 2026-06-10. Adjust if the hub moves.
 > numbers will not match. Verify the `.pem` with `Get-FileHash` against the
 > value above; don't compare it to a browser fingerprint.
 
+## Hub network — lower the MTU for VPN clients ⚠️ one-time hub config
+
+Set the **hub's** campus-facing adapter MTU to **1300** (persistent). This is a
+one-time server-side change that every client benefits from; **no client or
+per-user configuration is needed**, and there is nothing to ship in the code
+repo for it.
+
+```powershell
+# On the HUB, in an Administrator PowerShell:
+# 1. find the adapter that carries client traffic
+Get-NetIPInterface -AddressFamily IPv4 | Sort-Object InterfaceMetric |
+  Select InterfaceAlias,InterfaceIndex,NlMtu,InterfaceMetric
+
+# 2. lower its MTU persistently (use that adapter's InterfaceIndex)
+netsh interface ipv4 set subinterface <INDEX> mtu=1300 store=persistent
+```
+
+**Why.** Clients reaching the hub over the UTEP VPN traverse a tunnel whose
+usable MTU is below the standard 1500 (encapsulation overhead). The VPN path
+silently drops oversized packets *and* the ICMP "fragmentation-needed" signal
+that would let TCP shrink them — a **PMTU black hole**. The symptom is a hub
+that pings fine and accepts the TCP connection in ~40 ms, but whose **TLS
+handshake stalls ~10 s** (the large server Certificate packet is the first
+oversized send). A `git pull`/LFS fetch does several such round-trips and blows
+past the app's 90 s sync timeout, so launch/exit sync appears to "hang".
+
+A sender caps its segments at `min(peer-advertised MSS, its own MTU − 40)`, so
+lowering the **hub's** MTU forces the hub to send ≤1260-byte segments to *all*
+clients — small enough to clear the tunnel. Confirm from any client (no admin):
+
+```
+curl -sS -k -o /dev/null -w "TLS=%{time_appconnect}s\n" https://ENGM203-184290.utep.edu:3000/
+# fixed: TLS drops from ~10 s to ~0.15 s
+```
+
+> **Caveats.** `store=persistent` survives reboot but **not** an adapter
+> replacement or a fresh hub install — reapply then. If the hub itself sits
+> behind the VPN/NAT rather than on plain campus Ethernet, lower its *VPN*
+> adapter instead (the `Get-NetIPInterface` list shows which adapter carries
+> client traffic). The proper campus-wide fix is MSS clamping / unblocking ICMP
+> frag-needed on the VPN concentrator (IT) — the hub-MTU change is the version
+> you can apply yourself without a ticket.
+
 ## Before you start — carry two things to the personal machine
 
 1. **The hub certificate** `D:\gitea\dynamat-hub-cert.pem` (USB or secure copy).
@@ -169,6 +212,7 @@ the multi-GB `processed/` tree.
 | `connection hostname did not match certificate name` | You used the **IP** instead of the hostname. Use `https://ENGM203-184290:3000/...` — the cert is valid for the hostname, not the DHCP IP. |
 | Push is huge / slow | Confirm `.gitattributes` is present **before** `git add` so raw signals go to LFS, and `.gitignore` is excluding `processed/`. If you committed before adding them, re-do `git add` after fixing, or reset the initial commit. |
 | `LFS: Client error` on push | The hub has `LFS_START_SERVER = true`; confirm `git lfs install` ran on this machine and the remote URL is HTTPS (not SSH). |
+| Sync **times out over VPN** but the hub pings fine and the web UI eventually loads; TLS handshake takes ~10 s | PMTU black hole on the VPN path — the hub is sending packets too large for the tunnel. Lower the **hub's** adapter MTU to 1300 (see "Hub network — lower the MTU for VPN clients" above). No client change needed. |
 
 ## After seeding — ongoing sync is automatic
 
