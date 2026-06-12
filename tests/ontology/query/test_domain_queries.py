@@ -35,6 +35,30 @@ import pytest
 from dynamat.ontology.types import InstanceResult
 
 
+@pytest.fixture
+def require_user_materials(ontology_manager):
+    """Skip when no material individuals are loaded.
+
+    Materials (Al6061-T6, A356, …) are user-contributed individuals living
+    in the OS user-data dir (``config.USER_INDIVIDUALS_DIR``), which is
+    gitignored and absent on CI. Tests that assert on concrete catalog
+    materials skip cleanly there rather than fail; they still run wherever
+    the user-data individuals are present (e.g. a developer workstation).
+
+    Returns
+    -------
+    list
+        The non-empty ``get_available_materials()`` result.
+    """
+    materials = ontology_manager.domain_queries.get_available_materials()
+    if not materials:
+        pytest.skip(
+            "No material individuals loaded (user-data dir empty); these "
+            "assertions require catalog materials such as Al6061-T6."
+        )
+    return materials
+
+
 # ============================================================================
 # Unit conversion façade — the load-bearing SHPB interface
 # ============================================================================
@@ -185,7 +209,9 @@ class TestOntologyExploration:
 
 class TestGetInstancesOfClass:
 
-    def test_returns_instance_result_shape(self, ontology_manager):
+    def test_returns_instance_result_shape(
+        self, ontology_manager, require_user_materials,
+    ):
         """Each entry has the canonical InstanceResult TypedDict shape."""
         class_uri = str(ontology_manager.DYN.Material)
         instances = ontology_manager.domain_queries.get_instances_of_class(class_uri)
@@ -276,12 +302,14 @@ class TestGetInstancesOfClass:
 
 class TestGetAvailableMaterials:
 
-    def test_returns_nonempty_list(self, ontology_manager):
+    def test_returns_nonempty_list(self, ontology_manager, require_user_materials):
         materials = ontology_manager.domain_queries.get_available_materials()
         assert isinstance(materials, list)
         assert len(materials) > 0
 
-    def test_includes_known_material_al6061(self, ontology_manager):
+    def test_includes_known_material_al6061(
+        self, ontology_manager, require_user_materials,
+    ):
         materials = ontology_manager.domain_queries.get_available_materials()
         al6061 = next(
             (m for m in materials if "Al6061" in str(m.get("materialName", ""))),
@@ -473,7 +501,9 @@ class TestGetRawSeriesForClass:
 
 class TestGetIndividualPropertiesWithLabels:
 
-    def test_returns_dict_keyed_by_property_uri(self, ontology_manager):
+    def test_returns_dict_keyed_by_property_uri(
+        self, ontology_manager, require_user_materials,
+    ):
         material_uri = str(ontology_manager.DYN.Al6061_T6)
         props = ontology_manager.domain_queries.get_individual_properties_with_labels(
             material_uri,
@@ -482,7 +512,9 @@ class TestGetIndividualPropertiesWithLabels:
         assert isinstance(props, dict)
         assert "dyn:hasDensity" in props
 
-    def test_property_entry_has_label_and_unit_symbol(self, ontology_manager):
+    def test_property_entry_has_label_and_unit_symbol(
+        self, ontology_manager, require_user_materials,
+    ):
         material_uri = str(ontology_manager.DYN.Al6061_T6)
         props = ontology_manager.domain_queries.get_individual_properties_with_labels(
             material_uri,
