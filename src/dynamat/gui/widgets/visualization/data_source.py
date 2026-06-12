@@ -128,6 +128,21 @@ class PlotDataSource:
         return f"{short} ({self.kind})"
 
     @property
+    def material(self) -> str:
+        """
+        Material code grouping key, e.g. ``A356`` from ``DYNML-A356-0001``.
+
+        The middle token of a ``DYNML-<material>-<NNNN>`` specimen id;
+        composites keep their single combined code (``SS316A356``).  Opened
+        files that don't follow the scheme fall back to the whole id so each
+        forms its own group.
+        """
+        parts = self.specimen_id.split("-")
+        if len(parts) >= 3 and parts[0] == "DYNML":
+            return parts[1]
+        return self.specimen_id
+
+    @property
     def columns(self) -> list[str]:
         return list(self.dataframe.columns)
 

@@ -19,6 +19,13 @@ labels are source-qualified once more than one source is loaded.  Selectors
 populate from the columns common to every selected source and preserve the
 current X/Y choice across reloads.
 
+The "Aggregate..." action (enabled with 2+ sources, one X, one Y) pops the
+settings dialog, groups the selected tests by material, reduces each group
+with :func:`dynamat.analysis.aggregate.aggregate_by_interp`, and renders one
+median +/-1 sigma band per material via
+:func:`dynamat.gui.widgets.plotting.plot_aggregate_band`.  Changing the
+selection or axes reverts to the normal per-trace overlay.
+
 Ontology Terms
 --------------
 - ``dyn:SeriesType`` — column metadata (label / unit / quantity kind) is
@@ -41,6 +48,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
     QFileDialog,
     QGroupBox,
     QHBoxLayout,
@@ -54,8 +62,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from ..plotting import create_plot_widget
+from ....analysis import aggregate_by_interp, gating_mask
+from ..plotting import create_plot_widget, plot_aggregate_band
 from . import data_source as ds
+from .aggregate_dialog import AggregateConfig, AggregateSettingsDialog
 
 if TYPE_CHECKING:
     from ...main_window import MainWindow
@@ -77,6 +87,12 @@ _DEFAULT_Y = {
 }
 # Kinds whose defaults should all be checked rather than just the first.
 _CHECK_ALL_DEFAULTS = {"raw"}
+
+# Per-material colour cycle for aggregate bands (one colour per group).
+_AGG_COLORS = (
+    "tab:blue", "tab:red", "tab:green", "tab:olive", "tab:purple",
+    "tab:orange", "tab:brown", "tab:cyan", "tab:pink", "tab:gray",
+)
 
 
 class VisualizationWidget(QWidget):
@@ -178,6 +194,14 @@ class VisualizationWidget(QWidget):
 
         # Actions row (axis selectors live in the left source panel).
         controls = QHBoxLayout()
+        self.aggregate_btn = QPushButton("Aggregate…")
+        self.aggregate_btn.setToolTip(
+            "Median ±1σ band per material over 2+ selected specimens "
+            "(one X, one Y)"
+        )
+        self.aggregate_btn.setEnabled(False)
+        self.aggregate_btn.clicked.connect(self._on_aggregate)
+        controls.addWidget(self.aggregate_btn)
         controls.addStretch(1)
         self.settings_btn = QPushButton("Plot Settings…")
         self.settings_btn.clicked.connect(self._on_settings)
@@ -394,6 +418,7 @@ class VisualizationWidget(QWidget):
 
     # ------------------------------------------------------------- drawing
     def _redraw(self, *_args: Any) -> None:
+        self._refresh_aggregate_button()
         if not self._sources:
             return
         x_col = self.x_combo.currentData()
@@ -492,3 +517,104 @@ class VisualizationWidget(QWidget):
         self.plot.clear()
         self.plot.set_title(message)
         self.plot.refresh()
+        self._refresh_aggregate_button()
+
+    # ----------------------------------------------------------- aggregate
+    def _refresh_aggregate_button(self) -> None:
+        """Enable Aggregate only with 2+ sources, an X, and exactly one Y."""
+        ok = (
+            len(self._sources) >= 2
+            and bool(self.x_combo.currentData())
+            and len(self._selected_y_columns()) == 1
+        )
+        self.aggregate_btn.setEnabled(ok)
+
+    def _default_aggregate_config(self) -> AggregateConfig:
+        """
+        Seed the dialog with the standard defaults.
+
+        The grid bound is intentionally *not* derived from the data: the
+        1-wave strain integral saturates and then sits at its maximum for the
+        rest of the recording (the unloading drift), so the column's max — or
+        any high percentile — reflects that plateau, not the useful loading
+        range.  Untangling it needs ``max_points``, which is campaign-specific
+        and lives in the dialog.  We open at the conventional ``[0, 0.8]`` and
+        let the user set the bound and row cap there.
+        """
+        return AggregateConfig()
+
+    @staticmethod
+    def _group_by_material(
+        sources: list[ds.PlotDataSource],
+    ) -> dict[str, list[ds.PlotDataSource]]:
+        """Group sources by material code, preserving first-seen order."""
+        groups: dict[str, list[ds.PlotDataSource]] = {}
+        for source in sources:
+            groups.setdefault(source.material, []).append(source)
+        return groups
+
+    def _on_aggregate(self) -> None:
+        x_col = self.x_combo.currentData()
+        y_cols = self._selected_y_columns()
+        if len(self._sources) < 2 or not x_col or len(y_cols) != 1:
+            return  # guarded by button enablement, re-checked here
+        y_col = y_cols[0]
+
+        dialog = AggregateSettingsDialog(self._default_aggregate_config(), parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._render_aggregate(x_col, y_col, dialog.config())
+
+    def _render_aggregate(self, x_col: str, y_col: str, cfg: AggregateConfig) -> None:
+        """Reduce the selection per material and draw one band per group."""
+        groups = self._group_by_material(self._sources)
+        grid = cfg.make_grid()
+
+        self.plot.clear()
+        drawn = 0
+        for i, (material, srcs) in enumerate(groups.items()):
+            runs = [s.dataframe for s in srcs]
+            color = _AGG_COLORS[i % len(_AGG_COLORS)]
+            if cfg.show_runs:
+                for df in runs:
+                    if x_col in df.columns and y_col in df.columns:
+                        self.plot.add_trace(
+                            df[x_col].to_numpy(), df[y_col].to_numpy(),
+                            color=color, linewidth=0.6, alpha=0.25,
+                        )
+            result = aggregate_by_interp(
+                runs, grid, x_col=x_col, y_col=y_col,
+                statistic=cfg.statistic, smoothing=cfg.smoothing,
+                std_smoothing=cfg.std_smoothing, ddof=cfg.ddof,
+                trim=cfg.trim, max_points=cfg.resolved_max_points(),
+            )
+            mask = gating_mask(result, cfg.min_runs(len(runs)))
+            drawn += plot_aggregate_band(
+                self.plot, result, mask, color=color,
+                label=f"{material} (n={len(runs)})",
+                show_band=cfg.show_band, show_extrapolated=cfg.show_extrapolated,
+            )
+
+        self._set_aggregate_axis_labels(x_col, y_col)
+        self.plot.enable_legend(drawn > 0)
+        self.plot.enable_grid(True)
+        self.plot.refresh()
+
+    def _set_aggregate_axis_labels(self, x_col: str, y_col: str) -> None:
+        """Label both axes from the ontology (bands carry no per-trace label)."""
+        meta = self._sources[0].column_meta
+        self.plot.set_xlabel(self._axis_label(x_col, meta.get(x_col)))
+        self.plot.set_ylabel(self._axis_label(y_col, meta.get(y_col)))
+
+    def _axis_label(self, column: str, col_meta: dict[str, Any] | None) -> str:
+        """Ontology axis label for a column, falling back to a titled name."""
+        if col_meta and col_meta.get("series_type"):
+            uri = col_meta["series_type"]
+            unit = col_meta.get("unit")
+            try:
+                if unit:
+                    return self.plot.resolver.get_axis_label_with_custom_unit(uri, unit)
+                return self.plot.resolver.get_axis_label(uri)
+            except Exception:  # noqa: BLE001 - label is best-effort
+                logger.debug("Axis label resolution failed for %s", uri)
+        return column.replace("_", " ").title()
