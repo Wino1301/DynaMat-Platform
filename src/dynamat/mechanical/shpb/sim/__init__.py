@@ -28,6 +28,11 @@ from .material_cards import (
     register_material_builder,
     to_deck_units,
 )
+from .postprocess import (
+    SimStressStrain,
+    compute_stress_strain,
+    read_binout_series,
+)
 
 __all__ = [
     "SimDeckConfig",
@@ -38,6 +43,9 @@ __all__ = [
     "build_material_card",
     "register_material_builder",
     "to_deck_units",
+    "SimStressStrain",
+    "compute_stress_strain",
+    "read_binout_series",
     "build_deck",
     "export_deck",
 ]
