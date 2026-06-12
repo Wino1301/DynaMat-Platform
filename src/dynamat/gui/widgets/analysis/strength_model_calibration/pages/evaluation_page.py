@@ -53,6 +53,9 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
+from dynamat.analysis import aggregate_by_interp, gating_mask
+from dynamat.gui.widgets.plotting import plot_aggregate_band
+
 from ....base.base_wizard_page import BaseWizardPage
 from ...shared.components import SignalSpec, multi_signal_specs
 from ..widgets.model_browser_widget import ModelBrowserWidget
@@ -61,6 +64,18 @@ logger = logging.getLogger(__name__)
 
 JC_PARAM_NAMES = ["A", "B", "n", "C", "m"]
 JC_PARAM_UNITS = ["MPa", "MPa", "—", "—", "—"]
+
+# Default-valued aggregate settings for the Aggregate Stress-Strain tab.
+# No dialog here (unlike the Visualize tab) — the page auto-renders on entry,
+# so these fixed defaults stand in for the settings the standalone tool
+# exposes.  Median + per-point trim + coverage gating replace the old naive
+# nanmean ± nanstd, which drew a confident mean and ribbon into the sparse
+# high-strain tail covered by only one or two tests.
+_AGG_STATISTIC = "median"
+_AGG_TRIM = 0.10
+_AGG_SMOOTHING = 10.0
+_AGG_GATE_FRACTION = 0.6
+_AGG_GRID_POINTS = 1000
 
 
 def _stack_seed_column(
@@ -1189,19 +1204,28 @@ class EvaluationPage(BaseWizardPage):
         )
 
     def _plot_aggregate_stress_strain(self) -> None:
-        """Aggregate σ(ε) — nanmean ± std across tests with NN / JC overlay.
+        """Aggregate σ(ε) — trimmed median + gated ±1σ band, NN / JC overlay.
 
-        Mirrors notebook cell ``11``: interpolate every test's
-        observed / NN / JC stress onto a common strain grid spanning
-        the dataset's union range, take ``nanmean`` per ε bin, smooth
-        with a small gaussian, and overlay the three traces on a
-        single axes with a ±1σ ribbon around the observed mean.
+        Reduces every test's observed / NN / JC stress onto a common
+        strain grid with
+        :func:`dynamat.analysis.aggregate.aggregate_by_interp` (the same
+        robust reducer the Visualize tab uses): a trimmed per-grid-point
+        median plus a gaussian-smoothed ±1σ band, gated by
+        :func:`dynamat.analysis.aggregate.gating_mask` so the solid band is
+        drawn only where coverage is thick and the thin under-sampled tail
+        becomes a dashed extrapolation.  This replaces the previous naive
+        ``nanmean ± nanstd`` over the full union grid, which drew a
+        confident mean line and ribbon into the high-strain tail covered by
+        only one or two tests.
 
-        Heavy compared to the four trajectory tabs (one torch forward
-        per test) but still O(milliseconds) on typical 10-20-test
-        cohorts; runs at page-entry along with the rest.  Errors fall
-        back to a warning log + empty canvas so a missing scipy or
-        torch dep doesn't break the page.
+        The observed data carries the ±1σ band (its experimental scatter);
+        the NN and JC medians are drawn as plain lines.  Settings are fixed
+        module defaults — the page auto-renders on entry, so no dialog.
+
+        Heavy compared to the four trajectory tabs (one torch forward per
+        test) but still O(milliseconds) on typical 10-20-test cohorts.
+        Errors fall back to a warning log + empty canvas so a missing torch
+        dep doesn't break the page.
         """
         plot = self._plots.get("aggregate_ss")
         if plot is None:
@@ -1218,32 +1242,23 @@ class EvaluationPage(BaseWizardPage):
 
         try:
             import numpy as np
+            import pandas as pd
             import torch
-            from scipy.interpolate import interp1d
-            from scipy.ndimage import gaussian_filter1d
         except ImportError as e:
-            logger.warning("Aggregate σ-ε needs scipy + torch: %s", e)
+            logger.warning("Aggregate σ-ε needs torch: %s", e)
             plot.refresh()
             return
 
         try:
             tests = self.state.dataset.tests
-            # Strain grid spans the loading-window union across all
-            # tests; per-test interpolation returns NaN outside each
-            # test's own range so nanmean handles ragged coverage.
-            eps_min = min(
-                t.strain[t.w_point > 0].min()
-                for t in tests if (t.w_point > 0).any()
-            )
-            eps_max = max(
-                t.strain[t.w_point > 0].max()
-                for t in tests if (t.w_point > 0).any()
-            )
-            eps_grid = np.linspace(eps_min, eps_max, 1000)
-
-            obs_interp: list[np.ndarray] = []
-            nn_interp: list[np.ndarray] = []
-            jc_interp: list[np.ndarray] = []
+            # One windowed (strain, stress) frame per test per series; the
+            # reducer interpolates onto the shared grid and handles ragged
+            # coverage internally.
+            obs_runs: list[pd.DataFrame] = []
+            nn_runs: list[pd.DataFrame] = []
+            jc_runs: list[pd.DataFrame] = []
+            eps_lo: list[float] = []
+            eps_hi: list[float] = []
             # Match the network's device — training may have left it on
             # CUDA and feeding CPU tensors raises a runtime error.
             try:
@@ -1259,10 +1274,6 @@ class EvaluationPage(BaseWizardPage):
                 if mask.sum() < 10:
                     continue
                 eps = test.strain[mask]
-                obs_interp.append(interp1d(
-                    eps, test.stress[mask],
-                    bounds_error=False, fill_value=np.nan,
-                )(eps_grid))
 
                 eps_t = torch.tensor(eps,                      dtype=torch.float32, device=device_t)
                 edot_t = torch.tensor(test.strain_rate[mask],  dtype=torch.float32, device=device_t)
@@ -1274,55 +1285,49 @@ class EvaluationPage(BaseWizardPage):
                     elastic = E_mpa * np.maximum(eps, 0.0)
                     s_nn = np.minimum(elastic, s_nn)
                     s_jc = np.minimum(elastic, s_jc)
-                nn_interp.append(interp1d(
-                    eps, s_nn, bounds_error=False, fill_value=np.nan,
-                )(eps_grid))
-                jc_interp.append(interp1d(
-                    eps, s_jc, bounds_error=False, fill_value=np.nan,
-                )(eps_grid))
 
-            if not obs_interp:
+                obs_runs.append(pd.DataFrame({"strain": eps, "stress": test.stress[mask]}))
+                nn_runs.append(pd.DataFrame({"strain": eps, "stress": s_nn}))
+                jc_runs.append(pd.DataFrame({"strain": eps, "stress": s_jc}))
+                eps_lo.append(float(eps.min()))
+                eps_hi.append(float(eps.max()))
+
+            if not obs_runs:
                 plot.refresh()
                 return
 
-            obs_arr = np.array(obs_interp)
-            nn_arr = np.array(nn_interp)
-            jc_arr = np.array(jc_interp)
+            grid = np.linspace(min(eps_lo), max(eps_hi), _AGG_GRID_POINTS)
+            n = len(obs_runs)
+            min_runs = _AGG_GATE_FRACTION * n
 
-            obs_mean = gaussian_filter1d(np.nanmean(obs_arr, axis=0), 10)
-            obs_std = np.nanstd(obs_arr, axis=0)
-            nn_mean = gaussian_filter1d(np.nanmean(nn_arr, axis=0), 10)
-            jc_mean = gaussian_filter1d(np.nanmean(jc_arr, axis=0), 10)
+            def _agg(runs: list[pd.DataFrame]):
+                res = aggregate_by_interp(
+                    runs, grid, x_col="strain", y_col="stress",
+                    statistic=_AGG_STATISTIC, smoothing=_AGG_SMOOTHING,
+                    trim=_AGG_TRIM,
+                )
+                return res, gating_mask(res, min_runs)
 
-            # Render the three mean lines through the plot widget's
-            # tracked add_trace API (not raw Axes.plot) so they register
-            # as traces — that is what lets the Plot Settings dialog's
-            # global line-width / style overrides reach them via
-            # apply_config.  Raw ax.plot lines live outside self._traces
-            # and the settings dialog can never restyle them.  The ±1σ
-            # ribbon uses the widget's portable fill_between (a filled
-            # collection, not a line — unaffected by the width control).
-            plot.fill_between(
-                eps_grid, obs_mean - obs_std, obs_mean + obs_std,
-                color="gray", alpha=0.25, label="Data ± 1σ",
+            res_obs, mask_obs = _agg(obs_runs)
+            res_nn, mask_nn = _agg(nn_runs)
+            res_jc, mask_jc = _agg(jc_runs)
+
+            # Data carries the ±1σ band; NN / JC are median lines only.
+            plot_aggregate_band(
+                plot, res_obs, mask_obs, color="black",
+                label=f"Data (median, n={n})", show_band=True,
             )
-            # No explicit linewidth: traces inherit config.line_width and
-            # stay overridable from the settings dialog.
-            plot.add_trace(
-                eps_grid, obs_mean, label="Data (mean)",
-                color="black", linestyle="-",
+            plot_aggregate_band(
+                plot, res_nn, mask_nn, color="blue",
+                label="NN (median)", show_band=False,
             )
-            plot.add_trace(
-                eps_grid, nn_mean, label="NN (mean)",
-                color="blue", linestyle="-",
-            )
-            plot.add_trace(
-                eps_grid, jc_mean, label="JC (mean)",
-                color="red", linestyle="--",
+            plot_aggregate_band(
+                plot, res_jc, mask_jc, color="red",
+                label="JC (median)", show_band=False,
             )
             plot.set_xlabel("Strain")
             plot.set_ylabel("Stress (MPa)")
-            plot.set_title(f"Aggregate Stress-Strain ({len(obs_interp)} tests)")
+            plot.set_title(f"Aggregate Stress-Strain ({n} tests, median ±1σ)")
             plot.enable_legend()
             plot.enable_grid()
             plot.refresh()
