@@ -204,7 +204,14 @@ class TPMSTopology(TopologyBase):
             cell_lengths, (rx, ry, rz), beta_deg, orientation_hkl,
         )
 
-        n_build = compute_n_build(n_cells, M_total, (rx, ry, rz), origin_offset)
+        # TPMS field is periodic — no node clips at the build edge, so the
+        # offset-padding cell is skipped. Padding it would shift the
+        # center-crop window by half a cell and cancel a 0.5-cell offset to
+        # a full (invisible) period. The offset still applies via `frac`.
+        n_build = compute_n_build(
+            n_cells, M_total, (rx, ry, rz), origin_offset,
+            pad_for_offset=False,
+        )
         build_shape = compute_build_shape(M_total, n_build, (rx, ry, rz))
         target_shape = (
             round(n_cells[0] * rx),

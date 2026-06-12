@@ -252,6 +252,8 @@ def compute_n_build(
     M_total: np.ndarray,
     resolution,
     origin_offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    *,
+    pad_for_offset: bool = True,
 ) -> tuple[int, int, int]:
     """
     Determine how many cells to build per axis to cover the target region.
@@ -272,6 +274,17 @@ def compute_n_build(
         Fractional-cell shift in ``[0, 1)``. An extra cell is added
         per axis whose offset is non-zero to prevent edge clipping
         during the lattice evaluation.
+    pad_for_offset : bool, keyword-only, optional
+        Whether to add the per-axis extra build cell when
+        ``origin_offset`` is non-zero. Default True (correct for strut
+        topologies, whose discrete nodes would clip at the grid edge
+        once shifted). TPMS callers pass ``False``: their field is
+        periodic so nothing clips, and the extra cell would shift the
+        center-crop window by half a cell — biasing every requested
+        offset by +0.5 cell and silently cancelling a 0.5-cell shift
+        to a full period (invisible). The offset itself is applied in
+        the field coordinate regardless; this flag only governs the
+        build-region padding.
 
     Returns
     -------
@@ -294,7 +307,9 @@ def compute_n_build(
     # cell counts, round up, add 1 for shear safety, and one more per
     # axis whose origin_offset shifts the lattice (prevents clipping).
     res_per_axis = np.array([rx, ry, rz], dtype=float)
-    extra = tuple(1 if o > 0.0 else 0 for o in origin_offset)
+    extra = tuple(
+        1 if (pad_for_offset and o > 0.0) else 0 for o in origin_offset
+    )
     n_build = tuple(
         int(np.ceil(e / r)) + 1 + ex
         for e, r, ex in zip(extent, res_per_axis, extra)
