@@ -12,7 +12,7 @@ Pinned behaviours:
 - Porosity targets only the non-zero fields surface (interface, bulk
   per phase for lattice; ``bulk_fraction`` for monolithic).
 - Specimen transform — identity (all zeros) is skipped; only the
-  non-zero translation / rotation lines emit.
+  non-zero translation line emits (orientation is design-owned).
 - Section separation: a blank line between sections, none before the
   first.
 """
@@ -34,7 +34,6 @@ class TestEmptyInputs:
         out = format_run_summary_lines(
             specimen_transform={
                 "translation_mm": (0.0, 0.0, 0.0),
-                "rotation_deg": (0.0, 0.0, 0.0),
             },
         )
         assert out == []
@@ -103,24 +102,14 @@ class TestSpecimenTransform:
     def test_non_zero_translation_emitted(self):
         out = format_run_summary_lines(specimen_transform={
             "translation_mm": (0.3, 0.0, -0.15),
-            "rotation_deg": (0.0, 0.0, 0.0),
         })
         joined = "\n".join(out)
         assert "Specimen transform" in joined
         assert "X=0.300" in joined
         assert "Z=-0.150" in joined
-        assert "Rotation" not in joined  # rotation all zero → skipped
-
-    def test_non_zero_rotation_emitted(self):
-        out = format_run_summary_lines(specimen_transform={
-            "translation_mm": (0.0, 0.0, 0.0),
-            "rotation_deg": (15.0, 0.0, 45.0),
-        })
-        joined = "\n".join(out)
-        assert "Rotation" in joined
-        assert "X=15.00" in joined
-        assert "Z=45.00" in joined
-        assert "Translation (mm)" not in joined
+        assert "Translation (mm)" in joined
+        # Orientation is design-owned — no per-specimen rotation surfaces.
+        assert "Rotation" not in joined
 
 
 class TestSectionLayout:

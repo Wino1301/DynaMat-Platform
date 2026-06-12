@@ -251,36 +251,6 @@ dyn:hasSpecimenTranslationZ rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Per-specimen lattice origin shift along Z (mm).  See hasSpecimenTranslationX for the composition rule."@en .
 
-dyn:hasSpecimenRotationX rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:ModelInstance ;
-    rdfs:range xsd:double ;
-    rdfs:label "Specimen Rotation X (deg)"@en ;
-    gui:hasDisplayName "Rotation X (°)" ;
-    gui:hasFormGroup "SpecimenTransform" ;
-    gui:hasGroupOrder 3 ;
-    gui:hasDisplayOrder 4 ;
-    rdfs:comment "Per-specimen rotation about the X axis (degrees).  Recorded for traceability of as-machined orientation; pipeline composition with the design's hasOrientationH/K/L is not yet wired.  Default 0."@en .
-
-dyn:hasSpecimenRotationY rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:ModelInstance ;
-    rdfs:range xsd:double ;
-    rdfs:label "Specimen Rotation Y (deg)"@en ;
-    gui:hasDisplayName "Rotation Y (°)" ;
-    gui:hasFormGroup "SpecimenTransform" ;
-    gui:hasGroupOrder 3 ;
-    gui:hasDisplayOrder 5 ;
-    rdfs:comment "Per-specimen rotation about the Y axis (degrees).  See hasSpecimenRotationX."@en .
-
-dyn:hasSpecimenRotationZ rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:ModelInstance ;
-    rdfs:range xsd:double ;
-    rdfs:label "Specimen Rotation Z (deg)"@en ;
-    gui:hasDisplayName "Rotation Z (°)" ;
-    gui:hasFormGroup "SpecimenTransform" ;
-    gui:hasGroupOrder 3 ;
-    gui:hasDisplayOrder 6 ;
-    rdfs:comment "Per-specimen rotation about the Z axis (degrees).  See hasSpecimenRotationX."@en .
-
 #################################################################
 #    Properties — SpecimenModel: export configuration (formats + decimation)
 #    Drives what artifacts the ModelGenerationActivity will produce

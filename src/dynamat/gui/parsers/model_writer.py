@@ -181,17 +181,16 @@ class GenerationResult:
     # so each ModelGenArtifact for which stats exist gets a
     # FEAMeshDescriptor BNode in the TTL.
     export_stats: dict[str, list] = field(default_factory=dict)
-    # Per-specimen lattice transform — the raw mm / deg values the
-    # user entered on the form.  The widget composes the translation
-    # into LatticeConfig.origin_offset_frac (so it drives the
-    # pipeline), but the raw values are persisted here for round-trip
-    # display on the edit-existing flow.  Keys: ``translation_mm``
-    # (3-tuple, mm) and ``rotation_deg`` (3-tuple, degrees).  Both
-    # default to ``(0.0, 0.0, 0.0)`` — identity.
+    # Per-specimen lattice transform — the raw mm values the user
+    # entered on the form.  The widget composes the translation into
+    # LatticeConfig.origin_offset_frac (so it drives the pipeline), but
+    # the raw values are persisted here for round-trip display on the
+    # edit-existing flow.  Key: ``translation_mm`` (3-tuple, mm),
+    # default ``(0.0, 0.0, 0.0)`` — identity.  Orientation is
+    # design-owned (hasOrientationH/K/L); no per-specimen rotation.
     specimen_transform: dict[str, tuple[float, float, float]] = field(
         default_factory=lambda: {
             "translation_mm": (0.0, 0.0, 0.0),
-            "rotation_deg": (0.0, 0.0, 0.0),
         },
     )
 
@@ -535,28 +534,24 @@ def _inject_specimen_transform(
     instance_form: dict,
     specimen_transform: dict | None,
 ) -> None:
-    """Inject dyn:hasSpecimenTranslation/Rotation triples into a form dict.
+    """Inject dyn:hasSpecimenTranslation triples into a form dict.
 
-    Reads the raw mm / deg values the user entered (round-tripped on
+    Reads the raw mm values the user entered (round-tripped on
     GenerationResult) and writes them under the corresponding
-    dyn:hasSpecimen{Translation,Rotation}{X,Y,Z} keys.  Identity
-    transforms (all zeros) are skipped so default-aligned specimens
-    don't clutter the bundle TTL with redundant ``0.0`` triples.
-    Translation values are wrapped in QuantityValueDicts (mm /
-    qkdv:Length); rotations are scalar doubles (degrees).
+    dyn:hasSpecimenTranslation{X,Y,Z} keys.  Identity transforms (all
+    zeros) are skipped so default-aligned specimens don't clutter the
+    bundle TTL with redundant ``0.0`` triples.  Translation values are
+    wrapped in QuantityValueDicts (mm / qkdv:Length).  Orientation is
+    design-owned (hasOrientationH/K/L); no per-specimen rotation.
     """
     if not specimen_transform:
         return
     tx = specimen_transform.get("translation_mm", (0.0, 0.0, 0.0))
-    rx = specimen_transform.get("rotation_deg", (0.0, 0.0, 0.0))
     for axis, value in zip(("X", "Y", "Z"), tx):
         if value:
             instance_form[f"dyn:hasSpecimenTranslation{axis}"] = qv(
                 float(value), "unit:MilliM", "qkdv:Length",
             )
-    for axis, value in zip(("X", "Y", "Z"), rx):
-        if value:
-            instance_form[f"dyn:hasSpecimenRotation{axis}"] = float(value)
 
 
 def _activity_extra(

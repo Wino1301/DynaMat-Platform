@@ -945,8 +945,8 @@ def format_run_summary_lines(
         :class:`MeshStats` from the k-file exporter, when k-file was
         in the run's output formats.
     specimen_transform
-        ``{"translation_mm": (x, y, z), "rotation_deg": (x, y, z)}``
-        — only non-identity entries surface.
+        ``{"translation_mm": (x, y, z)}`` — surfaces only when
+        non-identity.  Orientation is design-owned; no rotation entry.
 
     Returns
     -------
@@ -988,21 +988,14 @@ def format_run_summary_lines(
 
     if specimen_transform:
         tx = specimen_transform.get("translation_mm", (0.0, 0.0, 0.0))
-        rx = specimen_transform.get("rotation_deg", (0.0, 0.0, 0.0))
-        if any(v for v in tx) or any(v for v in rx):
+        if any(v for v in tx):
             if lines:
                 lines.append("")
             lines.append("Specimen transform:")
-            if any(v for v in tx):
-                lines.append(
-                    f"  Translation (mm): "
-                    f"X={tx[0]:.3f}  Y={tx[1]:.3f}  Z={tx[2]:.3f}"
-                )
-            if any(v for v in rx):
-                lines.append(
-                    f"  Rotation (°):    "
-                    f"X={rx[0]:.2f}  Y={rx[1]:.2f}  Z={rx[2]:.2f}"
-                )
+            lines.append(
+                f"  Translation (mm): "
+                f"X={tx[0]:.3f}  Y={tx[1]:.3f}  Z={tx[2]:.3f}"
+            )
 
     return lines
 

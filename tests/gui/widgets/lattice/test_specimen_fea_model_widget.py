@@ -134,10 +134,11 @@ class TestInjectSpecimenTransform:
     """Pin the writer's specimen-transform → instance-form contract.
 
     The widget composes the translation into LatticeConfig.origin_offset_frac
-    upstream (so it actually drives the pipeline), but the raw mm + deg
-    values must also land in the bundle TTL so the edit-existing flow
-    can replay them.  ``_inject_specimen_transform`` is the seam where
-    that injection happens.
+    upstream (so it actually drives the pipeline), but the raw mm values
+    must also land in the bundle TTL so the edit-existing flow can replay
+    them.  ``_inject_specimen_transform`` is the seam where that injection
+    happens.  Orientation is design-owned (hasOrientationH/K/L); there is
+    no per-specimen rotation.
     """
 
     def test_identity_transform_emits_nothing(self):
@@ -145,7 +146,6 @@ class TestInjectSpecimenTransform:
         form: dict = {}
         _inject_specimen_transform(form, {
             "translation_mm": (0.0, 0.0, 0.0),
-            "rotation_deg": (0.0, 0.0, 0.0),
         })
         # Zero values are skipped — no clutter for default-aligned specimens.
         assert form == {}
@@ -155,7 +155,6 @@ class TestInjectSpecimenTransform:
         form: dict = {}
         _inject_specimen_transform(form, {
             "translation_mm": (0.3, 0.0, -0.15),
-            "rotation_deg": (0.0, 0.0, 0.0),
         })
         # X and Z non-zero → emitted as QV dicts.  Y zero → skipped.
         assert "dyn:hasSpecimenTranslationX" in form
@@ -164,16 +163,16 @@ class TestInjectSpecimenTransform:
         assert "dyn:hasSpecimenTranslationY" not in form
         assert form["dyn:hasSpecimenTranslationZ"]["value"] == -0.15
 
-    def test_rotation_emitted_as_scalar_double(self):
+    def test_no_rotation_keys_emitted(self):
+        # Orientation is design-owned — a stray rotation_deg key (e.g. from
+        # an old bundle) must never produce hasSpecimenRotation* triples.
         from dynamat.gui.parsers.model_writer import _inject_specimen_transform
         form: dict = {}
         _inject_specimen_transform(form, {
             "translation_mm": (0.0, 0.0, 0.0),
             "rotation_deg": (15.0, 0.0, 45.0),
         })
-        assert form["dyn:hasSpecimenRotationX"] == 15.0
-        assert "dyn:hasSpecimenRotationY" not in form
-        assert form["dyn:hasSpecimenRotationZ"] == 45.0
+        assert form == {}
 
     def test_none_transform_is_noop(self):
         from dynamat.gui.parsers.model_writer import _inject_specimen_transform

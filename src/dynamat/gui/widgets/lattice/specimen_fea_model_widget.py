@@ -1197,6 +1197,24 @@ class _FEASubForm(QWidget):
         if self._pending_run is None:
             QMessageBox.information(self, "No Staged Run", "Click Run (Preview) first.")
             return
+
+        # Block save when no user is selected — mirrors the Batch
+        # Manufacturing tab and specimen_form.  The activity provenance
+        # stamps (dyn:hasOperator / hasCreatedBy / hasCreatedDate /
+        # hasAppVersion) need an authoring user.  Capture it at save time
+        # (the user may have been picked after Run fired) and refresh the
+        # staged GenerationResult that the finalize call reads from.
+        operator_uri = self._current_user_uri()
+        if not operator_uri:
+            QMessageBox.warning(
+                self, "No User Selected",
+                "Select a user from the action panel before saving — "
+                "the model generation activity needs an authoring user "
+                "for provenance.",
+            )
+            return
+        self._pending_run.operator_uri = operator_uri
+
         if self.family == "lattice":
             target = self.writer.finalize_lattice_fea_model
         else:
@@ -1265,27 +1283,23 @@ class _FEASubForm(QWidget):
     def _build_specimen_transform(
         self, form_data: dict[str, Any],
     ) -> dict[str, tuple[float, float, float]]:
-        """Extract the per-specimen lattice transform (mm + deg) from form data.
+        """Extract the per-specimen lattice translation (mm) from form data.
 
         Returns the canonical shape consumed by
-        :class:`GenerationResult.specimen_transform` — ``translation_mm``
-        and ``rotation_deg`` triples, each defaulting to ``(0.0, 0.0, 0.0)``
-        when the corresponding form fields aren't set.  The widget
-        composes the translation into ``LatticeConfig.origin_offset_frac``
-        upstream of the writer call; this helper is the raw-value
-        carrier used for TTL round-trip + edit-existing replay.
+        :class:`GenerationResult.specimen_transform` — a ``translation_mm``
+        triple defaulting to ``(0.0, 0.0, 0.0)`` when the form fields
+        aren't set.  The widget composes the translation into
+        ``LatticeConfig.origin_offset_frac`` upstream of the writer call;
+        this helper is the raw-value carrier used for TTL round-trip +
+        edit-existing replay.  Orientation is design-owned
+        (hasOrientationH/K/L); there is no per-specimen rotation.
         """
         translation = tuple(
             self._qv_value(form_data, f"hasSpecimenTranslation{axis}") or 0.0
             for axis in ("X", "Y", "Z")
         )
-        rotation = tuple(
-            self._scalar_value(form_data, f"hasSpecimenRotation{axis}", float) or 0.0
-            for axis in ("X", "Y", "Z")
-        )
         return {
             "translation_mm": translation,
-            "rotation_deg": rotation,
         }
 
     def _build_lattice_config(
@@ -1314,8 +1328,8 @@ class _FEASubForm(QWidget):
         # design's hasOriginOffsetFracX/Y/Z so the as-machined
         # surface phase matches what was cut from the stock.  Defaults
         # to identity (0,0,0) when no specimen transform is set.
-        # Rotation is recorded in TTL (round-trips through the
-        # writer + reader) but not yet composed into the pipeline.
+        # Orientation is design-owned (hasOrientationH/K/L); there is no
+        # per-specimen rotation override.
         cell_lengths = config_kwargs.get("cell_lengths_mm")
         if cell_lengths is not None:
             spec_tx_mm = (
