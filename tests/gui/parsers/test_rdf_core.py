@@ -33,7 +33,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from rdflib import Graph, URIRef, Literal, BNode
-from rdflib.namespace import RDF, XSD
+from rdflib.namespace import RDF, RDFS, XSD
 
 from dynamat.gui.parsers import rdf_core
 
@@ -354,6 +354,35 @@ class TestSaveGraph:
         g2 = Graph()
         g2.parse(out, format='turtle')
         assert (subj, RDF.type, URIRef(DYN["TestClass"])) in g2
+
+    def test_decimal_inside_string_literal_not_promoted(self, tmp_path):
+        # Regression: the xsd:double promotion regexes run on the raw
+        # serialized text and must NOT edit a decimal that lives inside a
+        # quoted string (e.g. a "[1.0, 1.5]" range in an rdfs:comment).
+        # Before the string-literal masking fix, " 1.5]" inside the comment
+        # was rewritten to ' "1.5"^^xsd:double]', which closed the literal
+        # early and produced an unparseable file.
+        g = Graph()
+        rdf_core.setup_namespaces(g)
+        subj = URIRef(DYN["Test_002"])
+        comment = "literature band [1.0, 1.5]: tops out at 0.13 here"
+        g.add((subj, RDFS.comment, Literal(comment, lang="en")))
+        # A real numeric value that SHOULD still be promoted to xsd:double.
+        g.add((subj, URIRef(DYN["hasValue"]), Literal(2.5, datatype=XSD.double)))
+
+        out = tmp_path / "comment.ttl"
+        rdf_core.save_graph(g, out)
+        content = out.read_text(encoding="utf-8")
+
+        # The comment text survives verbatim; the numeric value is typed.
+        assert "[1.0, 1.5]" in content
+        assert '"1.5"^^xsd:double]' not in content
+        assert '"2.5"^^xsd:double' in content
+
+        # And the file round-trips with the comment intact.
+        g2 = Graph()
+        g2.parse(out, format="turtle")
+        assert str(g2.value(subj, RDFS.comment)) == comment
 
 
 # ── build_validation_graph ────────────────────────────────────

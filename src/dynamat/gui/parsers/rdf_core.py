@@ -960,6 +960,19 @@ _SCI_PATTERN = re.compile(r'(\s)(-?\d+\.?\d*[eE][+-]?\d+)(\s*[;,.\]])')
 # Bare decimal: (ws)(decimal)(not already datatyped)(trailing punct).
 _DECIMAL_PATTERN = re.compile(r'(\s)(-?\d+\.\d+)(?!\^\^)(?!")(\s*[;,.\]])')
 
+# Turtle string literals (triple-quoted first so the single-quoted
+# alternatives don't match a prefix of them).  Used to mask literal text
+# out of the way before the decimal/scientific datatype-promotion passes
+# run — those passes operate on raw serialized text and must never edit a
+# number that lives *inside* a quoted string (e.g. a "[1.0, 1.5]" range in
+# an rdfs:comment), which would split the literal and corrupt the file.
+_STRING_LITERAL_PATTERN = re.compile(
+    r'"""(?:[^"\\]|\\.|"(?!""))*"""'
+    r"|'''(?:[^'\\]|\\.|'(?!''))*'''"
+    r'|"(?:[^"\\\n]|\\.)*"'
+    r"|'(?:[^'\\\n]|\\.)*'"
+)
+
 
 def save_graph(graph: Graph, output_path: Path) -> None:
     """
@@ -986,6 +999,18 @@ def save_graph(graph: Graph, output_path: Path) -> None:
     """
     try:
         ttl_content = graph.serialize(format='turtle')
+
+        # Mask string-literal spans so the datatype-promotion regexes below
+        # never edit a number inside quoted text.  The placeholder carries
+        # no '.' and no surrounding whitespace+punct, so neither numeric
+        # pattern can match it; spans are restored verbatim after promotion.
+        _literals: list[str] = []
+
+        def _mask(m: re.Match) -> str:
+            _literals.append(m.group(0))
+            return f"\x00{len(_literals) - 1}\x00"
+
+        ttl_content = _STRING_LITERAL_PATTERN.sub(_mask, ttl_content)
 
         def _add_double_type(match: re.Match) -> str:
             before, number, after = match.groups()
@@ -1014,6 +1039,14 @@ def save_graph(graph: Graph, output_path: Path) -> None:
             return f'{before}"{number}"^^xsd:double{after}'
 
         ttl_content = _DECIMAL_PATTERN.sub(_add_decimal_type, ttl_content)
+
+        # Restore the masked string literals verbatim.
+        if _literals:
+            ttl_content = re.sub(
+                r"\x00(\d+)\x00",
+                lambda m: _literals[int(m.group(1))],
+                ttl_content,
+            )
 
         output_path = Path(output_path)
         with open(output_path, 'w', encoding='utf-8') as f:
