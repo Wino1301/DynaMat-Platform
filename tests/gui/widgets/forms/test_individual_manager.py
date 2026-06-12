@@ -534,7 +534,7 @@ class TestUriStrategyBar:
             "quantity_kind": "http://qudt.org/vocab/quantitykind/Length",
         }
 
-    def test_incident_bar_8ft(self, widget, _bar_diameter_qv):
+    def test_incident_bar_8ft(self, widget, _bar_diameter_qv, require_user_materials):
         out = widget._generate_individual_uri(
             _DYN + "IncidentBar",
             {
@@ -545,7 +545,7 @@ class TestUriStrategyBar:
         )
         assert out == "dyn:IncidentBar_SC350_8ft_0375in"
 
-    def test_transmission_bar_6ft(self, widget, _bar_diameter_qv):
+    def test_transmission_bar_6ft(self, widget, _bar_diameter_qv, require_user_materials):
         out = widget._generate_individual_uri(
             _DYN + "TransmissionBar",
             {
@@ -556,7 +556,7 @@ class TestUriStrategyBar:
         )
         assert out == "dyn:TransmissionBar_SC350_6ft_0375in"
 
-    def test_striker_bar_12in(self, widget, _bar_diameter_qv):
+    def test_striker_bar_12in(self, widget, _bar_diameter_qv, require_user_materials):
         out = widget._generate_individual_uri(
             _DYN + "StrikerBar",
             {
@@ -567,7 +567,9 @@ class TestUriStrategyBar:
         )
         assert out == "dyn:StrikerBar_SC350_12in_0375in"
 
-    def test_striker_bar_18in_stays_in_inches(self, widget, _bar_diameter_qv):
+    def test_striker_bar_18in_stays_in_inches(
+        self, widget, _bar_diameter_qv, require_user_materials,
+    ):
         # 18 in is NOT a multiple of 12 - stays in inches, not 1.5ft.
         out = widget._generate_individual_uri(
             _DYN + "StrikerBar",
@@ -579,7 +581,7 @@ class TestUriStrategyBar:
         )
         assert out == "dyn:StrikerBar_SC350_18in_0375in"
 
-    def test_scalar_values_also_accepted(self, widget):
+    def test_scalar_values_also_accepted(self, widget, require_user_materials):
         # Bare floats (programmatic callers) also work.
         out = widget._generate_individual_uri(
             _DYN + "IncidentBar",
@@ -592,7 +594,7 @@ class TestUriStrategyBar:
         assert out == "dyn:IncidentBar_SC350_8ft_0375in"
 
     def test_composed_uri_wins_over_typed_label(
-        self, widget, _bar_diameter_qv, qtbot,
+        self, widget, _bar_diameter_qv, qtbot, require_user_materials,
     ):
         """Strategy 2 must beat Strategy 0 (the RDF Metadata label).
         Same regression guard as TestUriStrategyPulseShaper —
@@ -657,7 +659,7 @@ class TestUriStrategyBar:
         assert out == "dyn:IncidentBar_ExoticAlloy_42_8ft_0375in"
 
     def test_form_path_resolves_subclass_from_combo(
-        self, widget, _bar_diameter_qv, qtbot,
+        self, widget, _bar_diameter_qv, qtbot, require_user_materials,
     ):
         """When the URI generator is invoked with parent ``dyn:Bar``
         (the class-selector entry shows only Bar, not the three
@@ -681,7 +683,9 @@ class TestUriStrategyBar:
         )
         assert out == "dyn:StrikerBar_SC350_12in_0375in"
 
-    def test_qv_value_in_inches_converted_to_mm(self, widget, qtbot):
+    def test_qv_value_in_inches_converted_to_mm(
+        self, widget, qtbot, require_user_materials,
+    ):
         """The user can pick a non-default unit on the diameter / length
         spinbox.  The URI generator must normalise to mm before the
         imperial-segment helpers run — otherwise an inch-input would
@@ -861,8 +865,10 @@ class TestGetOutputPath:
 
 class TestConstruction:
 
-    def test_class_combo_populated(self, widget):
-        # Placeholder at index 0, real classes after
+    def test_class_combo_populated(self, widget, require_user_materials):
+        # Placeholder at index 0, real classes after. The class selector
+        # lists classes that have individuals; without user-data individuals
+        # (e.g. on CI) only the placeholder remains.
         assert widget.class_combo.count() > 1
         assert widget.class_combo.itemText(0) == "Select a class..."
 

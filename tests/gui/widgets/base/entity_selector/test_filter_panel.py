@@ -244,7 +244,9 @@ class TestLoadFromOntology:
         assert combo.count() == 1  # only "All"
         assert any("ontology manager" in r.message.lower() for r in caplog.records)
 
-    def test_populates_material_options_against_real_ontology(self, ontology_panel):
+    def test_populates_material_options_against_real_ontology(
+        self, ontology_panel, require_user_materials,
+    ):
         ontology_panel.load_filter_options_from_ontology()
         combo = ontology_panel._filter_combos[_DYN + "hasMaterial"]
         # > 1 means real materials were appended after the "All" entry.
@@ -342,7 +344,7 @@ class TestSearchBox:
 
 class TestSetOntologyManager:
 
-    def test_set_triggers_reload(self, panel, ontology_manager):
+    def test_set_triggers_reload(self, panel, ontology_manager, require_user_materials):
         # Panel started without a manager; combo only has "All".
         combo = panel._filter_combos[_DYN + "hasMaterial"]
         assert combo.count() == 1

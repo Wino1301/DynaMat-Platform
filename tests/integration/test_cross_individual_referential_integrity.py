@@ -289,7 +289,9 @@ class TestObjectOrphanBaseline:
     caught before merge; existing baseline entries are tolerated
     authoring debris."""
 
-    def test_no_new_object_orphans(self, ontology_manager, defined_subjects):
+    def test_no_new_object_orphans(
+        self, ontology_manager, defined_subjects, require_user_materials,
+    ):
         g = ontology_manager.graph
         actual_orphans: set[str] = set()
         for _, _, o in g:

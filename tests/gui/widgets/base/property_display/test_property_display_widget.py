@@ -156,7 +156,9 @@ class TestSetIndividualGuards:
 
 class TestSetIndividualOntology:
 
-    def test_known_individual_populates_widgets(self, widget_ontology):
+    def test_known_individual_populates_widgets(
+        self, widget_ontology, require_user_materials,
+    ):
         widget_ontology.setIndividual(_DYN + "SS316")
         assert len(widget_ontology.property_widgets) > 0
 

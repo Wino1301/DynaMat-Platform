@@ -35,28 +35,8 @@ import pytest
 from dynamat.ontology.types import InstanceResult
 
 
-@pytest.fixture
-def require_user_materials(ontology_manager):
-    """Skip when no material individuals are loaded.
-
-    Materials (Al6061-T6, A356, …) are user-contributed individuals living
-    in the OS user-data dir (``config.USER_INDIVIDUALS_DIR``), which is
-    gitignored and absent on CI. Tests that assert on concrete catalog
-    materials skip cleanly there rather than fail; they still run wherever
-    the user-data individuals are present (e.g. a developer workstation).
-
-    Returns
-    -------
-    list
-        The non-empty ``get_available_materials()`` result.
-    """
-    materials = ontology_manager.domain_queries.get_available_materials()
-    if not materials:
-        pytest.skip(
-            "No material individuals loaded (user-data dir empty); these "
-            "assertions require catalog materials such as Al6061-T6."
-        )
-    return materials
+# ``require_user_materials`` — the skip-when-no-user-data guard — is a
+# shared fixture defined in the top-level tests/conftest.py.
 
 
 # ============================================================================
