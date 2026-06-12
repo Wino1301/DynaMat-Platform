@@ -16,12 +16,14 @@
 #     carries ring features, forbids porosity, forbids wasDerivedFromSpecimen
 #   - MonolithicManufacturingInstance: must point at a MonolithicDesign,
 #     forbids ring features + porosity, forbids wasDerivedFromSpecimen
-#   - ModelInstance: family-agnostic per-specimen instance.  Requires
-#     wasDerivedFromSpecimen.  Allows porosity (interface + bulk per
-#     phase) and ring thickness permissively — the design's class
-#     disambiguates which knobs are meaningful, and the pipeline /
-#     writer ignore the inapplicable ones.  Ring *extension* stays
-#     forbidden because it's a build-platform manufacturing concern.
+#   - ModelInstance: family-agnostic mesh instance, rooted at EITHER a
+#     specimen (per-specimen override) OR a batch (default: batch-scoped
+#     variant of the stochastic sweep).  Requires one derivation source
+#     (wasDerivedFromSpecimen | hasModelBatch) via sh:or.  Allows porosity
+#     (interface + bulk per phase) and ring thickness permissively — the
+#     design's class disambiguates which knobs are meaningful, and the
+#     pipeline / writer ignore the inapplicable ones.  Ring *extension*
+#     stays forbidden because it's a build-platform manufacturing concern.
 #
 # Depends on dyn:QuantityValueShape (qudt_shapes.ttl).
 # =============================================================================
@@ -95,14 +97,27 @@ dyn:ModelInstanceShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasMeshStepSize ;         sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 1 ; ] ;
     sh:property [ sh:path dyn:hasMeshSimplify ;         sh:datatype xsd:double ;  sh:maxCount 1 ; sh:minExclusive 0.0 ; sh:maxInclusive 1.0 ; ] ;
 
-    # Derivation link — required
+    # Derivation source — a ModelInstance is rooted at EITHER a specimen
+    # (per-specimen override: geometry from that specimen's measured dims)
+    # OR a batch (default: geometry from the batch's nominal specimen
+    # geometry; the stochastic variant sweep).  sh:or requires at least
+    # one so no variant is left provenance-less; each is at most one.
     sh:property [
         sh:path dyn:wasDerivedFromSpecimen ;
         sh:nodeKind sh:IRI ;
-        sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Source Specimen" ;
     ] ;
+    sh:property [
+        sh:path dyn:hasModelBatch ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Source Batch" ;
+    ] ;
+    sh:or (
+        [ sh:property [ sh:path dyn:wasDerivedFromSpecimen ; sh:minCount 1 ; ] ]
+        [ sh:property [ sh:path dyn:hasModelBatch ;          sh:minCount 1 ; ] ]
+    ) ;
 
     # Porosity — allowed permissively.  Lattice-design runs use the
     # full set; monolithic-design runs only consult phase-1 bulk
@@ -206,8 +221,13 @@ dyn:ObservedPorosityMeasurementShape a sh:NodeShape ;
 
 #################################################################
 #    5. Specimen + SpecimenBatchID hasModel cardinality
-#    hasModel is multi-valued on Specimen (FEA sensitivity sweeps);
-#    single-valued on SpecimenBatchID (one manufacturing model per batch).
+#    hasModel is multi-valued on BOTH endpoints (object class
+#    disambiguates per D4):
+#      - Specimen: per-specimen FEA override models (sensitivity sweeps).
+#      - SpecimenBatchID: one manufacturing model + N batch-scoped FEA
+#        mesh variants (the stochastic translation x porosity sweep —
+#        see [[batch-mesh-models-migration]]).  Was single-valued through
+#        2026-06-11 when only the manufacturing model lived on the batch.
 #################################################################
 
 dyn:SpecimenHasModelShape a sh:NodeShape ;
@@ -222,7 +242,6 @@ dyn:SpecimenBatchIDHasModelShape a sh:NodeShape ;
     sh:property [
         sh:path dyn:hasModel ;
         sh:nodeKind sh:IRI ;
-        sh:maxCount 1 ;
     ] ;
     sh:property [
         sh:path dyn:hasObservedPorosity ;

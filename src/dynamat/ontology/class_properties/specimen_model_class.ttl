@@ -105,13 +105,13 @@ dyn:hasModelBatch rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasSelectorRole "detail" ;
     gui:hasSelectorRole "filter" ;
     gui:hasSelectorOrder 2 ;
-    rdfs:comment "Denormalised link to the SpecimenBatchID a manufacturing-Model belongs to. Written by the manufacturing writer at save time so the entity-selector picker can surface the batch as a column without having to traverse the parent Activity's prov:wasInformedBy edge. Manufacturing-only: per-specimen dyn:ModelInstance saves do NOT emit this triple, since the batch is reachable via dyn:wasDerivedFromSpecimen → dyn:isMemberOfBatch on the FEA side (the extra denormalised hop here would be redundant and would also mint a spurious manufacturing-style link off a per-specimen instance). Not rendered as a form field — the batch picker in the aux panel is the user-visible surface."@en .
+    rdfs:comment "Link to the SpecimenBatchID a Model belongs to. Written at save time so the entity-selector picker can surface the batch as a column without traversing the parent Activity's prov:wasInformedBy edge. Emitted by (1) manufacturing-Model saves and (2) batch-scoped FEA mesh-variant saves — for a batch-scoped dyn:ModelInstance this is its primary derivation back-link (the SpecimenBatchIDHasModelShape inverse: Batch hasModel -> variant; variant hasModelBatch -> Batch). NOT emitted by per-specimen FEA override saves, which instead carry dyn:wasDerivedFromSpecimen (-> dyn:isMemberOfBatch reaches the batch). ModelInstanceShape's sh:or requires exactly one of the two derivation sources. Not rendered as a form field — the batch picker in the aux panel is the user-visible surface. See [[batch-mesh-models-migration]]."@en .
 
 dyn:wasDerivedFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
     rdfs:range dyn:Specimen ;
     rdfs:label "Was Derived From Specimen"@en ;
-    rdfs:comment "Specimen whose measured geometry (dyn:hasOriginalLength/Width/Height + dyn:hasShape) drove this instance's size + shape. Set on FEA instances only by the FEA writer from the specimen URI argument — not rendered as a form field. SHACL enforces presence on FEA subclasses."@en .
+    rdfs:comment "Specimen whose measured geometry (dyn:hasOriginalLength/Width/Height + dyn:hasShape) drove this instance's size + shape. Set by the FEA writer (from the specimen URI argument) on the per-specimen OVERRIDE path only — not rendered as a form field. Optional on dyn:ModelInstance: the default batch-scoped variant path derives geometry from the batch's nominal geometry and carries dyn:hasModelBatch instead. ModelInstanceShape's sh:or requires exactly one of {wasDerivedFromSpecimen, hasModelBatch}. Manufacturing subclasses forbid this property (maxCount 0)."@en .
 
 #################################################################
 #    Properties — shared per-realisation geometry (all subclasses)
