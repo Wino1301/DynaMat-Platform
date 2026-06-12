@@ -49,6 +49,7 @@ Related Modules
   of :func:`create_plot_widget`
 """
 
+from .aggregate_band import plot_aggregate_band
 from .base_plot_widget import BasePlotWidget
 from .colormap_legend import ColormapLegend
 from .data_series_widget import DataSeriesWidget
@@ -90,6 +91,7 @@ __all__ = [
     "DataSeriesWidget",
     "TraceSpec",
     "ColormapLegend",
+    "plot_aggregate_band",
     "plot_residual_overlay",
     "plot_residual_overlay_arrays",
     "residual_csv_path_for",
