@@ -54,6 +54,7 @@ from .widgets.analysis.shpb import SHPBAnalysisWizard
 from .widgets.forms.individual_manager import IndividualManagerWidget
 from .widgets.forms.specimen_form import SpecimenFormWidget
 from .widgets.lattice import LatticeDesignFormWidget, ModelDesignerWidget
+from .widgets.visualization import VisualizationWidget
 
 logger = logging.getLogger(__name__)
 
@@ -622,14 +623,22 @@ class MainWindow(QMainWindow):
     def _show_visualize_activity(self):
         """Show visualization interface"""
         self.content_title.setText("Data Visualization")
-        
-        # Create or reuse visualization widget
+
+        # Create or reuse visualization widget (cached like other activities)
         if "visualize" not in self.activity_widgets:
-            # Placeholder for visualization widget
-            self.activity_widgets["visualize"] = QLabel("Data Visualization Interface\n(Coming Soon)")
-            self.activity_widgets["visualize"].setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.activity_widgets["visualize"].setStyleSheet("font-size: 16px; color: gray;")
-        
+            try:
+                self.activity_widgets["visualize"] = VisualizationWidget(
+                    self.ontology_manager,
+                    main_window=self,
+                    parent=None,
+                )
+            except Exception as e:
+                logger.error(f"Failed to create Visualization widget: {e}", exc_info=True)
+                error_label = QLabel(f"Error loading Visualization:\n{str(e)}")
+                error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                error_label.setStyleSheet("color: red; font-size: 12px;")
+                self.activity_widgets["visualize"] = error_label
+
         self.content_widget = self.activity_widgets["visualize"]
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
