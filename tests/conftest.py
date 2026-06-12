@@ -6,6 +6,13 @@ from pathlib import Path
 # Ensure the src directory is in the path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src')))
 
+# Ensure the project root is on the path so the top-level ``tools`` package
+# (e.g. ``tools.reconcile_user_data``) is importable.  With
+# ``--import-mode=importlib`` pytest does not add rootdir to sys.path, so
+# CI invocations that do not run from the project root would otherwise fail
+# to import ``tools`` even though it carries an __init__.py.
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
 # Hard off-switch for in-app hub sync during tests.  MainWindow builds a
 # SyncManager on the real Config.USER_DATA_DIR (now a live git clone) and
 # wires pull-on-launch / push-on-exit; without this, any GUI test that
