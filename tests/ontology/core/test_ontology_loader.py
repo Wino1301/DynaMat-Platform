@@ -86,14 +86,20 @@ def build_minimal_tree(root: Path) -> dict:
 
 @pytest.fixture(autouse=True)
 def _isolate_user_individuals_dir(tmp_path, monkeypatch):
-    """Always redirect ``config.USER_INDIVIDUALS_DIR`` to a non-existent
-    tmp path before any test in this module runs. Without this, the
-    loader picks up the real user_data/individuals/ tree on the dev box
-    and pollutes file/triple counts non-deterministically. Tests that
-    want to exercise the user-individuals branch use ``isolated_user_dir``,
-    which overrides this redirect."""
+    """Always redirect ``config.USER_INDIVIDUALS_DIR`` *and its restricted
+    twin* to non-existent tmp paths before any test in this module runs.
+
+    The loader scans both ``USER_INDIVIDUALS_DIR`` and
+    ``RESTRICTED_INDIVIDUALS_DIR`` (see ``OntologyLoader.load``); without
+    isolating *both*, the real user_data trees on the dev box pollute
+    file/triple counts non-deterministically (e.g. catalog individuals a
+    user created via the GUI leak +N into every count). Tests that want to
+    exercise the user-individuals branch use ``isolated_user_dir``, which
+    overrides the ``USER_INDIVIDUALS_DIR`` redirect."""
     monkeypatch.setattr(config, "USER_INDIVIDUALS_DIR",
                         tmp_path / "no_user_individuals")
+    monkeypatch.setattr(config, "RESTRICTED_INDIVIDUALS_DIR",
+                        tmp_path / "no_restricted_individuals")
 
 
 @pytest.fixture
