@@ -1,0 +1,116 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+
+# =============================================================================
+# SHPB SIMULATION ACTIVITY CLASS PROPERTIES
+# Run record + on-disk artifact bundle for one LS-DYNA SHPB simulation of
+# a single specimen. Activity/Artifact-aligned (mirrors the
+# ModelGenerationActivity / ModelGenArtifact pattern), NOT the legacy
+# dyn:Simulation "thing" shape (deprecated 2026-06-12 in DynaMat_core.ttl).
+#
+# Architecture:
+#   SHPBSimulationActivity (subClassOf dyn:Activity, prov:Activity) — one
+#     per specimen run, initiated by the FEA Batch Runner over a batch.
+#     prov:used         → the FEA mesh dyn:ModelInstance (which mesh solved)
+#     prov:used         → the dyn:JCParameterCard (calibrated material card)
+#     prov:used         → the source SHPB test (incident-velocity origin)
+#     prov:wasInformedBy → dyn:SpecimenBatchID (the campaign origin)
+#     prov:generated    → SHPBSimulationResult (the post-processed output)
+#     dyn:hasSoftwareModel → dyn:SoftwareModel (reuse dyn:LSDYNA_R14)
+#     dyn:hasMaterialModel → dyn:MaterialModel (selects the card builder)
+#     dyn:hasSimulationStatus (reuse legacy enum string)
+#     dyn:hasProcessorCount (reuse legacy), dyn:hasMemoryAllocation (new),
+#     dyn:hasSimRunDuration (new), dyn:hasOperator, plus the standard
+#     dyn:hasCreatedBy / hasCreatedDate / hasAppVersion (+ modified-* on
+#     a re-run) provenance stamps.
+#     dyn:hasAnalysisFile → SHPBSimulationArtifact (multi — k-file, binout,
+#     d3plot, incident-velocity curve).
+#
+#   SHPBSimulationResult (subClassOf dyn:Entity) — the curated output of a
+#     run. prov:wasGeneratedBy the activity; dyn:hasAnalysisFile → the
+#     processed stress-strain CSV artifact. Summary scalars (peak stress,
+#     achieved strain rate) may attach here in a later pass.
+#
+#   SHPBSimulationArtifact (subClassOf dyn:AnalysisFile) — per-file output.
+#     Inherits dyn:AnalysisFileShape: dyn:hasFilePath + dyn:hasFileFormat
+#     required, dyn:hasFileName / hasFileSize optional. Paths are
+#     activity-folder relative for portability. prov:wasGeneratedBy
+#     back-link to the source activity.
+#
+# Reused predicates (defined elsewhere, used here on the activity — the
+# platform is SHACL/SPARQL-driven, not OWL-reasoned, so cross-domain reuse
+# is harmless and the shapes target SHPBSimulationActivity explicitly):
+#   dyn:hasSoftwareModel, dyn:hasMaterialModel, dyn:hasSimulationStatus,
+#   dyn:hasProcessorCount (simulation_class.ttl); prov:used / generated /
+#   wasInformedBy / wasGeneratedBy / startedAtTime / endedAtTime;
+#   dyn:hasAnalysisFile (data_series_class.ttl); dyn:hasOperator /
+#   hasCreatedBy / hasCreatedDate / hasAppVersion / hasModifiedBy /
+#   hasModifiedDate (provenance stamps).
+# =============================================================================
+
+#################################################################
+#    Classes
+#################################################################
+
+dyn:SHPBSimulationActivity rdf:type owl:Class ;
+    rdfs:subClassOf dyn:Activity ;
+    rdfs:label "SHPB Simulation Activity"@en ;
+    rdfs:comment "One LS-DYNA SHPB simulation run of a single specimen — a specimen-only, BC-driven model where the measured incident velocity is applied as a prescribed motion on the loading (max-Z) face and transmitted force is the reaction on the fixed (min-Z) face. prov:used the FEA mesh ModelInstance + the JCParameterCard + the source SHPB test; prov:wasInformedBy the SpecimenBatchID that launched the campaign; prov:generated the SHPBSimulationResult; dyn:hasAnalysisFile attaches each emitted SHPBSimulationArtifact (k-file, binout, d3plot, incident-velocity curve). Stored under the specimen folder even though the run is initiated from the batch."@en .
+
+dyn:SHPBSimulationResult rdf:type owl:Class ;
+    rdfs:subClassOf dyn:Entity ;
+    rdfs:label "SHPB Simulation Result"@en ;
+    rdfs:comment "The curated output of one SHPBSimulationActivity: the post-processed stress-strain curve derived from the binout (mean loading-face displacement + summed fixed-face force). prov:wasGeneratedBy the activity; dyn:hasAnalysisFile points at the processed CSV artifact. Summary scalars may attach in a later pass."@en .
+
+dyn:SHPBSimulationArtifact rdf:type owl:Class ;
+    rdfs:subClassOf dyn:AnalysisFile ;
+    rdfs:label "SHPB Simulation Artifact"@en ;
+    rdfs:comment "An on-disk file emitted by a SHPBSimulationActivity. One per output file: the assembled LS-DYNA k-file (deck), the binout, the d3plot series, the incident-velocity curve, and the processed stress-strain CSV. Inherits AnalysisFile vocabulary: dyn:hasFilePath (activity-folder relative), dyn:hasFileFormat, dyn:hasFileName, dyn:hasFileSize. prov:wasGeneratedBy back-links to the source activity. Large regenerable outputs (binout, d3plot) are gitignored — only the deck, the result CSV, and the bundle TTL are durable."@en .
+
+#################################################################
+#    Properties
+#################################################################
+
+dyn:hasSimulation rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:Specimen ;
+    rdfs:range dyn:SHPBSimulationActivity ;
+    rdfs:label "Has Simulation"@en ;
+    gui:hasDisplayName "Simulations" ;
+    gui:hasFormGroup "Simulations" ;
+    gui:hasGroupOrder 7 ;
+    gui:hasDisplayOrder 1 ;
+    gui:isReadOnly true ;
+    rdfs:comment "Links a Specimen to each SHPBSimulationActivity run against it. Multi-valued (a specimen can be simulated many times across mesh variants / calibrations). Written by the FEA Batch Runner; read-only on the specimen form (the run owns the link, not the specimen editor) — mirrors dyn:hasModel."@en .
+
+dyn:hasSimRunDuration rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBSimulationActivity ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Time ;
+    rdfs:label "Simulation Run Duration"@en ;
+    gui:hasDisplayName "Solver Wall-Clock" ;
+    gui:hasFormGroup "Runtime" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 1 ;
+    gui:isReadOnly true ;
+    dyn:hasUnit "unit:SEC" ;
+    rdfs:comment "Wall-clock duration of the LS-DYNA solve, captured at write-time. Read-only; populated by the runner."@en .
+
+dyn:hasMemoryAllocation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBSimulationActivity ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:Information ;
+    rdfs:label "Memory Allocation"@en ;
+    gui:hasDisplayName "Solver Memory" ;
+    gui:hasFormGroup "Solver" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 2 ;
+    dyn:hasUnit "unit:GigaBYTE" ;
+    rdfs:comment "Memory allocated to the LS-DYNA solve (the run_dyna memory argument, GB). A solver-settings provenance stamp — does not affect the result. Distinct from the legacy dyn:hasMemoryUsage (peak usage measured post-run)."@en .
