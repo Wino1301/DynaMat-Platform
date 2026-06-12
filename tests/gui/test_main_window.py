@@ -1,8 +1,8 @@
 """Unit tests for dynamat.gui.main_window.
 
-``MainWindow`` is the top-level QMainWindow hosting seven lazy
-activity widgets (specimen, individual, lattice designs, lattice
-manufacturing, mechanical / SHPB, calibration, visualize) plus a
+``MainWindow`` is the top-level QMainWindow hosting the lazy
+activity widgets (specimen, individual, lattice designs, model
+designer, mechanical / SHPB, calibration, visualize, inspect) plus a
 single top toolbar that combines the ``dyn:User`` selector with the
 activity buttons.
 
@@ -20,7 +20,7 @@ Validates that:
   ``__init__``).
 - ``_switch_activity`` short-circuits when the target equals the
   current activity.
-- ``_switch_activity`` to each of the seven IDs lands the
+- ``_switch_activity`` to each activity ID lands the
   corresponding cached widget into ``content_widget`` and updates
   the title text.
 - ``activity_widgets`` cache survives a round-trip switch (the
@@ -117,18 +117,34 @@ class _StubCalibrationWizard(QWidget):
         self.query_fn = query_fn
 
 
+class _StubVisualizationWidget(QWidget):
+    def __init__(self, ontology_manager, main_window=None, parent=None):
+        super().__init__(parent)
+        self.ontology_manager = ontology_manager
+        self.main_window = main_window
+
+
+class _StubTtlInspector(QWidget):
+    def __init__(self, ontology_manager, main_window=None, parent=None):
+        super().__init__(parent)
+        self.ontology_manager = ontology_manager
+        self.main_window = main_window
+
+
 # ============================================================================
 # Fixtures
 # ============================================================================
 
 @pytest.fixture
 def patch_activity_widgets(monkeypatch):
-    """Replace all six heavy activity widget classes with stubs."""
+    """Replace all heavy activity widget classes with stubs."""
     monkeypatch.setattr(mw_mod, "SpecimenFormWidget", _StubSpecimenForm)
     monkeypatch.setattr(mw_mod, "IndividualManagerWidget", _StubIndividualManager)
     monkeypatch.setattr(mw_mod, "LatticeDesignFormWidget", _StubLatticeDesignForm)
     monkeypatch.setattr(mw_mod, "ModelDesignerWidget", _StubModelDesigner)
     monkeypatch.setattr(mw_mod, "SHPBAnalysisWizard", _StubSHPBWizard)
+    monkeypatch.setattr(mw_mod, "VisualizationWidget", _StubVisualizationWidget)
+    monkeypatch.setattr(mw_mod, "TtlInspectorWidget", _StubTtlInspector)
 
     # The calibration wizard is imported lazily inside _show_calibration_activity
     # via `from .widgets.analysis.strength_model_calibration import CalibrationWizard`.
@@ -258,8 +274,14 @@ class TestActivitySwitching:
     def test_switch_to_visualize(self, window):
         window._switch_activity("visualize")
         assert window.current_activity == "visualize"
-        # Visualize widget is the placeholder QLabel
-        assert isinstance(window.activity_widgets["visualize"], QLabel)
+        assert isinstance(
+            window.activity_widgets["visualize"], _StubVisualizationWidget,
+        )
+
+    def test_switch_to_inspect(self, window):
+        window._switch_activity("inspect")
+        assert window.current_activity == "inspect"
+        assert isinstance(window.activity_widgets["inspect"], _StubTtlInspector)
 
     def test_activity_changed_signal_fires(self, window, qtbot):
         with qtbot.waitSignal(window.activity_changed, timeout=1000) as blocker:

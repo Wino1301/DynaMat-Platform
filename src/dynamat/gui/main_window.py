@@ -56,6 +56,7 @@ from .widgets.forms.individual_manager import IndividualManagerWidget
 from .widgets.forms.specimen_form import SpecimenFormWidget
 from .widgets.lattice import LatticeDesignFormWidget, ModelDesignerWidget
 from .widgets.visualization import VisualizationWidget
+from .widgets.inspection.ttl_inspector_widget import TtlInspectorWidget
 
 logger = logging.getLogger(__name__)
 
@@ -241,6 +242,7 @@ class MainWindow(QMainWindow):
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
             ("calibration", "Calibration", "JC-PINN constitutive model calibration"),
             ("visualize", "Visualize", "View and analyze test data"),
+            ("inspect", "Inspect", "Browse saved TTL metadata as a navigable graph"),
         ]
 
         for activity_id, name, tooltip in activities:
@@ -403,6 +405,8 @@ class MainWindow(QMainWindow):
                 self._show_calibration_activity()
             elif activity_id == "visualize":
                 self._show_visualize_activity()
+            elif activity_id == "inspect":
+                self._show_inspect_activity()
             
             # Emit signals
             self.activity_changed.emit(activity_id)
@@ -646,7 +650,30 @@ class MainWindow(QMainWindow):
         self.content_widget = self.activity_widgets["visualize"]
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
-    
+
+    def _show_inspect_activity(self):
+        """Show the TTL metadata inspector."""
+        self.content_title.setText("TTL Inspector")
+
+        # Create or reuse the inspector widget (cached like other activities).
+        if "inspect" not in self.activity_widgets:
+            try:
+                self.activity_widgets["inspect"] = TtlInspectorWidget(
+                    self.ontology_manager,
+                    main_window=self,
+                    parent=None,
+                )
+            except Exception as e:
+                logger.error(f"Failed to create TTL Inspector widget: {e}", exc_info=True)
+                error_label = QLabel(f"Error loading TTL Inspector:\n{str(e)}")
+                error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                error_label.setStyleSheet("color: red; font-size: 12px;")
+                self.activity_widgets["inspect"] = error_label
+
+        self.content_widget = self.activity_widgets["inspect"]
+        self.content_widget.show()
+        self.content_layout.addWidget(self.content_widget)
+
     def _update_activity_status(self, activity_id: str) -> None:
         """Update the activity indicator in the status bar."""
         activity_names = {
@@ -655,6 +682,7 @@ class MainWindow(QMainWindow):
             "mechanical": "Mechanical Test",
             "calibration": "Calibration",
             "visualize": "Visualize",
+            "inspect": "Inspect",
         }
         name = activity_names.get(activity_id, activity_id.title())
         self.activity_status.setText(f"Activity: {name}")
