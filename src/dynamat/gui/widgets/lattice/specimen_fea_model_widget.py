@@ -1545,6 +1545,22 @@ class _FEASubForm(QWidget):
             widget = widget.parent()
         return None
 
+    def _find_main_window(self):
+        """Walk the parent chain to the app main window, or None.
+
+        This sub-form is not constructed with a ``main_window`` reference
+        (only the outer :class:`SpecimenFEAModelWidget` carries it), so
+        hub-sync push-on-save resolves it through the Qt parent chain —
+        same approach as :meth:`_current_user_uri`.
+        """
+        widget = self
+        while widget is not None:
+            mw = getattr(widget, "main_window", None)
+            if mw is not None:
+                return mw
+            widget = widget.parent()
+        return None
+
     # ------------------------------------------------------------------
     # Worker dispatch
     # ------------------------------------------------------------------
@@ -1642,7 +1658,9 @@ class _FEASubForm(QWidget):
                 self._specimen_folder / f"{self._specimen_id}_specimen.ttl"
             )
         push_saved_paths(
-            self.main_window, f"fea model: save {ttl_path.parent.name}", push_paths
+            self._find_main_window(),
+            f"fea model: save {ttl_path.parent.name}",
+            push_paths,
         )
 
     def _on_delete_model(self) -> None:

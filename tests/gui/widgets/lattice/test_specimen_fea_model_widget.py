@@ -316,3 +316,44 @@ class TestMaterialKfileProps:
             ontology_manager.graph,
             "https://dynamat.utep.edu/ontology#NoSuchMaterial999",
         ) is None
+
+
+# ---------------------------------------------------------------------------
+# _FEASubForm._find_main_window — parent-chain walk for push-on-save
+# ---------------------------------------------------------------------------
+
+
+class TestFindMainWindow:
+    """The sub-form reaches the app window through the Qt parent chain.
+
+    Regression: _on_save_succeeded lives on _FEASubForm, which is NOT
+    constructed with a main_window reference, so push-on-save must resolve
+    it by walking parents (it previously read self.main_window and crashed
+    with AttributeError). Tested with a duck-typed chain, no Qt widgets.
+    """
+
+    class _Node:
+        def __init__(self, parent, main_window=None):
+            self._parent = parent
+            if main_window is not None:
+                self.main_window = main_window
+
+        def parent(self):
+            return self._parent
+
+    def test_walks_up_to_main_window(self):
+        from dynamat.gui.widgets.lattice.specimen_fea_model_widget import (
+            _FEASubForm,
+        )
+        sentinel = object()
+        top = self._Node(None, main_window=sentinel)
+        mid = self._Node(top)          # no main_window attribute
+        leaf = self._Node(mid)         # no main_window attribute
+        assert _FEASubForm._find_main_window(leaf) is sentinel
+
+    def test_returns_none_when_no_window_in_chain(self):
+        from dynamat.gui.widgets.lattice.specimen_fea_model_widget import (
+            _FEASubForm,
+        )
+        leaf = self._Node(self._Node(None))
+        assert _FEASubForm._find_main_window(leaf) is None
