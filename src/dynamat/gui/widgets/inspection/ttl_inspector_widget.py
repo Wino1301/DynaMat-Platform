@@ -326,7 +326,12 @@ class TtlInspectorWidget(QWidget):
         if obj.kind == "uri" and obj.uri:
             payload["nav"] = obj.uri
             payload["copy"] = obj.display
-            item.setForeground(1, Qt.GlobalColor.darkBlue)
+            # White keeps navigable URIs legible on the dark theme; underline
+            # preserves the hyperlink affordance the colour used to carry.
+            item.setForeground(1, Qt.GlobalColor.white)
+            link_font = item.font(1)
+            link_font.setUnderline(True)
+            item.setFont(1, link_font)
             item.setToolTip(1, f"Double-click to navigate to {obj.display}")
         elif obj.kind == "literal" and obj.datatype:
             item.setToolTip(1, f"xsd:{obj.datatype}")
