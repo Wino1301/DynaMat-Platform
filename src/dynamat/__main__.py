@@ -149,6 +149,15 @@ def show_data_paths() -> None:
     else:
         print("\nNo overrides set — both trees use the default platformdirs location.")
 
+    exe = Config.lsdyna_exe()
+    print("\nLS-DYNA solver settings (paths.json):")
+    if exe is not None:
+        print(f"  lsdyna_exe = {exe}" + ("" if exe.exists() else "  [MISSING ON DISK]"))
+    else:
+        print("  lsdyna_exe = (unset — SHPB sim runner can only assemble decks)")
+    print(f"  sim_ncpu = {Config.sim_ncpu()}")
+    print(f"  sim_memory_gb = {Config.sim_memory_gb()}")
+
 
 def set_data_path(*, data_dir: str | None = None, restricted_dir: str | None = None) -> None:
     """
@@ -182,6 +191,47 @@ def set_data_path(*, data_dir: str | None = None, restricted_dir: str | None = N
         else:
             print(f"  {key} -> {value}")
     print("Restart the application for the change to take effect.")
+
+
+def set_solver_settings_cli(
+    *,
+    lsdyna_exe: str | None = None,
+    sim_ncpu: int | None = None,
+    sim_memory_gb: int | None = None,
+) -> None:
+    """
+    Write LS-DYNA solver settings to the machine-local pointer file.
+
+    Used by ``--set-lsdyna-exe`` / ``--set-sim-ncpu`` / ``--set-sim-memory``.
+    For ``--set-lsdyna-exe`` the sentinel string ``"default"`` clears the
+    override. Mirrors :func:`set_data_path` (CLI-tool style, stdout) and
+    delegates to :meth:`Config.set_solver_settings`, which preserves the
+    sibling path overrides.
+
+    Parameters
+    ----------
+    lsdyna_exe : str or None, optional
+        LS-DYNA executable path, ``"default"`` to clear, or None to leave
+        unchanged.
+    sim_ncpu : int or None, optional
+        Solver core count, or None to leave unchanged.
+    sim_memory_gb : int or None, optional
+        Solver memory allocation (GB), or None to leave unchanged.
+    """
+    kwargs: dict[str, str | int | None] = {}
+    if lsdyna_exe is not None:
+        kwargs["lsdyna_exe"] = None if lsdyna_exe.lower() == "default" else lsdyna_exe
+    if sim_ncpu is not None:
+        kwargs["sim_ncpu"] = sim_ncpu
+    if sim_memory_gb is not None:
+        kwargs["sim_memory_gb"] = sim_memory_gb
+    pointer = Config.set_solver_settings(**kwargs)
+    print(f"Updated {pointer}")
+    for key, value in kwargs.items():
+        if value is None:
+            print(f"  {key} cleared")
+        else:
+            print(f"  {key} -> {value}")
 
 
 def show_system_info() -> None:
@@ -231,6 +281,7 @@ Examples:
     dynamat --debug          # Launch with debug logging
     dynamat --validate       # Validate ontology only
     dynamat --info           # Show system information
+    dynamat --set-lsdyna-exe "C:/Program Files/ANSYS Inc/v241/ansys/bin/winx64/lsdyna_dp.exe"
         """,
     )
     parser.add_argument('--debug', action='store_true', help='Enable debug logging')
@@ -257,6 +308,22 @@ Examples:
             'independently of --set-data-dir.  Writes paths.json and exits.  '
             'Pass "default" to revert to the platformdirs location.'
         ),
+    )
+    parser.add_argument(
+        '--set-lsdyna-exe', metavar='PATH',
+        help=(
+            'Set the machine-local LS-DYNA executable path for the SHPB '
+            'simulation runner.  Writes paths.json and exits.  Pass '
+            '"default" to clear it.'
+        ),
+    )
+    parser.add_argument(
+        '--set-sim-ncpu', type=int, metavar='N',
+        help='Set the LS-DYNA solver core count. Writes paths.json and exits.',
+    )
+    parser.add_argument(
+        '--set-sim-memory', type=int, metavar='GB',
+        help='Set the LS-DYNA solver memory allocation (GB). Writes paths.json and exits.',
     )
     parser.add_argument(
         '--allow-power-throttling', action='store_true',
@@ -287,6 +354,17 @@ Examples:
         set_data_path(
             data_dir=args.set_data_dir,
             restricted_dir=args.set_restricted_dir,
+        )
+        return 0
+    if (
+        args.set_lsdyna_exe is not None
+        or args.set_sim_ncpu is not None
+        or args.set_sim_memory is not None
+    ):
+        set_solver_settings_cli(
+            lsdyna_exe=args.set_lsdyna_exe,
+            sim_ncpu=args.set_sim_ncpu,
+            sim_memory_gb=args.set_sim_memory,
         )
         return 0
     if args.show_paths:

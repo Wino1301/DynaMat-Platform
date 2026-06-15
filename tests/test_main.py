@@ -47,6 +47,7 @@ from dynamat import config as config_mod
 from dynamat.__main__ import (
     main,
     set_data_path,
+    set_solver_settings_cli,
     setup_logging,
     show_data_paths,
     show_system_info,
@@ -336,6 +337,51 @@ class TestDataPathCommands:
         )
         result = main()
         assert result == 0
+        assert "Updated" in capsys.readouterr().out
+
+    def test_set_lsdyna_exe_writes_pointer(self, capsys, isolated_pointer):
+        set_solver_settings_cli(lsdyna_exe="C:/ANSYS/lsdyna_dp.exe")
+        import json
+        assert json.loads(isolated_pointer.read_text())["lsdyna_exe"] == str(
+            Path("C:/ANSYS/lsdyna_dp.exe")
+        )
+        assert "lsdyna_exe ->" in capsys.readouterr().out
+
+    def test_set_lsdyna_exe_default_clears(self, capsys, isolated_pointer):
+        set_solver_settings_cli(lsdyna_exe="C:/ANSYS/lsdyna_dp.exe")
+        set_solver_settings_cli(lsdyna_exe="default")
+        import json
+        assert "lsdyna_exe" not in json.loads(isolated_pointer.read_text())
+        assert "cleared" in capsys.readouterr().out
+
+    def test_set_solver_settings_preserve_data_dir(self, isolated_pointer):
+        # Solver settings must not clobber a sibling data_dir override.
+        Config.set_path_overrides(data_dir="E:/dynamat-data")
+        set_solver_settings_cli(sim_ncpu=24, sim_memory_gb=80)
+        import json
+        data = json.loads(isolated_pointer.read_text())
+        assert data["data_dir"] == str(Path("E:/dynamat-data"))
+        assert data["sim_ncpu"] == 24
+        assert data["sim_memory_gb"] == 80
+
+    def test_show_paths_reports_solver_settings(self, capsys, isolated_pointer):
+        set_solver_settings_cli(lsdyna_exe="C:/ANSYS/lsdyna_dp.exe")
+        show_data_paths()
+        out = capsys.readouterr().out
+        assert "LS-DYNA solver settings" in out
+        assert "lsdyna_exe" in out
+
+    def test_main_set_lsdyna_exe_exits_zero_before_ensure_dirs(
+        self, capsys, isolated_log_dir, isolated_pointer, monkeypatch,
+    ):
+        def _boom():
+            raise AssertionError("ensure_directories should not run")
+        monkeypatch.setattr(Config, "ensure_directories", staticmethod(_boom))
+        monkeypatch.setattr(
+            sys, "argv",
+            ["dynamat", "--set-lsdyna-exe", "C:/ANSYS/lsdyna_dp.exe"],
+        )
+        assert main() == 0
         assert "Updated" in capsys.readouterr().out
 
     def test_main_show_paths_exits_zero(
