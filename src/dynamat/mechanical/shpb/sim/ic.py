@@ -3,15 +3,26 @@ Incident-velocity initial condition for an SHPB simulation.
 
 Role
 ----
-Reads the prescribed-motion boundary curve — the specimen loading-face
+Reads the prescribed-motion boundary curve — the specimen *compression*
 velocity vs time — from a specimen's processed SHPB parquet. This is the
-``input_face_velocity`` column (``(eps_incident - eps_reflected) * C``,
-i.e. the 3-wave loading-face velocity) over ``time_windowed``; it is
-applied to the loading (max-Z) segment set via
-``*BOUNDARY_PRESCRIBED_MOTION_SET_SEGMENT``.
+``deformation_velocity`` column (``input_face_velocity -
+output_face_velocity``, i.e. the relative velocity across the specimen)
+over ``time_windowed``; it is applied to the loading (max-Z) segment set
+via ``*BOUNDARY_PRESCRIBED_MOTION_SET_SEGMENT`` while the back (min-Z)
+face is held fixed.
 
-No re-derivation is needed — the SHPB processing already produced both
-columns. NaN-padded rows (the window may extend past the recorded pulse)
+Why the deformation velocity (not the input-face velocity): with the back
+face SPC-fixed, the net specimen compression equals the integral of the
+prescribed loading-face velocity. Driving it with the raw
+``input_face_velocity`` (the input-bar-end velocity) over-compresses the
+specimen by the transmitted/output-face displacement. The deformation
+velocity (``input - output``) is the true relative-compression curve, so
+a fixed-back model reproduces the experimental strain. (Equivalent to
+prescribing the input velocity on the front and the output velocity
+``eps_t * C`` on the back.)
+
+No re-derivation is needed — the SHPB processing already produced the
+column. NaN-padded rows (the window may extend past the recorded pulse)
 are dropped so the load curve is monotone-clean.
 
 Related Modules
@@ -30,7 +41,10 @@ import numpy as np
 
 #: Processed-parquet column names the IC is read from.
 _TIME_COLUMN = "time_windowed"
-_VELOCITY_COLUMN = "input_face_velocity"
+#: Relative specimen-compression velocity (input_face - output_face). The
+#: fixed-back deck integrates this to the true compression; the raw
+#: input_face_velocity would over-compress by the output-face motion.
+_VELOCITY_COLUMN = "deformation_velocity"
 
 
 @dataclass(frozen=True)
@@ -44,8 +58,9 @@ class IncidentVelocity:
         Time base (the parquet's ``time_windowed``), strictly increasing
         after NaN rows are dropped.
     velocity : numpy.ndarray
-        Loading-face velocity (the parquet's ``input_face_velocity``),
-        same length as ``time``. Numerically m/s = mm/ms; the deck's
+        Relative specimen-compression velocity (the parquet's
+        ``deformation_velocity`` = input-face minus output-face), same
+        length as ``time``. Numerically m/s = mm/ms; the deck's
         prescribed-motion ``sf`` handles the compression sign.
     source : pathlib.Path
         The processed parquet the curve was read from (provenance).
@@ -71,7 +86,7 @@ def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
     Returns
     -------
     IncidentVelocity
-        The ``(time_windowed, input_face_velocity)`` curve with NaN rows
+        The ``(time_windowed, deformation_velocity)`` curve with NaN rows
         dropped.
 
     Raises

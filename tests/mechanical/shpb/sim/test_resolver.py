@@ -59,18 +59,18 @@ class TestMissingIcColumns:
     def test_both_present(self, tmp_path):
         p = self._parquet(
             tmp_path / "t.parquet",
-            ["time_windowed", "input_face_velocity", "other"],
+            ["time_windowed", "deformation_velocity", "other"],
         )
         assert R._missing_ic_columns(p) == []
 
     def test_one_missing(self, tmp_path):
         p = self._parquet(tmp_path / "t.parquet", ["time_windowed"])
-        assert R._missing_ic_columns(p) == ["input_face_velocity"]
+        assert R._missing_ic_columns(p) == ["deformation_velocity"]
 
     def test_unreadable_returns_both(self, tmp_path):
         p = tmp_path / "nope.parquet"
         assert set(R._missing_ic_columns(p)) == {
-            "time_windowed", "input_face_velocity",
+            "time_windowed", "deformation_velocity",
         }
 
 
@@ -168,7 +168,7 @@ def _make_specimen_tree(
         proc = sdir / "processed"
         proc.mkdir()
         pd.DataFrame(
-            {"time_windowed": [0.0, 1.0], "input_face_velocity": [0.0, 10.0]}
+            {"time_windowed": [0.0, 1.0], "deformation_velocity": [0.0, 10.0]}
         ).to_parquet(proc / f"{specimen_id}_SHPBTest_processed.parquet")
     return sdir
 

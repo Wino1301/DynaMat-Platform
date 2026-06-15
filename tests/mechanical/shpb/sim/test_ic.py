@@ -1,6 +1,6 @@
 """Tests for the incident-velocity IC reader.
 
-Pure pandas — reads ``time_windowed`` + ``input_face_velocity`` from a
+Pure pandas — reads ``time_windowed`` + ``deformation_velocity`` from a
 processed SHPB parquet, dropping NaN-padded rows. No ansys dependency.
 """
 from __future__ import annotations
@@ -15,7 +15,7 @@ from dynamat.mechanical.shpb.sim.ic import read_incident_velocity
 
 def _write_parquet(path: Path, time, velocity, extra_cols=None) -> Path:
     import pandas as pd
-    data = {"time_windowed": time, "input_face_velocity": velocity}
+    data = {"time_windowed": time, "deformation_velocity": velocity}
     if extra_cols:
         data.update(extra_cols)
     pd.DataFrame(data).to_parquet(path)
@@ -54,7 +54,7 @@ class TestReadIncidentVelocity:
         import pandas as pd
         p = tmp_path / "t.parquet"
         pd.DataFrame({"time_windowed": [0.0, 1.0]}).to_parquet(p)
-        with pytest.raises(KeyError, match="input_face_velocity"):
+        with pytest.raises(KeyError, match="deformation_velocity"):
             read_incident_velocity(p)
 
     def test_all_nan_raises(self, tmp_path):
