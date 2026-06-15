@@ -261,7 +261,7 @@ def prepare_deck(
         material_specs=[spec],
         incident_velocity=ic,
         config=deck_config,
-        title=f"DynaMat SHPB Simulation — {resolved.specimen_id}",
+        title=f"DynaMat SHPB Simulation - {resolved.specimen_id}",
     )
     deck_path = export_deck(deck, run_dir / (deck_filename or "deck.k"))
     return mesh_path, deck_path
