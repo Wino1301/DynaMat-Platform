@@ -71,6 +71,70 @@ def _count_lines_after(text: str, header: str) -> int:
     return n
 
 
+def _mono_phases() -> np.ndarray:
+    """A small all-phase-1 (monolithic) grid."""
+    return np.ones((2, 2, 2), dtype=np.uint8)
+
+
+def _two_phase() -> np.ndarray:
+    """A small grid with both phase 1 and phase 2 populated."""
+    p = np.ones((2, 2, 2), dtype=np.uint8)
+    p[1] = 2  # half the voxels become phase 2
+    return p
+
+
+class TestPhaseCount:
+    """A monolithic grid emits one *PART/*SECTION/*MAT; a composite, two."""
+
+    def test_monolithic_emits_single_part(self, tmp_path: Path):
+        voxels = _FakeVoxelResult(_mono_phases(), (0.1, 0.1, 0.1))
+        path, _ = KFileExporter().export(
+            voxels, tmp_path / "m.k", phase_names=("A356", ""),
+        )
+        text = path.read_text()
+        assert text.count("*PART") == 1
+        assert _count_lines_after(text, "*SECTION_SOLID") == 1
+        assert _count_lines_after(text, "*MAT_ELASTIC") == 1
+        # No dangling empty Part 2 (would reference an undefined mid in the deck)
+        assert "Part 2" not in text
+
+    def test_composite_emits_two_parts(self, tmp_path: Path):
+        voxels = _FakeVoxelResult(_two_phase(), (0.1, 0.1, 0.1))
+        path, _ = KFileExporter().export(
+            voxels, tmp_path / "c.k", phase_names=("SS316", "A356"),
+        )
+        text = path.read_text()
+        assert text.count("*PART") == 2
+        assert _count_lines_after(text, "*SECTION_SOLID") == 2
+        assert _count_lines_after(text, "*MAT_ELASTIC") == 2
+
+    def test_monolithic_accepts_single_material_tuple(self, tmp_path: Path):
+        voxels = _FakeVoxelResult(_mono_phases(), (0.1, 0.1, 0.1))
+        path, _ = KFileExporter().export(
+            voxels, tmp_path / "m.k", materials=[(2.7e-9, 68948.0, 0.33)],
+        )
+        text = path.read_text()
+        assert "2.7000e-09" in text   # A356 density tonne/mm^3
+        assert "6.8948e+04" in text   # A356 modulus MPa
+        assert _count_lines_after(text, "*MAT_ELASTIC") == 1
+
+    def test_composite_requires_two_materials(self, tmp_path: Path):
+        voxels = _FakeVoxelResult(_two_phase(), (0.1, 0.1, 0.1))
+        with pytest.raises(ValueError, match="at least 2"):
+            KFileExporter().export(
+                voxels, tmp_path / "c.k", materials=[(1e-9, 1e5, 0.3)],
+            )
+
+    def test_monolithic_emit_materials_false_keeps_single_part(self, tmp_path: Path):
+        voxels = _FakeVoxelResult(_mono_phases(), (0.1, 0.1, 0.1))
+        path, _ = KFileExporter().export(
+            voxels, tmp_path / "m.k", emit_materials=False,
+        )
+        text = path.read_text()
+        assert text.count("*PART") == 1
+        assert "*MAT_ELASTIC" not in text
+
+
 class TestEmptyMesh:
     def test_zero_voxels_writes_stub(self, tmp_path: Path):
         phases = np.zeros((4, 4, 4), dtype=np.uint8)  # all void

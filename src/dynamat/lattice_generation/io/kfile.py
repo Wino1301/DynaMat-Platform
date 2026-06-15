@@ -145,10 +145,11 @@ class KFileExporter:
             ``*PART`` block titles for phase 1 and phase 2. Default
             ``("Phase1", "Phase2")``.
         materials : sequence of (ro, e, pr), optional
-            One ``*MAT_ELASTIC`` card per phase. Defaults to steel /
-            aluminium placeholders in mm-tonne-s-MPa units. Must
-            provide at least two entries; extras beyond two are
-            ignored.
+            One ``*MAT_ELASTIC`` card per phase present (mm-tonne-s-MPa
+            units). Defaults to steel / aluminium placeholders. Must
+            provide at least one entry for a monolithic grid (phase 1
+            only) and two when phase 2 has voxels; extra entries beyond
+            the populated phases are ignored.
         emit_boundary_sets : bool, optional
             When ``True`` (default), append the SHPB boundary sets so the
             mesh is simulation-ready: a ``*SET_NODE_LIST`` for the back
@@ -179,9 +180,10 @@ class KFileExporter:
         Raises
         ------
         ValueError
-            If ``materials`` provides fewer than two entries, or if
-            the realised node / element ID exceeds the 8-digit
-            fixed-format limit (:data:`_ID_LIMIT` = 99,999,999).
+            If ``materials`` provides fewer entries than the number of
+            populated phases (one for monolithic, two for a composite /
+            lattice), or if the realised node / element ID exceeds the
+            8-digit fixed-format limit (:data:`_ID_LIMIT` = 99,999,999).
 
         Notes
         -----
@@ -207,8 +209,6 @@ class KFileExporter:
 
         if materials is None:
             materials = _DEFAULT_MATERIALS
-        if len(materials) < 2:
-            raise ValueError("materials must provide at least two (ro, e, pr) tuples")
 
         phases = voxel_result.phases
         scale = np.asarray(voxel_result.voxel_to_mm, dtype=np.float64)
@@ -221,6 +221,18 @@ class KFileExporter:
         else:
             all_voxels = phase1_voxels
         n_elems = len(all_voxels)
+
+        # Phases actually present: a monolithic grid (no phase-2 voxels) emits
+        # a single *PART / *SECTION_SOLID / *MAT, so the SHPB deck's one
+        # calibrated mid covers the whole mesh and no dangling mid-2 part is
+        # left referencing an undefined material. Composites / lattices with
+        # both phases populated emit two.
+        n_phases = 2 if len(phase2_voxels) else 1
+        if len(materials) < n_phases:
+            raise ValueError(
+                f"materials must provide at least {n_phases} (ro, e, pr) "
+                f"tuple(s); got {len(materials)}"
+            )
 
         if n_elems == 0:
             # Empty mesh — write a minimal stub and return zero stats.
@@ -286,10 +298,13 @@ class KFileExporter:
 
         with open(path, "w") as f:
             f.write("*KEYWORD\n")
-            f.write(f"$ {phase_names[0]} = Part 1, {phase_names[1]} = Part 2\n")
+            if n_phases == 2:
+                f.write(f"$ {phase_names[0]} = Part 1, {phase_names[1]} = Part 2\n")
+            else:
+                f.write(f"$ {phase_names[0]} = Part 1\n")
 
             # Parts — pid, secid, mid, eosid, hgid, grav, adpopt, tmid
-            for pid, title in enumerate(phase_names[:2], start=1):
+            for pid, title in enumerate(phase_names[:n_phases], start=1):
                 f.write("*PART\n")
                 f.write(f"{title}\n")
                 f.write(
@@ -300,7 +315,7 @@ class KFileExporter:
             # Sections — elform=1 (constant-stress solid hex)
             f.write("*SECTION_SOLID\n")
             f.write("$#   secid    elform\n")
-            for secid in (1, 2):
+            for secid in range(1, n_phases + 1):
                 f.write(f"{secid:8d}{1:8d}\n")
 
             # Materials — mid, ro, e, pr (placeholder values). Omitted for
@@ -310,7 +325,7 @@ class KFileExporter:
             if emit_materials:
                 f.write("*MAT_ELASTIC\n")
                 f.write("$#     mid              ro               e              pr\n")
-                for mid, (ro, e, pr) in enumerate(materials[:2], start=1):
+                for mid, (ro, e, pr) in enumerate(materials[:n_phases], start=1):
                     f.write(f"{mid:8d}{ro:16.4e}{e:16.4e}{pr:16.4f}\n")
 
             # Nodes — 56 chars/line.  np.savetxt vectorises the row
