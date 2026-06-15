@@ -114,9 +114,14 @@ point it at the **cloned data repo** instead. See `src/dynamat/config.py`.
 
 Once a clone is set up (steps above), the app keeps it in step automatically:
 on launch it pulls from the hub (`git pull --ff-only`) and shows a toolbar
-indicator (`Hub: up to date` / `offline` / `reconcile needed`); on exit it
-commits touched bundles and pushes. Divergence is never auto-merged — it
-surfaces as a conflict for human reconciliation. See `src/dynamat/sync/README.md`.
+indicator (`Hub: up to date` / `offline` / `reconcile needed`). It pushes on
+three triggers so commits don't stall: (1) **on launch**, if the pull
+succeeds but the branch is still ahead — i.e. an earlier push failed against
+an unreachable hub — it retries that push immediately; (2) **on save**, the
+catalog editor and specimen forms push the touched bundle right after writing
+it; (3) **on exit**, a final flush commits touched bundles and pushes.
+Divergence is never auto-merged — it surfaces as a conflict for human
+reconciliation. See `src/dynamat/sync/README.md`.
 
 > **Sync times out over VPN?** If launch/exit sync hangs and the hub indicator
 > sticks despite the hub being reachable (it pings, the web UI loads), this is a

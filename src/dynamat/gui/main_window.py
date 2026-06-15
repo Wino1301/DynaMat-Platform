@@ -31,6 +31,7 @@ Related Modules
 
 import logging
 import os
+from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
@@ -759,10 +760,95 @@ class MainWindow(QMainWindow):
         start_background_sync(self, self.sync_manager.pull, self._on_launch_synced)
 
     def _on_launch_synced(self, report) -> None:
-        """Render the launch-pull result; announce new specimens once."""
+        """
+        Render the launch-pull result; announce new specimens; retry any
+        stranded local commits.
+
+        After a successful pull, if the local branch still has commits the
+        hub lacks (``ahead > 0``) — the signature of an earlier save/exit
+        push that failed soft against an unreachable hub — push them now
+        so they do not sit unsynced until the next clean exit.  This is the
+        catch-all that prevents stalled pushes regardless of how the commit
+        was made (in-app save, exit sync, or a manual ``git commit``).
+
+        Skipped on a diverged pull (``conflict``) or an offline pull, where
+        a push would also fail: those retry on the next launch, and
+        divergence is the reconciliation path (handled elsewhere).
+        """
         self.sync_indicator.set_report(report)
         if report.ok and report.new_specimen_count:
             self.status_message.emit(report.message)
+        if report.ok and self.sync_manager is not None:
+            status = self.sync_manager.status()
+            if status.ready and status.ahead > 0:
+                logger.info("Launch: %d local commit(s) ahead; pushing.", status.ahead)
+                self.sync_indicator.set_syncing()
+                start_background_sync(
+                    self, self.sync_manager.push, self._on_launch_push_retry
+                )
+
+    def _on_launch_push_retry(self, report) -> None:
+        """Render the result of the stranded-commit push retried at launch."""
+        self.sync_indicator.set_report(report)
+        if not report.ok:
+            logger.warning("Launch push of stranded commits did not complete: %s",
+                           report.message)
+
+    def push_data_change(
+        self, message: str, paths: list[Path | str] | None = None
+    ) -> None:
+        """
+        Commit and push touched data files to the hub, in the background.
+
+        The save-time counterpart to the exit push: any form that writes
+        to the syncable data tree calls this immediately after a
+        successful save/delete, so the change reaches the hub without
+        waiting for app exit — an exit that may be a force-kill or hit an
+        unreachable hub, leaving the commit stranded.  Together with the
+        launch push-if-ahead retry, this is how the platform avoids
+        stalled pushes.
+
+        Fail-soft and non-blocking: an offline hub leaves the change
+        committed locally for the next launch/exit retry and never blocks
+        the UI.  No-op when hub sync is disabled.
+
+        Parameters
+        ----------
+        message : str
+            Commit message for the change.
+        paths : list[Path | str] | None, optional
+            Specific paths to stage; ``None`` stages the whole tree.
+            Paths outside the syncable repository (e.g. an
+            export-controlled file in the restricted tree) are dropped —
+            if that leaves nothing to stage, the push is skipped, since
+            the restricted tree is never synced.
+        """
+        if self.sync_manager is None:
+            return
+        if paths is not None:
+            repo = Path(self.sync_manager.repo_dir).resolve()
+            in_repo: list[Path | str] = []
+            for p in paths:
+                try:
+                    if Path(p).resolve().is_relative_to(repo):
+                        in_repo.append(p)
+                except (OSError, ValueError):
+                    continue
+            if not in_repo:
+                return  # change was outside the synced tree (restricted)
+            paths = in_repo
+        self.sync_indicator.set_syncing()
+        start_background_sync(
+            self,
+            lambda: self.sync_manager.sync_out(message, paths=paths),
+            self._on_data_change_pushed,
+        )
+
+    def _on_data_change_pushed(self, report) -> None:
+        """Render the result of a save-time data-change push."""
+        self.sync_indicator.set_report(report)
+        if not report.ok:
+            logger.warning("Save-time push did not complete: %s", report.message)
 
     def closeEvent(self, event) -> None:
         """
@@ -794,11 +880,22 @@ class MainWindow(QMainWindow):
             event.accept()  # Close anyway
 
     def _join_background_syncs(self) -> None:
-        """Wait briefly for any in-flight launch-pull worker to finish."""
+        """
+        Wait briefly for any in-flight sync worker (launch pull, launch
+        push retry, save-time push) to finish.
+
+        A worker that already finished has had its ``QThread`` torn down
+        via ``deleteLater``; touching it raises ``RuntimeError`` ("wrapped
+        C/C++ object ... has been deleted").  Such a thread needs no join,
+        so swallow that case per-thread rather than aborting the close.
+        """
         for thread, _task in list(getattr(self, "_sync_threads", [])):
-            if thread.isRunning():
-                thread.quit()
-                thread.wait(2000)
+            try:
+                if thread.isRunning():
+                    thread.quit()
+                    thread.wait(2000)
+            except RuntimeError:
+                continue  # already finished and deleted — nothing to join
         self._sync_threads = []
 
     def _sync_on_exit(self) -> None:

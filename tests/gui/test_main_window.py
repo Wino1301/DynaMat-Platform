@@ -462,13 +462,17 @@ class TestCloseEvent:
 class _FakeSyncManager:
     """Stand-in for SyncManager that records calls and returns canned data."""
 
-    def __init__(self, *, report: SyncReport, status: SyncStatus, dirty: bool = True):
+    def __init__(self, *, report: SyncReport, status: SyncStatus, dirty: bool = True,
+                 repo_dir="/repo"):
         self._report = report
         self._status = status
         self._dirty = dirty
+        self.repo_dir = repo_dir
         self.pull_called = False
+        self.push_called = False
         self.sync_out_called = False
         self.sync_out_message: str | None = None
+        self.sync_out_paths = None
 
     def status(self) -> SyncStatus:
         return self._status
@@ -483,15 +487,25 @@ class _FakeSyncManager:
         self.pull_called = True
         return self._report
 
-    def sync_out(self, message: str) -> SyncReport:
+    def push(self) -> SyncReport:
+        self.push_called = True
+        return self._report
+
+    def sync_out(self, message: str, paths=None) -> SyncReport:
         self.sync_out_called = True
         self.sync_out_message = message
+        self.sync_out_paths = paths
         return self._report
 
 
 _READY = SyncStatus(
     git_available=True, lfs_available=True, is_repo=True,
     has_remote=True, branch="main", ahead=0,
+)
+
+_READY_AHEAD = SyncStatus(
+    git_available=True, lfs_available=True, is_repo=True,
+    has_remote=True, branch="main", ahead=2,
 )
 
 
@@ -564,3 +578,71 @@ class TestSyncWiring:
         # Clean tree, nothing ahead => no push attempted.
         assert fake.sync_out_called is False
         assert evt.accepted is True
+
+    def test_launch_pushes_stranded_commits_when_ahead(
+        self, qtbot, patch_activity_widgets, ontology_manager
+    ):
+        # Pull succeeds and the local branch is ahead (a prior push that
+        # failed soft left commits stranded) => launch retries the push.
+        report = SyncReport(action="pull", ok=True, message="Already up to date.")
+        fake = _FakeSyncManager(report=report, status=_READY_AHEAD)
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+        qtbot.waitUntil(lambda: fake.pull_called, timeout=3000)
+        qtbot.waitUntil(lambda: fake.push_called, timeout=3000)
+
+    def test_launch_does_not_push_when_not_ahead(
+        self, qtbot, patch_activity_widgets, ontology_manager
+    ):
+        # Pull succeeds, nothing ahead => no stranded-commit push.
+        report = SyncReport(action="pull", ok=True, message="Already up to date.")
+        fake = _FakeSyncManager(report=report, status=_READY)
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+        qtbot.waitUntil(lambda: fake.pull_called, timeout=3000)
+        qtbot.wait(100)
+        assert fake.push_called is False
+
+    def test_launch_skips_push_on_diverged_pull(
+        self, qtbot, patch_activity_widgets, ontology_manager
+    ):
+        # A diverged (conflict) pull must NOT trigger a push — that is the
+        # reconciliation path, and a push would also fail.
+        report = SyncReport(action="pull", ok=False, conflict=True,
+                            message="Local and hub history diverged.")
+        fake = _FakeSyncManager(report=report, status=_READY_AHEAD)
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+        qtbot.waitUntil(lambda: fake.pull_called, timeout=3000)
+        qtbot.wait(100)
+        assert fake.push_called is False
+
+    def test_push_data_change_stages_only_in_repo_paths(
+        self, qtbot, patch_activity_widgets, ontology_manager, tmp_path
+    ):
+        # A save-time push stages the touched bundle and drops paths
+        # outside the synced tree (e.g. a restricted-tree file).
+        report = SyncReport(action="sync_out", ok=True, message="Synced to hub.",
+                            committed=True, pushed=True)
+        fake = _FakeSyncManager(report=report, status=_READY, repo_dir=str(tmp_path))
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+        inside = tmp_path / "individuals" / "materials.ttl"
+        outside = tmp_path.parent / "restricted" / "secret.ttl"
+        w.push_data_change("catalog: created Material AL", [inside, outside])
+        qtbot.waitUntil(lambda: fake.sync_out_called, timeout=3000)
+        assert fake.sync_out_paths == [inside]
+        assert fake.sync_out_message == "catalog: created Material AL"
+
+    def test_push_data_change_skips_when_all_paths_outside_repo(
+        self, qtbot, patch_activity_widgets, ontology_manager, tmp_path
+    ):
+        # All paths in the restricted tree => nothing to sync, no push.
+        report = SyncReport(action="sync_out", ok=True, message="ok")
+        fake = _FakeSyncManager(report=report, status=_READY, repo_dir=str(tmp_path))
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+        outside = tmp_path.parent / "restricted" / "secret.ttl"
+        w.push_data_change("catalog: created Material AL", [outside])
+        qtbot.wait(100)
+        assert fake.sync_out_called is False

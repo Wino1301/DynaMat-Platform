@@ -1388,6 +1388,11 @@ class IndividualManagerWidget(QWidget):
 
             rdf_metadata_triples = self._rdf_metadata_triples(individual_uri)
 
+            # Track a prior on-disk location when an export-control toggle
+            # moves the individual between the syncable and restricted
+            # trees, so the syncable-side deletion is committed too.
+            moved_from: Path | None = None
+
             if self.is_edit_mode and self.current_individual_uri:
                 # The on-disk file follows the export-control flag at
                 # LAST save; if the flag was toggled in this edit the
@@ -1398,6 +1403,7 @@ class IndividualManagerWidget(QWidget):
                     self.current_class_uri, self.current_individual_uri
                 )
                 if previous_path is not None and previous_path != output_path:
+                    moved_from = previous_path
                     self.individual_writer.delete_individual(
                         individual_uri=self.current_individual_uri,
                         output_path=previous_path,
@@ -1457,6 +1463,16 @@ class IndividualManagerWidget(QWidget):
 
             self.logger.info(f"Individual {mode_text}: {individual_uri}")
 
+            # Push the touched catalog file(s) to the hub immediately so
+            # the edit does not sit unsynced until app exit.  Fail-soft
+            # and background; restricted-tree paths are dropped by the
+            # helper.  Both the new location and any prior location (on an
+            # export-control move) are staged.
+            self._push_catalog_change(
+                mode_text, class_name, individual_uri,
+                [p for p in (output_path, moved_from) if p is not None],
+            )
+
         except ValueError as e:
             # Duplicate URI or other validation error
             self.logger.warning(f"Validation error: {e}")
@@ -1475,6 +1491,27 @@ class IndividualManagerWidget(QWidget):
                 f"See log for details."
             )
 
+    def _push_catalog_change(
+        self, mode_text: str, class_name: str, individual_uri: str,
+        paths: list[Path],
+    ) -> None:
+        """
+        Hand a saved/deleted catalog file to the hub-sync helper.
+
+        Soft-skips when there is no main window or the window has no
+        ``push_data_change`` (sync disabled / not wired) — the change
+        still lands locally and the launch/exit retry will carry it.  The
+        actual commit + push runs in the background, fail-soft; this only
+        builds the commit message and delegates.
+        """
+        push = getattr(self.main_window, "push_data_change", None)
+        if push is None or not paths:
+            return
+        local = self.ontology_manager.namespace_manager.extract_local_name(
+            str(individual_uri)
+        )
+        push(f"catalog: {mode_text} {class_name} {local}", paths)
+
     def delete_individual(self):
         """Delete current individual"""
         if not self.current_individual_uri:
@@ -1492,6 +1529,7 @@ class IndividualManagerWidget(QWidget):
             return
 
         try:
+            deleted_uri = self.current_individual_uri
             # Find the file that actually holds the individual — it may
             # live in the restricted tree if its export-control flag was
             # set at last save.
@@ -1517,7 +1555,11 @@ class IndividualManagerWidget(QWidget):
             # Clear form
             self.new_individual()
 
-            self.logger.info(f"Individual deleted: {self.current_individual_uri}")
+            self.logger.info(f"Individual deleted: {deleted_uri}")
+
+            # Push the catalog-file edit (the removed triples) to the hub;
+            # fail-soft and background, restricted paths dropped.
+            self._push_catalog_change("deleted", class_name, deleted_uri, [output_path])
 
         except Exception as e:
             self.logger.error(f"Failed to delete individual: {e}", exc_info=True)

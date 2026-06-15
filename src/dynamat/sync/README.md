@@ -54,9 +54,20 @@ report = mgr.sync_out("save: DYNML-...") # commit touched bundles, pull --rebase
 ## Not in this module (downstream consumers)
 
 - GUI lifecycle wiring lives in `dynamat/gui/sync_ui.py` (the Qt adapter:
-  status indicator + threaded runners) and `MainWindow` (pull-on-launch
-  in the background, blocking push-on-exit, the toolbar hub indicator).
-  Gated by `Config.SYNC_ENABLED` / `DYNAMAT_NO_SYNC` / `--no-sync`.
+  status indicator + threaded runners) and `MainWindow`. Gated by
+  `Config.SYNC_ENABLED` / `DYNAMAT_NO_SYNC` / `--no-sync`. Three push
+  triggers, so a commit never sits stranded waiting for a clean exit:
+  - **pull-on-launch**, in the background; and if the pull succeeds but
+    the branch is still `ahead > 0` (an earlier push that failed soft
+    against an unreachable hub), `MainWindow._on_launch_synced` retries
+    `push()` immediately — the catch-all for stranded commits regardless
+    of origin (in-app save, exit sync, or a manual `git commit`).
+  - **push-on-save**, via `MainWindow.push_data_change(message, paths)` —
+    forms call it right after a successful save/delete so the change goes
+    up without waiting for exit. Paths outside the synced tree (restricted
+    individuals) are dropped. Wired today in the catalog editor
+    (`individual_manager`) and the specimen ID-claim flow.
+  - **blocking push-on-exit** (`_sync_on_exit`), the final flush.
 - Opportunistic specimen-ID confirmation (push-as-atomic-counter) and the
   sync-time collision reconciliation dialog — build on `pull` /
   `sync_out`.
