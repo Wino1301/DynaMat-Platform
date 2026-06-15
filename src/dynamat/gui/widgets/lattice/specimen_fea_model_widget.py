@@ -105,6 +105,7 @@ from ....ontology import OntologyManager
 from ....ontology.core.namespace_manager import NamespaceManager
 from ....ontology.query import InstanceQueryBuilder
 from ...builders import OntologyFormBuilder
+from ...sync_ui import push_saved_paths
 from ...parsers import FEAModelWriter, GenerationResult, rdf_core
 from ...parsers.lattice_writer_helpers import (
     DesignFileInfo,
@@ -1584,6 +1585,18 @@ class _FEASubForm(QWidget):
         self._update_status(f"Saved: {ttl_path.name}")
         if model_uri:
             self.model_created.emit(model_uri, str(ttl_path))
+
+        # Validated, persisted save → push the FEA model bundle folder plus
+        # the specimen TTL the hasModel append just touched. Fail-soft and
+        # background; reached only on worker success.
+        push_paths = [ttl_path.parent]
+        if self._specimen_folder and self._specimen_id:
+            push_paths.append(
+                self._specimen_folder / f"{self._specimen_id}_specimen.ttl"
+            )
+        push_saved_paths(
+            self.main_window, f"fea model: save {ttl_path.parent.name}", push_paths
+        )
 
     def _on_delete_model(self) -> None:
         """Delete the loaded existing model's bundle folder and unlink the specimen.

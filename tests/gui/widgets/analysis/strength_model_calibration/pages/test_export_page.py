@@ -593,3 +593,62 @@ class TestClearDisplay:
         page._validation_status = None
         page._view_violations_btn = None
         page._clear_display()  # must not raise
+
+
+class TestExportPushesToHub:
+    """Push-on-export gate: only a validated, finalized run reaches the hub.
+
+    A run still training, cancelled, merely staged, or SHACL-blocked
+    aborts at an earlier ``return`` in ``_on_validation_done`` and must
+    never push.  Only the conforming + finalized path forwards the
+    written destination to ``MainWindow.push_data_change``.
+    """
+
+    @staticmethod
+    def _validation(*, conforms=True, violations=()):
+        return {
+            Path("parameter_card.ttl"): SimpleNamespace(
+                violations=list(violations), warnings=[], infos=[],
+                conforms=conforms,
+            )
+        }
+
+    def test_pushes_after_successful_finalize(self, page, monkeypatch, tmp_path):
+        pushed = []
+
+        class _MW:
+            def push_data_change(self, message, paths):
+                pushed.append((message, paths))
+
+        dest = tmp_path / "JCPINN_A356_001"
+        monkeypatch.setattr(page, "get_main_window", lambda: _MW())
+        monkeypatch.setattr(page, "_render_validation", lambda v: None)
+        monkeypatch.setattr(page, "_populate_artefact_tree", lambda **k: None)
+        monkeypatch.setattr(page, "_write_mat224", lambda d: 0)
+        monkeypatch.setattr(page, "_write_residual_csvs", lambda d: 0)
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.analysis.strength_model_calibration"
+            ".state.calibration_writer.finalize_calibration_export",
+            lambda state, destination, is_active: destination,
+        )
+        page._pending_destination = dest
+        page._pending_mark_active = False
+
+        page._on_validation_done(self._validation(conforms=True))
+
+        assert pushed == [(f"calibration: export {dest.name}", [dest])]
+
+    def test_no_push_when_shacl_blocks(self, page, monkeypatch):
+        pushed = []
+
+        class _MW:
+            def push_data_change(self, message, paths):
+                pushed.append(1)
+
+        monkeypatch.setattr(page, "get_main_window", lambda: _MW())
+        monkeypatch.setattr(page, "_render_validation", lambda v: None)
+        monkeypatch.setattr(page, "_on_view_violations", lambda: None)
+
+        page._on_validation_done(self._validation(conforms=False, violations=["bad"]))
+
+        assert pushed == []

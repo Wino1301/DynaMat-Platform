@@ -113,6 +113,7 @@ from ....ontology import OntologyManager
 from ....ontology.core.namespace_manager import NamespaceManager
 from ....ontology.query import InstanceQueryBuilder
 from ...builders import OntologyFormBuilder
+from ...sync_ui import push_saved_paths
 from ...parsers import (
     FEAModelWriter,
     GenerationResult,
@@ -1676,6 +1677,16 @@ class _ManufacturingSubForm(QWidget):
                 f"{fmt}: {p}" for fmt, p in payload.items() if fmt != "ttl"
             ),
         )
+        # Validated, persisted save → push the model's batch-bundle folder
+        # to the hub now (fail-soft, background; restricted bundles dropped).
+        # Reached only on worker success, never on a failed/cancelled run.
+        if ttl is not None:
+            model_folder = Path(str(ttl)).parent
+            push_saved_paths(
+                self.main_window,
+                f"model: save {model_folder.name}",
+                [model_folder],
+            )
         # Staged artifacts were moved into the batch folder — the temp
         # folder is now empty and the GenerationResult points at the
         # old (now non-existent) paths. Discard staged state so a

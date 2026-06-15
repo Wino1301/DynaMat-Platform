@@ -74,15 +74,22 @@ report = mgr.sync_out("save: DYNML-...") # commit touched bundles, pull --rebase
     reached through the shared `sync_ui.push_saved_paths(window, msg,
     paths)` forwarder. Forms call it right after a successful save/delete
     so the change goes up without waiting for exit; paths outside the
-    synced tree (restricted bundles) are dropped. Wired in the catalog
-    editor (`individual_manager`), the specimen form (new-ID claim *and*
-    edit-save), the lattice **design** form, and the SHPB **test export**.
-    Still on the exit/launch path only — *not* yet push-on-save — are the
-    async background-worker writes: lattice **model/batch generation**
-    (`manufacturing_form_widget`, `specimen_fea_model_widget`) and JC-PINN
-    **calibration runs**, which persist over a long worker and must push
-    from their run-complete handler. (The launch push-if-ahead still
-    carries those to the hub at next launch.)
+    synced tree (restricted bundles) are dropped. Wired across all the
+    data-tree writes:
+    - **synchronous saves** — catalog editor (`individual_manager`), the
+      specimen form (new-ID claim *and* edit-save), the lattice **design**
+      form, and the SHPB **test export**.
+    - **async background-worker generators** — pushed from their
+      worker-success slot, never on a failed/cancelled run: lattice
+      **model/batch generation** (`manufacturing_form_widget`,
+      `specimen_fea_model_widget`, in `_on_success_save` /
+      `_on_save_succeeded`).
+    - **JC-PINN calibration** — pushed only after the Export page's
+      `_on_validation_done` runs `finalize_calibration_export` to completion
+      (SHACL passed, run written to the data tree). A run still training,
+      cancelled, merely staged, or SHACL-blocked aborts at an earlier
+      `return` and is never pushed — an incomplete calibration never
+      reaches the hub.
   - **blocking push-on-exit** (`_sync_on_exit`), the final flush.
 - Opportunistic specimen-ID confirmation (push-as-atomic-counter) and the
   sync-time collision reconciliation dialog — build on `pull` /

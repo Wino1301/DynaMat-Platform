@@ -117,11 +117,13 @@ on launch it pulls from the hub (`git pull --ff-only`) and shows a toolbar
 indicator (`Hub: up to date` / `offline` / `reconcile needed`). It pushes on
 three triggers so commits don't stall: (1) **on launch**, if the pull
 succeeds but the branch is still ahead — i.e. an earlier push failed against
-an unreachable hub — it retries that push immediately; (2) **on save**, the
-catalog editor, specimen form, lattice design form, and SHPB test export push
-the touched bundle right after writing it (async generator/calibration runs
-still ride the launch/exit path); (3) **on exit**, a final flush commits
-touched bundles and pushes.
+an unreachable hub — it retries that push immediately; (2) **on save**, every data-tree write
+pushes the touched bundle as soon as it is validated and persisted — the
+catalog editor, specimen form, lattice design form, and SHPB test export
+(synchronous), the lattice model/batch generators (on worker success), and
+JC-PINN calibration (only after a run finishes training and its Export passes
+SHACL — an incomplete or cancelled run is never pushed); (3) **on exit**, a
+final flush commits touched bundles and pushes.
 When local and hub history have **diverged** (both sides committed), launch
 auto-reconciles by *rebasing* local commits onto the hub and republishing —
 so a fork doesn't stall pushes. Divergence is never auto-*merged*: only an

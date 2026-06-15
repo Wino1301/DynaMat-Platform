@@ -88,6 +88,7 @@ from PyQt6.QtWidgets import (
 from rdflib import Graph
 
 from ....base.base_wizard_page import BaseWizardPage
+from .....sync_ui import push_saved_paths
 from ...shared.input_contract import InputContract, get_cached_contract
 from .....core import ValidationSeverity
 
@@ -1140,6 +1141,17 @@ class ExportPage(BaseWizardPage):
         )
         if self._export_btn is not None:
             self._export_btn.setEnabled(True)
+
+        # Push only here: the run is finished, SHACL-validated, and fully
+        # written to the user-facing destination. A run that is still
+        # training, was cancelled, was merely staged, or failed SHACL never
+        # reaches this point (each aborts at an earlier return), so an
+        # incomplete calibration is never pushed. Fail-soft, background.
+        push_saved_paths(
+            self.get_main_window(),
+            f"calibration: export {Path(exported).name}",
+            [exported],
+        )
 
         # Surface non-blocking warnings / infos after a successful
         # write so the user sees them but isn't gated on them.
