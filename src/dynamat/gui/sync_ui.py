@@ -155,8 +155,20 @@ def start_background_sync(
     if threads is None:
         threads = []
         owner._sync_threads = threads
-    # Prune references to threads that have already finished.
-    owner._sync_threads = [(t, k) for (t, k) in threads if t.isRunning()]
+    # Prune references to threads that have already finished.  A finished
+    # thread has had its C++ object torn down via ``deleteLater`` while its
+    # tuple lingered here; calling ``isRunning()`` on that stale wrapper
+    # raises ``RuntimeError`` ("wrapped C/C++ object ... has been deleted").
+    # Treat such an entry as finished (drop it) rather than letting the
+    # prune crash the save that triggered this sync.
+    live: list = []
+    for t, k in threads:
+        try:
+            if t.isRunning():
+                live.append((t, k))
+        except RuntimeError:
+            continue  # already finished and deleted — drop it
+    owner._sync_threads = live
 
     thread = QThread()
     task = _SyncTask(fn)

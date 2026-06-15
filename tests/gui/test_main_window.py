@@ -685,3 +685,47 @@ class TestPushSavedPaths:
 
         push_saved_paths(_W(), "msg", [])
         assert calls == []
+
+
+class TestStartBackgroundSyncPrune:
+    """start_background_sync must survive a finished-and-deleted QThread.
+
+    Regression: a prior sync's QThread is torn down via deleteLater while
+    its (thread, task) tuple lingers in owner._sync_threads. The next sync
+    prunes that list and called isRunning() on the dead wrapper, raising
+    RuntimeError ("wrapped C/C++ object ... has been deleted") — crashing
+    the save that triggered the push. The prune now drops such entries.
+    """
+
+    def test_prunes_dead_thread_without_crashing(self, qtbot):
+        from PyQt6.QtCore import QObject
+        from dynamat.gui.sync_ui import start_background_sync
+
+        class _DeadThread:
+            def isRunning(self):
+                raise RuntimeError(
+                    "wrapped C/C++ object of type QThread has been deleted"
+                )
+
+        class _Owner(QObject):
+            def __init__(self):
+                super().__init__()
+                self.done = []
+
+            def on_done(self, report):
+                self.done.append(report)
+
+        owner = _Owner()
+        dead = _DeadThread()
+        owner._sync_threads = [(dead, object())]
+
+        start_background_sync(
+            owner,
+            lambda: SyncReport(action="x", ok=True, message="ok"),
+            owner.on_done,
+        )
+
+        # Dead entry pruned (not carried forward); call did not raise.
+        assert all(t is not dead for (t, _k) in owner._sync_threads)
+        # The freshly started worker still delivers its report.
+        qtbot.waitUntil(lambda: bool(owner.done), timeout=3000)
