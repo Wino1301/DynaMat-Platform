@@ -1,0 +1,503 @@
+"""
+Write the on-disk TTL bundle for one SHPB LS-DYNA simulation run.
+
+Role
+----
+Serializes a completed (or attempted) SHPB simulation into a single
+self-contained ``SimRun`` bundle TTL under the specimen folder, mirroring
+the ModelGen bundle pattern in :mod:`dynamat.gui.parsers.model_writer`.
+The bundle holds three node kinds:
+
+- ``dyn:SHPBSimulationActivity`` — the run record: ``prov:used`` the FEA
+  mesh ModelInstance + the JCParameterCard + the source SHPB test;
+  ``prov:wasInformedBy`` the SpecimenBatchID; ``prov:generated`` the
+  result; ``dyn:hasSoftwareModel`` / ``hasMaterialModel`` / solver
+  settings / status / timestamps / provenance stamps;
+  ``dyn:hasAnalysisFile`` → each emitted artifact.
+- ``dyn:SHPBSimulationResult`` — the curated output (present only when the
+  solve completed + post-processed); ``prov:wasGeneratedBy`` the
+  activity; ``dyn:hasAnalysisFile`` → the processed stress-strain CSV.
+- ``dyn:SHPBSimulationArtifact`` (⊑ ``dyn:AnalysisFile``) — one per file
+  (deck k-file, binout, d3plot, stress-strain CSV) with an
+  activity-folder-relative ``dyn:hasFilePath`` for portability.
+
+The specimen → activity back-link (``dyn:hasSimulation``) is emitted into
+the bundle (not the specimen TTL): specimens are not loaded into the
+central graph, so the triple is discoverable via the instance index
+without mutating user-edited specimen files or tripping ``SpecimenShape``.
+
+This module is pure RDF serialization — no ``ansys`` / LS-DYNA. The
+:mod:`...mechanical.shpb.sim.runner` assembles a :class:`SimRunRecord`
+from a solved run and calls :func:`write_sim_run_bundle`.
+
+Folder layout (LOCKED — under the specimen)
+-------------------------------------------
+``{SpecimenID}/{SpecimenID}_SimRun_{NNN}/{SpecimenID}_SimRun_{NNN}.ttl``
+alongside the deck ``{SpecimenID}_Sim_{NNN}.k`` and
+``processed/{SpecimenID}_Sim_{NNN}_stress_strain.csv``; ``raw/`` holds the
+gitignored binout / d3plot.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.parsers.model_writer` — the ModelGen bundle peer
+- :mod:`dynamat.gui.parsers.rdf_core` — shared RDF plumbing
+- :mod:`dynamat.mechanical.shpb.sim.resolver` — supplies the input URIs
+
+Ontology Terms
+--------------
+- ``dyn:SHPBSimulationActivity`` / ``dyn:SHPBSimulationResult`` /
+  ``dyn:SHPBSimulationArtifact`` — the three bundle node types.
+- ``dyn:hasSimulation`` — specimen → activity back-link.
+- ``dyn:hasSoftwareModel`` / ``dyn:hasMaterialModel`` /
+  ``dyn:hasSimulationStatus`` / ``dyn:hasProcessorCount`` /
+  ``dyn:hasMemoryAllocation`` / ``dyn:hasSimRunDuration`` /
+  ``dyn:hasOperator`` — activity settings + status.
+- ``prov:used`` / ``prov:generated`` / ``prov:wasInformedBy`` /
+  ``prov:wasGeneratedBy`` / ``prov:startedAtTime`` / ``prov:endedAtTime``.
+- ``dyn:hasAnalysisFile`` / ``dyn:hasFilePath`` / ``dyn:hasFileFormat`` /
+  ``dyn:hasFileName`` / ``dyn:hasFileSize`` — artifact records.
+- ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``.
+
+Public API
+----------
+- :class:`SimArtifact`, :class:`SimRunRecord`, :class:`SimRunWriteResult`
+- :func:`write_sim_run_bundle`, :func:`build_sim_run_graph`
+- :func:`next_simrun_number`, :func:`simrun_local_name`
+"""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from rdflib import Graph, Literal, URIRef
+from rdflib.namespace import RDF
+
+from . import rdf_core
+
+logger = logging.getLogger(__name__)
+
+#: Solver individual reused from the legacy simulation vocabulary.
+_DEFAULT_SOLVER_URI = "dyn:LSDYNA_R14"
+#: Valid dyn:hasSimulationStatus literals (mirrors the SHACL sh:in list).
+_VALID_STATUS = ("Planned", "Running", "Completed", "Failed", "Cancelled")
+
+#: File-extension → dyn:hasFileFormat string.
+_FORMAT_BY_EXT: dict[str, str] = {
+    ".k": "k",
+    ".key": "k",
+    ".csv": "csv",
+    ".binout": "binout",
+    ".d3plot": "d3plot",
+}
+
+_SIMRUN_PATTERN = re.compile(r"_SimRun_(\d{3})$")
+
+
+# ----------------------------------------------------------------------
+# Naming
+# ----------------------------------------------------------------------
+
+def simrun_local_name(base_id: str, n: int) -> str:
+    """Return the ``{base_id}_SimRun_{NNN}`` activity URI local-name / folder."""
+    return f"{base_id}_SimRun_{n:03d}"
+
+
+def sim_result_local_name(base_id: str, n: int) -> str:
+    """Return the ``{base_id}_SimResult_{NNN}`` result URI local-name."""
+    return f"{base_id}_SimResult_{n:03d}"
+
+
+def sim_deck_filename(base_id: str, n: int) -> str:
+    """Return the canonical assembled-deck filename ``{base_id}_Sim_{NNN}.k``."""
+    return f"{base_id}_Sim_{n:03d}.k"
+
+
+def result_csv_filename(base_id: str, n: int) -> str:
+    """Return the processed stress-strain CSV filename."""
+    return f"{base_id}_Sim_{n:03d}_stress_strain.csv"
+
+
+def next_simrun_number(folder: Path, base_id: str) -> int:
+    """Lowest free ``SimRun_NNN`` slot for *base_id* in *folder*.
+
+    Mirrors :func:`...lattice_writer_helpers._select_next_model_number`
+    for the SimRun namespace. Missing folder returns 1.
+
+    Raises
+    ------
+    RuntimeError
+        When all 999 slots are used.
+    """
+    folder = Path(folder)
+    if not folder.exists():
+        return 1
+    used: set[int] = set()
+    prefix = f"{base_id}_SimRun_"
+    for p in folder.iterdir():
+        if p.name.startswith(prefix):
+            m = _SIMRUN_PATTERN.search(p.name)
+            if m:
+                used.add(int(m.group(1)))
+    for n in range(1, 1000):
+        if n not in used:
+            return n
+    raise RuntimeError(
+        f"All 999 SimRun slots used in {folder} for base_id={base_id!r}."
+    )
+
+
+# ----------------------------------------------------------------------
+# Record types
+# ----------------------------------------------------------------------
+
+@dataclass
+class SimArtifact:
+    """
+    One on-disk output file of a simulation run.
+
+    Attributes
+    ----------
+    path : pathlib.Path
+        Absolute path to the file (used to compute the folder-relative
+        ``dyn:hasFilePath`` and read ``dyn:hasFileSize``).
+    role : str
+        Short tag for the URI suffix + provenance (``"deck"``,
+        ``"binout"``, ``"d3plot"``, ``"stress_strain"``).
+    file_format : str or None
+        ``dyn:hasFileFormat`` value; inferred from the extension (then
+        the role) when ``None``.
+    attach_to : str
+        ``"activity"`` (deck / binout / d3plot) or ``"result"`` (curated
+        outputs such as the stress-strain CSV).
+    """
+
+    path: Path
+    role: str
+    file_format: str | None = None
+    attach_to: str = "activity"
+
+    def resolved_format(self) -> str:
+        if self.file_format:
+            return self.file_format
+        return _FORMAT_BY_EXT.get(Path(self.path).suffix.lower(), self.role)
+
+
+@dataclass
+class SimRunRecord:
+    """
+    The facts of one SHPB simulation run, ready to serialize.
+
+    The :mod:`...sim.runner` assembles this from a resolved + solved run;
+    :func:`write_sim_run_bundle` turns it into the bundle TTL.
+
+    Attributes
+    ----------
+    specimen_id : str
+        Specimen folder id (e.g. ``DYNML-A356-0001``); also the URI
+        base for the SimRun / deck / result names.
+    specimen_uri : str
+        Specimen individual URI — gains a ``dyn:hasSimulation`` link.
+    mesh_model_uri : str
+        FEA mesh ``dyn:ModelInstance`` URI (``prov:used``).
+    jc_card_uri : str or None
+        Calibrated ``dyn:JCParameterCard`` URI (``prov:used``).
+    source_test_uri : str or None
+        Source SHPB test URI — incident-velocity origin (``prov:used``).
+    batch_uri : str or None
+        SpecimenBatchID that launched the campaign (``prov:wasInformedBy``).
+    material_model_uri : str or None
+        Material-model individual (``dyn:hasMaterialModel``).
+    solver_uri : str
+        Solver individual (``dyn:hasSoftwareModel``); defaults to
+        ``dyn:LSDYNA_R14``.
+    status : str
+        ``dyn:hasSimulationStatus`` — one of :data:`_VALID_STATUS`.
+    ncpu : int or None
+        Solver core count (``dyn:hasProcessorCount``).
+    memory_gb : float or None
+        Solver memory allocation, GB (``dyn:hasMemoryAllocation``).
+    run_duration_s : float or None
+        Solver wall-clock, seconds (``dyn:hasSimRunDuration``).
+    started_at, ended_at : str or None
+        ISO-8601 timestamps (``prov:startedAtTime`` / ``endedAtTime``).
+    operator_uri : str or None
+        ``dyn:hasOperator``.
+    created_by_uri, created_date, app_version : str or None
+        Provenance stamps (``dyn:hasCreatedBy`` / ``hasCreatedDate`` /
+        ``hasAppVersion``).
+    artifacts : list of SimArtifact
+        Emitted files. Activity-attached artifacts must include at least
+        the deck (SHACL ``hasAnalysisFile`` minCount 1).
+    """
+
+    specimen_id: str
+    specimen_uri: str
+    mesh_model_uri: str
+    jc_card_uri: str | None = None
+    source_test_uri: str | None = None
+    batch_uri: str | None = None
+    material_model_uri: str | None = None
+    solver_uri: str = _DEFAULT_SOLVER_URI
+    status: str = "Completed"
+    ncpu: int | None = None
+    memory_gb: float | None = None
+    run_duration_s: float | None = None
+    started_at: str | None = None
+    ended_at: str | None = None
+    operator_uri: str | None = None
+    created_by_uri: str | None = None
+    created_date: str | None = None
+    app_version: str | None = None
+    artifacts: list[SimArtifact] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class SimRunWriteResult:
+    """Outcome of a bundle write."""
+
+    ttl_path: Path
+    activity_folder: Path
+    activity_uri: str
+    result_uri: str | None
+    run_number: int
+
+
+def _qv(value: float, unit: str, quantity_kind: str) -> dict[str, Any]:
+    """Build a QuantityValue payload for :func:`rdf_core.add_value_to_graph`."""
+    return {
+        "value": float(value), "unit": unit, "quantity_kind": quantity_kind,
+        "pattern": "quantity_value",
+    }
+
+
+def build_sim_run_graph(
+    ontology_manager,
+    record: SimRunRecord,
+    *,
+    activity_local: str,
+    result_local: str,
+    activity_folder: Path,
+) -> Graph:
+    """
+    Build the in-memory Activity + Result + Artifact bundle graph.
+
+    See the module docstring for the produced triple shape. A
+    ``dyn:SHPBSimulationResult`` is emitted only when at least one
+    ``attach_to="result"`` artifact is present (a completed, post-processed
+    run); failed runs carry the activity + its non-result artifacts alone.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Namespaces + ontology graph for URI / QV resolution.
+    record : SimRunRecord
+        The run facts.
+    activity_local, result_local : str
+        URI local-names for the activity / result nodes.
+    activity_folder : pathlib.Path
+        Folder the artifacts live in; ``dyn:hasFilePath`` is relative to it.
+
+    Returns
+    -------
+    rdflib.Graph
+        The bundle graph (unvalidated).
+    """
+    if record.status not in _VALID_STATUS:
+        raise ValueError(
+            f"Invalid simulation status {record.status!r}; "
+            f"expected one of {_VALID_STATUS}"
+        )
+
+    ns = ontology_manager.namespace_manager
+    og = ontology_manager.graph
+    graph = Graph()
+    rdf_core.setup_namespaces(graph, ns)
+
+    activity_ref = rdf_core.create_instance_uri(activity_local, ns)
+    result_artifacts = [a for a in record.artifacts if a.attach_to == "result"]
+    activity_artifacts = [a for a in record.artifacts if a.attach_to != "result"]
+
+    def add(subj, prop, value):
+        rdf_core.add_value_to_graph(graph, subj, prop, value, og, ns)
+
+    # ── Activity ─────────────────────────────────────────────
+    graph.add((
+        activity_ref, RDF.type,
+        rdf_core.resolve_uri("dyn:SHPBSimulationActivity", ns),
+    ))
+    # prov:used inputs (mesh required; card + test when known).
+    add(activity_ref, "prov:used", record.mesh_model_uri)
+    if record.jc_card_uri:
+        add(activity_ref, "prov:used", record.jc_card_uri)
+    if record.source_test_uri:
+        add(activity_ref, "prov:used", record.source_test_uri)
+    if record.batch_uri:
+        add(activity_ref, "prov:wasInformedBy", record.batch_uri)
+
+    add(activity_ref, "dyn:hasSoftwareModel", record.solver_uri)
+    if record.material_model_uri:
+        add(activity_ref, "dyn:hasMaterialModel", record.material_model_uri)
+    # Status enum uses PLAIN literals in the SHACL sh:in list — a plain
+    # Literal("Completed") is NOT sh:in-equal to "Completed"^^xsd:string,
+    # so bypass add_value_to_graph (which always types strings) and emit
+    # an untyped literal directly.
+    graph.add((
+        activity_ref, rdf_core.resolve_uri("dyn:hasSimulationStatus", ns),
+        Literal(record.status),
+    ))
+    if record.ncpu is not None:
+        add(activity_ref, "dyn:hasProcessorCount", int(record.ncpu))
+    if record.memory_gb is not None:
+        add(activity_ref, "dyn:hasMemoryAllocation",
+            _qv(record.memory_gb, "unit:GigaBYTE", "qkdv:Information"))
+    if record.run_duration_s is not None:
+        add(activity_ref, "dyn:hasSimRunDuration",
+            _qv(record.run_duration_s, "unit:SEC", "qkdv:Time"))
+    if record.operator_uri:
+        add(activity_ref, "dyn:hasOperator", record.operator_uri)
+    if record.started_at:
+        add(activity_ref, "prov:startedAtTime", record.started_at)
+    if record.ended_at:
+        add(activity_ref, "prov:endedAtTime", record.ended_at)
+    if record.created_by_uri:
+        add(activity_ref, "dyn:hasCreatedBy", record.created_by_uri)
+    if record.created_date:
+        add(activity_ref, "dyn:hasCreatedDate", record.created_date)
+    if record.app_version:
+        add(activity_ref, "dyn:hasAppVersion", record.app_version)
+
+    # Specimen back-link (kept in the bundle, not the specimen TTL).
+    add(URIRef(
+        str(ns.resolve_prefixed_uri(record.specimen_uri))
+        if ":" in record.specimen_uri or record.specimen_uri.startswith("http")
+        else record.specimen_uri
+    ), "dyn:hasSimulation", str(activity_ref))
+
+    # ── Result (only for a post-processed run) ───────────────
+    result_ref: URIRef | None = None
+    if result_artifacts:
+        result_ref = rdf_core.create_instance_uri(result_local, ns)
+        graph.add((
+            result_ref, RDF.type,
+            rdf_core.resolve_uri("dyn:SHPBSimulationResult", ns),
+        ))
+        add(activity_ref, "prov:generated", str(result_ref))
+        add(result_ref, "prov:wasGeneratedBy", str(activity_ref))
+
+    # ── Artifacts ────────────────────────────────────────────
+    activity_folder = Path(activity_folder)
+    artifact_class = rdf_core.resolve_uri("dyn:SHPBSimulationArtifact", ns)
+    has_analysis_file = "dyn:hasAnalysisFile"
+
+    def emit_artifact(art: SimArtifact, owner_ref: URIRef):
+        file_local = f"{activity_local}_{art.role}"
+        file_ref = rdf_core.create_instance_uri(file_local, ns)
+        graph.add((file_ref, RDF.type, artifact_class))
+        add(owner_ref, has_analysis_file, str(file_ref))
+
+        p = Path(art.path)
+        try:
+            rel = p.relative_to(activity_folder).as_posix()
+        except ValueError:
+            rel = p.name
+        add(file_ref, "dyn:hasFilePath", rel)
+        add(file_ref, "dyn:hasFileFormat", art.resolved_format())
+        add(file_ref, "dyn:hasFileName", p.name)
+        if p.exists():
+            add(file_ref, "dyn:hasFileSize", int(p.stat().st_size))
+        add(file_ref, "prov:wasGeneratedBy", str(activity_ref))
+
+    for art in activity_artifacts:
+        emit_artifact(art, activity_ref)
+    if result_ref is not None:
+        for art in result_artifacts:
+            emit_artifact(art, result_ref)
+
+    return graph
+
+
+def write_sim_run_bundle(
+    ontology_manager,
+    record: SimRunRecord,
+    *,
+    run_number: int | None = None,
+    skip_validation: bool = False,
+) -> SimRunWriteResult:
+    """
+    Build + SHACL-validate + save the SimRun bundle under the specimen folder.
+
+    Resolves the specimen folder, allocates (or uses) a ``SimRun_NNN``
+    slot, builds the bundle graph via :func:`build_sim_run_graph`,
+    validates it against the platform shapes, and serializes it to
+    ``{specimen}/{SpecimenID}_SimRun_NNN/{SpecimenID}_SimRun_NNN.ttl``.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Ontology access + shapes for validation.
+    record : SimRunRecord
+        The run facts.
+    run_number : int, optional
+        Force a specific slot (overwrite flow); defaults to the next free
+        slot in the specimen folder.
+    skip_validation : bool, optional
+        Skip SHACL validation (testing / partial-run escape hatch).
+
+    Returns
+    -------
+    SimRunWriteResult
+        Written paths + minted URIs + run number.
+
+    Raises
+    ------
+    ValueError
+        On invalid status or a blocking SHACL violation.
+    """
+    from dynamat.config import config
+
+    specimen_dir = config.resolve_specimen_dir(record.specimen_id)
+    n = run_number if run_number is not None else next_simrun_number(
+        specimen_dir, record.specimen_id,
+    )
+    activity_local = simrun_local_name(record.specimen_id, n)
+    result_local = sim_result_local_name(record.specimen_id, n)
+    activity_folder = specimen_dir / activity_local
+
+    graph = build_sim_run_graph(
+        ontology_manager, record,
+        activity_local=activity_local,
+        result_local=result_local,
+        activity_folder=activity_folder,
+    )
+
+    result = rdf_core.validate_graph(
+        graph, ontology_manager, skip_validation=skip_validation,
+    )
+    if result.has_blocking_issues():
+        bullets = "\n".join(
+            f"  - {v.get_display_message()}" for v in result.violations
+        )
+        raise ValueError(
+            f"SHACL validation blocked SimRun bundle for {record.specimen_id}: "
+            f"{result.get_summary()}\n{bullets}"
+        )
+
+    activity_folder.mkdir(parents=True, exist_ok=True)
+    ttl_path = activity_folder / f"{activity_local}.ttl"
+    rdf_core.save_graph(graph, ttl_path)
+    ontology_manager.bump_disk_reload_count()
+    logger.info("Wrote SimRun bundle to %s", ttl_path)
+
+    return SimRunWriteResult(
+        ttl_path=ttl_path,
+        activity_folder=activity_folder,
+        activity_uri=str(rdf_core.create_instance_uri(activity_local, ontology_manager.namespace_manager)),
+        result_uri=(
+            str(rdf_core.create_instance_uri(result_local, ontology_manager.namespace_manager))
+            if any(a.attach_to == "result" for a in record.artifacts) else None
+        ),
+        run_number=n,
+    )
