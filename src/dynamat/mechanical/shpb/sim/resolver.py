@@ -1,0 +1,546 @@
+"""
+Resolve a specimen's SHPB-simulation inputs and report sim-readiness.
+
+Role
+----
+The portable, dependency-light front half of the SHPB-sim runner. Given a
+specimen id it locates the three deck inputs — the FEA mesh k-file, the
+active calibrated material card, and the incident-velocity processed
+parquet — pulls the material parameters into a
+:class:`~dynamat.mechanical.shpb.sim.material_cards.MaterialCardSpec`, and
+returns a :class:`ResolvedSimInputs` carrying a readiness verdict
+(blocking ``issues`` + non-blocking ``warnings``). It never touches
+``ansys.dyna.core`` or the LS-DYNA executable, so it imports and runs in
+any environment and is fully unit-testable; the gated
+:mod:`...sim.runner` consumes its output to assemble + solve a deck.
+
+Material resolution
+-------------------
+The material URI is read from the specimen's own ``dyn:hasMaterial``
+triple — the canonical individual URI (which uses underscores, e.g.
+``dyn:Al6061_T6``; the hyphenated ``rdfs:label`` is display-only and
+drives the on-disk calibration slug). It is never reconstructed from a
+label or directory name. The active calibration run is found via
+:class:`...ontology.query.calibration_browse_queries.CalibrationBrowseQueries`
+(``dyn:isActive`` flag); its A/B/n/C come from the run summary and its
+reference strain rate from the parameter-card TTL. Density / elastic
+modulus come from the material individual's QuantityValue BNodes;
+Poisson's ratio is not stored on any material individual today, so a
+default is applied with a warning.
+
+Mesh readiness
+--------------
+A sim-ready mesh must carry the boundary sets emitted since the P3
+``KFileExporter`` upgrade (``*SET_SEGMENT`` on the loading face). Meshes
+exported before that upgrade have only a placeholder ``*MAT`` and no sets;
+they are flagged as a blocking issue (regenerate). The placeholder
+``*MAT`` itself is not a blocker — the runner strips it at deck-assembly
+time so the deck owns the calibrated material card.
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.sim.material_cards` — the spec produced
+- :mod:`dynamat.mechanical.shpb.sim.ic` — the parquet columns checked
+- :mod:`dynamat.lattice_generation.io.kfile` — emits the boundary sets
+- :mod:`dynamat.ontology.query.calibration_browse_queries` — active card
+
+Ontology Terms
+--------------
+- ``dyn:hasMaterial`` — specimen → material individual.
+- ``dyn:isActive`` / ``dyn:forMaterial`` — active calibration card.
+- ``dyn:hasYieldStrength`` / ``dyn:hasHardeningConstant`` /
+  ``dyn:hasHardeningExponent`` / ``dyn:hasStrainRateCoefficient`` — JC
+  parameter QV BNodes (A / B / n / C).
+- ``dyn:hasReferenceStrainRate`` — JC reference strain rate QV BNode.
+- ``dyn:hasDensity`` / ``dyn:hasElasticModulus`` /
+  ``dyn:hasPoissonRatio`` — material QV BNodes.
+- ``qudt:numericValue`` — scalar extraction from each QV BNode.
+
+Public API
+----------
+- :class:`ResolvedSimInputs`
+- :func:`resolve_specimen_sim_inputs`
+- :func:`resolve_material_card_spec`
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from rdflib import Graph, Literal, Namespace, URIRef
+
+from .material_cards import MaterialCardSpec
+from .ic import _TIME_COLUMN, _VELOCITY_COLUMN
+
+if TYPE_CHECKING:
+    from ....ontology.manager import OntologyManager
+
+logger = logging.getLogger(__name__)
+
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
+QUDT = Namespace("http://qudt.org/schema/qudt/")
+
+#: g/cm^3 -> kg/m^3 (material individual density unit -> spec unit).
+_GCC_TO_KG_M3: float = 1000.0
+#: Fallback Poisson's ratio when the material individual carries none.
+_DEFAULT_POISSON: float = 0.3
+#: Keyword that marks a P3-or-later (sim-ready) mesh k-file.
+_BOUNDARY_SET_MARKER: str = "*SET_SEGMENT"
+
+
+@dataclass(frozen=True)
+class ResolvedSimInputs:
+    """
+    Resolved SHPB-simulation inputs for one specimen + readiness verdict.
+
+    Attributes
+    ----------
+    specimen_id : str
+        The specimen folder id as requested.
+    specimen_dir : pathlib.Path
+        Resolved specimen folder (may not exist — see ``issues``).
+    specimen_uri : str or None
+        The specimen individual URI (subject of ``dyn:hasMaterial`` in
+        the specimen TTL); used by the SimRun writer for lineage.
+    material_uri : str or None
+        Canonical material individual URI from ``dyn:hasMaterial``.
+    material_name : str or None
+        Material display name (``dyn:hasMaterialName`` / local name).
+    mesh_kfile : pathlib.Path or None
+        FEA mesh k-file inside the chosen ModelGen bundle.
+    mesh_npz : pathlib.Path or None
+        Companion mesh ``.npz`` when present (enables re-export of a
+        material-free, sets-bearing mesh for pre-P3 bundles).
+    mesh_model_uri : str or None
+        The ``dyn:ModelInstance`` URI of the chosen mesh bundle
+        (``prov:used`` on the simulation activity).
+    jc_card_uri : str or None
+        The active ``dyn:JCParameterCard`` URI (``prov:used``).
+    source_test_uri : str or None
+        The source SHPB test URI — incident-velocity origin (``prov:used``).
+    mesh_has_boundary_sets : bool
+        Whether ``mesh_kfile`` carries the P3 boundary sets.
+    material_spec : MaterialCardSpec or None
+        Deck-ready material card from the active calibration run.
+    processed_parquet : pathlib.Path or None
+        Processed SHPB parquet holding the incident-velocity IC.
+    issues : list of str
+        Blocking readiness problems — non-empty means not runnable.
+    warnings : list of str
+        Non-blocking notes (e.g. defaulted Poisson, missing reference
+        strain rate).
+    """
+
+    specimen_id: str
+    specimen_dir: Path
+    specimen_uri: str | None = None
+    material_uri: str | None = None
+    material_name: str | None = None
+    mesh_kfile: Path | None = None
+    mesh_npz: Path | None = None
+    mesh_model_uri: str | None = None
+    jc_card_uri: str | None = None
+    source_test_uri: str | None = None
+    mesh_has_boundary_sets: bool = False
+    material_spec: MaterialCardSpec | None = None
+    processed_parquet: Path | None = None
+    issues: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def is_ready(self) -> bool:
+        """True when no blocking issue was recorded."""
+        return not self.issues
+
+
+def _qv_numeric(graph: Graph, subject: URIRef, predicate: URIRef) -> float | None:
+    """First ``qudt:numericValue`` reachable through *predicate*'s QV BNode."""
+    for qv in graph.objects(subject, predicate):
+        for val in graph.objects(qv, QUDT.numericValue):
+            if isinstance(val, Literal):
+                try:
+                    return float(val.toPython())
+                except (TypeError, ValueError):
+                    return None
+    return None
+
+
+def _read_specimen_material(
+    om: "OntologyManager", specimen_dir: Path, specimen_id: str,
+) -> tuple[str | None, str | None, str | None]:
+    """Read the specimen URI + ``dyn:hasMaterial`` (+ name) from a TTL.
+
+    Parses the specimen's ``*_specimen.ttl`` into a private graph rather
+    than the central index — specimens are user data, not catalog
+    individuals. Returns ``(specimen_uri, material_uri, material_name)``;
+    any may be ``None`` when absent.
+    """
+    ttl = next(specimen_dir.glob("*_specimen.ttl"), None)
+    if ttl is None:
+        return None, None, None
+    try:
+        g = Graph().parse(ttl, format="turtle")
+    except Exception as exc:
+        logger.warning("Could not parse specimen TTL %s: %s", ttl, exc)
+        return None, None, None
+
+    specimen_uri: str | None = None
+    material_uri: str | None = None
+    for subj, _, obj in g.triples((None, DYN.hasMaterial, None)):
+        if isinstance(obj, URIRef):
+            specimen_uri = str(subj)
+            material_uri = str(obj)
+            break
+    if material_uri is None:
+        return None, None, None
+
+    name: str | None = None
+    for nm in om.graph.objects(URIRef(material_uri), DYN.hasMaterialName):
+        name = str(nm)
+        break
+    if name is None:
+        from ....ontology.core.namespace_manager import NamespaceManager
+        name = NamespaceManager.extract_local_name(material_uri)
+    return specimen_uri, material_uri, name
+
+
+def _reference_strain_rate(card_ttl: Path) -> float | None:
+    """Parse ``dyn:hasReferenceStrainRate`` from a parameter-card TTL.
+
+    Handles both single-seed (``dyn:JCParameterCard``) and ensemble
+    (``dyn:EnsembleParameterCard``) cards. Returns ``None`` when the card
+    carries no reference-rate QV (older cards / rate-flat fits).
+    """
+    try:
+        g = Graph().parse(card_ttl, format="turtle")
+    except Exception as exc:
+        logger.warning("Could not parse parameter card %s: %s", card_ttl, exc)
+        return None
+    from rdflib.namespace import RDF
+
+    for card_type in (DYN.JCParameterCard, DYN.EnsembleParameterCard):
+        for card in g.subjects(RDF.type, card_type):
+            if isinstance(card, URIRef):
+                rate = _qv_numeric(g, card, DYN.hasReferenceStrainRate)
+                if rate is not None:
+                    return rate
+    return None
+
+
+def _subject_of_type(ttl: Path, type_uri: URIRef) -> str | None:
+    """First URIRef subject of *type_uri* in a TTL file, or None."""
+    from rdflib.namespace import RDF
+
+    try:
+        g = Graph().parse(ttl, format="turtle")
+    except Exception as exc:
+        logger.warning("Could not parse %s: %s", ttl, exc)
+        return None
+    for s in g.subjects(RDF.type, type_uri):
+        if isinstance(s, URIRef):
+            return str(s)
+    return None
+
+
+def _source_test_uri(specimen_dir: Path) -> str | None:
+    """The SHPB test URI from the specimen's ``*_SHPBTest.ttl``.
+
+    Matches the subject whose URI local-name ends with ``SHPBTest`` (the
+    naming convention) rather than a specific test class, so elastic /
+    compression / tension variants all resolve.
+    """
+    ttl = next(specimen_dir.glob("*_SHPBTest.ttl"), None)
+    if ttl is None:
+        return None
+    try:
+        g = Graph().parse(ttl, format="turtle")
+    except Exception as exc:
+        logger.warning("Could not parse test TTL %s: %s", ttl, exc)
+        return None
+    from rdflib.namespace import RDF
+
+    for s in g.subjects(RDF.type, None):
+        if isinstance(s, URIRef) and str(s).endswith("SHPBTest"):
+            return str(s)
+    return None
+
+
+def resolve_material_card_spec(
+    om: "OntologyManager",
+    material_uri: str,
+    *,
+    mid: int = 1,
+    warnings: list[str] | None = None,
+    provenance: dict[str, str] | None = None,
+) -> MaterialCardSpec | None:
+    """
+    Build a deck-ready :class:`MaterialCardSpec` from a material's active card.
+
+    Locates the active calibration run for *material_uri*, reads its JC
+    parameters + reference strain rate, and pulls density / elastic
+    modulus / Poisson from the material individual. Non-fatal gaps
+    (missing reference rate, missing Poisson) are appended to *warnings*
+    and filled with defaults; fatal gaps (no active card, missing JC
+    parameters, missing density / modulus) return ``None``.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Provides the central graph (material props) + namespace + the
+        calibration-browse query.
+    material_uri : str
+        Canonical material individual URI (prefixed or full).
+    mid : int, optional
+        Material id for the card — must match the mesh ``*PART`` mid.
+    warnings : list of str, optional
+        Sink for non-blocking notes; created when omitted.
+    provenance : dict of str, optional
+        When given, ``provenance['card_uri']`` is set to the active
+        card's URI (for the simulation activity's ``prov:used``).
+
+    Returns
+    -------
+    MaterialCardSpec or None
+        The deck-ready spec, or ``None`` when a blocking input is absent.
+    """
+    from ....ontology.query.calibration_browse_queries import CalibrationBrowseQueries
+
+    warnings = warnings if warnings is not None else []
+
+    runs = CalibrationBrowseQueries(om).list_runs_for_material(material_uri)
+    active = [r for r in runs if r.is_active]
+    if not active:
+        logger.info("No active calibration card for %s", material_uri)
+        return None
+    if len(active) > 1:
+        warnings.append(
+            f"{len(active)} active calibration cards for {material_uri}; "
+            f"using {active[0].run_name}"
+        )
+    run = active[0]
+    if provenance is not None and getattr(run, "card_uri", None):
+        provenance["card_uri"] = run.card_uri
+
+    jc = run.jc_params
+    missing = [k for k in ("A", "B", "n", "C") if jc.get(k) is None]
+    if missing:
+        logger.info("Active card %s missing JC params %s", run.run_name, missing)
+        return None
+
+    card_ttl = next(Path(run.run_dir).glob("*_parameter_card.ttl"), None)
+    ref_rate = _reference_strain_rate(card_ttl) if card_ttl is not None else None
+    if ref_rate is None:
+        warnings.append(
+            f"Active card {run.run_name} has no reference strain rate; "
+            f"defaulting epso to 1.0"
+        )
+        ref_rate = 1.0
+
+    resolved = str(om.namespace_manager.resolve_prefixed_uri(material_uri))
+    mat = URIRef(resolved)
+    density_gcc = _qv_numeric(om.graph, mat, DYN.hasDensity)
+    e_mpa = _qv_numeric(om.graph, mat, DYN.hasElasticModulus)
+    poisson = _qv_numeric(om.graph, mat, DYN.hasPoissonRatio)
+
+    if density_gcc is None or e_mpa is None:
+        logger.info(
+            "Material %s missing density (%s) or modulus (%s)",
+            material_uri, density_gcc, e_mpa,
+        )
+        return None
+    if poisson is None:
+        warnings.append(
+            f"Material {material_uri} has no Poisson's ratio; "
+            f"defaulting to {_DEFAULT_POISSON}"
+        )
+        poisson = _DEFAULT_POISSON
+
+    name = None
+    for nm in om.graph.objects(mat, DYN.hasMaterialName):
+        name = str(nm)
+        break
+    title = f"{name or material_uri} ({run.run_name})"
+
+    return MaterialCardSpec(
+        mid=mid,
+        name=title,
+        density_kg_m3=density_gcc * _GCC_TO_KG_M3,
+        youngs_modulus_mpa=e_mpa,
+        poisson_ratio=poisson,
+        jc_a_mpa=jc["A"],
+        jc_b_mpa=jc["B"],
+        jc_n=jc["n"],
+        jc_c=jc["C"],
+        reference_strain_rate=ref_rate,
+    )
+
+
+def _select_model_bundle(
+    specimen_dir: Path, bundle_name: str | None,
+) -> Path | None:
+    """Pick a ModelGen bundle directory (named, else highest-numbered)."""
+    bundles = sorted(
+        p for p in specimen_dir.glob("*_ModelGen_*") if p.is_dir()
+    )
+    if not bundles:
+        return None
+    if bundle_name is not None:
+        for b in bundles:
+            if b.name == bundle_name:
+                return b
+        return None
+    return bundles[-1]
+
+
+def resolve_specimen_sim_inputs(
+    om: "OntologyManager",
+    specimen_id: str,
+    *,
+    bundle_name: str | None = None,
+    mid: int = 1,
+) -> ResolvedSimInputs:
+    """
+    Resolve every SHPB-sim input for *specimen_id* and verdict readiness.
+
+    Locates the specimen folder, its FEA mesh bundle, the active material
+    card, and the incident-velocity parquet, recording each missing or
+    not-sim-ready piece as a blocking ``issue`` (or non-blocking
+    ``warning``). Pure filesystem + RDF reads — no ``ansys`` / LS-DYNA.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Ontology access for material resolution.
+    specimen_id : str
+        Specimen folder id, e.g. ``DYNML-A356-0001``.
+    bundle_name : str, optional
+        Specific ``*_ModelGen_NNN`` bundle to use; defaults to the
+        highest-numbered bundle in the specimen folder.
+    mid : int, optional
+        Material id for the card — must match the mesh ``*PART`` mid.
+
+    Returns
+    -------
+    ResolvedSimInputs
+        Resolved paths + spec + readiness verdict (``is_ready`` /
+        ``issues`` / ``warnings``).
+    """
+    from dynamat.config import config
+
+    issues: list[str] = []
+    warnings: list[str] = []
+
+    specimen_dir = config.resolve_specimen_dir(specimen_id)
+    if not specimen_dir.exists():
+        issues.append(f"Specimen folder not found: {specimen_dir}")
+        return ResolvedSimInputs(
+            specimen_id=specimen_id, specimen_dir=specimen_dir, issues=issues,
+        )
+
+    specimen_uri, material_uri, material_name = _read_specimen_material(
+        om, specimen_dir, specimen_id,
+    )
+    if material_uri is None:
+        issues.append("Specimen TTL has no dyn:hasMaterial")
+
+    # Mesh bundle.
+    mesh_kfile: Path | None = None
+    mesh_npz: Path | None = None
+    mesh_model_uri: str | None = None
+    has_sets = False
+    bundle = _select_model_bundle(specimen_dir, bundle_name)
+    if bundle is None:
+        issues.append(
+            "No FEA mesh bundle (*_ModelGen_NNN) — generate a mesh first"
+            if bundle_name is None
+            else f"ModelGen bundle not found: {bundle_name}"
+        )
+    else:
+        mesh_kfile = next(bundle.glob("*_Model_*.k"), None)
+        mesh_npz = next(bundle.glob("*.npz"), None)
+        bundle_ttl = next(bundle.glob("*_ModelGen_*.ttl"), None)
+        if bundle_ttl is not None:
+            mesh_model_uri = _subject_of_type(bundle_ttl, DYN.ModelInstance)
+        if mesh_kfile is None:
+            issues.append(f"Mesh bundle {bundle.name} has no *_Model_*.k file")
+        else:
+            try:
+                text = mesh_kfile.read_text(errors="ignore")
+            except OSError as exc:
+                text = ""
+                issues.append(f"Could not read mesh k-file {mesh_kfile}: {exc}")
+            has_sets = _BOUNDARY_SET_MARKER in text
+            if not has_sets:
+                issues.append(
+                    f"Mesh {mesh_kfile.name} lacks boundary sets "
+                    f"({_BOUNDARY_SET_MARKER}); regenerate the mesh (P3+)"
+                    + ("" if mesh_npz is None else " — npz present, re-exportable")
+                )
+
+    # Material card.
+    spec: MaterialCardSpec | None = None
+    card_provenance: dict[str, str] = {}
+    if material_uri is not None:
+        spec = resolve_material_card_spec(
+            om, material_uri, mid=mid, warnings=warnings,
+            provenance=card_provenance,
+        )
+        if spec is None:
+            issues.append(
+                f"No usable active calibration card for material {material_uri}"
+            )
+
+    # Source SHPB test (incident-velocity origin).
+    source_test_uri = _source_test_uri(specimen_dir)
+
+    # Incident-velocity parquet.
+    parquet = next(
+        specimen_dir.glob("processed/*_SHPBTest_processed.parquet"), None,
+    )
+    if parquet is None:
+        issues.append("No processed SHPB parquet (processed/*_SHPBTest_processed.parquet)")
+    else:
+        missing_cols = _missing_ic_columns(parquet)
+        if missing_cols:
+            issues.append(
+                f"Parquet {parquet.name} missing IC columns {missing_cols}; "
+                f"re-process the test"
+            )
+
+    return ResolvedSimInputs(
+        specimen_id=specimen_id,
+        specimen_dir=specimen_dir,
+        specimen_uri=specimen_uri,
+        material_uri=material_uri,
+        material_name=material_name,
+        mesh_kfile=mesh_kfile,
+        mesh_npz=mesh_npz,
+        mesh_model_uri=mesh_model_uri,
+        jc_card_uri=card_provenance.get("card_uri"),
+        source_test_uri=source_test_uri,
+        mesh_has_boundary_sets=has_sets,
+        material_spec=spec,
+        processed_parquet=parquet,
+        issues=issues,
+        warnings=warnings,
+    )
+
+
+def _missing_ic_columns(parquet: Path) -> list[str]:
+    """Return the incident-velocity columns absent from *parquet*.
+
+    Reads only the parquet schema (not the data) so the check stays cheap.
+    Returns the empty list when both required columns are present, or both
+    column names when the schema can't be read.
+    """
+    required = [_TIME_COLUMN, _VELOCITY_COLUMN]
+    try:
+        import pyarrow.parquet as pq
+
+        names = set(pq.ParquetFile(parquet).schema.names)
+    except Exception as exc:  # noqa: BLE001 - degrade to "both missing"
+        logger.warning("Could not read parquet schema %s: %s", parquet, exc)
+        return required
+    return [c for c in required if c not in names]

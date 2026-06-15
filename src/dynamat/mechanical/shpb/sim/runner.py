@@ -1,0 +1,534 @@
+"""
+Orchestrate one (or a batch of) SHPB LS-DYNA simulation runs.
+
+Role
+----
+The consumer half of the SHPB-sim pipeline. For each specimen it:
+
+1. resolves inputs + verdicts readiness (:func:`...sim.resolver`);
+2. allocates a ``SimRun_NNN`` folder under the specimen;
+3. strips the placeholder ``*MAT`` from the sets-bearing mesh k-file so
+   the deck owns the calibrated material card (the LOCKED "strip at run
+   time" decision — a duplicate ``mid`` in both the ``*INCLUDE``'d mesh
+   and the deck would error in LS-DYNA);
+4. assembles the deck (:func:`...sim.deck_builder.build_deck`);
+5. solves with LS-DYNA (``run_dyna``) — **gated**, workstation-only;
+6. post-processes the ``binout`` into a stress-strain CSV (:mod:`...sim.
+   postprocess`) — **gated**, needs ``ansys.dpf.core``;
+7. writes the SimRun bundle TTL (:func:`...gui.parsers.simulation_writer`).
+
+Portability split
+-----------------
+The mesh ``*MAT`` strip + specimen-geometry read are pure and unit-tested.
+Deck assembly needs ``ansys.dyna.core`` (lazy). The solve + ``binout``
+read need the LS-DYNA executable + ``ansys.dpf.core`` and a real solver
+output — not reproducible in CI. ``solve=False`` assembles the deck and
+writes a ``Planned`` bundle without solving, useful for inspecting the
+assembled deck off-workstation.
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.sim.resolver` — input resolution
+- :mod:`dynamat.mechanical.shpb.sim.deck_builder` — deck assembly
+- :mod:`dynamat.mechanical.shpb.sim.postprocess` — binout → stress-strain
+- :mod:`dynamat.gui.parsers.simulation_writer` — SimRun bundle TTL
+"""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from rdflib import Graph, Namespace, URIRef
+
+from .resolver import ResolvedSimInputs, resolve_specimen_sim_inputs
+
+if TYPE_CHECKING:
+    from ....ontology.manager import OntologyManager
+    from .deck_config import SimDeckConfig
+
+logger = logging.getLogger(__name__)
+
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
+QUDT = Namespace("http://qudt.org/schema/qudt/")
+
+#: A *MAT keyword whose block is dropped when stripping a mesh for a deck.
+_MAT_KEYWORD = re.compile(r"^\s*\*MAT", re.IGNORECASE)
+_KEYWORD = re.compile(r"^\s*\*")
+
+
+# ----------------------------------------------------------------------
+# Pure helpers
+# ----------------------------------------------------------------------
+
+def strip_materials_from_kfile(text: str) -> str:
+    """
+    Remove every ``*MAT...`` keyword block from LS-DYNA k-file *text*.
+
+    A keyword block is its ``*KEYWORD`` header plus the following lines
+    (``$`` comments + data) up to — but excluding — the next line starting
+    with ``*``. Dropping the mesh's placeholder ``*MAT_ELASTIC`` lets the
+    assembled deck supply the calibrated material card without a duplicate
+    ``mid`` (which LS-DYNA rejects). Idempotent — a mesh already exported
+    with ``emit_materials=False`` passes through unchanged.
+
+    Parameters
+    ----------
+    text : str
+        Full k-file contents.
+
+    Returns
+    -------
+    str
+        The k-file with all ``*MAT`` blocks removed.
+    """
+    out: list[str] = []
+    skipping = False
+    for line in text.splitlines(keepends=True):
+        if _KEYWORD.match(line):
+            skipping = bool(_MAT_KEYWORD.match(line))
+        if not skipping:
+            out.append(line)
+    return "".join(out)
+
+
+def write_material_free_mesh(src_kfile: Path, dst_kfile: Path) -> Path:
+    """Write a ``*MAT``-stripped copy of *src_kfile* to *dst_kfile*."""
+    src_kfile = Path(src_kfile)
+    dst_kfile = Path(dst_kfile)
+    dst_kfile.parent.mkdir(parents=True, exist_ok=True)
+    dst_kfile.write_text(
+        strip_materials_from_kfile(src_kfile.read_text(errors="ignore")),
+        encoding="utf-8",
+    )
+    return dst_kfile
+
+
+def _qv_numeric(graph: Graph, subject: URIRef, predicate: URIRef) -> float | None:
+    for qv in graph.objects(subject, predicate):
+        for val in graph.objects(qv, QUDT.numericValue):
+            try:
+                return float(val.toPython())
+            except (TypeError, ValueError, AttributeError):
+                return None
+    return None
+
+
+def specimen_geometry(specimen_dir: Path) -> tuple[float | None, float | None]:
+    """
+    Read ``(height_mm, cross_section_mm2)`` from a specimen's TTL.
+
+    Both come from QuantityValue BNodes on the specimen
+    (``dyn:hasOriginalHeight`` + ``dyn:hasOriginalCrossSection``). When the
+    cross-section is absent it is derived from ``dyn:hasOriginalDiameter``
+    (πd²/4). Either element may be ``None`` when the specimen TTL lacks it.
+    """
+    ttl = next(Path(specimen_dir).glob("*_specimen.ttl"), None)
+    if ttl is None:
+        return None, None
+    try:
+        g = Graph().parse(ttl, format="turtle")
+    except Exception as exc:
+        logger.warning("Could not parse specimen TTL %s: %s", ttl, exc)
+        return None, None
+
+    subj = next(iter(g.subjects(DYN.hasOriginalHeight, None)), None)
+    if subj is None:
+        subj = next(iter(g.subjects(DYN.hasMaterial, None)), None)
+    if subj is None:
+        return None, None
+
+    height = _qv_numeric(g, subj, DYN.hasOriginalHeight)
+    area = _qv_numeric(g, subj, DYN.hasOriginalCrossSection)
+    if area is None:
+        diameter = _qv_numeric(g, subj, DYN.hasOriginalDiameter)
+        if diameter is not None:
+            import math
+            area = math.pi * (diameter ** 2) / 4.0
+    return height, area
+
+
+# ----------------------------------------------------------------------
+# Outcome
+# ----------------------------------------------------------------------
+
+@dataclass
+class SimRunOutcome:
+    """
+    Result of one specimen's simulation attempt.
+
+    Attributes
+    ----------
+    specimen_id : str
+        The specimen run.
+    status : str
+        ``Completed`` / ``Failed`` / ``Planned`` / ``Skipped``.
+    resolved : ResolvedSimInputs
+        The resolver verdict (carries ``issues`` / ``warnings``).
+    run_number : int or None
+        Allocated ``SimRun_NNN`` slot (None when skipped before allocation).
+    deck_path, csv_path, ttl_path : pathlib.Path or None
+        Assembled deck, stress-strain CSV, and bundle TTL when produced.
+    message : str
+        Human-readable summary / failure reason.
+    """
+
+    specimen_id: str
+    status: str
+    resolved: ResolvedSimInputs
+    run_number: int | None = None
+    deck_path: Path | None = None
+    csv_path: Path | None = None
+    ttl_path: Path | None = None
+    message: str = ""
+    warnings: list[str] = field(default_factory=list)
+
+
+# ----------------------------------------------------------------------
+# Deck assembly (needs ansys.dyna.core — lazy)
+# ----------------------------------------------------------------------
+
+def prepare_deck(
+    resolved: ResolvedSimInputs,
+    run_dir: Path,
+    *,
+    deck_config: "SimDeckConfig | None" = None,
+    mid: int = 1,
+    deck_filename: str | None = None,
+    mesh_filename: str = "mesh.k",
+) -> tuple[Path, Path]:
+    """
+    Strip the mesh + assemble the LS-DYNA deck into *run_dir*.
+
+    Writes a ``*MAT``-free copy of the resolved mesh k-file, reads the
+    incident-velocity IC, and assembles + exports the deck (``*INCLUDE``ing
+    the stripped mesh by basename so the run folder is portable). Requires
+    a sim-ready :class:`ResolvedSimInputs` (mesh + spec + parquet present).
+
+    Parameters
+    ----------
+    resolved : ResolvedSimInputs
+        Must carry ``mesh_kfile``, ``material_spec``, ``processed_parquet``.
+    run_dir : pathlib.Path
+        Destination folder (created if absent).
+    deck_config : SimDeckConfig, optional
+        Run-invariant deck settings; defaults to :class:`SimDeckConfig`.
+    mid : int, optional
+        Material id (must match the mesh ``*PART`` mid).
+    deck_filename : str, optional
+        Output deck filename; defaults to ``deck.k``.
+    mesh_filename : str, optional
+        Stripped-mesh filename inside *run_dir* (``*INCLUDE`` target).
+
+    Returns
+    -------
+    tuple[pathlib.Path, pathlib.Path]
+        ``(mesh_path, deck_path)``.
+
+    Raises
+    ------
+    ValueError
+        When a required resolved input is missing.
+    """
+    from .deck_builder import build_deck, export_deck
+    from .ic import read_incident_velocity
+
+    if resolved.mesh_kfile is None:
+        raise ValueError("resolved.mesh_kfile is None — nothing to assemble")
+    if resolved.material_spec is None:
+        raise ValueError("resolved.material_spec is None — no material card")
+    if resolved.processed_parquet is None:
+        raise ValueError("resolved.processed_parquet is None — no incident velocity")
+
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    mesh_path = write_material_free_mesh(
+        resolved.mesh_kfile, run_dir / mesh_filename,
+    )
+    ic = read_incident_velocity(resolved.processed_parquet)
+
+    spec = resolved.material_spec
+    if spec.mid != mid:
+        from dataclasses import replace
+        spec = replace(spec, mid=mid)
+
+    deck = build_deck(
+        mesh_filename=mesh_filename,
+        material_specs=[spec],
+        incident_velocity=ic,
+        config=deck_config,
+        title=f"DynaMat SHPB Simulation — {resolved.specimen_id}",
+    )
+    deck_path = export_deck(deck, run_dir / (deck_filename or "deck.k"))
+    return mesh_path, deck_path
+
+
+# ----------------------------------------------------------------------
+# Solve + post-process (gated — workstation-only)
+# ----------------------------------------------------------------------
+
+def solve_lsdyna(
+    deck_path: Path,
+    *,
+    exe: str,
+    ncpu: int,
+    memory_gb: int,
+) -> None:
+    """
+    Run LS-DYNA on *deck_path* (gated — needs the solver + ansys.dyna.core).
+
+    Thin wrapper over ``ansys.dyna.core.run.run_dyna`` mirroring the
+    reference notebook (``memory_unit=2`` = GB, ``stream=True``). Runs in
+    the deck's directory so solver outputs (``binout`` / ``d3plot``) land
+    beside it.
+    """
+    from ansys.dyna.core.run import run_dyna
+
+    deck_path = Path(deck_path)
+    run_dyna(
+        str(deck_path),
+        ncpu=ncpu,
+        memory=memory_gb,
+        memory_unit=2,
+        working_directory=str(deck_path.parent),
+        stream=True,
+    )
+
+
+def postprocess_run(
+    binout_path: Path,
+    *,
+    specimen_dir: Path,
+    out_csv: Path,
+) -> Path:
+    """
+    Reduce a solved ``binout`` into a stress-strain CSV (gated).
+
+    Reads the displacement / force series (:func:`...postprocess.
+    read_binout_series`, needs ``ansys.dpf.core``), reduces them with the
+    specimen geometry (:func:`...postprocess.compute_stress_strain`, pure),
+    and writes the CSV.
+
+    Raises
+    ------
+    ValueError
+        When the specimen geometry can't be read.
+    """
+    from .postprocess import compute_stress_strain, read_binout_series
+
+    height_mm, area_mm2 = specimen_geometry(specimen_dir)
+    if not height_mm or not area_mm2:
+        raise ValueError(
+            f"Specimen geometry missing (height={height_mm}, area={area_mm2}) "
+            f"for {specimen_dir}"
+        )
+
+    time, disp_z, force_z = read_binout_series(binout_path)
+    result = compute_stress_strain(
+        time, disp_z, force_z,
+        specimen_height_mm=height_mm, specimen_area_mm2=area_mm2,
+    )
+    out_csv = Path(out_csv)
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    result.to_dataframe().to_csv(out_csv, index=False)
+    return out_csv
+
+
+# ----------------------------------------------------------------------
+# Orchestration
+# ----------------------------------------------------------------------
+
+def run_specimen_simulation(
+    om: "OntologyManager",
+    specimen_id: str,
+    *,
+    deck_config: "SimDeckConfig | None" = None,
+    solve: bool = True,
+    operator_uri: str | None = None,
+    app_version: str | None = None,
+    skip_validation: bool = False,
+) -> SimRunOutcome:
+    """
+    Resolve → assemble → (solve) → post-process → write one specimen run.
+
+    Skips (without allocating a slot) when the specimen is not sim-ready.
+    When ``solve`` is False or the LS-DYNA executable is unconfigured, the
+    deck is assembled and a ``Planned`` bundle is written without solving.
+
+    Parameters
+    ----------
+    om : OntologyManager
+        Ontology access.
+    specimen_id : str
+        Specimen folder id.
+    deck_config : SimDeckConfig, optional
+        Run-invariant deck settings; defaults pull ncpu / memory from
+        :class:`~dynamat.config.Config`.
+    solve : bool, optional
+        Run LS-DYNA + post-process (default True). False assembles + writes
+        a Planned bundle only.
+    operator_uri, app_version : str, optional
+        Provenance stamps for the bundle.
+    skip_validation : bool, optional
+        Skip the bundle's SHACL validation.
+
+    Returns
+    -------
+    SimRunOutcome
+    """
+    from dynamat.config import config
+    from .deck_config import SimDeckConfig
+    from ....gui.parsers.simulation_writer import (
+        SimArtifact, SimRunRecord, next_simrun_number, simrun_local_name,
+        write_sim_run_bundle,
+    )
+
+    resolved = resolve_specimen_sim_inputs(om, specimen_id)
+    if not resolved.is_ready:
+        return SimRunOutcome(
+            specimen_id=specimen_id, status="Skipped", resolved=resolved,
+            message="; ".join(resolved.issues), warnings=list(resolved.warnings),
+        )
+
+    ncpu = config.sim_ncpu()
+    memory_gb = config.sim_memory_gb()
+    cfg = deck_config or SimDeckConfig(ncpu=ncpu, memory_gb=memory_gb)
+
+    specimen_dir = resolved.specimen_dir
+    n = next_simrun_number(specimen_dir, specimen_id)
+    run_dir = specimen_dir / simrun_local_name(specimen_id, n)
+    base = specimen_id
+
+    started = datetime.now()
+    status = "Planned"
+    csv_path: Path | None = None
+    message = ""
+    duration_s: float | None = None
+
+    try:
+        _, deck_path = prepare_deck(
+            resolved, run_dir, deck_config=cfg,
+            deck_filename=f"{base}_Sim_{n:03d}.k",
+        )
+    except Exception as exc:
+        logger.exception("Deck assembly failed for %s", specimen_id)
+        return SimRunOutcome(
+            specimen_id=specimen_id, status="Failed", resolved=resolved,
+            run_number=n, message=f"Deck assembly failed: {exc}",
+            warnings=list(resolved.warnings),
+        )
+
+    exe = config.lsdyna_exe()
+    if solve and not exe:
+        message = "LS-DYNA executable not configured (paths.json lsdyna_exe); deck assembled only"
+        logger.warning(message)
+    elif solve:
+        import time as _time
+        t0 = _time.perf_counter()
+        try:
+            solve_lsdyna(deck_path, exe=exe, ncpu=ncpu, memory_gb=memory_gb)
+            status = "Completed"
+        except Exception as exc:
+            status = "Failed"
+            message = f"LS-DYNA solve failed: {exc}"
+            logger.exception("Solve failed for %s", specimen_id)
+        duration_s = _time.perf_counter() - t0
+
+        if status == "Completed":
+            binout = next(run_dir.glob("binout*"), run_dir / "binout")
+            try:
+                csv_path = postprocess_run(
+                    binout, specimen_dir=specimen_dir,
+                    out_csv=run_dir / "processed" / f"{base}_Sim_{n:03d}_stress_strain.csv",
+                )
+            except Exception as exc:
+                status = "Failed"
+                message = f"Post-processing failed: {exc}"
+                logger.exception("Post-process failed for %s", specimen_id)
+
+    # ── Assemble + write the bundle ──────────────────────────
+    ended = datetime.now()
+    artifacts = [SimArtifact(path=deck_path, role="deck")]
+    if csv_path is not None:
+        artifacts.append(
+            SimArtifact(path=csv_path, role="stress_strain", attach_to="result")
+        )
+        for raw_name, role in (("binout", "binout"), ("d3plot", "d3plot")):
+            hit = next(run_dir.glob(f"{raw_name}*"), None)
+            if hit is not None:
+                artifacts.append(SimArtifact(path=hit, role=role))
+
+    record = SimRunRecord(
+        specimen_id=specimen_id,
+        specimen_uri=resolved.specimen_uri,
+        mesh_model_uri=resolved.mesh_model_uri,
+        jc_card_uri=resolved.jc_card_uri,
+        source_test_uri=resolved.source_test_uri,
+        status=status,
+        ncpu=ncpu, memory_gb=float(memory_gb),
+        run_duration_s=duration_s,
+        started_at=started.isoformat(),
+        ended_at=ended.isoformat(),
+        operator_uri=operator_uri,
+        created_by_uri=operator_uri,
+        created_date=ended.isoformat(),
+        app_version=app_version,
+        artifacts=artifacts,
+    )
+    write_result = write_sim_run_bundle(
+        om, record, run_number=n, skip_validation=skip_validation,
+    )
+
+    return SimRunOutcome(
+        specimen_id=specimen_id, status=status, resolved=resolved,
+        run_number=n, deck_path=deck_path, csv_path=csv_path,
+        ttl_path=write_result.ttl_path,
+        message=message or f"{status} (SimRun_{n:03d})",
+        warnings=list(resolved.warnings),
+    )
+
+
+def run_batch(
+    om: "OntologyManager",
+    specimen_ids: list[str],
+    *,
+    deck_config: "SimDeckConfig | None" = None,
+    solve: bool = True,
+    operator_uri: str | None = None,
+    app_version: str | None = None,
+    progress=None,
+) -> list[SimRunOutcome]:
+    """
+    Run :func:`run_specimen_simulation` over *specimen_ids*.
+
+    Each specimen is independent — one failure does not abort the batch.
+    *progress*, when given, is called ``progress(i, n, outcome)`` after each.
+
+    Returns
+    -------
+    list[SimRunOutcome]
+        One outcome per specimen, in input order.
+    """
+    outcomes: list[SimRunOutcome] = []
+    total = len(specimen_ids)
+    for i, sid in enumerate(specimen_ids, start=1):
+        try:
+            outcome = run_specimen_simulation(
+                om, sid, deck_config=deck_config, solve=solve,
+                operator_uri=operator_uri, app_version=app_version,
+            )
+        except Exception as exc:
+            logger.exception("Unexpected failure running %s", sid)
+            outcome = SimRunOutcome(
+                specimen_id=sid, status="Failed",
+                resolved=resolve_specimen_sim_inputs(om, sid),
+                message=f"Unexpected error: {exc}",
+            )
+        outcomes.append(outcome)
+        if progress is not None:
+            progress(i, total, outcome)
+    return outcomes

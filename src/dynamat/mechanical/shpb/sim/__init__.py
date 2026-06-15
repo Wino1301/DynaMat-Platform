@@ -33,6 +33,19 @@ from .postprocess import (
     compute_stress_strain,
     read_binout_series,
 )
+from .resolver import (
+    ResolvedSimInputs,
+    resolve_material_card_spec,
+    resolve_specimen_sim_inputs,
+)
+from .runner import (
+    SimRunOutcome,
+    run_batch,
+    run_specimen_simulation,
+    specimen_geometry,
+    strip_materials_from_kfile,
+    write_material_free_mesh,
+)
 
 __all__ = [
     "SimDeckConfig",
@@ -46,6 +59,15 @@ __all__ = [
     "SimStressStrain",
     "compute_stress_strain",
     "read_binout_series",
+    "ResolvedSimInputs",
+    "resolve_material_card_spec",
+    "resolve_specimen_sim_inputs",
+    "SimRunOutcome",
+    "run_batch",
+    "run_specimen_simulation",
+    "specimen_geometry",
+    "strip_materials_from_kfile",
+    "write_material_free_mesh",
     "build_deck",
     "export_deck",
 ]

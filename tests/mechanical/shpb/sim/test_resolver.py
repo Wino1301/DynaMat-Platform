@@ -1,0 +1,278 @@
+"""Tests for the SHPB-sim input resolver + readiness verdict.
+
+The pure helpers (QV extraction, parquet-column check, bundle selection,
+reference-strain-rate parse) are tested hermetically with synthetic
+graphs / directories. The full-resolve readiness wiring is tested against
+a tmp specimen tree with the material-card resolution monkeypatched, so
+no real calibration disk is needed. Two real-data tests exercise
+``resolve_material_card_spec`` against the shipped active cards via the
+session ``ontology_manager`` fixture and skip when those cards are absent.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.namespace import RDF, XSD
+
+from dynamat.mechanical.shpb.sim import resolver as R
+from dynamat.mechanical.shpb.sim.material_cards import MaterialCardSpec
+
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
+QUDT = Namespace("http://qudt.org/schema/qudt/")
+
+
+# ----------------------------------------------------------------------
+# Pure helpers
+# ----------------------------------------------------------------------
+
+class TestQvNumeric:
+
+    def test_extracts_through_bnode(self):
+        g = Graph()
+        subj = DYN.Mat
+        qv = BNode()
+        g.add((subj, DYN.hasDensity, qv))
+        g.add((qv, QUDT.numericValue, Literal(2.713, datatype=XSD.double)))
+        assert R._qv_numeric(g, subj, DYN.hasDensity) == pytest.approx(2.713)
+
+    def test_absent_predicate_returns_none(self):
+        g = Graph()
+        assert R._qv_numeric(g, DYN.Mat, DYN.hasDensity) is None
+
+    def test_non_numeric_returns_none(self):
+        g = Graph()
+        qv = BNode()
+        g.add((DYN.Mat, DYN.hasDensity, qv))
+        g.add((qv, QUDT.numericValue, Literal("oops")))
+        assert R._qv_numeric(g, DYN.Mat, DYN.hasDensity) is None
+
+
+class TestMissingIcColumns:
+
+    def _parquet(self, path, cols):
+        import pandas as pd
+        pd.DataFrame({c: [0.0, 1.0] for c in cols}).to_parquet(path)
+        return path
+
+    def test_both_present(self, tmp_path):
+        p = self._parquet(
+            tmp_path / "t.parquet",
+            ["time_windowed", "input_face_velocity", "other"],
+        )
+        assert R._missing_ic_columns(p) == []
+
+    def test_one_missing(self, tmp_path):
+        p = self._parquet(tmp_path / "t.parquet", ["time_windowed"])
+        assert R._missing_ic_columns(p) == ["input_face_velocity"]
+
+    def test_unreadable_returns_both(self, tmp_path):
+        p = tmp_path / "nope.parquet"
+        assert set(R._missing_ic_columns(p)) == {
+            "time_windowed", "input_face_velocity",
+        }
+
+
+class TestSelectModelBundle:
+
+    def _bundle(self, root, name):
+        d = root / name
+        d.mkdir()
+        return d
+
+    def test_picks_highest_numbered(self, tmp_path):
+        self._bundle(tmp_path, "DYNML-A356-0001_ModelGen_001")
+        b3 = self._bundle(tmp_path, "DYNML-A356-0001_ModelGen_003")
+        self._bundle(tmp_path, "DYNML-A356-0001_ModelGen_002")
+        assert R._select_model_bundle(tmp_path, None) == b3
+
+    def test_named_bundle(self, tmp_path):
+        b1 = self._bundle(tmp_path, "DYNML-A356-0001_ModelGen_001")
+        self._bundle(tmp_path, "DYNML-A356-0001_ModelGen_002")
+        got = R._select_model_bundle(tmp_path, "DYNML-A356-0001_ModelGen_001")
+        assert got == b1
+
+    def test_named_missing_returns_none(self, tmp_path):
+        self._bundle(tmp_path, "DYNML-A356-0001_ModelGen_001")
+        assert R._select_model_bundle(tmp_path, "DYNML-A356-0001_ModelGen_009") is None
+
+    def test_no_bundles_returns_none(self, tmp_path):
+        assert R._select_model_bundle(tmp_path, None) is None
+
+
+class TestReferenceStrainRate:
+
+    def _card(self, path, *, card_type=DYN.JCParameterCard, rate=3000.0):
+        g = Graph()
+        card = DYN.SomeCard
+        g.add((card, RDF.type, card_type))
+        if rate is not None:
+            qv = BNode()
+            g.add((card, DYN.hasReferenceStrainRate, qv))
+            g.add((qv, QUDT.numericValue, Literal(rate, datatype=XSD.double)))
+        g.serialize(path, format="turtle")
+        return path
+
+    def test_single_seed_card(self, tmp_path):
+        p = self._card(tmp_path / "c.ttl", rate=2000.0)
+        assert R._reference_strain_rate(p) == pytest.approx(2000.0)
+
+    def test_ensemble_card(self, tmp_path):
+        p = self._card(
+            tmp_path / "c.ttl", card_type=DYN.EnsembleParameterCard, rate=5000.0,
+        )
+        assert R._reference_strain_rate(p) == pytest.approx(5000.0)
+
+    def test_absent_rate_returns_none(self, tmp_path):
+        p = self._card(tmp_path / "c.ttl", rate=None)
+        assert R._reference_strain_rate(p) is None
+
+
+# ----------------------------------------------------------------------
+# Full-resolve readiness wiring (material-card resolution stubbed)
+# ----------------------------------------------------------------------
+
+_DUMMY_SPEC = MaterialCardSpec(
+    mid=1, name="dummy", density_kg_m3=2700.0, youngs_modulus_mpa=68900.0,
+    poisson_ratio=0.3, jc_a_mpa=250.0, jc_b_mpa=380.0, jc_n=0.15, jc_c=0.02,
+)
+
+
+def _make_specimen_tree(
+    root: Path, specimen_id: str, *,
+    material="dyn:A356", with_sets=True, with_bundle=True,
+    with_parquet=True, with_npz=False,
+) -> Path:
+    """Build a minimal on-disk specimen folder for readiness tests."""
+    import pandas as pd
+
+    sdir = root / specimen_id
+    sdir.mkdir(parents=True)
+    (sdir / f"{specimen_id}_specimen.ttl").write_text(
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        f"dyn:{specimen_id.replace('-', '_')} dyn:hasMaterial {material} .\n",
+        encoding="utf-8",
+    )
+    if with_bundle:
+        bundle = sdir / f"{specimen_id}_ModelGen_001"
+        bundle.mkdir()
+        kf = bundle / f"{specimen_id}_Model_001.k"
+        body = "*KEYWORD\n*MAT_ELASTIC\n"
+        if with_sets:
+            body += "*SET_SEGMENT\n*SET_NODE_LIST\n"
+        kf.write_text(body + "*END\n", encoding="utf-8")
+        if with_npz:
+            (bundle / f"{specimen_id}_Model_001.npz").write_bytes(b"\x00")
+    if with_parquet:
+        proc = sdir / "processed"
+        proc.mkdir()
+        pd.DataFrame(
+            {"time_windowed": [0.0, 1.0], "input_face_velocity": [0.0, 10.0]}
+        ).to_parquet(proc / f"{specimen_id}_SHPBTest_processed.parquet")
+    return sdir
+
+
+@pytest.fixture
+def patched_resolver(monkeypatch, tmp_path):
+    """Point ``resolve_specimen_dir`` at tmp + stub the material card."""
+    from dynamat import config as config_mod
+
+    root = tmp_path / "specimens"
+    root.mkdir()
+
+    def fake_resolve(specimen_id):
+        return root / specimen_id
+
+    monkeypatch.setattr(config_mod.config, "resolve_specimen_dir", fake_resolve)
+    monkeypatch.setattr(
+        R, "resolve_material_card_spec",
+        lambda om, uri, **kw: _DUMMY_SPEC,
+    )
+    return root
+
+
+class TestResolveSpecimenSimInputs:
+
+    def test_ready_when_complete(self, patched_resolver, ontology_manager):
+        _make_specimen_tree(patched_resolver, "DYNML-A356-0001")
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0001")
+        assert out.is_ready, out.issues
+        assert out.material_uri.endswith("#A356")
+        assert out.mesh_has_boundary_sets is True
+        assert out.material_spec is _DUMMY_SPEC
+        assert out.processed_parquet is not None
+
+    def test_missing_specimen_folder(self, patched_resolver, ontology_manager):
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-NOPE-9999")
+        assert not out.is_ready
+        assert any("folder not found" in i for i in out.issues)
+
+    def test_mesh_without_sets_blocks(self, patched_resolver, ontology_manager):
+        _make_specimen_tree(
+            patched_resolver, "DYNML-A356-0002", with_sets=False, with_npz=True,
+        )
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0002")
+        assert not out.is_ready
+        assert out.mesh_has_boundary_sets is False
+        assert any("boundary sets" in i for i in out.issues)
+        # npz present -> the issue advertises re-exportability.
+        assert any("re-exportable" in i for i in out.issues)
+
+    def test_missing_bundle_blocks(self, patched_resolver, ontology_manager):
+        _make_specimen_tree(
+            patched_resolver, "DYNML-A356-0003", with_bundle=False,
+        )
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0003")
+        assert any("mesh bundle" in i for i in out.issues)
+
+    def test_missing_parquet_blocks(self, patched_resolver, ontology_manager):
+        _make_specimen_tree(
+            patched_resolver, "DYNML-A356-0004", with_parquet=False,
+        )
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0004")
+        assert any("parquet" in i.lower() for i in out.issues)
+
+    def test_no_material_triple_blocks(
+        self, patched_resolver, ontology_manager,
+    ):
+        sdir = patched_resolver / "DYNML-A356-0005"
+        sdir.mkdir(parents=True)
+        (sdir / "DYNML-A356-0005_specimen.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "dyn:DYNML_A356_0005 dyn:hasOriginalLength 10.0 .\n",
+            encoding="utf-8",
+        )
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0005")
+        assert any("hasMaterial" in i for i in out.issues)
+
+
+# ----------------------------------------------------------------------
+# Real-data material-card resolution
+# ----------------------------------------------------------------------
+
+class TestResolveMaterialCardSpecRealData:
+
+    @pytest.mark.parametrize(
+        "material_uri, expect_ref_rate",
+        [("dyn:A356", True), ("dyn:SS316", True)],
+    )
+    def test_active_card_builds_spec(
+        self, ontology_manager, material_uri, expect_ref_rate,
+    ):
+        warnings: list[str] = []
+        spec = R.resolve_material_card_spec(
+            ontology_manager, material_uri, warnings=warnings,
+        )
+        if spec is None:
+            pytest.skip(f"No active calibration card on disk for {material_uri}")
+        assert spec.jc_a_mpa > 0
+        assert spec.density_kg_m3 > 1000.0      # kg/m^3, not g/cm^3
+        assert spec.youngs_modulus_mpa > 1000.0  # MPa
+        assert 0.0 < spec.poisson_ratio < 0.5
+        if expect_ref_rate:
+            assert spec.reference_strain_rate > 1.0
+
+    def test_unknown_material_returns_none(self, ontology_manager):
+        spec = R.resolve_material_card_spec(ontology_manager, "dyn:NoSuchMaterial999")
+        assert spec is None
