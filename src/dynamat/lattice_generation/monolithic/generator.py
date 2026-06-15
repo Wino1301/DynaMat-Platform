@@ -269,6 +269,14 @@ class MonolithicGenerator:
 
         # Override phase_names for monolithic — only phase 1 has material.
         phase_names = (self.config.material_name, "")
+        # Pass the real (ro, e, pr) placeholder when the caller resolved it
+        # from the specimen's material; else the exporter uses its generic
+        # default. Monolithic grids emit a single phase, so one tuple suffices.
+        materials = (
+            [self.config.material_properties]
+            if self.config.material_properties is not None
+            else None
+        )
 
         for fmt in cfg.formats:
             if fmt == "kfile":
@@ -278,6 +286,7 @@ class MonolithicGenerator:
                     voxels,
                     output_dir / f"{base}.k",
                     phase_names=phase_names,
+                    materials=materials,
                 )
                 paths["kfile"] = [p]
                 self._last_export_stats["kfile"] = [stats]

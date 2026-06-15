@@ -132,6 +132,47 @@ _MONOLITHIC_MFG_CLASS_URI = "https://dynamat.utep.edu/ontology#MonolithicManufac
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 _DYN = lambda local: URIRef(_DYN_NS + local)
 
+#: qudt:numericValue, for reading scalars out of QuantityValue BNodes.
+_QUDT_NUMERIC = URIRef("http://qudt.org/schema/qudt/numericValue")
+#: g/cm^3 -> tonne/mm^3 (k-file mm-tonne-s-MPa density unit).
+_GCC_TO_TONNE_MM3 = 1.0e-9
+#: Poisson fallback — no material individual carries dyn:hasPoissonRatio yet.
+_MONO_DEFAULT_POISSON = 0.3
+
+
+def _material_kfile_props(
+    graph: Graph, material_uri: str,
+) -> tuple[float, float, float] | None:
+    """Return ``(ro, e, pr)`` k-file placeholder props for a material.
+
+    Reads ``dyn:hasDensity`` (g/cm^3) + ``dyn:hasElasticModulus`` (MPa) +
+    ``dyn:hasPoissonRatio`` (dimensionless) QuantityValue BNodes from the
+    ontology graph and converts to the k-file's mm-tonne-s-MPa units
+    (density tonne/mm^3, modulus MPa, Poisson dimensionless). Poisson
+    defaults to :data:`_MONO_DEFAULT_POISSON` when unset. Returns ``None``
+    when density or modulus is absent, so the exporter keeps its generic
+    placeholder rather than writing a half-populated card.
+    """
+    ref = URIRef(material_uri)
+
+    def _qv(pred_local: str) -> float | None:
+        for qv in graph.objects(ref, _DYN(pred_local)):
+            for val in graph.objects(qv, _QUDT_NUMERIC):
+                try:
+                    return float(val.toPython())
+                except (TypeError, ValueError, AttributeError):
+                    return None
+        return None
+
+    density_gcc = _qv("hasDensity")
+    modulus_mpa = _qv("hasElasticModulus")
+    if density_gcc is None or modulus_mpa is None:
+        return None
+    poisson = _qv("hasPoissonRatio")
+    if poisson is None:
+        poisson = _MONO_DEFAULT_POISSON
+    return (density_gcc * _GCC_TO_TONNE_MM3, modulus_mpa, poisson)
+
 
 # ---------------------------------------------------------------------------
 # Chain-walk helper
@@ -1365,6 +1406,12 @@ class _FEASubForm(QWidget):
         kwargs: dict[str, Any] = {}
         if mat_uri:
             kwargs["material_name"] = NamespaceManager.extract_local_name(mat_uri)
+            # Resolve the real elastic props for the placeholder *MAT_ELASTIC
+            # so the standalone mesh is faithful; the SHPB deck still replaces
+            # this card with the calibrated material at run time.
+            props = _material_kfile_props(self.ontology_manager.graph, mat_uri)
+            if props is not None:
+                kwargs["material_properties"] = props
         voxel = self._qv_value(form_data, "hasVoxelSize")
         if voxel is not None:
             kwargs["voxel_size_mm"] = voxel

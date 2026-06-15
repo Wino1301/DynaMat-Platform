@@ -282,3 +282,37 @@ class TestForceModelNumberOverwrite:
         assert not (specimen_folder / f"{specimen_id}_ModelGen_003").exists()
         # Bundle paths reported include the moved npz at the new slot.
         assert artifacts["npz"].parent == pre_existing
+
+
+# ---------------------------------------------------------------------------
+# _material_kfile_props — placeholder *MAT_ELASTIC props for monolithic export
+# ---------------------------------------------------------------------------
+
+
+class TestMaterialKfileProps:
+    """The (ro, e, pr) k-file placeholder resolved from a material individual."""
+
+    def test_resolves_real_material(self, ontology_manager):
+        from dynamat.gui.widgets.lattice.specimen_fea_model_widget import (
+            _material_kfile_props,
+        )
+
+        props = _material_kfile_props(
+            ontology_manager.graph, "https://dynamat.utep.edu/ontology#A356",
+        )
+        if props is None:
+            pytest.skip("A356 material individual not loaded")
+        ro, e, pr = props
+        assert ro == pytest.approx(2.713e-9, rel=1e-3)  # g/cm^3 -> tonne/mm^3
+        assert e == pytest.approx(68948.0, rel=1e-3)     # MPa, unchanged
+        assert pr == pytest.approx(0.3)                   # default (none stored)
+
+    def test_missing_material_returns_none(self, ontology_manager):
+        from dynamat.gui.widgets.lattice.specimen_fea_model_widget import (
+            _material_kfile_props,
+        )
+
+        assert _material_kfile_props(
+            ontology_manager.graph,
+            "https://dynamat.utep.edu/ontology#NoSuchMaterial999",
+        ) is None

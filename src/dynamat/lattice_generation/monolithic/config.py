@@ -88,6 +88,13 @@ class MonolithicConfig:
     material_name : str
         Human-readable label for the single material phase. Used in
         k-file comments and mesh-file suffixes.
+    material_properties : tuple[float, float, float] or None
+        Optional ``(ro, e, pr)`` for the placeholder ``*MAT_ELASTIC``
+        card, in the k-file's mm-tonne-s-MPa units (density tonne/mm^3,
+        modulus MPa, Poisson dimensionless). ``None`` (default) leaves the
+        exporter's generic placeholder. The SHPB deck assembler replaces
+        this card with the calibrated material at run time regardless;
+        setting it only makes the *standalone* mesh physically faithful.
     seed : int
         Orchestrator-level seed for any stochastic stage (currently
         only the porosity injector reads it via
@@ -122,6 +129,7 @@ class MonolithicConfig:
     specimen_shape: str = "block"
     cylinder_radius_mm: float = 3.0
     material_name: str = "Phase1"
+    material_properties: tuple[float, float, float] | None = None
     seed: int = 42
     max_workers: int = 1
 
