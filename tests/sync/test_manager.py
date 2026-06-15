@@ -15,6 +15,10 @@ Covers
 - ``commit`` (including the empty "nothing to commit" save)
 - ``push`` / ``sync_out`` round-trip between two clones
 - the conflict path leaves the working tree clean (rebase aborted)
+- ``reconcile`` clean rebase (integrate + republish), overlapping-edit
+  abort, and offline fail-soft
+- ``_is_divergence`` fork-vs-offline classification, incl. the
+  regression that a repo path containing "divergence" is not misread
 - ``_specimen_id_from_path`` filename-convention parsing
 """
 
@@ -295,6 +299,99 @@ class TestPushRoundTrip:
         # rebase was aborted: tree clean, Alice's commit intact
         assert _git(alice, "status", "--porcelain").strip() == ""
         assert (alice / "shared.txt").read_text() == "alice\n"
+
+
+# -- divergence detection (pure, no git) ------------------------------
+
+
+class TestDivergenceDetection:
+    """``_is_divergence`` classifies fork-vs-offline from git stderr."""
+
+    def test_real_ff_only_divergence_message(self):
+        # The actual `git pull --ff-only` failure on a forked branch.
+        stderr = (
+            "From https://hub/data\n"
+            " * branch main -> FETCH_HEAD\n"
+            "hint: Diverging branches can't be fast-forwarded, you need to either:\n"
+            "fatal: Not possible to fast-forward, aborting."
+        )
+        assert SyncManager._is_divergence(stderr) is True
+
+    def test_offline_message_is_not_divergence(self):
+        stderr = "fatal: unable to access 'https://hub/data': Could not resolve host"
+        assert SyncManager._is_divergence(stderr) is False
+
+    def test_not_fooled_by_path_containing_divergence(self):
+        # Regression: a path with "divergence" in it leaking into git's
+        # "From <path>" line must NOT read as a fork.  The old bare-token
+        # "diverge" check matched the pytest tmpdir name, masking that in
+        # production (path "D:\\dynamat-data") every fork looked offline.
+        stderr = (
+            "From C:/tmp/test_divergence_flags_conflict0/hub\n"
+            "fatal: could not read from remote repository."
+        )
+        assert SyncManager._is_divergence(stderr) is False
+
+
+# -- reconcile --------------------------------------------------------
+
+
+class TestReconcile:
+    def test_clean_rebase_integrates_and_publishes(self, clone_factory):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        bob = clone_factory("bob", "Bob", "bob@example.com")
+
+        # Bob adds a specimen and pushes.
+        _specimen(bob, "DYNML-TEST-0010")
+        _git(bob, "add", "-A")
+        _git(bob, "commit", "-m", "bob specimen")
+        _git(bob, "push", "origin", "main")
+
+        # Alice commits a DIFFERENT specimen => non-overlapping divergence.
+        _specimen(alice, "DYNML-TEST-0011")
+        _git(alice, "add", "-A")
+        _git(alice, "commit", "-m", "alice specimen")
+
+        report = SyncManager(alice).reconcile()
+        assert report.ok is True
+        assert report.pushed is True
+        # Bob's specimen integrated locally; Alice's preserved.
+        assert (alice / "specimens" / "DYNML-TEST-0010"
+                / "DYNML-TEST-0010_specimen.ttl").exists()
+        assert (alice / "specimens" / "DYNML-TEST-0011"
+                / "DYNML-TEST-0011_specimen.ttl").exists()
+        assert "DYNML-TEST-0010" in report.new_specimens
+
+    def test_overlapping_conflict_aborts_clean(self, clone_factory):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        bob = clone_factory("bob", "Bob", "bob@example.com")
+
+        _write(bob, "shared.txt", "bob\n")
+        _git(bob, "add", "-A")
+        _git(bob, "commit", "-m", "bob edit")
+        _git(bob, "push", "origin", "main")
+
+        _write(alice, "shared.txt", "alice\n")
+        _git(alice, "add", "-A")
+        _git(alice, "commit", "-m", "alice edit")
+
+        report = SyncManager(alice).reconcile()
+        assert report.ok is False
+        assert report.conflict is True
+        # Aborted cleanly: tree clean, Alice's commit intact.
+        assert _git(alice, "status", "--porcelain").strip() == ""
+        assert (alice / "shared.txt").read_text() == "alice\n"
+
+    def test_offline_reconcile_is_fail_soft(self, clone_factory, tmp_path):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        _specimen(alice, "DYNML-TEST-0012")
+        _git(alice, "add", "-A")
+        _git(alice, "commit", "-m", "local only")
+        _git(alice, "remote", "set-url", "origin", str(tmp_path / "nope.git"))
+
+        report = SyncManager(alice).reconcile()
+        assert report.ok is False
+        assert report.conflict is False
 
 
 # -- path parsing -----------------------------------------------------

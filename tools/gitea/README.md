@@ -120,8 +120,11 @@ succeeds but the branch is still ahead — i.e. an earlier push failed against
 an unreachable hub — it retries that push immediately; (2) **on save**, the
 catalog editor and specimen forms push the touched bundle right after writing
 it; (3) **on exit**, a final flush commits touched bundles and pushes.
-Divergence is never auto-merged — it surfaces as a conflict for human
-reconciliation. See `src/dynamat/sync/README.md`.
+When local and hub history have **diverged** (both sides committed), launch
+auto-reconciles by *rebasing* local commits onto the hub and republishing —
+so a fork doesn't stall pushes. Divergence is never auto-*merged*: only an
+overlapping edit (same file both sides) aborts and surfaces as a conflict for
+human reconciliation. See `src/dynamat/sync/README.md`.
 
 > **Sync times out over VPN?** If launch/exit sync hangs and the hub indicator
 > sticks despite the hub being reachable (it pings, the web UI loads), this is a
@@ -133,7 +136,9 @@ reconciliation. See `src/dynamat/sync/README.md`.
 
 - **Automated init** — `dynamat --init-data-repo` (template drop + `git init` +
   first push). Seed manually via `PERSONAL-MACHINE-PUSH.md` for now.
-- **ID reconcile / 3-role PROV** — the suggest/confirm/reconcile ID flow and
-  provenance roles build on `SyncManager` but are not implemented yet.
+- **ID reconcile / 3-role PROV** — the suggest/confirm/reconcile *specimen-ID*
+  flow and provenance roles build on `SyncManager` but are not implemented yet.
+  (Distinct from *git-history* divergence reconcile, which `reconcile()` now
+  handles automatically — see "In-app sync" above.)
 - **Headless SHPB reprocessor** — `dynamat --reprocess <specimen>` and a
   public `PulseAligner.apply_shifts(...)`. Pending enabler.

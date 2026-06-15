@@ -18,7 +18,7 @@ report = mgr.sync_out("save: DYNML-...") # commit touched bundles, pull --rebase
 
 | Symbol | Purpose |
 |--------|---------|
-| `SyncManager` | git-orchestration core (pull / commit / push / sync_out / status) |
+| `SyncManager` | git-orchestration core (pull / commit / push / reconcile / sync_out / status) |
 | `SyncStatus` | local snapshot: git+lfs present, is-repo, has-remote, branch, ahead/behind |
 | `SyncReport` | result of an action: `ok`, `message`, `new_specimens`, `contributors`, `committed`, `pushed`, `conflict`, `detail` |
 
@@ -31,10 +31,16 @@ report = mgr.sync_out("save: DYNML-...") # commit touched bundles, pull --rebase
   `git` binary, an unreachable hub, or a rejected fast-forward becomes
   `ok=False` (never an exception). An offline hub must not interrupt lab
   work — "changes are saved locally" is a normal outcome.
-- **Divergence is not auto-merged.** A non-fast-forward pull or a
-  conflicting rebase returns `conflict=True` with the working tree left
-  clean (any partial rebase is aborted). Reconciliation is the
-  human-judged path (downstream, not in this module).
+- **Divergence is reconciled by rebase, never by merge.** A diverged
+  `pull --ff-only` returns `conflict=True`; `reconcile()` then replays the
+  local commits onto the hub tip (`pull --rebase`) and republishes them.
+  Clean, non-overlapping divergence — the common multi-user case — is
+  resolved with no human involvement, so a fork does not stall everyone's
+  pushes. Only an **overlapping edit** (the same file changed both sides)
+  aborts the rebase (working tree left clean) and returns `conflict=True`
+  for the human-judged path. Detection of the fork keys on git's
+  divergence *message* (`"not possible to fast-forward"`), never a loose
+  token that a repo path could accidentally contain.
 - **Credential/TLS-agnostic.** The self-signed hub cert and the push
   token live in the machine's ambient git config (set up once per
   `tools/gitea/PERSONAL-MACHINE-PUSH.md`); this module shells out to
@@ -57,11 +63,13 @@ report = mgr.sync_out("save: DYNML-...") # commit touched bundles, pull --rebase
   status indicator + threaded runners) and `MainWindow`. Gated by
   `Config.SYNC_ENABLED` / `DYNAMAT_NO_SYNC` / `--no-sync`. Three push
   triggers, so a commit never sits stranded waiting for a clean exit:
-  - **pull-on-launch**, in the background; and if the pull succeeds but
-    the branch is still `ahead > 0` (an earlier push that failed soft
-    against an unreachable hub), `MainWindow._on_launch_synced` retries
-    `push()` immediately — the catch-all for stranded commits regardless
-    of origin (in-app save, exit sync, or a manual `git commit`).
+  - **pull-on-launch**, in the background. If the pull succeeds but the
+    branch is still `ahead > 0` (an earlier push that failed soft against
+    an unreachable hub), `MainWindow._on_launch_synced` retries `push()`
+    immediately — the catch-all for stranded commits regardless of origin
+    (in-app save, exit sync, or a manual `git commit`). If instead the
+    pull comes back `conflict=True` (the hub moved and so did we), it
+    calls `reconcile()` to rebase-and-republish automatically.
   - **push-on-save**, via `MainWindow.push_data_change(message, paths)` —
     forms call it right after a successful save/delete so the change goes
     up without waiting for exit. Paths outside the synced tree (restricted

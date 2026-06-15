@@ -778,7 +778,9 @@ class MainWindow(QMainWindow):
         self.sync_indicator.set_report(report)
         if report.ok and report.new_specimen_count:
             self.status_message.emit(report.message)
-        if report.ok and self.sync_manager is not None:
+        if self.sync_manager is None:
+            return
+        if report.ok:
             status = self.sync_manager.status()
             if status.ready and status.ahead > 0:
                 logger.info("Launch: %d local commit(s) ahead; pushing.", status.ahead)
@@ -786,6 +788,18 @@ class MainWindow(QMainWindow):
                 start_background_sync(
                     self, self.sync_manager.push, self._on_launch_push_retry
                 )
+        elif report.conflict:
+            # Diverged from the hub (both sides committed).  Auto-reconcile
+            # by rebasing local commits onto the hub: integrates the
+            # incoming work AND republishes ours, so a fork does not stall
+            # everyone's pushes.  A genuine overlapping-edit conflict
+            # aborts cleanly and comes back as conflict=True (the red
+            # "reconcile needed" indicator) for the human-judged path.
+            logger.info("Launch: diverged from hub; reconciling via rebase.")
+            self.sync_indicator.set_syncing()
+            start_background_sync(
+                self, self.sync_manager.reconcile, self._on_reconciled
+            )
 
     def _on_launch_push_retry(self, report) -> None:
         """Render the result of the stranded-commit push retried at launch."""
@@ -793,6 +807,15 @@ class MainWindow(QMainWindow):
         if not report.ok:
             logger.warning("Launch push of stranded commits did not complete: %s",
                            report.message)
+
+    def _on_reconciled(self, report) -> None:
+        """Render the result of an auto-reconcile (rebase) run at launch."""
+        self.sync_indicator.set_report(report)
+        if report.new_specimen_count:
+            self.status_message.emit(report.message)
+        if not report.ok:
+            level = logger.warning if report.conflict else logger.info
+            level("Launch reconcile did not fully complete: %s", report.message)
 
     def push_data_change(
         self, message: str, paths: list[Path | str] | None = None

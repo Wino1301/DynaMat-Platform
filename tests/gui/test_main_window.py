@@ -470,6 +470,7 @@ class _FakeSyncManager:
         self.repo_dir = repo_dir
         self.pull_called = False
         self.push_called = False
+        self.reconcile_called = False
         self.sync_out_called = False
         self.sync_out_message: str | None = None
         self.sync_out_paths = None
@@ -489,6 +490,10 @@ class _FakeSyncManager:
 
     def push(self) -> SyncReport:
         self.push_called = True
+        return self._report
+
+    def reconcile(self) -> SyncReport:
+        self.reconcile_called = True
         return self._report
 
     def sync_out(self, message: str, paths=None) -> SyncReport:
@@ -603,18 +608,18 @@ class TestSyncWiring:
         qtbot.wait(100)
         assert fake.push_called is False
 
-    def test_launch_skips_push_on_diverged_pull(
+    def test_launch_reconciles_on_diverged_pull(
         self, qtbot, patch_activity_widgets, ontology_manager
     ):
-        # A diverged (conflict) pull must NOT trigger a push — that is the
-        # reconciliation path, and a push would also fail.
+        # A diverged (conflict) pull auto-reconciles via rebase, not a
+        # plain push (which would also fail on a fork).
         report = SyncReport(action="pull", ok=False, conflict=True,
                             message="Local and hub history diverged.")
         fake = _FakeSyncManager(report=report, status=_READY_AHEAD)
         w = MainWindow(ontology_manager, sync_manager=fake)
         qtbot.addWidget(w)
         qtbot.waitUntil(lambda: fake.pull_called, timeout=3000)
-        qtbot.wait(100)
+        qtbot.waitUntil(lambda: fake.reconcile_called, timeout=3000)
         assert fake.push_called is False
 
     def test_push_data_change_stages_only_in_repo_paths(

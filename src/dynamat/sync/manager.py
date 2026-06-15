@@ -327,6 +327,34 @@ class SyncManager:
 
     # -- pull ----------------------------------------------------------
 
+    @staticmethod
+    def _is_divergence(stderr: str) -> bool:
+        """
+        Whether a failed ``pull --ff-only`` stderr means diverged history.
+
+        Matches on git's divergence *messages*, not loose tokens: a
+        ``git pull --ff-only`` that cannot fast-forward emits
+        ``"fatal: Not possible to fast-forward, aborting."`` (always) and,
+        unless ``advice.diverging`` is off, the
+        ``"Diverging branches can't be fast-forwarded"`` hint.
+
+        The phrases are deliberately specific.  An earlier check keyed on
+        the bare token ``"diverge"`` matched neither real message (git
+        says "Diverging" / "fast-forward", not "diverge") yet silently
+        passed its test because the pytest temp path
+        (``…/test_divergence_…/``) contained "divergence" and leaked into
+        git's ``From <path>`` line — so in production every divergence was
+        misclassified as an offline hub.  Anchoring on
+        ``"not possible to fast-forward"`` (a phrase that cannot appear in
+        a filesystem path) fixes that.
+        """
+        err = stderr.lower()
+        return (
+            "non-fast-forward" in err
+            or "not possible to fast-forward" in err
+            or "diverging branches" in err
+        )
+
     def pull(self) -> SyncReport:
         """
         Fast-forward the local tree from the hub and report what arrived.
@@ -348,8 +376,7 @@ class SyncManager:
         pull_res = self._run("pull", "--ff-only", self.remote, self.branch,
                              timeout=self.network_timeout)
         if not pull_res.ok:
-            conflict = "non-fast-forward" in pull_res.stderr.lower() or \
-                       "diverge" in pull_res.stderr.lower()
+            conflict = self._is_divergence(pull_res.stderr)
             msg = ("Local and hub history diverged — reconciliation needed."
                    if conflict else "Could not reach the data hub; working offline.")
             return SyncReport(
@@ -508,6 +535,72 @@ class SyncManager:
                 detail=push.stderr.strip()[:500],
             )
         return SyncReport(action="push", ok=True, pushed=True, message="Synced to hub.")
+
+    def reconcile(self) -> SyncReport:
+        """
+        Reconcile a diverged branch: rebase local commits onto the hub,
+        then publish them.
+
+        The recovery path for the divergence :meth:`pull` reports when
+        both sides committed (local is ``ahead`` *and* ``behind``).  Runs
+        ``git pull --rebase`` to replay the local commits on top of the
+        hub tip — integrating remote work while keeping local commits as
+        a linear history — then ``git push`` to republish them.
+
+        Divergence with **overlapping edits** (the same file changed on
+        both sides) is *not* auto-merged: the rebase is aborted (working
+        tree left clean) and the call returns ``conflict=True`` for the
+        human-judged path.  The common case — different users touching
+        different bundles — rebases cleanly with no human involvement,
+        which is what keeps a fork from stalling everyone's pushes.
+
+        Returns
+        -------
+        SyncReport
+            ``action="reconcile"``.  On a clean rebase, ``new_specimens``
+            / ``contributors`` describe what arrived and ``pushed``
+            reflects whether the republish reached the hub; ``ok`` is
+            ``True`` only when both the rebase and the push succeeded.
+            A rebase conflict yields ``ok=False, conflict=True``; an
+            unreachable hub yields ``ok=False, conflict=False`` (the
+            integrated work is retried by the launch push-if-ahead).
+        """
+        before = self._head()
+        rebase = self._run("pull", "--rebase", self.remote, self.branch,
+                           timeout=self.network_timeout)
+        if not rebase.ok:
+            if "conflict" in rebase.stderr.lower():
+                self._run("rebase", "--abort")
+                return SyncReport(
+                    action="reconcile", ok=False, conflict=True,
+                    message="Hub and local edits overlap — reconciliation needed.",
+                    detail=rebase.stderr.strip()[:500],
+                )
+            return SyncReport(
+                action="reconcile", ok=False,
+                message="Could not reach the data hub; changes are saved locally.",
+                detail=rebase.stderr.strip()[:500],
+            )
+
+        after = self._head()
+        new_specimens: tuple[str, ...] = ()
+        contributors: tuple[tuple[str, int], ...] = ()
+        if before and after and before != after:
+            new_specimens, contributors = self._summarize_range(before, after)
+
+        push = self._run("push", self.remote, self.branch, timeout=self.network_timeout)
+        if not push.ok:
+            return SyncReport(
+                action="reconcile", ok=False, new_specimens=new_specimens,
+                contributors=contributors,
+                message="Reconciled with the hub; will publish your changes when it is reachable.",
+                detail=push.stderr.strip()[:500],
+            )
+        return SyncReport(
+            action="reconcile", ok=True, pushed=True,
+            new_specimens=new_specimens, contributors=contributors,
+            message="Reconciled with the hub.",
+        )
 
     def sync_out(
         self, message: str, paths: list[Path | str] | None = None
