@@ -87,6 +87,7 @@ from ....ontology.core.namespace_manager import NamespaceManager
 from ....ontology.query import InstanceQueryBuilder
 from ...builders import OntologyFormBuilder
 from ...parsers import GeometryDesignWriter
+from ...sync_ui import push_saved_paths
 from ..base.entity_selector import EntitySelectorConfig, EntitySelectorDialog
 
 logger = logging.getLogger(__name__)
@@ -812,6 +813,11 @@ class LatticeDesignFormWidget(QWidget):
                 self._save_lattice(sub, name, output_dir, metadata)
             else:
                 self._save_monolithic(sub, name, output_dir, metadata)
+
+            # Push the written design to the hub immediately (fail-soft,
+            # background). push_saved_paths drops it when it routed to the
+            # restricted design tree, which is never synced.
+            push_saved_paths(self.main_window, f"design: save {name}", [target_path])
 
         except Exception as exc:
             self.logger.error("Save failed: %s", exc, exc_info=True)

@@ -70,7 +70,7 @@ from ....ontology.query import InstanceQueryBuilder, specimens_root_for_material
 from ...builders import LayoutStyle, OntologyFormBuilder
 from ...core.form_validator import ValidationResult
 from ...parsers import InstanceWriter
-from ...sync_ui import start_background_sync
+from ...sync_ui import push_saved_paths, start_background_sync
 from ...widgets.base.entity_selector import (
     EntitySelectorConfig,
     EntitySelectorDialog,
@@ -943,9 +943,18 @@ class SpecimenFormWidget(QWidget):
 
             # Opportunistic hub claim: for a NEW specimen, try to claim its
             # ID at the hub (push its folder). The badge on the ID field
-            # reflects confirmed / provisional / contested.
+            # reflects confirmed / provisional / contested.  For an EDIT of
+            # an existing specimen there is no ID to claim, but the bundle
+            # still changed — push it now so the edit reaches the hub
+            # without waiting for app exit (same fail-soft background path).
             if was_new:
                 self._attempt_id_claim(specimen_id, Path(saved_path).parent)
+            else:
+                push_saved_paths(
+                    self.main_window,
+                    f"specimen: update {specimen_id}",
+                    [Path(saved_path).parent],
+                )
 
             # InstanceWriter.write_instance bumps om.disk_reload_count
             # on save, so the next call to om.get_instance_index(...)

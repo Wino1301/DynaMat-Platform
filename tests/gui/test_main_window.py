@@ -651,3 +651,37 @@ class TestSyncWiring:
         w.push_data_change("catalog: created Material AL", [outside])
         qtbot.wait(100)
         assert fake.sync_out_called is False
+
+
+class TestPushSavedPaths:
+    """The shared save-time push forwarder (Qt-free, no MainWindow)."""
+
+    def test_forwards_to_push_data_change(self):
+        from dynamat.gui.sync_ui import push_saved_paths
+        calls = []
+
+        class _W:
+            def push_data_change(self, message, paths):
+                calls.append((message, paths))
+
+        push_saved_paths(_W(), "specimen: update X", ["/data/specimens/X"])
+        assert calls == [("specimen: update X", ["/data/specimens/X"])]
+
+    def test_noop_when_no_window(self):
+        from dynamat.gui.sync_ui import push_saved_paths
+        push_saved_paths(None, "msg", ["/p"])  # must not raise
+
+    def test_noop_when_window_lacks_helper(self):
+        from dynamat.gui.sync_ui import push_saved_paths
+        push_saved_paths(object(), "msg", ["/p"])  # no push_data_change attr
+
+    def test_noop_on_empty_paths(self):
+        from dynamat.gui.sync_ui import push_saved_paths
+        calls = []
+
+        class _W:
+            def push_data_change(self, message, paths):
+                calls.append(1)
+
+        push_saved_paths(_W(), "msg", [])
+        assert calls == []

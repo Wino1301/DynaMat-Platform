@@ -88,6 +88,7 @@ from rdflib import Literal, URIRef
 from rdflib.namespace import RDFS
 
 from ...parsers import rdf_core
+from ...sync_ui import push_saved_paths
 
 from ....config import config
 from ....ontology import OntologyManager
@@ -1504,13 +1505,14 @@ class IndividualManagerWidget(QWidget):
         actual commit + push runs in the background, fail-soft; this only
         builds the commit message and delegates.
         """
-        push = getattr(self.main_window, "push_data_change", None)
-        if push is None or not paths:
+        if not paths:
             return
         local = self.ontology_manager.namespace_manager.extract_local_name(
             str(individual_uri)
         )
-        push(f"catalog: {mode_text} {class_name} {local}", paths)
+        push_saved_paths(
+            self.main_window, f"catalog: {mode_text} {class_name} {local}", paths
+        )
 
     def delete_individual(self):
         """Delete current individual"""

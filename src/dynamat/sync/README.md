@@ -70,11 +70,19 @@ report = mgr.sync_out("save: DYNML-...") # commit touched bundles, pull --rebase
     (in-app save, exit sync, or a manual `git commit`). If instead the
     pull comes back `conflict=True` (the hub moved and so did we), it
     calls `reconcile()` to rebase-and-republish automatically.
-  - **push-on-save**, via `MainWindow.push_data_change(message, paths)` —
-    forms call it right after a successful save/delete so the change goes
-    up without waiting for exit. Paths outside the synced tree (restricted
-    individuals) are dropped. Wired today in the catalog editor
-    (`individual_manager`) and the specimen ID-claim flow.
+  - **push-on-save**, via `MainWindow.push_data_change(message, paths)`,
+    reached through the shared `sync_ui.push_saved_paths(window, msg,
+    paths)` forwarder. Forms call it right after a successful save/delete
+    so the change goes up without waiting for exit; paths outside the
+    synced tree (restricted bundles) are dropped. Wired in the catalog
+    editor (`individual_manager`), the specimen form (new-ID claim *and*
+    edit-save), the lattice **design** form, and the SHPB **test export**.
+    Still on the exit/launch path only — *not* yet push-on-save — are the
+    async background-worker writes: lattice **model/batch generation**
+    (`manufacturing_form_widget`, `specimen_fea_model_widget`) and JC-PINN
+    **calibration runs**, which persist over a long worker and must push
+    from their run-complete handler. (The launch push-if-ahead still
+    carries those to the hub at next launch.)
   - **blocking push-on-exit** (`_sync_on_exit`), the final flush.
 - Opportunistic specimen-ID confirmation (push-as-atomic-counter) and the
   sync-time collision reconciliation dialog — build on `pull` /

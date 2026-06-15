@@ -63,6 +63,7 @@ from rdflib.namespace import RDF, XSD
 
 from .base_page import BaseSHPBPage
 from .....parsers import rdf_core
+from .....sync_ui import push_saved_paths
 from ......mechanical.shpb.io.csv_data_handler import CSVDataHandler
 from ......config import config
 from .....builders.customizable_form_builder import CustomizableFormBuilder
@@ -1076,6 +1077,15 @@ class ExportPage(BaseSHPBPage):
                     f"Test ID: {self.state.test_id}\n"
                     f"Fitness: {fitness_summary}"
                 )
+
+            # Push the updated specimen bundle (new test TTL + processed
+            # CSV, and the specimen TTL's hasSHPBCompressionTest link) to
+            # the hub now, fail-soft and background.
+            push_saved_paths(
+                self.get_main_window(),
+                f"shpb test: export {test_id_clean}",
+                [save_dir],
+            )
 
             return True
 

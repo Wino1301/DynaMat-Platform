@@ -169,3 +169,24 @@ def start_background_sync(
     task.finished.connect(task.deleteLater)
     thread.finished.connect(thread.deleteLater)
     thread.start()
+
+
+def push_saved_paths(main_window: object, message: str, paths: list) -> None:
+    """
+    Forward just-saved data-tree paths to the window's hub-sync helper.
+
+    The shared entry point every form save handler calls to push the
+    file(s) it just wrote — so a save reaches the hub immediately instead
+    of waiting for app exit (see :meth:`MainWindow.push_data_change`,
+    which commits + pushes in the background, fail-soft, and drops paths
+    outside the synced tree).
+
+    A soft no-op when there is no window, the window predates the helper,
+    or ``paths`` is empty: a save must never depend on the hub being
+    wired (detached widget in a test, ``--no-sync``, restricted-only
+    write).  Centralising the guard here keeps every call site a single
+    line and consistent.
+    """
+    push = getattr(main_window, "push_data_change", None)
+    if push is not None and paths:
+        push(message, list(paths))
