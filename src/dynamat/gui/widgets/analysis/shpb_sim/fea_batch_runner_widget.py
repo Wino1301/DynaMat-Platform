@@ -34,16 +34,21 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
     QTableWidget, QTableWidgetItem, QHeaderView, QProgressBar, QTextEdit,
-    QAbstractItemView, QMessageBox,
+    QAbstractItemView, QMessageBox, QSplitter,
 )
 
 from .....config import Config
 from .....ontology.core.namespace_manager import NamespaceManager
+from .comparison_curves import load_comparison_curves
 from .readiness_rows import (
     ReadinessRow, build_readiness_rows, list_specimen_ids,
 )
 from .sim_run_worker import SimRunWorker
 from .solver_settings_dialog import SolverSettingsDialog
+
+#: Trace colours for the comparison plot.
+_EXP_COLOR = "#1f77b4"   # blue
+_SIM_COLOR = "#d62728"   # red
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +71,7 @@ class FEABatchRunnerWidget(QWidget):
         self._rows: list[ReadinessRow] = []
         self._worker: SimRunWorker | None = None
         self._row_by_specimen: dict[str, int] = {}
+        self._current_plot_specimen: str | None = None
         self._build_ui()
         self._populate_batches()
         self._update_solver_status()
@@ -76,7 +82,12 @@ class FEABatchRunnerWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        outer.addWidget(splitter)
+
+        left = QWidget()
+        layout = QVBoxLayout(left)
 
         # Header: batch combo + solver status + configure
         header = QHBoxLayout()
@@ -142,6 +153,34 @@ class FEABatchRunnerWidget(QWidget):
         self._log.setReadOnly(True)
         self._log.setMaximumHeight(160)
         layout.addWidget(self._log)
+
+        # Right: experiment-vs-simulation comparison plot.
+        splitter.addWidget(left)
+        splitter.addWidget(self._build_plot_panel())
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+
+        # Plot the clicked row's specimen (selection mode is None, so use clicks).
+        self._table.cellClicked.connect(self._on_row_clicked)
+
+    def _build_plot_panel(self) -> QWidget:
+        panel = QWidget()
+        v = QVBoxLayout(panel)
+        self._plot_title = QLabel("Select a specimen to compare experiment vs. simulation")
+        self._plot_title.setWordWrap(True)
+        v.addWidget(self._plot_title)
+        self._plot = None
+        try:
+            from ....widgets.plotting.plot_widget_factory import create_plot_widget
+            self._plot = create_plot_widget(
+                self.ontology_manager, self.ontology_manager.qudt_manager,
+                show_toolbar=True, parent=panel,
+            )
+            v.addWidget(self._plot, stretch=1)
+        except Exception as exc:
+            logger.error("Could not create comparison plot widget: %s", exc, exc_info=True)
+            v.addWidget(QLabel(f"Plot unavailable: {exc}"))
+        return panel
 
     # ------------------------------------------------------------------
     # Population
@@ -235,6 +274,50 @@ class FEABatchRunnerWidget(QWidget):
         item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         item.setForeground(QColor("#2e7d32") if ok else QColor("#b00020"))
         return item
+
+    # ------------------------------------------------------------------
+    # Comparison plot
+    # ------------------------------------------------------------------
+
+    def _on_row_clicked(self, row: int, _col: int) -> None:
+        if 0 <= row < len(self._rows):
+            self._plot_specimen(self._rows[row].specimen_id)
+
+    def _plot_specimen(self, specimen_id: str) -> None:
+        """Overlay the specimen's experimental + simulated true stress-strain."""
+        if self._plot is None:
+            return
+        self._current_plot_specimen = specimen_id
+        try:
+            curves = load_comparison_curves(specimen_id)
+            self._plot.clear_traces()
+            if curves is None:
+                self._plot_title.setText(
+                    f"{specimen_id}: no experimental stress-strain data"
+                )
+                self._plot.refresh()
+                return
+            self._plot.add_trace(
+                curves.exp_strain, curves.exp_stress,
+                label="Experiment", color=_EXP_COLOR,
+            )
+            if curves.has_sim:
+                self._plot.add_trace(
+                    curves.sim_strain, curves.sim_stress,
+                    label=f"Simulation ({curves.sim_run_name})", color=_SIM_COLOR,
+                )
+                note = ""
+            else:
+                note = " (no completed simulation yet)"
+            self._plot.set_axis_series("dyn:TrueStrain", "dyn:TrueStress")
+            self._plot.enable_legend(visible=True, loc="lower right")
+            self._plot.refresh()
+            self._plot_title.setText(
+                f"{specimen_id} — experiment vs. simulation{note}"
+            )
+        except Exception as exc:
+            logger.error("Failed to plot %s: %s", specimen_id, exc, exc_info=True)
+            self._plot_title.setText(f"{specimen_id}: plot error — {exc}")
 
     # ------------------------------------------------------------------
     # Selection
@@ -353,6 +436,10 @@ class FEABatchRunnerWidget(QWidget):
             "Done - "
             + ", ".join(f"{n} {s}" for s, n in counts.items())
         )
+        # Refresh the comparison plot — the run that just finished may now
+        # have a simulated curve for the specimen on display.
+        if self._current_plot_specimen is not None:
+            self._plot_specimen(self._current_plot_specimen)
 
     def _on_failed(self, message: str) -> None:
         self._append_log(f"ERROR: {message}")

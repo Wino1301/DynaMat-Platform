@@ -14,6 +14,7 @@ Public API
 """
 from __future__ import annotations
 
+from .comparison_curves import ComparisonCurves, load_comparison_curves
 from .readiness_rows import ReadinessRow, build_readiness_rows, list_specimen_ids
 
 __all__ = [
@@ -21,6 +22,8 @@ __all__ = [
     "ReadinessRow",
     "build_readiness_rows",
     "list_specimen_ids",
+    "ComparisonCurves",
+    "load_comparison_curves",
 ]
 
 
