@@ -113,6 +113,11 @@ class ResolvedSimInputs:
     mesh_npz : pathlib.Path or None
         Companion mesh ``.npz`` when present (enables re-export of a
         material-free, sets-bearing mesh for pre-P3 bundles).
+    mesh_source : str or None
+        Where the mesh came from: ``"specimen"`` (a per-specimen bundle,
+        the override), ``"batch"`` (a shared batch-level mesh, resolved via
+        the specimen's ``dyn:hasSpecimenBatchID``), or ``None`` when no
+        mesh was found.
     mesh_model_uri : str or None
         The ``dyn:ModelInstance`` URI of the chosen mesh bundle
         (``prov:used`` on the simulation activity).
@@ -140,6 +145,7 @@ class ResolvedSimInputs:
     material_name: str | None = None
     mesh_kfile: Path | None = None
     mesh_npz: Path | None = None
+    mesh_source: str | None = None
     mesh_model_uri: str | None = None
     jc_card_uri: str | None = None
     source_test_uri: str | None = None
@@ -378,11 +384,11 @@ def resolve_material_card_spec(
 
 
 def _select_model_bundle(
-    specimen_dir: Path, bundle_name: str | None,
+    folder: Path, bundle_name: str | None,
 ) -> Path | None:
     """Pick a ModelGen bundle directory (named, else highest-numbered)."""
     bundles = sorted(
-        p for p in specimen_dir.glob("*_ModelGen_*") if p.is_dir()
+        p for p in folder.glob("*_ModelGen_*") if p.is_dir()
     )
     if not bundles:
         return None
@@ -392,6 +398,38 @@ def _select_model_bundle(
                 return b
         return None
     return bundles[-1]
+
+
+def _specimen_batch_dir(om: "OntologyManager", specimen_dir: Path) -> Path | None:
+    """Resolve the batch folder for a specimen via ``dyn:hasSpecimenBatchID``.
+
+    Reads the batch link from the specimen TTL and maps it to its on-disk
+    batch folder (``batches/{BatchLocalName}/``). Returns ``None`` when the
+    specimen has no batch link or the batch folder is absent. Used to fall
+    back to a shared batch-level mesh when the specimen has no per-specimen
+    bundle of its own.
+    """
+    from dynamat.config import config
+    from ....ontology.core.namespace_manager import NamespaceManager
+
+    ttl = next(specimen_dir.glob("*_specimen.ttl"), None)
+    if ttl is None:
+        return None
+    try:
+        g = Graph().parse(ttl, format="turtle")
+    except Exception as exc:
+        logger.warning("Could not parse specimen TTL %s: %s", ttl, exc)
+        return None
+    batch_uri: str | None = None
+    for _, _, obj in g.triples((None, DYN.hasSpecimenBatchID, None)):
+        if isinstance(obj, URIRef):
+            batch_uri = str(obj)
+            break
+    if batch_uri is None:
+        return None
+    batch_local = NamespaceManager.extract_local_name(batch_uri)
+    batch_dir = config.resolve_batch_dir(batch_local)
+    return batch_dir if batch_dir.exists() else None
 
 
 def resolve_specimen_sim_inputs(
@@ -445,15 +483,26 @@ def resolve_specimen_sim_inputs(
     if material_uri is None:
         issues.append("Specimen TTL has no dyn:hasMaterial")
 
-    # Mesh bundle.
+    # Mesh bundle: prefer a per-specimen override, else fall back to the
+    # specimen's shared batch-level mesh (resolved via hasSpecimenBatchID).
     mesh_kfile: Path | None = None
     mesh_npz: Path | None = None
     mesh_model_uri: str | None = None
+    mesh_source: str | None = None
     has_sets = False
     bundle = _select_model_bundle(specimen_dir, bundle_name)
+    if bundle is not None:
+        mesh_source = "specimen"
+    else:
+        batch_dir = _specimen_batch_dir(om, specimen_dir)
+        if batch_dir is not None:
+            bundle = _select_model_bundle(batch_dir, bundle_name)
+            if bundle is not None:
+                mesh_source = "batch"
     if bundle is None:
         issues.append(
-            "No FEA mesh bundle (*_ModelGen_NNN) — generate a mesh first"
+            "No FEA mesh bundle (specimen or batch *_ModelGen_NNN) — "
+            "generate a mesh first"
             if bundle_name is None
             else f"ModelGen bundle not found: {bundle_name}"
         )
@@ -517,6 +566,7 @@ def resolve_specimen_sim_inputs(
         material_name=material_name,
         mesh_kfile=mesh_kfile,
         mesh_npz=mesh_npz,
+        mesh_source=mesh_source,
         mesh_model_uri=mesh_model_uri,
         jc_card_uri=card_provenance.get("card_uri"),
         source_test_uri=source_test_uri,

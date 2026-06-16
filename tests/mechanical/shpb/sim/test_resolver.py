@@ -200,6 +200,7 @@ class TestResolveSpecimenSimInputs:
         assert out.is_ready, out.issues
         assert out.material_uri.endswith("#A356")
         assert out.mesh_has_boundary_sets is True
+        assert out.mesh_source == "specimen"
         assert out.material_spec is _DUMMY_SPEC
         assert out.processed_parquet is not None
 
@@ -250,6 +251,71 @@ class TestResolveSpecimenSimInputs:
 # ----------------------------------------------------------------------
 # Real-data material-card resolution
 # ----------------------------------------------------------------------
+
+class TestBatchMeshFallback:
+    """A specimen with no per-specimen mesh resolves its batch's shared mesh."""
+
+    def _setup(self, monkeypatch, tmp_path, *, with_specimen_model):
+        from dynamat import config as config_mod
+        spec_root = tmp_path / "specimens"
+        spec_root.mkdir()
+        batch_root = tmp_path / "batches"
+        batch_root.mkdir()
+        monkeypatch.setattr(
+            config_mod.config, "resolve_specimen_dir", lambda sid: spec_root / sid,
+        )
+        monkeypatch.setattr(
+            config_mod.config, "resolve_batch_dir", lambda bid: batch_root / bid,
+        )
+        monkeypatch.setattr(
+            R, "resolve_material_card_spec", lambda om, uri, **kw: _DUMMY_SPEC,
+        )
+
+        sdir = spec_root / "DYNML-A356-0010"
+        sdir.mkdir()
+        (sdir / "DYNML-A356-0010_specimen.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "dyn:DYNML_A356_0010 dyn:hasMaterial dyn:A356 ;\n"
+            "    dyn:hasSpecimenBatchID dyn:BATCH_X .\n",
+            encoding="utf-8",
+        )
+        import pandas as pd
+        proc = sdir / "processed"
+        proc.mkdir()
+        pd.DataFrame(
+            {"time_windowed": [0.0, 1.0], "deformation_velocity": [0.0, 10.0]}
+        ).to_parquet(proc / "DYNML-A356-0010_SHPBTest_processed.parquet")
+
+        # Batch-level mesh bundle.
+        bbundle = batch_root / "BATCH_X" / "BATCH_X_ModelGen_001"
+        bbundle.mkdir(parents=True)
+        (bbundle / "BATCH_X_Model_001.k").write_text(
+            "*KEYWORD\n*SET_SEGMENT\n*END\n", encoding="utf-8",
+        )
+
+        if with_specimen_model:
+            sbundle = sdir / "DYNML-A356-0010_ModelGen_001"
+            sbundle.mkdir()
+            (sbundle / "DYNML-A356-0010_Model_001.k").write_text(
+                "*KEYWORD\n*SET_SEGMENT\n*END\n", encoding="utf-8",
+            )
+        return spec_root, batch_root
+
+    def test_falls_back_to_batch_mesh(self, monkeypatch, tmp_path, ontology_manager):
+        self._setup(monkeypatch, tmp_path, with_specimen_model=False)
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0010")
+        assert out.mesh_source == "batch"
+        assert out.mesh_kfile is not None
+        assert out.mesh_kfile.name == "BATCH_X_Model_001.k"
+        assert out.mesh_has_boundary_sets is True
+        assert out.is_ready, out.issues
+
+    def test_specimen_model_overrides_batch(self, monkeypatch, tmp_path, ontology_manager):
+        self._setup(monkeypatch, tmp_path, with_specimen_model=True)
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0010")
+        assert out.mesh_source == "specimen"
+        assert out.mesh_kfile.name == "DYNML-A356-0010_Model_001.k"
+
 
 class TestResolveMaterialCardSpecRealData:
 
