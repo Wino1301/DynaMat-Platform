@@ -242,6 +242,7 @@ class MainWindow(QMainWindow):
             ("model_designer", "Model Designer", "Design manufacturing batches + attach FEA models to specimens"),
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
             ("calibration", "Calibration", "JC-PINN constitutive model calibration"),
+            ("fea_batch_runner", "FEA Batch Runner", "Assemble + solve LS-DYNA SHPB simulations for selected specimens"),
             ("visualize", "Visualize", "View and analyze test data"),
             ("inspect", "Inspect", "Browse saved TTL metadata as a navigable graph"),
         ]
@@ -404,6 +405,8 @@ class MainWindow(QMainWindow):
                 self._show_mechanical_activity()
             elif activity_id == "calibration":
                 self._show_calibration_activity()
+            elif activity_id == "fea_batch_runner":
+                self._show_fea_batch_runner_activity()
             elif activity_id == "visualize":
                 self._show_visualize_activity()
             elif activity_id == "inspect":
@@ -467,6 +470,31 @@ class MainWindow(QMainWindow):
                 self.activity_widgets["individual"] = error_label
 
         self.content_widget = self.activity_widgets["individual"]
+        self.content_widget.show()
+        self.content_layout.addWidget(self.content_widget)
+
+    def _show_fea_batch_runner_activity(self):
+        """Show the FEA Batch Runner (SHPB LS-DYNA simulation) widget."""
+        self.content_title.setText("FEA Batch Runner")
+
+        if "fea_batch_runner" not in self.activity_widgets:
+            try:
+                logger.info("Creating FEA Batch Runner widget")
+                from .widgets.analysis.shpb_sim import FEABatchRunnerWidget
+                widget = FEABatchRunnerWidget(
+                    self.ontology_manager, main_window=self, parent=None,
+                )
+                self.activity_widgets["fea_batch_runner"] = widget
+            except Exception as e:
+                logger.error(
+                    "Failed to create FEA Batch Runner widget: %s", e, exc_info=True
+                )
+                error_label = QLabel(f"Error loading FEA Batch Runner:\n{str(e)}")
+                error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                error_label.setStyleSheet("color: red; font-size: 12px;")
+                self.activity_widgets["fea_batch_runner"] = error_label
+
+        self.content_widget = self.activity_widgets["fea_batch_runner"]
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
