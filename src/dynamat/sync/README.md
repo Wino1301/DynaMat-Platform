@@ -84,6 +84,14 @@ report = mgr.sync_out("save: DYNML-...") # commit touched bundles, pull --rebase
       **model/batch generation** (`manufacturing_form_widget`,
       `specimen_fea_model_widget`, in `_on_success_save` /
       `_on_save_succeeded`).
+    - **SHPB FEA simulation runs** — `fea_batch_runner_widget._on_finished`
+      pushes each `specimens/<ID>/<ID>_SimRun_NNN/` folder whose run wrote
+      a bundle TTL (Planned + Completed). Only the SimRun `*.ttl` (FAIR
+      metadata) and the `processed/*_stress_strain.csv` artifact reach the
+      hub; the bulky, regenerable LS-DYNA solver binaries in that folder
+      (`d3plot*`, `d3dump*`, `binout`, `messag`, `nodout`, … and the `*.k`
+      deck/mesh) are excluded by the data-repo `.gitignore`, so a push is a
+      small metadata+curve write, never a multi-hundred-MB blob.
     - **JC-PINN calibration** — pushed only after the Export page's
       `_on_validation_done` runs `finalize_calibration_export` to completion
       (SHACL passed, run written to the data tree). A run still training,

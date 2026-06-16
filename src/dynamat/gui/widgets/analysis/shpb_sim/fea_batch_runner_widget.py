@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
 
 from .....config import Config
 from .....ontology.core.namespace_manager import NamespaceManager
+from ....sync_ui import push_saved_paths
 from .comparison_curves import load_comparison_curves
 from .readiness_rows import (
     ReadinessRow, build_readiness_rows, list_specimen_ids,
@@ -440,6 +441,16 @@ class FEABatchRunnerWidget(QWidget):
         # have a simulated curve for the specimen on display.
         if self._current_plot_specimen is not None:
             self._plot_specimen(self._current_plot_specimen)
+
+        # Push the FAIR artifacts of each run that wrote a bundle (Planned
+        # + Completed): the SimRun *.ttl and, for a solve, the
+        # stress-strain CSV. The solver result binaries in the same folder
+        # are gitignored, so only the small artifacts reach the hub. Routed
+        # through the shared fail-soft forwarder — a no-op when sync is
+        # unwired (detached widget / --no-sync) or the path is restricted.
+        runs = [o.ttl_path.parent for o in outcomes if o.ttl_path is not None]
+        if runs:
+            push_saved_paths(self.main_window, f"sim: {len(runs)} SHPB run(s)", runs)
 
     def _on_failed(self, message: str) -> None:
         self._append_log(f"ERROR: {message}")
