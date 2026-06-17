@@ -67,6 +67,7 @@ logger = logging.getLogger(__name__)
 
 _series_metadata_cache: dict[tuple[int, int], dict[str, dict[str, Any]]] = {}
 _windowed_metadata_cache: dict[tuple[int, int], dict[str, dict[str, Any]]] = {}
+_simulation_metadata_cache: dict[tuple[int, int], dict[str, dict[str, Any]]] = {}
 
 
 def get_series_metadata(
@@ -107,6 +108,67 @@ def get_series_metadata(
         _series_metadata_cache[key] = cached
         logger.info(
             "Loaded %d series metadata entries from ontology", len(cached)
+        )
+    return cached
+
+
+def get_simulation_series_metadata(
+    ontology_manager: OntologyManager,
+) -> dict[str, dict[str, Any]]:
+    """Return base-column series metadata for simulation stress-strain CSVs.
+
+    The LS-DYNA stress-strain export uses the ontology's *base* series-type
+    column names (``true_stress``, ``true_strain``, ``stress``, ``strain``,
+    ``time``, ``force``, ``displacement``) — the un-suffixed names that
+    :meth:`DomainQueries.get_series_metadata_for_shpb` expands away into
+    ``_1w`` / ``_3w`` experiment variants.  This loader returns those base
+    names directly, mapped to the *same* ``series_type`` URIs the experiment
+    columns carry, so a simulation curve overlays an experimental one on a
+    shared axis (matched by series type) with an honest, wave-free legend
+    (``"True Stress"``, not ``"True Stress (1-wave)"``).
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        The application's shared ontology manager (not constructed here).
+
+    Returns
+    -------
+    dict
+        Mapping base ``column_name -> metadata`` with the usual keys
+        (``series_type``, ``quantity_kind``, ``unit``, ``legend_name``,
+        ``class_uri``) plus ``analysis_method = None`` — a simulation series
+        is not wave-decomposed.
+
+    Notes
+    -----
+    Cache invalidation tracks ``ontology_manager.reload_count``.  No ontology
+    individuals are added for simulation: the base ``dyn:SeriesType`` set
+    already covers every exported column.
+    """
+    key = (id(ontology_manager), ontology_manager.reload_count)
+    cached = _simulation_metadata_cache.get(key)
+    if cached is None:
+        base = ontology_manager.domain_queries.get_series_type_metadata()
+        out: dict[str, dict[str, Any]] = {}
+        for column_name, meta in base.items():
+            template = meta.get("legend_template", "")
+            if "{analysis_method}" in template:
+                legend = template.format(analysis_method="").replace(" ()", "").strip()
+            else:
+                legend = template
+            out[column_name] = {
+                "series_type": meta["series_type"],
+                "quantity_kind": meta["quantity_kind"],
+                "unit": meta["unit"],
+                "legend_name": legend,
+                "analysis_method": None,
+                "class_uri": meta["class_uri"],
+            }
+        cached = out
+        _simulation_metadata_cache[key] = cached
+        logger.info(
+            "Loaded %d simulation series metadata entries from ontology", len(cached)
         )
     return cached
 

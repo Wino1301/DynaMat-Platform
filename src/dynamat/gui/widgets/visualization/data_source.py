@@ -44,7 +44,10 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from ....config import config
-from ....mechanical.shpb.io.series_config import get_series_metadata
+from ....mechanical.shpb.io.series_config import (
+    get_series_metadata,
+    get_simulation_series_metadata,
+)
 
 if TYPE_CHECKING:
     from ....ontology import OntologyManager
@@ -54,6 +57,9 @@ logger = logging.getLogger(__name__)
 # Filename-stem suffixes the SHPB export writes under raw/ and processed/.
 _RAW_SUFFIX = "_raw"
 _PROCESSED_SUFFIX = "_processed"
+# Simulation stress-strain CSVs live one level deeper, under each completed
+# SimRun's own processed/ folder: ``{id}_SimRun_NNN/processed/*_stress_strain.csv``.
+_SIM_GLOB = "*_SimRun_*/processed/*_stress_strain.csv"
 
 
 @dataclass(frozen=True)
@@ -83,6 +89,7 @@ class TestFiles:
     raw_csv: Path | None = None
     processed_csv: Path | None = None
     processed_parquet: Path | None = None
+    sim_csvs: tuple[Path, ...] = ()
 
     @property
     def has_raw(self) -> bool:
@@ -91,6 +98,10 @@ class TestFiles:
     @property
     def has_processed(self) -> bool:
         return self.processed_csv is not None or self.processed_parquet is not None
+
+    @property
+    def has_sim(self) -> bool:
+        return bool(self.sim_csvs)
 
 
 @dataclass
@@ -103,15 +114,19 @@ class PlotDataSource:
     specimen_id, test_id : str
         Identity carried from the originating :class:`TestFiles`.
     kind : str
-        ``"raw"`` or ``"processed"``.
+        ``"raw"``, ``"processed"`` or ``"simulation"``.
     path : Path
-        The file actually read (parquet preferred over CSV for processed).
+        The file actually read (parquet preferred over CSV for processed; the
+        run's stress-strain CSV for simulation).
     dataframe : pandas.DataFrame
         Full column set as stored on disk (display units).
     column_meta : dict[str, dict]
         ``column_name -> series metadata`` for every column that the
         ontology recognises.  Columns absent from the ontology simply have
         no entry; callers fall back to the bare column name.
+    run_name : str or None
+        For ``kind == "simulation"``, the SimRun tag (e.g. ``"SimRun_001"``)
+        the curve came from; ``None`` for experiment sources.
     """
 
     specimen_id: str
@@ -120,12 +135,33 @@ class PlotDataSource:
     path: Path
     dataframe: pd.DataFrame
     column_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
+    run_name: str | None = None
 
     @property
     def label(self) -> str:
-        """Short human tag for legends / titles, e.g. ``A356-0001 (processed)``."""
+        """Short human tag for legends / titles, e.g. ``A356-0001 (processed)``.
+
+        Simulation sources are tagged by run instead of kind
+        (``A356-0001 SimRun_001``) so several runs of one specimen stay
+        distinguishable in the legend.
+        """
         short = self.specimen_id.removeprefix("DYNML-")
+        if self.kind == "simulation" and self.run_name:
+            return f"{short} {self.run_name}"
         return f"{short} ({self.kind})"
+
+    def series_key(self, column: str) -> tuple[str | None, str | None]:
+        """``(series_type_uri, analysis_method)`` for *column*, for cross-source alignment.
+
+        Two columns sharing a ``series_type`` (e.g. experiment ``true_stress_1w``
+        and simulation ``true_stress``, both ``dyn:TrueStress``) plot on the
+        same axis; the second element distinguishes wave variants when present.
+        Falls back to ``(column, None)`` for columns the ontology doesn't know.
+        """
+        meta = self.column_meta.get(column)
+        if not meta:
+            return (column, None)
+        return (meta.get("series_type"), meta.get("analysis_method"))
 
     @property
     def material(self) -> str:
@@ -163,6 +199,7 @@ def discover_tests() -> list[TestFiles]:
         least one available file are returned.
     """
     by_key: dict[tuple[str, str], dict[str, Path]] = {}
+    sims_by_specimen: dict[str, tuple[Path, ...]] = {}
     for root in config.specimen_roots():
         if not root.exists():
             continue
@@ -183,13 +220,76 @@ def discover_tests() -> list[TestFiles]:
                     test_id = csv_path.stem[: -len(_PROCESSED_SUFFIX)]
                     by_key.setdefault((specimen_id, test_id), {})["processed_csv"] = csv_path
 
+            # Simulation curves live in each SimRun's own processed/ subfolder.
+            sims = tuple(sorted(specimen_dir.glob(_SIM_GLOB)))
+            if sims:
+                sims_by_specimen[specimen_id] = sims_by_specimen.get(specimen_id, ()) + sims
+
     tests = [
-        TestFiles(specimen_id=specimen_id, test_id=test_id, **slots)
+        TestFiles(
+            specimen_id=specimen_id,
+            test_id=test_id,
+            sim_csvs=sims_by_specimen.get(specimen_id, ()),
+            **slots,
+        )
         for (specimen_id, test_id), slots in by_key.items()
     ]
+    # A specimen may have simulation curves but no raw/processed experiment
+    # file yet — still surface it so the sim is reachable.
+    specimens_with_entries = {t.specimen_id for t in tests}
+    for specimen_id, sims in sims_by_specimen.items():
+        if specimen_id not in specimens_with_entries:
+            tests.append(
+                TestFiles(specimen_id=specimen_id, test_id=specimen_id, sim_csvs=sims)
+            )
     tests.sort(key=lambda t: (t.specimen_id, t.test_id))
     logger.info("Discovered %d test(s) with plottable data", len(tests))
     return tests
+
+
+def load_sim_source(
+    specimen_id: str,
+    csv_path: Path,
+    ontology_manager: OntologyManager,
+) -> PlotDataSource:
+    """
+    Read one SimRun's stress-strain CSV into a :class:`PlotDataSource`.
+
+    Parameters
+    ----------
+    specimen_id : str
+        The owning specimen folder id (used for the legend tag + run name).
+    csv_path : Path
+        ``{id}_SimRun_NNN/processed/{id}_Sim_NNN_stress_strain.csv``.
+    ontology_manager : OntologyManager
+        Resolves the sim CSV's base column names to their series metadata via
+        :func:`get_simulation_series_metadata` — the same ``series_type`` URIs
+        the experiment columns carry, so the curves share an axis.
+
+    Returns
+    -------
+    PlotDataSource
+        ``kind == "simulation"``; ``run_name`` is the ``SimRun_NNN`` tag.
+
+    Raises
+    ------
+    OSError
+        If the CSV cannot be read.
+    """
+    df = pd.read_csv(csv_path)
+    sim_meta = get_simulation_series_metadata(ontology_manager)
+    column_meta = {col: sim_meta[col] for col in df.columns if col in sim_meta}
+    # csv -> .../{id}_SimRun_NNN/processed/file.csv ; run folder is parents[1].
+    run_name = csv_path.parents[1].name.removeprefix(f"{specimen_id}_")
+    return PlotDataSource(
+        specimen_id=specimen_id,
+        test_id=run_name,
+        kind="simulation",
+        path=csv_path,
+        dataframe=df,
+        column_meta=column_meta,
+        run_name=run_name,
+    )
 
 
 def load_source(

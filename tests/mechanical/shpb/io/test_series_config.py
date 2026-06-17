@@ -37,12 +37,35 @@ from dynamat.mechanical.shpb.io import series_config
 # / ``om.domain_queries.get_windowed_series_metadata()``. A small stand-in
 # is enough.
 
+_DEFAULT_SERIES_TYPE_PAYLOAD = {
+    # Templated (wave-decomposed) base series — the simulation loader must
+    # strip the "({analysis_method})" placeholder to a wave-free legend.
+    "true_stress": {
+        "series_type": "https://dynamat.utep.edu/ontology#TrueStress",
+        "quantity_kind": "http://qudt.org/vocab/quantitykind/ForcePerArea",
+        "unit": "http://qudt.org/vocab/unit/MegaPA",
+        "legend_template": "True Stress ({analysis_method})",
+        "class_uri": "https://dynamat.utep.edu/ontology#DataSeries",
+    },
+    # Non-templated — legend passes through unchanged.
+    "time": {
+        "series_type": "https://dynamat.utep.edu/ontology#Time",
+        "quantity_kind": "http://qudt.org/vocab/quantitykind/Time",
+        "unit": "http://qudt.org/vocab/unit/MilliSEC",
+        "legend_template": "Time",
+        "class_uri": "https://dynamat.utep.edu/ontology#DataSeries",
+    },
+}
+
+
 class _FakeDomainQueries:
-    def __init__(self, series_payload, windowed_payload):
+    def __init__(self, series_payload, windowed_payload, series_type_payload):
         self._series_payload = series_payload
         self._windowed_payload = windowed_payload
+        self._series_type_payload = series_type_payload
         self.series_calls = 0
         self.windowed_calls = 0
+        self.series_type_calls = 0
 
     def get_series_metadata_for_shpb(self):
         self.series_calls += 1
@@ -52,15 +75,22 @@ class _FakeDomainQueries:
         self.windowed_calls += 1
         return dict(self._windowed_payload)
 
+    def get_series_type_metadata(self):
+        self.series_type_calls += 1
+        return dict(self._series_type_payload)
+
 
 class _FakeManager:
-    def __init__(self, series_payload=None, windowed_payload=None):
+    def __init__(
+        self, series_payload=None, windowed_payload=None, series_type_payload=None
+    ):
         self.reload_count = 0
         self.domain_queries = _FakeDomainQueries(
             series_payload or {"incident": {"unit": "unit:V"}},
             windowed_payload or {
                 "incident_windowed": {"raw_source": "incident"}
             },
+            series_type_payload or dict(_DEFAULT_SERIES_TYPE_PAYLOAD),
         )
 
 
@@ -69,9 +99,11 @@ def _clear_caches():
     """Module-level caches survive across tests — flush before each."""
     series_config._series_metadata_cache.clear()
     series_config._windowed_metadata_cache.clear()
+    series_config._simulation_metadata_cache.clear()
     yield
     series_config._series_metadata_cache.clear()
     series_config._windowed_metadata_cache.clear()
+    series_config._simulation_metadata_cache.clear()
 
 
 @pytest.fixture
@@ -165,6 +197,43 @@ class TestGetWindowedSeriesMetadata:
     def test_returned_dict_contains_payload(self, fake_manager):
         result = series_config.get_windowed_series_metadata(fake_manager)
         assert result["incident_windowed"] == {"raw_source": "incident"}
+
+
+# ============================================================================
+# get_simulation_series_metadata
+# ============================================================================
+
+class TestGetSimulationSeriesMetadata:
+    """Base-name series metadata for simulation stress-strain CSVs."""
+
+    def test_strips_wave_placeholder_from_legend(self, fake_manager):
+        result = series_config.get_simulation_series_metadata(fake_manager)
+        assert result["true_stress"]["legend_name"] == "True Stress"
+        assert result["true_stress"]["analysis_method"] is None
+
+    def test_keeps_base_column_name_and_series_type(self, fake_manager):
+        result = series_config.get_simulation_series_metadata(fake_manager)
+        # Keyed by the bare base name the sim CSV uses (not true_stress_1w).
+        assert "true_stress_1w" not in result
+        assert result["true_stress"]["series_type"].endswith("#TrueStress")
+        assert result["true_stress"]["unit"].endswith("/MegaPA")
+
+    def test_non_templated_legend_passes_through(self, fake_manager):
+        result = series_config.get_simulation_series_metadata(fake_manager)
+        assert result["time"]["legend_name"] == "Time"
+
+    def test_caches_by_identity(self, fake_manager):
+        first = series_config.get_simulation_series_metadata(fake_manager)
+        second = series_config.get_simulation_series_metadata(fake_manager)
+        assert second is first
+        assert fake_manager.domain_queries.series_type_calls == 1
+
+    def test_reload_count_bump_invalidates_cache(self, fake_manager):
+        first = series_config.get_simulation_series_metadata(fake_manager)
+        fake_manager.reload_count += 1
+        second = series_config.get_simulation_series_metadata(fake_manager)
+        assert second is not first
+        assert fake_manager.domain_queries.series_type_calls == 2
 
 
 # ============================================================================

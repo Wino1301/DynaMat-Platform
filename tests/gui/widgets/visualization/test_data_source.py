@@ -9,7 +9,11 @@ Validates that:
 - ``material`` extracts the middle token of a ``DYNML-<material>-<NNNN>`` id,
   keeps a composite code intact, and falls back to the whole id for
   off-scheme (opened-file) sources.
-- ``label`` strips the ``DYNML-`` prefix and tags the kind.
+- ``label`` strips the ``DYNML-`` prefix and tags the kind (run for sim).
+- ``discover_tests`` finds simulation stress-strain CSVs nested in SimRun
+  subfolders and attaches them to the specimen's TestFiles.
+- ``load_sim_source`` reads a SimRun CSV, tags it ``simulation`` with the run
+  name, and resolves base columns to their ontology series types.
 """
 
 from __future__ import annotations
@@ -17,8 +21,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
-from dynamat.gui.widgets.visualization.data_source import PlotDataSource
+from dynamat.gui.widgets.visualization import data_source as ds
+from dynamat.gui.widgets.visualization.data_source import (
+    PlotDataSource,
+    discover_tests,
+    load_sim_source,
+)
 
 
 def _source(specimen_id: str, kind: str = "processed") -> PlotDataSource:
@@ -52,3 +62,103 @@ class TestLabel:
 
     def test_label_raw_kind(self):
         assert _source("DYNML-SS316-0040", "raw").label == "SS316-0040 (raw)"
+
+    def test_label_simulation_tags_run(self):
+        src = PlotDataSource(
+            specimen_id="DYNML-SS316-0009",
+            test_id="SimRun_001",
+            kind="simulation",
+            path=Path("unused.csv"),
+            dataframe=pd.DataFrame({"a": [1.0]}),
+            run_name="SimRun_001",
+        )
+        assert src.label == "SS316-0009 SimRun_001"
+
+
+# ---------------------------------------------------------------- sim files
+
+_SIM_CSV = "time,strain,stress,true_strain,true_stress\n0,0,0,0,0\n1,0.01,200,0.01,205\n"
+
+_SIM_SERIES_TYPES = {
+    "true_stress": {
+        "series_type": "https://dynamat.utep.edu/ontology#TrueStress",
+        "quantity_kind": "qk",
+        "unit": "http://qudt.org/vocab/unit/MegaPA",
+        "legend_template": "True Stress ({analysis_method})",
+        "class_uri": "cu",
+    },
+    "true_strain": {
+        "series_type": "https://dynamat.utep.edu/ontology#TrueStrain",
+        "quantity_kind": "qk",
+        "unit": "http://qudt.org/vocab/unit/UNITLESS",
+        "legend_template": "True Strain ({analysis_method})",
+        "class_uri": "cu",
+    },
+}
+
+
+class _StubDQ:
+    def get_series_type_metadata(self):
+        return dict(_SIM_SERIES_TYPES)
+
+
+class _StubOM:
+    def __init__(self):
+        self.reload_count = 0
+        self.domain_queries = _StubDQ()
+
+
+@pytest.fixture
+def specimen_tree(tmp_path, monkeypatch):
+    """A specimen folder with a top-level processed file + a nested SimRun CSV."""
+    spec = tmp_path / "DYNML-SS316-0009"
+    (spec / "processed").mkdir(parents=True)
+    (spec / "processed" / "DYNML_SS316_0009_SHPBTest_processed.csv").write_text(
+        "true_strain_3w,true_stress_1w\n0,0\n", encoding="utf-8"
+    )
+    run = spec / "DYNML-SS316-0009_SimRun_001" / "processed"
+    run.mkdir(parents=True)
+    (run / "DYNML-SS316-0009_Sim_001_stress_strain.csv").write_text(
+        _SIM_CSV, encoding="utf-8"
+    )
+    monkeypatch.setattr(ds.config, "specimen_roots", lambda: [tmp_path])
+    return tmp_path
+
+
+class TestSimDiscovery:
+
+    def test_sim_csv_attached_to_specimen(self, specimen_tree):
+        tests = discover_tests()
+        ss = [t for t in tests if t.specimen_id == "DYNML-SS316-0009"]
+        assert len(ss) == 1
+        assert ss[0].has_sim is True
+        assert len(ss[0].sim_csvs) == 1
+        assert ss[0].sim_csvs[0].name == "DYNML-SS316-0009_Sim_001_stress_strain.csv"
+
+    def test_processed_still_discovered_alongside_sim(self, specimen_tree):
+        ss = [t for t in discover_tests() if t.specimen_id == "DYNML-SS316-0009"][0]
+        assert ss.has_processed is True
+
+
+class TestLoadSimSource:
+
+    def test_loads_simulation_kind_with_run_name(self, specimen_tree):
+        ss = [t for t in discover_tests() if t.specimen_id == "DYNML-SS316-0009"][0]
+        src = load_sim_source(ss.specimen_id, ss.sim_csvs[0], _StubOM())
+        assert src.kind == "simulation"
+        assert src.run_name == "SimRun_001"
+        assert "true_stress" in src.columns
+
+    def test_columns_resolve_to_shared_series_types(self, specimen_tree):
+        ss = [t for t in discover_tests() if t.specimen_id == "DYNML-SS316-0009"][0]
+        src = load_sim_source(ss.specimen_id, ss.sim_csvs[0], _StubOM())
+        st, method = src.series_key("true_stress")
+        assert st.endswith("#TrueStress")  # same URI an experiment column carries
+        assert method is None
+        assert src.column_meta["true_stress"]["legend_name"] == "True Stress"
+
+    def test_unknown_column_series_key_falls_back(self, specimen_tree):
+        ss = [t for t in discover_tests() if t.specimen_id == "DYNML-SS316-0009"][0]
+        src = load_sim_source(ss.specimen_id, ss.sim_csvs[0], _StubOM())
+        # 'stress' isn't in the stub's series-type payload -> bare-name fallback.
+        assert src.series_key("stress") == ("stress", None)

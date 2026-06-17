@@ -4,20 +4,26 @@ Top-level "Visualize" activity widget: browse a saved experiment and plot it.
 Role
 ----
 Fills the previously-empty Visualize activity.  The user picks one *or more*
-specimens from the saved data tree, chooses raw or processed data, then
-selects an X column and one *or more* Y columns; the plot redraws with
-ontology-resolved axis labels and units.  One trace is drawn per
-(source, checked-Y) pair — so a raw file's incident and transmitted pulses
-overlay against time, and several specimens' stress-strain curves overlay on
-one axis.  The platform's existing plotting stack does the rendering and the
-settings dialog, so this widget is mostly orchestration: discovery, file
+specimens from the saved data tree, checks any combination of data kinds
+(**Raw**, **Processed**, **Simulation** — independent checkboxes, so processed
++ simulation overlay experiment vs sim), then selects an X column and one *or
+more* Y columns; the plot redraws with ontology-resolved axis labels and
+units.  One trace is drawn per (source, checked-Y) pair — so a raw file's
+incident and transmitted pulses overlay against time, and a specimen's
+experimental and simulated stress-strain curves overlay on one axis (the sim
+drawn dashed).  The platform's existing plotting stack does the rendering and
+the settings dialog, so this widget is mostly orchestration: discovery, file
 load, the X/Y selectors, and a redraw callback.
 
-The internal state is a ``list[PlotDataSource]`` (one per selected test under
-the active kind).  The redraw loop iterates ``sources x checked-Y``; legend
-labels are source-qualified once more than one source is loaded.  Selectors
-populate from the columns common to every selected source and preserve the
-current X/Y choice across reloads.
+The internal state is a ``list[PlotDataSource]`` (one per selected test x
+checked kind x chosen sim run).  Simulation curves use the ontology's *base*
+series-type column names (``true_stress``, not ``true_stress_1w``), so they
+carry the same ``series_type`` URIs as the experiment columns; the redraw loop
+resolves each selected column to a source's own column by name, falling back
+to a shared series type, which is what lets an experiment ``true_stress_1w``
+pick also draw a sim's ``true_stress``.  Selectors populate from the *union* of
+columns across loaded sources and preserve the current X/Y choice across
+reloads.
 
 The "Aggregate..." action (enabled with 2+ sources, one X, one Y) pops the
 settings dialog, groups the selected tests by material, reduces each group
@@ -47,6 +53,7 @@ from typing import TYPE_CHECKING, Any
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -56,7 +63,6 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QRadioButton,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -77,6 +83,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_X = {
     "raw": ("time",),
     "processed": ("strain_1w", "true_strain_1w", "strain_3w", "time_windowed"),
+    "simulation": ("true_strain", "strain"),
 }
 # Preferred default Y columns per source kind.  For "raw" every listed
 # column present is checked (so both pulses overlay out of the box); for
@@ -84,9 +91,17 @@ _DEFAULT_X = {
 _DEFAULT_Y = {
     "raw": ("incident", "transmitted"),
     "processed": ("stress_1w", "true_stress_1w", "stress_3w"),
+    "simulation": ("true_stress", "stress"),
 }
 # Kinds whose defaults should all be checked rather than just the first.
 _CHECK_ALL_DEFAULTS = {"raw"}
+# Which kind's defaults to apply when several are loaded at once: the most
+# "derived" present wins, so an experiment+sim overlay opens on stress-strain.
+_KIND_PRIORITY = ("processed", "simulation", "raw")
+# Series-type local-name fragments whose canonical wave variant the cross-kind
+# fallback prefers when a source offers both (matches the platform's standard
+# SHPB pairing: 1-wave stress vs 3-wave strain).
+_CANONICAL_WAVE = {"Stress": "1-wave", "Strain": "3-wave"}
 
 # Per-material colour cycle for aggregate bands (one colour per group).
 _AGG_COLORS = (
@@ -125,9 +140,16 @@ class VisualizationWidget(QWidget):
         self.qudt_manager = ontology_manager.qudt_manager
         self.main_window = main_window
 
-        # Multi-source-ready state; v1 holds 0 or 1 entries.
+        # Multi-source-ready state; holds one entry per (selected test x checked
+        # kind x sim run).
         self._sources: list[ds.PlotDataSource] = []
         self._tests: list[ds.TestFiles] = []
+        # column name -> series_type URI, unioned across loaded sources; drives
+        # the cross-kind fallback that lets an experiment column and a sim
+        # column of the same series type overlay.
+        self._series_type_by_column: dict[str, str] = {}
+        # column name -> the loaded source that owns it (for selector labels).
+        self._column_owner: dict[str, ds.PlotDataSource] = {}
 
         self._build_ui()
         self._populate_specimens()
@@ -159,15 +181,29 @@ class VisualizationWidget(QWidget):
         self.specimen_list.itemSelectionChanged.connect(self._on_selection_changed)
         layout.addWidget(self.specimen_list, stretch=1)
 
-        kind_box = QGroupBox("Data")
+        # Data kinds are independent checkboxes (not radios), so processed +
+        # simulation can be checked together to overlay experiment vs sim.
+        kind_box = QGroupBox("Data (check any; combine to overlay)")
         kind_layout = QHBoxLayout(kind_box)
-        self.raw_radio = QRadioButton("Raw")
-        self.processed_radio = QRadioButton("Processed")
-        self.processed_radio.setChecked(True)
-        self.raw_radio.toggled.connect(self._on_kind_changed)
-        kind_layout.addWidget(self.raw_radio)
-        kind_layout.addWidget(self.processed_radio)
+        self.raw_check = QCheckBox("Raw")
+        self.processed_check = QCheckBox("Processed")
+        self.simulation_check = QCheckBox("Simulation")
+        self.processed_check.setChecked(True)
+        for chk in (self.raw_check, self.processed_check, self.simulation_check):
+            chk.toggled.connect(self._on_kind_changed)
+            kind_layout.addWidget(chk)
         layout.addWidget(kind_box)
+
+        # Per-run picker, shown only when Simulation is active.  Latest run is
+        # checked by default; earlier runs can be added to compare.
+        self.runs_box = QGroupBox("Sim runs")
+        runs_layout = QVBoxLayout(self.runs_box)
+        self.runs_list = QListWidget()
+        self.runs_list.setMaximumHeight(90)
+        self.runs_list.itemChanged.connect(self._on_runs_changed)
+        runs_layout.addWidget(self.runs_list)
+        self.runs_box.setVisible(False)
+        layout.addWidget(self.runs_box)
 
         layout.addWidget(QLabel("X axis"))
         self.x_combo = QComboBox()
@@ -236,8 +272,14 @@ class VisualizationWidget(QWidget):
             for item in self.specimen_list.selectedItems()
         ]
 
-    def _current_kind(self) -> str:
-        return "raw" if self.raw_radio.isChecked() else "processed"
+    def _selected_kinds(self) -> list[str]:
+        """The checked-and-enabled data kinds, in display order."""
+        pairs = (
+            ("raw", self.raw_check),
+            ("processed", self.processed_check),
+            ("simulation", self.simulation_check),
+        )
+        return [k for k, chk in pairs if chk.isChecked() and chk.isEnabled()]
 
     def _on_selection_changed(self, *_args: Any) -> None:
         tests = self._selected_tests()
@@ -245,61 +287,136 @@ class VisualizationWidget(QWidget):
             self._sources = []
             self._show_placeholder("Select one or more specimens.")
             return
-        # Enable the kinds at least one selected test provides; if the
-        # current kind is unavailable across the whole selection, flip to
-        # the other (without re-triggering a second load).
-        any_raw = any(t.has_raw for t in tests)
-        any_proc = any(t.has_processed for t in tests)
-        self.raw_radio.blockSignals(True)
-        self.processed_radio.blockSignals(True)
-        self.raw_radio.setEnabled(any_raw)
-        self.processed_radio.setEnabled(any_proc)
-        if self._current_kind() == "raw" and not any_raw and any_proc:
-            self.processed_radio.setChecked(True)
-        elif self._current_kind() == "processed" and not any_proc and any_raw:
-            self.raw_radio.setChecked(True)
-        self.raw_radio.blockSignals(False)
-        self.processed_radio.blockSignals(False)
+        # Enable only the kinds at least one selected test provides.
+        avail = {
+            "raw": any(t.has_raw for t in tests),
+            "processed": any(t.has_processed for t in tests),
+            "simulation": any(t.has_sim for t in tests),
+        }
+        checks = {
+            "raw": self.raw_check,
+            "processed": self.processed_check,
+            "simulation": self.simulation_check,
+        }
+        for kind, chk in checks.items():
+            chk.setEnabled(avail[kind])
+        # If nothing checked is available but something is, fall back so the
+        # user always sees data on selecting a specimen.
+        if not self._selected_kinds():
+            for kind in _KIND_PRIORITY:
+                if avail[kind]:
+                    checks[kind].blockSignals(True)
+                    checks[kind].setChecked(True)
+                    checks[kind].blockSignals(False)
+                    break
+        self._populate_runs(tests)
         self._load_selected()
 
     def _on_kind_changed(self, _checked: bool) -> None:
-        # raw_radio.toggled fires once per change (the off->on of one radio);
-        # reload the current selection under the new kind.
+        self.runs_box.setVisible(self.simulation_check.isChecked())
         self._load_selected()
 
-    def _load_selected(self) -> None:
-        """Load every selected test under the current kind into ``_sources``."""
-        tests = self._selected_tests()
-        if not tests:
-            return
-        kind = self._current_kind()
-        sources: list[ds.PlotDataSource] = []
-        for test in tests:
-            if (kind == "raw" and not test.has_raw) or (
-                kind == "processed" and not test.has_processed
-            ):
-                continue
-            try:
-                sources.append(ds.load_source(test, kind, self.ontology_manager))
-            except (ValueError, OSError) as exc:
-                logger.error("Failed to load %s (%s): %s", test.test_id, kind, exc)
-        if not sources:
-            self._sources = []
-            self._show_placeholder(f"No {kind} data for the selected specimen(s).")
-            return
-        self._sources = sources
-        self._populate_selectors(self._common_columns(sources))
-        self._redraw()
+    def _on_runs_changed(self, _item: QListWidgetItem) -> None:
+        self._load_selected()
+
+    def _populate_runs(self, tests: list[ds.TestFiles]) -> None:
+        """Fill the sim-run picker with the run tags across *tests* (latest on)."""
+        prev = self._selected_runs()
+        tags = sorted({self._run_tag(t.specimen_id, c) for t in tests for c in t.sim_csvs})
+        self.runs_list.blockSignals(True)
+        self.runs_list.clear()
+        for tag in tags:
+            item = QListWidgetItem(tag)
+            item.setData(Qt.ItemDataRole.UserRole, tag)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            # Preserve prior choice; otherwise default to the latest run only.
+            want = tag in prev if prev else (tag == tags[-1])
+            item.setCheckState(
+                Qt.CheckState.Checked if want else Qt.CheckState.Unchecked
+            )
+            self.runs_list.addItem(item)
+        self.runs_list.blockSignals(False)
+        self.runs_box.setVisible(self.simulation_check.isChecked() and bool(tags))
+
+    def _selected_runs(self) -> set[str]:
+        return {
+            self.runs_list.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(self.runs_list.count())
+            if self.runs_list.item(i).checkState() == Qt.CheckState.Checked
+        }
 
     @staticmethod
-    def _common_columns(sources: list[ds.PlotDataSource]) -> list[str]:
-        """Columns present in every source, ordered by the first source."""
+    def _run_tag(specimen_id: str, sim_csv: Any) -> str:
+        """``SimRun_NNN`` tag from a sim CSV path (its run folder name)."""
+        return sim_csv.parents[1].name.removeprefix(f"{specimen_id}_")
+
+    def _load_selected(self) -> None:
+        """Load every (selected test x checked kind x chosen sim run) source."""
+        tests = self._selected_tests()
+        kinds = self._selected_kinds()
+        if not tests or not kinds:
+            self._sources = []
+            self._show_placeholder("Select one or more specimens and a data kind.")
+            return
+        wanted_runs = self._selected_runs()
+        sources: list[ds.PlotDataSource] = []
+        for test in tests:
+            if "raw" in kinds and test.has_raw:
+                self._try_load(sources, test, "raw")
+            if "processed" in kinds and test.has_processed:
+                self._try_load(sources, test, "processed")
+            if "simulation" in kinds and test.has_sim:
+                for csv in test.sim_csvs:
+                    tag = self._run_tag(test.specimen_id, csv)
+                    if not wanted_runs or tag in wanted_runs:
+                        self._try_load_sim(sources, test.specimen_id, csv)
         if not sources:
-            return []
-        shared = set(sources[0].columns)
-        for src in sources[1:]:
-            shared &= set(src.columns)
-        return [c for c in sources[0].columns if c in shared]
+            self._sources = []
+            self._show_placeholder("No data for the selected specimen(s) / kind(s).")
+            return
+        self._sources = sources
+        self._index_series(sources)
+        self._populate_selectors(self._union_columns(sources))
+        self._redraw()
+
+    def _try_load(
+        self, sources: list[ds.PlotDataSource], test: ds.TestFiles, kind: str
+    ) -> None:
+        try:
+            sources.append(ds.load_source(test, kind, self.ontology_manager))
+        except (ValueError, OSError) as exc:
+            logger.error("Failed to load %s (%s): %s", test.test_id, kind, exc)
+
+    def _try_load_sim(
+        self, sources: list[ds.PlotDataSource], specimen_id: str, csv: Any
+    ) -> None:
+        try:
+            sources.append(ds.load_sim_source(specimen_id, csv, self.ontology_manager))
+        except (ValueError, OSError) as exc:
+            logger.error("Failed to load sim %s: %s", csv, exc)
+
+    def _index_series(self, sources: list[ds.PlotDataSource]) -> None:
+        """Rebuild the column -> series-type and column -> owner indexes."""
+        self._series_type_by_column = {}
+        self._column_owner = {}
+        for src in sources:
+            for col in src.columns:
+                self._column_owner.setdefault(col, src)
+                st = src.column_meta.get(col, {}).get("series_type")
+                if st and col not in self._series_type_by_column:
+                    self._series_type_by_column[col] = st
+
+    @staticmethod
+    def _union_columns(sources: list[ds.PlotDataSource]) -> list[str]:
+        """Every column across sources, first-source order then newcomers."""
+        ordered: list[str] = []
+        seen: set[str] = set()
+        for src in sources:
+            for col in src.columns:
+                if col not in seen:
+                    seen.add(col)
+                    ordered.append(col)
+        return ordered
 
     def _on_open_file(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
@@ -331,6 +448,7 @@ class VisualizationWidget(QWidget):
         self.specimen_list.clearSelection()
         self.specimen_list.blockSignals(False)
         self._sources = [source]
+        self._index_series([source])
         self._populate_selectors(source.columns)
         self._redraw()
 
@@ -355,37 +473,51 @@ class VisualizationWidget(QWidget):
         symbol = self._unit_symbol(meta.get("unit"))
         return f"{text} [{symbol}]" if symbol else text
 
+    def _dominant_kind(self) -> str:
+        """The kind whose defaults apply when several are loaded together."""
+        kinds = {src.kind for src in self._sources}
+        for kind in _KIND_PRIORITY:
+            if kind in kinds:
+                return kind
+        return next(iter(kinds), "processed")
+
+    def _label_for(self, column: str) -> str:
+        """Selector label for *column*, using whichever source owns it."""
+        owner = self._column_owner.get(column)
+        return self._column_label(owner, column) if owner else column
+
     def _populate_selectors(self, columns: list[str]) -> None:
         """
         Fill the X combo and checkable Y list over *columns*.
 
-        *columns* is the set common to all loaded sources; labels come from
-        the first source (sources of one kind share a schema).  Prior X and
-        Y selections are preserved across reloads (adding/removing a test);
-        only a fresh load with no prior selection applies the kind defaults.
+        *columns* is the union across all loaded sources (kinds can differ, so
+        experiment and simulation columns coexist); each label comes from the
+        source that owns the column.  Prior X and Y selections are preserved
+        across reloads; a fresh load with no prior selection applies the
+        dominant kind's defaults.
         """
-        primary = self._sources[0]
+        kind = self._dominant_kind()
         prev_x = self.x_combo.currentData()
         prev_y = set(self._selected_y_columns())
 
         self.x_combo.blockSignals(True)
         self.x_combo.clear()
         for column in columns:
-            self.x_combo.addItem(self._column_label(primary, column), column)
+            self.x_combo.addItem(self._label_for(column), column)
         if prev_x in columns:
             self.x_combo.setCurrentIndex(self.x_combo.findData(prev_x))
         else:
-            self._select_default_x(primary.kind, columns)
+            self._select_default_x(kind, columns)
         self.x_combo.blockSignals(False)
 
         keep_y = prev_y & set(columns)
         self.y_list.blockSignals(True)
         self.y_list.clear()
-        defaults = _DEFAULT_Y.get(primary.kind, ())
-        check_all = primary.kind in _CHECK_ALL_DEFAULTS
+        defaults = _DEFAULT_Y.get(kind, ())
+        check_all = kind in _CHECK_ALL_DEFAULTS
         checked_any = False
         for column in columns:
-            item = QListWidgetItem(self._column_label(primary, column))
+            item = QListWidgetItem(self._label_for(column))
             item.setData(Qt.ItemDataRole.UserRole, column)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             if keep_y:
@@ -421,38 +553,77 @@ class VisualizationWidget(QWidget):
         self._refresh_aggregate_button()
         if not self._sources:
             return
-        x_col = self.x_combo.currentData()
-        y_cols = self._selected_y_columns()
-        if not x_col or not y_cols:
+        x_sel = self.x_combo.currentData()
+        y_sels = self._selected_y_columns()
+        if not x_sel or not y_sels:
             return
 
         multi_source = len(self._sources) > 1
         trace_count = 0
         self.plot.clear()
         for source in self._sources:
-            df = source.dataframe
-            if x_col not in df.columns:
+            # Resolve the selected columns to this source's own columns — by
+            # name when present, else by shared series type (so a sim source
+            # contributes true_stress for an experiment's true_stress_1w pick).
+            x_col = self._column_for(source, x_sel)
+            if x_col is None:
                 continue
             x_meta = source.column_meta.get(x_col, {})
-            for y_col in y_cols:
-                if y_col not in df.columns:
+            style = "--" if source.kind == "simulation" else "-"
+            for y_sel in y_sels:
+                y_col = self._column_for(source, y_sel)
+                if y_col is None:
                     continue
                 y_meta = source.column_meta.get(y_col, {})
                 self.plot.add_ontology_trace(
-                    df[x_col].to_numpy(),
-                    df[y_col].to_numpy(),
+                    source.dataframe[x_col].to_numpy(),
+                    source.dataframe[y_col].to_numpy(),
                     x_series_type_uri=x_meta.get("series_type"),
                     y_series_type_uri=y_meta.get("series_type"),
                     x_unit_uri=x_meta.get("unit"),
                     y_unit_uri=y_meta.get("unit"),
                     analysis_method=y_meta.get("analysis_method"),
+                    linestyle=style,
                     label=self._trace_label(source, y_col, multi_source),
                 )
                 trace_count += 1
 
-        self._apply_axis_labels(x_col, y_cols)
+        self._apply_axis_labels(x_sel, y_sels)
         self.plot.enable_legend(trace_count > 1)
         self.plot.refresh()
+
+    def _column_for(self, source: ds.PlotDataSource, selected: str) -> str | None:
+        """This source's column for the selected one: exact name, else same series type."""
+        if selected in source.dataframe.columns:
+            return selected
+        series_type = self._series_type_by_column.get(selected)
+        if not series_type:
+            return None
+        candidates = [
+            c for c in source.columns
+            if source.column_meta.get(c, {}).get("series_type") == series_type
+        ]
+        if not candidates:
+            return None
+        return self._canonical_pick(series_type, candidates, source)
+
+    @staticmethod
+    def _canonical_pick(
+        series_type: str, candidates: list[str], source: ds.PlotDataSource
+    ) -> str:
+        """Pick one of several same-series-type columns by canonical wave preference."""
+        if len(candidates) == 1:
+            return candidates[0]
+        by_method = {
+            source.column_meta.get(c, {}).get("analysis_method"): c for c in candidates
+        }
+        preferred = [
+            wave for frag, wave in _CANONICAL_WAVE.items() if frag in (series_type or "")
+        ]
+        for method in [*preferred, None, "1-wave", "3-wave"]:
+            if method in by_method:
+                return by_method[method]
+        return candidates[0]
 
     def _trace_label(
         self, source: ds.PlotDataSource, y_col: str, multi_source: bool
@@ -482,11 +653,15 @@ class VisualizationWidget(QWidget):
 
         X always reflects its own column.
         """
-        primary = self._sources[0]
-        if x_col not in primary.column_meta:
+        x_owner = self._column_owner.get(x_col)
+        if not x_owner or x_col not in x_owner.column_meta:
             self.plot.set_xlabel(self.x_combo.currentText())
 
-        metas = [primary.column_meta.get(c) for c in y_cols]
+        metas = [
+            (self._column_owner.get(c).column_meta.get(c)
+             if self._column_owner.get(c) else None)
+            for c in y_cols
+        ]
         if any(m is None for m in metas):
             self.plot.set_ylabel("Value")
             return
