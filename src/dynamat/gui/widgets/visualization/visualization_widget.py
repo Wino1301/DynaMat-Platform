@@ -26,11 +26,14 @@ columns across loaded sources and preserve the current X/Y choice across
 reloads.
 
 The "Aggregate..." action (enabled with 2+ sources, one X, one Y) pops the
-settings dialog, groups the selected tests by material, reduces each group
-with :func:`dynamat.analysis.aggregate.aggregate_by_interp`, and renders one
-median +/-1 sigma band per material via
-:func:`dynamat.gui.widgets.plotting.plot_aggregate_band`.  Changing the
-selection or axes reverts to the normal per-trace overlay.
+settings dialog, groups the selected sources by ``(material, experiment /
+simulation)``, reduces each group with
+:func:`dynamat.analysis.aggregate.aggregate_by_interp`, and renders one
+median +/-1 sigma band per group via
+:func:`dynamat.gui.widgets.plotting.plot_aggregate_band` — so an experiment
+band and a simulation band are drawn side by side per material (each resolved
+to its own columns, so the two schemas never mix).  Changing the selection or
+axes reverts to the normal per-trace overlay.
 
 Ontology Terms
 --------------
@@ -719,14 +722,26 @@ class VisualizationWidget(QWidget):
         return AggregateConfig()
 
     @staticmethod
-    def _group_by_material(
+    def _aggregate_groups(
         sources: list[ds.PlotDataSource],
-    ) -> dict[str, list[ds.PlotDataSource]]:
-        """Group sources by material code, preserving first-seen order."""
-        groups: dict[str, list[ds.PlotDataSource]] = {}
+    ) -> list[tuple[str, str, list[ds.PlotDataSource]]]:
+        """Group sources by ``(material, experiment|simulation)``, first-seen order.
+
+        Experiment (raw / processed) and simulation curves form *separate*
+        groups so each reduces to its own band — and so a group never mixes
+        sources with different column schemas (which is what crashed the
+        aggregate when a sim curve was grouped with its experiment).
+        """
+        groups: dict[tuple[str, str], list[ds.PlotDataSource]] = {}
+        order: list[tuple[str, str]] = []
         for source in sources:
-            groups.setdefault(source.material, []).append(source)
-        return groups
+            kind_group = "simulation" if source.kind == "simulation" else "experiment"
+            key = (source.material, kind_group)
+            if key not in groups:
+                groups[key] = []
+                order.append(key)
+            groups[key].append(source)
+        return [(material, kind, groups[(material, kind)]) for material, kind in order]
 
     def _on_aggregate(self) -> None:
         x_col = self.x_combo.currentData()
@@ -740,46 +755,66 @@ class VisualizationWidget(QWidget):
             return
         self._render_aggregate(x_col, y_col, dialog.config())
 
-    def _render_aggregate(self, x_col: str, y_col: str, cfg: AggregateConfig) -> None:
-        """Reduce the selection per material and draw one band per group."""
-        groups = self._group_by_material(self._sources)
-        grid = cfg.make_grid()
+    def _render_aggregate(self, x_sel: str, y_sel: str, cfg: AggregateConfig) -> None:
+        """Draw one band per (material, experiment/simulation) group.
 
+        The selected columns are resolved to each group's *own* columns (an
+        experiment group keeps ``true_stress_1w``; a simulation group resolves
+        to ``true_stress`` via the shared series type), so experiment and sim
+        curves aggregate independently on the shared strain axis.
+        """
+        grid = cfg.make_grid()
         self.plot.clear()
         drawn = 0
-        for i, (material, srcs) in enumerate(groups.items()):
+        color_idx = 0
+        for material, kind_group, srcs in self._aggregate_groups(self._sources):
+            gx = self._column_for(srcs[0], x_sel)
+            gy = self._column_for(srcs[0], y_sel)
+            if gx is None or gy is None:
+                logger.info(
+                    "Aggregate: %s %s lacks the selected quantity; skipped",
+                    material, kind_group,
+                )
+                continue
+            color = _AGG_COLORS[color_idx % len(_AGG_COLORS)]
+            color_idx += 1
             runs = [s.dataframe for s in srcs]
-            color = _AGG_COLORS[i % len(_AGG_COLORS)]
             if cfg.show_runs:
                 for df in runs:
-                    if x_col in df.columns and y_col in df.columns:
+                    if gx in df.columns and gy in df.columns:
                         self.plot.add_trace(
-                            df[x_col].to_numpy(), df[y_col].to_numpy(),
+                            df[gx].to_numpy(), df[gy].to_numpy(),
                             color=color, linewidth=0.6, alpha=0.25,
                         )
             result = aggregate_by_interp(
-                runs, grid, x_col=x_col, y_col=y_col,
+                runs, grid, x_col=gx, y_col=gy,
                 statistic=cfg.statistic, smoothing=cfg.smoothing,
                 std_smoothing=cfg.std_smoothing, ddof=cfg.ddof,
                 trim=cfg.trim, max_points=cfg.resolved_max_points(),
             )
             mask = gating_mask(result, cfg.min_runs(len(runs)))
+            tag = "sim" if kind_group == "simulation" else "exp"
             drawn += plot_aggregate_band(
                 self.plot, result, mask, color=color,
-                label=f"{material} (n={len(runs)})",
+                label=f"{material} {tag} (n={len(runs)})",
                 show_band=cfg.show_band, show_extrapolated=cfg.show_extrapolated,
+                band_alpha=0.15 if kind_group == "simulation" else 0.25,
             )
 
-        self._set_aggregate_axis_labels(x_col, y_col)
+        self._set_aggregate_axis_labels(x_sel, y_sel)
         self.plot.enable_legend(drawn > 0)
         self.plot.enable_grid(True)
         self.plot.refresh()
 
+    def _meta_of(self, column: str) -> dict[str, Any] | None:
+        """Series metadata for *column* from whichever loaded source owns it."""
+        owner = self._column_owner.get(column)
+        return owner.column_meta.get(column) if owner else None
+
     def _set_aggregate_axis_labels(self, x_col: str, y_col: str) -> None:
         """Label both axes from the ontology (bands carry no per-trace label)."""
-        meta = self._sources[0].column_meta
-        self.plot.set_xlabel(self._axis_label(x_col, meta.get(x_col)))
-        self.plot.set_ylabel(self._axis_label(y_col, meta.get(y_col)))
+        self.plot.set_xlabel(self._axis_label(x_col, self._meta_of(x_col)))
+        self.plot.set_ylabel(self._axis_label(y_col, self._meta_of(y_col)))
 
     def _axis_label(self, column: str, col_meta: dict[str, Any] | None) -> str:
         """Ontology axis label for a column, falling back to a titled name."""
