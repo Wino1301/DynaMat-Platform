@@ -400,6 +400,15 @@ def _select_model_bundle(
     return bundles[-1]
 
 
+def _classify_mesh_source(bundle: Path, specimen_dir: Path) -> str:
+    """``"specimen"`` when *bundle* sits under *specimen_dir*, else ``"batch"``."""
+    try:
+        bundle.resolve().relative_to(specimen_dir.resolve())
+        return "specimen"
+    except ValueError:
+        return "batch"
+
+
 def _specimen_batch_dir(om: "OntologyManager", specimen_dir: Path) -> Path | None:
     """Resolve the batch folder for a specimen via ``dyn:hasSpecimenBatchID``.
 
@@ -437,6 +446,7 @@ def resolve_specimen_sim_inputs(
     specimen_id: str,
     *,
     bundle_name: str | None = None,
+    mesh_bundle: Path | None = None,
     mid: int = 1,
 ) -> ResolvedSimInputs:
     """
@@ -456,6 +466,12 @@ def resolve_specimen_sim_inputs(
     bundle_name : str, optional
         Specific ``*_ModelGen_NNN`` bundle to use; defaults to the
         highest-numbered bundle in the specimen folder.
+    mesh_bundle : pathlib.Path, optional
+        Exact ModelGen bundle directory to use, bypassing auto-select.
+        ``mesh_source`` is derived from the path (under the specimen folder
+        → ``"specimen"``, else ``"batch"``). Takes precedence over
+        ``bundle_name``; the runner passes one per candidate mesh when a
+        specimen is solved against multiple meshes.
     mid : int, optional
         Material id for the card — must match the mesh ``*PART`` mid.
 
@@ -483,29 +499,41 @@ def resolve_specimen_sim_inputs(
     if material_uri is None:
         issues.append("Specimen TTL has no dyn:hasMaterial")
 
-    # Mesh bundle: prefer a per-specimen override, else fall back to the
-    # specimen's shared batch-level mesh (resolved via hasSpecimenBatchID).
+    # Mesh bundle. An explicit mesh_bundle wins (the runner targets each
+    # candidate); otherwise prefer a per-specimen override, then fall back
+    # to the specimen's shared batch-level mesh (via hasSpecimenBatchID).
     mesh_kfile: Path | None = None
     mesh_npz: Path | None = None
     mesh_model_uri: str | None = None
     mesh_source: str | None = None
     has_sets = False
-    bundle = _select_model_bundle(specimen_dir, bundle_name)
-    if bundle is not None:
-        mesh_source = "specimen"
+    bundle: Path | None = None
+    if mesh_bundle is not None:
+        cand = Path(mesh_bundle)
+        if cand.is_dir():
+            bundle = cand
+            mesh_source = _classify_mesh_source(cand, specimen_dir)
+        else:
+            issues.append(f"Mesh bundle not found: {cand}")
     else:
-        batch_dir = _specimen_batch_dir(om, specimen_dir)
-        if batch_dir is not None:
-            bundle = _select_model_bundle(batch_dir, bundle_name)
-            if bundle is not None:
-                mesh_source = "batch"
+        bundle = _select_model_bundle(specimen_dir, bundle_name)
+        if bundle is not None:
+            mesh_source = "specimen"
+        else:
+            batch_dir = _specimen_batch_dir(om, specimen_dir)
+            if batch_dir is not None:
+                bundle = _select_model_bundle(batch_dir, bundle_name)
+                if bundle is not None:
+                    mesh_source = "batch"
     if bundle is None:
-        issues.append(
-            "No FEA mesh bundle (specimen or batch *_ModelGen_NNN) — "
-            "generate a mesh first"
-            if bundle_name is None
-            else f"ModelGen bundle not found: {bundle_name}"
-        )
+        if mesh_bundle is None:
+            issues.append(
+                "No FEA mesh bundle (specimen or batch *_ModelGen_NNN) — "
+                "generate a mesh first"
+                if bundle_name is None
+                else f"ModelGen bundle not found: {bundle_name}"
+            )
+        # An explicit-but-missing mesh_bundle already recorded its own issue.
     else:
         mesh_kfile = next(bundle.glob("*_Model_*.k"), None)
         mesh_npz = next(bundle.glob("*.npz"), None)

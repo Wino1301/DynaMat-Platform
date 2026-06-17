@@ -248,6 +248,48 @@ class TestResolveSpecimenSimInputs:
         assert any("hasMaterial" in i for i in out.issues)
 
 
+class TestExplicitMeshBundle:
+    """An explicit mesh_bundle bypasses auto-select; source derives from path."""
+
+    def test_explicit_specimen_bundle(self, patched_resolver, ontology_manager):
+        _make_specimen_tree(patched_resolver, "DYNML-A356-0001")
+        bundle = (
+            patched_resolver / "DYNML-A356-0001" / "DYNML-A356-0001_ModelGen_001"
+        )
+        out = R.resolve_specimen_sim_inputs(
+            ontology_manager, "DYNML-A356-0001", mesh_bundle=bundle,
+        )
+        assert out.is_ready, out.issues
+        assert out.mesh_source == "specimen"
+        assert out.mesh_kfile == bundle / "DYNML-A356-0001_Model_001.k"
+
+    def test_explicit_batch_bundle(
+        self, patched_resolver, ontology_manager, tmp_path,
+    ):
+        _make_specimen_tree(patched_resolver, "DYNML-A356-0001", with_bundle=False)
+        # A bundle OUTSIDE the specimen folder is classified as "batch".
+        batch_bundle = tmp_path / "batches" / "BATCH_X" / "BATCH_X_ModelGen_002"
+        batch_bundle.mkdir(parents=True)
+        (batch_bundle / "BATCH_X_Model_002.k").write_text(
+            "*KEYWORD\n*MAT_ELASTIC\n*SET_SEGMENT\n*END\n", encoding="utf-8",
+        )
+        out = R.resolve_specimen_sim_inputs(
+            ontology_manager, "DYNML-A356-0001", mesh_bundle=batch_bundle,
+        )
+        assert out.mesh_source == "batch"
+        assert out.mesh_has_boundary_sets is True
+
+    def test_explicit_missing_bundle_blocks(
+        self, patched_resolver, ontology_manager, tmp_path,
+    ):
+        _make_specimen_tree(patched_resolver, "DYNML-A356-0001", with_bundle=False)
+        out = R.resolve_specimen_sim_inputs(
+            ontology_manager, "DYNML-A356-0001", mesh_bundle=tmp_path / "nope",
+        )
+        assert not out.is_ready
+        assert any("Mesh bundle not found" in i for i in out.issues)
+
+
 # ----------------------------------------------------------------------
 # Real-data material-card resolution
 # ----------------------------------------------------------------------
