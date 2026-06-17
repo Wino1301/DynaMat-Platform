@@ -161,9 +161,13 @@ renaming the `.template` suffix off:
 | `tools/gitea/data-repo/.gitattributes.template` | `.gitattributes` |
 
 These encode the sync policy (see `tools/gitea/data-repo/README.md`):
-- **plain git:** `*.ttl`, `*.json`, calibration CSV logs/surfaces
+- **plain git:** `*.ttl`, `*.json`, calibration CSV logs/surfaces, and the SHPB
+  SimRun `*_stress_strain.csv` run artifact
 - **Git LFS:** raw signals (`**/raw/**`), checkpoints (`*.pt`)
-- **ignored (regenerable):** `processed/`, FEA geometry (`*.k`, `*.npz`), `lspost.*`
+- **ignored (regenerable):** specimen/elastic `processed/`
+  (`/specimens/*/processed/`, `/shpb_elastic/*/processed/` — anchored so the
+  deeper SimRun `processed/` is NOT caught), FEA geometry (`*.k`, `*.npz`),
+  LS-DYNA solver result files, `lspost.*`
 
 ## Step 4 — Initialize, commit, and push
 
@@ -225,3 +229,58 @@ session with `dynamat --no-sync` if you want to work fully offline.
 This runbook remains the **one-time seeding** path (turning the canonical tree
 into the repo and pushing it up). A `dynamat --init-data-repo` that automates
 Steps 2–4 (template drop + init + first push) is still not built.
+
+## Remediation — untrack `processed/` signal CSVs that slipped into the repo
+
+> **Policy: processed signal data is _regenerated, not shared._** The
+> `processed/` tree is fully reproducible from `raw/ + the test TTL`, so it is
+> `.gitignore`d (`/specimens/*/processed/`, `/shpb_elastic/*/processed/`). The
+> **only** processed artifact that ships is the SHPB **SimRun**
+> `*_stress_strain.csv` under `specimens/<ID>/<ID>_SimRun_NNN/processed/` — the
+> `.gitignore` deliberately does NOT match that deeper path. Do not LFS-route
+> processed CSVs: a `.gitattributes` rule never fires on an ignored path, and
+> keeping them at all contradicts the regenerate-don't-share policy.
+
+**What happened.** 15 specimen-level processed CSVs
+(`specimens/DYNML-AL6061T6-00NN/processed/*_SHPBTest_processed.csv`, ~13 MB
+each) were committed in `f18e97e` in a way that bypassed the ignore (force-add
+or a clone state that predated the rule). `.gitignore` does **not** retroactively
+untrack already-tracked files, so they keep syncing until explicitly removed.
+
+**Fix — run on the canonical (personal) machine, inside the data tree:**
+
+```bash
+# 0. get everyone's latest, including the offending commit
+git pull
+
+# 1. list tracked files that .gitignore says should be ignored
+#    (expect ONLY the 15 specimens/*/processed/*_SHPBTest_processed.csv)
+git ls-files -ci --exclude-standard
+
+# 2. untrack them — keeps the files on YOUR disk, drops them from the repo
+git ls-files -ci --exclude-standard -z | xargs -0 git rm --cached --
+
+# 3. sanity check: the SimRun *_stress_strain.csv files must NOT be staged
+git status --short | grep processed   # only *_SHPBTest_processed.csv should appear
+
+# 4. commit + push
+git commit -m "fix(sync): stop tracking specimen-level processed signal CSVs (regenerable)"
+git push
+```
+
+Use `git ls-files -ci --exclude-standard` rather than a hand-typed glob: git
+pathspec wildcards match across `/`, so a literal `specimens/*/processed` would
+also sweep up the SimRun `*_stress_strain.csv` you must keep. Driving the
+removal from `.gitignore` itself is exact and self-correcting.
+
+**Then on every other clone (Edgar's, etc.):** `git pull`. ⚠️ The pull
+**deletes** those CSVs from the working tree (they were tracked, now removed).
+They are regenerable, so this is fine — but if a clone holds local processed
+data it wants to keep, copy `specimens/*/processed/` aside before pulling.
+
+**History note (optional, not required for the policy fix).** `git rm --cached`
+stops *future* sync, but the ~200 MB of blobs remain in pack history until they
+age out of the rolling hub backups, or until a `git reflog expire
+--expire=now --expire-unreachable=now --all && git gc --prune=now` on the hub
+bare repo (`D:\gitea\data\gitea-repositories\ecazares3\dynamat-data.git`) — the
+same procedure used for the LS-DYNA binary purge on 2026-06-15.

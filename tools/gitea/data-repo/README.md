@@ -15,8 +15,10 @@ These govern the **data** repo, not this code repo.
 | Calibration logs/surfaces | `calibration/**/*.csv` (logs, surfaces, assessment) | **plain git** | Small text, part of run provenance |
 | Raw signals | `**/raw/**` (`*.csv`, ~4.6 MB each) | **Git LFS** | Irreplaceable experimental source |
 | Checkpoints | `*.pt` (~31 MB) | **Git LFS** | Expensive to retrain, not bit-reproducible |
-| Processed signals | `processed/` (`*.csv` + `*.parquet`, ~3 GB) | **ignored** | Reproducible from `raw/ + TTL` (see caveat) |
+| SimRun artifact | `specimens/<ID>/<ID>_SimRun_NNN/processed/*_stress_strain.csv` | **plain git** | Small derived run artifact, kept as FAIR provenance |
+| Processed signals | specimen/elastic `processed/` (`/specimens/*/processed/`, `/shpb_elastic/*/processed/`; `*.csv` + `*.parquet`, ~3 GB) | **ignored** | Reproducible from `raw/ + TTL` (see caveat); anchored so the deeper SimRun `processed/` is NOT caught |
 | FEA geometry | `*.k` (up to 218 MB), `*.npz` | **ignored** | Regenerable from design TTL + generator |
+| LS-DYNA results | `d3plot*`, `binout*`, `d3hsp`, `nodout`, … (extensionless) | **ignored** | Regenerable from design TTL + deck |
 | Tool junk | `lspost.*` | **ignored** | LS-DYNA post-processor session/log files |
 
 Net effect on the current tree: ~3.6 GB -> well under 1 GB, with plain-git

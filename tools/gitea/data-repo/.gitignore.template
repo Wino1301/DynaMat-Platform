@@ -11,12 +11,37 @@
 # TestTTLLoader re-hydrates them. NOTE: regeneration must APPLY the stored
 # alignment shift values, never re-run the differential-evolution search
 # (it is stochastic / unseeded), so derived metric triplets are conserved.
-processed/
+#
+# Anchored to the experimental run shapes only -- specimen-level and
+# elastic-level processed/. The SHPB SimRun processed/ tree
+# (specimens/<ID>/<ID>_SimRun_NNN/processed/) is intentionally NOT matched
+# so its *_stress_strain.csv ships to the hub as a run artifact.
+/specimens/*/processed/
+/shpb_elastic/*/processed/
 
 # Generated FEA geometry -- rebuilds deterministically from the design
 # TTL + generator.
 *.k
 *.npz
+
+# LS-DYNA SHPB simulation runs (specimens/<ID>/<ID>_SimRun_NNN/).
+# The deck (*.k, above) and the bulky solver result binaries are all
+# regenerable from the design TTL + deck, so they are NOT synced. Only the
+# SimRun *.ttl (FAIR metadata, tracked by default) and the small
+# processed/*_stress_strain.csv artifact reach the hub. LS-DYNA result
+# files are extensionless, so they are matched by name.
+d3plot*
+d3dump*
+d3thdt*
+binout*
+runrsf*
+d3hsp
+messag
+nodout
+nodfor
+status.out
+lsrun.out.txt
+lsruncommand.bat
 
 # LS-DYNA post-processor session / log junk.
 lspost.*
