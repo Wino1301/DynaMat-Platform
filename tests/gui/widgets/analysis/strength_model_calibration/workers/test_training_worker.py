@@ -358,6 +358,96 @@ class TestStoppedEarly:
 
 
 # ============================================================================
+# SimplifiedFit (scipy NLLS) dispatch — torch-free path
+# ============================================================================
+
+class TestSimplifiedFitDispatch:
+    """When training_config is a JCFitConfig, run() routes to the scipy
+    fit and returns the same result-dict contract the PINN paths emit —
+    without importing torch.
+    """
+
+    @pytest.fixture
+    def patch_jc_fit_stack(self, monkeypatch):
+        import dynamat.models.JC_fit as jcf
+
+        def _fake_fit(dataset, config):
+            return SimpleNamespace(
+                params={"A": 350.0, "B": 600.0, "n": 0.3, "C": 0.02, "m": 1.0},
+            )
+
+        def _fake_unc(fit_result):
+            import numpy as np
+            return SimpleNamespace(
+                standard_errors={"A": 1.0, "B": 2.0, "n": 0.01, "C": 0.001, "m": 0.05},
+                covariance_matrix=np.eye(5),
+                correlation_matrix=np.eye(5),
+                residual_variance=12.3,
+                identifiability_flag_m="identified",
+            )
+
+        def _fake_assess(params, dataset):
+            return SimpleNamespace(
+                per_test=[{"test_id": "T1", "RMSE": 10.0}],
+                summary={"RMSE_median": 10.0, "n_tests": 1},
+                dqv_metrics=[{"metric_uri": "dyn:RMSEMetric", "value": 10.0}],
+            )
+
+        calls: dict = {}
+
+        def _fake_write(result, params, dataset, output_dir):
+            calls["write"] = (params, output_dir)
+
+        monkeypatch.setattr(jcf, "fit_jc_parameters", _fake_fit, raising=False)
+        monkeypatch.setattr(jcf, "compute_uncertainty", _fake_unc, raising=False)
+        monkeypatch.setattr(jcf, "assess_fit", _fake_assess, raising=False)
+        monkeypatch.setattr(jcf, "write_assessment_csvs", _fake_write, raising=False)
+        return calls
+
+    @pytest.fixture
+    def simplified_worker(self, qtbot, tmp_path, fake_dataset):
+        from dynamat.models.JC_fit.core.fit import JCFitConfig
+        w = TrainingWorker(
+            dataset=fake_dataset,
+            training_config=JCFitConfig(method="trf"),
+            output_dir=tmp_path / "out",
+        )
+        yield w
+        if w.isRunning():
+            w.quit()
+            w.wait()
+
+    def test_returns_contract_dict(self, simplified_worker, patch_jc_fit_stack, qtbot):
+        with qtbot.waitSignal(simplified_worker.finished_ok, timeout=2000) as blocker:
+            simplified_worker.run()
+        result = blocker.args[0]
+        assert set(result.keys()) >= {
+            "training_result", "assessment", "uncertainty",
+            "output_dir", "stopped_early",
+        }
+        # training_result carries .params (read by state.get_jc_params).
+        assert result["training_result"].params["A"] == 350.0
+        # uncertainty + assessment are JC_fit-shaped dicts the writer reads.
+        assert result["uncertainty"]["identifiability_flag_m"] == "identified"
+        assert result["assessment"]["dqv_metrics"][0]["metric_uri"] == "dyn:RMSEMetric"
+        assert result["stopped_early"] is False
+
+    def test_emits_seed_started_once(self, simplified_worker, patch_jc_fit_stack):
+        received: list[tuple] = []
+        simplified_worker.seed_started.connect(lambda i, n: received.append((i, n)))
+        simplified_worker.run()
+        assert received == [(1, 1)]
+
+    def test_assessment_csvs_written_to_output_dir(
+        self, simplified_worker, patch_jc_fit_stack,
+    ):
+        simplified_worker.run()
+        params, output_dir = patch_jc_fit_stack["write"]
+        assert output_dir == simplified_worker.output_dir
+        assert params["A"] == 350.0
+
+
+# ============================================================================
 # run() — failure path
 # ============================================================================
 

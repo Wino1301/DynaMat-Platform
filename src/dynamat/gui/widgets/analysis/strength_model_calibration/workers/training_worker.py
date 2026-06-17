@@ -116,6 +116,14 @@ class TrainingWorker(QThread):
 
     def run(self) -> None:
         try:
+            # SimplifiedFit (scipy NLLS) is dispatched on the config type —
+            # it is CPU / torch-free and has no ensemble or warm-start path,
+            # so it short-circuits before the torch import + device probe.
+            from dynamat.models.JC_fit.core.fit import JCFitConfig
+            if isinstance(self.training_config, JCFitConfig):
+                self.finished_ok.emit(self._run_simplified_fit())
+                return
+
             import torch
             device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -132,6 +140,58 @@ class TrainingWorker(QThread):
             msg = traceback.format_exc()
             logger.error("Training failed: %s", msg)
             self.finished_error.emit(msg)
+
+    def _run_simplified_fit(self) -> dict[str, Any]:
+        """Run the SimplifiedFit (scipy least-squares) JC calibration.
+
+        The baseline cross-check method (``models.JC_fit``): fit five JC
+        parameters via ``scipy.optimize.least_squares``, derive
+        Jacobian-based uncertainty, and assess per-test fit quality.
+        Returns the same result-dict contract the PINN paths emit so the
+        wizard's downstream consumers (``CalibrationState`` getters +
+        ``calibration_writer``) need no special-casing:
+
+        - ``training_result`` — the :class:`FitResult` (carries ``.params``,
+          read by :meth:`CalibrationState.get_jc_params`).
+        - ``uncertainty`` / ``assessment`` — **dicts** (the writer reads
+          them via ``.get(...)``), mirroring the JC_fit-shaped payload
+          ``calibration_writer`` already expects.
+
+        Fast (seconds) and synchronous — no epoch CSV, ``stop_event``, or
+        ``active_csv_path`` (Page 3's progress poll no-ops when the latter
+        stays ``None``).  ``write_assessment_csvs`` materialises the
+        ``assessment/`` CSVs so the Export page's AnalysisFile references
+        resolve, matching the PINN ``ModelAssessor`` side effect.
+        """
+        from dynamat.models.JC_fit import (
+            assess_fit, compute_uncertainty, fit_jc_parameters,
+            write_assessment_csvs,
+        )
+
+        self.seed_started.emit(1, 1)
+
+        fit_result = fit_jc_parameters(self.dataset, self.training_config)
+        unc = compute_uncertainty(fit_result)
+        diag = assess_fit(fit_result.params, self.dataset)
+        write_assessment_csvs(diag, fit_result.params, self.dataset, self.output_dir)
+
+        return {
+            "training_result": fit_result,
+            "uncertainty": {
+                "standard_errors": unc.standard_errors,
+                "covariance_matrix": unc.covariance_matrix,
+                "correlation_matrix": unc.correlation_matrix,
+                "residual_variance": unc.residual_variance,
+                "identifiability_flag_m": unc.identifiability_flag_m,
+            },
+            "assessment": {
+                "per_test": diag.per_test,
+                "summary": diag.summary,
+                "dqv_metrics": diag.dqv_metrics,
+            },
+            "output_dir": self.output_dir,
+            "stopped_early": False,
+        }
 
     def _run_single(self, device: str) -> dict[str, Any]:
         """Run a single-seed training + assessment + uncertainty + surfaces."""
