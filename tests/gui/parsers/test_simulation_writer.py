@@ -140,7 +140,10 @@ class TestBuildSimRunGraph:
         assert list(g.subjects(RDF.type, DYN.SHPBSimulationResult)) == []
         assert list(g.objects(None, PROV.generated)) == []
 
-    def test_specimen_back_link(self, ontology_manager, tmp_path):
+    def test_no_specimen_link_in_bundle(self, ontology_manager, tmp_path):
+        # The specimen → activity back-link now lives on the specimen TTL
+        # (appended by write_sim_run_bundle via link_specimen_simulation),
+        # NOT in the bundle graph.
         rec = _record(tmp_path / "f")
         g = W.build_sim_run_graph(
             ontology_manager, rec,
@@ -148,10 +151,7 @@ class TestBuildSimRunGraph:
             result_local="DYNML-A356-0001_SimResult_001",
             activity_folder=tmp_path / "f",
         )
-        # create_instance_uri converts hyphens -> underscores when minting
-        # the URI local-name (folder stays hyphenated, URI is underscored).
-        links = list(g.objects(DYN.DYNML_A356_0001, DYN.hasSimulation))
-        assert links == [DYN.DYNML_A356_0001_SimRun_001]
+        assert list(g.triples((None, DYN.hasSimulation, None))) == []
 
 
 class TestWriteSimRunBundle:
@@ -193,3 +193,80 @@ class TestWriteSimRunBundle:
         assert res.result_uri is None
         g = Graph().parse(res.ttl_path, format="turtle")
         assert list(g.objects(None, DYN.hasSimulationStatus)) == [Literal("Failed")]
+
+
+def _write_specimen_ttl(root: Path, specimen_id: str = "DYNML-A356-0001") -> Path:
+    """Write a minimal specimen TTL under ``root/{id}/{id}_specimen.ttl``."""
+    sdir = root / specimen_id
+    sdir.mkdir(parents=True, exist_ok=True)
+    ttl = sdir / f"{specimen_id}_specimen.ttl"
+    ttl.write_text(
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        f"dyn:{specimen_id.replace('-', '_')} a dyn:Specimen ;\n"
+        f'    dyn:hasSpecimenID "{specimen_id}" .\n',
+        encoding="utf-8",
+    )
+    return ttl
+
+
+class TestSpecimenLink:
+    """The dyn:hasSimulation link lives on the specimen TTL (round-trip)."""
+
+    _ACT = "dyn:DYNML_A356_0001"
+    _RUN = str(DYN.DYNML_A356_0001_SimRun_001)
+
+    def test_link_appends_triple(self, ontology_manager, patched_specimen_dir):
+        ttl = _write_specimen_ttl(patched_specimen_dir)
+        changed = W.link_specimen_simulation(
+            ontology_manager, "DYNML-A356-0001", self._ACT, self._RUN,
+        )
+        assert changed is True
+        g = Graph().parse(ttl, format="turtle")
+        assert (
+            DYN.DYNML_A356_0001, DYN.hasSimulation, DYN.DYNML_A356_0001_SimRun_001
+        ) in g
+
+    def test_link_is_idempotent(self, ontology_manager, patched_specimen_dir):
+        _write_specimen_ttl(patched_specimen_dir)
+        args = (ontology_manager, "DYNML-A356-0001", self._ACT, self._RUN)
+        assert W.link_specimen_simulation(*args) is True
+        assert W.link_specimen_simulation(*args) is False
+
+    def test_link_noop_when_specimen_ttl_absent(
+        self, ontology_manager, patched_specimen_dir,
+    ):
+        assert W.link_specimen_simulation(
+            ontology_manager, "DYNML-A356-0001", self._ACT, self._RUN,
+        ) is False
+
+    def test_unlink_removes_triple(self, ontology_manager, patched_specimen_dir):
+        ttl = _write_specimen_ttl(patched_specimen_dir)
+        W.link_specimen_simulation(
+            ontology_manager, "DYNML-A356-0001", self._ACT, self._RUN,
+        )
+        assert W.unlink_specimen_simulation(
+            ontology_manager, "DYNML-A356-0001", self._RUN,
+        ) is True
+        g = Graph().parse(ttl, format="turtle")
+        assert list(g.triples((None, DYN.hasSimulation, None))) == []
+
+    def test_unlink_noop_when_link_absent(
+        self, ontology_manager, patched_specimen_dir,
+    ):
+        _write_specimen_ttl(patched_specimen_dir)
+        assert W.unlink_specimen_simulation(
+            ontology_manager, "DYNML-A356-0001", self._RUN,
+        ) is False
+
+    def test_write_bundle_links_specimen_ttl(
+        self, ontology_manager, patched_specimen_dir,
+    ):
+        ttl = _write_specimen_ttl(patched_specimen_dir)
+        folder = (
+            patched_specimen_dir / "DYNML-A356-0001" / "DYNML-A356-0001_SimRun_001"
+        )
+        res = W.write_sim_run_bundle(ontology_manager, _record(folder), run_number=1)
+        g = Graph().parse(ttl, format="turtle")
+        assert (
+            DYN.DYNML_A356_0001, DYN.hasSimulation, URIRef(res.activity_uri)
+        ) in g

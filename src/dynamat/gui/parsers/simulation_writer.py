@@ -21,10 +21,11 @@ The bundle holds three node kinds:
   (deck k-file, binout, d3plot, stress-strain CSV) with an
   activity-folder-relative ``dyn:hasFilePath`` for portability.
 
-The specimen → activity back-link (``dyn:hasSimulation``) is emitted into
-the bundle (not the specimen TTL): specimens are not loaded into the
-central graph, so the triple is discoverable via the instance index
-without mutating user-edited specimen files or tripping ``SpecimenShape``.
+The specimen → activity back-link (``dyn:hasSimulation``) is written onto
+the specimen's ``_specimen.ttl`` (not the bundle), mirroring the FEA
+``dyn:hasModel`` append: the specimen form's read-only "Simulations" group
+discovers it there, and the round-trip pair
+:func:`unlink_specimen_simulation` strips it when a run is deleted.
 
 This module is pure RDF serialization — no ``ansys`` / LS-DYNA. The
 :mod:`...mechanical.shpb.sim.runner` assembles a :class:`SimRunRecord`
@@ -62,6 +63,7 @@ Public API
 ----------
 - :class:`SimArtifact`, :class:`SimRunRecord`, :class:`SimRunWriteResult`
 - :func:`write_sim_run_bundle`, :func:`build_sim_run_graph`
+- :func:`link_specimen_simulation`, :func:`unlink_specimen_simulation`
 - :func:`next_simrun_number`, :func:`simrun_local_name`
 """
 from __future__ import annotations
@@ -369,12 +371,9 @@ def build_sim_run_graph(
     if record.app_version:
         add(activity_ref, "dyn:hasAppVersion", record.app_version)
 
-    # Specimen back-link (kept in the bundle, not the specimen TTL).
-    add(URIRef(
-        str(ns.resolve_prefixed_uri(record.specimen_uri))
-        if ":" in record.specimen_uri or record.specimen_uri.startswith("http")
-        else record.specimen_uri
-    ), "dyn:hasSimulation", str(activity_ref))
+    # The specimen → activity back-link (dyn:hasSimulation) is NOT emitted
+    # here — write_sim_run_bundle appends it onto the specimen TTL via
+    # link_specimen_simulation so the specimen form surfaces it.
 
     # ── Result (only for a post-processed run) ───────────────
     result_ref: URIRef | None = None
@@ -417,6 +416,112 @@ def build_sim_run_graph(
             emit_artifact(art, result_ref)
 
     return graph
+
+
+# ----------------------------------------------------------------------
+# Specimen back-link (lives on the specimen TTL, not the bundle)
+# ----------------------------------------------------------------------
+
+#: Specimen → activity link predicate.
+_HAS_SIMULATION = "dyn:hasSimulation"
+
+
+def _ref(uri: str, ns) -> URIRef:
+    """Resolve a prefixed or full URI string to a :class:`~rdflib.URIRef`."""
+    if uri.startswith("http"):
+        return URIRef(uri)
+    if ":" in uri:
+        return URIRef(str(ns.resolve_prefixed_uri(uri)))
+    return URIRef(uri)
+
+
+def _specimen_ttl_path(specimen_id: str) -> Path:
+    """Absolute path to ``{specimen}/{specimen_id}_specimen.ttl``."""
+    from dynamat.config import config
+
+    return config.resolve_specimen_dir(specimen_id) / f"{specimen_id}_specimen.ttl"
+
+
+def link_specimen_simulation(
+    ontology_manager, specimen_id: str, specimen_uri: str, activity_uri: str,
+) -> bool:
+    """Append ``<specimen> dyn:hasSimulation <activity>`` to the specimen TTL.
+
+    Idempotent; mirrors the FEA ``dyn:hasModel`` append in
+    ``SpecimenFEAModelWidget``. The triple lives on the specimen TTL (not the
+    SimRun bundle) so the specimen form's read-only "Simulations" group
+    surfaces it. No-op (warns) when the specimen TTL is absent.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Supplies the namespace manager for URI resolution.
+    specimen_id : str
+        Specimen folder id (e.g. ``DYNML-A356-0001``).
+    specimen_uri : str
+        Specimen individual URI (prefixed or full) — the triple subject.
+    activity_uri : str
+        SimRun activity URI (full) — the triple object.
+
+    Returns
+    -------
+    bool
+        ``True`` when the specimen TTL was modified, ``False`` when the link
+        already existed or the specimen TTL was absent.
+    """
+    ns = ontology_manager.namespace_manager
+    specimen_ttl = _specimen_ttl_path(specimen_id)
+    if not specimen_ttl.exists():
+        logger.warning(
+            "Specimen TTL %s absent; skipping dyn:hasSimulation link", specimen_ttl,
+        )
+        return False
+    g = Graph()
+    g.parse(specimen_ttl, format="turtle")
+    triple = (
+        _ref(specimen_uri, ns),
+        rdf_core.resolve_uri(_HAS_SIMULATION, ns),
+        _ref(activity_uri, ns),
+    )
+    if triple in g:
+        return False
+    g.add(triple)
+    rdf_core.save_graph(g, specimen_ttl)
+    logger.info("Linked dyn:hasSimulation %s onto %s", activity_uri, specimen_ttl.name)
+    return True
+
+
+def unlink_specimen_simulation(
+    ontology_manager, specimen_id: str, activity_uri: str,
+) -> bool:
+    """Strip ``<?> dyn:hasSimulation <activity>`` from the specimen TTL.
+
+    The round-trip pair of :func:`link_specimen_simulation`, called when a
+    SimRun is deleted (mirrors FEA's ``dyn:hasModel`` strip on delete).
+    Removes the link by object regardless of subject, so the caller need not
+    know the specimen URI.
+
+    Returns
+    -------
+    bool
+        ``True`` when a triple was removed, ``False`` otherwise.
+    """
+    ns = ontology_manager.namespace_manager
+    specimen_ttl = _specimen_ttl_path(specimen_id)
+    if not specimen_ttl.exists():
+        return False
+    g = Graph()
+    g.parse(specimen_ttl, format="turtle")
+    pred = rdf_core.resolve_uri(_HAS_SIMULATION, ns)
+    obj = _ref(activity_uri, ns)
+    matches = list(g.subjects(pred, obj))
+    if not matches:
+        return False
+    for subj in matches:
+        g.remove((subj, pred, obj))
+    rdf_core.save_graph(g, specimen_ttl)
+    logger.info("Unlinked dyn:hasSimulation %s from %s", activity_uri, specimen_ttl.name)
+    return True
 
 
 def write_sim_run_bundle(
@@ -491,12 +596,19 @@ def write_sim_run_bundle(
     ontology_manager.bump_disk_reload_count()
     logger.info("Wrote SimRun bundle to %s", ttl_path)
 
+    ns = ontology_manager.namespace_manager
+    activity_uri = str(rdf_core.create_instance_uri(activity_local, ns))
+    # Surface the run on the specimen form: link it on the specimen TTL.
+    link_specimen_simulation(
+        ontology_manager, record.specimen_id, record.specimen_uri, activity_uri,
+    )
+
     return SimRunWriteResult(
         ttl_path=ttl_path,
         activity_folder=activity_folder,
-        activity_uri=str(rdf_core.create_instance_uri(activity_local, ontology_manager.namespace_manager)),
+        activity_uri=activity_uri,
         result_uri=(
-            str(rdf_core.create_instance_uri(result_local, ontology_manager.namespace_manager))
+            str(rdf_core.create_instance_uri(result_local, ns))
             if any(a.attach_to == "result" for a in record.artifacts) else None
         ),
         run_number=n,

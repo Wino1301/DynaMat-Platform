@@ -1,4 +1,4 @@
-"""Unit tests for the hub-push wiring in ``FEABatchRunnerWidget._on_finished``.
+"""Unit tests for ``FEABatchRunnerWidget`` push wiring + sim-run delete.
 
 After a batch of SHPB FEA simulations finishes, the runner widget pushes
 the FAIR artifacts of every run that wrote a bundle TTL (``Planned`` +
@@ -117,3 +117,93 @@ class TestOnFinishedPush:
         main_window, message, _ = push_spy.call_args.args
         assert main_window is widget.main_window
         assert "2" in message
+
+    def test_pushes_specimen_ttl_when_present(self, widget, push_spy, tmp_path):
+        # The write appended a dyn:hasSimulation link to the specimen TTL,
+        # which sits two levels up from the bundle: {specimen}/{run}/bundle.ttl.
+        sdir = tmp_path / "DYNML-SS316-0001"
+        run = sdir / "DYNML-SS316-0001_SimRun_001"
+        run.mkdir(parents=True)
+        specimen_ttl = sdir / "DYNML-SS316-0001_specimen.ttl"
+        specimen_ttl.write_text("# specimen\n", encoding="utf-8")
+        outcomes = [
+            _outcome(
+                "DYNML-SS316-0001", "Completed",
+                run / "DYNML-SS316-0001_SimRun_001.ttl",
+            ),
+        ]
+
+        widget._on_finished(outcomes)
+
+        _, _, paths = push_spy.call_args.args
+        assert run in paths
+        assert specimen_ttl in paths
+
+
+class TestDeleteSimRun:
+    """``_on_delete_sim_run`` removes the run folder + strips the link."""
+
+    @pytest.fixture
+    def del_widget(self):
+        w = FEABatchRunnerWidget.__new__(FEABatchRunnerWidget)
+        w._current_plot_specimen = "DYNML-SS316-0001"
+        w.ontology_manager = SimpleNamespace(
+            namespace_manager=object(), bump_disk_reload_count=Mock(),
+        )
+        w._append_log = Mock()
+        w._plot_specimen = Mock()
+        return w
+
+    def test_delete_calls_safe_delete_and_unlink(self, del_widget, tmp_path, monkeypatch):
+        sdir = tmp_path / "DYNML-SS316-0001"
+        run = sdir / "DYNML-SS316-0001_SimRun_001"
+        run.mkdir(parents=True)
+
+        from dynamat import config as config_mod
+        monkeypatch.setattr(config_mod.config, "resolve_specimen_dir", lambda sid: sdir)
+
+        import PyQt6.QtWidgets as QtW
+        monkeypatch.setattr(
+            QtW.QInputDialog, "getItem",
+            staticmethod(lambda *a, **k: ("DYNML-SS316-0001_SimRun_001", True)),
+        )
+        Yes = fea_batch_runner_widget.QMessageBox.StandardButton.Yes
+        monkeypatch.setattr(
+            fea_batch_runner_widget.QMessageBox, "question",
+            staticmethod(lambda *a, **k: Yes),
+        )
+        from dynamat.gui.parsers import rdf_core, simulation_writer
+        deleted, unlinked = [], []
+        monkeypatch.setattr(rdf_core, "safe_delete_path", lambda p: deleted.append(p) or True)
+        monkeypatch.setattr(
+            rdf_core, "create_instance_uri",
+            lambda local, ns: f"https://dynamat.utep.edu/ontology#{local.replace('-', '_')}",
+        )
+        monkeypatch.setattr(
+            simulation_writer, "unlink_specimen_simulation",
+            lambda om, sid, uri: unlinked.append((sid, uri)) or True,
+        )
+
+        del_widget._on_delete_sim_run()
+
+        assert deleted == [run]
+        assert unlinked == [(
+            "DYNML-SS316-0001",
+            "https://dynamat.utep.edu/ontology#DYNML_SS316_0001_SimRun_001",
+        )]
+        del_widget.ontology_manager.bump_disk_reload_count.assert_called_once()
+        del_widget._plot_specimen.assert_called_once_with("DYNML-SS316-0001")
+
+    def test_no_current_specimen_is_noop(self, del_widget, monkeypatch):
+        del_widget._current_plot_specimen = None
+        monkeypatch.setattr(
+            fea_batch_runner_widget.QMessageBox, "information",
+            staticmethod(lambda *a, **k: None),
+        )
+        from dynamat.gui.parsers import rdf_core
+        called = []
+        monkeypatch.setattr(rdf_core, "safe_delete_path", lambda p: called.append(p))
+
+        del_widget._on_delete_sim_run()
+
+        assert called == []

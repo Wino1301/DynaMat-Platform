@@ -17,6 +17,11 @@ Planned bundle, no LS-DYNA); "Run Selected" runs it with ``solve=True``
 (full solve + post-process), both via :class:`SimRunWorker`. Solver exe /
 cores / memory are configured through :class:`SolverSettingsDialog`.
 
+Each written bundle also gets a ``<specimen> dyn:hasSimulation <activity>``
+link appended onto the specimen TTL (by the writer), so the specimen form's
+read-only "Simulations" group lists it; "Delete Sim Run…" removes a run
+folder and strips that link (round-trip pair).
+
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.analysis.shpb_sim.readiness_rows` — data layer
@@ -167,9 +172,18 @@ class FEABatchRunnerWidget(QWidget):
     def _build_plot_panel(self) -> QWidget:
         panel = QWidget()
         v = QVBoxLayout(panel)
+        head = QHBoxLayout()
         self._plot_title = QLabel("Select a specimen to compare experiment vs. simulation")
         self._plot_title.setWordWrap(True)
-        v.addWidget(self._plot_title)
+        head.addWidget(self._plot_title, stretch=1)
+        self._delete_btn = QPushButton("Delete Sim Run…")
+        self._delete_btn.setToolTip(
+            "Delete a SimRun folder of the plotted specimen and drop its "
+            "dyn:hasSimulation link from the specimen TTL"
+        )
+        self._delete_btn.clicked.connect(self._on_delete_sim_run)
+        head.addWidget(self._delete_btn)
+        v.addLayout(head)
         self._plot = None
         try:
             from ....widgets.plotting.plot_widget_factory import create_plot_widget
@@ -321,6 +335,74 @@ class FEABatchRunnerWidget(QWidget):
             self._plot_title.setText(f"{specimen_id}: plot error — {exc}")
 
     # ------------------------------------------------------------------
+    # Delete a sim run
+    # ------------------------------------------------------------------
+
+    def _on_delete_sim_run(self) -> None:
+        """Delete a SimRun folder of the plotted specimen + unlink it.
+
+        Mirrors :meth:`SpecimenFEAModelWidget._on_delete_model`: guarded
+        :func:`rdf_core.safe_delete_path` on the run folder, then
+        :func:`...simulation_writer.unlink_specimen_simulation` strips the
+        specimen TTL's ``dyn:hasSimulation`` link (the round-trip pair of the
+        write-time append). Operates on the specimen currently in the plot.
+        """
+        from PyQt6.QtWidgets import QInputDialog
+
+        from .....config import config
+        from ....parsers import rdf_core
+        from ....parsers.simulation_writer import unlink_specimen_simulation
+
+        specimen_id = self._current_plot_specimen
+        if not specimen_id:
+            QMessageBox.information(
+                self, "No specimen", "Click a specimen row first to pick its runs.",
+            )
+            return
+        specimen_dir = config.resolve_specimen_dir(specimen_id)
+        runs = sorted(
+            p.name for p in specimen_dir.glob(f"{specimen_id}_SimRun_*") if p.is_dir()
+        )
+        if not runs:
+            QMessageBox.information(
+                self, "No sim runs", f"{specimen_id} has no SimRun folders.",
+            )
+            return
+        choice, ok = QInputDialog.getItem(
+            self, "Delete Sim Run",
+            f"Select a SimRun of {specimen_id} to delete:",
+            runs, 0, False,
+        )
+        if not ok or not choice:
+            return
+        folder = specimen_dir / choice
+        reply = QMessageBox.question(
+            self, "Confirm Delete",
+            f"Permanently delete {choice}?\n\nFolder: {folder}\n\n"
+            "The whole run folder (TTL, deck, solver outputs) is removed and "
+            "the specimen's dyn:hasSimulation link is dropped.\n\n"
+            "This cannot be undone.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            rdf_core.safe_delete_path(folder)
+            activity_uri = str(rdf_core.create_instance_uri(
+                choice, self.ontology_manager.namespace_manager,
+            ))
+            unlink_specimen_simulation(self.ontology_manager, specimen_id, activity_uri)
+            self.ontology_manager.bump_disk_reload_count()
+        except Exception as exc:
+            logger.error("Failed to delete sim run %s: %s", choice, exc, exc_info=True)
+            QMessageBox.critical(self, "Delete Failed", str(exc))
+            return
+        self._append_log(f"Deleted {choice} and dropped its dyn:hasSimulation link.")
+        # The latest sim curve may have changed; re-plot.
+        self._plot_specimen(specimen_id)
+
+    # ------------------------------------------------------------------
     # Selection
     # ------------------------------------------------------------------
 
@@ -450,7 +532,23 @@ class FEABatchRunnerWidget(QWidget):
         # unwired (detached widget / --no-sync) or the path is restricted.
         runs = [o.ttl_path.parent for o in outcomes if o.ttl_path is not None]
         if runs:
-            push_saved_paths(self.main_window, f"sim: {len(runs)} SHPB run(s)", runs)
+            # Also push each touched specimen TTL — write_sim_run_bundle
+            # appended a dyn:hasSimulation link to it (specimen TTL sits two
+            # levels up from the bundle: {specimen}/{SimRun_NNN}/bundle.ttl).
+            push_paths = list(runs)
+            seen: set = set()
+            for o in outcomes:
+                if o.ttl_path is None:
+                    continue
+                specimen_ttl = (
+                    o.ttl_path.parent.parent / f"{o.specimen_id}_specimen.ttl"
+                )
+                if specimen_ttl.exists() and specimen_ttl not in seen:
+                    seen.add(specimen_ttl)
+                    push_paths.append(specimen_ttl)
+            push_saved_paths(
+                self.main_window, f"sim: {len(runs)} SHPB run(s)", push_paths,
+            )
 
     def _on_failed(self, message: str) -> None:
         self._append_log(f"ERROR: {message}")
@@ -465,7 +563,7 @@ class FEABatchRunnerWidget(QWidget):
         for w in (
             self._run_btn, self._inspect_btn, self._refresh_btn,
             self._batch_combo, self._configure_btn,
-            self._select_all_btn, self._select_none_btn,
+            self._select_all_btn, self._select_none_btn, self._delete_btn,
         ):
             w.setEnabled(not running)
 
