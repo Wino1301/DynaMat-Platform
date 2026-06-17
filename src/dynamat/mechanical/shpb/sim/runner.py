@@ -44,7 +44,11 @@ from typing import TYPE_CHECKING
 
 from rdflib import Graph, Namespace, URIRef
 
-from .resolver import ResolvedSimInputs, resolve_specimen_sim_inputs
+from .resolver import (
+    ResolvedSimInputs,
+    list_specimen_mesh_candidates,
+    resolve_specimen_sim_inputs,
+)
 
 if TYPE_CHECKING:
     from ....ontology.manager import OntologyManager
@@ -346,6 +350,7 @@ def run_specimen_simulation(
     om: "OntologyManager",
     specimen_id: str,
     *,
+    mesh_bundle: Path | None = None,
     deck_config: "SimDeckConfig | None" = None,
     solve: bool = True,
     operator_uri: str | None = None,
@@ -365,6 +370,10 @@ def run_specimen_simulation(
         Ontology access.
     specimen_id : str
         Specimen folder id.
+    mesh_bundle : pathlib.Path, optional
+        Exact ModelGen bundle to solve against; defaults to the resolver's
+        auto-select (specimen override, else highest-numbered batch mesh).
+        The batch runner passes one per (specimen, mesh) pair.
     deck_config : SimDeckConfig, optional
         Run-invariant deck settings; defaults pull ncpu / memory from
         :class:`~dynamat.config.Config`.
@@ -387,7 +396,7 @@ def run_specimen_simulation(
         write_sim_run_bundle,
     )
 
-    resolved = resolve_specimen_sim_inputs(om, specimen_id)
+    resolved = resolve_specimen_sim_inputs(om, specimen_id, mesh_bundle=mesh_bundle)
     if not resolved.is_ready:
         return SimRunOutcome(
             specimen_id=specimen_id, status="Skipped", resolved=resolved,
@@ -492,10 +501,35 @@ def run_specimen_simulation(
     )
 
 
+def _build_run_plan(
+    om: "OntologyManager",
+    specimen_ids: list[str],
+    mesh_bundles: list[Path] | None,
+) -> list[tuple[str, Path | None]]:
+    """Expand specimens into ordered ``(specimen_id, mesh_bundle)`` run pairs.
+
+    ``mesh_bundles is None`` → one auto-resolve run per specimen (the legacy
+    single-mesh path; used by the "All specimens" scope). Otherwise each
+    specimen is expanded via :func:`list_specimen_mesh_candidates`, keeping
+    the batch variants the caller selected (by resolved path) plus every
+    specimen-specific override, in batch-first order.
+    """
+    if mesh_bundles is None:
+        return [(sid, None) for sid in specimen_ids]
+    selected = {Path(b).resolve() for b in mesh_bundles}
+    plan: list[tuple[str, Path | None]] = []
+    for sid in specimen_ids:
+        for cand in list_specimen_mesh_candidates(om, sid):
+            if cand.source == "specimen" or cand.bundle.resolve() in selected:
+                plan.append((sid, cand.bundle))
+    return plan
+
+
 def run_batch(
     om: "OntologyManager",
     specimen_ids: list[str],
     *,
+    mesh_bundles: list[Path] | None = None,
     deck_config: "SimDeckConfig | None" = None,
     solve: bool = True,
     operator_uri: str | None = None,
@@ -503,29 +537,42 @@ def run_batch(
     progress=None,
 ) -> list[SimRunOutcome]:
     """
-    Run :func:`run_specimen_simulation` over *specimen_ids*.
+    Run :func:`run_specimen_simulation` over the (specimen, mesh) run plan.
 
-    Each specimen is independent — one failure does not abort the batch.
+    When *mesh_bundles* is given, each specimen is solved against every
+    selected batch variant (matched by path) plus its own ``*_ModelGen_*``
+    overrides — batch meshes first, then specimen-specific — so a specimen
+    with N meshes yields N runs with first-come SimRun slots. When omitted,
+    each specimen gets a single auto-resolved run (legacy behavior).
+
+    Each run is independent — one failure does not abort the batch.
     *progress*, when given, is called ``progress(i, n, outcome)`` after each.
+
+    Parameters
+    ----------
+    mesh_bundles : list of pathlib.Path, optional
+        Selected batch-variant bundle directories (from the runner panel).
+        ``None`` runs one auto-resolved mesh per specimen.
 
     Returns
     -------
     list[SimRunOutcome]
-        One outcome per specimen, in input order.
+        One outcome per (specimen, mesh) run, in plan order.
     """
+    plan = _build_run_plan(om, specimen_ids, mesh_bundles)
     outcomes: list[SimRunOutcome] = []
-    total = len(specimen_ids)
-    for i, sid in enumerate(specimen_ids, start=1):
+    total = len(plan)
+    for i, (sid, mesh_bundle) in enumerate(plan, start=1):
         try:
             outcome = run_specimen_simulation(
-                om, sid, deck_config=deck_config, solve=solve,
-                operator_uri=operator_uri, app_version=app_version,
+                om, sid, mesh_bundle=mesh_bundle, deck_config=deck_config,
+                solve=solve, operator_uri=operator_uri, app_version=app_version,
             )
         except Exception as exc:
             logger.exception("Unexpected failure running %s", sid)
             outcome = SimRunOutcome(
                 specimen_id=sid, status="Failed",
-                resolved=resolve_specimen_sim_inputs(om, sid),
+                resolved=resolve_specimen_sim_inputs(om, sid, mesh_bundle=mesh_bundle),
                 message=f"Unexpected error: {exc}",
             )
         outcomes.append(outcome)

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from dynamat.mechanical.shpb.sim import runner as R
+from dynamat.mechanical.shpb.sim.resolver import MeshCandidate
 
 
 # ----------------------------------------------------------------------
@@ -144,3 +145,43 @@ class TestRunSpecimenSimulationSkip:
         assert out.run_number is None
         assert out.ttl_path is None
         assert "folder not found" in out.message
+
+
+class TestBuildRunPlan:
+    """The (specimen, mesh) expansion behind run_batch."""
+
+    @staticmethod
+    def _cand(bundle: Path, source: str) -> MeshCandidate:
+        return MeshCandidate(
+            bundle=bundle, model_uri=None, source=source,
+            has_sets=True, label=bundle.name,
+        )
+
+    def test_none_bundles_is_one_run_per_specimen(self):
+        assert R._build_run_plan(None, ["S1", "S2"], None) == [("S1", None), ("S2", None)]
+
+    def test_selected_batch_first_then_specimen_overrides(self, monkeypatch, tmp_path):
+        b1 = tmp_path / "BATCH_X_ModelGen_001"
+        b2 = tmp_path / "BATCH_X_ModelGen_002"
+        ov = tmp_path / "S1_ModelGen_001"
+        for d in (b1, b2, ov):
+            d.mkdir()
+        monkeypatch.setattr(
+            R, "list_specimen_mesh_candidates",
+            lambda om, sid: [
+                self._cand(b1, "batch"), self._cand(b2, "batch"),
+                self._cand(ov, "specimen"),
+            ],
+        )
+        # Select only b1 among the batch variants; overrides always included.
+        plan = R._build_run_plan(None, ["S1"], [b1])
+        assert plan == [("S1", b1), ("S1", ov)]   # b2 dropped, batch before override
+
+    def test_unselected_batch_variant_dropped(self, monkeypatch, tmp_path):
+        b1 = tmp_path / "BATCH_X_ModelGen_001"
+        b1.mkdir()
+        monkeypatch.setattr(
+            R, "list_specimen_mesh_candidates",
+            lambda om, sid: [self._cand(b1, "batch")],
+        )
+        assert R._build_run_plan(None, ["S1"], []) == []
