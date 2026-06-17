@@ -174,6 +174,31 @@ def test_step_1_safe_delete_refuses_outside_roots(roots, tmp_path):
         shutil.rmtree(outside, ignore_errors=True)
 
 
+def test_step_1_safe_delete_honours_relocated_data_dir(tmp_path, monkeypatch):
+    """The guard tracks a paths.json ``data_dir`` relocation.
+
+    When ``USER_DATA_DIR`` is moved OFF the platformdirs base (the real
+    Gitea-sync setup, e.g. ``D:\\dynamat-data\\data``), a target lives under
+    ``USER_DATA_DIR`` but NOT under ``USER_DATA_ROOT``. The guard must key off
+    ``USER_DATA_DIR``, else every delete in the relocated tree is refused.
+    """
+    base = tmp_path / "appdata_base"          # USER_DATA_ROOT (platformdirs)
+    relocated = tmp_path / "elsewhere" / "data"  # USER_DATA_DIR (not under base)
+    base.mkdir(parents=True)
+    relocated.mkdir(parents=True)
+    monkeypatch.setattr(_cfg.config, "USER_DATA_ROOT", base)
+    monkeypatch.setattr(_cfg.Config, "USER_DATA_ROOT", base)
+    monkeypatch.setattr(_cfg.config, "USER_DATA_DIR", relocated)
+    monkeypatch.setattr(_cfg.Config, "USER_DATA_DIR", relocated)
+    monkeypatch.setattr(_cfg.config, "RESTRICTED_DATA_DIR", base / "data_restricted")
+    monkeypatch.setattr(_cfg.Config, "RESTRICTED_DATA_DIR", base / "data_restricted")
+
+    target = relocated / "specimens" / "DYNML-REL-0001" / "DYNML-REL-0001_SimRun_001"
+    target.mkdir(parents=True)
+    assert rdf_core.safe_delete_path(target) is True
+    assert not target.exists()
+
+
 # ============================================================================
 # Step 2: remove_triple
 # ============================================================================

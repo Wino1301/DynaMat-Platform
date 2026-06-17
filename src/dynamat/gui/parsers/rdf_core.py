@@ -887,11 +887,19 @@ def remove_triple(
 
 
 def _resolved_data_roots() -> list[Path]:
-    """Return the resolved syncable + restricted data roots for the delete guard."""
+    """Return the resolved syncable + restricted data roots for the delete guard.
+
+    Uses ``USER_DATA_DIR`` — the syncable data tree, which honours a
+    ``data_dir`` relocation in the machine-local ``paths.json`` — NOT
+    ``USER_DATA_ROOT`` (the platformdirs base). When the data dir is moved
+    off the default (e.g. to a Gitea-synced ``D:\\dynamat-data\\data``),
+    specimens live under ``USER_DATA_DIR`` and not under ``USER_DATA_ROOT``,
+    so guarding on the base refused every delete in the relocated tree.
+    """
     from ...config import config
 
     roots: list[Path] = []
-    for attr in ("USER_DATA_ROOT", "RESTRICTED_DATA_DIR"):
+    for attr in ("USER_DATA_DIR", "RESTRICTED_DATA_DIR"):
         root = getattr(config, attr, None)
         if root is not None:
             roots.append(Path(root).resolve())
@@ -904,7 +912,8 @@ def safe_delete_path(path: Path) -> bool:
 
     The single chokepoint for every GUI delete action.  Resolves *path*
     and refuses — raising :class:`ValueError` — unless it sits under
-    ``config.USER_DATA_ROOT`` or ``config.RESTRICTED_DATA_DIR``.  This
+    ``config.USER_DATA_DIR`` (the syncable tree, honouring a ``paths.json``
+    ``data_dir`` relocation) or ``config.RESTRICTED_DATA_DIR``.  This
     guard is what makes a standing hard-delete feature safe: no caller
     can ``rmtree`` a path outside the user-data trees even through a
     bug, and nothing else in the codebase calls ``shutil.rmtree`` /
