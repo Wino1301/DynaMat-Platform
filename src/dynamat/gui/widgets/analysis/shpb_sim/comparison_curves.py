@@ -14,9 +14,11 @@ Curve sources
 - Experiment: ``processed/*_SHPBTest_processed.parquet`` columns
   ``true_strain_3w`` (x) + ``true_stress_1w`` (y) — the canonical SHPB
   pairing used elsewhere in the platform.
-- Simulation: the highest-numbered ``{id}_SimRun_NNN/processed/
+- Simulation: **every** completed ``{id}_SimRun_NNN/processed/
   *_stress_strain.csv`` (a CSV exists only for a Completed run) columns
-  ``true_strain`` (x) + ``true_stress`` (y).
+  ``true_strain`` (x) + ``true_stress`` (y). Each is labelled by the mesh
+  model it used (``prov:used`` in the SimRun bundle), so overlaying them
+  shows which model best matches the experiment.
 
 Related Modules
 ---------------
@@ -27,7 +29,7 @@ Related Modules
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -42,9 +44,30 @@ _SIM_STRESS_COL = "true_stress"
 
 
 @dataclass(frozen=True)
+class SimCurve:
+    """One completed SimRun's true stress-strain, labelled by its mesh model.
+
+    Attributes
+    ----------
+    strain, stress : numpy.ndarray
+        Simulated true strain / stress (MPa), NaN rows dropped.
+    label : str
+        Legend label — the mesh model local-name (``prov:used`` in the
+        bundle), or the SimRun folder name when the model can't be resolved.
+    run_name : str
+        The SimRun folder the curve came from.
+    """
+
+    strain: np.ndarray
+    stress: np.ndarray
+    label: str
+    run_name: str
+
+
+@dataclass(frozen=True)
 class ComparisonCurves:
     """
-    One specimen's experiment + (optional) simulation true stress-strain.
+    One specimen's experiment + all completed simulation true stress-strains.
 
     Attributes
     ----------
@@ -52,25 +75,20 @@ class ComparisonCurves:
         The specimen these curves belong to.
     exp_strain, exp_stress : numpy.ndarray
         Experimental true strain / stress (MPa), NaN rows dropped.
-    sim_strain, sim_stress : numpy.ndarray or None
-        Simulated true strain / stress (MPa) from the latest completed run,
-        or ``None`` when the specimen has no completed SimRun.
-    sim_run_name : str or None
-        The SimRun folder name the sim curve came from (e.g.
-        ``DYNML-SS316-0001_SimRun_001``).
+    sims : list of SimCurve
+        One per completed SimRun on the specimen (model-labelled), sorted by
+        SimRun folder name; empty when no completed sim exists yet.
     """
 
     specimen_id: str
     exp_strain: np.ndarray
     exp_stress: np.ndarray
-    sim_strain: np.ndarray | None
-    sim_stress: np.ndarray | None
-    sim_run_name: str | None
+    sims: list[SimCurve] = field(default_factory=list)
 
     @property
     def has_sim(self) -> bool:
-        """True when a simulated curve is present."""
-        return self.sim_strain is not None
+        """True when at least one simulated curve is present."""
+        return bool(self.sims)
 
 
 def _finite_xy(x, y) -> tuple[np.ndarray, np.ndarray]:
@@ -97,38 +115,60 @@ def _load_experiment(specimen_dir) -> tuple[np.ndarray, np.ndarray] | None:
     return (x, y) if len(x) else None
 
 
-def _latest_sim_csv(specimen_dir):
-    """Highest-numbered SimRun's stress-strain CSV (Completed run), or None."""
-    candidates = sorted(
-        specimen_dir.glob("*_SimRun_*/processed/*_stress_strain.csv")
-    )
-    return candidates[-1] if candidates else None
+def _sim_model_label(run_dir, fallback: str) -> str:
+    """Mesh-model label for a SimRun — its ``prov:used`` ``*_Model_*`` URI.
 
-
-def _load_simulation(specimen_dir) -> tuple[np.ndarray, np.ndarray, str] | None:
-    """Read the latest completed sim curve + its SimRun folder name."""
-    csv = _latest_sim_csv(specimen_dir)
-    if csv is None:
-        return None
+    Parses the run's ``*_SimRun_*.ttl`` bundle and returns the local-name of
+    the ``prov:used`` object that names a mesh model (``_Model_`` in its
+    local-name), so the legend distinguishes batch vs specimen variants.
+    Falls back to *fallback* (the run folder name) when unresolved.
+    """
+    ttl = next(run_dir.glob("*_SimRun_*.ttl"), None)
+    if ttl is None:
+        return fallback
     try:
-        import pandas as pd
-        df = pd.read_csv(csv)
+        from rdflib import Graph, Namespace
+        prov = Namespace("http://www.w3.org/ns/prov#")
+        g = Graph().parse(ttl, format="turtle")
     except Exception as exc:
-        logger.warning("Could not read sim CSV %s: %s", csv, exc)
-        return None
-    if _SIM_STRAIN_COL not in df.columns or _SIM_STRESS_COL not in df.columns:
-        return None
-    x, y = _finite_xy(df[_SIM_STRAIN_COL], df[_SIM_STRESS_COL])
-    if not len(x):
-        return None
-    # csv -> .../{SimRun_NNN}/processed/file.csv ; the run folder is parents[1]
-    run_name = csv.parents[1].name
-    return x, y, run_name
+        logger.warning("Could not read SimRun bundle %s: %s", ttl, exc)
+        return fallback
+    for _, _, obj in g.triples((None, prov.used, None)):
+        local = str(obj).rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+        if "_Model_" in local:
+            return local
+    return fallback
+
+
+def _load_simulations(specimen_dir) -> list[SimCurve]:
+    """Every completed SimRun's curve on the specimen, model-labelled, sorted."""
+    import pandas as pd
+
+    sims: list[SimCurve] = []
+    for csv in sorted(specimen_dir.glob("*_SimRun_*/processed/*_stress_strain.csv")):
+        try:
+            df = pd.read_csv(csv)
+        except Exception as exc:
+            logger.warning("Could not read sim CSV %s: %s", csv, exc)
+            continue
+        if _SIM_STRAIN_COL not in df.columns or _SIM_STRESS_COL not in df.columns:
+            continue
+        x, y = _finite_xy(df[_SIM_STRAIN_COL], df[_SIM_STRESS_COL])
+        if not len(x):
+            continue
+        # csv -> .../{SimRun_NNN}/processed/file.csv ; run folder is parents[1]
+        run_dir = csv.parents[1]
+        run_name = run_dir.name
+        sims.append(SimCurve(
+            strain=x, stress=y,
+            label=_sim_model_label(run_dir, run_name), run_name=run_name,
+        ))
+    return sims
 
 
 def load_comparison_curves(specimen_id: str) -> ComparisonCurves | None:
     """
-    Load a specimen's experiment + latest-sim true stress-strain curves.
+    Load a specimen's experiment + all completed simulation curves.
 
     Parameters
     ----------
@@ -150,11 +190,8 @@ def load_comparison_curves(specimen_id: str) -> ComparisonCurves | None:
     exp = _load_experiment(specimen_dir)
     if exp is None:
         return None
-    sim = _load_simulation(specimen_dir)
     return ComparisonCurves(
         specimen_id=specimen_id,
         exp_strain=exp[0], exp_stress=exp[1],
-        sim_strain=sim[0] if sim else None,
-        sim_stress=sim[1] if sim else None,
-        sim_run_name=sim[2] if sim else None,
+        sims=_load_simulations(specimen_dir),
     )

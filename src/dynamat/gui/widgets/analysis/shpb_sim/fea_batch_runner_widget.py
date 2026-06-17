@@ -53,9 +53,13 @@ from .readiness_rows import (
 from .sim_run_worker import SimRunWorker
 from .solver_settings_dialog import SolverSettingsDialog
 
-#: Trace colours for the comparison plot.
+#: Experiment trace colour for the comparison plot.
 _EXP_COLOR = "#1f77b4"   # blue
-_SIM_COLOR = "#d62728"   # red
+#: Cycled sim-trace colours (one per model overlaid); experiment blue excluded.
+_SIM_COLORS = [
+    "#d62728", "#2ca02c", "#9467bd", "#ff7f0e",
+    "#8c564b", "#e377c2", "#17becf", "#bcbd22",
+]
 #: Above this many (specimen x mesh) runs, confirm before launching a solve.
 _BIG_RUN_THRESHOLD = 20
 
@@ -402,14 +406,12 @@ class FEABatchRunnerWidget(QWidget):
                 curves.exp_strain, curves.exp_stress,
                 label="Experiment", color=_EXP_COLOR,
             )
-            if curves.has_sim:
+            for j, sim in enumerate(curves.sims):
                 self._plot.add_trace(
-                    curves.sim_strain, curves.sim_stress,
-                    label=f"Simulation ({curves.sim_run_name})", color=_SIM_COLOR,
+                    sim.strain, sim.stress,
+                    label=sim.label, color=_SIM_COLORS[j % len(_SIM_COLORS)],
                 )
-                note = ""
-            else:
-                note = " (no completed simulation yet)"
+            note = "" if curves.has_sim else " (no completed simulation yet)"
             self._plot.set_axis_series("dyn:TrueStrain", "dyn:TrueStress")
             self._plot.enable_legend(visible=True, loc="lower right")
             self._plot.refresh()
