@@ -85,7 +85,7 @@ dyn:hasSimulation rdf:type owl:ObjectProperty ;
     rdfs:label "Has Simulation"@en ;
     gui:hasDisplayName "Simulations" ;
     gui:hasFormGroup "Simulations" ;
-    gui:hasGroupOrder 7 ;
+    gui:hasGroupOrder 100 ;
     gui:hasDisplayOrder 1 ;
     gui:isReadOnly true ;
     rdfs:comment "Links a Specimen to each SHPBSimulationActivity run against it. Multi-valued (a specimen can be simulated many times across mesh variants / calibrations). Written by the FEA Batch Runner; read-only on the specimen form (the run owns the link, not the specimen editor) — mirrors dyn:hasModel."@en .

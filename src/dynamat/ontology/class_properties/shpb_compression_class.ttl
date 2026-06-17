@@ -29,7 +29,7 @@ dyn:hasSHPBCompressionTest rdf:type owl:ObjectProperty ;
                            rdfs:label "SHPB Compression Test"@en ;
                            gui:hasDisplayName "SHPB Tests" ;
                            gui:hasFormGroup "TestHistory" ;
-                           gui:hasGroupOrder 99 ;
+                           gui:hasGroupOrder 98 ;
                            gui:hasDisplayOrder 1 .
 
 
