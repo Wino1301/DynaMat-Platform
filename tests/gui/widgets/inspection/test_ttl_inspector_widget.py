@@ -9,9 +9,9 @@ Validates that:
 - The left tree lists discovered specimens + file leaves.
 - Selecting a specimen loads its graph and populates the subject tree, with a
   URI object's label/type resolved from the backdrop.
-- The raw-Turtle toggle swaps the view stack.
+- The Raw Turtle view selector swaps the view stack.
 - The filter hides non-matching subjects.
-- Double-click navigation to a backdrop-only URI builds an (ontology) node.
+- Double-click navigation to a backdrop-only URI builds an (external) node.
 - Copy places the node's term on the clipboard; backlinks list referrers.
 """
 
@@ -127,10 +127,10 @@ class TestPopulation:
 
 class TestViews:
 
-    def test_raw_toggle_swaps_stack(self, widget):
+    def test_raw_view_swaps_stack(self, widget):
         _select_first_specimen(widget)
         assert widget.view_stack.currentIndex() == _VIEW_TREE
-        widget.raw_toggle.setChecked(True)
+        widget.view_combo.setCurrentText("Raw Turtle")
         assert widget.view_stack.currentIndex() == _VIEW_RAW
         assert len(widget.raw_view.toPlainText()) > 0
         assert widget.expand_btn.isEnabled() is False
@@ -153,7 +153,7 @@ class TestNavigationAndCopy:
         assert widget.subject_tree.topLevelItemCount() == before + 1
         current = widget.subject_tree.currentItem()
         assert "dyn:A356" in current.text(0)
-        assert "(ontology)" in current.text(0)
+        assert "(external)" in current.text(0)
 
     def test_navigate_unknown_uri_is_noop(self, widget):
         _select_first_specimen(widget)

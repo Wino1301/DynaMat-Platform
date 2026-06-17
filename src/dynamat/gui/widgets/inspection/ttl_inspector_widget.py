@@ -5,45 +5,56 @@ Role
 ----
 The metadata twin of the numeric Visualize tab.  The user picks one *or more*
 specimens / TTL files from the saved tree on the left; the right panel renders
-their merged RDF as a subject-grouped tree.  Each measurement (a QuantityValue
-blank node) flattens inline; each URI object is resolved against the in-memory
-ontology (``rdfs:label`` + ``rdf:type``) and is click-to-navigate — double-click
-walks to that referent's definition, even when it lives in
-``class_individuals/`` or core rather than the selected file.
+their merged RDF.  Three views are offered:
+
+- **Activity** (default) — a specimen-rooted, collapsible tree: the specimen's
+  mechanical tests, models and simulations nest as activity branches following
+  the ``dyn:`` / ``prov:`` links, so a simulation reads as ``SimRun ->
+  SimResult -> artifacts`` and you explore each activity by expanding it.
+- **Subject** — the flat subject-grouped tree (every named subject as a
+  top-level node), useful when you want the raw triple structure.
+- **Raw Turtle** — the faithful serialized Turtle of the merged selection.
+
+Each URI object is resolved against the in-memory ontology (``rdfs:label`` +
+``rdf:type``) and is click-to-navigate.  Navigation walks to the referent's
+definition even when it lives in another data tree — a calibration card under
+``calibration/`` or a lattice design under ``lattice_designs/`` — by resolving
+the URI through a cross-tree subject index and loading its file on demand.
 
 Exploration affordances
 ------------------------
 - **Filter** — live substring filter over the tree (predicate or value).
 - **Click-to-navigate** — double-click a URI object jumps to its subject; if
   the subject is outside the loaded files it is built on demand from the
-  ontology backdrop and shown as an ``(ontology)`` node.
+  ontology backdrop or, failing that, from the file the cross-tree index maps
+  it to, and shown as an ``(ontology)`` / ``(external)`` node.
 - **Backlinks** — selecting a subject lists what references it (within the
   loaded files); double-click a backlink jumps to the referrer.
-- **Raw Turtle toggle** — flip the right panel to the faithful serialized
-  Turtle of the merged selection.
 - **Copy** — right-click any node to copy its prefixed URI or literal value.
 - **Expand / Collapse all**.
 
 This widget is orchestration only; the graph -> tree transformation lives in
-:mod:`dynamat.gui.widgets.inspection.ttl_model`, discovery / load in
+:mod:`dynamat.gui.widgets.inspection.ttl_model`, discovery / load / indexing in
 :mod:`dynamat.gui.widgets.inspection.ttl_source`.
 
 Related Modules
 ---------------
-- :mod:`dynamat.gui.widgets.inspection.ttl_model` — node model + backlinks
-- :mod:`dynamat.gui.widgets.inspection.ttl_source` — discovery + merge load
+- :mod:`dynamat.gui.widgets.inspection.ttl_model` — node model + activity tree
+- :mod:`dynamat.gui.widgets.inspection.ttl_source` — discovery + merge load + index
 - :mod:`dynamat.gui.widgets.visualization.visualization_widget` — numeric twin
 - :mod:`dynamat.gui.main_window` — constructs this for the ``inspect`` activity
 """
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction, QFont, QGuiApplication
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -62,7 +73,15 @@ from rdflib import BNode, Graph, URIRef
 from rdflib.term import Node
 
 from . import ttl_source as ts
-from .ttl_model import ObjectRef, PropertyNode, SubjectNode, build_backlinks, build_subject_tree
+from .ttl_model import (
+    EntityNode,
+    ObjectRef,
+    PropertyNode,
+    SubjectNode,
+    build_activity_tree,
+    build_backlinks,
+    build_subject_tree,
+)
 
 if TYPE_CHECKING:
     from ....ontology import OntologyManager
@@ -75,6 +94,10 @@ _ROLE = Qt.ItemDataRole.UserRole
 # View stack indices.
 _VIEW_TREE = 0
 _VIEW_RAW = 1
+# Right-panel view modes (combo entries).
+_MODE_ACTIVITY = "Activity"
+_MODE_SUBJECT = "Subject"
+_MODE_RAW = "Raw Turtle"
 # Placeholder shown in the value column for an inline blank node.
 _BNODE_GLYPH = "{ }"
 
@@ -115,6 +138,9 @@ class TtlInspectorWidget(QWidget):
         self._backlinks: dict[str, list[tuple[str, str]]] = {}
         # subject-URI -> top-level QTreeWidgetItem, for navigation jumps.
         self._subject_items: dict[str, QTreeWidgetItem] = {}
+        # Lazily built on first cross-tree navigation: subject-URI -> file.
+        self._index_cache: dict[str, Path] | None = None
+        self._view_mode = _MODE_ACTIVITY
 
         self._build_ui()
         self._populate_specimens()
@@ -153,13 +179,17 @@ class TtlInspectorWidget(QWidget):
         panel = QWidget()
         layout = QVBoxLayout(panel)
 
-        # Controls row: view toggle, expand/collapse, filter.
+        # Controls row: view selector, expand/collapse, filter.
         controls = QHBoxLayout()
-        self.raw_toggle = QPushButton("Raw Turtle")
-        self.raw_toggle.setCheckable(True)
-        self.raw_toggle.setToolTip("Toggle between the subject tree and raw .ttl text")
-        self.raw_toggle.toggled.connect(self._on_toggle_raw)
-        controls.addWidget(self.raw_toggle)
+        controls.addWidget(QLabel("View:"))
+        self.view_combo = QComboBox()
+        self.view_combo.addItems([_MODE_ACTIVITY, _MODE_SUBJECT, _MODE_RAW])
+        self.view_combo.setToolTip(
+            "Activity: specimen-rooted activity tree.  "
+            "Subject: flat subject list.  Raw Turtle: serialized .ttl text."
+        )
+        self.view_combo.currentTextChanged.connect(self._on_view_changed)
+        controls.addWidget(self.view_combo)
 
         self.expand_btn = QPushButton("Expand All")
         self.expand_btn.clicked.connect(lambda: self.subject_tree.expandAll())
@@ -178,7 +208,7 @@ class TtlInspectorWidget(QWidget):
         controls.addWidget(self.filter_edit)
         layout.addLayout(controls)
 
-        # Stacked view: subject tree (0) or raw Turtle (1).
+        # Stacked view: subject/activity tree (0) or raw Turtle (1).
         self.view_stack = QStackedWidget()
 
         self.subject_tree = QTreeWidget()
@@ -221,10 +251,14 @@ class TtlInspectorWidget(QWidget):
         for spec in self._specimens:
             parent = QTreeWidgetItem([spec.short_id])
             parent.setData(0, _ROLE, [str(p) for p in spec.ttl_files])
-            for path in spec.ttl_files:
-                leaf = QTreeWidgetItem([path.name])
-                leaf.setData(0, _ROLE, [str(path)])
-                parent.addChild(leaf)
+            for category, paths in spec.by_category():
+                cat_item = QTreeWidgetItem([category])
+                cat_item.setData(0, _ROLE, [str(p) for p in paths])
+                for path in paths:
+                    leaf = QTreeWidgetItem([path.name])
+                    leaf.setData(0, _ROLE, [str(path)])
+                    cat_item.addChild(leaf)
+                parent.addChild(cat_item)
             self.file_tree.addTopLevelItem(parent)
         if not self._specimens:
             self.subject_tree.clear()
@@ -237,7 +271,8 @@ class TtlInspectorWidget(QWidget):
         """Distinct file paths contributed by the current left-tree selection.
 
         A selected specimen (parent) contributes all its files; a selected
-        file contributes itself.  Order follows the tree; duplicates removed.
+        category contributes its group; a selected file contributes itself.
+        Order follows the tree; duplicates removed.
         """
         seen: dict[str, None] = {}
         for item in self.file_tree.selectedItems():
@@ -246,8 +281,6 @@ class TtlInspectorWidget(QWidget):
         return list(seen)
 
     def _on_selection_changed(self) -> None:
-        from pathlib import Path
-
         paths = [Path(p) for p in self._selected_paths()]
         if not paths:
             self._graph = Graph()
@@ -258,30 +291,55 @@ class TtlInspectorWidget(QWidget):
 
     # ------------------------------------------------------------ rendering
     def _rebuild(self) -> None:
-        """Rebuild the subject tree, raw view, and backlink index from ``_graph``."""
+        """Rebuild the main view, raw view, and backlink index from ``_graph``."""
         self._backlinks = build_backlinks(self._graph, self.namespace_manager)
-        nodes = build_subject_tree(self._graph, self.backdrop, self.namespace_manager)
-        self._populate_tree(nodes)
+        self._render_main_view()
         self._populate_raw()
         self._apply_filter(self.filter_edit.text())
 
-    def _populate_tree(self, nodes: list[SubjectNode]) -> None:
+    def _render_main_view(self) -> None:
+        """Populate ``subject_tree`` for the current view mode (Activity/Subject)."""
         self.subject_tree.clear()
         self._subject_items = {}
-        for node in nodes:
-            self.subject_tree.addTopLevelItem(self._subject_item(node))
         self.backlinks_tree.clear()
+        if self._view_mode == _MODE_SUBJECT:
+            for node in build_subject_tree(self._graph, self.backdrop, self.namespace_manager):
+                self.subject_tree.addTopLevelItem(self._subject_item(node))
+        else:  # Activity (also the underlying tree shown beneath Raw)
+            for entity in build_activity_tree(self._graph, self.backdrop, self.namespace_manager):
+                self.subject_tree.addTopLevelItem(self._entity_item(entity))
+        self.subject_tree.expandToDepth(1)
+
+    def _entity_item(self, entity: EntityNode, *, external: bool = False) -> QTreeWidgetItem:
+        """Build a tree item for an activity-tree entity: header, own props, sections."""
+        node = entity.subject
+        item = self._subject_header_item(node, external=external)
+        for prop in node.properties:
+            self._add_property_item(item, prop)
+        for section in entity.sections:
+            sec_item = QTreeWidgetItem([section.title, ""])
+            sec_font = sec_item.font(0)
+            sec_font.setItalic(True)
+            sec_item.setFont(0, sec_font)
+            for member in section.members:
+                sec_item.addChild(self._entity_item(member))
+            item.addChild(sec_item)
+        return item
 
     def _subject_item(self, node: SubjectNode, *, external: bool = False) -> QTreeWidgetItem:
+        item = self._subject_header_item(node, external=external)
+        for prop in node.properties:
+            self._add_property_item(item, prop)
+        return item
+
+    def _subject_header_item(self, node: SubjectNode, *, external: bool) -> QTreeWidgetItem:
         suffix = f"  ({node.type_label})" if node.type_label else ""
-        tag = "  (ontology)" if external else ""
+        tag = "  (external)" if external else ""
         item = QTreeWidgetItem([f"{node.subject_display}{suffix}{tag}", ""])
         bold = item.font(0)
         bold.setBold(True)
         item.setFont(0, bold)
         item.setData(0, _ROLE, {"subject": node.subject_uri, "copy": node.subject_display})
-        for prop in node.properties:
-            self._add_property_item(item, prop)
         self._subject_items[node.subject_uri] = item
         return item
 
@@ -349,10 +407,19 @@ class TtlInspectorWidget(QWidget):
         self.raw_view.setPlainText(turtle)
 
     # --------------------------------------------------------------- views
-    def _on_toggle_raw(self, checked: bool) -> None:
-        self.view_stack.setCurrentIndex(_VIEW_RAW if checked else _VIEW_TREE)
+    def _on_view_changed(self, mode: str) -> None:
+        self._view_mode = mode
+        if mode == _MODE_RAW:
+            self.view_stack.setCurrentIndex(_VIEW_RAW)
+            for btn in (self.expand_btn, self.collapse_btn):
+                btn.setEnabled(False)
+            return
+        self.view_stack.setCurrentIndex(_VIEW_TREE)
         for btn in (self.expand_btn, self.collapse_btn):
-            btn.setEnabled(not checked)
+            btn.setEnabled(True)
+        # Activity and Subject differ structurally — re-render the tree.
+        self._render_main_view()
+        self._apply_filter(self.filter_edit.text())
 
     # ---------------------------------------------------------- navigation
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
@@ -362,10 +429,12 @@ class TtlInspectorWidget(QWidget):
             self._navigate_to(target)
 
     def _navigate_to(self, uri: str) -> None:
-        """Select the subject *uri*, building it from the backdrop if not loaded."""
+        """Select the subject *uri*; build it from the backdrop or its file if unloaded."""
         item = self._subject_items.get(uri)
         if item is None:
             item = self._build_external_subject(uri)
+        if item is None:
+            item = self._build_indexed_subject(uri)
         if item is None:
             logger.debug("Navigation target %s has no resolvable triples", uri)
             return
@@ -375,17 +444,44 @@ class TtlInspectorWidget(QWidget):
 
     def _build_external_subject(self, uri: str) -> QTreeWidgetItem | None:
         """Build + append a top-level node for *uri* from the ontology backdrop."""
+        return self._build_subject_from(uri, self.backdrop)
+
+    def _build_indexed_subject(self, uri: str) -> QTreeWidgetItem | None:
+        """Build + append a node for *uri* from the file the cross-tree index maps it to."""
+        path = self._subject_index().get(uri)
+        if path is None:
+            return None
+        try:
+            graph = ts.load_graph([path])
+        except Exception:  # noqa: BLE001 - navigation is best-effort
+            logger.exception("Failed to load indexed file %s for %s", path, uri)
+            return None
+        return self._append_external_node(uri, graph)
+
+    def _build_subject_from(self, uri: str, source: Graph) -> QTreeWidgetItem | None:
+        """Collect *uri*'s closure out of *source* and append it as an external node."""
         subgraph = Graph()
-        self._collect_closure(URIRef(uri), self.backdrop, subgraph, set())
+        self._collect_closure(URIRef(uri), source, subgraph, set())
         if len(subgraph) == 0:
             return None
-        nodes = build_subject_tree(subgraph, self.backdrop, self.namespace_manager)
+        return self._append_external_node(uri, subgraph)
+
+    def _append_external_node(self, uri: str, graph: Graph) -> QTreeWidgetItem | None:
+        """Render *uri* from *graph* (resolved against backdrop) as a top-level node."""
+        nodes = build_subject_tree(graph, self.backdrop, self.namespace_manager)
         match = next((n for n in nodes if n.subject_uri == uri), None)
         if match is None:
             return None
         item = self._subject_item(match, external=True)
         self.subject_tree.addTopLevelItem(item)
         return item
+
+    def _subject_index(self) -> dict[str, Path]:
+        """Lazily build + cache the cross-tree subject -> file index."""
+        if self._index_cache is None:
+            logger.info("Building cross-tree subject index for navigation")
+            self._index_cache = ts.build_subject_index()
+        return self._index_cache
 
     def _collect_closure(
         self, node: Node, source: Graph, dest: Graph, seen: set[BNode]
