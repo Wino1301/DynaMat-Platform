@@ -46,6 +46,10 @@ class SimRunWorker(QThread):
     solve : bool
         Run LS-DYNA + post-process (``True``) or assemble-and-write only
         (``False`` — the deck-inspect / Planned-bundle path).
+    mesh_bundles : list of pathlib.Path or None
+        Selected batch-variant mesh bundles; forwarded to ``run_batch`` so
+        each specimen runs against every selected mesh + its own overrides.
+        ``None`` runs one auto-resolved mesh per specimen.
     operator_uri, app_version : str or None
         Provenance stamps for the written bundles.
     """
@@ -60,6 +64,7 @@ class SimRunWorker(QThread):
         specimen_ids: list[str],
         *,
         solve: bool,
+        mesh_bundles: Any = None,
         operator_uri: str | None = None,
         app_version: str | None = None,
         parent: Any = None,
@@ -68,6 +73,7 @@ class SimRunWorker(QThread):
         self._om = ontology_manager
         self._ids = list(specimen_ids)
         self._solve = solve
+        self._mesh_bundles = mesh_bundles
         self._operator_uri = operator_uri
         self._app_version = app_version
 
@@ -81,6 +87,7 @@ class SimRunWorker(QThread):
         try:
             outcomes = run_batch(
                 self._om, self._ids,
+                mesh_bundles=self._mesh_bundles,
                 solve=self._solve,
                 operator_uri=self._operator_uri,
                 app_version=self._app_version,

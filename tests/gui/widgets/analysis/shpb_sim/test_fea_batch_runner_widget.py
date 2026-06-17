@@ -36,6 +36,7 @@ from dynamat.gui.widgets.analysis.shpb_sim import fea_batch_runner_widget
 from dynamat.gui.widgets.analysis.shpb_sim.fea_batch_runner_widget import (
     FEABatchRunnerWidget,
 )
+from dynamat.mechanical.shpb.sim import MeshCandidate
 
 
 def _outcome(specimen_id: str, status: str, ttl_path: Path | None) -> SimpleNamespace:
@@ -207,3 +208,63 @@ class TestDeleteSimRun:
         del_widget._on_delete_sim_run()
 
         assert called == []
+
+
+class TestVariantSelectionAndCount:
+    """Mesh-variant checkbox selection + the run-count it implies."""
+
+    @staticmethod
+    def _cand(name: str, has_sets: bool) -> MeshCandidate:
+        return MeshCandidate(
+            bundle=Path(name), model_uri=None, source="batch",
+            has_sets=has_sets, label=name,
+        )
+
+    @staticmethod
+    def _check_item(checked: bool, *, checkable: bool):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QTableWidgetItem
+        item = QTableWidgetItem()
+        flags = Qt.ItemFlag.ItemIsEnabled
+        if checkable:
+            flags |= Qt.ItemFlag.ItemIsUserCheckable
+        item.setFlags(flags)
+        item.setCheckState(
+            Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        )
+        return item
+
+    def _widget(self, variants, checks):
+        from PyQt6.QtWidgets import QTableWidget
+        w = FEABatchRunnerWidget.__new__(FEABatchRunnerWidget)
+        w._variant_rows = variants
+        table = QTableWidget(len(variants), 4)
+        for i, (cand, chk) in enumerate(zip(variants, checks)):
+            table.setItem(i, 0, self._check_item(chk, checkable=cand.has_sets))
+        w._var_table = table
+        return w
+
+    def test_selected_variant_bundles_excludes_unchecked_and_no_sets(self, qtbot):
+        variants = [
+            self._cand("b1", True), self._cand("b2", True), self._cand("b3", False),
+        ]
+        w = self._widget(variants, [True, False, False])
+        assert [b.name for b in w._selected_variant_bundles()] == ["b1"]
+
+    def test_run_plan_size_cross_product(self, qtbot):
+        variants = [self._cand("b1", True), self._cand("b2", True)]
+        w = self._widget(variants, [True, True])
+        w._selected_ready_ids = lambda: ["S1", "S2", "S3"]
+        count, bundles = w._run_plan_size()
+        assert count == 6
+        assert len(bundles) == 2
+
+    def test_run_plan_size_no_variants_is_per_specimen(self, qtbot):
+        from PyQt6.QtWidgets import QTableWidget
+        w = FEABatchRunnerWidget.__new__(FEABatchRunnerWidget)
+        w._variant_rows = []
+        w._var_table = QTableWidget(0, 4)
+        w._selected_ready_ids = lambda: ["S1", "S2"]
+        count, bundles = w._run_plan_size()
+        assert count == 2
+        assert bundles is None

@@ -43,6 +43,7 @@ from PyQt6.QtWidgets import (
 )
 
 from .....config import Config
+from .....mechanical.shpb.sim import MeshCandidate, list_batch_mesh_candidates
 from .....ontology.core.namespace_manager import NamespaceManager
 from ....sync_ui import push_saved_paths
 from .comparison_curves import load_comparison_curves
@@ -55,6 +56,8 @@ from .solver_settings_dialog import SolverSettingsDialog
 #: Trace colours for the comparison plot.
 _EXP_COLOR = "#1f77b4"   # blue
 _SIM_COLOR = "#d62728"   # red
+#: Above this many (specimen x mesh) runs, confirm before launching a solve.
+_BIG_RUN_THRESHOLD = 20
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +66,9 @@ _BATCH_CLASS = "https://dynamat.utep.edu/ontology#SpecimenBatchID"
 _NO_SCOPE = "__select_scope__"
 _COLS = ["Run", "Specimen", "Material", "Mesh", "Card", "Parquet", "Readiness"]
 _CHECK, _SPECIMEN, _MATERIAL, _MESH, _CARD, _PARQUET, _VERDICT = range(7)
+#: Mesh-variant panel columns.
+_VAR_COLS = ["Run", "Model", "Source", "Sets"]
+_V_CHECK, _V_MODEL, _V_SOURCE, _V_SETS = range(4)
 _OK = "✓"   # check mark
 _NO = "✗"   # ballot x
 
@@ -75,6 +81,7 @@ class FEABatchRunnerWidget(QWidget):
         self.ontology_manager = ontology_manager
         self.main_window = main_window
         self._rows: list[ReadinessRow] = []
+        self._variant_rows: list[MeshCandidate] = []
         self._worker: SimRunWorker | None = None
         self._row_by_specimen: dict[str, int] = {}
         self._current_plot_specimen: str | None = None
@@ -124,7 +131,8 @@ class FEABatchRunnerWidget(QWidget):
         sel_row.addStretch(1)
         layout.addLayout(sel_row)
 
-        # Table
+        # Specimens table | mesh-variants table, side by side.
+        tables = QSplitter(Qt.Orientation.Horizontal)
         self._table = QTableWidget(0, len(_COLS))
         self._table.setHorizontalHeaderLabels(_COLS)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -133,9 +141,31 @@ class FEABatchRunnerWidget(QWidget):
         hdr.setSectionResizeMode(_VERDICT, QHeaderView.ResizeMode.Stretch)
         for c in (_CHECK, _MESH, _CARD, _PARQUET):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self._table, stretch=1)
+        self._table.itemChanged.connect(self._on_check_changed)
+        tables.addWidget(self._table)
 
-        # Actions
+        var_panel = QWidget()
+        var_layout = QVBoxLayout(var_panel)
+        var_layout.setContentsMargins(0, 0, 0, 0)
+        var_layout.addWidget(QLabel("Mesh variants (batch scope):"))
+        self._var_table = QTableWidget(0, len(_VAR_COLS))
+        self._var_table.setHorizontalHeaderLabels(_VAR_COLS)
+        self._var_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._var_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        vhdr = self._var_table.horizontalHeader()
+        vhdr.setSectionResizeMode(_V_MODEL, QHeaderView.ResizeMode.Stretch)
+        for c in (_V_CHECK, _V_SOURCE, _V_SETS):
+            vhdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        self._var_table.itemChanged.connect(self._on_check_changed)
+        var_layout.addWidget(self._var_table)
+        tables.addWidget(var_panel)
+        tables.setStretchFactor(0, 3)
+        tables.setStretchFactor(1, 2)
+        layout.addWidget(tables, stretch=1)
+
+        # Run-count + actions
+        self._count_label = QLabel("")
+        layout.addWidget(self._count_label)
         actions = QHBoxLayout()
         actions.addStretch(1)
         self._inspect_btn = QPushButton("Inspect Deck (no solve)")
@@ -228,6 +258,7 @@ class FEABatchRunnerWidget(QWidget):
         batch_uri = self._batch_combo.currentData()
         if batch_uri == _NO_SCOPE:
             self._rows = []
+            self._populate_variants(_NO_SCOPE)
             self._fill_table()
             return
         try:
@@ -236,27 +267,35 @@ class FEABatchRunnerWidget(QWidget):
             try:
                 ids = list_specimen_ids(self.ontology_manager, batch_uri)
                 self._rows = build_readiness_rows(self.ontology_manager, ids)
+                self._populate_variants(batch_uri)
             finally:
                 QApplication.restoreOverrideCursor()
         except Exception as exc:
             logger.error("Failed to build readiness rows: %s", exc, exc_info=True)
             self._rows = []
+            self._variant_rows = []
         self._fill_table()
+
+    @staticmethod
+    def _specimen_selectable(row: ReadinessRow) -> bool:
+        """Card + parquet present — mesh readiness is per-variant now."""
+        return row.has_card and row.has_parquet
 
     def _fill_table(self) -> None:
         self._row_by_specimen.clear()
+        self._table.blockSignals(True)
         self._table.setRowCount(len(self._rows))
         for i, row in enumerate(self._rows):
             self._row_by_specimen[row.specimen_id] = i
 
             check = QTableWidgetItem()
-            if row.is_ready:
+            if self._specimen_selectable(row):
                 check.setFlags(
                     Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
                 )
                 check.setCheckState(Qt.CheckState.Checked)
             else:
-                # Not runnable -> non-checkable, unchecked.
+                # Missing card / parquet -> nothing to run -> non-checkable.
                 check.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 check.setCheckState(Qt.CheckState.Unchecked)
             self._table.setItem(i, _CHECK, check)
@@ -282,6 +321,53 @@ class FEABatchRunnerWidget(QWidget):
             elif row.issues:
                 verdict.setToolTip("\n".join(row.issues))
             self._table.setItem(i, _VERDICT, verdict)
+        self._table.blockSignals(False)
+        self._update_run_count()
+
+    def _populate_variants(self, batch_uri: str | None) -> None:
+        """Fill the mesh-variant table for a batch scope (empty otherwise).
+
+        Lists the batch's shared ``*_ModelGen_*`` variants. Sets-ready
+        variants are checkable + checked by default; variants lacking the P3
+        boundary sets are shown but non-checkable. ``None`` (All specimens) or
+        the no-scope sentinel clears the panel — the runner then auto-resolves
+        one mesh per specimen.
+        """
+        if batch_uri in (None, _NO_SCOPE):
+            self._variant_rows = []
+        else:
+            try:
+                self._variant_rows = list_batch_mesh_candidates(
+                    self.ontology_manager, batch_uri,
+                )
+            except Exception as exc:
+                logger.error("Failed to list mesh variants: %s", exc, exc_info=True)
+                self._variant_rows = []
+
+        self._var_table.blockSignals(True)
+        self._var_table.setRowCount(len(self._variant_rows))
+        for i, cand in enumerate(self._variant_rows):
+            check = QTableWidgetItem()
+            if cand.has_sets:
+                check.setFlags(
+                    Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
+                )
+                check.setCheckState(Qt.CheckState.Checked)
+            else:
+                check.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                check.setCheckState(Qt.CheckState.Unchecked)
+            self._var_table.setItem(i, _V_CHECK, check)
+            self._var_table.setItem(i, _V_MODEL, QTableWidgetItem(cand.label))
+            self._var_table.setItem(i, _V_SOURCE, QTableWidgetItem(cand.source))
+            sets_item = self._flag_item(cand.has_sets)
+            if not cand.has_sets:
+                sets_item.setToolTip("No P3 boundary sets — regenerate the mesh")
+            self._var_table.setItem(i, _V_SETS, sets_item)
+        self._var_table.blockSignals(False)
+
+    def _on_check_changed(self, _item) -> None:
+        """A checkbox toggled in either table — refresh the run count."""
+        self._update_run_count()
 
     @staticmethod
     def _flag_item(ok: bool) -> QTableWidgetItem:
@@ -408,7 +494,7 @@ class FEABatchRunnerWidget(QWidget):
 
     def _set_all_checked(self, checked: bool) -> None:
         for i, row in enumerate(self._rows):
-            if not row.is_ready:
+            if not self._specimen_selectable(row):
                 continue
             item = self._table.item(i, _CHECK)
             if item is not None:
@@ -421,11 +507,48 @@ class FEABatchRunnerWidget(QWidget):
         for i, row in enumerate(self._rows):
             item = self._table.item(i, _CHECK)
             if (
-                row.is_ready and item is not None
+                self._specimen_selectable(row) and item is not None
                 and item.checkState() == Qt.CheckState.Checked
             ):
                 out.append(row.specimen_id)
         return out
+
+    def _selected_variant_bundles(self) -> list:
+        """Checked, sets-ready mesh-variant bundle paths (panel order)."""
+        out = []
+        for i, cand in enumerate(self._variant_rows):
+            item = self._var_table.item(i, _V_CHECK)
+            if (
+                cand.has_sets and item is not None
+                and item.checkState() == Qt.CheckState.Checked
+            ):
+                out.append(cand.bundle)
+        return out
+
+    def _run_plan_size(self) -> tuple[int, list]:
+        """Return (run count, selected mesh bundles or None) for the current selection.
+
+        Batch scope (variants present): count = specimens × selected variants
+        (per-specimen override meshes add a few more, not counted here).
+        All-specimens scope (no variants): one auto-resolved run per specimen,
+        and ``mesh_bundles`` is ``None``.
+        """
+        n_spec = len(self._selected_ready_ids())
+        if not self._variant_rows:
+            return n_spec, None
+        bundles = self._selected_variant_bundles()
+        return n_spec * len(bundles), bundles
+
+    def _update_run_count(self) -> None:
+        count, bundles = self._run_plan_size()
+        n_spec = len(self._selected_ready_ids())
+        if bundles is None:
+            self._count_label.setText(f"Will run {count} simulation(s)")
+        else:
+            self._count_label.setText(
+                f"Will run {n_spec} specimen(s) × {len(bundles)} mesh(es) "
+                f"= {count} simulation(s) (+ any per-specimen override meshes)"
+            )
 
     # ------------------------------------------------------------------
     # Solver settings
@@ -465,6 +588,13 @@ class FEABatchRunnerWidget(QWidget):
                 "Select at least one ready specimen to run.",
             )
             return
+        count, mesh_bundles = self._run_plan_size()
+        if self._variant_rows and not mesh_bundles:
+            QMessageBox.information(
+                self, "No mesh selected",
+                "Select at least one sets-ready mesh variant to run.",
+            )
+            return
         if solve:
             exe = Config.lsdyna_exe()
             if exe is None or not exe.exists():
@@ -474,6 +604,16 @@ class FEABatchRunnerWidget(QWidget):
                     "Use 'Configure solver...' before running a solve.",
                 )
                 return
+            if count > _BIG_RUN_THRESHOLD:
+                reply = QMessageBox.question(
+                    self, "Large run",
+                    f"This will launch {count} LS-DYNA solves "
+                    f"(plus any per-specimen override meshes).\n\nProceed?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return
 
         operator_uri = None
         if self.main_window is not None and hasattr(self.main_window, "get_current_user"):
@@ -486,13 +626,13 @@ class FEABatchRunnerWidget(QWidget):
         self._log.clear()
         self._summary.setText("")
         self._append_log(f"{verb} {len(ids)} specimen(s): {', '.join(ids)}")
-        self._progress.setRange(0, len(ids))
+        self._progress.setRange(0, max(count, 1))
         self._progress.setValue(0)
         self._progress.setVisible(True)
         self._set_running(True)
 
         self._worker = SimRunWorker(
-            self.ontology_manager, ids, solve=solve,
+            self.ontology_manager, ids, solve=solve, mesh_bundles=mesh_bundles,
             operator_uri=operator_uri, app_version=getattr(Config, "APP_VERSION", None),
         )
         self._worker.progress.connect(self._on_progress)
@@ -502,6 +642,8 @@ class FEABatchRunnerWidget(QWidget):
         self._worker.start()
 
     def _on_progress(self, i: int, n: int, outcome: Any) -> None:
+        # n is the real plan size (includes per-specimen override meshes).
+        self._progress.setMaximum(max(n, 1))
         self._progress.setValue(i)
         self._append_log(
             f"[{i}/{n}] {outcome.specimen_id}: {outcome.status} - {outcome.message}"
@@ -564,6 +706,7 @@ class FEABatchRunnerWidget(QWidget):
             self._run_btn, self._inspect_btn, self._refresh_btn,
             self._batch_combo, self._configure_btn,
             self._select_all_btn, self._select_none_btn, self._delete_btn,
+            self._table, self._var_table,
         ):
             w.setEnabled(not running)
 
