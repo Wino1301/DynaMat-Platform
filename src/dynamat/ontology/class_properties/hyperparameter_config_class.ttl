@@ -54,6 +54,10 @@ dyn:Optimizer rdf:type owl:Class ;
     rdfs:label "Optimizer"@en ;
     rdfs:comment "Gradient-based optimizer choice.  Individuals: dyn:Optimizer_SGD / Optimizer_Adam.  Used today for the JC parameter layer; the NN side is hardcoded to Adam in the trainer."@en .
 
+dyn:OptimizerMethod rdf:type owl:Class ;
+    rdfs:label "Optimizer Method"@en ;
+    rdfs:comment "scipy.optimize.least_squares algorithm choice for the SimplifiedFit calibration method.  Individuals: dyn:OptimizerMethod_TRF / OptimizerMethod_Dogbox.  Each carries the scipy method token as its dyn:hasTorchName literal (the platform's URI->backend-string dispatch property), mirroring the dyn:ActivationFunction / dyn:Optimizer pattern."@en .
+
 #################################################################
 #    Shared annotation property — PyTorch dispatch name
 #################################################################
@@ -511,17 +515,17 @@ dyn:hasLogInterval rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 #    SimplifiedFitHyperparameterConfig — Optimizer (groupOrder 1)
 #################################################################
 
-dyn:hasOptimizerMethod rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+dyn:hasOptimizerMethod rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;
-    rdfs:range xsd:string ;
+    rdfs:range dyn:OptimizerMethod ;
     gui:hasFieldName "method" ;
     rdfs:label "Optimizer Method"@en ;
     gui:hasDisplayName "Optimizer Method" ;
     gui:hasFormGroup "Optimizer" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
-    gui:hasValidValues "trf,dogbox" ;
-    rdfs:comment "scipy.optimize.least_squares method: 'trf' (trust region reflective, default + recommended) or 'dogbox' (rectangular trust region).  Both support box-bound constraints; 'lm' (Levenberg-Marquardt) is unconstrained-only — scipy raises 'Method ''lm'' doesn''t support bounds' when bounds are passed — and is excluded because the JC parameter bounds are physically meaningful (loader-resolved from the dataset's JCBoundsIndividual)."@en .
+    gui:hasDefaultValue "dyn:OptimizerMethod_TRF" ;
+    rdfs:comment "scipy.optimize.least_squares method.  Dropdown sourced from dyn:OptimizerMethod individuals: TRF (trust region reflective, default + recommended) or Dogbox (rectangular trust region).  Both support box-bound constraints; 'lm' (Levenberg-Marquardt) is unconstrained-only — scipy raises 'Method ''lm'' doesn''t support bounds' when bounds are passed — and is deliberately omitted because the JC parameter bounds are physically meaningful (loader-resolved from the dataset's JCBoundsIndividual).  Each individual carries dyn:hasTorchName with the scipy method token for backend dispatch, so the activity TTL records the optimiser as a queryable URI that round-trips into the form on fork / load."@en .
 
 dyn:hasFTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;

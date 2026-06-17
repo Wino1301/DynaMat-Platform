@@ -819,12 +819,12 @@ dyn:SimplifiedFitHyperparameterConfigShape a sh:NodeShape ;
 
     sh:property [
         sh:path dyn:hasOptimizerMethod ;
-        sh:datatype xsd:string ;
+        sh:class dyn:OptimizerMethod ;
+        sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:in ("trf" "lm" "dogbox") ;
         sh:name "Optimizer Method" ;
-        sh:description "scipy least_squares method: trf, lm, or dogbox" ;
+        sh:description "scipy least_squares method individual: dyn:OptimizerMethod_TRF or dyn:OptimizerMethod_Dogbox" ;
     ] ;
 
     sh:property [

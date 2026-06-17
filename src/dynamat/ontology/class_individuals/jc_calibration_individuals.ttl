@@ -317,3 +317,26 @@ dyn:Optimizer_Adam rdf:type owl:NamedIndividual, dyn:Optimizer ;
     rdfs:label "Adam"@en ;
     rdfs:comment "Adaptive moment estimation.  Use only when investigating JC optimizer behaviour; production runs should stay on SGD per the calibration audit notes."@en ;
     dyn:hasTorchName "adam" .
+
+#################################################################
+#    OptimizerMethod Individuals (2) — SimplifiedFit scipy methods
+#################################################################
+#
+# scipy.optimize.least_squares algorithms for the JC_fit (SimplifiedFit)
+# calibration method.  Each carries dyn:hasTorchName holding the scipy
+# method token (reusing the platform's URI->backend-string dispatch
+# property — "torch name" is historical; here it is the scipy method
+# string JCFitConfig.method receives).  Adding a new method = drop in
+# another individual here; the GUI dropdown + the writer's reverse URI
+# lookup pick it up automatically.  'lm' is intentionally absent —
+# scipy rejects it when bounds are passed.
+
+dyn:OptimizerMethod_TRF rdf:type owl:NamedIndividual, dyn:OptimizerMethod ;
+    rdfs:label "TRF (Trust Region Reflective)"@en ;
+    rdfs:comment "Trust Region Reflective — the default + recommended box-constrained least-squares algorithm for the JC parameter corridor."@en ;
+    dyn:hasTorchName "trf" .
+
+dyn:OptimizerMethod_Dogbox rdf:type owl:NamedIndividual, dyn:OptimizerMethod ;
+    rdfs:label "Dogbox (Rectangular Trust Region)"@en ;
+    rdfs:comment "Rectangular trust-region dogleg algorithm.  Also supports box bounds; an alternative to TRF for diagnostic cross-checks."@en ;
+    dyn:hasTorchName "dogbox" .

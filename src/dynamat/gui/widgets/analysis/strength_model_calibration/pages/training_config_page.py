@@ -178,6 +178,15 @@ class TrainingConfigPage(BaseWizardPage):
         method_uri = self._method_combo.currentData()
         self.state.method_uri = method_uri
 
+        # SimplifiedFit (scipy least-squares) has no ensemble path — it is a
+        # single deterministic fit.  Force ensemble off + hide the controls
+        # so the user can't request a seed sweep the worker would ignore.
+        is_pinn = method_uri == METHOD_PINN
+        if not is_pinn and self._ensemble_check.isChecked():
+            self._ensemble_check.setChecked(False)
+        self._ensemble_check.setVisible(is_pinn)
+        self._seed_spinner.setVisible(is_pinn)
+
     def _on_ensemble_toggled(self, checked: bool) -> None:
         self._seed_spinner.setEnabled(checked)
         self.state.ensemble_enabled = checked
@@ -567,46 +576,13 @@ class TrainingConfigPage(BaseWizardPage):
         def _resolve_choice(prop_name, default_torch_name):
             """Translate a dropdown URI → its ``dyn:hasTorchName`` literal.
 
-            The form populates ``hasActivation`` / ``hasOutputActivation`` /
-            ``hasJCOptimizer`` with the URI of a ``dyn:ActivationFunction``
-            / ``dyn:OutputActivation`` / ``dyn:Optimizer`` individual.  The
-            trainer / network want the PyTorch string identifier (``"silu"``,
-            ``"softplus"``, ``"sgd"``), so we look up ``dyn:hasTorchName`` on
-            the URI before constructing the config.
-
-            Falls back to ``default_torch_name`` when the form value is
-            missing, when the URI doesn't resolve, or when the SPARQL lookup
-            raises — keeps training startup robust against an out-of-sync
-            ontology.
+            Thin form-data adapter over :meth:`_resolve_backend_name`;
+            reads the raw value for ``prop_name`` then delegates the
+            URI → backend-string resolution.
             """
-            raw = _get_str(prop_name, "")
-            if not raw:
-                return default_torch_name
-            # Non-URI values (legacy form payloads from before the
-            # datatype→object switch) pass through verbatim.
-            if "://" not in raw and ":" not in raw:
-                return raw
-            try:
-                ns = self.ontology_manager.namespace_manager
-                uri = ns.resolve_prefixed_uri(raw)
-                from dynamat.ontology.query.binding_helpers import bind_uri, finalize
-                bindings: dict = {}
-                ref = bind_uri(bindings, uri)
-                rows = self.ontology_manager.sparql_executor.execute_query(
-                    f"SELECT ?name WHERE {{ {ref} dyn:hasTorchName ?name }} LIMIT 1",
-                    bindings=finalize(bindings),
-                )
-                for row in rows:
-                    name = str(row["name"]).strip()
-                    if name:
-                        return name
-            except Exception as e:
-                logger.warning(
-                    "Failed to resolve torch name for %s=%r: %s; "
-                    "falling back to %r",
-                    prop_name, raw, e, default_torch_name,
-                )
-            return default_torch_name
+            return self._resolve_backend_name(
+                _get_str(prop_name, ""), default_torch_name,
+            )
 
         return TrainingConfig(
             branch_dims=_get_tuple("hasBranchDims", (16, 16)),
@@ -646,15 +622,63 @@ class TrainingConfigPage(BaseWizardPage):
             log_interval=_get("hasLogInterval", 100, int),
         )
 
+    def _resolve_backend_name(self, raw: str, default: str) -> str:
+        """Translate a dropdown individual URI → its ``dyn:hasTorchName`` literal.
+
+        The enumerated-choice dropdowns (PINN ``hasActivation`` /
+        ``hasOutputActivation`` / ``hasJCOptimizer`` and SimplifiedFit
+        ``hasOptimizerMethod``) store the URI of a choice individual
+        (``dyn:Activation_SiLU``, ``dyn:OptimizerMethod_TRF``, …).  The
+        runtime configs want the plain backend token the individual
+        carries on ``dyn:hasTorchName`` — a PyTorch identifier
+        (``"silu"``, ``"sgd"``) for the PINN, the scipy method string
+        (``"trf"``, ``"dogbox"``) for SimplifiedFit.  Resolving here keeps
+        the ontology the single source of truth for the URI ↔ token map
+        and mirrors the writer's reverse lookup
+        (``CalibrationTTLWriter._resolve_choice_individual``).
+
+        Falls back to ``default`` when the value is missing, when it
+        doesn't resolve, or when the SPARQL lookup raises — keeps
+        training startup robust against an out-of-sync ontology.  Non-URI
+        values (legacy form payloads from before the datatype→object
+        switch) pass through verbatim.
+        """
+        if not raw:
+            return default
+        if "://" not in raw and ":" not in raw:
+            return raw
+        try:
+            ns = self.ontology_manager.namespace_manager
+            uri = ns.resolve_prefixed_uri(raw)
+            from dynamat.ontology.query.binding_helpers import bind_uri, finalize
+            bindings: dict = {}
+            ref = bind_uri(bindings, uri)
+            rows = self.ontology_manager.sparql_executor.execute_query(
+                f"SELECT ?name WHERE {{ {ref} dyn:hasTorchName ?name }} LIMIT 1",
+                bindings=finalize(bindings),
+            )
+            for row in rows:
+                name = str(row["name"]).strip()
+                if name:
+                    return name
+        except Exception as e:
+            logger.warning(
+                "Failed to resolve backend name for %r: %s; falling back to %r",
+                raw, e, default,
+            )
+        return default
+
     def _build_simplified_fit_config(self):
         """Build a :class:`JCFitConfig` from SimplifiedFit form data.
 
         The 5 SimplifiedFitHyperparameterConfig ontology properties shadow
         ``JCFitConfig`` fields via ``gui:hasFieldName`` (Tier-C E close-out
-        commit ``bf6c4f9`` on 2026-05-13).  ``lm`` is intentionally excluded
-        from the ontology's ``gui:hasValidValues`` because scipy rejects it
-        with bounds — the writer + dataclass agree on ``trf`` / ``dogbox``
-        only.
+        commit ``bf6c4f9`` on 2026-05-13).  ``hasOptimizerMethod`` is an
+        object property whose ``dyn:OptimizerMethod`` individuals enumerate
+        the dropdown (``trf`` / ``dogbox``); the form yields the chosen
+        individual's URI, resolved to the scipy method token via
+        :meth:`_resolve_backend_name`.  ``lm`` is intentionally absent —
+        scipy rejects it when bounds are passed.
         """
         from dynamat.models.JC_fit.core.fit import JCFitConfig
 
@@ -679,8 +703,8 @@ class TrainingConfigPage(BaseWizardPage):
                 return None
 
         def _get_method(prop_name, default="trf"):
-            val = form_data.get(f"{DYN_NS}{prop_name}")
-            return str(val) if val else default
+            raw = form_data.get(f"{DYN_NS}{prop_name}")
+            return self._resolve_backend_name(str(raw) if raw else "", default)
 
         return JCFitConfig(
             method=_get_method("hasOptimizerMethod", "trf"),

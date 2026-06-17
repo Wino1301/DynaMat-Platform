@@ -170,6 +170,10 @@ class TestOnMethodChanged:
         # Two stub pages so setCurrentIndex(1) works.
         page._form_stack.addWidget(QWidget())
         page._form_stack.addWidget(QWidget())
+        # Ensemble controls — the handler hides them for SimplifiedFit.
+        page._ensemble_check = QCheckBox()
+        page._ensemble_check.setChecked(True)
+        page._seed_spinner = QSpinBox()
 
         calls: list = []
         monkeypatch.setattr(
@@ -189,6 +193,10 @@ class TestOnMethodChanged:
         # state.method_uri reflects the new combo selection.
         assert fresh_state.method_uri == METHOD_SIMPLIFIED_FIT
         assert page._form_stack.currentIndex() == 1
+        # SimplifiedFit has no ensemble path — controls forced off + hidden.
+        assert not page._ensemble_check.isChecked()
+        assert page._ensemble_check.isHidden()
+        assert page._seed_spinner.isHidden()
 
 
 # ============================================================================
@@ -691,6 +699,26 @@ class TestBuildSimplifiedFitConfig:
         }
         cfg = page._build_simplified_fit_config()
         assert cfg.max_nfev is None
+
+    def test_optimizer_uri_resolves_to_scipy_token(self, page, fresh_state):
+        # Option B: the dropdown now yields a dyn:OptimizerMethod
+        # individual URI; _resolve_backend_name maps it through
+        # dyn:hasTorchName to the scipy method string scipy expects.
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        fresh_state.simplified_form_data = {
+            f"{DYN_NS}hasOptimizerMethod": "dyn:OptimizerMethod_Dogbox",
+        }
+        cfg = page._build_simplified_fit_config()
+        assert cfg.method == "dogbox"
+
+    def test_optimizer_full_uri_resolves(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
+        fresh_state.simplified_form_data = {
+            f"{DYN_NS}hasOptimizerMethod":
+                f"{DYN_NS}OptimizerMethod_TRF",
+        }
+        cfg = page._build_simplified_fit_config()
+        assert cfg.method == "trf"
 
 
 # ============================================================================
