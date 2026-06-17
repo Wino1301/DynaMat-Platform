@@ -359,6 +359,82 @@ class TestBatchMeshFallback:
         assert out.mesh_kfile.name == "DYNML-A356-0010_Model_001.k"
 
 
+class TestMeshCandidates:
+    """Mesh-variant enumeration for the panel + the runner's per-specimen plan."""
+
+    def _setup(self, monkeypatch, tmp_path):
+        from dynamat import config as config_mod
+
+        spec_root = tmp_path / "specimens"
+        spec_root.mkdir()
+        batch_root = tmp_path / "batches"
+        batch_root.mkdir()
+        monkeypatch.setattr(
+            config_mod.config, "resolve_specimen_dir", lambda sid: spec_root / sid,
+        )
+        monkeypatch.setattr(
+            config_mod.config, "resolve_batch_dir", lambda bid: batch_root / bid,
+        )
+
+        sdir = spec_root / "DYNML-A356-0010"
+        sdir.mkdir()
+        (sdir / "DYNML-A356-0010_specimen.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "dyn:DYNML_A356_0010 dyn:hasMaterial dyn:A356 ;\n"
+            "    dyn:hasSpecimenBatchID dyn:BATCH_X .\n",
+            encoding="utf-8",
+        )
+
+        # Two batch variants: 001 sets-ready (+ a ModelGen ttl), 002 not.
+        b1 = batch_root / "BATCH_X" / "BATCH_X_ModelGen_001"
+        b1.mkdir(parents=True)
+        (b1 / "BATCH_X_Model_001.k").write_text(
+            "*KEYWORD\n*SET_SEGMENT\n*END\n", encoding="utf-8",
+        )
+        (b1 / "BATCH_X_ModelGen_001.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "dyn:BATCH_X_Model_001 a dyn:ModelInstance .\n",
+            encoding="utf-8",
+        )
+        b2 = batch_root / "BATCH_X" / "BATCH_X_ModelGen_002"
+        b2.mkdir(parents=True)
+        (b2 / "BATCH_X_Model_002.k").write_text(
+            "*KEYWORD\n*END\n", encoding="utf-8",  # no sets
+        )
+
+        # One specimen override.
+        s1 = sdir / "DYNML-A356-0010_ModelGen_001"
+        s1.mkdir()
+        (s1 / "DYNML-A356-0010_Model_001.k").write_text(
+            "*KEYWORD\n*SET_SEGMENT\n*END\n", encoding="utf-8",
+        )
+        return spec_root, batch_root
+
+    def test_batch_candidates_sorted_with_sets_flag(
+        self, monkeypatch, tmp_path, ontology_manager,
+    ):
+        self._setup(monkeypatch, tmp_path)
+        cands = R.list_batch_mesh_candidates(ontology_manager, "dyn:BATCH_X")
+        assert [c.label for c in cands] == ["BATCH_X_Model_001", "BATCH_X_Model_002"]
+        assert all(c.source == "batch" for c in cands)
+        assert [c.has_sets for c in cands] == [True, False]
+        assert cands[0].model_uri.endswith("#BATCH_X_Model_001")
+
+    def test_specimen_candidates_batch_first_then_override(
+        self, monkeypatch, tmp_path, ontology_manager,
+    ):
+        self._setup(monkeypatch, tmp_path)
+        cands = R.list_specimen_mesh_candidates(ontology_manager, "DYNML-A356-0010")
+        assert [c.source for c in cands] == ["batch", "batch", "specimen"]
+        assert cands[-1].label == "DYNML-A356-0010_Model_001"
+
+    def test_batch_candidates_empty_when_no_folder(
+        self, monkeypatch, tmp_path, ontology_manager,
+    ):
+        self._setup(monkeypatch, tmp_path)
+        assert R.list_batch_mesh_candidates(ontology_manager, "dyn:BATCH_NOPE") == []
+
+
 class TestResolveMaterialCardSpecRealData:
 
     @pytest.mark.parametrize(

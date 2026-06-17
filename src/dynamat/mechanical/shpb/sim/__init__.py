@@ -34,7 +34,10 @@ from .postprocess import (
     read_binout_series,
 )
 from .resolver import (
+    MeshCandidate,
     ResolvedSimInputs,
+    list_batch_mesh_candidates,
+    list_specimen_mesh_candidates,
     resolve_material_card_spec,
     resolve_specimen_sim_inputs,
 )
@@ -60,6 +63,9 @@ __all__ = [
     "compute_stress_strain",
     "read_binout_series",
     "ResolvedSimInputs",
+    "MeshCandidate",
+    "list_batch_mesh_candidates",
+    "list_specimen_mesh_candidates",
     "resolve_material_card_spec",
     "resolve_specimen_sim_inputs",
     "SimRunOutcome",

@@ -58,9 +58,10 @@ Ontology Terms
 
 Public API
 ----------
-- :class:`ResolvedSimInputs`
+- :class:`ResolvedSimInputs`, :class:`MeshCandidate`
 - :func:`resolve_specimen_sim_inputs`
 - :func:`resolve_material_card_spec`
+- :func:`list_batch_mesh_candidates`, :func:`list_specimen_mesh_candidates`
 """
 from __future__ import annotations
 
@@ -159,6 +160,35 @@ class ResolvedSimInputs:
     def is_ready(self) -> bool:
         """True when no blocking issue was recorded."""
         return not self.issues
+
+
+@dataclass(frozen=True)
+class MeshCandidate:
+    """
+    One FEA mesh bundle a specimen can be solved against.
+
+    Attributes
+    ----------
+    bundle : pathlib.Path
+        The ``*_ModelGen_NNN`` bundle directory.
+    model_uri : str or None
+        The ``dyn:ModelInstance`` URI inside the bundle (``prov:used`` on the
+        run; lets provenance distinguish batch vs specimen origin later).
+    source : str
+        ``"batch"`` (shared batch-level variant) or ``"specimen"``
+        (per-specimen override).
+    has_sets : bool
+        The mesh k-file carries the P3 boundary sets (sim-ready).
+    label : str
+        Display / legend label — the mesh model name (k-file stem), or the
+        bundle folder name when no k-file is present.
+    """
+
+    bundle: Path
+    model_uri: str | None
+    source: str
+    has_sets: bool
+    label: str
 
 
 def _qv_numeric(graph: Graph, subject: URIRef, predicate: URIRef) -> float | None:
@@ -439,6 +469,81 @@ def _specimen_batch_dir(om: "OntologyManager", specimen_dir: Path) -> Path | Non
     batch_local = NamespaceManager.extract_local_name(batch_uri)
     batch_dir = config.resolve_batch_dir(batch_local)
     return batch_dir if batch_dir.exists() else None
+
+
+def _mesh_candidate(bundle: Path, source: str) -> MeshCandidate:
+    """Build a :class:`MeshCandidate` from a ModelGen bundle directory."""
+    kfile = next(bundle.glob("*_Model_*.k"), None)
+    has_sets = False
+    if kfile is not None:
+        try:
+            has_sets = _BOUNDARY_SET_MARKER in kfile.read_text(errors="ignore")
+        except OSError as exc:
+            logger.warning("Could not read mesh k-file %s: %s", kfile, exc)
+    model_uri = None
+    bundle_ttl = next(bundle.glob("*_ModelGen_*.ttl"), None)
+    if bundle_ttl is not None:
+        model_uri = _subject_of_type(bundle_ttl, DYN.ModelInstance)
+    label = kfile.stem if kfile is not None else bundle.name
+    return MeshCandidate(
+        bundle=bundle, model_uri=model_uri, source=source,
+        has_sets=has_sets, label=label,
+    )
+
+
+def list_batch_mesh_candidates(
+    om: "OntologyManager", batch_uri: str,
+) -> list[MeshCandidate]:
+    """
+    Every ``*_ModelGen_*`` mesh variant of a batch, sorted (source ``"batch"``).
+
+    Populates the FEA Batch Runner's mesh-variant panel — the shared meshes
+    that apply to all of the batch's specimens. Empty when the batch folder
+    is absent or has no mesh bundles.
+    """
+    from dynamat.config import config
+    from ....ontology.core.namespace_manager import NamespaceManager
+
+    try:
+        resolved = str(om.namespace_manager.resolve_prefixed_uri(batch_uri))
+    except Exception:  # noqa: BLE001 - fall back to the raw value
+        resolved = batch_uri
+    batch_dir = config.resolve_batch_dir(NamespaceManager.extract_local_name(resolved))
+    if not batch_dir.exists():
+        return []
+    return [
+        _mesh_candidate(b, "batch")
+        for b in sorted(batch_dir.glob("*_ModelGen_*")) if b.is_dir()
+    ]
+
+
+def list_specimen_mesh_candidates(
+    om: "OntologyManager", specimen_id: str,
+) -> list[MeshCandidate]:
+    """
+    A specimen's run candidates, batch variants first then specimen overrides.
+
+    The batch-level variants (via the specimen's ``dyn:hasSpecimenBatchID``)
+    are listed first, then the specimen's own ``*_ModelGen_*`` overrides — the
+    order the runner solves them in (assigning SimRun slots first-come). Used
+    by the runner to expand a specimen into its (specimen, mesh) run set.
+    """
+    from dynamat.config import config
+
+    specimen_dir = config.resolve_specimen_dir(specimen_id)
+    candidates: list[MeshCandidate] = []
+    batch_dir = _specimen_batch_dir(om, specimen_dir)
+    if batch_dir is not None:
+        candidates += [
+            _mesh_candidate(b, "batch")
+            for b in sorted(batch_dir.glob("*_ModelGen_*")) if b.is_dir()
+        ]
+    if specimen_dir.exists():
+        candidates += [
+            _mesh_candidate(b, "specimen")
+            for b in sorted(specimen_dir.glob("*_ModelGen_*")) if b.is_dir()
+        ]
+    return candidates
 
 
 def resolve_specimen_sim_inputs(
