@@ -11,7 +11,26 @@
 # =============================================================================
 # DynaMat Platform - Simulation Individual Instances
 # For ontology/class_individuals/simulation_individuals.ttl
-# CORRECTED VERSION: Focus on LSDYNA_R14, material model parameters
+#
+# SCOPE (trimmed 2026-06-17): only the individuals the live FEA pipeline
+# (dyn:SHPBSimulationActivity, simulation_activity_class.ttl) still reuses:
+#   - dyn:LSDYNA_R14 (SoftwareModel)  — the runner's default solver URI
+#     (mechanical/shpb/sim + gui/parsers/simulation_writer.py).
+#   - dyn:MaterialModel individuals   — written onto the activity via
+#     dyn:hasMaterialModel as a model selector/label (calibration values
+#     now flow from the dyn:JCParameterCard, not the JC_* literals here).
+#
+# REMOVED 2026-06-17 (dead weight from the deprecated dyn:Simulation
+# "thing" shape — see DynaMat_core.ttl dyn:Simulation owl:deprecated):
+#   - dyn:CylindricalMesh_Standard (FEMesh) — superseded by the lattice
+#     dyn:ModelInstance mesh that the activity prov:used.
+#   - FixedSupport / SymmetryBC / VelocityBC (BoundaryCondition) and
+#     Contact_AutomaticSingle / _Tied / _Eroding (ContactModel) — boundary
+#     conditions and contacts are emitted programmatically into the k-file.
+#   - the commented SIM_AL001 example block.
+# The FEMesh / BoundaryCondition / ContactModel *classes* + their property
+# defs are retained in core / simulation_class.ttl to avoid dangling
+# domain references; only the unreferenced individuals were dropped.
 # =============================================================================
 
 #################################################################
@@ -141,93 +160,3 @@ dyn:Elastic_SteelC350 rdf:type owl:NamedIndividual, dyn:MaterialModel ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] .
-
-#################################################################
-#    Finite Element Mesh Individual (Example for Standard Specimen)
-#################################################################
-
-dyn:CylindricalMesh_Standard rdf:type owl:NamedIndividual, dyn:FEMesh ;
-    rdfs:label "Standard Cylindrical Mesh"@en ;
-    dyn:hasName "Standard Cylindrical Specimen Mesh 6.36x6.36mm"@en ;
-    dyn:hasElementCount 8000 ;
-    dyn:hasNodeCount 9261 ;
-    dyn:hasElementType "Hex8"@en ;
-    dyn:hasElementSize 0.3 ;          # mm
-    dyn:hasMeshQuality 0.85 ;
-    dyn:hasDescription "Standard mesh for 6.36mm diameter by 6.36mm length cylindrical specimens"@en .
-
-#################################################################
-#    Boundary Conditions 
-#################################################################
-
-# Standard Boundary Conditions
-dyn:FixedSupport rdf:type owl:NamedIndividual, dyn:BoundaryCondition ;
-    rdfs:label "Fixed Support"@en ;
-    dyn:hasName "Fixed Support Condition"@en ;
-    dyn:hasDescription "All degrees of freedom constrained"@en ;
-    dyn:hasConstraintType "Displacement"@en .
-
-dyn:SymmetryBC rdf:type owl:NamedIndividual, dyn:BoundaryCondition ;
-    rdfs:label "Symmetry Boundary"@en ;
-    dyn:hasName "Symmetry Boundary Condition"@en ;
-    dyn:hasDescription "Symmetry constraint for model reduction"@en ;
-    dyn:hasConstraintType "Symmetry"@en .
-
-dyn:VelocityBC rdf:type owl:NamedIndividual, dyn:BoundaryCondition ;
-    rdfs:label "Velocity Boundary"@en ;
-    dyn:hasName "Applied Velocity Condition"@en ;
-    dyn:hasDescription "Prescribed velocity boundary condition for striker bar"@en ;
-    dyn:hasConstraintType "Velocity"@en .
-
-#################################################################
-#    Contact Definitions 
-#################################################################
-
-dyn:Contact_AutomaticSingle rdf:type owl:NamedIndividual, dyn:ContactModel ;
-    rdfs:label "Automatic Single Surface"@en ;
-    dyn:hasName "Automatic Single Surface Contact"@en ;
-    dyn:hasContactType "Automatic_Single_Surface"@en ;
-    dyn:hasStaticFriction 0.2 ;
-    dyn:hasDynamicFriction 0.15 ;
-    dyn:hasDescription "Self-contact algorithm for SHPB simulations"@en .
-
-dyn:Contact_Tied rdf:type owl:NamedIndividual, dyn:ContactModel ;
-    rdfs:label "Tied Contact"@en ;
-    dyn:hasName "Tied Contact Interface"@en ;
-    dyn:hasContactType "Tied"@en ;
-    dyn:hasDescription "Perfect bonding between surfaces"@en .
-
-dyn:Contact_Eroding rdf:type owl:NamedIndividual, dyn:ContactModel ;
-    rdfs:label "Eroding Contact"@en ;
-    dyn:hasName "Eroding Single Surface Contact"@en ;
-    dyn:hasContactType "Eroding_Single_Surface"@en ;
-    dyn:hasStaticFriction 0.1 ;
-    dyn:hasDynamicFriction 0.05 ;
-    dyn:hasDescription "Contact with element deletion for failure modeling"@en .
-
-#################################################################
-#    EXAMPLE SIMULATION USAGE (COMMENTED FOR REFERENCE)
-#################################################################
-
-# Example of how simulation individuals would be used:
-# (Keep commented as reference)
-#
-# dyn:SIM_AL001_SHPB_001 rdf:type owl:NamedIndividual, dyn:Simulation ;
-#     rdfs:label "SIM-AL001-SHPB-001"@en ;
-#     dyn:hasSimulationID "SIM-AL001-SHPB-001"@en ;
-#     dyn:hasSimulationType "SHPB Reproduction"@en ;
-#     # Link to experimental test for reproduction simulations
-#     dyn:hasReproductionSimulation dyn:TEST_AL001_SHPB_001 ;
-#     # Software and models using individuals
-#     dyn:hasSoftwareModel dyn:LSDYNA_R14 ;
-#     dyn:hasMaterialModel dyn:JohnsonCook_Al6061 ;
-#     dyn:hasFEMesh dyn:CylindricalMesh_Standard ;
-#     # Boundary conditions and contacts
-#     dyn:hasBoundaryCondition dyn:FixedSupport, dyn:VelocityBC ;
-#     dyn:hasContactModel dyn:Contact_AutomaticSingle ;
-#     # Simulation parameters as data properties
-#     dyn:hasTimeStep 5e-8 ;           # seconds
-#     dyn:hasTerminationTime 500e-6 ;  # seconds
-#     dyn:hasInitialVelocity 12.5 ;    # m/s (striker velocity)
-#     # Data files for results
-#     dyn:hasDataFile dyn:DataFile_SIM_AL001_Results ;
