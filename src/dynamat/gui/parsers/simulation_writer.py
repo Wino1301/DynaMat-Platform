@@ -17,9 +17,17 @@ The bundle holds three node kinds:
 - ``dyn:SHPBSimulationResult`` — the curated output (present only when the
   solve completed + post-processed); ``prov:wasGeneratedBy`` the
   activity; ``dyn:hasAnalysisFile`` → the processed stress-strain CSV.
-- ``dyn:SHPBSimulationArtifact`` (⊑ ``dyn:AnalysisFile``) — one per file
-  (deck k-file, binout, d3plot, stress-strain CSV) with an
+- ``dyn:SHPBSimulationArtifact`` (⊑ ``dyn:AnalysisFile``) — with an
   activity-folder-relative ``dyn:hasFilePath`` for portability.
+
+The artifact manifest is a curated set, NOT a folder enumeration: by design
+exactly one ``binout``, one ``d3plot`` pointer, the assembled deck k-file,
+and the stress-strain CSV. ``binout`` is the canonical re-post-process input
+(the dpf reader recomputes stress/strain from it), so the continuation files
+(``d3plot01+``, ``d3dump*``), the intermediate text histories
+(``nodfor`` / ``nodout``), the solver logs (``messag`` / ``status.out`` /
+``lsrun.out.txt``), and the stripped ``mesh.k`` are intentionally left out of
+the bundle — they sit in the run folder (gitignored) and are regenerable.
 
 The specimen → activity back-link (``dyn:hasSimulation``) is written onto
 the specimen's ``_specimen.ttl`` (not the bundle), mirroring the FEA
