@@ -178,6 +178,14 @@ class VisualizationWidget(QWidget):
         panel = QWidget()
         layout = QVBoxLayout(panel)
 
+        batch_row = QHBoxLayout()
+        batch_row.addWidget(QLabel("Batch"))
+        self.batch_combo = QComboBox()
+        self.batch_combo.setToolTip("Show only specimens from a manufacturing batch")
+        self.batch_combo.currentIndexChanged.connect(self._on_batch_filter_changed)
+        batch_row.addWidget(self.batch_combo, stretch=1)
+        layout.addLayout(batch_row)
+
         layout.addWidget(QLabel("Specimens (Ctrl/Shift-click for several)"))
         self.specimen_list = QListWidget()
         self.specimen_list.setSelectionMode(
@@ -274,10 +282,35 @@ class VisualizationWidget(QWidget):
             item = QListWidgetItem(test.specimen_id)
             item.setData(Qt.ItemDataRole.UserRole, test)
             self.specimen_list.addItem(item)
+        self._populate_batch_filter()
         if self._tests:
             self.specimen_list.setCurrentRow(0)
         else:
             self._show_placeholder("No saved experiments found in the data tree.")
+
+    def _populate_batch_filter(self) -> None:
+        """Fill the batch combo with ``All`` + the batches present on disk."""
+        batches = sorted({t.batch_id for t in self._tests if t.batch_id})
+        self.batch_combo.blockSignals(True)
+        self.batch_combo.clear()
+        self.batch_combo.addItem("All batches", None)
+        for batch in batches:
+            self.batch_combo.addItem(batch, batch)
+        self.batch_combo.blockSignals(False)
+
+    def _on_batch_filter_changed(self, *_args: Any) -> None:
+        """Hide specimens outside the chosen batch; deselect any that vanish."""
+        selected = self.batch_combo.currentData()
+        self.specimen_list.blockSignals(True)
+        for i in range(self.specimen_list.count()):
+            item = self.specimen_list.item(i)
+            test = item.data(Qt.ItemDataRole.UserRole)
+            match = selected is None or test.batch_id == selected
+            item.setHidden(not match)
+            if not match and item.isSelected():
+                item.setSelected(False)
+        self.specimen_list.blockSignals(False)
+        self._on_selection_changed()
 
     # ------------------------------------------------------------- actions
     def _selected_tests(self) -> list[ds.TestFiles]:

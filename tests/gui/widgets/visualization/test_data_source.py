@@ -109,11 +109,19 @@ class _StubOM:
         self.domain_queries = _StubDQ()
 
 
+_SPECIMEN_TTL = """\
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+dyn:DYNML_SS316_0009 a dyn:Specimen ;
+    dyn:hasSpecimenBatchID dyn:BATCH_SS316_2025_02 .
+"""
+
+
 @pytest.fixture
 def specimen_tree(tmp_path, monkeypatch):
     """A specimen folder with a top-level processed file + a nested SimRun CSV."""
     spec = tmp_path / "DYNML-SS316-0009"
     (spec / "processed").mkdir(parents=True)
+    (spec / "DYNML-SS316-0009_specimen.ttl").write_text(_SPECIMEN_TTL, encoding="utf-8")
     (spec / "processed" / "DYNML_SS316_0009_SHPBTest_processed.csv").write_text(
         "true_strain_3w,true_stress_1w\n0,0\n", encoding="utf-8"
     )
@@ -139,6 +147,10 @@ class TestSimDiscovery:
     def test_processed_still_discovered_alongside_sim(self, specimen_tree):
         ss = [t for t in discover_tests() if t.specimen_id == "DYNML-SS316-0009"][0]
         assert ss.has_processed is True
+
+    def test_batch_id_read_from_specimen_ttl(self, specimen_tree):
+        ss = [t for t in discover_tests() if t.specimen_id == "DYNML-SS316-0009"][0]
+        assert ss.batch_id == "BATCH_SS316_2025_02"
 
 
 class TestLoadSimSource:

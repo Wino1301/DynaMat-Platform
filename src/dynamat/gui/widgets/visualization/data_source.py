@@ -67,6 +67,9 @@ _SIM_GLOB = "*_SimRun_*/processed/*_stress_strain.csv"
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 _PRED_COLUMN_NAME = URIRef(_DYN_NS + "hasColumnName")
 _PRED_REL_UNCERTAINTY = URIRef("http://qudt.org/schema/qudt/relativeStandardUncertainty")
+# The specimen's manufacturing batch, for the batch filter, read from its
+# ``*_specimen.ttl``.
+_PRED_SPECIMEN_BATCH = URIRef(_DYN_NS + "hasSpecimenBatchID")
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,12 @@ class TestFiles:
         ``raw/{test_id}_raw.csv`` if present.
     processed_csv, processed_parquet : Path or None
         ``processed/{test_id}_processed.{csv,parquet}`` if present.
+    sim_csvs : tuple[Path, ...]
+        The specimen's SimRun stress-strain CSVs (all completed runs).
+    batch_id : str or None
+        Local name of the specimen's ``dyn:hasSpecimenBatchID`` (e.g.
+        ``BATCH_SS316_2025_02``), for the batch filter; ``None`` when the
+        specimen TTL declares no batch.
     """
 
     specimen_id: str
@@ -97,6 +106,7 @@ class TestFiles:
     processed_csv: Path | None = None
     processed_parquet: Path | None = None
     sim_csvs: tuple[Path, ...] = ()
+    batch_id: str | None = None
 
     @property
     def has_raw(self) -> bool:
@@ -217,6 +227,7 @@ def discover_tests() -> list[TestFiles]:
     """
     by_key: dict[tuple[str, str], dict[str, Path]] = {}
     sims_by_specimen: dict[str, tuple[Path, ...]] = {}
+    batch_by_specimen: dict[str, str | None] = {}
     for root in config.specimen_roots():
         if not root.exists():
             continue
@@ -224,6 +235,7 @@ def discover_tests() -> list[TestFiles]:
             specimen_id = specimen_dir.name
             raw_dir = specimen_dir / "raw"
             proc_dir = specimen_dir / "processed"
+            batch_by_specimen.setdefault(specimen_id, _read_batch(specimen_dir))
 
             for csv_path in sorted(raw_dir.glob(f"*{_RAW_SUFFIX}.csv")) if raw_dir.is_dir() else []:
                 test_id = csv_path.stem[: -len(_RAW_SUFFIX)]
@@ -247,6 +259,7 @@ def discover_tests() -> list[TestFiles]:
             specimen_id=specimen_id,
             test_id=test_id,
             sim_csvs=sims_by_specimen.get(specimen_id, ()),
+            batch_id=batch_by_specimen.get(specimen_id),
             **slots,
         )
         for (specimen_id, test_id), slots in by_key.items()
@@ -257,11 +270,36 @@ def discover_tests() -> list[TestFiles]:
     for specimen_id, sims in sims_by_specimen.items():
         if specimen_id not in specimens_with_entries:
             tests.append(
-                TestFiles(specimen_id=specimen_id, test_id=specimen_id, sim_csvs=sims)
+                TestFiles(
+                    specimen_id=specimen_id,
+                    test_id=specimen_id,
+                    sim_csvs=sims,
+                    batch_id=batch_by_specimen.get(specimen_id),
+                )
             )
     tests.sort(key=lambda t: (t.specimen_id, t.test_id))
     logger.info("Discovered %d test(s) with plottable data", len(tests))
     return tests
+
+
+def _read_batch(specimen_dir: Path) -> str | None:
+    """Local name of the specimen's ``dyn:hasSpecimenBatchID``, or ``None``.
+
+    Reads the small ``*_specimen.ttl`` only.  Returns the URI local name
+    (``BATCH_SS316_2025_02``) for a compact filter label.
+    """
+    ttl = next(specimen_dir.glob("*_specimen.ttl"), None)
+    if ttl is None:
+        return None
+    try:
+        graph = Graph().parse(ttl, format="turtle")
+    except Exception:  # noqa: BLE001 - batch is a best-effort filter key
+        logger.exception("Failed to read batch from %s", ttl)
+        return None
+    for obj in graph.objects(None, _PRED_SPECIMEN_BATCH):
+        if isinstance(obj, URIRef):
+            return str(obj).rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+    return None
 
 
 def load_sim_source(
