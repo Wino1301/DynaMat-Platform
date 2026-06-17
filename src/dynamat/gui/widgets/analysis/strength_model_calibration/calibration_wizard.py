@@ -32,6 +32,20 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
  12. Export — write-time gate: summary card + canonical destination
      resolution, TTL + JSON emission, trainer-tree copy, MAT_224
      CSV write, and SHACL validation against every emitted graph.
+
+Pages 4-11 are PINN-specific (loss curves, NN-vs-JC surfaces,
+checkpoints, the forward solver) and have no closed-form-fit analogue.
+The **SimplifiedFit** (``models.JC_fit``) branch therefore skips them:
+``TrainingConfigPage.nextId`` routes a SimplifiedFit run to its own
+pair of evaluation pages and on to Export —
+
+ 13. JC Fit Summary — fitted parameters, bounds position, scipy
+     convergence, and the parameter correlation matrix.
+ 14. JC Fit Assessment — per-test fit-quality table driving
+     RMSE/CCC-vs-rate plots and a row-linked observed-vs-JC overlay.
+
+``ExportPage.nextId`` returns -1 so the PINN flow never falls through
+into pages 13/14.
 """
 
 import logging
@@ -50,6 +64,7 @@ from .constants import (
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
+    PAGE_JCFIT_SUMMARY, PAGE_JCFIT_ASSESSMENT,
 )
 from .pages import (
     CalibrationLauncherPage,
@@ -57,6 +72,7 @@ from .pages import (
     EvaluationPage, ModelAssessorPage, ResidualOverlayPage,
     ModelBrowserPage, OODSurfacesPage,
     ForwardPredictionsPage, ForwardValidationPage, ExportPage,
+    JCFitSummaryPage, JCFitAssessmentPage,
 )
 from .widgets.calibration_browse_panel import CalibrationRunSummary
 
@@ -289,6 +305,20 @@ class CalibrationWizard(QWizard):
         )
         self.setPage(PAGE_EXPORT, self.export_page)
 
+        # SimplifiedFit (JC_fit) evaluation pages — reached only on the
+        # SimplifiedFit branch via TrainingConfigPage.nextId; both chain
+        # forward to PAGE_EXPORT.  Registered after Export but ExportPage
+        # forces nextId == -1, so the PINN flow never reaches these.
+        self.jcfit_summary_page = JCFitSummaryPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_JCFIT_SUMMARY, self.jcfit_summary_page)
+
+        self.jcfit_assessment_page = JCFitAssessmentPage(
+            self.state, self.ontology_manager, self.qudt_manager, self,
+        )
+        self.setPage(PAGE_JCFIT_ASSESSMENT, self.jcfit_assessment_page)
+
         self.logger.info("Created %d wizard pages", len(self.pageIds()))
 
     def _connect_signals(self) -> None:
@@ -324,6 +354,8 @@ class CalibrationWizard(QWizard):
             PAGE_FORWARD_PREDICTIONS: "Forward Predictions",
             PAGE_FORWARD_VALIDATION: "Forward Validation",
             PAGE_EXPORT: "Export",
+            PAGE_JCFIT_SUMMARY: "JC Fit Summary",
+            PAGE_JCFIT_ASSESSMENT: "JC Fit Assessment",
         }
         self.logger.info("Navigated to page: %s", page_names.get(page_id, page_id))
 

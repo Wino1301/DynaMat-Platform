@@ -1559,6 +1559,16 @@ class ExportPage(BaseWizardPage):
     # BaseWizardPage hooks
     # ------------------------------------------------------------------
 
+    def nextId(self) -> int:
+        """Always the wizard's final page (shows Finish, never Next).
+
+        Export is no longer the highest-numbered page — the SimplifiedFit
+        evaluation pages (PAGE_JCFIT_SUMMARY / _ASSESSMENT) are registered
+        after it — so the default ``nextId`` would fall through into them.
+        Returning -1 pins Export as the terminus of every flow.
+        """
+        return -1
+
     def validatePage(self) -> bool:
         """Always allow Finish — the user may close without exporting."""
         return True

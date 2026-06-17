@@ -1,0 +1,449 @@
+"""JC Fit Summary Page — fitted parameters, convergence, identifiability.
+
+Role
+----
+First evaluation page for the **SimplifiedFit** (``models.JC_fit``)
+calibration method — the scipy nonlinear-least-squares sibling of the
+PINN.  Where the PINN evaluation pages (4 / 6 / 7 / 9 / 10) surface
+loss curves, NN-vs-JC surfaces, checkpoints, and the forward solver —
+none of which exist for a closed-form scipy fit — this page surfaces
+what a least-squares fit *does* produce:
+
+- the five fitted Johnson-Cook parameters with their Jacobian-based
+  standard errors,
+- where each fitted value sits inside its loader-resolved bounds
+  corridor (bound-pinning is the recurring JC failure mode the
+  cross-check exists to catch),
+- the scipy optimiser convergence diagnostics, and
+- the parameter correlation matrix + ``m`` identifiability flag.
+
+It is shown only on the SimplifiedFit branch of the wizard; the
+:class:`TrainingConfigPage` routes here instead of the PINN
+:class:`EvaluationPage` when ``state.method_uri`` is the SimplifiedFit
+method (see ``calibration_wizard._create_pages`` navigation).
+
+Ontology Terms
+--------------
+None directly read or written.  Pure surfacing of the
+:class:`dynamat.models.JC_fit.core.fit.FitResult` (``state.training_result``)
+and the JC_fit-shaped ``state.uncertainty`` dict produced by
+:class:`TrainingWorker._run_simplified_fit`.
+
+Related Modules
+---------------
+- :mod:`.jcfit_assessment_page` — the second SimplifiedFit page
+  (per-test fit quality + observed/JC residual overlay).
+- :mod:`.evaluation_page` — the PINN counterpart (Page 4); this page
+  is the SimplifiedFit-shaped analogue of its parameter card +
+  correlation tab.
+- :mod:`dynamat.models.JC_fit.core.fit` — :class:`FitResult` source.
+- :mod:`dynamat.models.JC_fit.assessment.uncertainty` —
+  :class:`UncertaintyResult` (dict-ified onto ``state.uncertainty``).
+
+Public API
+----------
+- :class:`JCFitSummaryPage`
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QAbstractItemView, QGridLayout, QLabel, QSplitter, QTabWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from ....base.base_wizard_page import BaseWizardPage
+from ....plotting import TraceSpec
+
+logger = logging.getLogger(__name__)
+
+# JC parameter ordering + display units, mirroring evaluation_page.
+_JC_PARAMS: tuple[tuple[str, str], ...] = (
+    ("A", "MPa"), ("B", "MPa"), ("n", "—"), ("C", "—"), ("m", "—"),
+)
+
+# A fitted value within this fraction of either corridor wall is
+# flagged — bound-pinning means the data wanted to pull the parameter
+# past its physical limit, so the fit is corridor-limited, not
+# data-determined.  Same 10 % band the sigmoid-corridor soft wall uses
+# on the PINN side.
+_BOUND_WALL_FRAC = 0.10
+
+
+class JCFitSummaryPage(BaseWizardPage):
+    """Fitted JC parameters + convergence + identifiability for a scipy fit.
+
+    Parameters
+    ----------
+    state : CalibrationState
+        Shared wizard state.  Reads ``state.training_result``
+        (:class:`FitResult`), ``state.uncertainty`` (JC_fit dict), and
+        ``state.dataset.jc_bounds`` on entry.
+    ontology_manager, qudt_manager, parent
+        Plumbing forwarded to :class:`BaseWizardPage`.
+    """
+
+    def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
+        super().__init__(state, ontology_manager, qudt_manager, parent)
+
+        self.setTitle("JC Fit — Summary")
+        self.setSubTitle(
+            "Fitted Johnson-Cook parameters, optimiser convergence, and "
+            "parameter identifiability for the scipy least-squares fit."
+        )
+
+        self._param_table: QTableWidget | None = None
+        self._conv_labels: dict[str, QLabel] = {}
+        self._viz_tabs: QTabWidget | None = None
+        self._plots: dict[str, Any] = {}
+        # matplotlib colorbar handle for the correlation heatmap — kept
+        # so it can be removed before re-rendering (colorbars stack
+        # otherwise; same leak the OOD pages guard against).
+        self._corr_cbar = None
+
+    # ------------------------------------------------------------------
+    # Layout
+    # ------------------------------------------------------------------
+
+    def _setup_ui(self) -> None:
+        """Left: parameter card + convergence panel.  Right: 2 plot tabs."""
+        layout = self._create_base_layout()
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        layout.addWidget(splitter, stretch=1)
+
+        # ── Left pane: parameter card + convergence ──
+        left_pane = QWidget()
+        lp = QVBoxLayout(left_pane)
+        lp.setContentsMargins(0, 0, 0, 0)
+
+        param_group = self._create_group_box("JC Parameters")
+        pg = QVBoxLayout(param_group)
+        self._build_param_table(pg)
+        lp.addWidget(param_group)
+
+        conv_group = self._create_group_box("Optimiser Convergence")
+        cg = QGridLayout(conv_group)
+        self._build_convergence_panel(cg)
+        lp.addWidget(conv_group)
+        lp.addStretch()
+
+        splitter.addWidget(left_pane)
+
+        # ── Right pane: bound-position + correlation ──
+        right_pane = QWidget()
+        rp = QVBoxLayout(right_pane)
+        rp.setContentsMargins(0, 0, 0, 0)
+
+        self._viz_tabs = QTabWidget()
+        self._plots["bound_position"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="Bound Position",
+        )
+        self._plots["correlation"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="Parameter Correlation",
+        )
+        rp.addWidget(self._viz_tabs, stretch=1)
+
+        splitter.addWidget(right_pane)
+
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([400, 600])
+
+        self._add_status_area()
+
+    def _build_param_table(self, layout: QVBoxLayout) -> None:
+        """5-row parameter card: value, ± SE, and corridor position."""
+        cols = ["Parameter", "Value", "± SE", "Bound position"]
+        self._param_table = QTableWidget(len(_JC_PARAMS), len(cols))
+        self._param_table.setHorizontalHeaderLabels(cols)
+        self._param_table.horizontalHeader().setStretchLastSection(True)
+        self._param_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self._param_table.setMaximumHeight(200)
+        for row, (name, unit) in enumerate(_JC_PARAMS):
+            label = f"{name} ({unit})" if unit != "—" else name
+            self._param_table.setItem(row, 0, QTableWidgetItem(label))
+            for col in (1, 2, 3):
+                self._param_table.setItem(row, col, QTableWidgetItem("—"))
+        layout.addWidget(self._param_table)
+
+    def _build_convergence_panel(self, layout: QGridLayout) -> None:
+        """scipy ``least_squares`` termination diagnostics as labelled values."""
+        fields = [
+            ("status", "Status"),
+            ("cost", "Final cost"),
+            ("optimality", "Optimality"),
+            ("residual_variance", "Residual variance"),
+            ("nfev", "Function evals"),
+            ("njev", "Jacobian evals"),
+            ("n_tests", "Tests"),
+            ("n_points", "Points"),
+            ("identifiability_m", "Identifiability (m)"),
+        ]
+        for i, (key, label) in enumerate(fields):
+            r, c = divmod(i, 2)
+            layout.addWidget(QLabel(f"{label}:"), r, c * 2)
+            value = QLabel("—")
+            value.setStyleSheet("font-weight: bold;")
+            self._conv_labels[key] = value
+            layout.addWidget(value, r, c * 2 + 1)
+        # The scipy termination message gets its own full-width wrapped row.
+        msg_row = (len(fields) + 1) // 2
+        layout.addWidget(QLabel("Message:"), msg_row, 0)
+        msg = QLabel("—")
+        msg.setWordWrap(True)
+        self._conv_labels["message"] = msg
+        layout.addWidget(msg, msg_row, 1, 1, 3)
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def _on_page_ready(self) -> None:
+        """Populate the card, convergence panel, and both plots on entry."""
+        fit = self._fit_result()
+        if fit is None:
+            return
+        self._populate_param_table(fit)
+        self._populate_convergence(fit)
+        self._plot_bound_position(fit)
+        self._plot_correlation()
+
+    def _fit_result(self):
+        """Return the FitResult when a SimplifiedFit run is in state, else None.
+
+        Guarded by attribute shape rather than method_uri so the page
+        degrades gracefully if reached with a non-fit result (it never
+        is on the SimplifiedFit branch, but the guard keeps a stale
+        PINN result from raising).
+        """
+        tr = self.state.training_result
+        if tr is None or not hasattr(tr, "params"):
+            return None
+        # PINN single-seed TrainingResult also has .params; distinguish
+        # by the scipy-only diagnostic attributes.
+        if not hasattr(tr, "success") or not hasattr(tr, "params_array"):
+            return None
+        return tr
+
+    # ------------------------------------------------------------------
+    # Population
+    # ------------------------------------------------------------------
+
+    def _populate_param_table(self, fit) -> None:
+        """Fill value / SE / corridor-position for each JC parameter."""
+        params = fit.params or {}
+        se = self.state.get_standard_errors() or {}
+        bounds = getattr(self.state.dataset, "jc_bounds", None)
+        for row, (name, _unit) in enumerate(_JC_PARAMS):
+            val = params.get(name)
+            self._param_table.setItem(
+                row, 1, QTableWidgetItem(f"{val:.4g}" if val is not None else "—"),
+            )
+            se_val = se.get(name)
+            self._param_table.setItem(
+                row, 2,
+                QTableWidgetItem(f"± {se_val:.3g}" if se_val is not None else "—"),
+            )
+            self._param_table.setItem(row, 3, self._bound_cell(name, val, bounds))
+
+    def _bound_cell(self, name: str, val: float | None, bounds) -> QTableWidgetItem:
+        """A '<pct>% [lo, hi]' cell, tinted when pinned to a corridor wall."""
+        corridor = self._param_corridor(name, bounds)
+        if val is None or corridor is None:
+            return QTableWidgetItem("—")
+        lo, hi = corridor
+        if hi <= lo:
+            return QTableWidgetItem("—")
+        frac = (val - lo) / (hi - lo)
+        item = QTableWidgetItem(f"{frac * 100:.0f}%  [{lo:.3g}, {hi:.3g}]")
+        if frac <= _BOUND_WALL_FRAC or frac >= 1.0 - _BOUND_WALL_FRAC:
+            # Pinned — the corridor, not the data, set this value.
+            item.setForeground(Qt.GlobalColor.red)
+            item.setToolTip(
+                "Fitted value is pinned to a bounds wall — the data "
+                "pulled the parameter past its corridor, so this value "
+                "is bound-limited rather than data-determined."
+            )
+        return item
+
+    @staticmethod
+    def _param_corridor(name: str, bounds) -> tuple[float, float] | None:
+        """Read ``(lo, hi)`` for a parameter off the JC bounds object."""
+        if bounds is None:
+            return None
+        try:
+            lo, hi = getattr(bounds, name)
+            return float(lo), float(hi)
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    def _populate_convergence(self, fit) -> None:
+        """Fill the scipy termination diagnostics."""
+        unc = self.state.uncertainty or {}
+        success = getattr(fit, "success", None)
+        self._conv_labels["status"].setText(
+            "converged" if success else ("FAILED" if success is not None else "—")
+        )
+        self._conv_labels["cost"].setText(self._fmt(getattr(fit, "cost", None), "{:.4g}"))
+        self._conv_labels["optimality"].setText(
+            self._fmt(getattr(fit, "optimality", None), "{:.3g}")
+        )
+        self._conv_labels["residual_variance"].setText(
+            self._fmt(unc.get("residual_variance"), "{:.4g}")
+        )
+        self._conv_labels["nfev"].setText(self._fmt(getattr(fit, "nfev", None), "{:d}"))
+        self._conv_labels["njev"].setText(self._fmt(getattr(fit, "njev", None), "{:d}"))
+        self._conv_labels["n_tests"].setText(self._fmt(getattr(fit, "n_tests", None), "{:d}"))
+        self._conv_labels["n_points"].setText(self._fmt(getattr(fit, "n_points", None), "{:d}"))
+        self._conv_labels["identifiability_m"].setText(
+            str(unc.get("identifiability_flag_m") or "—")
+        )
+        self._conv_labels["message"].setText(str(getattr(fit, "message", "") or "—"))
+
+    @staticmethod
+    def _fmt(value, fmt: str) -> str:
+        """Format a scalar, tolerating None / non-numeric as an em dash."""
+        if value is None:
+            return "—"
+        try:
+            return fmt.format(value)
+        except (TypeError, ValueError):
+            return str(value)
+
+    # ------------------------------------------------------------------
+    # Plots
+    # ------------------------------------------------------------------
+
+    def _plot_bound_position(self, fit) -> None:
+        """Horizontal bars showing each fitted value's position in its corridor.
+
+        Each parameter's corridor is normalised to [0, 1]; the bar
+        length is the fitted fraction.  Bars within the wall band are
+        drawn red so a pinned parameter is obvious at a glance.
+        """
+        plot = self._plots.get("bound_position")
+        if plot is None:
+            return
+        plot.clear()
+        params = fit.params or {}
+        bounds = getattr(self.state.dataset, "jc_bounds", None)
+
+        import numpy as np
+
+        names: list[str] = []
+        fracs: list[float] = []
+        colors: list[str] = []
+        for name, _unit in _JC_PARAMS:
+            corridor = self._param_corridor(name, bounds)
+            val = params.get(name)
+            if corridor is None or val is None:
+                continue
+            lo, hi = corridor
+            if hi <= lo:
+                continue
+            frac = float(np.clip((val - lo) / (hi - lo), 0.0, 1.0))
+            names.append(name)
+            fracs.append(frac)
+            pinned = frac <= _BOUND_WALL_FRAC or frac >= 1.0 - _BOUND_WALL_FRAC
+            colors.append("#d62728" if pinned else "#4682b4")
+
+        if not names:
+            return
+
+        if hasattr(plot, "get_axes"):
+            ax = plot.get_axes()
+            y = np.arange(len(names))
+            ax.barh(y, fracs, color=colors, edgecolor="#1f4e79", alpha=0.85)
+            ax.set_yticks(y)
+            ax.set_yticklabels(names)
+            ax.set_xlim(0.0, 1.0)
+            ax.set_xlabel("Position within bounds corridor (0 = lower, 1 = upper)")
+            ax.axvline(_BOUND_WALL_FRAC, color="grey", linestyle=":", alpha=0.6)
+            ax.axvline(1.0 - _BOUND_WALL_FRAC, color="grey", linestyle=":", alpha=0.6)
+            ax.invert_yaxis()  # A at top
+            ax.grid(True, axis="x", alpha=0.3)
+        plot.refresh()
+
+    def _plot_correlation(self) -> None:
+        """5x5 parameter correlation heatmap from the uncertainty dict.
+
+        Mirrors the PINN evaluation page's Parameter Correlation tab —
+        RdBu_r divergent map centred at zero, per-cell numeric
+        annotation, A/B/n/C/m tick labels.  The colorbar handle is
+        cached + removed before re-adding so repeated entries don't
+        stack colorbars.
+        """
+        plot = self._plots.get("correlation")
+        if plot is None or not hasattr(plot, "get_axes"):
+            return
+        unc = self.state.uncertainty or {}
+        R = unc.get("correlation_matrix")
+        if R is None:
+            return
+
+        import numpy as np
+
+        R = np.asarray(R, dtype=float)
+        if R.shape != (5, 5) or not np.isfinite(R).any():
+            return
+
+        plot.clear()
+        if self._corr_cbar is not None:
+            try:
+                self._corr_cbar.remove()
+            except Exception:
+                pass
+            self._corr_cbar = None
+
+        ax = plot.get_axes()
+        names = ["A", "B", "n", "C", "m"]
+        im = ax.imshow(R, vmin=-1.0, vmax=1.0, cmap="RdBu_r")
+        self._corr_cbar = ax.figure.colorbar(im, ax=ax)
+        self._corr_cbar.set_label("Correlation")
+        for i in range(5):
+            for j in range(5):
+                val = R[i, j]
+                if not np.isfinite(val):
+                    continue
+                ax.text(
+                    j, i, f"{val:+.2f}", ha="center", va="center",
+                    color="black" if abs(val) < 0.5 else "white", fontsize=9,
+                )
+        ax.set_xticks(np.arange(5))
+        ax.set_xticklabels(names)
+        ax.set_yticks(np.arange(5))
+        ax.set_yticklabels(names)
+        ax.set_title("Parameter Correlation Matrix")
+        plot.refresh()
+
+    # ------------------------------------------------------------------
+    # BaseWizardPage hooks
+    # ------------------------------------------------------------------
+
+    def nextId(self) -> int:
+        """Advance to the per-test assessment page."""
+        from ..constants import PAGE_JCFIT_ASSESSMENT
+        return PAGE_JCFIT_ASSESSMENT
+
+    def validatePage(self) -> bool:
+        """Informational page — never blocks navigation."""
+        return True
+
+    def _clear_display(self) -> None:
+        """Reset every widget so a stale view doesn't linger after restart."""
+        if self._param_table is not None:
+            for row in range(self._param_table.rowCount()):
+                for col in (1, 2, 3):
+                    self._param_table.setItem(row, col, QTableWidgetItem("—"))
+        for label in self._conv_labels.values():
+            label.setText("—")
+        for plot in self._plots.values():
+            if plot:
+                plot.clear()

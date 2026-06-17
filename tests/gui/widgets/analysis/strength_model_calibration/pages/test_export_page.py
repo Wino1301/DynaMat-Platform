@@ -516,6 +516,15 @@ class TestValidatePage:
         assert page.validatePage() is True
 
 
+class TestNextId:
+
+    def test_export_is_terminal(self, page):
+        # Export is no longer the highest-id page (the SimplifiedFit
+        # evaluation pages register after it), so it must force -1 to
+        # stay the Finish page instead of falling through into them.
+        assert page.nextId() == -1
+
+
 # ============================================================================
 # _reset_validation_view
 # ============================================================================

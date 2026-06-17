@@ -44,6 +44,8 @@ Public API
 - :data:`PAGE_FORWARD_PREDICTIONS`
 - :data:`PAGE_FORWARD_VALIDATION`
 - :data:`PAGE_EXPORT`
+- :data:`PAGE_JCFIT_SUMMARY`
+- :data:`PAGE_JCFIT_ASSESSMENT`
 """
 
 DYN_NS = "https://dynamat.utep.edu/ontology#"
@@ -92,3 +94,16 @@ PAGE_OOD_SURFACES = 9
 PAGE_FORWARD_PREDICTIONS = 10
 PAGE_FORWARD_VALIDATION = 11
 PAGE_EXPORT = 12
+
+# SimplifiedFit (JC_fit) evaluation pages.  Appended at the right of the
+# existing integer set per the stable-IDs convention (the launcher
+# insertion established "append, don't renumber").  They are shown only
+# on the SimplifiedFit branch: TrainingConfigPage.nextId routes here
+# instead of PAGE_EVALUATION, the two pages chain to PAGE_EXPORT, and
+# ExportPage.nextId returns -1 so the PINN flow never falls through into
+# them.  The PINN evaluation pages (4-11) have no SimplifiedFit analogue
+# (no NN, loss curves, checkpoints, or forward solver), so the scipy fit
+# gets its own pair: a parameter/convergence summary and a per-test
+# assessment + observed/JC residual overlay.
+PAGE_JCFIT_SUMMARY = 13
+PAGE_JCFIT_ASSESSMENT = 14

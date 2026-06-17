@@ -56,6 +56,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
+    PAGE_JCFIT_SUMMARY, PAGE_JCFIT_ASSESSMENT,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
@@ -83,6 +84,7 @@ _PAGE_CLASS_NAMES = (
     "EvaluationPage", "ModelAssessorPage", "ResidualOverlayPage",
     "ModelBrowserPage", "OODSurfacesPage",
     "ForwardPredictionsPage", "ForwardValidationPage", "ExportPage",
+    "JCFitSummaryPage", "JCFitAssessmentPage",
 )
 
 
@@ -162,13 +164,14 @@ class TestConstruction:
 
 class TestPageRegistration:
 
-    def test_twelve_pages_registered_with_id_8_vacant(self, wizard):
+    def test_pages_registered_with_id_8_vacant(self, wizard):
         # Page ID 8 (formerly PAGE_SURFACES at 7 pre-launcher) is
         # intentionally vacant per constants.py — the trajectory-
         # predictions page was consolidated into PAGE_RESIDUAL_OVERLAY.
         # The launcher insertion (Wave 3.1) shifted every ID +1 so the
         # vacant slot moved from 7 to 8.  Wave 3.2 added the launcher
-        # page itself at PAGE_LAUNCHER (=0).
+        # page itself at PAGE_LAUNCHER (=0).  The SimplifiedFit
+        # evaluation pages (13 / 14) append at the right of the set.
         ids = sorted(wizard.pageIds())
         assert ids == [
             PAGE_LAUNCHER,
@@ -183,6 +186,8 @@ class TestPageRegistration:
             PAGE_FORWARD_PREDICTIONS,
             PAGE_FORWARD_VALIDATION,
             PAGE_EXPORT,
+            PAGE_JCFIT_SUMMARY,
+            PAGE_JCFIT_ASSESSMENT,
         ]
         assert 8 not in ids
 
@@ -203,6 +208,8 @@ class TestPageRegistration:
             (PAGE_FORWARD_PREDICTIONS, "forward_predictions_page"),
             (PAGE_FORWARD_VALIDATION, "forward_validation_page"),
             (PAGE_EXPORT, "export_page"),
+            (PAGE_JCFIT_SUMMARY, "jcfit_summary_page"),
+            (PAGE_JCFIT_ASSESSMENT, "jcfit_assessment_page"),
         ]
         for page_id, attr_name in mapping:
             assert hasattr(wizard, attr_name), f"Missing attribute {attr_name}"
@@ -452,6 +459,54 @@ class TestInitialRunDirHook:
 
         assert next_calls == []  # navigation aborted
         assert any("Auto-load failed" in r.message for r in caplog.records)
+
+
+# ============================================================================
+# SimplifiedFit navigation — real pages (no stubs)
+# ============================================================================
+
+class TestSimplifiedFitNavigation:
+    """Walk the method-conditional nextId chain on the *real* pages.
+
+    The other wizard tests stub every page; these build the genuine
+    page UIs so the navigation overrides (TrainingConfigPage,
+    JCFit pages, ExportPage finality) are exercised end-to-end.
+    """
+
+    @pytest.fixture
+    def real_wizard(self, qtbot, ontology_manager, qudt_manager):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            METHOD_SIMPLIFIED_FIT,
+        )
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, qudt_manager=qudt_manager,
+        )
+        qtbot.addWidget(w)
+        w.state.method_uri = METHOD_SIMPLIFIED_FIT
+        return w
+
+    def test_training_routes_to_jcfit_summary(self, real_wizard):
+        assert real_wizard.training_page.nextId() == PAGE_JCFIT_SUMMARY
+
+    def test_summary_routes_to_assessment(self, real_wizard):
+        assert real_wizard.jcfit_summary_page.nextId() == PAGE_JCFIT_ASSESSMENT
+
+    def test_assessment_routes_to_export(self, real_wizard):
+        assert real_wizard.jcfit_assessment_page.nextId() == PAGE_EXPORT
+
+    def test_export_is_terminal(self, real_wizard):
+        assert real_wizard.export_page.nextId() == -1
+
+    def test_pinn_training_skips_jcfit(self, qtbot, ontology_manager, qudt_manager):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            METHOD_PINN,
+        )
+        w = CalibrationWizard(
+            ontology_manager=ontology_manager, qudt_manager=qudt_manager,
+        )
+        qtbot.addWidget(w)
+        w.state.method_uri = METHOD_PINN
+        assert w.training_page.nextId() != PAGE_JCFIT_SUMMARY
 
 
 # ============================================================================

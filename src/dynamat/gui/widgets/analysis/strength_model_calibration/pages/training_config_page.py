@@ -21,7 +21,7 @@ from ....base.base_wizard_page import BaseWizardPage
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ..constants import (
     DYN_NS, PINN_HYPERPARAMETER_URI, SIMPLIFIED_FIT_HYPERPARAMETER_URI,
-    METHOD_PINN, METHOD_SIMPLIFIED_FIT,
+    METHOD_PINN, METHOD_SIMPLIFIED_FIT, PAGE_JCFIT_SUMMARY,
 )
 from ..workers.training_worker import TrainingWorker
 
@@ -528,6 +528,18 @@ class TrainingConfigPage(BaseWizardPage):
         self.set_status("Training failed!", is_error=True)
         self._log_display.appendPlainText(f"\n--- ERROR ---\n{error_msg}")
         self.show_error("Training Error", "Training failed. See log for details.")
+
+    def nextId(self) -> int:
+        """Branch the evaluation flow by calibration method.
+
+        SimplifiedFit (scipy least-squares) routes to its own pair of
+        evaluation pages (:data:`PAGE_JCFIT_SUMMARY` → assessment →
+        Export); the PINN flow keeps the default sequential order
+        (PAGE_EVALUATION and the downstream PINN diagnostic pages).
+        """
+        if self.state.method_uri == METHOD_SIMPLIFIED_FIT:
+            return PAGE_JCFIT_SUMMARY
+        return super().nextId()
 
     def _build_training_config(self):
         """Dispatch by method to build the right config dataclass from form data.
