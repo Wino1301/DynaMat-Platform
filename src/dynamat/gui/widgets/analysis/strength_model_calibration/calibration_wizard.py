@@ -65,6 +65,7 @@ from .constants import (
     PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
     PAGE_JCFIT_SUMMARY, PAGE_JCFIT_ASSESSMENT,
+    view_target_page,
 )
 from .pages import (
     CalibrationLauncherPage,
@@ -207,10 +208,13 @@ class CalibrationWizard(QWizard):
             return
         self._propagate_state_to_pages()
         self._apply_view_mode_all_pages(True)
-        self.launcher_page._next_target_id = PAGE_EVALUATION
+        # Route SimplifiedFit runs to their own summary page; PINN runs to
+        # PAGE_EVALUATION (see constants.view_target_page).
+        target = view_target_page(self.state.method_uri)
+        self.launcher_page._next_target_id = target
         self.logger.info(
-            "Auto-loaded %s → PAGE_EVALUATION (view mode)",
-            self._initial_run_dir,
+            "Auto-loaded %s → page %d (view mode)",
+            self._initial_run_dir, target,
         )
         self.next()
 

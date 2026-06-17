@@ -46,6 +46,7 @@ Public API
 - :data:`PAGE_EXPORT`
 - :data:`PAGE_JCFIT_SUMMARY`
 - :data:`PAGE_JCFIT_ASSESSMENT`
+- :func:`view_target_page`
 """
 
 DYN_NS = "https://dynamat.utep.edu/ontology#"
@@ -107,3 +108,17 @@ PAGE_EXPORT = 12
 # assessment + observed/JC residual overlay.
 PAGE_JCFIT_SUMMARY = 13
 PAGE_JCFIT_ASSESSMENT = 14
+
+
+def view_target_page(method_uri: str | None) -> int:
+    """First evaluation page to open when viewing a loaded run.
+
+    SimplifiedFit runs open on their own summary page (the PINN
+    evaluation page has no closed-form-fit content); every other method
+    opens on :data:`PAGE_EVALUATION`.  Shared by the launcher's Load
+    action and the wizard's ``initial_run_dir`` auto-load so both route
+    a loaded run to the right first page.
+    """
+    if method_uri == METHOD_SIMPLIFIED_FIT:
+        return PAGE_JCFIT_SUMMARY
+    return PAGE_EVALUATION

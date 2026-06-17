@@ -169,3 +169,25 @@ class TestPopulateConvergence:
         assert page._conv_labels["nfev"].text() == "42"
         assert page._conv_labels["identifiability_m"].text() == "identified"
         assert page._conv_labels["residual_variance"].text() == "9"
+
+
+class TestViewTargetPage:
+    """The shared launcher/auto-load routing helper."""
+
+    def test_simplified_routes_to_summary(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            view_target_page, METHOD_SIMPLIFIED_FIT, PAGE_JCFIT_SUMMARY,
+        )
+        assert view_target_page(METHOD_SIMPLIFIED_FIT) == PAGE_JCFIT_SUMMARY
+
+    def test_pinn_routes_to_evaluation(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            view_target_page, METHOD_PINN, PAGE_EVALUATION,
+        )
+        assert view_target_page(METHOD_PINN) == PAGE_EVALUATION
+
+    def test_none_routes_to_evaluation(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            view_target_page, PAGE_EVALUATION,
+        )
+        assert view_target_page(None) == PAGE_EVALUATION

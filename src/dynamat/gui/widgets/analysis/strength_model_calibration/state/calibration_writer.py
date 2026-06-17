@@ -831,7 +831,7 @@ def _build_optimizer_block(
         return {"type": method_label}
 
     if method_label == "SimplifiedFit":
-        return {
+        block = {
             "type": "scipy.optimize.least_squares",
             "method": getattr(cfg, "method", "trf"),
             "ftol": getattr(cfg, "ftol", None),
@@ -839,6 +839,22 @@ def _build_optimizer_block(
             "gtol": getattr(cfg, "gtol", None),
             "max_nfev": getattr(cfg, "max_nfev", None),
         }
+        # Persist the scipy termination diagnostics off the FitResult so
+        # a loaded run can repopulate the convergence panel — the JSON is
+        # the only round-trip carrier (the FitResult itself is never
+        # serialised, and the parameter-card TTL carries values + SE but
+        # not the optimiser's convergence counters).
+        fit = state.training_result
+        if fit is not None and hasattr(fit, "success"):
+            block.update({
+                "success": bool(getattr(fit, "success")),
+                "message": str(getattr(fit, "message", "") or ""),
+                "cost": getattr(fit, "cost", None),
+                "optimality": getattr(fit, "optimality", None),
+                "nfev": getattr(fit, "nfev", None),
+                "njev": getattr(fit, "njev", None),
+            })
+        return block
     # PINN
     return {
         "type": "JCPINNTrainer",

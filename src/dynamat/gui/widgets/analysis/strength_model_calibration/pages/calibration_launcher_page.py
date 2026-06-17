@@ -75,6 +75,7 @@ from ....base.base_wizard_page import BaseWizardPage
 from ..constants import (
     MATERIAL_URI,
     PAGE_DQV_SETUP, PAGE_EVALUATION, PAGE_TRAINING_CONFIG,
+    view_target_page,
 )
 from ..state.calibration_state import CalibrationState
 from ..widgets.calibration_browse_panel import (
@@ -318,13 +319,16 @@ class CalibrationLauncherPage(BaseWizardPage):
         self.state = wizard.state
         wizard._propagate_state_to_pages()
         wizard._apply_view_mode_all_pages(True)
-        self._next_target_id = PAGE_EVALUATION
+        # SimplifiedFit runs open on their own summary page; PINN runs on
+        # PAGE_EVALUATION (the PINN evaluation page has no closed-form-fit
+        # content).
+        self._next_target_id = view_target_page(wizard.state.method_uri)
         self.set_status(
             f"Loaded {self._selected_summary.run_name} (read-only)",
         )
         logger.info(
-            "CalibrationLauncherPage: Load %s → PAGE_EVALUATION (view mode)",
-            self._selected_summary.run_dir,
+            "CalibrationLauncherPage: Load %s → page %d (view mode)",
+            self._selected_summary.run_dir, self._next_target_id,
         )
         wizard.next()
 

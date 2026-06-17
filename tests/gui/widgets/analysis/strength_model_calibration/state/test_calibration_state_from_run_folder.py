@@ -653,3 +653,150 @@ class TestEnsembleHappyPath:
         assert state.pinn_form_data is not None
         assert state.pinn_form_data[f"{DYN_NS}hasLearningRate"] == pytest.approx(0.001)
 
+
+
+# ===========================================================================
+# SimplifiedFit (JC_fit) single-seed reconstruction — no checkpoint, torch-free
+# ===========================================================================
+
+def _build_simplified_activity_ttl(path, *, run_name, material_uri):
+    """Hand-write a minimal SimplifiedFit activity TTL (no checkpoint run)."""
+    g = Graph()
+    g.bind("dyn", DYN_NS)
+    g.bind("prov", PROV)
+
+    activity = URIRef(f"{DYN_NS}{run_name}_CalibActivity")
+    g.add((activity, RDF.type, URIRef(DYN_NS + 'JCCalibrationActivity')))
+    g.add((activity, RDF.type, OWL.NamedIndividual))
+    g.add((activity, URIRef(DYN_NS + 'hasMethod'), URIRef(DYN_NS + 'SimplifiedFit')))
+    g.add((activity, URIRef(PROV + "startedAtTime"),
+           Literal("2026-06-18T09:00:00", datatype=XSD.dateTime)))
+
+    # SimplifiedFit hyperparameter config BNode — optimizer method now an
+    # IRI (Option B); other fields are plain literals.
+    hp = BNode()
+    g.add((activity, URIRef(DYN_NS + 'hasHyperparameterConfig'), hp))
+    g.add((hp, RDF.type, URIRef(DYN_NS + 'SimplifiedFitHyperparameterConfig')))
+    g.add((hp, URIRef(DYN_NS + 'hasOptimizerMethod'),
+           URIRef(DYN_NS + 'OptimizerMethod_TRF')))
+    g.add((hp, URIRef(DYN_NS + 'hasFTol'),
+           Literal(1e-8, datatype=XSD.double)))
+
+    g.serialize(destination=str(path), format="turtle")
+
+
+def _build_simplified_training_card_json(path):
+    """training_card.json for a SimplifiedFit run, incl. convergence block."""
+    data = {
+        "method": "SimplifiedFit",
+        "material_name": "A356",
+        "seed": 0,
+        "jc_params": {"A": 350.0, "B": 275.0, "n": 0.36, "C": 0.022, "m": 1.0},
+        "standard_errors": {"A": 1.0, "B": 2.0, "n": 0.01, "C": 0.001, "m": 0.05},
+        "correlation_matrix": [[1.0, 0.0, 0.0, 0.0, 0.0],
+                               [0.0, 1.0, 0.0, 0.0, 0.0],
+                               [0.0, 0.0, 1.0, 0.0, 0.0],
+                               [0.0, 0.0, 0.0, 1.0, 0.0],
+                               [0.0, 0.0, 0.0, 0.0, 1.0]],
+        "residual_variance": 12.3,
+        "identifiability_flag_m": "identified",
+        "n_tests": 13,
+        "n_points": 5000,
+        "optimizer": {
+            "type": "scipy.optimize.least_squares",
+            "method": "trf",
+            "success": True,
+            "message": "`ftol` termination condition is satisfied.",
+            "cost": 1234.5,
+            "optimality": 1e-9,
+            "nfev": 42,
+            "njev": 40,
+        },
+    }
+    path.write_text(json.dumps(data))
+
+
+@pytest.fixture
+def simplified_run_folder(tmp_path):
+    """Build a minimal SimplifiedFit single-seed run folder (no checkpoint)."""
+    material_root = tmp_path / "A356"
+    single_seed_root = material_root / 'single_seed'
+    run_name = "JCFIT_A356_001"
+    run_dir = single_seed_root / run_name
+    run_dir.mkdir(parents=True)
+
+    material_uri = f'{DYN_NS}A356'
+    _build_simplified_activity_ttl(
+        run_dir / f"{run_name}_calibration_activity.ttl",
+        run_name=run_name, material_uri=material_uri,
+    )
+    _build_single_seed_card_ttl(
+        run_dir / f"{run_name}_parameter_card.ttl",
+        run_name=run_name, material_uri=material_uri,
+    )
+    _build_simplified_training_card_json(run_dir / 'training_card.json')
+    _build_assessment_csvs(run_dir / 'assessment')
+    # Deliberately NO checkpoint_final.pt — SimplifiedFit has none.
+    return run_dir
+
+
+class TestSimplifiedFitReconstruction:
+    """SimplifiedFit reloads a FitResult-shaped result without a checkpoint."""
+
+    def test_method_uri_is_simplified(self, simplified_run_folder, fake_ontology_manager):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            METHOD_SIMPLIFIED_FIT,
+        )
+        state = CalibrationState.from_run_folder(
+            simplified_run_folder, fake_ontology_manager,
+        )
+        assert state.method_uri == METHOD_SIMPLIFIED_FIT
+
+    def test_training_result_is_fitresult(self, simplified_run_folder, fake_ontology_manager):
+        from dynamat.models.JC_fit.core.fit import FitResult
+        state = CalibrationState.from_run_folder(
+            simplified_run_folder, fake_ontology_manager,
+        )
+        assert isinstance(state.training_result, FitResult)
+
+    def test_params_roundtrip(self, simplified_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            simplified_run_folder, fake_ontology_manager,
+        )
+        jc = state.get_jc_params()
+        assert jc["A"] == pytest.approx(350.0)
+        assert jc["m"] == pytest.approx(1.0)
+
+    def test_convergence_block_roundtrip(self, simplified_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            simplified_run_folder, fake_ontology_manager,
+        )
+        fit = state.training_result
+        assert fit.success is True
+        assert fit.nfev == 42
+        assert fit.njev == 40
+        assert fit.cost == pytest.approx(1234.5)
+        assert fit.n_tests == 13
+        assert fit.n_points == 5000
+
+    def test_uncertainty_reconstructed(self, simplified_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            simplified_run_folder, fake_ontology_manager,
+        )
+        assert state.uncertainty["identifiability_flag_m"] == "identified"
+        assert state.get_standard_errors()["A"] == pytest.approx(1.0)
+        assert state.uncertainty["correlation_matrix"].shape == (5, 5)
+
+    def test_assessment_reconstructed(self, simplified_run_folder, fake_ontology_manager):
+        state = CalibrationState.from_run_folder(
+            simplified_run_folder, fake_ontology_manager,
+        )
+        assert len(state.assessment["per_test"]) == 2
+
+    def test_no_checkpoint_required(self, simplified_run_folder, fake_ontology_manager):
+        # The whole point: SimplifiedFit reloads with no checkpoint_final.pt.
+        assert not (simplified_run_folder / "checkpoint_final.pt").exists()
+        state = CalibrationState.from_run_folder(
+            simplified_run_folder, fake_ontology_manager,
+        )
+        assert state.training_result is not None

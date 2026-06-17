@@ -828,9 +828,18 @@ def _reconstruct_jc_fit_config(form_data, json_data):
 
 
 def _reconstruct_training_result(run_dir, training_config, method_uri, json_data):
-    """Rebuild TrainingResult (PINN) or return None (SimplifiedFit)."""
+    """Rebuild TrainingResult (PINN) or a FitResult (SimplifiedFit).
+
+    SimplifiedFit has no checkpoint — the scipy fit is fully described
+    by the training-card JSON.  Rebuild a :class:`FitResult` so the
+    SimplifiedFit evaluation pages (parameter card, convergence panel,
+    residual overlay) see the same shape a fresh run produces.  The
+    Jacobian / residual arrays are not persisted (the pages don't read
+    them); the scipy convergence counters round-trip through the JSON
+    optimizer block when present, else default to ``None``.
+    """
     if method_uri == METHOD_SIMPLIFIED_FIT:
-        return None
+        return _reconstruct_fit_result(json_data)
     checkpoint_path = resolve_run_artefact(run_dir, "checkpoint_final.pt")
     if checkpoint_path is None:
         raise FileNotFoundError(
@@ -910,6 +919,50 @@ def _coerce_csv_value(value):
             return float(value)
         except ValueError:
             return value
+
+
+def _reconstruct_fit_result(json_data):
+    """Rebuild a JC_fit ``FitResult`` from the training-card JSON.
+
+    Returns ``None`` when the JSON carries no fitted parameters (a
+    malformed or partial card) — the SimplifiedFit pages then render
+    empty rather than raising.  Convergence counters come from the
+    JSON ``optimizer`` block (persisted by ``_build_optimizer_block``
+    when the writer ran with a FitResult in state); they default to
+    ``None`` for cards written before convergence persistence landed.
+    """
+    if not json_data:
+        return None
+    params = dict(json_data.get("jc_params") or {})
+    if not params:
+        return None
+
+    import numpy as np
+    from dynamat.models.JC_fit.core.fit import FitResult
+    from dynamat.models.JC_fit.core.jc_model import PARAM_NAMES
+
+    try:
+        params_array = np.array([params[p] for p in PARAM_NAMES], dtype=float)
+    except KeyError:
+        params_array = np.array(list(params.values()), dtype=float)
+
+    opt = json_data.get("optimizer") or {}
+    return FitResult(
+        params=params,
+        params_array=params_array,
+        # Jacobian / residuals are not serialised — the evaluation pages
+        # read neither; the uncertainty matrices round-trip separately.
+        jacobian=np.empty((0, len(params_array))),
+        residuals=np.empty(0),
+        cost=opt.get("cost"),
+        optimality=opt.get("optimality"),
+        nfev=opt.get("nfev"),
+        njev=opt.get("njev"),
+        success=opt.get("success"),
+        message=opt.get("message", "") or "",
+        n_tests=json_data.get("n_tests") or 0,
+        n_points=json_data.get("n_points") or 0,
+    )
 
 
 def _reconstruct_uncertainty(json_data):
