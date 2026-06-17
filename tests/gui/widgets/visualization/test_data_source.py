@@ -27,6 +27,7 @@ from dynamat.gui.widgets.visualization import data_source as ds
 from dynamat.gui.widgets.visualization.data_source import (
     PlotDataSource,
     discover_tests,
+    load_series_uncertainty,
     load_sim_source,
 )
 
@@ -162,3 +163,57 @@ class TestLoadSimSource:
         src = load_sim_source(ss.specimen_id, ss.sim_csvs[0], _StubOM())
         # 'stress' isn't in the stub's series-type payload -> bare-name fallback.
         assert src.series_key("stress") == ("stress", None)
+
+
+# --------------------------------------------------------------- uncertainty
+
+_TEST_TTL = """\
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+dyn:S_true_stress_1w a dyn:DataSeries, dyn:ProcessedData ;
+    dyn:hasColumnName "true_stress_1w" ;
+    qudt:relativeStandardUncertainty 3.045841e-02 .
+
+dyn:S_strain_1w a dyn:DataSeries, dyn:ProcessedData ;
+    dyn:hasColumnName "strain_1w" ;
+    qudt:relativeStandardUncertainty 1.026789e-02 .
+
+dyn:S_incident a dyn:DataSeries, dyn:RawSignal ;
+    dyn:hasColumnName "incident" .
+"""
+
+
+class TestLoadSeriesUncertainty:
+
+    def test_maps_column_to_relative_uncertainty(self, tmp_path):
+        ttl = tmp_path / "DYNML_SS316_0009_SHPBTest.ttl"
+        ttl.write_text(_TEST_TTL, encoding="utf-8")
+        unc = load_series_uncertainty(ttl)
+        assert unc["true_stress_1w"] == pytest.approx(0.03045841)
+        assert unc["strain_1w"] == pytest.approx(0.01026789)
+
+    def test_series_without_uncertainty_omitted(self, tmp_path):
+        ttl = tmp_path / "t.ttl"
+        ttl.write_text(_TEST_TTL, encoding="utf-8")
+        unc = load_series_uncertainty(ttl)
+        assert "incident" not in unc  # raw signal carries no uncertainty
+
+    def test_missing_file_returns_empty(self, tmp_path):
+        assert load_series_uncertainty(tmp_path / "nope.ttl") == {}
+
+
+class TestUncertaintyOf:
+
+    def test_returns_value_or_none(self):
+        src = PlotDataSource(
+            specimen_id="DYNML-SS316-0009",
+            test_id="t",
+            kind="processed",
+            path=Path("unused"),
+            dataframe=pd.DataFrame({"true_stress_1w": [1.0]}),
+            rel_uncertainty={"true_stress_1w": 0.03},
+        )
+        assert src.uncertainty_of("true_stress_1w") == 0.03
+        assert src.uncertainty_of("strain_1w") is None

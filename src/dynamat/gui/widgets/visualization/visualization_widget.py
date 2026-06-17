@@ -11,9 +11,11 @@ more* Y columns; the plot redraws with ontology-resolved axis labels and
 units.  One trace is drawn per (source, checked-Y) pair — so a raw file's
 incident and transmitted pulses overlay against time, and a specimen's
 experimental and simulated stress-strain curves overlay on one axis (the sim
-drawn dashed).  The platform's existing plotting stack does the rendering and
-the settings dialog, so this widget is mostly orchestration: discovery, file
-load, the X/Y selectors, and a redraw callback.
+drawn dashed).  A "Show uncertainty" toggle shades each experiment series'
+relative standard uncertainty (read from the saved test TTL) as a
+``y ± |y|·u`` ribbon.  The platform's existing plotting stack does the
+rendering and the settings dialog, so this widget is mostly orchestration:
+discovery, file load, the X/Y selectors, and a redraw callback.
 
 The internal state is a ``list[PlotDataSource]`` (one per selected test x
 checked kind x chosen sim run).  Simulation curves use the ontology's *base*
@@ -217,6 +219,15 @@ class VisualizationWidget(QWidget):
         self.y_list = QListWidget()
         self.y_list.itemChanged.connect(self._on_y_item_changed)
         layout.addWidget(self.y_list, stretch=1)
+
+        self.uncertainty_check = QCheckBox("Show uncertainty (±)")
+        self.uncertainty_check.setToolTip(
+            "Shade each series' relative standard uncertainty (from the saved "
+            "test TTL) as a y ± |y|·u ribbon.  No ribbon for raw signals or "
+            "simulation curves, which carry no series uncertainty."
+        )
+        self.uncertainty_check.toggled.connect(self._redraw)
+        layout.addWidget(self.uncertainty_check)
 
         self.open_file_btn = QPushButton("Open File…")
         self.open_file_btn.setToolTip(
@@ -562,7 +573,9 @@ class VisualizationWidget(QWidget):
             return
 
         multi_source = len(self._sources) > 1
+        show_unc = self.uncertainty_check.isChecked()
         trace_count = 0
+        color_idx = 0
         self.plot.clear()
         for source in self._sources:
             # Resolve the selected columns to this source's own columns — by
@@ -578,6 +591,10 @@ class VisualizationWidget(QWidget):
                 if y_col is None:
                     continue
                 y_meta = source.column_meta.get(y_col, {})
+                # Assign an explicit colour only when shading uncertainty, so
+                # the ribbon matches its trace; otherwise let the backend cycle.
+                color = _AGG_COLORS[color_idx % len(_AGG_COLORS)] if show_unc else None
+                color_idx += 1
                 self.plot.add_ontology_trace(
                     source.dataframe[x_col].to_numpy(),
                     source.dataframe[y_col].to_numpy(),
@@ -587,13 +604,34 @@ class VisualizationWidget(QWidget):
                     y_unit_uri=y_meta.get("unit"),
                     analysis_method=y_meta.get("analysis_method"),
                     linestyle=style,
+                    color=color,
                     label=self._trace_label(source, y_col, multi_source),
                 )
+                if show_unc:
+                    self._draw_uncertainty_band(source, x_col, y_col, color)
                 trace_count += 1
 
         self._apply_axis_labels(x_sel, y_sels)
         self.plot.enable_legend(trace_count > 1)
         self.plot.refresh()
+
+    def _draw_uncertainty_band(
+        self, source: ds.PlotDataSource, x_col: str, y_col: str, color: str | None
+    ) -> None:
+        """Shade *y_col*'s relative-uncertainty ribbon ``y ± |y|·u`` for *source*.
+
+        No-op when the series carries no uncertainty (raw / windowed / sim).
+        """
+        u = source.uncertainty_of(y_col)
+        if not u:
+            return
+        x = source.dataframe[x_col].to_numpy()
+        y = source.dataframe[y_col]
+        spread = y.abs() * u
+        self.plot.fill_between(
+            x, (y - spread).to_numpy(), (y + spread).to_numpy(),
+            color=color, alpha=0.2,
+        )
 
     def _column_for(self, source: ds.PlotDataSource, selected: str) -> str | None:
         """This source's column for the selected one: exact name, else same series type."""

@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
+from rdflib import Graph, URIRef
 
 from ....config import config
 from ....mechanical.shpb.io.series_config import (
@@ -60,6 +61,12 @@ _PROCESSED_SUFFIX = "_processed"
 # Simulation stress-strain CSVs live one level deeper, under each completed
 # SimRun's own processed/ folder: ``{id}_SimRun_NNN/processed/*_stress_strain.csv``.
 _SIM_GLOB = "*_SimRun_*/processed/*_stress_strain.csv"
+
+# Per-series relative uncertainty lives on each DataSeries in the saved test
+# TTL, keyed by its column name — read once per source to draw the ribbon.
+_DYN_NS = "https://dynamat.utep.edu/ontology#"
+_PRED_COLUMN_NAME = URIRef(_DYN_NS + "hasColumnName")
+_PRED_REL_UNCERTAINTY = URIRef("http://qudt.org/schema/qudt/relativeStandardUncertainty")
 
 
 @dataclass(frozen=True)
@@ -136,6 +143,7 @@ class PlotDataSource:
     dataframe: pd.DataFrame
     column_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
     run_name: str | None = None
+    rel_uncertainty: dict[str, float] = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -162,6 +170,15 @@ class PlotDataSource:
         if not meta:
             return (column, None)
         return (meta.get("series_type"), meta.get("analysis_method"))
+
+    def uncertainty_of(self, column: str) -> float | None:
+        """Relative standard uncertainty (a fraction) for *column*, or ``None``.
+
+        Sourced from the saved test TTL's per-series
+        ``qudt:relativeStandardUncertainty``; absent for raw signals, windowed
+        intermediates, and simulation columns.
+        """
+        return self.rel_uncertainty.get(column)
 
     @property
     def material(self) -> str:
@@ -337,6 +354,10 @@ def load_source(
     series_meta = get_series_metadata(ontology_manager)
     column_meta = {col: series_meta[col] for col in df.columns if col in series_meta}
 
+    # Per-series relative uncertainty from the saved test TTL (specimen-folder
+    # top level, named after the test id), keyed by column name.
+    rel_unc = load_series_uncertainty(path.parents[1] / f"{test.test_id}.ttl")
+
     return PlotDataSource(
         specimen_id=test.specimen_id,
         test_id=test.test_id,
@@ -344,4 +365,46 @@ def load_source(
         path=path,
         dataframe=df,
         column_meta=column_meta,
+        rel_uncertainty=rel_unc,
     )
+
+
+def load_series_uncertainty(ttl_path: Path) -> dict[str, float]:
+    """
+    Read per-series relative uncertainty from a saved test TTL.
+
+    Each ``dyn:DataSeries`` carries a scalar ``qudt:relativeStandardUncertainty``
+    (a fraction, e.g. ``0.0305`` for 3.05%) and a ``dyn:hasColumnName``; this
+    maps the latter to the former so the Visualize tab can draw a proportional
+    ``y ± |y|·u`` ribbon around a plotted series.
+
+    Parameters
+    ----------
+    ttl_path : Path
+        The specimen's test TTL (e.g. ``…/DYNML_SS316_0009_SHPBTest.ttl``).
+
+    Returns
+    -------
+    dict[str, float]
+        ``column_name -> relative_uncertainty``.  Empty when the file is
+        absent or unparseable, or for columns without an uncertainty (raw
+        signals, windowed intermediates) — those simply have no entry.
+    """
+    if not ttl_path.exists():
+        return {}
+    try:
+        graph = Graph().parse(ttl_path, format="turtle")
+    except Exception:  # noqa: BLE001 - uncertainty is a best-effort overlay
+        logger.exception("Failed to read series uncertainty from %s", ttl_path)
+        return {}
+
+    out: dict[str, float] = {}
+    for subject, column in graph.subject_objects(_PRED_COLUMN_NAME):
+        unc = next(graph.objects(subject, _PRED_REL_UNCERTAINTY), None)
+        if unc is None:
+            continue
+        try:
+            out[str(column)] = float(unc)
+        except (TypeError, ValueError):
+            logger.debug("Non-numeric uncertainty on %s: %r", column, unc)
+    return out
