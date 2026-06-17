@@ -677,25 +677,29 @@ dyn:ProcessingStep rdf:type owl:Class ;
 dyn:ManufacturingMethod rdf:type owl:Class ;
                         rdfs:subClassOf dyn:Entity ;
                         rdfs:comment "Primary method used to manufacture specimens"@en ;
-                        rdfs:label "Manufacturing Method"@en .
+                        rdfs:label "Manufacturing Method"@en ;
+                        gui:allowsUserCreation true .
 
 ###  https://dynamat.utep.edu/ontology#SurfaceFinish
 dyn:SurfaceFinish rdf:type owl:Class ;
                   rdfs:subClassOf dyn:Entity ;
                   rdfs:comment "Surface finish condition of specimens"@en ;
-                  rdfs:label "Surface Finish"@en .
+                  rdfs:label "Surface Finish"@en ;
+                  gui:allowsUserCreation true .
 
 ###  https://dynamat.utep.edu/ontology#PolishingCompound
 dyn:PolishingCompound rdf:type owl:Class ;
                       rdfs:subClassOf dyn:Entity ;
                       rdfs:comment "Polishing compound or abrasive used for surface finishing"@en ;
-                      rdfs:label "Polishing Compound"@en .
+                      rdfs:label "Polishing Compound"@en ;
+                      gui:allowsUserCreation true .
 
 ###  https://dynamat.utep.edu/ontology#HeatTreatment
 dyn:HeatTreatment rdf:type owl:Class ;
                   rdfs:subClassOf dyn:Entity ;
                   rdfs:comment "Heat treatment process applied to specimens"@en ;
-                  rdfs:label "Heat Treatment"@en .
+                  rdfs:label "Heat Treatment"@en ;
+                  gui:allowsUserCreation true .
 
 ###  https://dynamat.utep.edu/ontology#BuildOrientation
 dyn:BuildOrientation rdf:type owl:Class ;
