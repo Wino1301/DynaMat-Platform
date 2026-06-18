@@ -548,6 +548,54 @@ class PulseAligner:
 
         return inc_aligned, trs_aligned, ref_aligned, shift_t, shift_r
 
+    @classmethod
+    def apply_shifts(
+        cls,
+        incident: np.ndarray,
+        transmitted: np.ndarray,
+        reflected: np.ndarray | None,
+        shift_t: int,
+        shift_r: int = 0,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """Apply *stored* integer shifts without running the alignment search.
+
+        The reproducible counterpart to :meth:`align`: given the shift values
+        an earlier search already found (persisted on the test's
+        ``dyn:AlignmentParams`` as ``hasTransmittedShiftValue`` /
+        ``hasReflectedShiftValue``), re-apply them deterministically.  This is
+        what a headless reprocessor must use — re-running :meth:`align` would
+        invoke the unseeded, stochastic :func:`differential_evolution` and
+        drift every downstream metric.
+
+        Parameters
+        ----------
+        incident : np.ndarray
+            Incident pulse (reference, returned unchanged).
+        transmitted : np.ndarray
+            Transmitted pulse; shifted by *shift_t*.
+        reflected : np.ndarray or None
+            Reflected pulse; shifted by *shift_r*.  ``None`` for the elastic
+            two-pulse case, in which case the third return is ``None``.
+        shift_t, shift_r : int
+            Stored sample shifts (positive = right), as returned by
+            :meth:`align` / :meth:`align_elastic`.
+
+        Returns
+        -------
+        tuple of (np.ndarray, np.ndarray, np.ndarray or None)
+            ``(incident_copy, transmitted_shifted, reflected_shifted)``.
+
+        See Also
+        --------
+        PulseAligner.align : the stochastic search that produces the shifts.
+        """
+        inc_aligned = incident.copy()
+        trs_aligned = cls._shift_signal(transmitted, shift_t)
+        ref_aligned = (
+            cls._shift_signal(reflected, shift_r) if reflected is not None else None
+        )
+        return inc_aligned, trs_aligned, ref_aligned
+
     # ------------------------------------------------------------------
     # Elastic (bar-to-bar) alignment — 2-pulse variant
     # ------------------------------------------------------------------

@@ -185,6 +185,50 @@ class TestShiftSignal:
 
 
 # ============================================================================
+# apply_shifts — deterministic re-application of stored shifts
+# ============================================================================
+
+class TestApplyShifts:
+    """The reproducible counterpart to align(): apply stored shifts, no search."""
+
+    def test_matches_shift_signal_per_pulse(self):
+        inc = np.arange(10.0)
+        trs = np.arange(10.0, 20.0)
+        ref = np.arange(20.0, 30.0)
+        i, t, r = PulseAligner.apply_shifts(inc, trs, ref, shift_t=2, shift_r=-3)
+        np.testing.assert_array_equal(i, inc)  # incident unchanged
+        np.testing.assert_array_equal(t, PulseAligner._shift_signal(trs, 2))
+        np.testing.assert_array_equal(r, PulseAligner._shift_signal(ref, -3))
+
+    def test_incident_returned_is_a_copy(self):
+        inc = np.arange(5.0)
+        i, _, _ = PulseAligner.apply_shifts(inc, inc, inc, shift_t=0)
+        i[0] = 99.0
+        assert inc[0] == 0.0
+
+    def test_reflected_none_returns_none(self):
+        inc = np.arange(5.0)
+        trs = np.arange(5.0, 10.0)
+        i, t, r = PulseAligner.apply_shifts(inc, trs, None, shift_t=1)
+        assert r is None
+        np.testing.assert_array_equal(t, PulseAligner._shift_signal(trs, 1))
+
+    def test_reproduces_align_output_given_its_shifts(self):
+        # apply_shifts with align()'s returned shifts must equal align()'s pulses.
+        rng = np.linspace(0, 2 * math.pi, 400)
+        inc = -np.sin(rng) ** 2
+        trs = np.roll(inc, 15)
+        ref = -np.roll(inc, -10) * 0.5
+        aligner = PulseAligner(bar_wave_speed=4953.3, specimen_height=6.5)
+        _, t_al, r_al, shift_t, shift_r = aligner.align(
+            inc, trs, ref, rng, search_bounds_t=(0, 40), search_bounds_r=(-40, 0)
+        )
+        _, t_ap, r_ap = PulseAligner.apply_shifts(inc, trs, ref, shift_t, shift_r)
+        np.testing.assert_array_equal(t_ap, t_al)
+        np.testing.assert_array_equal(r_ap, r_al)
+
+
+# ============================================================================
 # Fitness components — 3-pulse
 # ============================================================================
 

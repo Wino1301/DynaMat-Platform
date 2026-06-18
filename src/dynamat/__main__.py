@@ -261,6 +261,45 @@ def show_system_info() -> None:
     print()
 
 
+def _run_reprocess(specimen_ids: list[str], *, apply: bool) -> int:
+    """Recompute (and optionally rewrite) SHPB series uncertainties headlessly.
+
+    Loads the ontology once, then runs the reprocessor over every requested
+    specimen.  Prints a per-specimen summary (reproduction-gate error, number
+    of series changed, or the skip reason) and a final tally.  Returns a
+    non-zero exit code if any specimen was skipped (gate failure / missing
+    inputs) so a batch run surfaces problems.
+    """
+    from .mechanical.shpb.reprocess import reprocess_specimen
+    from .ontology import OntologyManager
+
+    mode = "APPLY" if apply else "DRY RUN"
+    print(f"SHPB uncertainty reprocess [{mode}] — {len(specimen_ids)} specimen(s)\n")
+    om = OntologyManager()
+
+    skipped = 0
+    written = 0
+    for specimen_id in specimen_ids:
+        result = reprocess_specimen(specimen_id, om, apply=apply)
+        if result.skipped:
+            skipped += 1
+            print(f"  SKIP  {specimen_id}: {result.skipped}")
+            continue
+        tag = "wrote" if result.applied else "would change"
+        print(
+            f"  OK    {specimen_id}: gate {result.gate_error:.1e}, "
+            f"{tag} {len(result.changes)} series"
+        )
+        if result.applied:
+            written += 1
+
+    print(
+        f"\nDone: {len(specimen_ids) - skipped} ok, {skipped} skipped"
+        + (f", {written} file(s) written" if apply else " (dry run — no files written)")
+    )
+    return 1 if skipped else 0
+
+
 def main() -> int:
     """
     Parse argv, set up logging, and dispatch to GUI / validate / info.
@@ -343,6 +382,21 @@ Examples:
             'tree stays exactly as it is on disk.'
         ),
     )
+    parser.add_argument(
+        '--reprocess', nargs='+', metavar='SPECIMEN',
+        help=(
+            'Headlessly recompute saved SHPB series uncertainties for one or '
+            'more specimens from their current dimensions, reusing the saved '
+            'aligned pulses (no GUI, no alignment re-run).  Dry run by '
+            'default — reports the per-series old->new deltas; add --apply to '
+            'rewrite each test TTL (only if the reproduction gate passes).'
+        ),
+    )
+    parser.add_argument(
+        '--apply', action='store_true',
+        help='With --reprocess, write the recomputed uncertainties to disk '
+             '(default is a dry run).',
+    )
 
     args = parser.parse_args()
 
@@ -380,6 +434,9 @@ Examples:
     logger = logging.getLogger(__name__)
 
     try:
+        if args.reprocess:
+            return _run_reprocess(args.reprocess, apply=args.apply)
+
         if args.info:
             show_system_info()
             return 0
