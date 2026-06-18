@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtWidgets import (
-    QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QDialog,
+    QVBoxLayout, QHBoxLayout, QComboBox, QLabel, QPushButton, QDialog,
     QGroupBox, QGridLayout, QTableWidget, QTableWidgetItem,
     QTabWidget, QWidget, QHeaderView, QAbstractItemView, QSplitter,
 )
@@ -60,7 +60,9 @@ from dynamat.gui.widgets.visualization.aggregate_dialog import (
 from ....base.base_wizard_page import BaseWizardPage
 from ...shared.components import SignalSpec, multi_signal_specs
 from ..widgets.model_browser_widget import ModelBrowserWidget
-from ._aggregate_overlay import AggregateSeries, render_aggregate, seed_config
+from ._aggregate_overlay import (
+    AggregateSeries, decade_series, render_aggregate, seed_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +131,7 @@ class EvaluationPage(BaseWizardPage):
         self._viz_tabs: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
         self._agg_settings_btn: QPushButton | None = None
+        self._agg_group_combo: QComboBox | None = None
         # Aggregate reducer settings — seeded from the data on first
         # render, then edited via the shared AggregateSettingsDialog (the
         # same dialog the Visualize tab + JC Fit Summary page use).
@@ -297,6 +300,18 @@ class EvaluationPage(BaseWizardPage):
         )
         self._agg_settings_btn.clicked.connect(self._on_aggregate_settings)
         agg_btn_row.addWidget(self._agg_settings_btn)
+        agg_btn_row.addWidget(QLabel("Grouping:"))
+        self._agg_group_combo = QComboBox()
+        self._agg_group_combo.addItem("All tests", False)
+        self._agg_group_combo.addItem("By strain-rate decade", True)
+        self._agg_group_combo.setToolTip(
+            "All tests: one observed band + NN / JC medians over the cohort.\n"
+            "By strain-rate decade: a separate observed band (solid) + NN "
+            "(dashed) + JC (dotted) median per 10ⁿ–10ⁿ⁺¹ /s decade, "
+            "coloured by rate."
+        )
+        self._agg_group_combo.currentIndexChanged.connect(self._on_grouping_changed)
+        agg_btn_row.addWidget(self._agg_group_combo)
         agg_btn_row.addStretch()
         agg_layout.addLayout(agg_btn_row)
         self._plots["aggregate_ss"] = self._create_plot(layout=agg_layout)
@@ -1220,25 +1235,28 @@ class EvaluationPage(BaseWizardPage):
         observed data, the NN forward, and the JC-layer forward (one torch
         forward per test on the network's device, capped at the elastic
         line before yield).  Tests with fewer than 10 windowed points are
-        skipped.  Returns ``(obs_runs, nn_runs, jc_runs)`` — all empty when
-        the active run, dataset, or torch is unavailable.
+        skipped.  Returns ``(obs_runs, nn_runs, jc_runs, rates)`` — all
+        empty when the active run, dataset, or torch is unavailable.
+        ``rates`` is each test's windowed mean ``|ε̇|`` (parallel to the run
+        lists, used for rate-decade grouping).
         """
         network, jc_layer, _ = self._resolve_active_run()
         if network is None or jc_layer is None:
-            return [], [], []
+            return [], [], [], []
         if not self.state.dataset or not self.state.dataset.tests:
-            return [], [], []
+            return [], [], [], []
         try:
             import numpy as np
             import pandas as pd
             import torch
         except ImportError as e:
             logger.warning("Aggregate σ-ε needs torch: %s", e)
-            return [], [], []
+            return [], [], [], []
 
         obs_runs: list = []
         nn_runs: list = []
         jc_runs: list = []
+        rates: list = []
         try:
             device_t = next(network.parameters()).device
         except StopIteration:
@@ -1252,9 +1270,10 @@ class EvaluationPage(BaseWizardPage):
             if mask.sum() < 10:
                 continue
             eps = test.strain[mask]
-            eps_t = torch.tensor(eps,                     dtype=torch.float32, device=device_t)
-            edot_t = torch.tensor(test.strain_rate[mask], dtype=torch.float32, device=device_t)
-            Ts_t = torch.tensor(test.T_star[mask],        dtype=torch.float32, device=device_t)
+            edot = test.strain_rate[mask]
+            eps_t = torch.tensor(eps,  dtype=torch.float32, device=device_t)
+            edot_t = torch.tensor(edot, dtype=torch.float32, device=device_t)
+            Ts_t = torch.tensor(test.T_star[mask], dtype=torch.float32, device=device_t)
             with torch.no_grad():
                 s_nn = network(eps_t, edot_t, Ts_t).cpu().numpy()
                 s_jc = jc_layer(eps_t, edot_t, Ts_t).cpu().numpy()
@@ -1265,26 +1284,34 @@ class EvaluationPage(BaseWizardPage):
             obs_runs.append(pd.DataFrame({"strain": eps, "stress": test.stress[mask]}))
             nn_runs.append(pd.DataFrame({"strain": eps, "stress": s_nn}))
             jc_runs.append(pd.DataFrame({"strain": eps, "stress": s_jc}))
-        return obs_runs, nn_runs, jc_runs
+            rates.append(float(np.mean(np.abs(edot))))
+        return obs_runs, nn_runs, jc_runs, rates
+
+    def _is_grouped(self) -> bool:
+        """True when the grouping combo selects the by-decade view."""
+        combo = self._agg_group_combo
+        return bool(combo is not None and combo.currentData())
 
     def _plot_aggregate_stress_strain(self) -> None:
-        """Aggregate σ(ε) — observed median ±1σ band + NN / JC median lines.
+        """Aggregate σ(ε) — observed band + NN / JC medians, optionally by rate.
 
-        Delegates the reduction + band rendering to the shared
-        :func:`render_aggregate` helper under the page's
-        :attr:`_agg_config` (seeded from the data on first render, then
-        edited via the Aggregate… dialog — the same dialog the Visualize
-        tab and JC Fit Summary page use).  The observed data carries the
-        band; the NN and JC medians are plain lines.
+        Two modes (the Grouping combo):
 
-        Heavy compared to the four trajectory tabs (one torch forward per
-        test) but still O(milliseconds) on typical cohorts.  A missing
-        torch dep or run falls back to an empty canvas.
+        - **All tests**: one observed band (black) + NN (blue) + JC (red)
+          median over the whole cohort.
+        - **By strain-rate decade**: a separate observed band (solid) + NN
+          (dashed) + JC (dotted) median per 10ⁿ–10ⁿ⁺¹ /s decade, coloured by
+          rate, so the rate dependence is visible.
+
+        Both reduce through the shared :func:`render_aggregate` helper under
+        the page's :attr:`_agg_config` (Aggregate… dialog).  Heavy (one
+        torch forward per test) but O(milliseconds); a missing torch dep or
+        run falls back to an empty canvas.
         """
         plot = self._plots.get("aggregate_ss")
         if plot is None:
             return
-        obs_runs, nn_runs, jc_runs = self._build_aggregate_series()
+        obs_runs, nn_runs, jc_runs, rates = self._build_aggregate_series()
         if not obs_runs:
             plot.clear()
             plot.refresh()
@@ -1292,20 +1319,30 @@ class EvaluationPage(BaseWizardPage):
         if self._agg_config is None:
             self._agg_config = seed_config(obs_runs)
         n = len(obs_runs)
-        series = [
-            AggregateSeries(f"Data (median, n={n})", "black", obs_runs, show_band=True),
-            AggregateSeries("NN (median)", "blue", nn_runs, show_band=False),
-            AggregateSeries("JC (median)", "red", jc_runs, show_band=False),
-        ]
+        if self._is_grouped():
+            series = decade_series(
+                obs_runs, [("NN", nn_runs, "--"), ("JC", jc_runs, ":")], rates,
+            )
+            title = "Aggregate by strain-rate decade — solid = data, dashed = NN, dotted = JC"
+        else:
+            series = [
+                AggregateSeries(f"Data (median, n={n})", "black", obs_runs, show_band=True),
+                AggregateSeries("NN (median)", "blue", nn_runs, show_band=False),
+                AggregateSeries("JC (median)", "red", jc_runs, show_band=False),
+            ]
+            title = f"Aggregate Stress-Strain ({n} tests, median ±1σ)"
         render_aggregate(
-            plot, series, self._agg_config,
-            title=f"Aggregate Stress-Strain ({n} tests, median ±1σ)",
-            xlabel="Strain",
+            plot, series, self._agg_config, title=title, xlabel="Strain",
         )
+
+    def _on_grouping_changed(self, _index: int) -> None:
+        """Re-render the aggregate when the grouping mode changes."""
+        if self.state.has_training_result():
+            self._plot_aggregate_stress_strain()
 
     def _on_aggregate_settings(self) -> None:
         """Open the shared aggregate settings dialog and re-render on accept."""
-        obs_runs, _nn, _jc = self._build_aggregate_series()
+        obs_runs, _nn, _jc, _rates = self._build_aggregate_series()
         if not obs_runs:
             self.set_status("No data to aggregate.")
             return

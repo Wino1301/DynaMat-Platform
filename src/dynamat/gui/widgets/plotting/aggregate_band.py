@@ -61,6 +61,7 @@ def plot_aggregate_band(
     show_extrapolated: bool = True,
     linewidth: float = 2.2,
     band_alpha: float = 0.25,
+    linestyle: str = "-",
 ) -> int:
     """
     Add one aggregate band (median + spread + extrapolation) to *plot_widget*.
@@ -101,6 +102,12 @@ def plot_aggregate_band(
         Solid-median line width; the dashed tail is ``0.6x`` this.
     band_alpha : float, default ``0.25``
         Opacity of the filled spread band.
+    linestyle : str, default ``"-"``
+        Line style for the gated (well-sampled) median.  Defaults to solid
+        so existing callers are unchanged; pass ``"--"`` / ``":"`` to
+        distinguish overlaid series that share a colour (e.g. a model
+        median drawn dashed in its rate band's colour beside the solid
+        observed median).  The extrapolated tail stays dashed regardless.
 
     Returns
     -------
@@ -130,7 +137,7 @@ def plot_aggregate_band(
             grid[gated],
             central[gated],
             color=color,
-            linestyle="-",
+            linestyle=linestyle,
             linewidth=linewidth,
             label=label,
         )

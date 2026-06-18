@@ -55,7 +55,7 @@ from typing import Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QDialog, QGridLayout, QHBoxLayout, QLabel,
+    QAbstractItemView, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel,
     QPushButton, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
@@ -66,7 +66,9 @@ from dynamat.gui.widgets.visualization.aggregate_dialog import (
 
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
-from ._aggregate_overlay import AggregateSeries, render_aggregate, seed_config
+from ._aggregate_overlay import (
+    AggregateSeries, decade_series, render_aggregate, seed_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +112,7 @@ class JCFitSummaryPage(BaseWizardPage):
         self._viz_tabs: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
         self._agg_settings_btn: QPushButton | None = None
+        self._agg_group_combo: QComboBox | None = None
         # Aggregate reducer settings — seeded from the data on first
         # render, then edited via the shared AggregateSettingsDialog (the
         # same dialog the Visualize tab uses).  None until first render.
@@ -169,6 +172,17 @@ class JCFitSummaryPage(BaseWizardPage):
         )
         self._agg_settings_btn.clicked.connect(self._on_aggregate_settings)
         agg_btn_row.addWidget(self._agg_settings_btn)
+        agg_btn_row.addWidget(QLabel("Grouping:"))
+        self._agg_group_combo = QComboBox()
+        self._agg_group_combo.addItem("All tests", False)
+        self._agg_group_combo.addItem("By strain-rate decade", True)
+        self._agg_group_combo.setToolTip(
+            "All tests: one observed band + JC median over the whole cohort.\n"
+            "By strain-rate decade: a separate observed band (solid) + JC "
+            "median (dashed) per 10ⁿ–10ⁿ⁺¹ /s decade, coloured by rate."
+        )
+        self._agg_group_combo.currentIndexChanged.connect(self._on_grouping_changed)
+        agg_btn_row.addWidget(self._agg_group_combo)
         agg_btn_row.addStretch()
         agg_layout.addLayout(agg_btn_row)
         self._plots["aggregate_ss"] = self._create_plot(layout=agg_layout)
@@ -364,7 +378,9 @@ class JCFitSummaryPage(BaseWizardPage):
         surface via :func:`jc_stress`, capped at the elastic line before
         yield — matching the PINN aggregate).  Tests with fewer than 10
         windowed points are skipped.  Pure NumPy, so it works on a loaded
-        run as well as a fresh fit.  Returns ``(obs_runs, jc_runs)``.
+        run as well as a fresh fit.  Returns ``(obs_runs, jc_runs, rates)``
+        where ``rates`` is each test's windowed mean ``|ε̇|`` (parallel to
+        the run lists, used for rate-decade grouping).
         """
         import numpy as np
         import pandas as pd
@@ -373,7 +389,7 @@ class JCFitSummaryPage(BaseWizardPage):
         params = getattr(fit, "params", None)
         dataset = self.state.dataset
         if not params or dataset is None or not getattr(dataset, "tests", None):
-            return [], []
+            return [], [], []
 
         params_arr = np.array([params[p] for p in PARAM_NAMES], dtype=float)
         edot_ref = getattr(dataset, "edot_ref", 1.0)
@@ -381,34 +397,46 @@ class JCFitSummaryPage(BaseWizardPage):
 
         obs_runs: list[pd.DataFrame] = []
         jc_runs: list[pd.DataFrame] = []
+        rates: list[float] = []
         for test in dataset.tests:
             mask = np.asarray(test.w_point) > 0
             if mask.sum() < 10:
                 continue
             eps = np.asarray(test.strain)[mask]
+            edot = np.asarray(test.strain_rate)[mask]
             s_jc = jc_stress(
-                params_arr, eps, np.asarray(test.strain_rate)[mask],
-                np.asarray(test.T_star)[mask], edot_ref,
+                params_arr, eps, edot, np.asarray(test.T_star)[mask], edot_ref,
             )
             if E_mpa is not None:
                 s_jc = np.minimum(E_mpa * np.maximum(eps, 0.0), s_jc)
             obs_runs.append(pd.DataFrame({"strain": eps, "stress": np.asarray(test.stress)[mask]}))
             jc_runs.append(pd.DataFrame({"strain": eps, "stress": s_jc}))
-        return obs_runs, jc_runs
+            rates.append(float(np.mean(np.abs(edot))))
+        return obs_runs, jc_runs, rates
+
+    def _is_grouped(self) -> bool:
+        """True when the grouping combo selects the by-decade view."""
+        combo = self._agg_group_combo
+        return bool(combo is not None and combo.currentData())
 
     def _plot_aggregate_stress_strain(self, fit) -> None:
         """Aggregate σ(ε): observed median ±1σ band vs the JC-fit median.
 
-        Delegates the reduction + band rendering to the shared
-        :func:`render_aggregate` helper under the page's
-        :attr:`_agg_config` (seeded from the data on first render, then
-        edited via the Aggregate… dialog).  The observed series carries
-        the band; the JC fit is a median line.
+        Two modes (the Grouping combo):
+
+        - **All tests**: one observed band (black) + one JC median (red)
+          over the whole cohort.
+        - **By strain-rate decade**: a separate observed band (solid) + JC
+          median (dashed) per 10ⁿ–10ⁿ⁺¹ /s decade, coloured by rate, so the
+          rate dependence (and whether the fit tracks it) is visible.
+
+        Both reduce through the shared :func:`render_aggregate` helper under
+        the page's :attr:`_agg_config` (Aggregate… dialog).
         """
         plot = self._plots.get("aggregate_ss")
         if plot is None:
             return
-        obs_runs, jc_runs = self._build_aggregate_series(fit)
+        obs_runs, jc_runs, rates = self._build_aggregate_series(fit)
         if not obs_runs:
             plot.clear()
             plot.refresh()
@@ -416,21 +444,29 @@ class JCFitSummaryPage(BaseWizardPage):
         if self._agg_config is None:
             self._agg_config = seed_config(obs_runs)
         n = len(obs_runs)
-        series = [
-            AggregateSeries(f"Data (median, n={n})", "black", obs_runs, show_band=True),
-            AggregateSeries("JC fit (median)", "red", jc_runs, show_band=False),
-        ]
-        render_aggregate(
-            plot, series, self._agg_config,
-            title=f"Aggregate Stress-Strain ({n} tests, median ±1σ)",
-        )
+        if self._is_grouped():
+            series = decade_series(obs_runs, [("JC fit", jc_runs, "--")], rates)
+            title = "Aggregate by strain-rate decade — solid = data, dashed = JC fit"
+        else:
+            series = [
+                AggregateSeries(f"Data (median, n={n})", "black", obs_runs, show_band=True),
+                AggregateSeries("JC fit (median)", "red", jc_runs, show_band=False),
+            ]
+            title = f"Aggregate Stress-Strain ({n} tests, median ±1σ)"
+        render_aggregate(plot, series, self._agg_config, title=title)
+
+    def _on_grouping_changed(self, _index: int) -> None:
+        """Re-render the aggregate when the grouping mode changes."""
+        fit = self._fit_result()
+        if fit is not None:
+            self._plot_aggregate_stress_strain(fit)
 
     def _on_aggregate_settings(self) -> None:
         """Open the shared aggregate settings dialog and re-render on accept."""
         fit = self._fit_result()
         if fit is None:
             return
-        obs_runs, _ = self._build_aggregate_series(fit)
+        obs_runs, _jc, _rates = self._build_aggregate_series(fit)
         if not obs_runs:
             self.set_status("No data to aggregate.")
             return

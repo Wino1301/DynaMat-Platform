@@ -40,6 +40,7 @@ Public API
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -51,6 +52,27 @@ from dynamat.gui.widgets.visualization.aggregate_dialog import AggregateConfig
 
 logger = logging.getLogger(__name__)
 
+# Colour cycle for rate-decade bands (low → high rate).  Distinct hues so
+# adjacent decades read apart; cycles if more than six decades appear.
+_DECADE_COLORS: tuple[str, ...] = (
+    "#1f77b4", "#2ca02c", "#ff7f0e", "#d62728", "#9467bd", "#8c564b",
+)
+
+_SUPERSCRIPT = {
+    "-": "⁻", "0": "⁰", "1": "¹", "2": "²",
+    "3": "³", "4": "⁴", "5": "⁵", "6": "⁶",
+    "7": "⁷", "8": "⁸", "9": "⁹",
+}
+
+
+def _superscript(value: int) -> str:
+    return "".join(_SUPERSCRIPT[c] for c in str(value))
+
+
+def _decade_label(decade: int, n: int) -> str:
+    """``"10²–10³ /s (n=8)"`` for a base-10 decade exponent."""
+    return f"10{_superscript(decade)}–10{_superscript(decade + 1)} /s (n={n})"
+
 
 @dataclass
 class AggregateSeries:
@@ -60,6 +82,9 @@ class AggregateSeries:
     ----------
     label : str
         Legend label (e.g. ``"Data (median, n=24)"`` / ``"JC fit"``).
+        ``None`` leaves the series out of the legend (used for the model
+        lines in the rate-decade view, where only the observed band per
+        decade carries a legend entry).
     color : str
         Matplotlib colour for the band + median line.
     runs : list[pandas.DataFrame]
@@ -68,12 +93,92 @@ class AggregateSeries:
         Whether this series draws the ±1σ band (typically only the
         observed data; model predictions render as a median line).  ANDed
         with the config's global ``show_band`` toggle at render time.
+    linestyle : str
+        Line style for the gated median (``"-"`` solid for observed,
+        ``"--"`` / ``":"`` for model overlays so they separate from the
+        observed line when they share a band colour).
     """
 
     label: str
     color: str
     runs: list = field(default_factory=list)
     show_band: bool = False
+    linestyle: str = "-"
+
+
+def group_indices_by_decade(rates: list[float]) -> list[tuple[int, list[int]]]:
+    """Partition test indices by strain-rate decade (``floor(log10(rate))``).
+
+    Parameters
+    ----------
+    rates : list[float]
+        Per-test representative strain rate (windowed mean ``|ε̇|``),
+        parallel to the run lists.  Non-positive / ``None`` rates are
+        dropped (a rate ≤ 0 has no decade).
+
+    Returns
+    -------
+    list[tuple[int, list[int]]]
+        ``[(decade_exponent, [test indices]), …]`` sorted by decade
+        ascending, so the colour cycle runs low-rate → high-rate.
+    """
+    groups: dict[int, list[int]] = {}
+    for i, r in enumerate(rates):
+        if r is None or not (r > 0):
+            continue
+        decade = int(math.floor(math.log10(r)))
+        groups.setdefault(decade, []).append(i)
+    return sorted(groups.items())
+
+
+def decade_series(
+    obs_runs: list[pd.DataFrame],
+    model_specs: list[tuple[str, list[pd.DataFrame], str]],
+    rates: list[float],
+    *,
+    colors: tuple[str, ...] = _DECADE_COLORS,
+) -> list[AggregateSeries]:
+    """Build rate-decade-grouped series: one observed band + model lines per band.
+
+    Each decade present in ``rates`` becomes a colour group.  Within a
+    group the observed runs reduce to a solid median + ±1σ band (the only
+    legend-bearing series, labelled with the decade + count); each model
+    reduces to a median line in the same colour but its own ``linestyle``
+    so it reads apart from the data.
+
+    Parameters
+    ----------
+    obs_runs : list[pandas.DataFrame]
+        Observed per-test frames, parallel to ``rates``.
+    model_specs : list[tuple[str, list[pandas.DataFrame], str]]
+        ``(name, runs, linestyle)`` per model (e.g.
+        ``[("JC fit", jc_runs, "--")]`` or
+        ``[("NN", nn_runs, "--"), ("JC", jc_runs, ":")]``).  ``runs`` is
+        parallel to ``obs_runs`` / ``rates``.
+    rates : list[float]
+        Per-test representative strain rate.
+    colors : tuple[str, ...]
+        Per-decade colour cycle.
+
+    Returns
+    -------
+    list[AggregateSeries]
+        Flat series list (observed + model lines, interleaved per decade)
+        ready for :func:`render_aggregate`.
+    """
+    series: list[AggregateSeries] = []
+    for ci, (decade, idxs) in enumerate(group_indices_by_decade(rates)):
+        color = colors[ci % len(colors)]
+        series.append(AggregateSeries(
+            _decade_label(decade, len(idxs)), color,
+            [obs_runs[i] for i in idxs], show_band=True, linestyle="-",
+        ))
+        for _name, runs, ls in model_specs:
+            series.append(AggregateSeries(
+                None, color, [runs[i] for i in idxs],
+                show_band=False, linestyle=ls,
+            ))
+    return series
 
 
 def seed_config(
@@ -171,6 +276,7 @@ def render_aggregate(
                 plot, result, mask, color=s.color, label=s.label,
                 show_band=(s.show_band and cfg.show_band),
                 show_extrapolated=cfg.show_extrapolated,
+                linestyle=s.linestyle,
             )
         except Exception as e:
             logger.warning("Aggregate render failed for %r: %s", s.label, e)

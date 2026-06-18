@@ -206,6 +206,53 @@ class TestAggregateStressStrain:
         assert "aggregate_ss" in page._plots
 
 
+class TestAggregateGrouping:
+    """The Grouping combo: All tests vs By strain-rate decade."""
+
+    @staticmethod
+    def _multidecade_dataset(npts=80):
+        # rates 120 (10²), 1500 (10³), 5500 (10³) -> two decades (2 and 3).
+        rates = [120.0, 1500.0, 5500.0]
+        tests = [
+            SimpleNamespace(
+                strain=np.linspace(0.0, 0.2, npts),
+                stress=np.linspace(100.0, 600.0, npts),
+                strain_rate=np.full(npts, r),
+                T_star=np.zeros(npts),
+                w_point=np.ones(npts),
+            )
+            for r in rates
+        ]
+        return SimpleNamespace(
+            tests=tests, edot_ref=2000.0, elastic_modulus=190000.0,
+            jc_bounds=_bounds(),
+        )
+
+    def test_combo_has_both_modes(self, page, fresh_state):
+        fresh_state.training_result = _fake_fit()
+        fresh_state.dataset = self._multidecade_dataset()
+        page.initializePage()
+        assert page._agg_group_combo is not None
+        assert page._agg_group_combo.count() == 2
+        assert page._is_grouped() is False  # defaults to All tests
+
+    def test_switching_to_decade_renders_one_band_per_decade(
+        self, page, fresh_state,
+    ):
+        fresh_state.training_result = _fake_fit()
+        fresh_state.dataset = self._multidecade_dataset()
+        page.initializePage()
+        ax = page._plots["aggregate_ss"].get_axes()
+        assert len(ax.collections) == 1  # ungrouped: single band
+
+        page._agg_group_combo.setCurrentIndex(1)  # By strain-rate decade
+        assert page._is_grouped() is True
+        ax = page._plots["aggregate_ss"].get_axes()
+        assert len(ax.collections) == 2  # two decades -> two bands
+        labels = [t.get_text() for t in ax.get_legend().get_texts()]
+        assert any("/s" in lbl for lbl in labels)
+
+
 class TestAggregateSettingsDialog:
     """The Aggregate… button → settings dialog → re-render wiring."""
 
