@@ -243,6 +243,7 @@ class MainWindow(QMainWindow):
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
             ("calibration", "Calibration", "JC-PINN constitutive model calibration"),
             ("fea_batch_runner", "FEA Batch Runner", "Assemble + solve LS-DYNA SHPB simulations for selected specimens"),
+            ("shpb_forward", "Forward Solver", "Predict SHPB pulses from a calibrated JC-PINN model (Level-2 forward solver)"),
             ("visualize", "Visualize", "View and analyze test data"),
             ("inspect", "Inspect", "Browse saved TTL metadata as a navigable graph"),
         ]
@@ -407,6 +408,8 @@ class MainWindow(QMainWindow):
                 self._show_calibration_activity()
             elif activity_id == "fea_batch_runner":
                 self._show_fea_batch_runner_activity()
+            elif activity_id == "shpb_forward":
+                self._show_shpb_forward_activity()
             elif activity_id == "visualize":
                 self._show_visualize_activity()
             elif activity_id == "inspect":
@@ -495,6 +498,32 @@ class MainWindow(QMainWindow):
                 self.activity_widgets["fea_batch_runner"] = error_label
 
         self.content_widget = self.activity_widgets["fea_batch_runner"]
+        self.content_widget.show()
+        self.content_layout.addWidget(self.content_widget)
+
+    def _show_shpb_forward_activity(self):
+        """Show the SHPB Forward Solver (Level-2 wave-mechanics) widget."""
+        self.content_title.setText("SHPB Forward Solver")
+
+        if "shpb_forward" not in self.activity_widgets:
+            try:
+                logger.info("Creating SHPB Forward Solver widget")
+                from .widgets.analysis.shpb_forward import ShpbForwardSolverWidget
+                widget = ShpbForwardSolverWidget(
+                    self.ontology_manager, main_window=self, parent=None,
+                )
+                self.activity_widgets["shpb_forward"] = widget
+            except Exception as e:
+                logger.error(
+                    "Failed to create SHPB Forward Solver widget: %s", e,
+                    exc_info=True,
+                )
+                error_label = QLabel(f"Error loading SHPB Forward Solver:\n{str(e)}")
+                error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                error_label.setStyleSheet("color: red; font-size: 12px;")
+                self.activity_widgets["shpb_forward"] = error_label
+
+        self.content_widget = self.activity_widgets["shpb_forward"]
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
@@ -710,6 +739,8 @@ class MainWindow(QMainWindow):
             "individual": "Individual Manager",
             "mechanical": "Mechanical Test",
             "calibration": "Calibration",
+            "fea_batch_runner": "FEA Batch Runner",
+            "shpb_forward": "Forward Solver",
             "visualize": "Visualize",
             "inspect": "Inspect",
         }
