@@ -47,35 +47,25 @@ from pathlib import Path
 from typing import Any
 
 from PyQt6.QtWidgets import (
-    QVBoxLayout, QLabel,
+    QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QDialog,
     QGroupBox, QGridLayout, QTableWidget, QTableWidgetItem,
     QTabWidget, QWidget, QHeaderView, QAbstractItemView, QSplitter,
 )
 from PyQt6.QtCore import Qt
 
-from dynamat.analysis import aggregate_by_interp, gating_mask
-from dynamat.gui.widgets.plotting import plot_aggregate_band
+from dynamat.gui.widgets.visualization.aggregate_dialog import (
+    AggregateConfig, AggregateSettingsDialog,
+)
 
 from ....base.base_wizard_page import BaseWizardPage
 from ...shared.components import SignalSpec, multi_signal_specs
 from ..widgets.model_browser_widget import ModelBrowserWidget
+from ._aggregate_overlay import AggregateSeries, render_aggregate, seed_config
 
 logger = logging.getLogger(__name__)
 
 JC_PARAM_NAMES = ["A", "B", "n", "C", "m"]
 JC_PARAM_UNITS = ["MPa", "MPa", "—", "—", "—"]
-
-# Default-valued aggregate settings for the Aggregate Stress-Strain tab.
-# No dialog here (unlike the Visualize tab) — the page auto-renders on entry,
-# so these fixed defaults stand in for the settings the standalone tool
-# exposes.  Median + per-point trim + coverage gating replace the old naive
-# nanmean ± nanstd, which drew a confident mean and ribbon into the sparse
-# high-strain tail covered by only one or two tests.
-_AGG_STATISTIC = "median"
-_AGG_TRIM = 0.10
-_AGG_SMOOTHING = 10.0
-_AGG_GATE_FRACTION = 0.6
-_AGG_GRID_POINTS = 1000
 
 
 def _stack_seed_column(
@@ -138,6 +128,11 @@ class EvaluationPage(BaseWizardPage):
         self._summary_labels: dict[str, QLabel] = {}
         self._viz_tabs: QTabWidget | None = None
         self._plots: dict[str, Any] = {}
+        self._agg_settings_btn: QPushButton | None = None
+        # Aggregate reducer settings — seeded from the data on first
+        # render, then edited via the shared AggregateSettingsDialog (the
+        # same dialog the Visualize tab + JC Fit Summary page use).
+        self._agg_config: "AggregateConfig | None" = None
         # Tracked matplotlib colorbar reference for the Parameter
         # Correlation heatmap.  Colorbar axes live outside the
         # plot widget's tracked-axes list, so each re-render would
@@ -287,10 +282,25 @@ class EvaluationPage(BaseWizardPage):
         )
         # Two notebook-parity snapshots that complement the four
         # training-trajectory tabs above — they show the *end* state
-        # of the run rather than its evolution.
-        self._plots["aggregate_ss"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="Aggregate Stress-Strain",
+        # of the run rather than its evolution.  The aggregate tab is a
+        # composite — a settings button above the plot — so the
+        # Aggregate… dialog lives with the view it controls.
+        agg_tab = QWidget()
+        agg_layout = QVBoxLayout(agg_tab)
+        agg_layout.setContentsMargins(0, 0, 0, 0)
+        agg_btn_row = QHBoxLayout()
+        self._agg_settings_btn = QPushButton("Aggregate…")
+        self._agg_settings_btn.setToolTip(
+            "Control how the aggregate stress-strain band is reduced — "
+            "statistic, trim, smoothing, coverage gating, grid, and "
+            "display toggles."
         )
+        self._agg_settings_btn.clicked.connect(self._on_aggregate_settings)
+        agg_btn_row.addWidget(self._agg_settings_btn)
+        agg_btn_row.addStretch()
+        agg_layout.addLayout(agg_btn_row)
+        self._plots["aggregate_ss"] = self._create_plot(layout=agg_layout)
+        self._viz_tabs.addTab(agg_tab, "Aggregate Stress-Strain")
         self._plots["param_uncertainty"] = self._create_plot(
             tab_widget=self._viz_tabs, tab_name="Parameter Uncertainty",
         )
@@ -1203,136 +1213,112 @@ class EvaluationPage(BaseWizardPage):
             getattr(tr, "sigmoid_values", None),
         )
 
-    def _plot_aggregate_stress_strain(self) -> None:
-        """Aggregate σ(ε) — trimmed median + gated ±1σ band, NN / JC overlay.
+    def _build_aggregate_series(self):
+        """Build observed / NN / JC windowed run lists for the active model.
 
-        Reduces every test's observed / NN / JC stress onto a common
-        strain grid with
-        :func:`dynamat.analysis.aggregate.aggregate_by_interp` (the same
-        robust reducer the Visualize tab uses): a trimmed per-grid-point
-        median plus a gaussian-smoothed ±1σ band, gated by
-        :func:`dynamat.analysis.aggregate.gating_mask` so the solid band is
-        drawn only where coverage is thick and the thin under-sampled tail
-        becomes a dashed extrapolation.  This replaces the previous naive
-        ``nanmean ± nanstd`` over the full union grid, which drew a
-        confident mean line and ribbon into the high-strain tail covered by
-        only one or two tests.
-
-        The observed data carries the ±1σ band (its experimental scatter);
-        the NN and JC medians are drawn as plain lines.  Settings are fixed
-        module defaults — the page auto-renders on entry, so no dialog.
-
-        Heavy compared to the four trajectory tabs (one torch forward per
-        test) but still O(milliseconds) on typical 10-20-test cohorts.
-        Errors fall back to a warning log + empty canvas so a missing torch
-        dep doesn't break the page.
+        One windowed ``(strain, stress)`` frame per test for each series:
+        observed data, the NN forward, and the JC-layer forward (one torch
+        forward per test on the network's device, capped at the elastic
+        line before yield).  Tests with fewer than 10 windowed points are
+        skipped.  Returns ``(obs_runs, nn_runs, jc_runs)`` — all empty when
+        the active run, dataset, or torch is unavailable.
         """
-        plot = self._plots.get("aggregate_ss")
-        if plot is None:
-            return
-        plot.clear()
-
         network, jc_layer, _ = self._resolve_active_run()
         if network is None or jc_layer is None:
-            plot.refresh()
-            return
+            return [], [], []
         if not self.state.dataset or not self.state.dataset.tests:
-            plot.refresh()
-            return
-
+            return [], [], []
         try:
             import numpy as np
             import pandas as pd
             import torch
         except ImportError as e:
             logger.warning("Aggregate σ-ε needs torch: %s", e)
+            return [], [], []
+
+        obs_runs: list = []
+        nn_runs: list = []
+        jc_runs: list = []
+        try:
+            device_t = next(network.parameters()).device
+        except StopIteration:
+            device_t = torch.device("cpu")
+        E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
+
+        network.eval()
+        jc_layer.eval()
+        for test in self.state.dataset.tests:
+            mask = test.w_point > 0
+            if mask.sum() < 10:
+                continue
+            eps = test.strain[mask]
+            eps_t = torch.tensor(eps,                     dtype=torch.float32, device=device_t)
+            edot_t = torch.tensor(test.strain_rate[mask], dtype=torch.float32, device=device_t)
+            Ts_t = torch.tensor(test.T_star[mask],        dtype=torch.float32, device=device_t)
+            with torch.no_grad():
+                s_nn = network(eps_t, edot_t, Ts_t).cpu().numpy()
+                s_jc = jc_layer(eps_t, edot_t, Ts_t).cpu().numpy()
+            if E_mpa is not None:
+                elastic = E_mpa * np.maximum(eps, 0.0)
+                s_nn = np.minimum(elastic, s_nn)
+                s_jc = np.minimum(elastic, s_jc)
+            obs_runs.append(pd.DataFrame({"strain": eps, "stress": test.stress[mask]}))
+            nn_runs.append(pd.DataFrame({"strain": eps, "stress": s_nn}))
+            jc_runs.append(pd.DataFrame({"strain": eps, "stress": s_jc}))
+        return obs_runs, nn_runs, jc_runs
+
+    def _plot_aggregate_stress_strain(self) -> None:
+        """Aggregate σ(ε) — observed median ±1σ band + NN / JC median lines.
+
+        Delegates the reduction + band rendering to the shared
+        :func:`render_aggregate` helper under the page's
+        :attr:`_agg_config` (seeded from the data on first render, then
+        edited via the Aggregate… dialog — the same dialog the Visualize
+        tab and JC Fit Summary page use).  The observed data carries the
+        band; the NN and JC medians are plain lines.
+
+        Heavy compared to the four trajectory tabs (one torch forward per
+        test) but still O(milliseconds) on typical cohorts.  A missing
+        torch dep or run falls back to an empty canvas.
+        """
+        plot = self._plots.get("aggregate_ss")
+        if plot is None:
+            return
+        obs_runs, nn_runs, jc_runs = self._build_aggregate_series()
+        if not obs_runs:
+            plot.clear()
             plot.refresh()
             return
+        if self._agg_config is None:
+            self._agg_config = seed_config(obs_runs)
+        n = len(obs_runs)
+        series = [
+            AggregateSeries(f"Data (median, n={n})", "black", obs_runs, show_band=True),
+            AggregateSeries("NN (median)", "blue", nn_runs, show_band=False),
+            AggregateSeries("JC (median)", "red", jc_runs, show_band=False),
+        ]
+        render_aggregate(
+            plot, series, self._agg_config,
+            title=f"Aggregate Stress-Strain ({n} tests, median ±1σ)",
+            xlabel="Strain",
+        )
 
-        try:
-            tests = self.state.dataset.tests
-            # One windowed (strain, stress) frame per test per series; the
-            # reducer interpolates onto the shared grid and handles ragged
-            # coverage internally.
-            obs_runs: list[pd.DataFrame] = []
-            nn_runs: list[pd.DataFrame] = []
-            jc_runs: list[pd.DataFrame] = []
-            eps_lo: list[float] = []
-            eps_hi: list[float] = []
-            # Match the network's device — training may have left it on
-            # CUDA and feeding CPU tensors raises a runtime error.
-            try:
-                device_t = next(network.parameters()).device
-            except StopIteration:
-                device_t = torch.device("cpu")
-            E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
-
-            network.eval()
-            jc_layer.eval()
-            for test in tests:
-                mask = test.w_point > 0
-                if mask.sum() < 10:
-                    continue
-                eps = test.strain[mask]
-
-                eps_t = torch.tensor(eps,                      dtype=torch.float32, device=device_t)
-                edot_t = torch.tensor(test.strain_rate[mask],  dtype=torch.float32, device=device_t)
-                Ts_t = torch.tensor(test.T_star[mask],         dtype=torch.float32, device=device_t)
-                with torch.no_grad():
-                    s_nn = network(eps_t, edot_t, Ts_t).cpu().numpy()
-                    s_jc = jc_layer(eps_t, edot_t, Ts_t).cpu().numpy()
-                if E_mpa is not None:
-                    elastic = E_mpa * np.maximum(eps, 0.0)
-                    s_nn = np.minimum(elastic, s_nn)
-                    s_jc = np.minimum(elastic, s_jc)
-
-                obs_runs.append(pd.DataFrame({"strain": eps, "stress": test.stress[mask]}))
-                nn_runs.append(pd.DataFrame({"strain": eps, "stress": s_nn}))
-                jc_runs.append(pd.DataFrame({"strain": eps, "stress": s_jc}))
-                eps_lo.append(float(eps.min()))
-                eps_hi.append(float(eps.max()))
-
-            if not obs_runs:
-                plot.refresh()
-                return
-
-            grid = np.linspace(min(eps_lo), max(eps_hi), _AGG_GRID_POINTS)
-            n = len(obs_runs)
-            min_runs = _AGG_GATE_FRACTION * n
-
-            def _agg(runs: list[pd.DataFrame]):
-                res = aggregate_by_interp(
-                    runs, grid, x_col="strain", y_col="stress",
-                    statistic=_AGG_STATISTIC, smoothing=_AGG_SMOOTHING,
-                    trim=_AGG_TRIM,
-                )
-                return res, gating_mask(res, min_runs)
-
-            res_obs, mask_obs = _agg(obs_runs)
-            res_nn, mask_nn = _agg(nn_runs)
-            res_jc, mask_jc = _agg(jc_runs)
-
-            # Data carries the ±1σ band; NN / JC are median lines only.
-            plot_aggregate_band(
-                plot, res_obs, mask_obs, color="black",
-                label=f"Data (median, n={n})", show_band=True,
+    def _on_aggregate_settings(self) -> None:
+        """Open the shared aggregate settings dialog and re-render on accept."""
+        obs_runs, _nn, _jc = self._build_aggregate_series()
+        if not obs_runs:
+            self.set_status("No data to aggregate.")
+            return
+        seed = self._agg_config or seed_config(obs_runs)
+        dialog = AggregateSettingsDialog(seed, parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._agg_config = dialog.config()
+        self._plot_aggregate_stress_strain()
+        if self._viz_tabs is not None:
+            self._viz_tabs.setCurrentWidget(
+                self._plots["aggregate_ss"].parent()
             )
-            plot_aggregate_band(
-                plot, res_nn, mask_nn, color="blue",
-                label="NN (median)", show_band=False,
-            )
-            plot_aggregate_band(
-                plot, res_jc, mask_jc, color="red",
-                label="JC (median)", show_band=False,
-            )
-            plot.set_xlabel("Strain")
-            plot.set_ylabel("Stress (MPa)")
-            plot.set_title(f"Aggregate Stress-Strain ({n} tests, median ±1σ)")
-            plot.enable_legend()
-            plot.enable_grid()
-            plot.refresh()
-        except Exception as e:
-            logger.warning("Failed to plot aggregate stress-strain: %s", e)
 
     def _plot_parameter_uncertainty(self) -> None:
         """Horizontal bars of σ(δ) per JC parameter with ±2·SE error bars.

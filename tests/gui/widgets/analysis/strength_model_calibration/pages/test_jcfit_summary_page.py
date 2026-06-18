@@ -206,6 +206,78 @@ class TestAggregateStressStrain:
         assert "aggregate_ss" in page._plots
 
 
+class TestAggregateSettingsDialog:
+    """The Aggregate… button → settings dialog → re-render wiring."""
+
+    @staticmethod
+    def _seed_page(page, fresh_state):
+        fresh_state.training_result = _fake_fit()
+        fresh_state.dataset = TestAggregateStressStrain._dataset()
+        page.initializePage()  # first render seeds _agg_config
+        return page
+
+    def test_button_exists_and_config_seeded(self, page, fresh_state):
+        self._seed_page(page, fresh_state)
+        assert page._agg_settings_btn is not None
+        from dynamat.gui.widgets.visualization.aggregate_dialog import AggregateConfig
+        assert isinstance(page._agg_config, AggregateConfig)
+
+    def test_accepting_dialog_updates_config_and_rerenders(
+        self, page, fresh_state, monkeypatch,
+    ):
+        self._seed_page(page, fresh_state)
+        ax = page._plots["aggregate_ss"].get_axes()
+        assert len(ax.collections) >= 1  # band present before
+
+        import dataclasses
+        from PyQt6.QtWidgets import QDialog
+        import dynamat.gui.widgets.analysis.strength_model_calibration.pages.jcfit_summary_page as mod
+
+        class _FakeDialog:
+            # Mirrors the real dialog: never mutates its seed, returns a
+            # fresh edited config from .config() (only read on accept).
+            def __init__(self, cfg, parent=None):
+                self._edited = dataclasses.replace(cfg, show_band=False, statistic="mean")
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def config(self):
+                return self._edited
+
+        monkeypatch.setattr(mod, "AggregateSettingsDialog", _FakeDialog)
+        page._on_aggregate_settings()
+
+        assert page._agg_config.show_band is False
+        assert page._agg_config.statistic == "mean"
+        ax = page._plots["aggregate_ss"].get_axes()
+        assert len(ax.collections) == 0  # band gone after re-render
+
+    def test_rejecting_dialog_leaves_config_unchanged(
+        self, page, fresh_state, monkeypatch,
+    ):
+        self._seed_page(page, fresh_state)
+        before = page._agg_config.statistic
+
+        from PyQt6.QtWidgets import QDialog
+        import dynamat.gui.widgets.analysis.strength_model_calibration.pages.jcfit_summary_page as mod
+
+        class _RejectDialog:
+            def __init__(self, cfg, parent=None):
+                import dataclasses
+                self._edited = dataclasses.replace(cfg, statistic="mean")
+
+            def exec(self):
+                return QDialog.DialogCode.Rejected
+
+            def config(self):
+                return self._edited  # never read on reject
+
+        monkeypatch.setattr(mod, "AggregateSettingsDialog", _RejectDialog)
+        page._on_aggregate_settings()
+        assert page._agg_config.statistic == before  # unchanged on cancel
+
+
 class TestViewTargetPage:
     """The shared launcher/auto-load routing helper."""
 
