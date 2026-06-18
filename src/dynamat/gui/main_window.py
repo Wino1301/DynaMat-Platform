@@ -50,7 +50,7 @@ from PyQt6.QtWidgets import (
 from ..config import Config
 from ..ontology import OntologyManager
 from ..ontology.core.namespace_manager import NamespaceManager
-from ..sync import SyncManager
+from ..sync import SyncManager, SyncReport
 from .sync_ui import SyncStatusIndicator, start_background_sync
 from .widgets.analysis.shpb import SHPBAnalysisWizard
 from .widgets.forms.individual_manager import IndividualManagerWidget
@@ -69,6 +69,16 @@ _USER_CLASS_URI = f"{_DYN_NS}User"
 # default so startup and shutdown never wedge).  Real failures (no route,
 # refused) return in seconds; this ceiling only bites a black-hole TCP.
 _SYNC_NETWORK_TIMEOUT = 90
+
+# The exit push runs *synchronously* on the UI thread (closeEvent), so its
+# ceiling is the worst-case freeze the user feels when closing right after
+# a save/calibration run left local commits to publish.  Kept well below
+# the launch timeout: the commit is local and always completes, and any
+# push the short window cannot finish against a slow/flaky hub is retried
+# by the next launch's ahead-check (see _on_launch_synced).  A responsive
+# hub finishes an incremental push in a few seconds; this only caps the
+# pathological slow-handshake case.
+_SYNC_EXIT_NETWORK_TIMEOUT = 20
 
 
 class MainWindow(QMainWindow):
@@ -815,8 +825,35 @@ class MainWindow(QMainWindow):
         # ignored multi-GB processed/ tree is not re-scanned on every
         # dirty check.  Idempotent; cheap when already configured.
         self.sync_manager.configure_fast_status()
+        # Warm the daemon off-thread now (see _warm_fast_status) so the
+        # first cold `git status` is paid here, in the background, and
+        # never on the synchronous exit path.
+        start_background_sync(self, self._warm_fast_status, self._on_warm_done)
         self.sync_indicator.set_checking()
         start_background_sync(self, self.sync_manager.pull, self._on_launch_synced)
+
+    def _warm_fast_status(self) -> SyncReport:
+        """
+        Touch ``git status`` once, off the UI thread, to warm git's
+        fsmonitor daemon + untracked cache for the syncable tree.
+
+        The first status after the daemon is cold enumerates the ignored
+        multi-GB ``processed/`` tree and takes ~11 s (warm: ~70 ms).  An
+        online launch pull warms it as a side effect, but an offline/slow
+        pull fails before its merge phase runs, leaving the cache cold —
+        so the cost would otherwise land on the *synchronous*
+        :meth:`_sync_on_exit` (via :meth:`SyncManager.is_dirty`) when the
+        user closes right after a calibration run.  Paying it here keeps
+        the close fast.  The returned report is a throwaway; only the side
+        effect on the daemon matters.
+        """
+        dirty = bool(self.sync_manager and self.sync_manager.is_dirty())
+        return SyncReport(
+            action="warm", ok=True, message=("dirty" if dirty else "clean")
+        )
+
+    def _on_warm_done(self, report) -> None:
+        """No-op sink for the launch fsmonitor warm; never touches the UI."""
 
     def _on_launch_synced(self, report) -> None:
         """
@@ -1000,7 +1037,19 @@ class MainWindow(QMainWindow):
         self._exit_synced = True
         self.sync_indicator.set_syncing()
         self.sync_indicator.repaint()  # synchronous paint; no event re-entrancy
-        report = self.sync_manager.sync_out("Save data changes")
+        # Bound the close-time freeze: a slow/flaky hub blocks the UI for at
+        # most the exit timeout, not the full launch ceiling.  The commit is
+        # local and always completes; an unfinished push is republished by
+        # the next launch's ahead-check.  Guarded with getattr so a test
+        # double without ``network_timeout`` is unaffected.
+        prev_timeout = getattr(self.sync_manager, "network_timeout", None)
+        if prev_timeout is not None:
+            self.sync_manager.network_timeout = _SYNC_EXIT_NETWORK_TIMEOUT
+        try:
+            report = self.sync_manager.sync_out("Save data changes")
+        finally:
+            if prev_timeout is not None:
+                self.sync_manager.network_timeout = prev_timeout
         self.sync_indicator.set_report(report)
         if not report.ok:
             logger.warning("Exit sync did not complete: %s", report.message)

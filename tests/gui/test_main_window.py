@@ -463,17 +463,21 @@ class _FakeSyncManager:
     """Stand-in for SyncManager that records calls and returns canned data."""
 
     def __init__(self, *, report: SyncReport, status: SyncStatus, dirty: bool = True,
-                 repo_dir="/repo"):
+                 repo_dir="/repo", network_timeout: int = 90):
         self._report = report
         self._status = status
         self._dirty = dirty
         self.repo_dir = repo_dir
+        self.network_timeout = network_timeout
         self.pull_called = False
         self.push_called = False
         self.reconcile_called = False
         self.sync_out_called = False
         self.sync_out_message: str | None = None
         self.sync_out_paths = None
+        # network_timeout observed at the moment sync_out ran — lets a test
+        # assert the close path bounds the wait without touching real git.
+        self.sync_out_timeout: int | None = None
 
     def status(self) -> SyncStatus:
         return self._status
@@ -500,6 +504,7 @@ class _FakeSyncManager:
         self.sync_out_called = True
         self.sync_out_message = message
         self.sync_out_paths = paths
+        self.sync_out_timeout = self.network_timeout
         return self._report
 
 
@@ -562,6 +567,33 @@ class TestSyncWiring:
         assert fake.sync_out_called is True
         assert fake.sync_out_message == "Save data changes"
         assert evt.accepted is True
+
+    def test_exit_push_uses_bounded_timeout_then_restores(
+        self, qtbot, patch_activity_widgets, ontology_manager
+    ):
+        # The exit push runs synchronously on the UI thread, so it must use
+        # the short exit ceiling (not the 90s launch one) to cap the freeze
+        # the user feels closing right after a save/calibration run.  The
+        # original timeout is restored afterwards.
+        from dynamat.gui.main_window import _SYNC_EXIT_NETWORK_TIMEOUT
+
+        report = SyncReport(action="sync_out", ok=True, message="Synced to hub.",
+                            committed=True, pushed=True)
+        fake = _FakeSyncManager(report=report, status=_READY, dirty=True,
+                                network_timeout=90)
+        w = MainWindow(ontology_manager, sync_manager=fake)
+        qtbot.addWidget(w)
+
+        class _SpyEvent:
+            def __init__(self):
+                self.accepted = False
+
+            def accept(self):
+                self.accepted = True
+
+        w.closeEvent(_SpyEvent())
+        assert fake.sync_out_timeout == _SYNC_EXIT_NETWORK_TIMEOUT
+        assert fake.network_timeout == 90  # restored
 
     def test_exit_skips_when_clean(
         self, qtbot, patch_activity_widgets, ontology_manager
