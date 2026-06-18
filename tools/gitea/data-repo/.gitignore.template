@@ -46,6 +46,14 @@ lsruncommand.bat
 # LS-DYNA post-processor session / log junk.
 lspost.*
 
+# Calibration per-test residual CSVs -- opt-in diagnostic (Export page
+# checkbox), regenerable by re-evaluating the fitted/trained model on
+# raw/ + the test TTL. Used occasionally; kept local so they don't bloat
+# the hub. The activity TTL references the per_test_metrics / material_
+# summary CSVs but NOT residuals/, so ignoring these breaks no
+# dyn:hasAnalysisFile link. Matches single-seed + ensemble per-seed.
+calibration/**/assessment/residuals/
+
 # OS / tooling noise.
 .DS_Store
 Thumbs.db
