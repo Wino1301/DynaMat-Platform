@@ -808,15 +808,34 @@ class TestScopeResultToSubjects:
         scoped = rdf_core._scope_result_to_subjects(result, set())
         assert len(scoped.violations) == 1
 
-    def test_keeps_bnode_focus_node(self):
-        """BNode focus nodes (QV blank nodes etc.) survive scoping
-        because they always originate from the data graph; pyshacl
-        emits them as bare identifiers, not URIs."""
+    def test_keeps_owned_bnode_focus_node(self):
+        """A BNode the caller owns (its own QuantityValue / DQV / bounds
+        payload — a subject of the data graph) survives scoping."""
+        owned_bnode = "Nf3a8a8b9c0d14e22"
         result = self._make_result(
-            violations=[self._make_issue("Nf3a8a8b9c0d14e22")]
+            violations=[self._make_issue(owned_bnode)]
+        )
+        scoped = rdf_core._scope_result_to_subjects(result, {owned_bnode})
+        assert len(scoped.violations) == 1
+
+    def test_drops_inlined_foreign_bnode_focus_node(self):
+        """Regression: a referenced individual's child QuantityValue BNode,
+        inlined empty by ``build_validation_graph`` (one level, no BNode
+        recursion), is NOT a data-graph subject and must be dropped.
+
+        This is the SimRun-bundle save bug: ``prov:used`` pulls the source
+        SHPB test into the validation graph, its measurement QV BNodes land
+        childless, and ``QuantityValueShape`` flags them for missing
+        numericValue / unit / hasQuantityKind.  Before the fix these BNode
+        focus nodes were waved through unconditionally and blocked the save.
+        """
+        foreign_bnode = "Nf3a8a8b9c0d14e22"
+        result = self._make_result(
+            violations=[self._make_issue(foreign_bnode)]
         )
         scoped = rdf_core._scope_result_to_subjects(result, set())
-        assert len(scoped.violations) == 1
+        assert scoped.violations == []
+        assert scoped.conforms is True
 
     def test_mixed_buckets_filtered_independently(self):
         owned = "https://dynamat.utep.edu/ontology#DYNML_X_0001"

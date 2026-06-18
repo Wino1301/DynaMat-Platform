@@ -1212,22 +1212,28 @@ def validate_graph(
 def _scope_result_to_subjects(result, scope_subjects: set[str]):
     """Drop issues whose focus node is not a subject the caller owns.
 
-    A URI focus node is kept only when it appears in *scope_subjects*
-    (i.e., it was a subject of the original pre-augmentation data
-    graph).  Shape-level issues (``focus_node is None``) and BNode
-    focus nodes pass unconditionally — BNodes always originate from
-    the data graph since :func:`build_validation_graph` only inlines
-    URI-keyed triples.
+    A focus node — URI **or** BNode — is kept only when it appears in
+    *scope_subjects* (i.e., it was a subject of the original
+    pre-augmentation data graph).  Shape-level issues
+    (``focus_node is None``) pass unconditionally.
+
+    BNodes are scoped, not waved through: :func:`build_validation_graph`
+    inlines a referenced individual's *direct* triples one level deep
+    without recursing into its BNode objects, so a referenced
+    individual's child ``qudt:QuantityValue`` / bounds BNodes land in the
+    validation graph as empty, childless nodes and trip
+    ``QuantityValueShape``'s ``sh:minCount`` constraints.  Those inlined
+    BNodes are not subjects of the data graph, so the membership test
+    drops them; the writer's own intra-instance BNodes (its
+    QuantityValue / DQV / bounds payloads) *are* data-graph subjects (and
+    pyshacl preserves their identifiers), so real violations on them
+    survive.
     """
     from ..core import ValidationResult  # lazy: cycle break
 
     def keep(issue) -> bool:
         fn = issue.focus_node
         if fn is None:
-            return True
-        # Catalog individuals are always full URIs; BNodes serialise
-        # as bare identifiers (``Nabc...``) without an ``http`` scheme.
-        if not (fn.startswith("http://") or fn.startswith("https://")):
             return True
         return fn in scope_subjects
 
