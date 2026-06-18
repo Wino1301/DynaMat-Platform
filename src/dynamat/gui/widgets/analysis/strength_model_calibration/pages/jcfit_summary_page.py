@@ -11,6 +11,9 @@ what a least-squares fit *does* produce:
 
 - the five fitted Johnson-Cook parameters with their Jacobian-based
   standard errors,
+- the aggregate stress-strain response — the observed cohort median
+  ±1σ band overlaid with the fitted JC surface, the headline "does the
+  single JC vector track the whole dataset?" view,
 - where each fitted value sits inside its loader-resolved bounds
   corridor (bound-pinning is the recurring JC failure mode the
   cross-check exists to catch),
@@ -56,6 +59,9 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from dynamat.analysis import aggregate_by_interp, gating_mask
+from dynamat.gui.widgets.plotting import plot_aggregate_band
+
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
 
@@ -65,6 +71,16 @@ logger = logging.getLogger(__name__)
 _JC_PARAMS: tuple[tuple[str, str], ...] = (
     ("A", "MPa"), ("B", "MPa"), ("n", "—"), ("C", "—"), ("m", "—"),
 )
+
+# Aggregate σ-ε reducer settings — identical to the PINN evaluation
+# page's Aggregate Stress-Strain tab so the two methods' aggregate
+# views are directly comparable (trimmed median + coverage-gated ±1σ
+# band, no dialog; the page auto-renders on entry).
+_AGG_STATISTIC = "median"
+_AGG_TRIM = 0.10
+_AGG_SMOOTHING = 10.0
+_AGG_GATE_FRACTION = 0.6
+_AGG_GRID_POINTS = 1000
 
 # A fitted value within this fraction of either corridor wall is
 # flagged — bound-pinning means the data wanted to pull the parameter
@@ -140,6 +156,9 @@ class JCFitSummaryPage(BaseWizardPage):
         rp.setContentsMargins(0, 0, 0, 0)
 
         self._viz_tabs = QTabWidget()
+        self._plots["aggregate_ss"] = self._create_plot(
+            tab_widget=self._viz_tabs, tab_name="Aggregate σ-ε",
+        )
         self._plots["bound_position"] = self._create_plot(
             tab_widget=self._viz_tabs, tab_name="Bound Position",
         )
@@ -212,6 +231,7 @@ class JCFitSummaryPage(BaseWizardPage):
             return
         self._populate_param_table(fit)
         self._populate_convergence(fit)
+        self._plot_aggregate_stress_strain(fit)
         self._plot_bound_position(fit)
         self._plot_correlation()
 
@@ -320,6 +340,104 @@ class JCFitSummaryPage(BaseWizardPage):
     # ------------------------------------------------------------------
     # Plots
     # ------------------------------------------------------------------
+
+    def _plot_aggregate_stress_strain(self, fit) -> None:
+        """Aggregate σ(ε) across the cohort: observed median ±1σ vs the JC fit.
+
+        Reduces every test's observed and JC-predicted stress onto a
+        common strain grid via
+        :func:`dynamat.analysis.aggregate.aggregate_by_interp` — the same
+        robust reducer the Visualize tab and the PINN evaluation page use:
+        a trimmed per-grid-point median plus a coverage-gated ±1σ band
+        (solid where coverage is thick, dashed in the under-sampled tail).
+        The observed data carries the band (its experimental scatter); the
+        JC curve is the aggregate of the single fitted ``(A, B, n, C, m)``
+        surface evaluated at each test's ``(ε, ε̇, T*)``.
+
+        Pure NumPy — no torch — so it renders on a loaded run as well as a
+        fresh fit, using whatever tests are present in the dataset.  Tests
+        with fewer than 10 windowed points are skipped (too sparse to
+        contribute a curve).
+        """
+        plot = self._plots.get("aggregate_ss")
+        if plot is None:
+            return
+        plot.clear()
+
+        params = getattr(fit, "params", None)
+        dataset = self.state.dataset
+        if not params or dataset is None or not getattr(dataset, "tests", None):
+            plot.refresh()
+            return
+
+        import numpy as np
+        import pandas as pd
+        from dynamat.models.JC_fit.core.jc_model import PARAM_NAMES, jc_stress
+
+        try:
+            params_arr = np.array([params[p] for p in PARAM_NAMES], dtype=float)
+            edot_ref = getattr(dataset, "edot_ref", 1.0)
+            # Cap the JC prediction at the elastic line (σ = E·ε) for the
+            # low-strain loading region, matching the PINN aggregate view —
+            # the flow-stress form overshoots before yield.
+            E_mpa = getattr(dataset, "elastic_modulus", None)
+
+            obs_runs: list[pd.DataFrame] = []
+            jc_runs: list[pd.DataFrame] = []
+            eps_lo: list[float] = []
+            eps_hi: list[float] = []
+            for test in dataset.tests:
+                mask = np.asarray(test.w_point) > 0
+                if mask.sum() < 10:
+                    continue
+                eps = np.asarray(test.strain)[mask]
+                s_jc = jc_stress(
+                    params_arr, eps, np.asarray(test.strain_rate)[mask],
+                    np.asarray(test.T_star)[mask], edot_ref,
+                )
+                if E_mpa is not None:
+                    s_jc = np.minimum(E_mpa * np.maximum(eps, 0.0), s_jc)
+                obs_runs.append(pd.DataFrame({"strain": eps, "stress": np.asarray(test.stress)[mask]}))
+                jc_runs.append(pd.DataFrame({"strain": eps, "stress": s_jc}))
+                eps_lo.append(float(eps.min()))
+                eps_hi.append(float(eps.max()))
+
+            if not obs_runs:
+                plot.refresh()
+                return
+
+            grid = np.linspace(min(eps_lo), max(eps_hi), _AGG_GRID_POINTS)
+            n = len(obs_runs)
+            min_runs = _AGG_GATE_FRACTION * n
+
+            def _agg(runs: list[pd.DataFrame]):
+                res = aggregate_by_interp(
+                    runs, grid, x_col="strain", y_col="stress",
+                    statistic=_AGG_STATISTIC, smoothing=_AGG_SMOOTHING,
+                    trim=_AGG_TRIM,
+                )
+                return res, gating_mask(res, min_runs)
+
+            res_obs, mask_obs = _agg(obs_runs)
+            res_jc, mask_jc = _agg(jc_runs)
+
+            plot_aggregate_band(
+                plot, res_obs, mask_obs, color="black",
+                label=f"Data (median, n={n})", show_band=True,
+            )
+            plot_aggregate_band(
+                plot, res_jc, mask_jc, color="red",
+                label="JC fit (median)", show_band=False,
+            )
+            plot.set_xlabel("True Strain")
+            plot.set_ylabel("Stress (MPa)")
+            plot.set_title(f"Aggregate Stress-Strain ({n} tests, median ±1σ)")
+            plot.enable_legend()
+            plot.enable_grid()
+            plot.refresh()
+        except Exception as e:
+            logger.warning("Failed to plot aggregate σ-ε: %s", e)
+            plot.refresh()
 
     def _plot_bound_position(self, fit) -> None:
         """Horizontal bars showing each fitted value's position in its corridor.

@@ -171,6 +171,41 @@ class TestPopulateConvergence:
         assert page._conv_labels["residual_variance"].text() == "9"
 
 
+class TestAggregateStressStrain:
+    """The aggregate σ-ε tab — observed median ±1σ band vs the JC fit."""
+
+    @staticmethod
+    def _dataset(n_tests=3, n_pts=60):
+        tests = []
+        for i in range(n_tests):
+            tests.append(SimpleNamespace(
+                strain=np.linspace(0.0, 0.2, n_pts),
+                stress=np.linspace(100.0, 600.0, n_pts),
+                strain_rate=np.full(n_pts, 1000.0 * (i + 1)),
+                T_star=np.zeros(n_pts),
+                w_point=np.ones(n_pts),
+            ))
+        return SimpleNamespace(
+            tests=tests, edot_ref=2000.0, elastic_modulus=190000.0,
+            jc_bounds=_bounds(),
+        )
+
+    def test_renders_band_and_jc_line(self, page, fresh_state):
+        fresh_state.training_result = _fake_fit()
+        fresh_state.dataset = self._dataset()
+        page.initializePage()  # builds UI + runs _on_page_ready
+        ax = page._plots["aggregate_ss"].get_axes()
+        # Observed median + JC median (+ dashed tails) = >=2 lines, +1 band.
+        assert len(ax.lines) >= 2
+        assert len(ax.collections) >= 1
+
+    def test_no_dataset_is_graceful(self, page, fresh_state):
+        fresh_state.training_result = _fake_fit()
+        fresh_state.dataset = None
+        page.initializePage()  # must not raise
+        assert "aggregate_ss" in page._plots
+
+
 class TestViewTargetPage:
     """The shared launcher/auto-load routing helper."""
 
