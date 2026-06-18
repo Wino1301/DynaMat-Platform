@@ -397,6 +397,22 @@ class TestPlannedArtefacts:
         assert "Trainer tree" in names
         assert "MAT_224 (Page 10 cache)" in names
 
+    def test_simplified_fit_omits_pinn_artefacts(self, page, fresh_state, monkeypatch):
+        # SimplifiedFit (scipy fit) has no checkpoint / logs / surfaces /
+        # MAT_224 — the preview must not list them.
+        from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
+            METHOD_SIMPLIFIED_FIT,
+        )
+        monkeypatch.setattr(
+            page, "_resolve_destination", lambda: Path("JCFIT_SS316_001"),
+        )
+        fresh_state.method_uri = METHOD_SIMPLIFIED_FIT
+        names = [g[0] for g in page._planned_artefacts()]
+        assert "Calibration TTL" in names
+        assert "Fit outputs" in names
+        assert "Trainer tree" not in names
+        assert "MAT_224 (Page 10 cache)" not in names
+
     def test_ensemble_groups(self, page, fresh_state, monkeypatch):
         monkeypatch.setattr(
             page, "_resolve_destination",

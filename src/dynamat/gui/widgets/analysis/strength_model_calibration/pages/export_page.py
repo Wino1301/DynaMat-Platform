@@ -91,6 +91,7 @@ from ....base.base_wizard_page import BaseWizardPage
 from .....sync_ui import push_saved_paths
 from ...shared.input_contract import InputContract, get_cached_contract
 from .....core import ValidationSeverity
+from ..constants import METHOD_SIMPLIFIED_FIT
 
 logger = logging.getLogger(__name__)
 
@@ -439,9 +440,11 @@ class ExportPage(BaseWizardPage):
 
         self._export_btn = QPushButton("Export")
         self._export_btn.setToolTip(
-            "Write TTL + JSON, copy the trainer tree, emit MAT_224 "
-            "CSVs (when Page 10 predictions are cached), and run "
-            "SHACL validation on every emitted graph."
+            "Write the calibration TTL + JSON, copy the run's output "
+            "tree to the destination, and run SHACL validation on every "
+            "emitted graph.  PINN runs additionally copy the checkpoint "
+            "tree and emit MAT_224 CSVs when Page 10 predictions are "
+            "cached; SimplifiedFit runs write only the assessment CSVs."
         )
         self._export_btn.clicked.connect(self._on_export)
         lp.addWidget(self._export_btn)
@@ -761,22 +764,35 @@ class ExportPage(BaseWizardPage):
                 f"{prefix}training_card.json",
             ]))
 
-        groups.append(("Trainer tree", [
-            f"{prefix}checkpoint_final.pt  (+ best_data / best_phys / phase snapshots)",
-            "logs/   (epoch_metrics.csv + diagnostics)",
-            "surfaces/   (NN / JC trajectory CSVs)",
-            "assessment/   (per_test_metrics.csv + material_summary.csv)",
-        ]))
-
-        if self.state.forward_predictions:
-            mat224 = [f"mat224/load_curve_{r}s.csv"
-                      for r in sorted(self.state.forward_predictions.keys())]
-            mat224.append("mat224/mat224_table1.csv")
-            groups.append(("MAT_224 (Page 10 cache)", mat224))
-        else:
-            groups.append(("MAT_224 (Page 10 cache)", [
-                "(no cached predictions — Compute on Page 10 to include)",
+        # Output tree is method-specific.  SimplifiedFit (scipy
+        # least-squares) has no checkpoint, training logs, NN surfaces,
+        # or MAT_224 tables — it writes only the per-test assessment
+        # CSVs.  Listing the PINN artefacts for a scipy fit was
+        # misleading (the dynamic AnalysisFile scan never emits them,
+        # but the preview implied they would be written).
+        if self.state.method_uri == METHOD_SIMPLIFIED_FIT:
+            groups.append(("Fit outputs", [
+                "assessment/   (per_test_metrics.csv + material_summary.csv)",
             ]))
+        else:
+            groups.append(("Trainer tree", [
+                f"{prefix}checkpoint_final.pt  (+ best_data / best_phys / phase snapshots)",
+                "logs/   (epoch_metrics.csv + diagnostics)",
+                "surfaces/   (NN / JC trajectory CSVs)",
+                "assessment/   (per_test_metrics.csv + material_summary.csv)",
+            ]))
+
+            # MAT_224 tabulated output comes from the NN forward solver
+            # (PINN Page 10) — not applicable to the closed-form fit.
+            if self.state.forward_predictions:
+                mat224 = [f"mat224/load_curve_{r}s.csv"
+                          for r in sorted(self.state.forward_predictions.keys())]
+                mat224.append("mat224/mat224_table1.csv")
+                groups.append(("MAT_224 (Page 10 cache)", mat224))
+            else:
+                groups.append(("MAT_224 (Page 10 cache)", [
+                    "(no cached predictions — Compute on Page 10 to include)",
+                ]))
 
         if self._save_residuals_checkbox and self._save_residuals_checkbox.isChecked():
             # Don't enumerate every per-test slug — the listing scales with
@@ -1110,12 +1126,18 @@ class ExportPage(BaseWizardPage):
                 self._export_btn.setEnabled(True)
             return
 
-        try:
-            mat224_count = self._write_mat224(exported)
-        except Exception as e:
-            logger.warning("MAT_224 write failed: %s", e)
-            self.show_warning("MAT_224 Write Failed", str(e))
-            mat224_count = 0
+        # MAT_224 tabulated output is a PINN-only artefact (NN forward
+        # solver, Page 10).  SimplifiedFit never caches forward
+        # predictions, so skip the write + the status counter entirely.
+        is_simplified = self.state.method_uri == METHOD_SIMPLIFIED_FIT
+        mat224_count = 0
+        if not is_simplified:
+            try:
+                mat224_count = self._write_mat224(exported)
+            except Exception as e:
+                logger.warning("MAT_224 write failed: %s", e)
+                self.show_warning("MAT_224 Write Failed", str(e))
+                mat224_count = 0
 
         # Opt-in residual CSV emission — runs only after validation
         # passes and the destination tree is in place, so the gating
@@ -1135,8 +1157,9 @@ class ExportPage(BaseWizardPage):
         residual_suffix = (
             f", residuals: {residual_count}" if residual_count else ""
         )
+        mat224_prefix = "" if is_simplified else f"MAT_224 rates: {mat224_count}, "
         self.set_status(
-            f"Exported to {exported} — MAT_224 rates: {mat224_count}, "
+            f"Exported to {exported} — {mat224_prefix}"
             f"SHACL: {verdict}{residual_suffix}"
         )
         if self._export_btn is not None:
