@@ -57,7 +57,11 @@ class SimDeckConfig:
         ``binary`` flag for the nodout / nodfor databases (3 = binary +
         ASCII).
     d3plot_npltc : int
-        ``*DATABASE_BINARY_D3PLOT`` ``npltc`` — number of d3plot states.
+        ``*DATABASE_BINARY_D3PLOT`` ``npltc`` — sets ``DT = endtim/npltc``,
+        so d3plot writes states at ``0, DT, …, endtim``. ``1`` keeps only
+        the initial and final states (the SHPB stress-strain reduction
+        reads ``binout``/``nodout``, not d3plot, so a coarse d3plot does
+        not affect results — it only shrinks the d3plot* scratch files).
     velocity_lcid : int
         Load-curve id of the incident-velocity ``*DEFINE_CURVE`` referenced
         by the prescribed-motion BC.
@@ -80,7 +84,7 @@ class SimDeckConfig:
     dt2msf: float = 0.95
     database_dt: float = 0.002
     database_binary: int = 3
-    d3plot_npltc: int = 10
+    d3plot_npltc: int = 1
     velocity_lcid: int = 1
     velocity_sf: float = -1.0
     ncpu: int = 4
