@@ -202,6 +202,13 @@ class GenerationResult:
     # provenance instead of minting it fresh. Both ``None`` on a new save.
     modified_by_uri: str | None = None
     preserved_created: dict[str, Any] | None = None
+    # Free-text user label for the FEA model.  Captured from the form's
+    # dyn:hasModelLabel field at save-time and stored on the Model node as
+    # rdfs:label (not dyn:hasModelLabel) by :func:`_promote_fea_bundle`, so
+    # it feeds the platform name-resolution chain + the exp-vs-sim plot
+    # legend.  ``None`` / empty → no label triple (legend falls back to the
+    # model local-name).  FEA flows only; unused on manufacturing runs.
+    model_label: str | None = None
 
 
 # ----------------------------------------------------------------------
@@ -660,6 +667,11 @@ def _promote_fea_bundle(
     if backlink is not None:
         pred, obj = backlink
         instance_form[pred] = obj
+    # User-facing label → rdfs:label on the Model node (stored predicate is
+    # rdfs:label, not the form-facing dyn:hasModelLabel, so it joins the
+    # standard name chain + the comparison-plot legend reads it directly).
+    if generation_result.model_label and str(generation_result.model_label).strip():
+        instance_form["rdfs:label"] = str(generation_result.model_label).strip()
     _inject_specimen_transform(instance_form, generation_result.specimen_transform)
 
     activity_extra = _activity_extra(

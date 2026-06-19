@@ -36,6 +36,23 @@ def _write_sim(specimen_dir, n, *, strain, stress, model_uri=None):
         )
 
 
+def _write_modelgen(specimen_dir, n, *, model_uri, label=None):
+    """Write a minimal ModelGen bundle so _sim_model_label can live-look-up
+    the model's rdfs:label.  *model_uri* is a prefixed ``dyn:`` form matching
+    the SimRun's prov:used object."""
+    folder = specimen_dir / f"DYNML-SS316-0001_ModelGen_{n:03d}"
+    folder.mkdir(parents=True, exist_ok=True)
+    lbl = f'    rdfs:label "{label}" ;\n' if label else ""
+    (folder / f"DYNML-SS316-0001_ModelGen_{n:03d}.ttl").write_text(
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        f"{model_uri} a dyn:ModelInstance ;\n"
+        f"{lbl}"
+        "    dyn:usedDesign dyn:SomeDesign .\n",
+        encoding="utf-8",
+    )
+
+
 @pytest.fixture
 def patched_dir(monkeypatch, tmp_path):
     from dynamat import config as config_mod
@@ -86,6 +103,35 @@ class TestLoadComparisonCurves:
         )
         c = CC.load_comparison_curves("DYNML-SS316-0001")
         assert c.sims[0].label == "BATCH_SS316_2025_02_Model_002"
+
+    def test_sim_label_uses_model_rdfs_label(self, patched_dir):
+        """User-set rdfs:label on the model wins over the URI local-name."""
+        sdir = patched_dir / "DYNML-SS316-0001"
+        sdir.mkdir()
+        _write_exp(sdir, strain=[0.0, 0.05], stress=[0.0, 900.0])
+        _write_sim(
+            sdir, 1, strain=[0.0, 0.05], stress=[0.0, 840.0],
+            model_uri="dyn:DYNML_SS316_0001_Model_001",
+        )
+        _write_modelgen(
+            sdir, 1, model_uri="dyn:DYNML_SS316_0001_Model_001",
+            label="Coarse mesh, 0.3 porosity",
+        )
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert c.sims[0].label == "Coarse mesh, 0.3 porosity"
+
+    def test_sim_label_falls_back_when_model_unlabelled(self, patched_dir):
+        """A ModelGen bundle with no rdfs:label falls back to the local-name."""
+        sdir = patched_dir / "DYNML-SS316-0001"
+        sdir.mkdir()
+        _write_exp(sdir, strain=[0.0, 0.05], stress=[0.0, 900.0])
+        _write_sim(
+            sdir, 1, strain=[0.0, 0.05], stress=[0.0, 840.0],
+            model_uri="dyn:DYNML_SS316_0001_Model_001",
+        )
+        _write_modelgen(sdir, 1, model_uri="dyn:DYNML_SS316_0001_Model_001")
+        c = CC.load_comparison_curves("DYNML-SS316-0001")
+        assert c.sims[0].label == "DYNML_SS316_0001_Model_001"
 
     def test_exp_only_when_no_sim(self, patched_dir):
         sdir = patched_dir / "DYNML-SS316-0001"

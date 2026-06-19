@@ -114,6 +114,31 @@ dyn:wasDerivedFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:comment "Specimen whose measured geometry (dyn:hasOriginalLength/Width/Height + dyn:hasShape) drove this instance's size + shape. Set by the FEA writer (from the specimen URI argument) on the per-specimen OVERRIDE path only — not rendered as a form field. Optional on dyn:ModelInstance: the default batch-scoped variant path derives geometry from the batch's nominal geometry and carries dyn:hasModelBatch instead. ModelInstanceShape's sh:or requires exactly one of {wasDerivedFromSpecimen, hasModelBatch}. Manufacturing subclasses forbid this property (maxCount 0)."@en .
 
 #################################################################
+#    Properties — ModelInstance: user-facing label
+#    Free-text display name the user gives an FEA model so plot
+#    legends + pickers show something meaningful instead of the URI
+#    local-name (e.g. "Coarse mesh, 0.3 bulk porosity").  Rendered as
+#    a text field by the form-builder via this dyn: property; the
+#    FEA writer stores the value as rdfs:label on the Model node so it
+#    feeds the platform-wide name-resolution chain
+#    (dyn:hasName -> ... -> rdfs:label -> local-name).  The
+#    comparison plot resolves the legend by reading rdfs:label off the
+#    model's ModelGen bundle (live lookup; reflects later renames).
+#    Optional — unset models fall back to the model local-name.
+#################################################################
+
+dyn:hasModelLabel rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:ModelInstance ;
+    rdfs:range xsd:string ;
+    rdfs:label "Model Label"@en ;
+    gui:hasDisplayName "Model Label" ;
+    gui:hasFormGroup "ModelIdentity" ;
+    gui:hasGroupOrder 0 ;
+    gui:hasDisplayOrder 1 ;
+    gui:isReadOnly false ;
+    rdfs:comment "User-facing display name for this FEA model instance. Form-facing only — the FEA writer persists the value as rdfs:label on the Model node (not as dyn:hasModelLabel) so it plugs into the standard name-resolution chain and the exp-vs-sim comparison plot can label each simulated curve with it. Optional; falls back to the model URI local-name when unset."@en .
+
+#################################################################
 #    Properties — shared per-realisation geometry (all subclasses)
 #################################################################
 

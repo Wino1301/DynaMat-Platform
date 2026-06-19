@@ -17,8 +17,9 @@ Curve sources
 - Simulation: **every** completed ``{id}_SimRun_NNN/processed/
   *_stress_strain.csv`` (a CSV exists only for a Completed run) columns
   ``true_strain`` (x) + ``true_stress`` (y). Each is labelled by the mesh
-  model it used (``prov:used`` in the SimRun bundle), so overlaying them
-  shows which model best matches the experiment.
+  model it used (``prov:used`` in the SimRun bundle) — the model's user-set
+  ``rdfs:label`` when present, else the model URI local-name — so overlaying
+  them shows which model best matches the experiment.
 
 Related Modules
 ---------------
@@ -52,8 +53,9 @@ class SimCurve:
     strain, stress : numpy.ndarray
         Simulated true strain / stress (MPa), NaN rows dropped.
     label : str
-        Legend label — the mesh model local-name (``prov:used`` in the
-        bundle), or the SimRun folder name when the model can't be resolved.
+        Legend label — the mesh model's user-set ``rdfs:label`` when
+        present, else the model local-name (``prov:used`` in the bundle),
+        else the SimRun folder name when the model can't be resolved.
     run_name : str
         The SimRun folder the curve came from.
     """
@@ -115,13 +117,42 @@ def _load_experiment(specimen_dir) -> tuple[np.ndarray, np.ndarray] | None:
     return (x, y) if len(x) else None
 
 
-def _sim_model_label(run_dir, fallback: str) -> str:
-    """Mesh-model label for a SimRun — its ``prov:used`` ``*_Model_*`` URI.
+def _model_label_from_bundle(specimen_dir, model_uri) -> str | None:
+    """Read a model's user label (``rdfs:label``) from its ModelGen bundle.
 
-    Parses the run's ``*_SimRun_*.ttl`` bundle and returns the local-name of
-    the ``prov:used`` object that names a mesh model (``_Model_`` in its
-    local-name), so the legend distinguishes batch vs specimen variants.
-    Falls back to *fallback* (the run folder name) when unresolved.
+    Live lookup: scans the specimen folder's ``*_ModelGen_*/*_ModelGen_*.ttl``
+    bundles for the one that carries *model_uri* as a subject and returns its
+    ``rdfs:label`` literal.  Returns ``None`` when no bundle names the model
+    or none carries a (non-empty) label — the caller then falls back to the
+    model local-name.  Reading from the model node (rather than a value
+    denormalised onto the SimRun) keeps the model instance the single source
+    of truth, so a later rename is reflected on existing SimRun legends.
+    """
+    from rdflib import Graph
+    from rdflib.namespace import RDFS
+
+    for bundle in sorted(specimen_dir.glob("*_ModelGen_*/*_ModelGen_*.ttl")):
+        try:
+            g = Graph().parse(bundle, format="turtle")
+        except Exception as exc:
+            logger.warning("Could not read model bundle %s: %s", bundle, exc)
+            continue
+        for _, _, lbl in g.triples((model_uri, RDFS.label, None)):
+            text = str(lbl).strip()
+            if text:
+                return text
+    return None
+
+
+def _sim_model_label(run_dir, fallback: str) -> str:
+    """Legend label for a SimRun — its mesh model's user label or local-name.
+
+    Parses the run's ``*_SimRun_*.ttl`` bundle for the ``prov:used`` object
+    that names a mesh model (``_Model_`` in its local-name), then live-looks-up
+    that model's ``rdfs:label`` (the user-set label authored on the FEA model
+    form) from the model's ModelGen bundle in the same specimen folder.  Falls
+    back to the model URI local-name when the model has no label, then to
+    *fallback* (the run folder name) when no model can be resolved at all.
     """
     ttl = next(run_dir.glob("*_SimRun_*.ttl"), None)
     if ttl is None:
@@ -136,7 +167,10 @@ def _sim_model_label(run_dir, fallback: str) -> str:
     for _, _, obj in g.triples((None, prov.used, None)):
         local = str(obj).rsplit("#", 1)[-1].rsplit("/", 1)[-1]
         if "_Model_" in local:
-            return local
+            # run_dir is .../{specimen}/{specimen}_SimRun_NNN; the model's
+            # ModelGen bundle lives one level up alongside the SimRun folder.
+            label = _model_label_from_bundle(run_dir.parent, obj)
+            return label or local
     return fallback
 
 

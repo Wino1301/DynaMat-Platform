@@ -146,6 +146,12 @@ _BATCH_CLASS_URI = "https://dynamat.utep.edu/ontology#SpecimenBatchID"
 
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 
+#: Form-facing predicate for the user's model label.  The FEA-variant form
+#: renders this; the writer stores its value as rdfs:label on the Model node.
+#: Edit-reopen maps the stored rdfs:label back onto this field.
+_MODEL_LABEL_PRED = f"{_DYN_NS}hasModelLabel"
+_RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
+
 # Model-kind toggle values — drives which class the sub-form renders +
 # which writer it dispatches to (manufacturing as-built vs FEA mesh variant).
 _KIND_MANUFACTURING = "manufacturing"
@@ -1211,6 +1217,17 @@ class _ManufacturingSubForm(QWidget):
         if chosen_kind != self.model_kind:
             self._set_model_kind(chosen_kind)
 
+        # The user label is stored as rdfs:label on the Model node, but the
+        # form field is keyed by the form-facing dyn:hasModelLabel predicate.
+        # Remap so the saved label repopulates the text field on reopen
+        # (FEA-variant forms only — manufacturing forms have no label field).
+        if chosen_kind == _KIND_FEA:
+            label = data.get(_RDFS_LABEL)
+            if isinstance(label, list):
+                label = label[0] if label else None
+            if label:
+                data[_MODEL_LABEL_PRED] = str(label)
+
         if self.form_widget is not None:
             self.form_builder.clear_form(self.form_widget)
             try:
@@ -1422,6 +1439,29 @@ class _ManufacturingSubForm(QWidget):
             return None
         return self._design_files[idx - 1]
 
+    def _read_model_label(self) -> str | None:
+        """Read the dyn:hasModelLabel text field (FEA-variant forms only).
+
+        Returns the stripped label string, or ``None`` when blank /
+        absent — the writer drops the rdfs:label triple on ``None`` so
+        unlabelled models fall back to the local-name in legends.
+        """
+        if self.form_widget is None:
+            return None
+        try:
+            fd = self.form_builder.get_form_data(self.form_widget) or {}
+        except Exception as exc:
+            logger.warning("Form read failed reading model label: %s", exc)
+            return None
+        raw = (
+            fd.get(f"{_DYN_NS}hasModelLabel")
+            or fd.get("dyn:hasModelLabel")
+        )
+        if isinstance(raw, list):
+            raw = raw[0] if raw else None
+        text = str(raw).strip() if raw else ""
+        return text or None
+
     def _on_run(self) -> None:
         """Stage a generation run to a temp folder and render the preview.
 
@@ -1543,6 +1583,11 @@ class _ManufacturingSubForm(QWidget):
         # so a mid-run toggle flip can't misroute the save.
         is_fea = self._pending_run.porosity_config is not None
         if is_fea:
+            # FEA-variant forms render dyn:hasModelLabel; capture it so the
+            # writer can store it as rdfs:label (manufacturing forms omit the
+            # field).  Edit-reopen repopulation is handled in load_existing,
+            # which remaps the bundle's rdfs:label back onto the field.
+            self._pending_run.model_label = self._read_model_label()
             target_method = (
                 self.fea_writer.finalize_lattice_batch_fea_model
                 if self._pending_run.family == "lattice"

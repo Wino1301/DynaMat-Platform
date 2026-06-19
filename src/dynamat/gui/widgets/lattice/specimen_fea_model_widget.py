@@ -132,6 +132,13 @@ _MONOLITHIC_MFG_CLASS_URI = "https://dynamat.utep.edu/ontology#MonolithicManufac
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 _DYN = lambda local: URIRef(_DYN_NS + local)
 
+#: Form-facing predicate for the user's model label.  The form renders this
+#: field; the FEA writer stores its value as rdfs:label on the Model node
+#: (see model_writer._promote_fea_bundle), and the edit round-trip maps the
+#: stored rdfs:label back onto this field.
+_MODEL_LABEL_PRED = f"{_DYN_NS}hasModelLabel"
+_RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
+
 #: qudt:numericValue, for reading scalars out of QuantityValue BNodes.
 _QUDT_NUMERIC = URIRef("http://qudt.org/schema/qudt/numericValue")
 #: g/cm^3 -> tonne/mm^3 (k-file mm-tonne-s-MPa density unit).
@@ -1054,6 +1061,14 @@ class _FEASubForm(QWidget):
             k: v for k, v in bundle_data.items()
             if k not in skip_predicates and not k.startswith("prov:")
         }
+        # The user label is stored as rdfs:label on the Model node but the
+        # form field is keyed by the form-facing dyn:hasModelLabel predicate.
+        # Remap so the saved label repopulates the text field on reopen.
+        label = partial.pop(_RDFS_LABEL, None)
+        if isinstance(label, list):
+            label = label[0] if label else None
+        if label:
+            partial[_MODEL_LABEL_PRED] = str(label)
         if not partial:
             return
         try:
@@ -1256,6 +1271,10 @@ class _FEASubForm(QWidget):
             )
             return
         self._pending_run.operator_uri = operator_uri
+        # Capture the user label at save-time (the form may have been edited
+        # after Run staged the GenerationResult).  Stored as rdfs:label by
+        # the writer; empty → no label triple.
+        self._pending_run.model_label = self._read_model_label()
 
         if self.family == "lattice":
             target = self.writer.finalize_lattice_fea_model
@@ -1321,6 +1340,22 @@ class _FEASubForm(QWidget):
         except Exception as exc:
             logger.warning("Form read failed: %s", exc)
             return {}
+
+    def _read_model_label(self) -> str | None:
+        """Read the user's model-label text field from the form.
+
+        Looks up the dyn:hasModelLabel field under both the full-URI and
+        prefixed key shapes the form-builder may emit.  Returns the
+        stripped string, or ``None`` when blank — the writer drops the
+        rdfs:label triple on ``None`` so unlabelled models fall back to
+        the local-name in legends.
+        """
+        form_data = self._read_form_data()
+        raw = form_data.get(_MODEL_LABEL_PRED) or form_data.get("dyn:hasModelLabel")
+        if isinstance(raw, list):
+            raw = raw[0] if raw else None
+        text = str(raw).strip() if raw else ""
+        return text or None
 
     def _build_specimen_transform(
         self, form_data: dict[str, Any],
