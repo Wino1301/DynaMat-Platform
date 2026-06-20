@@ -4,6 +4,12 @@ This is the entry point for setting up a **second workstation** to work with
 the DynaMat data via the Gitea-hosted **data repository**. If you are an agent
 landing on a freshly-cloned code checkout on a new machine, read this first.
 
+> **Placeholders.** This guide uses `<HUB-HOST>` / `<YOUR-USER>` / `<HUB-IP>` /
+> `<HUB-CERT-PATH>` etc. for the hub's environment-specific identifiers. This
+> lab's actual values are in `tools/gitea/DEPLOYMENT.local.md`, which is
+> **gitignored** (it never enters the repo). Get that file from the hub admin
+> and substitute its values when running the commands below.
+
 ## Mental model: two repositories
 
 | Repo | Lives where | Holds | Synced via |
@@ -25,11 +31,11 @@ point it at the **cloned data repo** instead. See `src/dynamat/config.py`.
 2. **Trust the hub's self-signed cert** (scoped to the hub URL only). Get
    `dynamat-hub-cert.pem` from the hub admin, verify its SHA256, then:
    ```
-   git config --global http."https://ENGM203-184290:3000/".sslCAInfo "C:/path/to/dynamat-hub-cert.pem"
+   git config --global http."https://<HUB-HOST>:3000/".sslCAInfo "C:/path/to/dynamat-hub-cert.pem"
    ```
-   > **Always use the hostname `ENGM203-184290`, never the IP.** The hub IP is
+   > **Always use the hostname `<HUB-HOST>`, never the IP.** The hub IP is
    > DHCP-leased (changes), and the cert is valid for the **hostname** — so a
-   > strict-TLS client (Windows schannel) accepts `https://ENGM203-184290:3000`
+   > strict-TLS client (Windows schannel) accepts `https://<HUB-HOST>:3000`
    > but rejects the bare IP with *"connection hostname did not match
    > certificate name"*. Campus DNS / VPN resolves the short name to the
    > current lease, so the hostname is both cert-correct and durable.
@@ -45,18 +51,18 @@ point it at the **cloned data repo** instead. See `src/dynamat/config.py`.
    prompts (Git Credential Manager otherwise pops a browser dialog that hangs
    the app's background sync):
    ```
-   git config --global credential."https://ENGM203-184290:3000".helper ""
-   git config --global --add credential."https://ENGM203-184290:3000".helper \
+   git config --global credential."https://<HUB-HOST>:3000".helper ""
+   git config --global --add credential."https://<HUB-HOST>:3000".helper \
      '!f() { echo username=YOURUSER; printf "password=%s\n" "$(tr -d " \r\n" < /c/path/to/your-token.txt)"; }; f'
    ```
    Replace `YOURUSER` and the token path. Verify: `git ls-remote
-   https://ENGM203-184290:3000/ecazares3/dynamat-data.git` prints refs with no
+   https://<HUB-HOST>:3000/<YOUR-USER>/dynamat-data.git` prints refs with no
    prompt.
 
 4. **Clone the data repo** from Gitea to a path of your choice (internal disk
    or external device), then pull LFS objects:
    ```
-   git clone https://ENGM203-184290:3000/ecazares3/dynamat-data.git E:\dynamat-data
+   git clone https://<HUB-HOST>:3000/<YOUR-USER>/dynamat-data.git E:\dynamat-data
    cd E:\dynamat-data && git lfs pull
    ```
    The clone root IS the data tree: it contains `specimens/`, `calibration/`,

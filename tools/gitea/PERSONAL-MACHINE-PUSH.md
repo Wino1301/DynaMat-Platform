@@ -16,22 +16,25 @@ pulling **down**.
 
 ## The hub (target) — environment-specific facts
 
-These describe the hub as provisioned on 2026-06-10. Adjust if the hub moves.
+These describe the hub as provisioned on 2026-06-10. The `<PLACEHOLDER>`
+values are this lab's actual host / user / IP / paths; they live **only** in
+the gitignored `tools/gitea/DEPLOYMENT.local.md`, not in this committed file.
+Substitute from there when running the commands. Adjust if the hub moves.
 
 | Item | Value |
 |------|-------|
-| Clone URL | `https://ENGM203-184290:3000/ecazares3/dynamat-data.git` |
-| Web UI | `https://ENGM203-184290:3000/` |
-| Hostname | `ENGM203-184290` (resolves on campus DNS / VPN to the current lease) |
-| Current IP | `129.108.17.51` — **DHCP-leased, can change; do NOT hard-code it** |
+| Clone URL | `https://<HUB-HOST>:<HUB-PORT>/<YOUR-USER>/dynamat-data.git` |
+| Web UI | `https://<HUB-HOST>:<HUB-PORT>/` |
+| Hostname | `<HUB-HOST>` (resolves on campus DNS / VPN to the current lease) |
+| Current IP | `<HUB-IP>` — **DHCP-leased, can change; do NOT hard-code it** |
 | Transport | HTTPS with a **self-signed** certificate (must be trusted once) |
-| Cert file (on hub) | `D:\gitea\dynamat-hub-cert.pem` |
-| Cert PEM SHA256 | `E6C90FBFD8AA30F677CA7F523734A92F603654D5E7981DFB474870D204C18410` |
+| Cert file (on hub) | `<HUB-CERT-PATH>` |
+| Cert PEM SHA256 | `<CERT-SHA256>` |
 | Reachability | UTEP campus network or VPN only (firewall: Domain profile) |
 
-> **Always address the hub by its hostname `ENGM203-184290`, not the IP.** The
+> **Always address the hub by its hostname `<HUB-HOST>`, not the IP.** The
 > IP is DHCP-leased (not durable), and the cert is valid for the **hostname**,
-> so strict-TLS clients (Windows schannel) accept `https://ENGM203-184290:3000`
+> so strict-TLS clients (Windows schannel) accept `https://<HUB-HOST>:3000`
 > but reject the bare IP. Campus DNS resolves the short name (via the
 > `utep.edu` search suffix) to whatever the current lease is.
 >
@@ -72,7 +75,7 @@ lowering the **hub's** MTU forces the hub to send ≤1260-byte segments to *all*
 clients — small enough to clear the tunnel. Confirm from any client (no admin):
 
 ```
-curl -sS -k -o /dev/null -w "TLS=%{time_appconnect}s\n" https://ENGM203-184290.utep.edu:3000/
+curl -sS -k -o /dev/null -w "TLS=%{time_appconnect}s\n" https://<HUB-HOST>:3000/
 # fixed: TLS drops from ~10 s to ~0.15 s
 ```
 
@@ -86,7 +89,7 @@ curl -sS -k -o /dev/null -w "TLS=%{time_appconnect}s\n" https://ENGM203-184290.u
 
 ## Before you start — carry two things to the personal machine
 
-1. **The hub certificate** `D:\gitea\dynamat-hub-cert.pem` (USB or secure copy).
+1. **The hub certificate** `<HUB-CERT-PATH>` (USB or secure copy).
    After copying, verify its SHA256 matches the table above:
    ```
    Get-FileHash .\dynamat-hub-cert.pem -Algorithm SHA256
@@ -95,29 +98,29 @@ curl -sS -k -o /dev/null -w "TLS=%{time_appconnect}s\n" https://ENGM203-184290.u
    New Token**, scope **`write:repository`**. **Leave "Public only" UNCHECKED** —
    `dynamat-data` is a **private** repo, and a public-only token (even with
    `write:repository`) is rejected with **403 Forbidden** on push and sees the
-   repo as **404** via the API. Save the token to a file (e.g.
-   `D:\dynamat-data\dynamat-token.txt`); Step 1 wires a credential helper that
+   repo as **404** via the API. Save the token to a file (`<TOKEN-FILE>`,
+   e.g. a local `dynamat-token.txt`); Step 1 wires a credential helper that
    reads it from there, so you are **never prompted**. Username stays
-   `ecazares3`.
+   `<YOUR-USER>`.
 
 ## Step 1 — Install Git LFS, trust the cert, and store the token (silent auth)
 
-All three are scoped to the **hostname** URL `https://ENGM203-184290:3000`.
+All three are scoped to the **hostname** URL `https://<HUB-HOST>:3000`.
 
 ```
 git lfs install
 
 # Trust the self-signed cert for the hub host only (does NOT weaken TLS
 # anywhere else; never use http.sslVerify=false — that is global).
-git config --global http."https://ENGM203-184290:3000/".sslCAInfo "C:/path/to/dynamat-hub-cert.pem"
+git config --global http."https://<HUB-HOST>:3000/".sslCAInfo "C:/path/to/dynamat-hub-cert.pem"
 
 # Silent credential helper: read the token from a file, bypass GCM.
 # Reset the helper list for this host (empty value) so Git Credential
 # Manager is skipped, then add a one-line helper that prints the token.
 # Adjust the token path to wherever you keep it.
-git config --global credential."https://ENGM203-184290:3000".helper ""
-git config --global --add credential."https://ENGM203-184290:3000".helper \
-  '!f() { echo username=ecazares3; printf "password=%s\n" "$(tr -d " \r\n" < /d/dynamat-data/dynamat-token.txt)"; }; f'
+git config --global credential."https://<HUB-HOST>:3000".helper ""
+git config --global --add credential."https://<HUB-HOST>:3000".helper \
+  '!f() { echo username=<YOUR-USER>; printf "password=%s\n" "$(tr -d " \r\n" < <TOKEN-FILE>)"; }; f'
 ```
 
 After this, **every** `git pull`/`git push` to the hub authenticates with no
@@ -179,7 +182,7 @@ git lfs install
 git branch -M main
 git add .
 git commit -m "Initial DynaMat data import"
-git remote add origin https://ENGM203-184290:3000/ecazares3/dynamat-data.git
+git remote add origin https://<HUB-HOST>:3000/<YOUR-USER>/dynamat-data.git
 git push -u origin main
 
 # Make `git status` fast: without this, git re-scans the multi-GB ignored
@@ -209,11 +212,11 @@ the multi-GB `processed/` tree.
 | `SSL certificate problem: self signed certificate` | Cert not trusted — re-check the `sslCAInfo` path in Step 1 and that the file copied intact (SHA256). |
 | `fatal: unable to access ... Could not resolve host` / timeout | Not on UTEP network/VPN, or the hub service is down. Hub must be on the UTEP network; the firewall rule is Domain-profile only. |
 | Auth fails repeatedly | Use the **token** as the password, not your account password; ensure its scope includes `write:repository`. |
-| `remote: Forbidden` / `403` on push (but TLS is fine) | Token has **"Public only"** set. Regenerate it with Public-only **unchecked** — a public-only token cannot write a private repo. Confirm via API: `GET /api/v1/repos/ecazares3/dynamat-data` returns **404** for a public-only token, **200** once fixed. |
+| `remote: Forbidden` / `403` on push (but TLS is fine) | Token has **"Public only"** set. Regenerate it with Public-only **unchecked** — a public-only token cannot write a private repo. Confirm via API: `GET /api/v1/repos/<YOUR-USER>/dynamat-data` returns **404** for a public-only token, **200** once fixed. |
 | `could not establish trust relationship for the SSL/TLS secure channel` | Git Credential Manager (.NET) is intercepting and ignores `sslCAInfo`. Configure the host-scoped helper in Step 1 (it resets the helper list, skipping GCM). |
 | A **browser / OAuth pop-up** appears on pull/push, or the app's hub indicator hangs on "checking…" | No credential is stored, so GCM prompts and the background sync blocks on it. Configure the Step 1 credential helper; verify silent auth with `git ls-remote origin` (should print refs, no prompt). |
 | `git status` / app exit is slow (~10 s+) | git is re-scanning the ignored `processed/` tree. Run `git config core.fsmonitor true` and `git config core.untrackedCache true` in the data tree (needs git ≥ 2.37). |
-| `connection hostname did not match certificate name` | You used the **IP** instead of the hostname. Use `https://ENGM203-184290:3000/...` — the cert is valid for the hostname, not the DHCP IP. |
+| `connection hostname did not match certificate name` | You used the **IP** instead of the hostname. Use `https://<HUB-HOST>:3000/...` — the cert is valid for the hostname, not the DHCP IP. |
 | Push is huge / slow | Confirm `.gitattributes` is present **before** `git add` so raw signals go to LFS, and `.gitignore` is excluding `processed/`. If you committed before adding them, re-do `git add` after fixing, or reset the initial commit. |
 | `LFS: Client error` on push | The hub has `LFS_START_SERVER = true`; confirm `git lfs install` ran on this machine and the remote URL is HTTPS (not SSH). |
 | Sync **times out over VPN** but the hub pings fine and the web UI eventually loads; TLS handshake takes ~10 s | PMTU black hole on the VPN path — the hub is sending packets too large for the tunnel. Lower the **hub's** adapter MTU to 1300 (see "Hub network — lower the MTU for VPN clients" above). No client change needed. |
@@ -282,5 +285,5 @@ data it wants to keep, copy `specimens/*/processed/` aside before pulling.
 stops *future* sync, but the ~200 MB of blobs remain in pack history until they
 age out of the rolling hub backups, or until a `git reflog expire
 --expire=now --expire-unreachable=now --all && git gc --prune=now` on the hub
-bare repo (`D:\gitea\data\gitea-repositories\ecazares3\dynamat-data.git`) — the
+bare repo (`<HUB-BARE-REPO-PATH>`) — the
 same procedure used for the LS-DYNA binary purge on 2026-06-15.

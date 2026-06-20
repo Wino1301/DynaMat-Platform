@@ -6,6 +6,9 @@ src/dynamat/lattice_generation/ref/
 .claude/
 CLAUDE.md
 
+# Machine-local deployment notes (real hub host/user/IP/paths, never committed)
+*.local.md
+
 # Runtime artefacts
 logs/
 *.stackdump
