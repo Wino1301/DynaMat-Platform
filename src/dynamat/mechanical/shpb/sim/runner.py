@@ -42,8 +42,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rdflib import Graph, Namespace, URIRef
+from rdflib import Namespace
 
+from ._rdf import parse_ttl, qv_numeric
 from .resolver import (
     ResolvedSimInputs,
     list_specimen_mesh_candidates,
@@ -57,7 +58,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
-QUDT = Namespace("http://qudt.org/schema/qudt/")
 
 #: A *MAT keyword whose block is dropped when stripping a mesh for a deck.
 _MAT_KEYWORD = re.compile(r"^\s*\*MAT", re.IGNORECASE)
@@ -111,16 +111,6 @@ def write_material_free_mesh(src_kfile: Path, dst_kfile: Path) -> Path:
     return dst_kfile
 
 
-def _qv_numeric(graph: Graph, subject: URIRef, predicate: URIRef) -> float | None:
-    for qv in graph.objects(subject, predicate):
-        for val in graph.objects(qv, QUDT.numericValue):
-            try:
-                return float(val.toPython())
-            except (TypeError, ValueError, AttributeError):
-                return None
-    return None
-
-
 def specimen_geometry(specimen_dir: Path) -> tuple[float | None, float | None]:
     """
     Read ``(height_mm, cross_section_mm2)`` from a specimen's TTL.
@@ -133,10 +123,8 @@ def specimen_geometry(specimen_dir: Path) -> tuple[float | None, float | None]:
     ttl = next(Path(specimen_dir).glob("*_specimen.ttl"), None)
     if ttl is None:
         return None, None
-    try:
-        g = Graph().parse(ttl, format="turtle")
-    except Exception as exc:
-        logger.warning("Could not parse specimen TTL %s: %s", ttl, exc)
+    g = parse_ttl(ttl)
+    if g is None:
         return None, None
 
     subj = next(iter(g.subjects(DYN.hasOriginalHeight, None)), None)
@@ -145,10 +133,10 @@ def specimen_geometry(specimen_dir: Path) -> tuple[float | None, float | None]:
     if subj is None:
         return None, None
 
-    height = _qv_numeric(g, subj, DYN.hasOriginalHeight)
-    area = _qv_numeric(g, subj, DYN.hasOriginalCrossSection)
+    height = qv_numeric(g, subj, DYN.hasOriginalHeight)
+    area = qv_numeric(g, subj, DYN.hasOriginalCrossSection)
     if area is None:
-        diameter = _qv_numeric(g, subj, DYN.hasOriginalDiameter)
+        diameter = qv_numeric(g, subj, DYN.hasOriginalDiameter)
         if diameter is not None:
             import math
             area = math.pi * (diameter ** 2) / 4.0

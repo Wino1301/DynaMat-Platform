@@ -1,0 +1,121 @@
+# SHPB LS-DYNA Simulation (`mechanical/shpb/sim`)
+
+Programmatically assemble, solve, and post-process a specimen-only, BC-driven SHPB LS-DYNA simulation.
+
+## Role in the Platform
+
+<!-- TODO: verify intent — drafted from module docstrings. -->
+This subpackage drives the *experiment → simulation* half of the SHPB
+workflow: given a specimen with a generated FEA mesh, an active calibrated
+material card, and a processed test parquet, it resolves those inputs,
+assembles a full LS-DYNA deck (no template include), solves it on a
+workstation, and reduces the solver output to a stress-strain curve that
+can be overlaid against the experiment. The portable front half
+(`resolver`, `material_cards`, `ic`, `deck_config`, `postprocess` numerics)
+runs in any environment and is fully unit-tested; deck assembly needs
+`ansys.dyna.core`, and the solve + `binout` read need the LS-DYNA executable
+plus `ansys.dpf.core` (both lazily imported / gated). The GUI FEA Batch
+Runner (`gui.widgets.analysis.shpb_sim`) is the primary consumer.
+
+## Ontology Terms Used
+
+Classes:
+- `dyn:ModelInstance` — the FEA mesh bundle (`prov:used` on the sim activity)
+- `dyn:JCParameterCard` / `dyn:EnsembleParameterCard` — calibrated material card the spec is read from
+
+Properties:
+- `dyn:hasMaterial` — specimen → material individual (canonical, underscore-form URI)
+- `dyn:isActive` / `dyn:forMaterial` — selects the active calibration card
+- `dyn:hasYieldStrength` / `dyn:hasHardeningConstant` / `dyn:hasHardeningExponent` / `dyn:hasStrainRateCoefficient` — JC A / B / n / C
+- `dyn:hasReferenceStrainRate` — JC reference strain rate (`epso`)
+- `dyn:hasDensity` / `dyn:hasElasticModulus` / `dyn:hasPoissonRatio` — material properties
+- `dyn:hasOriginalHeight` / `dyn:hasOriginalCrossSection` / `dyn:hasOriginalDiameter` — specimen geometry for the reduction
+- `dyn:hasSpecimenBatchID` — links a specimen to its shared batch-level mesh
+
+Patterns:
+- `qudt:QuantityValue` — every measurement read is a BNode unwrapped via `qudt:numericValue`
+
+## Public API
+
+Configuration & inputs:
+- `SimDeckConfig` — run-invariant LS-DYNA deck settings (mm-ms-kg units)
+- `IncidentVelocity` / `read_incident_velocity(processed_parquet) -> IncidentVelocity` — the prescribed-motion IC read from a processed parquet
+- `MaterialCardSpec` — calibrated material parameters in calibration units
+- `ResolvedSimInputs` / `MeshCandidate` — resolved inputs + readiness verdict; one mesh a specimen can solve against
+- `SimRunOutcome` — result of one specimen's simulation attempt
+
+Material cards:
+- `build_material_card(spec)` — build the `*MAT_*` keyword for a spec via its registered builder
+- `register_material_builder(builder) -> None` — register/replace a builder for a model key
+- `available_models() -> tuple[str, ...]` — model keys with a registered builder
+- `to_deck_units(spec) -> dict[str, float]` — pure unit conversion (no ansys dependency)
+
+Deck assembly (needs `ansys.dyna.core`, lazily exported):
+- `build_deck(*, mesh_filename, material_specs, incident_velocity, config=None, title=...)` — assemble an `ansys.dyna.core.Deck`
+- `export_deck(deck, path) -> Path` — write a deck to disk
+
+Post-processing:
+- `compute_stress_strain(time, displacement_z, force_z, *, specimen_height_mm, specimen_area_mm2, ...) -> SimStressStrain` — pure NumPy reduction
+- `SimStressStrain` — engineering + true stress-strain response
+- `read_binout_series(binout_path)` — read `(time, disp_z, force_z)` from a `binout` (needs `ansys.dpf.core`)
+
+Resolution:
+- `resolve_specimen_sim_inputs(om, specimen_id, ...) -> ResolvedSimInputs` — resolve every input + verdict readiness
+- `resolve_material_card_spec(om, material_uri, ...) -> MaterialCardSpec | None` — build a deck-ready spec from a material's active card
+- `list_batch_mesh_candidates(om, batch_uri) -> list[MeshCandidate]` — a batch's shared mesh variants
+- `list_specimen_mesh_candidates(om, specimen_id) -> list[MeshCandidate]` — a specimen's run candidates (batch first, then overrides)
+
+Orchestration (solve + post-process are gated, workstation-only):
+- `run_specimen_simulation(om, specimen_id, *, solve=True, ...) -> SimRunOutcome` — resolve → assemble → (solve) → post-process → write one run
+- `run_batch(om, specimen_ids, *, mesh_bundles=None, ...) -> list[SimRunOutcome]` — run over the (specimen, mesh) run plan
+- `specimen_geometry(specimen_dir) -> tuple[float | None, float | None]` — read `(height_mm, cross_section_mm2)` from a specimen TTL
+- `strip_materials_from_kfile(text) -> str` — drop every `*MAT` block from a k-file
+- `write_material_free_mesh(src_kfile, dst_kfile) -> Path` — write a `*MAT`-stripped mesh copy
+
+## Usage
+
+```python
+from dynamat.mechanical.shpb.sim import resolve_specimen_sim_inputs, run_specimen_simulation
+
+# Portable, no ansys: check whether a specimen is sim-ready.
+resolved = resolve_specimen_sim_inputs(om, "DYNML-A356-0001")
+if not resolved.is_ready:
+    print("Blocked:", resolved.issues)        # e.g. mesh lacks *SET_SEGMENT
+else:
+    # Off-workstation: assemble the deck + write a Planned bundle (no solve).
+    outcome = run_specimen_simulation(om, "DYNML-A356-0001", solve=False)
+    print(outcome.status, outcome.deck_path)   # -> "Planned" <run_dir>/..._Sim_001.k
+
+# On a workstation with LS-DYNA configured (config.lsdyna_exe()):
+#   outcome = run_specimen_simulation(om, "DYNML-A356-0001")  # solves + writes a SimRun bundle
+```
+
+## Dependencies
+
+- **Upstream** (what this module imports from):
+  - `dynamat.config` — specimen/batch dir resolution, LS-DYNA exe + solver-resource settings
+  - `dynamat.ontology.query.calibration_browse_queries` — active calibration card lookup
+  - `dynamat.ontology.core.namespace_manager` — `resolve_prefixed_uri` / `extract_local_name`
+  - `dynamat.lattice_generation.io.kfile` — published boundary set-ID contract (`*SET_NODE` / `*SET_SEGMENT`)
+  - `dynamat.gui.parsers.simulation_writer` — SimRun bundle TTL writer
+  - `ansys.dyna.core` (optional, deck assembly + solve), `ansys.dpf.core` (optional, `binout` read)
+  - `rdflib`, `pandas`, `numpy`, `pyarrow`
+- **Downstream** (what imports this module):
+  - `dynamat.gui.widgets.analysis.shpb_sim.readiness_rows` — calls `resolve_specimen_sim_inputs`
+  - `dynamat.gui.widgets.analysis.shpb_sim.sim_run_worker` — calls `run_batch`
+  - `dynamat.gui.widgets.analysis.shpb_sim.fea_batch_runner_widget` — `MeshCandidate` + `list_batch_mesh_candidates`
+
+## Notes / Gotchas
+
+- **The IC is the *deformation* velocity** (`input_face − output_face`), not the raw input-face velocity — with the back face SPC-fixed, that is the true relative-compression curve. Driving with the input-face velocity over-compresses the specimen. See `ic.py`.
+- **The mesh `*MAT` is stripped at deck-assembly time**, not at mesh-export time — a duplicate `mid` in both the `*INCLUDE`'d mesh and the deck would error in LS-DYNA. `strip_materials_from_kfile` is idempotent.
+- **Sim-ready meshes carry the P3 boundary sets** (`*SET_SEGMENT` on the loading face). Pre-P3 meshes are flagged as a blocking issue (regenerate); an `.npz` companion makes them re-exportable.
+- **`solve=False` (or an unconfigured `lsdyna_exe`) writes a `Planned` bundle** with the assembled deck only — useful for inspecting the deck off-workstation.
+- **Private RDF reads**: specimen / card / bundle TTLs are user data, deliberately **not** loaded into the central `OntologyManager` index. The shared `_rdf.parse_ttl` / `_rdf.qv_numeric` helpers read them from per-call private graphs. <!-- TODO: confirm phrasing -->
+- A platform-wide `qudt:numericValue` graph reader recurs in ~12 modules; converging them onto one canonical helper is a deferred cross-module pass (this subpackage's `_rdf.qv_numeric` is the local copy).
+
+## See Also
+
+- `src/dynamat/mechanical/shpb/io/README.md` — the experimental SHPB I/O counterpart
+- `src/dynamat/models/calibration_io/README.md` — the JC parameter card these specs read from
+- `src/dynamat/lattice_generation/io/` — `kfile` mesh + boundary set-ID emitter

@@ -26,27 +26,8 @@ QUDT = Namespace("http://qudt.org/schema/qudt/")
 # ----------------------------------------------------------------------
 # Pure helpers
 # ----------------------------------------------------------------------
-
-class TestQvNumeric:
-
-    def test_extracts_through_bnode(self):
-        g = Graph()
-        subj = DYN.Mat
-        qv = BNode()
-        g.add((subj, DYN.hasDensity, qv))
-        g.add((qv, QUDT.numericValue, Literal(2.713, datatype=XSD.double)))
-        assert R._qv_numeric(g, subj, DYN.hasDensity) == pytest.approx(2.713)
-
-    def test_absent_predicate_returns_none(self):
-        g = Graph()
-        assert R._qv_numeric(g, DYN.Mat, DYN.hasDensity) is None
-
-    def test_non_numeric_returns_none(self):
-        g = Graph()
-        qv = BNode()
-        g.add((DYN.Mat, DYN.hasDensity, qv))
-        g.add((qv, QUDT.numericValue, Literal("oops")))
-        assert R._qv_numeric(g, DYN.Mat, DYN.hasDensity) is None
+# Note: the shared ``qv_numeric`` / ``parse_ttl`` helpers moved to
+# ``sim/_rdf.py`` and are covered by ``test__rdf.py``.
 
 
 class TestMissingIcColumns:

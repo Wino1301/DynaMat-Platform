@@ -70,10 +70,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rdflib import Graph, Literal, Namespace, URIRef
+from rdflib import Namespace, URIRef
 
 from .material_cards import MaterialCardSpec
 from .ic import _TIME_COLUMN, _VELOCITY_COLUMN
+from ._rdf import parse_ttl, qv_numeric
 
 if TYPE_CHECKING:
     from ....ontology.manager import OntologyManager
@@ -81,7 +82,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
-QUDT = Namespace("http://qudt.org/schema/qudt/")
 
 #: g/cm^3 -> kg/m^3 (material individual density unit -> spec unit).
 _GCC_TO_KG_M3: float = 1000.0
@@ -191,18 +191,6 @@ class MeshCandidate:
     label: str
 
 
-def _qv_numeric(graph: Graph, subject: URIRef, predicate: URIRef) -> float | None:
-    """First ``qudt:numericValue`` reachable through *predicate*'s QV BNode."""
-    for qv in graph.objects(subject, predicate):
-        for val in graph.objects(qv, QUDT.numericValue):
-            if isinstance(val, Literal):
-                try:
-                    return float(val.toPython())
-                except (TypeError, ValueError):
-                    return None
-    return None
-
-
 def _read_specimen_material(
     om: "OntologyManager", specimen_dir: Path, specimen_id: str,
 ) -> tuple[str | None, str | None, str | None]:
@@ -216,10 +204,8 @@ def _read_specimen_material(
     ttl = next(specimen_dir.glob("*_specimen.ttl"), None)
     if ttl is None:
         return None, None, None
-    try:
-        g = Graph().parse(ttl, format="turtle")
-    except Exception as exc:
-        logger.warning("Could not parse specimen TTL %s: %s", ttl, exc)
+    g = parse_ttl(ttl)
+    if g is None:
         return None, None, None
 
     specimen_uri: str | None = None
@@ -249,17 +235,15 @@ def _reference_strain_rate(card_ttl: Path) -> float | None:
     (``dyn:EnsembleParameterCard``) cards. Returns ``None`` when the card
     carries no reference-rate QV (older cards / rate-flat fits).
     """
-    try:
-        g = Graph().parse(card_ttl, format="turtle")
-    except Exception as exc:
-        logger.warning("Could not parse parameter card %s: %s", card_ttl, exc)
+    g = parse_ttl(card_ttl)
+    if g is None:
         return None
     from rdflib.namespace import RDF
 
     for card_type in (DYN.JCParameterCard, DYN.EnsembleParameterCard):
         for card in g.subjects(RDF.type, card_type):
             if isinstance(card, URIRef):
-                rate = _qv_numeric(g, card, DYN.hasReferenceStrainRate)
+                rate = qv_numeric(g, card, DYN.hasReferenceStrainRate)
                 if rate is not None:
                     return rate
     return None
@@ -269,10 +253,8 @@ def _subject_of_type(ttl: Path, type_uri: URIRef) -> str | None:
     """First URIRef subject of *type_uri* in a TTL file, or None."""
     from rdflib.namespace import RDF
 
-    try:
-        g = Graph().parse(ttl, format="turtle")
-    except Exception as exc:
-        logger.warning("Could not parse %s: %s", ttl, exc)
+    g = parse_ttl(ttl)
+    if g is None:
         return None
     for s in g.subjects(RDF.type, type_uri):
         if isinstance(s, URIRef):
@@ -290,10 +272,8 @@ def _source_test_uri(specimen_dir: Path) -> str | None:
     ttl = next(specimen_dir.glob("*_SHPBTest.ttl"), None)
     if ttl is None:
         return None
-    try:
-        g = Graph().parse(ttl, format="turtle")
-    except Exception as exc:
-        logger.warning("Could not parse test TTL %s: %s", ttl, exc)
+    g = parse_ttl(ttl)
+    if g is None:
         return None
     from rdflib.namespace import RDF
 
@@ -376,9 +356,9 @@ def resolve_material_card_spec(
 
     resolved = str(om.namespace_manager.resolve_prefixed_uri(material_uri))
     mat = URIRef(resolved)
-    density_gcc = _qv_numeric(om.graph, mat, DYN.hasDensity)
-    e_mpa = _qv_numeric(om.graph, mat, DYN.hasElasticModulus)
-    poisson = _qv_numeric(om.graph, mat, DYN.hasPoissonRatio)
+    density_gcc = qv_numeric(om.graph, mat, DYN.hasDensity)
+    e_mpa = qv_numeric(om.graph, mat, DYN.hasElasticModulus)
+    poisson = qv_numeric(om.graph, mat, DYN.hasPoissonRatio)
 
     if density_gcc is None or e_mpa is None:
         logger.info(
@@ -454,10 +434,8 @@ def _specimen_batch_dir(om: "OntologyManager", specimen_dir: Path) -> Path | Non
     ttl = next(specimen_dir.glob("*_specimen.ttl"), None)
     if ttl is None:
         return None
-    try:
-        g = Graph().parse(ttl, format="turtle")
-    except Exception as exc:
-        logger.warning("Could not parse specimen TTL %s: %s", ttl, exc)
+    g = parse_ttl(ttl)
+    if g is None:
         return None
     batch_uri: str | None = None
     for _, _, obj in g.triples((None, DYN.hasSpecimenBatchID, None)):
