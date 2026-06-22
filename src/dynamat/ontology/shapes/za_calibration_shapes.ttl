@@ -1,0 +1,124 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+# =============================================================================
+# ZA CALIBRATION SHACL SHAPES
+# Validates Zerilli-Armstrong parameter bounds (and, later, cards).
+# Mirrors jc_calibration_shapes.ttl::JCParameterBoundsShape; reuses the
+# shared dyn:BoundsQuantityValueShape (lower/upper) defined there.
+#
+# Crystal-aware: the params common to both MAT_065 branches are required
+# (C1, C2, C3, C4, C5, and the strain exponent n/m); C6 is BCC-only and
+# therefore OPTIONAL — an FCC bounds card omits it.
+# =============================================================================
+
+dyn:ZAParameterBoundsShape a sh:NodeShape ;
+    sh:targetClass dyn:ZAParameterBounds ;
+    rdfs:comment "Validates ZA parameter bounds instances (Level 1 fallback by crystal structure, and Level 2 per-material)." ;
+
+    # Identity: at least one of hasTargetMaterial (Level 2) or
+    # hasMaterialClass (Level 1 fallback, e.g. dyn:FCCMetalZABounds).
+    sh:or (
+        [ sh:path dyn:hasTargetMaterial ; sh:minCount 1 ]
+        [ sh:path dyn:hasMaterialClass ; sh:minCount 1 ]
+    ) ;
+
+    sh:property [
+        sh:path dyn:hasMaterialClass ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Material Class" ;
+        sh:description "Material class for Level 1 fallback bounds (e.g., dyn:Metal). Optional on Level-2 target-material cards." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasTargetMaterial ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Target Material" ;
+        sh:description "Specific material for Level 2 bounds (the catalog-editor default)." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCrystalStructure ;
+        sh:nodeKind sh:IRI ;
+        sh:maxCount 1 ;
+        sh:name "Crystal Structure" ;
+        sh:description "FCC or BCC — selects the MAT_065 branch a Level-1 fallback corridor is authored for. Derivable from the target material on Level-2 cards." ;
+    ] ;
+
+    # Params common to both branches — required.
+    sh:property [
+        sh:path dyn:hasZAYieldStrength ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Athermal Stress Bounds (C1)" ;
+        sh:description "Bounds for Zerilli-Armstrong C1 parameter." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasZA_C2 ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "C2 Bounds" ;
+        sh:description "Bounds for Zerilli-Armstrong C2 parameter." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasZA_C3 ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "C3 Bounds" ;
+        sh:description "Bounds for Zerilli-Armstrong C3 parameter." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasZA_C4 ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "C4 Bounds" ;
+        sh:description "Bounds for Zerilli-Armstrong C4 parameter." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasZA_C5 ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "C5 Bounds" ;
+        sh:description "Bounds for Zerilli-Armstrong C5 parameter." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasZAHardeningExponent ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Strain Exponent Bounds (n/m)" ;
+        sh:description "Bounds for the Zerilli-Armstrong strain exponent (n BCC / m FCC)." ;
+    ] ;
+
+    # C6 is BCC-only — optional (omitted on FCC cards).
+    sh:property [
+        sh:path dyn:hasZA_C6 ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:maxCount 1 ;
+        sh:name "C6 Bounds" ;
+        sh:description "Bounds for Zerilli-Armstrong C6 parameter (BCC-only; absent on FCC cards)." ;
+    ] ;
+
+    # Optional reference strain rate — POINT QuantityValue (the edot0 the
+    # corridor is authored against; absent means 1.0 /s).
+    sh:property [
+        sh:path dyn:hasReferenceStrainRate ;
+        sh:node dyn:QuantityValueShape ;
+        sh:maxCount 1 ;
+        sh:name "Reference Strain Rate" ;
+        sh:description "ZA reference strain rate (edot0); optional, defaults to 1.0 /s." ;
+    ] .

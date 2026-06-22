@@ -374,7 +374,8 @@ dyn:CrystalStructure rdf:type owl:Class ;
     rdfs:comment "Crystallographic lattice type of a material's primary phase. Categorical descriptor that selects the Zerilli-Armstrong variant (FCC vs BCC branch) during calibration. Individuals: dyn:FCC, dyn:BCC."@en .
 
 dyn:hasCrystalStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:Material ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:Material dyn:ZAParameterBounds ) ] ;
     rdfs:range dyn:CrystalStructure ;
     rdfs:label "Crystal Structure"@en ;
     gui:hasDisplayName "Crystal Structure" ;

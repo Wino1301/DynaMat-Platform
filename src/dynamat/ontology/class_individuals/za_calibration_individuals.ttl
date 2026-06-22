@@ -1,0 +1,69 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix qudt: <http://qudt.org/schema/qudt/> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+
+# =============================================================================
+# DynaMat Platform - ZA Calibration Individual Instances
+# For ontology/class_individuals/za_calibration_individuals.ttl
+#
+# Level-1 fallback Zerilli-Armstrong bounds, keyed by crystal structure.
+# Material-specific (Level-2, hasTargetMaterial) cards are authored later
+# via the catalog editor as ZA calibrations are run and refined.
+# =============================================================================
+
+###  Level 1 — FCC metals (wide fallback)
+#
+# Wide initial corridors for the MAT_065 FCC branch parameter set
+# {C1, C2, C3, C4, C5, m}; C6 is BCC-only and omitted. The ranges are
+# scaled from the FCC flow-stress form (docs/mat_065_ref.pdf) at SHPB
+# conditions (T ~ 293-700 K, edot ~ 1e3-1e4 /s, edot0 = 1 /s) and are
+# deliberately broad — "suitable for initial optimization", to be tightened
+# by per-material Level-2 cards once real ZA fits exist. NOT authoritative.
+dyn:FCCMetalZABounds rdf:type owl:NamedIndividual, dyn:ZAParameterBounds ;
+    rdfs:label "FCC Metal ZA Bounds"@en ;
+    rdfs:comment "Level 1 fallback Zerilli-Armstrong bounds for FCC metals (MAT_065 FCC branch). Wide initial corridors pending material-specific Level-2 refinement."@en ;
+    dyn:hasMaterialClass dyn:Metal ;
+    dyn:hasCrystalStructure dyn:FCC ;
+    dyn:hasReferenceStrainRate [ a qudt:QuantityValue ;
+        qudt:hasQuantityKind qkdv:StrainRate ;
+        qudt:numericValue "1.0"^^xsd:double ;
+        qudt:unit unit:PER-SEC ] ;
+    dyn:hasZAYieldStrength [
+        qudt:lowerBound "1.0"^^xsd:double ;
+        qudt:upperBound "1500.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasZA_C2 [
+        qudt:lowerBound "1.0"^^xsd:double ;
+        qudt:upperBound "6000.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasZA_C3 [
+        qudt:lowerBound "0.0001"^^xsd:double ;
+        qudt:upperBound "0.02"^^xsd:double ;
+        qudt:unit unit:PER-K ;
+        qudt:hasQuantityKind qkdv:InverseTemperature
+    ] ;
+    dyn:hasZA_C4 [
+        qudt:lowerBound "0.00001"^^xsd:double ;
+        qudt:upperBound "0.005"^^xsd:double ;
+        qudt:unit unit:PER-K ;
+        qudt:hasQuantityKind qkdv:InverseTemperature
+    ] ;
+    dyn:hasZA_C5 [
+        qudt:lowerBound "1.0"^^xsd:double ;
+        qudt:upperBound "1500.0"^^xsd:double ;
+        qudt:unit unit:MegaPA ;
+        qudt:hasQuantityKind qkdv:ForcePerArea
+    ] ;
+    dyn:hasZAHardeningExponent [
+        qudt:lowerBound "0.05"^^xsd:double ;
+        qudt:upperBound "1.5"^^xsd:double
+    ] .
