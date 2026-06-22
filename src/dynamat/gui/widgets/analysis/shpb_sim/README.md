@@ -1,0 +1,82 @@
+# FEA Batch Runner (shpb_sim widget)
+
+GUI activity for assembling and solving SHPB LS-DYNA simulations across specimens.
+
+## Role in the Platform
+
+The top-level ribbon activity (sibling of Calibration, SHPB Forward Solver,
+Visualize, and Inspect) that turns a calibrated material model into LS-DYNA
+SHPB simulations. It picks specimens — every one on disk, or the members of a
+manufacturing batch — verdicts each one's sim-readiness (mesh boundary sets,
+an active calibration card, an incident-velocity parquet), and assembles +
+solves the selected ones through `dynamat.mechanical.shpb.sim` off the UI
+thread. Completed runs are overlaid against the experimental true
+stress-strain curve so the user can see which mesh model best matches the
+test. This package is the Qt front end only; all simulation mechanics live in
+`mechanical/shpb/sim`, and the data layer here (`readiness_rows`,
+`comparison_curves`) is deliberately Qt-free so the readiness and
+curve-loading logic stay unit-testable without a `QApplication`.
+
+## Ontology Terms Used
+
+- `dyn:hasSpecimenBatchID` — groups specimens into the manufacturing batch the runner can scope to
+- `dyn:hasSimulation` — links a specimen to its completed `SimRun` bundles
+- `dyn:TrueStress` / `dyn:TrueStrain` — the stress-strain series overlaid in the comparison plot
+- `prov:used` — read from a `SimRun` bundle to label each simulated curve by the mesh model it solved
+
+## Public API
+
+Classes:
+- `FEABatchRunnerWidget` — the activity widget (lazy-imported; importing the data layer does not pull PyQt6)
+- `ReadinessRow` — flat per-specimen readiness record (mesh / card / parquet flags + blocking verdict)
+- `ComparisonCurves` — experiment + simulation true stress-strain curves for one specimen
+
+Functions:
+- `build_readiness_rows(...)` — build one `ReadinessRow` per specimen in scope
+- `list_specimen_ids(...)` — enumerate specimen IDs (all, or a batch's members)
+- `load_comparison_curves(...)` — load a specimen's experimental + every completed simulated sigma-epsilon curve
+
+## Usage
+
+```python
+# Qt-free data layer — no QApplication needed
+from dynamat.gui.widgets.analysis.shpb_sim import (
+    build_readiness_rows,
+    list_specimen_ids,
+    load_comparison_curves,
+)
+
+ids = list_specimen_ids(batch_id=None)          # every specimen on disk
+rows = build_readiness_rows(ids)                 # readiness verdict per specimen
+ready = [r for r in rows if not r.blocking_issue]
+
+curves = load_comparison_curves(ready[0].specimen_id)   # experiment vs. each sim model
+
+# The Qt widget (pulls PyQt6 on first attribute access):
+from dynamat.gui.widgets.analysis.shpb_sim import FEABatchRunnerWidget
+```
+
+## Dependencies
+
+- **Upstream** (what this package imports from):
+  - `dynamat.mechanical.shpb.sim` — `resolve_specimen_sim_inputs`, `run_batch` (the actual readiness verdict + solve)
+  - `dynamat.config.Config` — machine-local LS-DYNA solver settings (`set_solver_settings`)
+  - `dynamat.ontology.manager.OntologyManager` + `core.namespace_manager` — specimen/batch discovery, URI resolution
+  - `dynamat.gui.parsers` (`simulation_writer`) — `SimRun` bundle reads
+  - `dynamat.gui.widgets.plotting.plot_widget_factory`, `dynamat.gui.sync_ui` — plot panel + hub-push after a run
+- **Downstream** (what imports this package):
+  - `dynamat.gui.main_window` — wires `FEABatchRunnerWidget` into the `fea-batch` activity
+
+## Notes / Gotchas
+
+- **Qt-free data layer.** `readiness_rows` and `comparison_curves` import no PyQt6 — only the widget and worker do. `__init__.py` lazy-imports `FEABatchRunnerWidget` via `__getattr__` so importing the data layer (e.g. in tests) never pulls Qt.
+- **A simulated curve exists only for a Completed run.** `load_comparison_curves` reads `{id}_SimRun_NNN/processed/*_stress_strain.csv`, which `mechanical/shpb/sim.postprocess` writes only on success — Failed/partial runs contribute no curve.
+- **Curves are labelled by mesh model, not run.** Each simulated curve is labelled by the model it used (`prov:used` in the `SimRun` bundle) — the model's user-set `rdfs:label` when present, else the model URI local-name — so an overlay shows model-vs-model agreement against the experiment.
+- **Solves run off the UI thread.** `SimRunWorker` runs `run_batch` in a `QThread`; `run_batch` already isolates per-specimen failures, so the worker only fails on an unexpected error in the batch loop itself.
+- **Solver settings are machine-local.** `SolverSettingsDialog` edits `Config` (`paths.json`), never the data tree — the LS-DYNA executable + core/memory allocation travel with the machine, not the project.
+
+## See Also
+
+- `src/dynamat/mechanical/shpb/sim/README.md` — the simulation backend (resolver, runner, postprocess)
+- `src/dynamat/gui/widgets/analysis/shpb_forward/README.md` — sibling Level-2 forward-solver activity
+- `src/dynamat/gui/parsers/README.md` — `SimRun` bundle writer/reader

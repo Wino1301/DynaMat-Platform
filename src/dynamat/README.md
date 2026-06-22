@@ -1,0 +1,78 @@
+# dynamat
+
+The DynaMat Platform package — ontology-driven dynamic-materials testing data management.
+
+## Role in the Platform
+
+The umbrella Python package. For the platform vision, architecture, and module
+map, see the repository-root `README.md` and `CLAUDE.md` — this file documents
+only the package-level surface that lives directly under `src/dynamat/`:
+the central configuration (`config`) and the command-line entry point
+(`__main__`). Everything else is a subpackage with its own README (ontology,
+gui, mechanical, models, sync, analysis, lattice_generation, …). `Config` is
+the single source of truth for filesystem locations and runtime toggles that
+every subpackage reads; `__main__` is the `python -m dynamat` entry point that
+bootstraps logging, ensures the user-data tree exists, and dispatches to the
+GUI or the non-GUI side commands.
+
+## Ontology Terms Used
+
+None directly. `config` defines *where* ontology and data files live on disk;
+the ontology vocabulary itself is owned by the `dynamat.ontology` subpackage.
+
+## Public API
+
+The package `__init__.py` exports only:
+- `__version__` — the platform version string
+
+The substantive package-level surface (imported directly from `dynamat.config`
+and invoked as `python -m dynamat`):
+
+`dynamat.config`:
+- `Config` — class-level config read without instantiation (paths, caches, toggles); `config` is a pre-built instance
+- `Config.specimen_roots()` / `calibration_roots()` / `individuals_roots()` / `lattice_designs_roots()` / `batches_roots()` — `(syncable, restricted)` root pairs
+- `Config.resolve_specimen_dir(id)` / `resolve_batch_dir(id)` — locate a bundle across both trees
+- `Config.set_path_overrides(...)` — write the machine-local `paths.json` relocation pointer
+- `Config.lsdyna_exe()` / `sim_ncpu()` / `sim_memory_gb()` / `set_solver_settings(...)` — machine-local LS-DYNA solver settings
+- `Config.ensure_directories()` — create the user-data tree on first launch
+
+CLI (`python -m dynamat`):
+- launch the GUI (default), `--nogui`, `--no-sync`, `--debug`
+- `--validate` (ontology SHACL check), `--info` (system diagnostics)
+- `--show-paths`, `--set-data-dir`, `--set-restricted-dir` (data-tree relocation)
+- `--set-lsdyna-exe`, `--set-sim-ncpu`, `--set-sim-memory` (solver settings)
+- `--reprocess` (headless SHPB reprocessor — pending enabler)
+
+## Usage
+
+```python
+from dynamat.config import Config, config
+
+syncable, restricted = config.specimen_roots()   # both data-tree roots
+bundle = config.resolve_specimen_dir("DYNML-A356-00001")
+exe = Config.lsdyna_exe()                          # None until --set-lsdyna-exe
+```
+
+```bash
+python -m dynamat --show-paths                     # print resolved data/ontology paths
+python -m dynamat --set-data-dir "E:\dynamat-data" # relocate the data tree
+python -m dynamat --validate                       # SHACL-validate the ontology
+```
+
+## Dependencies
+
+- **Upstream**: `platformdirs` (OS-appropriate user-data location); the standard library.
+- **Downstream**: effectively every subpackage reads `Config` for paths/toggles. `__main__` imports `dynamat.gui.app` (GUI bootstrap) and the ontology validator lazily so the non-GUI commands don't require PyQt6.
+
+## Notes / Gotchas
+
+- **Config is read at class level — no instantiation.** Attributes like `Config.USER_DATA_DIR` are resolved once at import; the pre-built `config` instance exists only for the few instance methods (`specimen_roots`, `resolve_*`).
+- **Data paths relocate via a machine-local pointer.** `paths.json` (in the OS config dir, never in the data tree or repo) overrides `USER_DATA_DIR` / `RESTRICTED_DATA_DIR`. The relocation travels with the machine, not the project — see `config.py`'s "Relocation" section.
+- **Export-controlled tree is a sibling, never nested.** `RESTRICTED_DATA_DIR` defaults to the internal disk even when the data tree is relocated, and the app refuses to start if the two trees overlap.
+- **Solver settings are machine-local too.** `lsdyna_exe` / `sim_ncpu` / `sim_memory_gb` live in the same pointer file — they configure *this* machine's LS-DYNA, never the shared data.
+
+## See Also
+
+- repository-root `README.md`, `CLAUDE.md` — platform vision + module map
+- `src/dynamat/sync/README.md` — consumes `Config.USER_DATA_DIR` as the sync boundary
+- `tools/gitea/README.md` — second-workstation data-tree relocation walkthrough
