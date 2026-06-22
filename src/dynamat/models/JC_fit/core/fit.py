@@ -202,9 +202,12 @@ def fit_jc_parameters(
     if config is None:
         config = JCFitConfig()
 
+    # Build the box corridor by iterating PARAM_NAMES via getattr rather
+    # than unpacking the five JC attributes positionally, so a model with
+    # a different parameter set needs no change here.
     bounds = dataset.jc_bounds
-    lower = np.array([bounds.A[0], bounds.B[0], bounds.n[0], bounds.C[0], bounds.m[0]])
-    upper = np.array([bounds.A[1], bounds.B[1], bounds.n[1], bounds.C[1], bounds.m[1]])
+    lower = np.array([getattr(bounds, name)[0] for name in PARAM_NAMES])
+    upper = np.array([getattr(bounds, name)[1] for name in PARAM_NAMES])
     x0 = 0.5 * (lower + upper)
 
     edot_ref = getattr(dataset, "edot_ref", 1.0)

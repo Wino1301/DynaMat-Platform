@@ -338,7 +338,7 @@ class HessianUncertainty:
             L_star = torch.mean((target - sigma_jc_star) ** 2).item()
 
         # Variance estimate: s² = L* / (N - p)
-        p = 5  # number of parameters
+        p = len(self.jc_layer.PARAM_NAMES)  # number of parameters
         dof = max(n_pts - p, 1)
         s2 = L_star / dof
 
@@ -352,15 +352,15 @@ class HessianUncertainty:
         ridge = self.RIDGE_RCOND * lam_max
         rank = int(np.sum(eigvals > ridge))
         try:
-            H_inv = np.linalg.inv(H + ridge * np.eye(5))
+            H_inv = np.linalg.inv(H + ridge * np.eye(p))
         except np.linalg.LinAlgError:
             logger.warning("Ridge-regularized Hessian still singular — using pinv")
-            H_inv = np.linalg.pinv(H + ridge * np.eye(5))
+            H_inv = np.linalg.pinv(H + ridge * np.eye(p))
         Cov = s2 * H_inv
 
-        if rank < 5:
+        if rank < p:
             logger.info(
-                f"Gauss-Newton H rank-deficient: rank={rank}/5, "
+                f"Gauss-Newton H rank-deficient: rank={rank}/{p}, "
                 f"eigvals={eigvals}, λ_max={lam_max:.3e}. "
                 f"Unidentifiable directions will show large SE."
             )
@@ -386,10 +386,11 @@ class HessianUncertainty:
         R = Cov / np.outer(diag_se, diag_se)
         np.fill_diagonal(R, 1.0)
 
-        # Identifiability flag for m
+        # Identifiability flag for m (m-specific; generalises to a
+        # per-parameter dict in the ontology phase — see P1b deferral).
         m_idx = param_names.index("m")
         max_corr_m = 0.0
-        for i in range(5):
+        for i in range(p):
             if i != m_idx:
                 max_corr_m = max(max_corr_m, abs(R[m_idx, i]))
 
