@@ -1,0 +1,183 @@
+"""Johnson-Cook flow stress — the single-source equation (numpy + torch).
+
+Role
+----
+The one place the Johnson-Cook constitutive equation lives.  Both
+calibration paths delegate here so a single edit changes both backends:
+
+- :mod:`dynamat.models.JC_fit.core.jc_model` (``jc_stress``) wraps
+  :func:`jc_stress_np` for the scipy least-squares fit.
+- :mod:`dynamat.models.JC_PINN.core.jc_layer` (``JCParameterLayer``)
+  wraps :func:`jc_stress_torch` inside the differentiable bounded-parameter
+  layer.
+
+The standard rate-term Johnson-Cook law::
+
+    sigma = (A + B*eps^n) * (1 + C*ln(edot/edot_ref)) * (1 - Tstar^m)
+
+with four numerical guards (small-strain clamp, strain-rate log floor,
+rate-factor floor, homologous-temperature ceiling) applied identically
+in both backends so a parameter vector evaluates to the same stress
+whichever method produced it.
+
+Ontology Terms
+--------------
+None at runtime.  The five parameter names (:data:`JC_PARAM_NAMES`) are
+ontology-bound by the calibration writers when a fit result is
+serialised; this module is pure numerics.
+
+Related Modules
+---------------
+- :mod:`.base` — :class:`ConstitutiveModel`, the descriptor :data:`JOHNSON_COOK`
+  instantiates.
+- :mod:`.registry` — registers :data:`JOHNSON_COOK` under key
+  ``"johnson_cook"``.
+- :mod:`dynamat.models.JC_fit.core.jc_model` /
+  :mod:`dynamat.models.JC_PINN.core.jc_layer` — the two delegating
+  consumers; they re-export :data:`_EDOT_FLOOR` / :data:`_RATE_FACTOR_FLOOR`
+  for back-compat with existing imports.
+
+Public API
+----------
+- :data:`JC_PARAM_NAMES`
+- :func:`jc_stress_np`
+- :func:`jc_stress_torch`
+- :data:`JOHNSON_COOK`
+
+Notes
+-----
+**Torch stays optional.**  ``torch`` is imported lazily inside
+:func:`jc_stress_torch`, so importing this module (and the registry)
+never requires PyTorch — only *calling* the torch backend does.  This
+preserves the JC_fit lazy-import contract (numpy-only path stays
+torch-free).
+
+**Sign convention.**  Compression-positive; strain is ``|true_strain|``,
+stress comes back positive.  Callers normalise upstream.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+import numpy as np
+
+from .base import ConstitutiveModel
+
+#: Canonical Johnson-Cook parameter ordering.
+JC_PARAM_NAMES: tuple[str, ...] = ("A", "B", "n", "C", "m")
+
+# Numerical floor on |edot| before the log — prevents log(0) without
+# flattening sub-reference rates (NOT clamped up to edot_ref).
+_EDOT_FLOOR = 1e-3
+
+# Lower clamp on the rate factor (1 + C*ln(edot/edot_ref)) so it never
+# goes <= 0 for rates far below the reference rate.
+_RATE_FACTOR_FLOOR = 0.05
+
+
+def jc_stress_np(
+    theta: Mapping[str, float],
+    eps: np.ndarray,
+    edot: np.ndarray,
+    Tstar: np.ndarray,
+    edot_ref: float = 1.0,
+) -> np.ndarray:
+    """Evaluate the Johnson-Cook equation (numpy backend).
+
+    Parameters
+    ----------
+    theta : Mapping[str, float]
+        Parameter values keyed by :data:`JC_PARAM_NAMES`.
+    eps : np.ndarray
+        True (compression-positive) strain.  Clamped to ``1e-10`` for
+        the ``eps^n`` term.
+    edot : np.ndarray
+        True strain rate /s.  ``|edot|`` is floored at :data:`_EDOT_FLOOR`
+        before the log; sub-reference rates are rate-softened, not
+        flattened.
+    Tstar : np.ndarray
+        Homologous temperature ``(T - T_room) / (T_melt - T_room)``,
+        clipped to ``[0, 1 - 1e-7]``.
+    edot_ref : float, default 1.0
+        Reference strain rate ``edot_0`` (units must match ``edot``).
+
+    Returns
+    -------
+    np.ndarray
+        Flow stress in MPa.
+    """
+    A, B, n, C, m = (theta[k] for k in JC_PARAM_NAMES)
+
+    eps_safe = np.maximum(eps, 1e-10)
+    hardening = A + B * np.power(eps_safe, n)
+
+    edot_safe = np.maximum(np.abs(edot), _EDOT_FLOOR)
+    rate = np.maximum(
+        1.0 + C * np.log(edot_safe / edot_ref), _RATE_FACTOR_FLOOR,
+    )
+
+    Tstar_safe = np.clip(Tstar, 0.0, 1.0 - 1e-7)
+    thermal = 1.0 - np.power(Tstar_safe, m)
+
+    return hardening * rate * thermal
+
+
+def jc_stress_torch(
+    theta: Mapping[str, "object"],
+    eps: "object",
+    edot: "object",
+    Tstar: "object",
+    edot_ref: float = 1.0,
+) -> "object":
+    """Evaluate the Johnson-Cook equation (differentiable torch backend).
+
+    Numerically identical to :func:`jc_stress_np` but in torch ops so the
+    result carries gradients back to any ``theta`` value that
+    ``requires_grad`` (the bounded-parameter layer's δ).  ``torch`` is
+    imported lazily here so the module stays importable without it.
+
+    Parameters
+    ----------
+    theta : Mapping[str, torch.Tensor]
+        Parameter values keyed by :data:`JC_PARAM_NAMES` (typically 0-d
+        tensors that are views into the layer's bounded-parameter vector,
+        so autograd flows back to δ).
+    eps, edot, Tstar : torch.Tensor
+        Strain, strain rate /s, and homologous temperature.  Same clamps
+        as :func:`jc_stress_np`.
+    edot_ref : float, default 1.0
+        Reference strain rate ``edot_0``.
+
+    Returns
+    -------
+    torch.Tensor
+        Flow stress in MPa.
+    """
+    import torch
+
+    A, B, n, C, m = (theta[k] for k in JC_PARAM_NAMES)
+
+    eps_safe = torch.clamp(eps, min=1e-10)
+    hardening = A + B * torch.pow(eps_safe, n)
+
+    edot_safe = torch.clamp(torch.abs(edot), min=_EDOT_FLOOR)
+    rate = torch.clamp(
+        1.0 + C * torch.log(edot_safe / edot_ref), min=_RATE_FACTOR_FLOOR,
+    )
+
+    Tstar_safe = torch.clamp(Tstar, min=0.0, max=1.0 - 1e-7)
+    thermal = 1.0 - torch.pow(Tstar_safe, m)
+
+    return hardening * rate * thermal
+
+
+#: The Johnson-Cook model as a registry descriptor.
+JOHNSON_COOK = ConstitutiveModel(
+    key="johnson_cook",
+    family="johnson_cook",
+    param_names=JC_PARAM_NAMES,
+    display_name="Johnson-Cook",
+    stress_np=jc_stress_np,
+    stress_torch=jc_stress_torch,
+)

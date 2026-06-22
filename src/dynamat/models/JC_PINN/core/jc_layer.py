@@ -15,6 +15,11 @@ JC equation (standard rate term)::
 
     σ_JC = (A + B·ε^n) · (1 + C·ln(ε̇/ε̇₀)) · (1 − T*^m)
 
+The equation and its numerical guards live once in
+:func:`dynamat.models.constitutive.johnson_cook.jc_stress_torch`;
+:meth:`JCParameterLayer.forward` only maps δ → bounded θ and delegates
+there, so this layer and the JC_fit numpy path stay in lock-step.
+
 Outputs are positive flow stress in MPa.  Inputs are SI unitless or
 in kept-from-data units (strain dimensionless, strain rate per
 second, T* dimensionless homologous temperature).
@@ -29,6 +34,8 @@ serialized as :class:`qudt:QuantityValue` BNodes by
 
 Related Modules
 ---------------
+- :mod:`dynamat.models.constitutive.johnson_cook` — single-source JC
+  equation; :meth:`forward` delegates to its torch backend.
 - :mod:`dynamat.models.JC_PINN.core.training` — instantiates this layer
   with bounds from the calibration dataset.
 - :mod:`dynamat.models.JC_PINN.core.losses` —
@@ -47,13 +54,14 @@ import math
 import torch
 import torch.nn as nn
 
-# Numerical floor on |edot| before the log — prevents log(0) without
-# flattening sub-reference rates (the old clamp-to-edot_ref behavior).
-_EDOT_FLOOR = 1e-3
-
-# Lower clamp on the JC rate factor (1 + C·ln(edot/edot_ref)) so it can
-# never go <= 0 for rates far below the reference rate.
-_RATE_FACTOR_FLOOR = 0.05
+# Single-source JC equation + numerical-guard constants.  The constants
+# are re-exported here (assessment.uncertainty and the layer tests import
+# _EDOT_FLOOR / _RATE_FACTOR_FLOOR from this module).
+from dynamat.models.constitutive.johnson_cook import (
+    _EDOT_FLOOR,  # noqa: F401  (re-exported for back-compat)
+    _RATE_FACTOR_FLOOR,  # noqa: F401  (re-exported for back-compat)
+    jc_stress_torch,
+)
 
 
 class JCParameterLayer(nn.Module):
@@ -254,26 +262,12 @@ class JCParameterLayer(nn.Module):
             non-negative under the clamped inputs).
         """
         theta = self._bounded_params()
-        A, B, n, C, m = theta[0], theta[1], theta[2], theta[3], theta[4]
-
-        # Strain hardening: (A + B·ε^n)
-        # Clamp eps to avoid numerical issues with fractional exponents
-        eps_safe = torch.clamp(eps, min=1e-10)
-        hardening = A + B * torch.pow(eps_safe, n)
-
-        # Rate sensitivity: (1 + C·ln(ε̇/ε̇₀)), floored so the factor
-        # stays positive for rates far below the reference rate.
-        edot_safe = torch.clamp(torch.abs(edot), min=_EDOT_FLOOR)
-        rate = torch.clamp(
-            1.0 + C * torch.log(edot_safe / self.edot_ref),
-            min=_RATE_FACTOR_FLOOR,
+        theta_by_name = {
+            name: theta[i] for i, name in enumerate(self.PARAM_NAMES)
+        }
+        return jc_stress_torch(
+            theta_by_name, eps, edot, Tstar, self.edot_ref,
         )
-
-        # Thermal softening: (1 − T*^m)
-        Tstar_safe = torch.clamp(Tstar, min=0.0, max=1.0 - 1e-7)
-        thermal = 1.0 - torch.pow(Tstar_safe, m)
-
-        return hardening * rate * thermal
 
     def get_params(self) -> dict[str, float]:
         """Return current bounded parameter values keyed by name.

@@ -7,13 +7,14 @@ NumPy function plus a thin callable adapter that bakes a parameter
 dict into a ``(eps, eps_dot, T_star)``-only signature for use with
 forward solvers that expect a curve-of-best-fit callable.
 
-The numerical guards (small-strain clamp + strain-rate log floor +
-rate-factor floor + homologous-temperature ceiling) mirror those in
-:mod:`dynamat.models.JC_PINN.core.jc_layer` so the simplified-fit
-path produces stresses comparable to the PINN's differentiable JC
-layer for the same parameter vector.  See
-:class:`dynamat.models.JC_PINN.core.jc_layer.JCParameterLayer` for
-the corresponding torch implementation.
+The equation and its four numerical guards (small-strain clamp +
+strain-rate log floor + rate-factor floor + homologous-temperature
+ceiling) live once in
+:func:`dynamat.models.constitutive.johnson_cook.jc_stress_np`; this
+module is a thin array-signature adapter over it.  The PINN's
+differentiable layer delegates to the torch backend in the same
+single-source module, so both methods evaluate a parameter vector to
+identical stress by construction.
 
 Ontology Terms
 --------------
@@ -30,10 +31,11 @@ Related Modules
 - :mod:`dynamat.models.JC_fit.assessment.diagnostics` — calls
   :func:`jc_stress` at fit-time to compute per-test predicted stresses
   for the residual + DQV metrics.
-- :mod:`dynamat.models.JC_PINN.core.jc_layer` — torch sibling
-  carrying the same numerical guards; the two implementations must
-  stay in sync so JC parameter values transfer cleanly between
-  calibration methods.
+- :mod:`dynamat.models.constitutive.johnson_cook` — single-source
+  equation; :func:`jc_stress` delegates to its numpy backend.
+- :mod:`dynamat.models.JC_PINN.core.jc_layer` — torch sibling that
+  delegates to the same single-source module's torch backend, so JC
+  parameter values transfer cleanly between calibration methods.
 
 Public API
 ----------
@@ -56,17 +58,19 @@ from collections.abc import Callable
 
 import numpy as np
 
-PARAM_NAMES: tuple[str, ...] = ("A", "B", "n", "C", "m")
+# Single-source JC equation + numerical-guard constants.  Re-exported
+# below (PARAM_NAMES / _EDOT_FLOOR / _RATE_FACTOR_FLOOR) so existing
+# consumers and tests that import them from this module keep working.
+# constitutive.johnson_cook stays torch-free at import (torch is only
+# imported inside its torch backend), so this module remains torch-free.
+from dynamat.models.constitutive.johnson_cook import (
+    _EDOT_FLOOR,  # noqa: F401  (re-exported for back-compat)
+    _RATE_FACTOR_FLOOR,  # noqa: F401  (re-exported for back-compat)
+    JC_PARAM_NAMES,
+    jc_stress_np,
+)
 
-# Numerical floor on |eps_dot| before the log — prevents log(0) without
-# flattening sub-reference rates.  Mirrors jc_layer._EDOT_FLOOR (kept
-# as a local copy so this module stays torch-free).
-_EDOT_FLOOR = 1e-3
-
-# Lower clamp on the rate factor (1 + C·ln(edot/edot_ref)) so it never
-# goes <= 0 far below the reference rate.  Mirrors
-# jc_layer._RATE_FACTOR_FLOOR.
-_RATE_FACTOR_FLOOR = 0.05
+PARAM_NAMES: tuple[str, ...] = JC_PARAM_NAMES
 
 
 def jc_stress(
@@ -109,25 +113,15 @@ def jc_stress(
     Notes
     -----
     The numerical guards (``eps_safe``, ``edot_safe`` +
-    rate-factor floor, ``Tstar_safe``) are exactly those used by
-    :class:`dynamat.models.JC_PINN.core.jc_layer.JCParameterLayer` so
-    a parameter vector calibrated by either method evaluates to the
-    same numerical stress here.
+    rate-factor floor, ``Tstar_safe``) live in the single-source
+    :func:`dynamat.models.constitutive.johnson_cook.jc_stress_np`,
+    which the torch layer
+    (:class:`dynamat.models.JC_PINN.core.jc_layer.JCParameterLayer`)
+    also delegates to, so a parameter vector calibrated by either
+    method evaluates to the same numerical stress.
     """
-    A, B, n, C, m = params
-
-    eps_safe = np.maximum(eps, 1e-10)
-    hardening = A + B * np.power(eps_safe, n)
-
-    edot_safe = np.maximum(np.abs(eps_dot), _EDOT_FLOOR)
-    rate = np.maximum(
-        1.0 + C * np.log(edot_safe / eps_dot_0), _RATE_FACTOR_FLOOR,
-    )
-
-    Tstar_safe = np.clip(T_star, 0.0, 1.0 - 1e-7)
-    thermal = 1.0 - np.power(Tstar_safe, m)
-
-    return hardening * rate * thermal
+    theta = dict(zip(PARAM_NAMES, params))
+    return jc_stress_np(theta, eps, eps_dot, T_star, eps_dot_0)
 
 
 def jc_stress_callable(
