@@ -264,13 +264,15 @@ dyn:hasForwardEvalPoints rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 # this is why surfacing it as an object combo listed individuals — the
 # field was removed rather than given a bespoke subclass-listing widget.
 dyn:hasMaterialClass rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:JCParameterBounds ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
     rdfs:range dyn:Material ;
     rdfs:label "Material Class"@en ;
     rdfs:comment "Material class for Level 1 bounds fallback (e.g., dyn:Metal for all metals). Set only on Level-1 fallback cards; Level-2 cards derive it from hasTargetMaterial."@en .
 
 dyn:hasTargetMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain dyn:JCParameterBounds ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
     rdfs:range dyn:Material ;
     rdfs:label "Target Material"@en ;
     gui:hasDisplayName "Target Material" ;
@@ -281,7 +283,8 @@ dyn:hasTargetMaterial rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
 
 dyn:hasReferenceStrainRate rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
-                  owl:unionOf ( dyn:JCParameterBounds dyn:JCParameterCard ) ] ;
+                  owl:unionOf ( dyn:JCParameterBounds dyn:JCParameterCard
+                                dyn:ZAParameterBounds dyn:ZAParameterCard ) ] ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:StrainRate ;
     dyn:hasUnit "unit:PER-SEC" ;

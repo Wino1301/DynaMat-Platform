@@ -90,6 +90,20 @@ dyn:hasJCYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:comment "Johnson-Cook A parameter (athermal yield stress) on a JCParameterCard, or its (lower, upper) corridor on a JCParameterBounds. Subproperty of dyn:hasYieldStrength so the value reads as a yield strength for parent-spanning queries while consensus stays scoped to the JC child."@en .
 
+dyn:hasZAYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:subPropertyOf dyn:hasYieldStrength ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:ZAParameterCard dyn:ZAParameterBounds ) ] ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:ForcePerArea ;
+    rdfs:label "Yield Strength (ZA C1)"@en ;
+    gui:hasDisplayName "Athermal Stress (ZA: C1)" ;
+    gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasDisplayOrder 2 ;
+    gui:requiresProvenance true ;
+    dyn:hasUnit "unit:MegaPA" ;
+    rdfs:comment "Zerilli-Armstrong C1 parameter (athermal stress component / yield floor, MAT_065) on a ZAParameterCard or its corridor on a ZAParameterBounds. Subproperty of dyn:hasYieldStrength — shares the material parent with the JC A parameter while consensus stays scoped to the ZA child."@en .
+
 dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:Material dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
@@ -129,6 +143,20 @@ dyn:hasJCHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
     rdfs:comment "Johnson-Cook n parameter (strain-hardening exponent) on a JCParameterCard, or its corridor on a JCParameterBounds. Subproperty of dyn:hasHardeningExponent so consensus stays scoped to the JC child."@en .
+
+dyn:hasZAHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:subPropertyOf dyn:hasHardeningExponent ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:ZAParameterCard dyn:ZAParameterBounds ) ] ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
+    rdfs:label "Hardening Exponent (ZA n/m)"@en ;
+    gui:hasDisplayName "Strain Exponent (ZA: n/m)" ;
+    gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasDisplayOrder 4 ;
+    gui:requiresProvenance true ;
+    rdfs:comment "Zerilli-Armstrong strain-hardening exponent (MAT_065) — n on the BCC branch (N>0), m on the FCC branch (N=0). On a ZAParameterCard or its corridor on a ZAParameterBounds. Subproperty of dyn:hasHardeningExponent."@en .
 
 dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
