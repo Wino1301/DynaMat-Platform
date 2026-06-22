@@ -71,7 +71,11 @@ dyn:EnsembleParameterCard rdf:type owl:Class ;
 
 dyn:CalibrationMethod rdf:type owl:Class ;
     rdfs:label "Calibration Method"@en ;
-    rdfs:comment "Extensible registry of constitutive model calibration methods. Individuals: PINN, SimplifiedFit, future methods (Zerilli-Armstrong, PTW, etc.)."@en .
+    rdfs:comment "Optimiser used to fit a constitutive model. Individuals: PINN, SimplifiedFit. Orthogonal to dyn:ConstitutiveModel (the equation family) — method = how, model = what."@en .
+
+dyn:ConstitutiveModel rdf:type owl:Class ;
+    rdfs:label "Constitutive Model"@en ;
+    rdfs:comment "Flow-stress model family calibrated by an activity. Individuals: dyn:JohnsonCook, dyn:ZerilliArmstrong. The ontology mirror of the Python constitutive-model registry (dynamat.models.constitutive). Orthogonal to dyn:CalibrationMethod: a JohnsonCook model can be fit by PINN or SimplifiedFit."@en .
 
 #################################################################
 #    Properties — CalibrationActivity (shared)
@@ -86,6 +90,16 @@ dyn:hasMethod rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
     rdfs:comment "Calibration method used for this run. Points to a CalibrationMethod individual (e.g., dyn:JCPINN, dyn:SimplifiedFit)."@en .
+
+dyn:hasConstitutiveModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationActivity ;
+    rdfs:range dyn:ConstitutiveModel ;
+    rdfs:label "Constitutive Model"@en ;
+    gui:hasDisplayName "Constitutive Model" ;
+    gui:hasFormGroup "Method" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 0 ;
+    rdfs:comment "Flow-stress model family this activity calibrates (dyn:JohnsonCook or dyn:ZerilliArmstrong). Orthogonal to dyn:hasMethod (the optimiser). Absent annotation defaults to dyn:JohnsonCook for back-compatibility with pre-ZA activities. Not yet emitted by the writers — the GUI model selector + writer wiring land in a later phase."@en .
 
 dyn:hasCalibrationConfig rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationActivity ;

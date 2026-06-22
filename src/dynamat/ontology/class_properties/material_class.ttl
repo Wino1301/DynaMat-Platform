@@ -47,6 +47,18 @@ dyn:hasPoissonsRatio rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:requiresProvenance true ;
     rdfs:comment "Poisson's ratio"@en .
 
+dyn:hasShearModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:ForcePerArea ;
+    rdfs:label "Shear Modulus"@en ;
+    gui:hasDisplayName "Shear Modulus (G)" ;
+    gui:hasFormGroup "ElasticProperties" ;
+    gui:hasDisplayOrder 3 ;
+    gui:requiresProvenance true ;
+    dyn:hasUnit "unit:MegaPA" ;
+    rdfs:comment "Shear modulus G. Consumed by the Zerilli-Armstrong card (LS-DYNA MAT_065 G field) and its temperature-scaling ratio mu(T)/mu(293)."@en .
+
 dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:Material dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
@@ -285,6 +297,30 @@ dyn:hasChemicalComposition rdf:type owl:DatatypeProperty, owl:FunctionalProperty
     gui:hasFormGroup "Composition" ;
     gui:hasDisplayOrder 3 ;
     rdfs:comment "Chemical composition description or certificate reference"@en .
+
+#################################################################
+#    Crystal Structure (constitutive-model descriptor)
+#################################################################
+#
+# Categorical material descriptor that resolves the Zerilli-Armstrong
+# calibration variant (FCC vs BCC branch).  It is a property of the
+# material, NOT a fitted parameter — once a material is annotated FCC or
+# BCC, choosing the ZA model auto-selects the matching equation branch.
+# Individuals (dyn:FCC, dyn:BCC) ship in
+# class_individuals/constitutive_model_individuals.ttl.
+
+dyn:CrystalStructure rdf:type owl:Class ;
+    rdfs:label "Crystal Structure"@en ;
+    rdfs:comment "Crystallographic lattice type of a material's primary phase. Categorical descriptor that selects the Zerilli-Armstrong variant (FCC vs BCC branch) during calibration. Individuals: dyn:FCC, dyn:BCC."@en .
+
+dyn:hasCrystalStructure rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:Material ;
+    rdfs:range dyn:CrystalStructure ;
+    rdfs:label "Crystal Structure"@en ;
+    gui:hasDisplayName "Crystal Structure" ;
+    gui:hasFormGroup "Composition" ;
+    gui:hasDisplayOrder 4 ;
+    rdfs:comment "Crystallographic lattice type of the material's primary phase (FCC/BCC). Material descriptor that resolves the Zerilli-Armstrong calibration variant; not a fitted parameter."@en .
 
 # Industrial-QA / supply-chain metadata removed:
 #   dyn:hasCertificationLevel, dyn:hasCertificateNumber, dyn:hasReceiptDate

@@ -1,0 +1,39 @@
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+
+# =============================================================================
+# DynaMat Platform - Constitutive Model Foundation Individuals
+# For ontology/class_individuals/constitutive_model_individuals.ttl
+#
+# The ontology mirror of the Python constitutive-model registry
+# (dynamat.models.constitutive).  Two vocabularies:
+#   - dyn:ConstitutiveModel individuals: the flow-stress model families.
+#   - dyn:CrystalStructure individuals: the material descriptor that
+#     resolves the Zerilli-Armstrong calibration variant (FCC vs BCC).
+# =============================================================================
+
+#################################################################
+#    Constitutive Model individuals
+#################################################################
+
+dyn:JohnsonCook rdf:type owl:NamedIndividual, dyn:ConstitutiveModel ;
+    rdfs:label "Johnson-Cook"@en ;
+    rdfs:comment "Phenomenological, multiplicatively-separable flow-stress model: sigma = (A + B*eps^n)(1 + C*ln(edot/edot_ref))(1 - T*^m). Five parameters (A, B, n, C, m). FEA deliverable: LS-DYNA MAT_224 tabulated load curves."@en .
+
+dyn:ZerilliArmstrong rdf:type owl:NamedIndividual, dyn:ConstitutiveModel ;
+    rdfs:label "Zerilli-Armstrong"@en ;
+    rdfs:comment "Dislocation-mechanics-based flow-stress model (LS-DYNA *MAT_MODIFIED_ZERILLI_ARMSTRONG, MAT_065). Crystal-structure-dependent: the FCC and BCC branches differ structurally and are selected by dyn:hasCrystalStructure on the calibrated material. FEA deliverable: LS-DYNA MAT_065."@en .
+
+#################################################################
+#    Crystal Structure individuals
+#################################################################
+
+dyn:FCC rdf:type owl:NamedIndividual, dyn:CrystalStructure ;
+    rdfs:label "FCC"@en ;
+    rdfs:comment "Face-centred cubic. Selects the Zerilli-Armstrong FCC branch (strain prefactor inside one coupled thermal-rate exponential; strain exponent m, MAT_065 N = 0). SS316 and A356 are FCC."@en .
+
+dyn:BCC rdf:type owl:NamedIndividual, dyn:CrystalStructure ;
+    rdfs:label "BCC"@en ;
+    rdfs:comment "Body-centred cubic. Selects the Zerilli-Armstrong BCC branch (athermal hardening kept separate from the thermal-activation term; strain exponent n, MAT_065 N > 0)."@en .
