@@ -59,18 +59,36 @@ dyn:hasShearModulus rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:comment "Shear modulus G. Consumed by the Zerilli-Armstrong card (LS-DYNA MAT_065 G field) and its temperature-scaling ratio mu(T)/mu(293)."@en .
 
+# Abstract material parent (gray-zone split — see the dyn:hasJC* child
+# below). Material individuals carry this directly; calibration cards and
+# bounds carry the JC-specific subproperty. Parent-spanning queries use a
+# property path: ?p rdfs:subPropertyOf* dyn:hasYieldStrength (RDFLib does
+# not infer subPropertyOf, so the path is explicit at the call site).
 dyn:hasYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain [ rdf:type owl:Class ;
-                  owl:unionOf ( dyn:Material dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     rdfs:label "Yield Strength"@en ;
+    gui:hasDisplayName "Yield Strength" ;
+    gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasDisplayOrder 2 ;
+    gui:requiresProvenance true ;
+    dyn:hasUnit "unit:MegaPA" ;
+    rdfs:comment "Yield strength of a material. Abstract parent of model-specific calibrated values (Johnson-Cook A via dyn:hasJCYieldStrength); Zerilli-Armstrong's athermal C1 will add dyn:hasZAYieldStrength under the same parent, so consensus over a material's yield strength never pools values from different constitutive models."@en .
+
+dyn:hasJCYieldStrength rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:subPropertyOf dyn:hasYieldStrength ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:ForcePerArea ;
+    rdfs:label "Yield Strength (JC A)"@en ;
     gui:hasDisplayName "Yield Strength (JC: A)" ;
     gui:hasFormGroup "MechanicalProperties" ;
     gui:hasDisplayOrder 2 ;
     gui:requiresProvenance true ;
     dyn:hasUnit "unit:MegaPA" ;
-    rdfs:comment "Yield strength (Johnson-Cook A parameter)"@en .
+    rdfs:comment "Johnson-Cook A parameter (athermal yield stress) on a JCParameterCard, or its (lower, upper) corridor on a JCParameterBounds. Subproperty of dyn:hasYieldStrength so the value reads as a yield strength for parent-spanning queries while consensus stays scoped to the JC child."@en .
 
 dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;
@@ -85,18 +103,32 @@ dyn:hasHardeningConstant rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     dyn:hasUnit "unit:MegaPA" ;
     rdfs:comment "Hardening constant (Johnson-Cook B parameter)"@en .
 
+# Abstract material parent (gray-zone split — see the dyn:hasJC* child below).
 dyn:hasHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
-    rdfs:domain [ rdf:type owl:Class ;
-                  owl:unionOf ( dyn:Material dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
+    rdfs:domain dyn:Material ;
     rdfs:range qudt:QuantityValue ;
     qudt:hasQuantityKind qkdv:DimensionlessRatio ;
     dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Hardening Exponent"@en ;
+    gui:hasDisplayName "Hardening Exponent" ;
+    gui:hasFormGroup "MechanicalProperties" ;
+    gui:hasDisplayOrder 4 ;
+    gui:requiresProvenance true ;
+    rdfs:comment "Strain-hardening exponent of a material. Abstract parent of model-specific calibrated values (Johnson-Cook n via dyn:hasJCHardeningExponent); Zerilli-Armstrong's BCC n / FCC m strain exponent will add dyn:hasZAHardeningExponent under the same parent."@en .
+
+dyn:hasJCHardeningExponent rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:subPropertyOf dyn:hasHardeningExponent ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterCard dyn:JCParameterBounds ) ] ;
+    rdfs:range qudt:QuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
+    rdfs:label "Hardening Exponent (JC n)"@en ;
     gui:hasDisplayName "Hardening Exponent (JC: n)" ;
     gui:hasFormGroup "MechanicalProperties" ;
     gui:hasDisplayOrder 4 ;
     gui:requiresProvenance true ;
-    rdfs:comment "Hardening exponent (Johnson-Cook n parameter)"@en .
+    rdfs:comment "Johnson-Cook n parameter (strain-hardening exponent) on a JCParameterCard, or its corridor on a JCParameterBounds. Subproperty of dyn:hasHardeningExponent so consensus stays scoped to the JC child."@en .
 
 dyn:hasStrainRateCoefficient rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain [ rdf:type owl:Class ;

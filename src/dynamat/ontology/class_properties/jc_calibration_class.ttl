@@ -20,8 +20,13 @@
 #          JCParameterBounds, CalibrationConfig, EnsembleCalibrationActivity,
 #          EnsembleParameterCard, CalibrationMethod
 #
-# Reused properties (NOT defined here):
-#   - 5 JC params (hasYieldStrength, etc.) — domain-free in material_class.ttl
+# Reused properties (NOT defined here), all in material_class.ttl:
+#   - 5 JC params on JCParameterCard/Bounds: hasJCYieldStrength (A),
+#     hasHardeningConstant (B), hasJCHardeningExponent (n),
+#     hasStrainRateCoefficient (C), hasThermalSofteningCoefficient (m).
+#     A and n are JC-specific subproperties of the shared material parents
+#     hasYieldStrength / hasHardeningExponent (gray-zone split); B/C/m are
+#     JC-only (no ZA equivalent) and stay on their bare predicates.
 #   - dyn:isActive, dyn:isTemplate — in information_object_class.ttl
 #   - dyn:hasAnalysisFile, dyn:hasDataSeries — in data_series_class.ttl
 #   - prov:used, prov:generated, prov:wasGeneratedBy, etc. — PROV-O

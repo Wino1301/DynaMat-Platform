@@ -26,7 +26,7 @@ Classes:
 Properties:
 - `dyn:hasMaterial` — specimen → material individual (canonical, underscore-form URI)
 - `dyn:isActive` / `dyn:forMaterial` — selects the active calibration card
-- `dyn:hasYieldStrength` / `dyn:hasHardeningConstant` / `dyn:hasHardeningExponent` / `dyn:hasStrainRateCoefficient` — JC A / B / n / C
+- `dyn:hasJCYieldStrength` / `dyn:hasHardeningConstant` / `dyn:hasJCHardeningExponent` / `dyn:hasStrainRateCoefficient` — JC A / B / n / C (A/n are gray-zone subproperties)
 - `dyn:hasReferenceStrainRate` — JC reference strain rate (`epso`)
 - `dyn:hasDensity` / `dyn:hasElasticModulus` / `dyn:hasPoissonRatio` — material properties
 - `dyn:hasOriginalHeight` / `dyn:hasOriginalCrossSection` / `dyn:hasOriginalDiameter` — specimen geometry for the reduction

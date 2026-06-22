@@ -461,11 +461,12 @@ class GUISchemaBuilder:
                 # Walks the rdf:List via the standard
                 # ``rdf:rest*/rdf:first`` traversal plus the
                 # ``rdfs:subClassOf*`` chain — precedent on the 5
-                # Johnson-Cook parameter predicates
-                # (hasYieldStrength / hasHardeningConstant /
-                # hasHardeningExponent / hasStrainRateCoefficient /
-                # hasThermalSofteningCoefficient) whose domain is
-                # ``dyn:Material ⊔ dyn:JCParameterCard``.
+                # Johnson-Cook parameter predicates (hasJCYieldStrength /
+                # hasHardeningConstant / hasJCHardeningExponent /
+                # hasStrainRateCoefficient / hasThermalSofteningCoefficient)
+                # whose domain lists ``dyn:JCParameterCard`` (A/n are the
+                # gray-zone JC subproperties; B/C/m the bare union-domain
+                # predicates).
                 ?property rdfs:domain ?domainBNode .
                 ?domainBNode owl:unionOf ?domainList .
                 ?domainList rdf:rest*/rdf:first ?domainMember .

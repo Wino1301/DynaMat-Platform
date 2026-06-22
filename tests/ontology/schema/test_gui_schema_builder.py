@@ -333,7 +333,20 @@ class TestBoundsDiscrimination:
     being formed, not on a property-global annotation.
     """
 
+    # On the JCParameterBounds form A/n are the gray-zone JC subproperties
+    # (hasJC*), B/C/m the bare predicates.
     _BOUNDS_PARAMS = {
+        "hasJCYieldStrength",
+        "hasHardeningConstant",
+        "hasJCHardeningExponent",
+        "hasStrainRateCoefficient",
+        "hasThermalSofteningCoefficient",
+    }
+
+    # On the Material form the abstract parents (hasYieldStrength /
+    # hasHardeningExponent) appear instead of the JC children — point values,
+    # never bounds.
+    _MATERIAL_MECH_PARAMS = {
         "hasYieldStrength",
         "hasHardeningConstant",
         "hasHardeningExponent",
@@ -359,12 +372,13 @@ class TestBoundsDiscrimination:
 
     def test_same_params_are_not_bounds_on_material(self, ontology_manager):
         # The class-contextual guarantee: hasYieldStrength is a point value
-        # on Material even though it is a bounds corridor on JCParameterBounds.
+        # on Material even though hasJCYieldStrength is a bounds corridor on
+        # JCParameterBounds.
         md = ontology_manager.get_class_metadata_for_form(
             str(ontology_manager.DYN.Material)
         )
         for p in md.properties:
-            if p.name in self._BOUNDS_PARAMS:
+            if p.name in self._MATERIAL_MECH_PARAMS:
                 assert p.is_bounds is False
 
     def test_specimen_has_no_bounds_properties(self, ontology_manager):

@@ -55,7 +55,7 @@ The package is the source of truth for the JC-PINN ontology coupling.  Direct wr
 - `dyn:hasBranchDims`, `dyn:hasCouplingDims`, `dyn:hasActivation`, `dyn:hasOutputActivation`, `dyn:hasPhase1Epochs`, `dyn:hasPhase2Start`, `dyn:hasPhase3Start`, `dyn:hasMaxEpochs`, `dyn:hasLearningRateInitial`, `dyn:hasLearningRateFinal`, `dyn:hasJCOptimizer`, `dyn:hasJCLearningRate`, `dyn:hasJCLearningRateFinal`, `dyn:hasJCMomentum`, `dyn:hasJCGradientClip`, `dyn:hasEMAAlpha`, `dyn:hasLambdaPhysics`, `dyn:hasLambdaJCDirect`, `dyn:hasLambdaPhysicsOff`, `dyn:hasLambdaBound`, `dyn:hasCollocationRatio`, `dyn:hasCollocationEarlyStrain`, `dyn:hasCollocationEarlyFraction`, `dyn:hasOffTrajectoryNPoints`, `dyn:hasConvergenceCheckInterval`, `dyn:hasDataLossRelTol`, `dyn:hasPhysicsLossRelTol`, `dyn:hasParamRelTol`, `dyn:hasSigmoidCorridorLow`, `dyn:hasSigmoidCorridorHigh`, `dyn:hasLogInterval`, `dyn:hasRandomJCInit`, `dyn:hasSeed`.
 
 **Properties** (parameter cards):
-- `dyn:hasYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` — the 5 JC parameters.
+- `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` — the 5 JC parameters (A/n are gray-zone subproperties of the shared material parents).
 - `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasEnsembleIQR`.
 
 **DQV metrics** (ensemble cards):

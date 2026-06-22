@@ -329,7 +329,7 @@ class TestWriteEnsembleParameterCard:
         g.parse(str(out), format="turtle")
         DYN = writer._ns.DYN
         card_uri = DYN["EnsembleCard_7"]
-        qv = list(g.objects(card_uri, DYN.hasYieldStrength))[0]
+        qv = list(g.objects(card_uri, DYN.hasJCYieldStrength))[0]
         iqr = list(g.objects(qv, DYN.hasEnsembleIQR))
         assert iqr == []
 
@@ -349,7 +349,7 @@ class TestWriteEnsembleParameterCard:
         g.parse(str(out), format="turtle")
         DYN = writer._ns.DYN
         card_uri = DYN["EnsembleCard_8"]
-        qv = list(g.objects(card_uri, DYN.hasYieldStrength))[0]
+        qv = list(g.objects(card_uri, DYN.hasJCYieldStrength))[0]
         iqr = list(g.objects(qv, DYN.hasEnsembleIQR))
         assert iqr == []
 

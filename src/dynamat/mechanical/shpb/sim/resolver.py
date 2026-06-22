@@ -48,9 +48,9 @@ Ontology Terms
 --------------
 - ``dyn:hasMaterial`` — specimen → material individual.
 - ``dyn:isActive`` / ``dyn:forMaterial`` — active calibration card.
-- ``dyn:hasYieldStrength`` / ``dyn:hasHardeningConstant`` /
-  ``dyn:hasHardeningExponent`` / ``dyn:hasStrainRateCoefficient`` — JC
-  parameter QV BNodes (A / B / n / C).
+- ``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` /
+  ``dyn:hasJCHardeningExponent`` / ``dyn:hasStrainRateCoefficient`` — JC
+  parameter QV BNodes (A / B / n / C); A and n are gray-zone subproperties.
 - ``dyn:hasReferenceStrainRate`` — JC reference strain rate QV BNode.
 - ``dyn:hasDensity`` / ``dyn:hasElasticModulus`` /
   ``dyn:hasPoissonRatio`` — material QV BNodes.

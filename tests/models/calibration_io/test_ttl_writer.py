@@ -69,7 +69,7 @@ class TestJCParamMap:
 
     def test_a_param_maps_to_yield_strength(self):
         prop, qk, unit = JC_PARAM_MAP["A"]
-        assert prop == "hasYieldStrength"
+        assert prop == "hasJCYieldStrength"  # gray-zone JC subproperty
         assert unit == "unit:MegaPA"
 
     def test_b_param_maps_to_hardening_constant(self):
@@ -78,7 +78,7 @@ class TestJCParamMap:
 
     def test_n_param_is_dimensionless(self):
         prop, qk, unit = JC_PARAM_MAP["n"]
-        assert prop == "hasHardeningExponent"
+        assert prop == "hasJCHardeningExponent"  # gray-zone JC subproperty
         assert unit == "unit:UNITLESS"
 
 

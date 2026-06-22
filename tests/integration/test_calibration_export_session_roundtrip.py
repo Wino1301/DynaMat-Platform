@@ -253,9 +253,9 @@ class TestParameterCardTtl:
         """Each of the 5 JC parameters lands via the documented
         domain predicates from ``ttl_writer.JC_PARAM_MAP``:
 
-        - A → ``dyn:hasYieldStrength`` (MPa)
+        - A → ``dyn:hasJCYieldStrength`` (MPa, gray-zone JC subproperty)
         - B → ``dyn:hasHardeningConstant`` (MPa)
-        - n → ``dyn:hasHardeningExponent`` (dimensionless)
+        - n → ``dyn:hasJCHardeningExponent`` (dimensionless, gray-zone subproperty)
         - C → ``dyn:hasStrainRateCoefficient`` (dimensionless)
         - m → ``dyn:hasThermalSofteningCoefficient`` (dimensionless)
 
@@ -263,9 +263,9 @@ class TestParameterCardTtl:
         """
         card_uri = URIRef(f"{DYN_NS}{TEST_RUN_NAME}_CalibCard")
         expected = {
-            "hasYieldStrength":              200.0,
+            "hasJCYieldStrength":            200.0,
             "hasHardeningConstant":          300.0,
-            "hasHardeningExponent":          0.3,
+            "hasJCHardeningExponent":        0.3,
             "hasStrainRateCoefficient":      0.01,
             "hasThermalSofteningCoefficient": 0.5,
         }

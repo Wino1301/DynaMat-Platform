@@ -636,10 +636,12 @@ def _parse_hyperparameter_config(g, activity_uri, method_uri):
 
 def _read_jc_params_with_iqr(card_graph, card_uri):
     """Read JC parameter values + SE + IQR off a parameter cards QV BNodes."""
+    # A/n on the gray-zone JC subproperties (material_class.ttl split);
+    # B/C/m on their bare predicates. Mirrors JC_PARAM_MAP.
     jc_param_props = {
-        "hasYieldStrength": "A",
+        "hasJCYieldStrength": "A",
         "hasHardeningConstant": "B",
-        "hasHardeningExponent": "n",
+        "hasJCHardeningExponent": "n",
         "hasStrainRateCoefficient": "C",
         "hasThermalSofteningCoefficient": "m",
     }

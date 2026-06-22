@@ -35,7 +35,7 @@ dyn:JCParameterCardShape a sh:NodeShape ;
 
     # 5 JC parameters — required QV with value range constraints
     sh:property [
-        sh:path dyn:hasYieldStrength ;
+        sh:path dyn:hasJCYieldStrength ;
         sh:node dyn:QuantityValueShape ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
@@ -69,7 +69,7 @@ dyn:JCParameterCardShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasHardeningExponent ;
+        sh:path dyn:hasJCHardeningExponent ;
         sh:node dyn:QuantityValueShape ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
@@ -335,7 +335,7 @@ dyn:EnsembleParameterCardShape a sh:NodeShape ;
 
     # 5 JC parameters — required QV with hasEnsembleIQR on each
     sh:property [
-        sh:path dyn:hasYieldStrength ;
+        sh:path dyn:hasJCYieldStrength ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Yield Strength (A)" ;
@@ -367,7 +367,7 @@ dyn:EnsembleParameterCardShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasHardeningExponent ;
+        sh:path dyn:hasJCHardeningExponent ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Hardening Exponent (n)" ;
@@ -452,7 +452,7 @@ dyn:JCParameterBoundsShape a sh:NodeShape ;
 
     # 5 JC parameter bounds — required, validated by BoundsQuantityValueShape
     sh:property [
-        sh:path dyn:hasYieldStrength ;
+        sh:path dyn:hasJCYieldStrength ;
         sh:node dyn:BoundsQuantityValueShape ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
@@ -470,7 +470,7 @@ dyn:JCParameterBoundsShape a sh:NodeShape ;
     ] ;
 
     sh:property [
-        sh:path dyn:hasHardeningExponent ;
+        sh:path dyn:hasJCHardeningExponent ;
         sh:node dyn:BoundsQuantityValueShape ;
         sh:minCount 1 ;
         sh:maxCount 1 ;

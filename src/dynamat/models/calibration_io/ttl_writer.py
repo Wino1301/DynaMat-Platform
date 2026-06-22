@@ -44,10 +44,11 @@ Writes:
   / ``dyn:hasAssessmentCriterion`` / ``dyn:hasMetric`` /
   ``dyn:hasOperator`` / ``dyn:hasThreshold`` /
   ``dyn:hasAnnotation`` / ``dyn:hasRequired``.
-- ``dyn:hasYieldStrength`` / ``dyn:hasHardeningConstant`` /
-  ``dyn:hasHardeningExponent`` / ``dyn:hasStrainRateCoefficient``
+- ``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` /
+  ``dyn:hasJCHardeningExponent`` / ``dyn:hasStrainRateCoefficient``
   / ``dyn:hasThermalSofteningCoefficient`` (the 5 JC parameter
-  properties).
+  properties; A and n are gray-zone subproperties of the shared
+  material parents, see :data:`JC_PARAM_MAP`).
 - ``dyn:hasReferenceStrainRate`` — QV BNode recording the
   ``edot_ref`` convention the fitted C is expressed against
   (emitted when the payload carries ``edot_ref``).
@@ -1087,10 +1088,14 @@ class CalibrationTTLWriter:
 # without duplicating the table.  Quantity-kind + unit URIs are stored
 # as prefixed strings; the writer resolves them via
 # :meth:`NamespaceManager.resolve_prefixed_uri` at write time.
+# A and n use JC-specific subproperties of the shared material parents
+# (dyn:hasYieldStrength / dyn:hasHardeningExponent) so consensus never
+# pools JC and ZA values — see the gray-zone split in material_class.ttl.
+# B/C/m are JC-only and stay on their bare predicates.
 JC_PARAM_MAP: dict[str, tuple[str, str, str]] = {
-    "A": ("hasYieldStrength",                "qkdv:ForcePerArea",        "unit:MegaPA"),
+    "A": ("hasJCYieldStrength",              "qkdv:ForcePerArea",        "unit:MegaPA"),
     "B": ("hasHardeningConstant",            "qkdv:ForcePerArea",        "unit:MegaPA"),
-    "n": ("hasHardeningExponent",            "qkdv:DimensionlessRatio",  "unit:UNITLESS"),
+    "n": ("hasJCHardeningExponent",          "qkdv:DimensionlessRatio",  "unit:UNITLESS"),
     "C": ("hasStrainRateCoefficient",        "qkdv:DimensionlessRatio",  "unit:UNITLESS"),
     "m": ("hasThermalSofteningCoefficient",  "qkdv:DimensionlessRatio",  "unit:UNITLESS"),
 }

@@ -35,8 +35,8 @@ Properties:
   ``dyn:hasScienceWindowEnd``
 - ``dyn:hasAnalysisFile``, ``dyn:hasFilePath``, ``dyn:hasFileFormat``
 - ``dyn:hasTargetMaterial``, ``dyn:hasMaterialClass``,
-  ``dyn:hasYieldStrength``, ``dyn:hasHardeningConstant``,
-  ``dyn:hasHardeningExponent``, ``dyn:hasStrainRateCoefficient``,
+  ``dyn:hasJCYieldStrength``, ``dyn:hasHardeningConstant``,
+  ``dyn:hasJCHardeningExponent``, ``dyn:hasStrainRateCoefficient``,
   ``dyn:hasThermalSofteningCoefficient``, ``dyn:hasReferenceStrainRate``
 - ``qudt:numericValue``, ``qudt:lowerBound``, ``qudt:upperBound``
 - ``dqv:hasQualityMeasurement``, ``dqv:isMeasurementOf``, ``dqv:value``,
@@ -378,11 +378,13 @@ class CalibrationExperimentLoader:
     # from the peak-stress index).
     DEFAULT_STRESS_DROP_FRACTION = 0.80
 
-    # Bounds property mapping: JC param name → ontology property on JCParameterBounds
+    # Bounds property mapping: JC param name → ontology property on JCParameterBounds.
+    # A/n use JC-specific subproperties (gray-zone split, material_class.ttl);
+    # B/C/m stay on their bare predicates (JC-only, no ZA equivalent).
     _BOUNDS_PROPS = {
-        "A": "dyn:hasYieldStrength",
+        "A": "dyn:hasJCYieldStrength",
         "B": "dyn:hasHardeningConstant",
-        "n": "dyn:hasHardeningExponent",
+        "n": "dyn:hasJCHardeningExponent",
         "C": "dyn:hasStrainRateCoefficient",
         "m": "dyn:hasThermalSofteningCoefficient",
     }
@@ -1476,7 +1478,7 @@ class CalibrationExperimentLoader:
         - ``bounds_uri`` → ``URIRef`` in subject position.
         - ``prop_uri`` → ``URIRef`` in predicate position; values come
           from the :attr:`_BOUNDS_PROPS` platform-constant map (e.g.
-          ``"dyn:hasYieldStrength"``) and are resolved to full URIs
+          ``"dyn:hasJCYieldStrength"``) and are resolved to full URIs
           via :meth:`NamespaceManager.resolve_prefixed_uri` before
           binding.
         """

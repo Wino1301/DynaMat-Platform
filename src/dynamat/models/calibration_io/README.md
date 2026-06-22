@@ -41,7 +41,7 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 - `dyn:hasMethod`, `dyn:hasSeed`, `dyn:usedJCBounds`, `dyn:hasCalibrationConfig`, `dyn:hasHyperparameterConfig`, `dyn:hasMeasurementCriterion`, `dyn:hasAssessmentCriterion`, `dyn:hasMetric`, `dyn:hasOperator`, `dyn:hasThreshold`, `dyn:hasAnnotation`, `dyn:hasRequired`, `dyn:hasMinStressThreshold`, `dyn:hasMinStrainThreshold`, `dyn:hasStressDropFraction`.
 
 **Properties** (parameter card):
-- `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient`.
+- `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` (A/n are gray-zone JC subproperties of the shared material parents).
 
 **Properties** (ensemble-only):
 - `dyn:hasEnsembleSize`, `dyn:hasEnsembleIQR` (on each JC parameter QV BNode), `dyn:Metric_ParamSpread`, `dyn:Metric_SurfaceUncertainty`, `dyn:Metric_AdequacyConcordance`.

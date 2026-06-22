@@ -562,7 +562,7 @@ class TestUriStrategyJCBounds:
         # must not produce a *_JCBounds composed URI.
         out = widget._generate_individual_uri(
             _DYN + "JCParameterBounds",
-            {_DYN + "hasYieldStrength": {"lower_bound": 100.0, "upper_bound": 500.0}},
+            {_DYN + "hasJCYieldStrength": {"lower_bound": 100.0, "upper_bound": 500.0}},
         )
         assert "_JCBounds" not in out
 

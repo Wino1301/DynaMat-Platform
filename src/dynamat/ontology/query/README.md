@@ -34,7 +34,7 @@ Properties (selected, full list in each submodule docstring):
 - `dyn:hasScienceTrustCard`, `dyn:hasScienceWindowStart`, `dyn:hasScienceWindowEnd`
 - `dyn:hasRawSeries`, `dyn:hasProcessedSeries`, `dyn:hasDefaultColumnName`, `dyn:hasLegendTemplate`, `dyn:requiresStrainGauge`
 - `dyn:hasFilePath`, `dyn:hasFileFormat`, `dyn:hasAnalysisFile`
-- `dyn:hasTargetMaterial`, `dyn:hasMaterialClass`, `dyn:hasYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient`
+- `dyn:hasTargetMaterial`, `dyn:hasMaterialClass`, `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` (A/n are gray-zone JC subproperties of the shared material parents)
 - `qudt:numericValue`, `qudt:unit`, `qudt:hasQuantityKind`, `qudt:standardUncertainty`, `qudt:symbol`, `qudt:lowerBound`, `qudt:upperBound`
 - `dqv:hasQualityMeasurement`, `dqv:isMeasurementOf`, `dqv:value`, `dqv:hasQualityAnnotation`
 - `oa:hasBody`, `dc:source`, `prov:wasGeneratedBy`

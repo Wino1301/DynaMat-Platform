@@ -236,7 +236,7 @@ dyn:MetalJCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
     rdfs:label "Metal JC Bounds"@en ;
     rdfs:comment "Level 1 fallback bounds for all metals. Wide ranges suitable for initial optimization."@en ;
     dyn:hasMaterialClass dyn:Metal ;
-    dyn:hasYieldStrength [
+    dyn:hasJCYieldStrength [
         qudt:lowerBound "30.0"^^xsd:double ;
         qudt:upperBound "2000.0"^^xsd:double ;
         qudt:unit unit:MegaPA ;
@@ -248,7 +248,7 @@ dyn:MetalJCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
         qudt:unit unit:MegaPA ;
         qudt:hasQuantityKind qkdv:ForcePerArea
     ] ;
-    dyn:hasHardeningExponent [
+    dyn:hasJCHardeningExponent [
         qudt:lowerBound "0.01"^^xsd:double ;
         qudt:upperBound "1.0"^^xsd:double
     ] ;

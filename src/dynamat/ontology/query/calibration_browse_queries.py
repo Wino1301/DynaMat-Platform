@@ -35,10 +35,11 @@ Ontology Terms
 - ``dyn:isActive`` — active-flag glyph in the Active column.
 - ``dyn:hasSeed`` — seed integer on single-seed cards
   (informational; not surfaced in the table).
-- ``dyn:hasYieldStrength`` / ``dyn:hasHardeningConstant`` /
-  ``dyn:hasHardeningExponent`` /
+- ``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` /
+  ``dyn:hasJCHardeningExponent`` /
   ``dyn:hasStrainRateCoefficient`` /
-  ``dyn:hasThermalSofteningCoefficient`` — JC parameter QV BNodes.
+  ``dyn:hasThermalSofteningCoefficient`` — JC parameter QV BNodes
+  (A and n are gray-zone subproperties; see :data:`_JC_PARAM_LOCALS`).
 - ``qudt:numericValue`` — scalar extraction from each JC QV BNode.
 - ``prov:startedAtTime`` — drives the Timestamp column.
 - ``prov:used`` — counted as ``n_tests`` (approximate; counts every
@@ -99,9 +100,9 @@ DQV = Namespace("http://www.w3.org/ns/dqv#")
 #: also carries quantity-kind + unit; only the predicate name matters
 #: for read-side scalar extraction).
 _JC_PARAM_LOCALS: dict[str, str] = {
-    "A": "hasYieldStrength",
+    "A": "hasJCYieldStrength",
     "B": "hasHardeningConstant",
-    "n": "hasHardeningExponent",
+    "n": "hasJCHardeningExponent",
     "C": "hasStrainRateCoefficient",
     "m": "hasThermalSofteningCoefficient",
 }

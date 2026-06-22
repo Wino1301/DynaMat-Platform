@@ -184,9 +184,9 @@ def _build_single_seed_card_ttl(path, *, run_name, material_uri):
 
     # JC param QV BNodes
     jc_props = [
-        ('hasYieldStrength', 350.0),
+        ('hasJCYieldStrength', 350.0),
         ('hasHardeningConstant', 275.0),
-        ('hasHardeningExponent', 0.36),
+        ('hasJCHardeningExponent', 0.36),
         ('hasStrainRateCoefficient', 0.022),
         ('hasThermalSofteningCoefficient', 1.0),
     ]
@@ -494,9 +494,9 @@ def _build_ensemble_card_ttl(path, *, run_name, material_uri, seed_card_uris):
         g.add((card, URIRef(PROV + "hadMember"), URIRef(seed_card)))
 
     jc_props = [
-        ("hasYieldStrength", 350.0, 5.0),
+        ("hasJCYieldStrength", 350.0, 5.0),
         ("hasHardeningConstant", 275.0, 4.0),
-        ("hasHardeningExponent", 0.36, 0.01),
+        ("hasJCHardeningExponent", 0.36, 0.01),
         ("hasStrainRateCoefficient", 0.022, 0.001),
         ("hasThermalSofteningCoefficient", 1.0, 0.02),
     ]
