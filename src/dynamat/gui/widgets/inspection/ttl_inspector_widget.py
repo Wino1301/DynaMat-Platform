@@ -74,6 +74,9 @@ from rdflib.term import Node
 
 from . import ttl_source as ts
 from .ttl_model import (
+    KIND_BNODE,
+    KIND_LITERAL,
+    KIND_URI,
     EntityNode,
     ObjectRef,
     PropertyNode,
@@ -348,7 +351,7 @@ class TtlInspectorWidget(QWidget):
             obj = prop.objects[0]
             item = QTreeWidgetItem([prop.predicate_display, self._object_text(obj)])
             self._tag_object(item, obj)
-            if obj.kind == "bnode":
+            if obj.kind == KIND_BNODE:
                 for child in obj.children:
                     self._add_property_item(item, child)
             parent.addChild(item)
@@ -358,7 +361,7 @@ class TtlInspectorWidget(QWidget):
         for obj in prop.objects:
             child = QTreeWidgetItem(["", self._object_text(obj)])
             self._tag_object(child, obj)
-            if obj.kind == "bnode":
+            if obj.kind == KIND_BNODE:
                 for grand in obj.children:
                     self._add_property_item(child, grand)
             group.addChild(child)
@@ -367,21 +370,23 @@ class TtlInspectorWidget(QWidget):
     @staticmethod
     def _object_text(obj: ObjectRef) -> str:
         """Value-column text for an object: URI + label/type hint, literal, or bnode glyph."""
-        if obj.kind == "uri":
+        if obj.kind == KIND_URI:
             text = obj.display
             if obj.label:
                 text += f"   '{obj.label}'"
             if obj.type_label:
                 text += f" ({obj.type_label})"
             return text
-        if obj.kind == "bnode":
+        if obj.kind == KIND_BNODE:
             return _BNODE_GLYPH
         return obj.display
 
     def _tag_object(self, item: QTreeWidgetItem, obj: ObjectRef) -> None:
         """Attach navigation / copy payload + a tooltip to an object item."""
-        payload: dict[str, Any] = {"copy": obj.display}
-        if obj.kind == "uri" and obj.uri:
+        # _ROLE payload is a small all-optional str map: "copy" (clipboard text),
+        # "nav" (navigation target URI), and "subject" (set on header items).
+        payload: dict[str, str] = {"copy": obj.display}
+        if obj.kind == KIND_URI and obj.uri:
             payload["nav"] = obj.uri
             payload["copy"] = obj.display
             # White keeps navigable URIs legible on the dark theme; underline
@@ -391,7 +396,7 @@ class TtlInspectorWidget(QWidget):
             link_font.setUnderline(True)
             item.setFont(1, link_font)
             item.setToolTip(1, f"Double-click to navigate to {obj.display}")
-        elif obj.kind == "literal" and obj.datatype:
+        elif obj.kind == KIND_LITERAL and obj.datatype:
             item.setToolTip(1, f"xsd:{obj.datatype}")
         item.setData(0, _ROLE, payload)
 

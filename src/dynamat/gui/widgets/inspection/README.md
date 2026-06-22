@@ -28,15 +28,21 @@ is Qt-free so discovery and the graph-to-tree transform stay unit-testable.
 
 ## Public API
 
+`TtlInspectorWidget` (the activity widget) is imported directly from
+`ttl_inspector_widget` — it is not re-exported from the package, which would
+pull PyQt6 at import. The package exports the Qt-free data layer:
+
 Classes:
-- `TtlInspectorWidget` — the activity widget (Activity / Subject / Raw Turtle views, navigation, filtering, copy)
-- `SubjectNode`, `PropertyNode`, `ObjectRef` — the Qt-free tree node types
+- `SubjectNode`, `PropertyNode`, `ObjectRef` — the subject-tree node types
+- `EntityNode`, `EntitySection` — the activity-tree node types (nested branches)
 - `SpecimenTtls` — one specimen's discovered TTL files, grouped for the selection tree
 
 Functions:
-- `discover_ttls(...)` — walk the specimen roots, group each specimen's TTL files into a `SpecimenTtls`
-- `load_graph(...)` — parse a selected set of TTL files into one merged `rdflib.Graph`
-- `build_subject_tree(...)` — graph to `list[SubjectNode]` (subject grouping + inline bnode flattening + backdrop resolution)
+- `discover_ttls()` — walk the specimen roots, group each specimen's TTL files into `SpecimenTtls`
+- `load_graph(paths)` — parse a selected set of TTL files into one merged `rdflib.Graph`
+- `build_subject_index(roots=None)` — map every subject URI across the data trees to its defining file (cross-tree navigation)
+- `build_subject_tree(...)` — graph -> `list[SubjectNode]` (subject grouping + inline bnode flattening + backdrop resolution)
+- `build_activity_tree(...)` — graph -> `list[EntityNode]` (specimen-rooted; tests/models/sims nest as collapsible branches)
 - `build_backlinks(...)` — map each subject to the subjects that reference it (the navigation backlinks)
 
 ## Usage

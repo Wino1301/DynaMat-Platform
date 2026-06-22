@@ -10,31 +10,52 @@ a raw-Turtle toggle, copy, and filtering layered on top.
 
 Public API
 ----------
-- :class:`~dynamat.gui.widgets.inspection.ttl_inspector_widget.TtlInspectorWidget`
-  — the activity widget (added in Phase 2).
-- :func:`~dynamat.gui.widgets.inspection.ttl_source.discover_ttls`,
-  :func:`~dynamat.gui.widgets.inspection.ttl_source.load_graph`
-- :func:`~dynamat.gui.widgets.inspection.ttl_model.build_subject_tree`,
-  :func:`~dynamat.gui.widgets.inspection.ttl_model.build_backlinks`
+The ``TtlInspectorWidget`` activity widget is *not* re-exported here — it
+would pull PyQt6 at package import; import it from
+:mod:`~dynamat.gui.widgets.inspection.ttl_inspector_widget` directly.  The
+Qt-free data layer is what this package exports:
+
+- discovery / load / index (``ttl_source``):
+  :func:`~dynamat.gui.widgets.inspection.ttl_source.discover_ttls`,
+  :func:`~dynamat.gui.widgets.inspection.ttl_source.load_graph`,
+  :func:`~dynamat.gui.widgets.inspection.ttl_source.build_subject_index`
+- graph → tree model (``ttl_model``):
+  :func:`~dynamat.gui.widgets.inspection.ttl_model.build_subject_tree`,
+  :func:`~dynamat.gui.widgets.inspection.ttl_model.build_activity_tree`,
+  :func:`~dynamat.gui.widgets.inspection.ttl_model.build_backlinks`, and the
+  node dataclasses (``ObjectRef`` / ``PropertyNode`` / ``SubjectNode`` /
+  ``EntityNode`` / ``EntitySection``).
 """
 from __future__ import annotations
 
 from .ttl_model import (
+    EntityNode,
+    EntitySection,
     ObjectRef,
     PropertyNode,
     SubjectNode,
+    build_activity_tree,
     build_backlinks,
     build_subject_tree,
 )
-from .ttl_source import SpecimenTtls, discover_ttls, load_graph
+from .ttl_source import (
+    SpecimenTtls,
+    build_subject_index,
+    discover_ttls,
+    load_graph,
+)
 
 __all__ = [
     "ObjectRef",
     "PropertyNode",
     "SubjectNode",
+    "EntityNode",
+    "EntitySection",
     "SpecimenTtls",
-    "build_backlinks",
     "build_subject_tree",
+    "build_activity_tree",
+    "build_backlinks",
+    "build_subject_index",
     "discover_ttls",
     "load_graph",
 ]

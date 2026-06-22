@@ -23,6 +23,9 @@ from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, RDFS, XSD
 
 from dynamat.gui.widgets.inspection.ttl_model import (
+    KIND_BNODE,
+    KIND_LITERAL,
+    KIND_URI,
     build_activity_tree,
     build_backlinks,
     build_subject_tree,
@@ -240,3 +243,31 @@ class TestBuildBacklinks:
         links = build_backlinks(specimen_graph, nsmgr)
         # numericValue's literal is not a navigable referent.
         assert all("numericValue" not in pred for refs in links.values() for _, pred in refs)
+
+
+class TestModuleSurface:
+    """Pin the public ObjectRef.kind vocabulary and the package export surface."""
+
+    def test_kind_constants(self, specimen_graph, backdrop, nsmgr):
+        # The constants the widget compares against — values must stay stable
+        # because ObjectRef instances carry them verbatim.
+        assert (KIND_URI, KIND_LITERAL, KIND_BNODE) == ("uri", "literal", "bnode")
+        nodes = build_subject_tree(specimen_graph, backdrop, nsmgr)
+        kinds = {o.kind for n in nodes for p in n.properties for o in p.objects}
+        assert kinds <= {KIND_URI, KIND_LITERAL, KIND_BNODE}
+
+    def test_package_exports_qt_free_layer(self):
+        # The Qt-free data layer is importable from the package without PyQt6;
+        # the activity-tree API must be on __all__ (its only consumers import it).
+        import dynamat.gui.widgets.inspection as insp
+
+        for name in (
+            "build_subject_tree",
+            "build_activity_tree",
+            "build_subject_index",
+            "build_backlinks",
+            "EntityNode",
+            "EntitySection",
+        ):
+            assert name in insp.__all__
+            assert hasattr(insp, name)

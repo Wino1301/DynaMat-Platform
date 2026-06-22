@@ -48,10 +48,11 @@ from rdflib.term import Node
 from ....ontology.core.namespace_manager import NamespaceManager
 
 # Object kinds carried on ObjectRef.kind — drives the widget's icon / colour
-# and whether the node is click-to-navigate (only "uri").
-_KIND_URI = "uri"
-_KIND_LITERAL = "literal"
-_KIND_BNODE = "bnode"
+# and whether the node is click-to-navigate (only KIND_URI).  Public so the
+# widget compares against these constants rather than re-hardcoding the strings.
+KIND_URI = "uri"
+KIND_LITERAL = "literal"
+KIND_BNODE = "bnode"
 
 
 @dataclass(frozen=True)
@@ -182,7 +183,7 @@ def _object_ref(
     if isinstance(obj, URIRef):
         return ObjectRef(
             display=_to_prefixed(obj, pairs),
-            kind=_KIND_URI,
+            kind=KIND_URI,
             uri=str(obj),
             label=_first_label(obj, backdrop, foreground),
             type_label=_type_local_names(obj, pairs, foreground, backdrop),
@@ -191,13 +192,13 @@ def _object_ref(
         # Cycle guard: a bnode already on the current path renders as a bare
         # reference instead of recursing forever.
         if obj in visited:
-            return ObjectRef(display="[ ... ]", kind=_KIND_BNODE)
+            return ObjectRef(display="[ ... ]", kind=KIND_BNODE)
         children = _properties_for(obj, foreground, backdrop, pairs, visited | {obj})
-        return ObjectRef(display="", kind=_KIND_BNODE, children=children)
+        return ObjectRef(display="", kind=KIND_BNODE, children=children)
     # Literal
     return ObjectRef(
         display=str(obj),
-        kind=_KIND_LITERAL,
+        kind=KIND_LITERAL,
         datatype=_literal_datatype(obj) if isinstance(obj, Literal) else None,
     )
 
@@ -395,7 +396,7 @@ def _build_entity(
         expandable: list[str] = []
         remainder: list[ObjectRef] = []
         for obj in prop.objects:
-            if obj.kind == _KIND_URI and obj.uri in by_uri and obj.uri not in consumed:
+            if obj.kind == KIND_URI and obj.uri in by_uri and obj.uri not in consumed:
                 expandable.append(obj.uri)
             else:
                 remainder.append(obj)
@@ -461,10 +462,9 @@ def build_activity_tree(
     nodes = build_subject_tree(foreground, backdrop, nsmgr)
     by_uri = {n.subject_uri: n for n in nodes}
 
-    try:
-        specimen_type = URIRef(str(nsmgr.resolve_prefixed_uri("dyn:Specimen")))
-    except Exception:  # noqa: BLE001 - fall back to the canonical DynaMat URI
-        specimen_type = URIRef("https://dynamat.utep.edu/ontology#Specimen")
+    # resolve_prefixed_uri always returns a URIRef (unknown prefixes fall
+    # through opaquely), so no guard is needed for the core dyn: prefix.
+    specimen_type = nsmgr.resolve_prefixed_uri("dyn:Specimen")
     specimen_uris = sorted(
         {str(s) for s in foreground.subjects(RDF.type, specimen_type)
          if isinstance(s, URIRef) and str(s) in by_uri}
