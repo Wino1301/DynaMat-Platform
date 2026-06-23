@@ -207,10 +207,11 @@ class TestZerilliArmstrongDescriptors:
         assert ZERILLI_ARMSTRONG_FCC.bounds_props["m"] == "dyn:hasZAHardeningExponent"
         assert ZERILLI_ARMSTRONG_BCC.bounds_props["n"] == "dyn:hasZAHardeningExponent"
 
-    def test_stress_backends_pending_p4(self):
-        # Bounds/selector metadata is usable; the equation lands in P4.
-        assert ZERILLI_ARMSTRONG_FCC.stress_np is None
-        assert ZERILLI_ARMSTRONG_FCC.stress_torch is None
+    def test_stress_backends_present(self):
+        # P4a landed the MAT_065 flow-stress equation on both variants.
+        for m in (ZERILLI_ARMSTRONG_FCC, ZERILLI_ARMSTRONG_BCC):
+            assert callable(m.stress_np)
+            assert callable(m.stress_torch)
 
     def test_registered_under_variant_keys(self):
         assert get_model("zerilli_armstrong_fcc") is ZERILLI_ARMSTRONG_FCC

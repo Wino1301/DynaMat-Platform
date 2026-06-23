@@ -51,6 +51,10 @@ from .johnson_cook import (
 from .zerilli_armstrong import (
     ZERILLI_ARMSTRONG_BCC,
     ZERILLI_ARMSTRONG_FCC,
+    za_stress_bcc_np,
+    za_stress_bcc_torch,
+    za_stress_fcc_np,
+    za_stress_fcc_torch,
 )
 from .registry import (
     available_models,
@@ -68,6 +72,10 @@ __all__ = [
     "ZERILLI_ARMSTRONG_BCC",
     "jc_stress_np",
     "jc_stress_torch",
+    "za_stress_fcc_np",
+    "za_stress_fcc_torch",
+    "za_stress_bcc_np",
+    "za_stress_bcc_torch",
     "available_models",
     "get_model",
     "register_model",

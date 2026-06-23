@@ -12,16 +12,41 @@ hardening athermal), and their calibration-parameter sets differ
 is resolved from the calibrated material's ``dyn:hasCrystalStructure``
 descriptor — both descriptors declare ``selector="crystal_structure"``.
 
-Scope (P3b)
------------
-This module currently carries only the **bounds/selector metadata** the
-calibration loader needs to resolve a :class:`ParameterBounds` corridor
-for a ZA material: :attr:`~ConstitutiveModel.param_names`,
-:attr:`~ConstitutiveModel.bounds_props`,
-:attr:`~ConstitutiveModel.bounds_class`, and
-:attr:`~ConstitutiveModel.selector`.  The ``stress_np`` / ``stress_torch``
-backends are ``None`` — the MAT_065 flow-stress equation (pinned from
-``docs/mat_065_ref.pdf``) and its numpy/torch parity test land in P4.
+Flow-stress equation (MAT_065, pinned from ``docs/mat_065_ref.pdf``)
+-------------------------------------------------------------------
+With effective plastic strain ``eps``, strain rate ``edot``, the
+time-unit normalised rate ``edot* = |edot| / edot_ref`` (``edot_ref`` is
+the time-unit ``edot0``; ``1`` for SI seconds), absolute temperature
+``T`` (Kelvin), and the shear-modulus ratio
+``mu(T)/mu(293) = B1 + B2*T + B3*T**2``::
+
+    FCC (exponent m):
+        sigma = C1 + ( C2*eps**m * exp[(-C3 + C4*ln(edot*))*T] + C5 ) * mu
+
+    BCC (exponent n):
+        sigma = C1 + C2*exp[(-C3 + C4*ln(edot*))*T]
+                   + ( C5*eps**n + C6 ) * mu
+
+The branches differ structurally: FCC couples plastic strain *inside* the
+thermal exponential and scales the whole thermal+strain block by ``mu``;
+BCC keeps an athermal hardening block ``(C5*eps**n + C6)`` that ``mu``
+scales while the bare thermal term ``C2*exp(...)`` is not mu-scaled.
+
+Temperature reconstruction: the pipeline currency is homologous ``Tstar``;
+each backend reconstructs ``T = T_room + clip(Tstar,0,1)*(T_melt - T_room)``
+internally, so the upstream NN / solver / normalizer / collocation all
+stay in ``Tstar`` space (the JC contract).  ``T_room`` / ``T_melt`` /
+``mu_coeffs`` arrive as keyword context (the ZA-specific extension over
+JC's ``(theta, eps, edot, Tstar, edot_ref)`` signature); the uniform
+``ModelContext`` consolidation across JC + ZA is a later slice (P4b/P5).
+
+Scope status
+------------
+Bounds/selector metadata (P3b) + the numpy/torch flow-stress backends with
+a parity test (P4a) are in place.  Still pending: ``ModelContext``
+consolidation + the ``mu(T)`` ``B1..B3`` ontology/loader plumbing (P4b),
+the ``ZerilliArmstrongBuilder`` FEA card (P4c), and headless training
+integration / the (material, model) factory (P5).
 
 Ontology Terms
 --------------
@@ -45,6 +70,8 @@ Related Modules
 Public API
 ----------
 - :data:`ZA_FCC_PARAM_NAMES`, :data:`ZA_BCC_PARAM_NAMES`
+- :func:`za_stress_fcc_np`, :func:`za_stress_fcc_torch`
+- :func:`za_stress_bcc_np`, :func:`za_stress_bcc_torch`
 - :data:`ZERILLI_ARMSTRONG_FCC`, :data:`ZERILLI_ARMSTRONG_BCC`
 
 Notes
@@ -55,11 +82,22 @@ Both map to the same gray-zone child predicate
 ``dyn:hasZAHardeningExponent`` on the bounds card, so the FCC fallback
 card (``dyn:FCCMetalZABounds``, which omits ``C6``) round-trips through
 the FCC descriptor's six-name set.
+
+**Torch stays optional** — each ``*_torch`` backend imports torch lazily,
+so importing this module (and the registry) never requires PyTorch.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
+import numpy as np
+
 from .base import ConstitutiveModel
+
+# Numerical floor on |edot| before the log — prevents log(0) without
+# flattening sub-reference rates (mirrors the Johnson-Cook guard).
+_EDOT_FLOOR = 1e-3
 
 #: MAT_065 FCC branch calibration parameters {C1, C2, C3, C4, C5, m}.
 ZA_FCC_PARAM_NAMES: tuple[str, ...] = ("C1", "C2", "C3", "C4", "C5", "m")
@@ -91,7 +129,167 @@ ZA_BCC_BOUNDS_PROPS: dict[str, str] = {
     "n": "dyn:hasZAHardeningExponent",
 }
 
-#: Zerilli-Armstrong FCC branch — registry descriptor (stress backends P4).
+# ---------------------------------------------------------------------------
+# Flow-stress backends (MAT_065, pinned from docs/mat_065_ref.pdf)
+# ---------------------------------------------------------------------------
+#
+# Signature (both branches, both backends):
+#   stress(theta, eps, edot, Tstar, edot_ref=1.0, *,
+#          T_room=293.0, T_melt, mu_coeffs=(1.0, 0.0, 0.0))
+#
+# theta      : Mapping keyed by the branch param_names.
+# eps/edot   : effective plastic strain / strain rate (per second).
+# Tstar      : homologous temperature (the pipeline currency); T is
+#              reconstructed internally to Kelvin.
+# edot_ref   : time-unit edot0 (1.0 for SI seconds → edot* == |edot|).
+# T_room/T_melt : reconstruct absolute T = T_room + clip(Tstar,0,1)*(T_melt-T_room).
+# mu_coeffs  : (B1, B2, B3) for mu(T)/mu(293) = B1 + B2*T + B3*T**2.
+#              Default (1, 0, 0) = temperature-independent shear modulus.
+
+
+def za_stress_fcc_np(
+    theta: Mapping[str, float],
+    eps: np.ndarray,
+    edot: np.ndarray,
+    Tstar: np.ndarray,
+    edot_ref: float = 1.0,
+    *,
+    T_room: float = 293.0,
+    T_melt: float,
+    mu_coeffs: tuple[float, float, float] = (1.0, 0.0, 0.0),
+) -> np.ndarray:
+    """Evaluate the MAT_065 FCC flow stress (numpy backend).
+
+    ``sigma = C1 + ( C2*eps**m * exp[(-C3 + C4*ln(edot*))*T] + C5 ) * mu``.
+
+    Parameters
+    ----------
+    theta : Mapping[str, float]
+        Values keyed by :data:`ZA_FCC_PARAM_NAMES` (C1, C2, C3, C4, C5, m).
+    eps, edot, Tstar : numpy.ndarray
+        Plastic strain, strain rate /s, homologous temperature.
+    edot_ref : float, default 1.0
+        Time-unit ``edot0``.
+    T_room, T_melt : float
+        Bound the absolute-temperature reconstruction.
+    mu_coeffs : tuple of float, default (1.0, 0.0, 0.0)
+        ``(B1, B2, B3)`` of ``mu(T)/mu(293)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Flow stress in MPa.
+    """
+    C1, C2, C3, C4, C5, m = (theta[k] for k in ZA_FCC_PARAM_NAMES)
+    B1, B2, B3 = mu_coeffs
+
+    T = T_room + np.clip(Tstar, 0.0, 1.0) * (T_melt - T_room)
+    eps_safe = np.maximum(eps, 1e-10)
+    edot_star = np.maximum(np.abs(edot), _EDOT_FLOOR) / edot_ref
+    thermal = np.exp((-C3 + C4 * np.log(edot_star)) * T)
+    mu = B1 + B2 * T + B3 * T * T
+
+    return C1 + (C2 * np.power(eps_safe, m) * thermal + C5) * mu
+
+
+def za_stress_bcc_np(
+    theta: Mapping[str, float],
+    eps: np.ndarray,
+    edot: np.ndarray,
+    Tstar: np.ndarray,
+    edot_ref: float = 1.0,
+    *,
+    T_room: float = 293.0,
+    T_melt: float,
+    mu_coeffs: tuple[float, float, float] = (1.0, 0.0, 0.0),
+) -> np.ndarray:
+    """Evaluate the MAT_065 BCC flow stress (numpy backend).
+
+    ``sigma = C1 + C2*exp[(-C3 + C4*ln(edot*))*T] + ( C5*eps**n + C6 ) * mu``.
+
+    See Also
+    --------
+    za_stress_fcc_np : the FCC branch; same context arguments.
+    """
+    C1, C2, C3, C4, C5, C6, n = (theta[k] for k in ZA_BCC_PARAM_NAMES)
+    B1, B2, B3 = mu_coeffs
+
+    T = T_room + np.clip(Tstar, 0.0, 1.0) * (T_melt - T_room)
+    eps_safe = np.maximum(eps, 1e-10)
+    edot_star = np.maximum(np.abs(edot), _EDOT_FLOOR) / edot_ref
+    thermal = np.exp((-C3 + C4 * np.log(edot_star)) * T)
+    mu = B1 + B2 * T + B3 * T * T
+
+    return C1 + C2 * thermal + (C5 * np.power(eps_safe, n) + C6) * mu
+
+
+def za_stress_fcc_torch(
+    theta: Mapping[str, "object"],
+    eps: "object",
+    edot: "object",
+    Tstar: "object",
+    edot_ref: float = 1.0,
+    *,
+    T_room: float = 293.0,
+    T_melt: float,
+    mu_coeffs: tuple[float, float, float] = (1.0, 0.0, 0.0),
+) -> "object":
+    """Evaluate the MAT_065 FCC flow stress (differentiable torch backend).
+
+    Numerically identical to :func:`za_stress_fcc_np` in torch ops so the
+    result carries gradients back to any ``theta`` value that
+    ``requires_grad``.  ``torch`` is imported lazily.
+
+    See Also
+    --------
+    za_stress_fcc_np : numpy backend + full parameter docs.
+    """
+    import torch
+
+    C1, C2, C3, C4, C5, m = (theta[k] for k in ZA_FCC_PARAM_NAMES)
+    B1, B2, B3 = mu_coeffs
+
+    T = T_room + torch.clamp(Tstar, min=0.0, max=1.0) * (T_melt - T_room)
+    eps_safe = torch.clamp(eps, min=1e-10)
+    edot_star = torch.clamp(torch.abs(edot), min=_EDOT_FLOOR) / edot_ref
+    thermal = torch.exp((-C3 + C4 * torch.log(edot_star)) * T)
+    mu = B1 + B2 * T + B3 * T * T
+
+    return C1 + (C2 * torch.pow(eps_safe, m) * thermal + C5) * mu
+
+
+def za_stress_bcc_torch(
+    theta: Mapping[str, "object"],
+    eps: "object",
+    edot: "object",
+    Tstar: "object",
+    edot_ref: float = 1.0,
+    *,
+    T_room: float = 293.0,
+    T_melt: float,
+    mu_coeffs: tuple[float, float, float] = (1.0, 0.0, 0.0),
+) -> "object":
+    """Evaluate the MAT_065 BCC flow stress (differentiable torch backend).
+
+    See Also
+    --------
+    za_stress_bcc_np : numpy backend + full parameter docs.
+    """
+    import torch
+
+    C1, C2, C3, C4, C5, C6, n = (theta[k] for k in ZA_BCC_PARAM_NAMES)
+    B1, B2, B3 = mu_coeffs
+
+    T = T_room + torch.clamp(Tstar, min=0.0, max=1.0) * (T_melt - T_room)
+    eps_safe = torch.clamp(eps, min=1e-10)
+    edot_star = torch.clamp(torch.abs(edot), min=_EDOT_FLOOR) / edot_ref
+    thermal = torch.exp((-C3 + C4 * torch.log(edot_star)) * T)
+    mu = B1 + B2 * T + B3 * T * T
+
+    return C1 + C2 * thermal + (C5 * torch.pow(eps_safe, n) + C6) * mu
+
+
+#: Zerilli-Armstrong FCC branch — registry descriptor.
 ZERILLI_ARMSTRONG_FCC = ConstitutiveModel(
     key="zerilli_armstrong_fcc",
     family="zerilli_armstrong",
@@ -99,12 +297,12 @@ ZERILLI_ARMSTRONG_FCC = ConstitutiveModel(
     display_name="Zerilli-Armstrong (FCC)",
     bounds_props=ZA_FCC_BOUNDS_PROPS,
     bounds_class="dyn:ZAParameterBounds",
-    stress_np=None,
-    stress_torch=None,
+    stress_np=za_stress_fcc_np,
+    stress_torch=za_stress_fcc_torch,
     selector="crystal_structure",
 )
 
-#: Zerilli-Armstrong BCC branch — registry descriptor (stress backends P4).
+#: Zerilli-Armstrong BCC branch — registry descriptor.
 ZERILLI_ARMSTRONG_BCC = ConstitutiveModel(
     key="zerilli_armstrong_bcc",
     family="zerilli_armstrong",
@@ -112,7 +310,7 @@ ZERILLI_ARMSTRONG_BCC = ConstitutiveModel(
     display_name="Zerilli-Armstrong (BCC)",
     bounds_props=ZA_BCC_BOUNDS_PROPS,
     bounds_class="dyn:ZAParameterBounds",
-    stress_np=None,
-    stress_torch=None,
+    stress_np=za_stress_bcc_np,
+    stress_torch=za_stress_bcc_torch,
     selector="crystal_structure",
 )

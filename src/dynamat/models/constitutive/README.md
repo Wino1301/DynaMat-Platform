@@ -3,10 +3,9 @@
 Single-source home for constitutive (flow-stress) equations and the
 registry that lets the calibration pipeline treat a model as **data**
 (a `ConstitutiveModel` descriptor) rather than hard-coded equation
-calls. Johnson-Cook ships with both stress backends; Zerilli-Armstrong
-(FCC/BCC) is registered with its bounds/selector metadata (the MAT_065
-stress equation lands in P4). This is the seam through which any future
-model plugs in.
+calls. Johnson-Cook and Zerilli-Armstrong (FCC/BCC) both ship numpy +
+torch stress backends, bounds/selector metadata, and registry entries.
+This is the seam through which any future model plugs in.
 
 ## Why it exists
 
@@ -23,7 +22,7 @@ it.
 |--------|-------|
 | `base.py` | `ConstitutiveModel` — the frozen registry descriptor (`key`, `family`, `param_names`, `display_name`, `bounds_props`, `bounds_class`, `stress_np`, `stress_torch`, `selector`); and `ParameterBounds` — the dict-backed `(lower, upper)` corridor the loader resolves and the optimizers consume. |
 | `johnson_cook.py` | `jc_stress_np` + `jc_stress_torch` (the single-source equation, four numerical guards), `JC_PARAM_NAMES`, `JC_BOUNDS_PROPS`, and the `JOHNSON_COOK` instance. |
-| `zerilli_armstrong.py` | `ZERILLI_ARMSTRONG_FCC` / `_BCC` descriptors — param sets (`{C1..C5,m}` / `{C1..C6,n}`), bounds predicates, `selector="crystal_structure"`. Stress backends are `None` until P4. |
+| `zerilli_armstrong.py` | `ZERILLI_ARMSTRONG_FCC` / `_BCC` descriptors — param sets (`{C1..C5,m}` / `{C1..C6,n}`), bounds predicates, `selector="crystal_structure"`, and the MAT_065 flow-stress backends `za_stress_{fcc,bcc}_{np,torch}`. |
 | `registry.py` | `register_model` / `get_model` / `available_models` / `models_for_family`. |
 
 ## Bounds + variant resolution (loader side)
@@ -45,7 +44,7 @@ A transition shim (`__getattr__`) bridges legacy attribute access
 
 ## Stress-backend contract
 
-Both backends share the signature:
+Johnson-Cook's backends share the signature:
 
 ```python
 stress(theta, eps, edot, Tstar, edot_ref=1.0)
@@ -57,6 +56,22 @@ stress(theta, eps, edot, Tstar, edot_ref=1.0)
 - `stress_np` takes/returns numpy arrays; `stress_torch` takes/returns
   torch tensors and carries gradients back to any `theta` value that
   `requires_grad`.
+
+Zerilli-Armstrong (MAT_065) needs **absolute temperature** and the
+shear-modulus ratio `mu(T)/mu(293)`, so its backends extend the signature
+with keyword context:
+
+```python
+za_stress_fcc_np(theta, eps, edot, Tstar, edot_ref=1.0, *,
+                 T_room=293.0, T_melt, mu_coeffs=(1.0, 0.0, 0.0))
+```
+
+The pipeline stays in homologous `Tstar`; each ZA backend reconstructs
+`T = T_room + clip(Tstar,0,1)*(T_melt-T_room)` internally. `mu_coeffs` is
+`(B1, B2, B3)` of `mu(T)/mu(293) = B1 + B2*T + B3*T**2`. FCC and BCC are
+separate functions (their equations differ structurally — see the module
+docstring). Unifying these two shapes behind one `ModelContext` so a
+single caller can drive either family is a later slice (P4b/P5).
 
 ## Torch stays optional
 
@@ -76,12 +91,16 @@ sigma = jc_stress_np(theta, eps, edot, Tstar, edot_ref=2000.0)
 
 ## Tests
 
-`tests/models/constitutive/test_johnson_cook.py` — reference-state
-sanity, numpy↔torch parity on a strain/rate/temperature grid, torch
-differentiability, registry resolution, the JC/ZA bounds-metadata
-contracts, `models_for_family`, and the `ParameterBounds` container +
-attribute-bridge. The crystal-aware ZA bounds resolution (loader side)
-is exercised in
+- `tests/models/constitutive/test_johnson_cook.py` — JC reference-state
+  sanity, numpy↔torch parity, torch differentiability, registry
+  resolution, the JC/ZA bounds-metadata contracts, `models_for_family`,
+  and the `ParameterBounds` container + attribute-bridge.
+- `tests/models/constitutive/test_zerilli_armstrong.py` — MAT_065 FCC/BCC
+  hand-computed reference point, numpy↔torch parity, differentiability,
+  and the documented branch asymmetry (mu scales the FCC thermal+strain
+  block but only the BCC athermal hardening block).
+
+The crystal-aware ZA bounds resolution (loader side) is exercised in
 `tests/ontology/query/test_calibration_experiment_loader.py`. The two
-delegating consumers keep their own existing test modules
+JC-delegating consumers keep their own existing test modules
 (`test_jc_model.py`, `test_jc_layer.py`) as the byte-identical oracle.
