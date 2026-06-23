@@ -21,7 +21,8 @@ from ....base.base_wizard_page import BaseWizardPage
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ..constants import (
     DYN_NS, PINN_HYPERPARAMETER_URI, SIMPLIFIED_FIT_HYPERPARAMETER_URI,
-    METHOD_PINN, METHOD_SIMPLIFIED_FIT, PAGE_JCFIT_SUMMARY,
+    METHOD_PINN, METHOD_SIMPLIFIED_FIT, MODEL_JOHNSON_COOK,
+    MODEL_ZERILLI_ARMSTRONG, PAGE_JCFIT_SUMMARY,
 )
 from ..workers.training_worker import TrainingWorker
 
@@ -82,6 +83,18 @@ class TrainingConfigPage(BaseWizardPage):
         self._method_combo.addItem("Simplified Fit", METHOD_SIMPLIFIED_FIT)
         self._method_combo.currentIndexChanged.connect(self._on_method_changed)
         controls_layout.addWidget(self._method_combo)
+
+        controls_layout.addSpacing(20)
+
+        # Model-family selector — orthogonal to the method (either method
+        # fits either model).  The loader resolves the ZA FCC/BCC variant
+        # from the material's crystal structure downstream.
+        controls_layout.addWidget(QLabel("Model:"))
+        self._model_combo = QComboBox()
+        self._model_combo.addItem("Johnson-Cook", MODEL_JOHNSON_COOK)
+        self._model_combo.addItem("Zerilli-Armstrong", MODEL_ZERILLI_ARMSTRONG)
+        self._model_combo.currentIndexChanged.connect(self._on_model_changed)
+        controls_layout.addWidget(self._model_combo)
 
         controls_layout.addSpacing(20)
 
@@ -186,6 +199,27 @@ class TrainingConfigPage(BaseWizardPage):
             self._ensemble_check.setChecked(False)
         self._ensemble_check.setVisible(is_pinn)
         self._seed_spinner.setVisible(is_pinn)
+
+    def _on_model_changed(self, index: int) -> None:
+        """Persist the constitutive-model family selection to state.
+
+        Orthogonal to the method.  The family string flows into Page 2's
+        ``loader.load(model=...)``, which resolves model-specific bounds and
+        stores the resolved model on ``dataset.model``.  If the family changes
+        after the dataset was loaded, the loaded bounds no longer match — so
+        invalidate the dataset, forcing a re-load on Page 2 before training.
+        """
+        new_family = self._model_combo.currentData()
+        self.state.model_family = new_family
+        ds = self.state.dataset
+        loaded_family = getattr(getattr(ds, "model", None), "family", None)
+        if ds is not None and loaded_family != new_family:
+            self.state.dataset = None
+            self.set_status(
+                "Model changed — re-load the dataset on the data page so the "
+                "parameter bounds match the new model.",
+                is_error=True,
+            )
 
     def _on_ensemble_toggled(self, checked: bool) -> None:
         self._seed_spinner.setEnabled(checked)
@@ -734,6 +768,11 @@ class TrainingConfigPage(BaseWizardPage):
                 if self._method_combo.itemData(i) == self.state.method_uri:
                     self._method_combo.setCurrentIndex(i)
                     break
+        # Restore model-family selection
+        if self.state.model_family:
+            idx = self._model_combo.findData(self.state.model_family)
+            if idx >= 0:
+                self._model_combo.setCurrentIndex(idx)
         self._restore_active_form()
 
         # Restore ensemble settings

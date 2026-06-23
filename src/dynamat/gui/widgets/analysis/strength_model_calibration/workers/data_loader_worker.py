@@ -95,6 +95,7 @@ class DataLoaderWorker(QThread):
         self,
         ontology_manager: Any,
         material_uri: str,
+        model_family: str = "johnson_cook",
         quality_measurement_criteria: dict[str, Any] | None = None,
         quality_assessment_criteria: dict[str, Any] | None = None,
         stress_drop_fraction: float | None = None,
@@ -106,6 +107,7 @@ class DataLoaderWorker(QThread):
         super().__init__(parent)
         self._om = ontology_manager
         self._material_uri = material_uri
+        self._model_family = model_family or "johnson_cook"
         self._qm_criteria = quality_measurement_criteria
         self._qa_criteria = quality_assessment_criteria
         self._stress_drop_fraction = stress_drop_fraction
@@ -123,6 +125,7 @@ class DataLoaderWorker(QThread):
 
             self.status.emit("Loading data and computing loading windows...")
             load_kwargs: dict[str, Any] = dict(
+                model=self._model_family,
                 quality_measurement_criteria=self._qm_criteria,
                 quality_assessment_criteria=self._qa_criteria,
                 batch_uris=self._batch_uris,

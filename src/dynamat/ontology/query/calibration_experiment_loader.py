@@ -93,6 +93,7 @@ from .binding_helpers import bind_uri, finalize
 from .quantity_helpers import extract_numeric_value
 from dynamat.ontology.qudt import QUDTConverter
 from dynamat.models.constitutive import (
+    JOHNSON_COOK,
     ConstitutiveModel,
     ParameterBounds,
     get_model,
@@ -254,6 +255,13 @@ class CalibrationDataset:
         ``jc_bounds`` name for back-compat with the writer/GUI consumers
         until they migrate off it (P5/P6); the value is a model-agnostic
         :class:`ParameterBounds`.
+    model : ConstitutiveModel
+        The resolved constitutive model for the whole activity (Johnson-Cook
+        by default, or the Zerilli-Armstrong FCC/BCC variant selected by the
+        ``load(model="zerilli_armstrong")`` family + the material's crystal
+        structure).  The trainer and fit read ``model.param_names`` /
+        ``model.stress_*`` from it; downstream writers + the FEA card builder
+        key off ``model.key``.
     edot_ref : float, default 1.0
         JC reference strain rate (/s).  Read from the resolved bounds
         card's ``dyn:hasReferenceStrainRate`` QuantityValue when the
@@ -291,6 +299,12 @@ class CalibrationDataset:
 
     # Resolved parameter-bounds corridor (model-agnostic)
     jc_bounds: ParameterBounds
+
+    # Resolved constitutive model for the whole activity (Johnson-Cook or a
+    # Zerilli-Armstrong FCC/BCC variant).  Set by load() from the requested
+    # family + the material's crystal structure; consumed by the trainer /
+    # fit (model.param_names / stress backends) and the writers/FEA card.
+    model: ConstitutiveModel = JOHNSON_COOK
 
     # Reference strain rate (/s) — from the bounds card's
     # dyn:hasReferenceStrainRate when present, else the load() argument
@@ -723,6 +737,7 @@ class CalibrationExperimentLoader:
             T_room=T_room_K,
             elastic_modulus=elastic_modulus_mpa,
             jc_bounds=jc_bounds,
+            model=resolved_model,
             edot_ref=edot_ref,
             strain_range=strain_range,
             strain_rate_range=strain_rate_range,

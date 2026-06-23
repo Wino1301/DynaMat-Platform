@@ -653,10 +653,11 @@ class EnsembleRunner:
 
         t0 = time.time()
 
-        # 1. Train
+        # 1. Train — the resolved model travels on the dataset (JC or a
+        # Zerilli-Armstrong variant); every seed trains the same model.
         trainer = JCPINNTrainer(
             self.dataset, cfg, seed_dir, self.device, seed=seed,
-            stop_event=self.stop_event,
+            stop_event=self.stop_event, model=self.dataset.model,
         )
         training_result = trainer.train()
 

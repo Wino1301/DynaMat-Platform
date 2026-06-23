@@ -32,6 +32,8 @@ Public API
 - :data:`MATERIAL_URI`
 - :data:`METHOD_PINN`
 - :data:`METHOD_SIMPLIFIED_FIT`
+- :data:`MODEL_JOHNSON_COOK`
+- :data:`MODEL_ZERILLI_ARMSTRONG`
 - :data:`PAGE_LAUNCHER`
 - :data:`PAGE_DQV_SETUP`
 - :data:`PAGE_DATASET_EXPLORATION`
@@ -66,6 +68,14 @@ MATERIAL_URI = f"{DYN_NS}Material"
 # See ``class_individuals/jc_calibration_individuals.ttl``.
 METHOD_PINN = f"{DYN_NS}JCPINN"
 METHOD_SIMPLIFIED_FIT = f"{DYN_NS}SimplifiedFit"
+
+# Constitutive-model **family** keys — orthogonal to the calibration method
+# (either method can fit either model).  These are the registry family
+# strings consumed by ``CalibrationExperimentLoader.load(model=...)`` and
+# ``models_for_family`` (NOT dyn: URIs); the loader resolves the
+# Zerilli-Armstrong FCC/BCC variant from the material's crystal structure.
+MODEL_JOHNSON_COOK = "johnson_cook"
+MODEL_ZERILLI_ARMSTRONG = "zerilli_armstrong"
 
 # Page IDs.  Page 0 is the Model Browser launcher (CalibrationLauncherPage)
 # that offers four workflows — New, Load (Read-Only), Fork, Continue

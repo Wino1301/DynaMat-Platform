@@ -202,6 +202,12 @@ class TestCalibrationDataset:
         assert ds.material_uri == "dyn:A356"
         assert ds.density == 2700.0
 
+    def test_model_defaults_johnson_cook(self):
+        # The resolved-model carrier defaults to Johnson-Cook for back-compat
+        # (load() overrides it with the family-resolved model).
+        from dynamat.models.constitutive import JOHNSON_COOK
+        assert self._make_minimal().model is JOHNSON_COOK
+
     def test_edot_ref_defaults_one(self):
         """Quasi-static convention (1.0 /s) when no bounds-card
         ``dyn:hasReferenceStrainRate`` annotation overrides it."""

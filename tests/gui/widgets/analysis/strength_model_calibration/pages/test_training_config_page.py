@@ -113,12 +113,17 @@ def page(qtbot, fresh_state, ontology_manager):
 
 
 def _seed_method_combo(page, current_method_uri=METHOD_PINN):
-    """Build _method_combo with the two documented entries."""
+    """Build _method_combo (+ the peer _model_combo) for a partial page."""
     page._method_combo = QComboBox()
     page._method_combo.addItem("JC-PINN", METHOD_PINN)
     page._method_combo.addItem("Simplified Fit", METHOD_SIMPLIFIED_FIT)
     target_idx = 0 if current_method_uri == METHOD_PINN else 1
     page._method_combo.setCurrentIndex(target_idx)
+    # The model-family combo is built alongside the method combo on the real
+    # page; initializePage restores both, so partial pages need it too.
+    page._model_combo = QComboBox()
+    page._model_combo.addItem("Johnson-Cook", "johnson_cook")
+    page._model_combo.addItem("Zerilli-Armstrong", "zerilli_armstrong")
     return page._method_combo
 
 
@@ -796,10 +801,57 @@ class TestCleanupPage:
 
 
 # ============================================================================
+# _on_model_changed — model-family selection (orthogonal to method)
+# ============================================================================
+
+class TestOnModelChanged:
+
+    def test_persists_family_to_state(self, page, fresh_state):
+        _seed_method_combo(page)
+        page._model_combo.setCurrentIndex(1)  # Zerilli-Armstrong
+        page._on_model_changed(1)
+        assert fresh_state.model_family == "zerilli_armstrong"
+
+    def test_invalidates_mismatched_dataset(self, page, fresh_state, monkeypatch):
+        from types import SimpleNamespace
+        _seed_method_combo(page)
+        # Dataset previously loaded as johnson_cook — switching to ZA must
+        # invalidate it so the bounds get re-resolved on the data page.
+        fresh_state.dataset = SimpleNamespace(
+            model=SimpleNamespace(family="johnson_cook"))
+        monkeypatch.setattr(page, "set_status", lambda *a, **k: None)
+        page._model_combo.setCurrentIndex(1)  # Zerilli-Armstrong
+        page._on_model_changed(1)
+        assert fresh_state.dataset is None
+
+    def test_keeps_matching_dataset(self, page, fresh_state, monkeypatch):
+        from types import SimpleNamespace
+        _seed_method_combo(page)
+        ds = SimpleNamespace(model=SimpleNamespace(family="johnson_cook"))
+        fresh_state.dataset = ds
+        monkeypatch.setattr(page, "set_status", lambda *a, **k: None)
+        page._model_combo.setCurrentIndex(0)  # Johnson-Cook (unchanged)
+        page._on_model_changed(0)
+        assert fresh_state.dataset is ds
+
+
+# ============================================================================
 # initializePage
 # ============================================================================
 
 class TestInitializePage:
+
+    def test_restores_model_combo_selection(self, page, fresh_state, monkeypatch):
+        page._initialized = True
+        _seed_method_combo(page, METHOD_PINN)
+        page._ensemble_check = QCheckBox()
+        page._seed_spinner = QSpinBox()
+        page._seed_spinner.setRange(3, 20)
+        monkeypatch.setattr(page, "_restore_active_form", lambda: None)
+        fresh_state.model_family = "zerilli_armstrong"
+
+        page.initializePage()
+        assert page._model_combo.currentData() == "zerilli_armstrong"
 
     def test_restores_method_combo_selection(self, page, fresh_state, monkeypatch):
         # Force _setup_ui so the widgets exist.  initializePage's

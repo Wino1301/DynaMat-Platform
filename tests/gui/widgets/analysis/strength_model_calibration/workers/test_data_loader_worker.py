@@ -186,10 +186,19 @@ class TestRunHappy:
         assert len(loader.load_calls) == 1
         call = loader.load_calls[0]
         assert call["material_uri"] == "dyn:SS316"
+        assert call["model"] == "johnson_cook"  # default family
         assert call["quality_measurement_criteria"] == {"dyn:Metric_FBC_Plateau": (">=", 0.8)}
         assert call["quality_assessment_criteria"] == {"dyn:ValidForPlasticFlow": True}
         assert call["batch_uris"] == ["dyn:Batch1"]
         assert call["stress_drop_fraction"] == pytest.approx(0.3)
+
+    def test_model_family_threaded_to_loader(self, qtbot, patch_loader_ok):
+        w = DataLoaderWorker(
+            ontology_manager="OM", material_uri="dyn:SS316",
+            model_family="zerilli_armstrong",
+        )
+        w.run()
+        assert patch_loader_ok.instances[0].load_calls[0]["model"] == "zerilli_armstrong"
 
 
 # ============================================================================

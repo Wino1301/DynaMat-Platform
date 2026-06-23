@@ -106,6 +106,12 @@ class CalibrationState:
         Loaded by Page 2's data-loader worker.
     method_uri : str or None
         ``dyn:JCPINN`` or ``dyn:SimplifiedFit`` — selected on Page 3.
+    model_family : str
+        Constitutive-model family — ``"johnson_cook"`` (default) or
+        ``"zerilli_armstrong"`` — selected on Page 3, orthogonal to
+        ``method_uri``.  Threaded into ``loader.load(model=...)`` by Page 2's
+        data-loader worker; the loader resolves the ZA FCC/BCC variant from
+        the material's crystal structure and stores it on ``dataset.model``.
     ensemble_enabled : bool
         Page 3's ensemble toggle state.
     ensemble_size : int
@@ -152,6 +158,7 @@ class CalibrationState:
     dataset: "CalibrationDataset | None" = None
 
     method_uri: str | None = None
+    model_family: str = "johnson_cook"
     ensemble_enabled: bool = False
     ensemble_size: int = 5
     pinn_form_data: dict[str, Any] | None = None

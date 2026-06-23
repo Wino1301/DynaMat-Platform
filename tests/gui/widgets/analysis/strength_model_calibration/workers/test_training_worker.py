@@ -78,13 +78,15 @@ class _StubTrainer:
 
     from_checkpoint_calls: list = []
 
-    def __init__(self, dataset, config, output_dir, device, stop_event=None):
+    def __init__(self, dataset, config, output_dir, device, stop_event=None,
+                 model=None):
         self.dataset = dataset
         self.cfg = config
         self.config = config
         self.output_dir = output_dir
         self.device = device
         self.stop_event = stop_event
+        self.model = model
         # The worker reads logger.logs_dir to compute active_csv_path
         self.logger = _StubLogger(Path(output_dir) / "logs")
 
@@ -97,15 +99,17 @@ class _StubTrainer:
 
     @classmethod
     def from_checkpoint(cls, checkpoint_path, dataset, *, device="cpu",
-                         stop_event=None):
+                         stop_event=None, model=None):
         cls.from_checkpoint_calls.append({
             "checkpoint_path": checkpoint_path,
             "dataset": dataset,
             "device": device,
             "stop_event": stop_event,
+            "model": model,
         })
         cfg = SimpleNamespace(max_epochs=999, sigmoid_corridor=None)
-        instance = cls(dataset, cfg, Path(checkpoint_path).parent, device, stop_event)
+        instance = cls(dataset, cfg, Path(checkpoint_path).parent, device,
+                       stop_event, model=model)
         return instance
 
 
@@ -209,7 +213,10 @@ def fake_dataset():
         stress=np.array([100.0, 200.0, 300.0]),
         w_point=np.array([1.0, 1.0, 1.0]),
     )
-    return SimpleNamespace(tests=[test], elastic_modulus=200_000.0)
+    from dynamat.models.constitutive import JOHNSON_COOK
+    return SimpleNamespace(
+        tests=[test], elastic_modulus=200_000.0, model=JOHNSON_COOK,
+    )
 
 
 @pytest.fixture
@@ -371,7 +378,7 @@ class TestSimplifiedFitDispatch:
     def patch_jc_fit_stack(self, monkeypatch):
         import dynamat.models.JC_fit as jcf
 
-        def _fake_fit(dataset, config):
+        def _fake_fit(dataset, config, model=None):
             return SimpleNamespace(
                 params={"A": 350.0, "B": 600.0, "n": 0.3, "C": 0.02, "m": 1.0},
             )

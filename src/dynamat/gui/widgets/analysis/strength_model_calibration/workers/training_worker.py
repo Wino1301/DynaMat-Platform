@@ -170,7 +170,9 @@ class TrainingWorker(QThread):
 
         self.seed_started.emit(1, 1)
 
-        fit_result = fit_jc_parameters(self.dataset, self.training_config)
+        fit_result = fit_jc_parameters(
+            self.dataset, self.training_config, model=self.dataset.model,
+        )
         unc = compute_uncertainty(fit_result)
         diag = assess_fit(fit_result.params, self.dataset)
         write_assessment_csvs(diag, fit_result.params, self.dataset, self.output_dir)
@@ -209,7 +211,7 @@ class TrainingWorker(QThread):
         # (Decision 9 / Tier-C C of the JC-PINN doc pass).
         trainer = JCPINNTrainer(
             self.dataset, self.training_config, self.output_dir, device,
-            stop_event=self.stop_requested,
+            stop_event=self.stop_requested, model=self.dataset.model,
         )
         self.active_csv_path = trainer.logger.logs_dir / "epoch_metrics.csv"
         training_result = trainer.train()
@@ -318,6 +320,7 @@ class TrainingWorker(QThread):
         trainer = JCPINNTrainer.from_checkpoint(
             self._parent_checkpoint_path, self.dataset,
             device=device, stop_event=self.stop_requested,
+            model=self.dataset.model,
         )
         # Honour the page's max_epochs bump.  The form-bound training
         # config still carries the user's edited value, so overlay it

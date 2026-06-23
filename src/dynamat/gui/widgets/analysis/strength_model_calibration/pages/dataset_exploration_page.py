@@ -230,6 +230,7 @@ class DatasetExplorationPage(BaseWizardPage):
         self._worker = DataLoaderWorker(
             self.ontology_manager,
             self.state.material_uri,
+            model_family=self.state.model_family,
             quality_measurement_criteria=self.state.quality_measurement_criteria,
             quality_assessment_criteria=self.state.quality_assessment_criteria,
             stress_drop_fraction=stress_drop,
