@@ -33,6 +33,9 @@ from rdflib import Graph, Literal, Namespace, URIRef
 
 logger = logging.getLogger(__name__)
 
+# Shared namespaces for the sim subpackage's private-graph reads. Centralised
+# here so the resolver and runner bind the same URIs (single source of truth).
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 
 

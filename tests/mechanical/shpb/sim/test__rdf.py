@@ -9,13 +9,10 @@ Validates that:
 from __future__ import annotations
 
 import pytest
-from rdflib import BNode, Graph, Literal, Namespace
+from rdflib import BNode, Graph, Literal
 from rdflib.namespace import XSD
 
-from dynamat.mechanical.shpb.sim._rdf import parse_ttl, qv_numeric
-
-DYN = Namespace("https://dynamat.utep.edu/ontology#")
-QUDT = Namespace("http://qudt.org/schema/qudt/")
+from dynamat.mechanical.shpb.sim._rdf import DYN, QUDT, parse_ttl, qv_numeric
 
 
 class TestQvNumeric:
@@ -57,3 +54,18 @@ class TestParseTtl:
         ttl = tmp_path / "bad.ttl"
         ttl.write_text("this is not turtle <<<", encoding="utf-8")
         assert parse_ttl(ttl) is None
+
+
+class TestSharedNamespaces:
+    """Pin _rdf as the single source of the sim subpackage's DYN namespace."""
+
+    def test_dyn_is_canonical(self):
+        assert str(DYN) == "https://dynamat.utep.edu/ontology#"
+
+    def test_resolver_and_runner_bind_the_shared_dyn(self):
+        # Both consumers must import DYN from _rdf, not re-declare it — a
+        # re-hardcoded Namespace would be a different object and fail here.
+        from dynamat.mechanical.shpb.sim import resolver, runner
+
+        assert resolver.DYN is DYN
+        assert runner.DYN is DYN

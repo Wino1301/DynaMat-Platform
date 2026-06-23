@@ -42,9 +42,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rdflib import Namespace
-
-from ._rdf import parse_ttl, qv_numeric
+from ._rdf import DYN, parse_ttl, qv_numeric
 from .resolver import (
     ResolvedSimInputs,
     list_specimen_mesh_candidates,
@@ -56,8 +54,6 @@ if TYPE_CHECKING:
     from .deck_config import SimDeckConfig
 
 logger = logging.getLogger(__name__)
-
-DYN = Namespace("https://dynamat.utep.edu/ontology#")
 
 #: A *MAT keyword whose block is dropped when stripping a mesh for a deck.
 _MAT_KEYWORD = re.compile(r"^\s*\*MAT", re.IGNORECASE)

@@ -119,14 +119,16 @@ def build_deck(
     d3plot.npltc = cfg.d3plot_npltc
     keywords.append(d3plot)
 
+    # d3plot output controls: write the stress/strain fields the post-process
+    # stress-strain reduction needs, plus per-element energy/time history.
     extent = kwd.DatabaseExtentBinary()
-    extent.maxint = 3
+    extent.maxint = 3   # integration points written per shell/solid
     extent.strflg = 1   # strain tensor
-    extent.sigflg = 1   # stress
-    extent.epsflg = 1   # plastic strain
-    extent.rltflg = 1
-    extent.engflg = 1
-    extent.n3thdt = 2
+    extent.sigflg = 1   # stress tensor
+    extent.epsflg = 1   # effective plastic strain
+    extent.rltflg = 1   # stress resultants
+    extent.engflg = 1   # internal/kinetic energy
+    extent.n3thdt = 2   # write element time-history data
     keywords.append(extent)
 
     # Transmitted force = reaction on the fixed back (min-Z) node set.

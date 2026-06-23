@@ -34,6 +34,7 @@ Related Modules
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
@@ -160,7 +161,9 @@ def compute_stress_strain(
     )
 
 
-def read_binout_series(binout_path):
+def read_binout_series(
+    binout_path: str | Path,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Read ``(time, mean loading-face disp_z, summed back-face force_z)``.
 

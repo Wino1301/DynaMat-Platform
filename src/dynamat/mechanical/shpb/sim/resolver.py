@@ -68,20 +68,18 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
-from rdflib import Namespace, URIRef
+from rdflib import URIRef
 
 from .material_cards import MaterialCardSpec
 from .ic import _TIME_COLUMN, _VELOCITY_COLUMN
-from ._rdf import parse_ttl, qv_numeric
+from ._rdf import DYN, parse_ttl, qv_numeric
 
 if TYPE_CHECKING:
     from ....ontology.manager import OntologyManager
 
 logger = logging.getLogger(__name__)
-
-DYN = Namespace("https://dynamat.utep.edu/ontology#")
 
 #: g/cm^3 -> kg/m^3 (material individual density unit -> spec unit).
 _GCC_TO_KG_M3: float = 1000.0
@@ -191,22 +189,35 @@ class MeshCandidate:
     label: str
 
 
+class SpecimenMaterial(NamedTuple):
+    """A specimen's URI and its ``dyn:hasMaterial`` link, read from its TTL.
+
+    Tuple-compatible, so callers may still unpack it positionally. Any field
+    is ``None`` when the corresponding triple is absent.
+    """
+
+    specimen_uri: str | None
+    material_uri: str | None
+    material_name: str | None
+
+
 def _read_specimen_material(
     om: "OntologyManager", specimen_dir: Path, specimen_id: str,
-) -> tuple[str | None, str | None, str | None]:
+) -> SpecimenMaterial:
     """Read the specimen URI + ``dyn:hasMaterial`` (+ name) from a TTL.
 
     Parses the specimen's ``*_specimen.ttl`` into a private graph rather
     than the central index — specimens are user data, not catalog
-    individuals. Returns ``(specimen_uri, material_uri, material_name)``;
-    any may be ``None`` when absent.
+    individuals. Any field of the returned :class:`SpecimenMaterial` may be
+    ``None`` when absent.
     """
+    _NONE = SpecimenMaterial(None, None, None)
     ttl = next(specimen_dir.glob("*_specimen.ttl"), None)
     if ttl is None:
-        return None, None, None
+        return _NONE
     g = parse_ttl(ttl)
     if g is None:
-        return None, None, None
+        return _NONE
 
     specimen_uri: str | None = None
     material_uri: str | None = None
@@ -216,7 +227,7 @@ def _read_specimen_material(
             material_uri = str(obj)
             break
     if material_uri is None:
-        return None, None, None
+        return _NONE
 
     name: str | None = None
     for nm in om.graph.objects(URIRef(material_uri), DYN.hasMaterialName):
@@ -225,7 +236,7 @@ def _read_specimen_material(
     if name is None:
         from ....ontology.core.namespace_manager import NamespaceManager
         name = NamespaceManager.extract_local_name(material_uri)
-    return specimen_uri, material_uri, name
+    return SpecimenMaterial(specimen_uri, material_uri, name)
 
 
 def _reference_strain_rate(card_ttl: Path) -> float | None:
@@ -283,13 +294,23 @@ def _source_test_uri(specimen_dir: Path) -> str | None:
     return None
 
 
+class CardProvenance(TypedDict, total=False):
+    """Out-param sink for :func:`resolve_material_card_spec` provenance.
+
+    ``card_uri`` is the active calibration card's URI, surfaced for the
+    simulation activity's ``prov:used`` link. Absent when no active card.
+    """
+
+    card_uri: str
+
+
 def resolve_material_card_spec(
     om: "OntologyManager",
     material_uri: str,
     *,
     mid: int = 1,
     warnings: list[str] | None = None,
-    provenance: dict[str, str] | None = None,
+    provenance: CardProvenance | None = None,
 ) -> MaterialCardSpec | None:
     """
     Build a deck-ready :class:`MaterialCardSpec` from a material's active card.
@@ -641,7 +662,7 @@ def resolve_specimen_sim_inputs(
 
     # Material card.
     spec: MaterialCardSpec | None = None
-    card_provenance: dict[str, str] = {}
+    card_provenance: CardProvenance = {}
     if material_uri is not None:
         spec = resolve_material_card_spec(
             om, material_uri, mid=mid, warnings=warnings,
