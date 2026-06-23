@@ -65,6 +65,15 @@ DYN_NAMESPACE_URI: str = "https://dynamat.utep.edu/ontology#"
 #: ``gui/constraints#`` namespace per commit ``cbe5b94``).
 GUI_NAMESPACE_URI: str = "https://dynamat.utep.edu/ontology/gui#"
 
+#: QUDT vocabulary base URIs.  Single-sourced here so both the instance
+#: ``Namespace`` registry (``self.UNIT`` / ``self.QKDV``) and the pure
+#: :meth:`NamespaceManager.normalize_qudt_uri` static helper expand
+#: ``unit:`` / ``qkdv:`` prefixes off the same constant — the OM-free
+#: base widgets that can't reach the instance registry stay in sync.
+QUDT_SCHEMA_URI: str = "http://qudt.org/schema/qudt/"
+UNIT_NAMESPACE_URI: str = "http://qudt.org/vocab/unit/"
+QKDV_NAMESPACE_URI: str = "http://qudt.org/vocab/quantitykind/"
+
 
 class NamespaceManager:
     """
@@ -113,9 +122,9 @@ class NamespaceManager:
         self.GUI = Namespace(GUI_NAMESPACE_URI)
 
         # External vocabularies
-        self.QUDT = Namespace("http://qudt.org/schema/qudt/")
-        self.UNIT = Namespace("http://qudt.org/vocab/unit/")
-        self.QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
+        self.QUDT = Namespace(QUDT_SCHEMA_URI)
+        self.UNIT = Namespace(UNIT_NAMESPACE_URI)
+        self.QKDV = Namespace(QKDV_NAMESPACE_URI)
         self.SH = Namespace("http://www.w3.org/ns/shacl#")
         self.DC = Namespace("http://purl.org/dc/terms/")
         self.PROV = Namespace("http://www.w3.org/ns/prov#")
@@ -320,6 +329,57 @@ class NamespaceManager:
         if ":" in uri_string:
             return uri_string.rsplit(":", 1)[-1]
         return uri_string
+
+    @staticmethod
+    def normalize_qudt_uri(uri: str) -> str:
+        """Expand a prefixed ``unit:`` / ``qkdv:`` URI to full QUDT IRI form.
+
+        Pure, instance-free counterpart to :meth:`resolve_prefixed_uri`
+        for the QUDT measurement prefixes only — so the OM-free base
+        widgets (:class:`QuantityValueWidget`,
+        :class:`BoundsQuantityValueWidget`, the raw-data loader) that
+        can't reach an instance registry share one expansion instead of
+        each re-hardcoding the QUDT base URLs.  Bases come from the
+        module-level :data:`UNIT_NAMESPACE_URI` / :data:`QKDV_NAMESPACE_URI`
+        constants, the same values the instance ``self.UNIT`` / ``self.QKDV``
+        namespaces are built from.
+
+        Surrounding whitespace and wrapping quotes are stripped first
+        (combo-box / TTL-literal inputs).  Full URIs, empty input, and
+        any non-QUDT prefix (``dyn:``, bare names) pass through
+        unchanged — matching the legacy per-widget behaviour exactly.
+
+        Parameters
+        ----------
+        uri : str
+            Prefixed (``'unit:MilliM'``), full, or empty URI string.
+
+        Returns
+        -------
+        str
+            ``'http://qudt.org/vocab/unit/MilliM'`` for ``unit:`` /
+            ``qkdv:`` prefixes; the input (trimmed) otherwise; ``''`` for
+            falsy input.
+
+        Examples
+        --------
+        >>> NamespaceManager.normalize_qudt_uri("unit:MilliM")
+        'http://qudt.org/vocab/unit/MilliM'
+        >>> NamespaceManager.normalize_qudt_uri("qkdv:Length")
+        'http://qudt.org/vocab/quantitykind/Length'
+        >>> NamespaceManager.normalize_qudt_uri("dyn:Specimen")
+        'dyn:Specimen'
+        """
+        if not uri:
+            return ""
+        uri = str(uri).strip().strip('"\'')
+        if ":" in uri and not uri.startswith("http"):
+            prefix, local = uri.split(":", 1)
+            if prefix == "unit":
+                return f"{UNIT_NAMESPACE_URI}{local}"
+            if prefix == "qkdv":
+                return f"{QKDV_NAMESPACE_URI}{local}"
+        return uri
 
     @staticmethod
     def looks_like_uri(value: str) -> bool:

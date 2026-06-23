@@ -439,7 +439,7 @@ def _ref(uri: str, ns) -> URIRef:
     if uri.startswith("http"):
         return URIRef(uri)
     if ":" in uri:
-        return URIRef(str(ns.resolve_prefixed_uri(uri)))
+        return ns.resolve_prefixed_uri(uri)
     return URIRef(uri)
 
 

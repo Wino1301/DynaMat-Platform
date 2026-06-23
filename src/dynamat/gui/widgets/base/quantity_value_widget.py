@@ -39,6 +39,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ....ontology.core.namespace_manager import NamespaceManager
+
 logger = logging.getLogger(__name__)
 
 
@@ -241,25 +243,13 @@ class QuantityValueWidget(QWidget):
 
     @staticmethod
     def _normalize_uri(uri: str) -> str:
+        """Resolve prefixed unit/quantity-kind URIs to full IRI form.
+
+        Delegates to :meth:`NamespaceManager.normalize_qudt_uri` — the
+        single-sourced QUDT prefix expansion shared across the OM-free
+        base widgets.
         """
-        Resolve prefixed unit/quantity-kind URIs to full IRI form.
-
-        Handles ``unit:MilliM`` → ``http://qudt.org/vocab/unit/MilliM``
-        and ``qkdv:Length`` → ``http://qudt.org/vocab/quantitykind/Length``;
-        passes through full URIs and unmatched prefixes unchanged.
-        """
-        if not uri:
-            return ""
-        uri = str(uri).strip().strip('"\'')
-
-        if ":" in uri and not uri.startswith("http"):
-            prefix, local = uri.split(":", 1)
-            if prefix == "unit":
-                uri = f"http://qudt.org/vocab/unit/{local}"
-            elif prefix == "qkdv":
-                uri = f"http://qudt.org/vocab/quantitykind/{local}"
-
-        return uri
+        return NamespaceManager.normalize_qudt_uri(uri)
 
     def _connect_signals(self) -> None:
         """Wire spinbox / combo signals to the public Qt signals."""

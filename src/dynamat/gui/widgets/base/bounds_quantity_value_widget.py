@@ -52,6 +52,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ....ontology.core.namespace_manager import NamespaceManager
+
 logger = logging.getLogger(__name__)
 
 # Spinbox ceiling shared by both bound spinboxes — matches QuantityValueWidget's
@@ -226,18 +228,11 @@ class BoundsQuantityValueWidget(QWidget):
     def _normalize_uri(uri: str) -> str:
         """Resolve prefixed ``unit:`` / ``qkdv:`` URIs to full IRI form.
 
-        See :meth:`QuantityValueWidget._normalize_uri`.
+        See :meth:`NamespaceManager.normalize_qudt_uri` (the shared,
+        single-sourced expansion) and
+        :meth:`QuantityValueWidget._normalize_uri`.
         """
-        if not uri:
-            return ""
-        uri = str(uri).strip().strip('"\'')
-        if ":" in uri and not uri.startswith("http"):
-            prefix, local = uri.split(":", 1)
-            if prefix == "unit":
-                uri = f"http://qudt.org/vocab/unit/{local}"
-            elif prefix == "qkdv":
-                uri = f"http://qudt.org/vocab/quantitykind/{local}"
-        return uri
+        return NamespaceManager.normalize_qudt_uri(uri)
 
     def _connect_signals(self) -> None:
         """Wire spinbox / combo signals to the public Qt signals."""

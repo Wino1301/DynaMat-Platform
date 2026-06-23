@@ -347,6 +347,54 @@ class TestExtractLocalName:
 
 
 # ============================================================================
+# normalize_qudt_uri (static) — single-sourced QUDT prefix expansion shared
+# by the OM-free base widgets (QuantityValueWidget, BoundsQuantityValueWidget,
+# raw-data loader).
+# ============================================================================
+
+class TestNormalizeQudtUri:
+
+    def test_unit_prefix_expands(self):
+        assert NamespaceManager.normalize_qudt_uri("unit:MilliM") == (
+            "http://qudt.org/vocab/unit/MilliM"
+        )
+
+    def test_qkdv_prefix_expands(self):
+        assert NamespaceManager.normalize_qudt_uri("qkdv:Length") == (
+            "http://qudt.org/vocab/quantitykind/Length"
+        )
+
+    def test_full_uri_passes_through(self):
+        full = "http://qudt.org/vocab/unit/MegaPA"
+        assert NamespaceManager.normalize_qudt_uri(full) == full
+
+    def test_non_qudt_prefix_unchanged(self):
+        """dyn: (and any non-unit/qkdv prefix) is not a QUDT prefix — pass through."""
+        assert NamespaceManager.normalize_qudt_uri("dyn:Specimen") == "dyn:Specimen"
+
+    def test_empty_returns_empty(self):
+        assert NamespaceManager.normalize_qudt_uri("") == ""
+
+    def test_strips_whitespace_and_quotes(self):
+        assert NamespaceManager.normalize_qudt_uri('  "unit:SEC"  ') == (
+            "http://qudt.org/vocab/unit/SEC"
+        )
+
+    def test_bare_name_unchanged(self):
+        assert NamespaceManager.normalize_qudt_uri("MilliM") == "MilliM"
+
+    def test_expansion_matches_instance_registry(self):
+        """Static expansion must agree with the instance ``self.UNIT`` namespace."""
+        nm = NamespaceManager()
+        assert NamespaceManager.normalize_qudt_uri("unit:MilliM") == str(
+            nm.UNIT["MilliM"]
+        )
+        assert NamespaceManager.normalize_qudt_uri("qkdv:Length") == str(
+            nm.QKDV["Length"]
+        )
+
+
+# ============================================================================
 # looks_like_uri (static)
 # ============================================================================
 

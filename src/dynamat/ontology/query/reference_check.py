@@ -143,7 +143,7 @@ def calibrations_using_tests(
         calibration depends on any of the tests.
     """
     ns = ontology_manager.namespace_manager
-    targets = {URIRef(str(ns.resolve_prefixed_uri(u))) for u in test_uris if u}
+    targets = {ns.resolve_prefixed_uri(u) for u in test_uris if u}
     return _scan(
         _ttls_under(config.calibration_roots()), _PROV_USED, targets, "prov:used",
     )
@@ -172,7 +172,7 @@ def ensembles_referencing(
     if not card_uri:
         return []
     ns = ontology_manager.namespace_manager
-    target = {URIRef(str(ns.resolve_prefixed_uri(card_uri)))}
+    target = {ns.resolve_prefixed_uri(card_uri)}
     return _scan(
         _ttls_under(config.calibration_roots()), _PROV_HAD_MEMBER, target,
         "prov:hadMember",
@@ -208,6 +208,6 @@ def models_using_design(
     if not design_uri:
         return []
     ns = ontology_manager.namespace_manager
-    target = {URIRef(str(ns.resolve_prefixed_uri(design_uri)))}
+    target = {ns.resolve_prefixed_uri(design_uri)}
     roots = (*config.batches_roots(), *config.specimen_roots())
     return _scan(_ttls_under(roots), _DYN_USED_DESIGN, target, "dyn:usedDesign")

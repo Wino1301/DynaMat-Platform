@@ -90,8 +90,8 @@ def is_material_export_controlled(
     if not material_uri:
         return False
     ns = ontology_manager.namespace_manager
-    subject = URIRef(str(ns.resolve_prefixed_uri(material_uri)))
-    predicate = URIRef(str(ns.resolve_prefixed_uri(_EXPORT_CONTROLLED_PREFIXED)))
+    subject = ns.resolve_prefixed_uri(material_uri)
+    predicate = ns.resolve_prefixed_uri(_EXPORT_CONTROLLED_PREFIXED)
     value = ontology_manager.graph.value(subject, predicate)
     if isinstance(value, Literal):
         return bool(value.toPython())
@@ -167,7 +167,7 @@ def references_export_controlled_material(
     if is_material_export_controlled(ontology_manager, uri):
         return True
     ns = ontology_manager.namespace_manager
-    subject = URIRef(str(ns.resolve_prefixed_uri(uri)))
+    subject = ns.resolve_prefixed_uri(uri)
     for obj in ontology_manager.graph.objects(subject, None):
         if isinstance(obj, URIRef) and is_material_export_controlled(
             ontology_manager, str(obj)
@@ -242,7 +242,7 @@ def controlled_material_uris(ontology_manager: "OntologyManager") -> list[str]:
         is flagged (the expected steady state for most labs).
     """
     ns = ontology_manager.namespace_manager
-    predicate = URIRef(str(ns.resolve_prefixed_uri(_EXPORT_CONTROLLED_PREFIXED)))
+    predicate = ns.resolve_prefixed_uri(_EXPORT_CONTROLLED_PREFIXED)
     uris = {
         str(subject)
         for subject, value in ontology_manager.graph.subject_objects(predicate)
@@ -266,7 +266,7 @@ def controlled_material_codes(ontology_manager: "OntologyManager") -> list[str]:
         Material codes, sorted for stable output.
     """
     ns = ontology_manager.namespace_manager
-    code_predicate = URIRef(str(ns.resolve_prefixed_uri(_MATERIAL_CODE_PREFIXED)))
+    code_predicate = ns.resolve_prefixed_uri(_MATERIAL_CODE_PREFIXED)
     codes: set[str] = set()
     for uri in controlled_material_uris(ontology_manager):
         code = ontology_manager.graph.value(URIRef(uri), code_predicate)

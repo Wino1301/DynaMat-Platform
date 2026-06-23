@@ -659,17 +659,13 @@ class RawDataLoaderWidget(QWidget):
 
     @staticmethod
     def _normalize_uri(uri: str) -> str:
-        """Normalize a URI for comparison."""
-        if not uri:
-            return ""
-        uri = str(uri).strip().strip('"\'')
-        if ':' in uri and not uri.startswith('http'):
-            prefix, local = uri.split(':', 1)
-            if prefix == 'unit':
-                return f'http://qudt.org/vocab/unit/{local}'
-            elif prefix == 'qkdv':
-                return f'http://qudt.org/vocab/quantitykind/{local}'
-        return uri
+        """Normalize a unit/quantity-kind URI for comparison.
+
+        Delegates to :meth:`NamespaceManager.normalize_qudt_uri` — the
+        single-sourced QUDT prefix expansion shared across the OM-free
+        base widgets.
+        """
+        return NamespaceManager.normalize_qudt_uri(uri)
 
     @staticmethod
     def _extract_unit_symbol(unit_uri: str) -> str:
