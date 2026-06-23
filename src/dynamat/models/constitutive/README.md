@@ -44,34 +44,43 @@ A transition shim (`__getattr__`) bridges legacy attribute access
 
 ## Stress-backend contract
 
-Johnson-Cook's backends share the signature:
+Every backend — Johnson-Cook and both Zerilli-Armstrong branches —
+shares **one uniform signature**, so a single caller can drive any family:
 
 ```python
-stress(theta, eps, edot, Tstar, edot_ref=1.0)
+stress(theta, eps, edot, Tstar, ctx=DEFAULT_CONTEXT)
 ```
 
 - `theta` is a `Mapping[str, value]` keyed by `param_names` — the **only**
   place that unpacks a model's parameters by name, so a model with a
   different parameter count needs no change at the call sites.
+- `eps`, `edot`, `Tstar` are the per-point arrays (the pipeline currency;
+  `Tstar` is homologous temperature).
+- `ctx` is a `ModelContext` carrying the scalar context that *differs*
+  between families:
+
+  ```python
+  ModelContext(edot_ref=1.0, T_room=293.0, T_melt=None, mu_coeffs=(1.0, 0.0, 0.0))
+  ```
+
+  Johnson-Cook reads only `ctx.edot_ref`. Zerilli-Armstrong (MAT_065) needs
+  **absolute temperature** + the shear-modulus ratio, so it also uses
+  `T_room`/`T_melt` (reconstructing `T = T_room + clip(Tstar,0,1)*(T_melt-T_room)`
+  internally — the pipeline never leaves `Tstar`) and
+  `mu_coeffs = (B1, B2, B3)` of `mu(T)/mu(293) = B1 + B2*T + B3*T**2`.
+  `ctx.T_melt` **must** be set for ZA (raises otherwise); `mu_coeffs`
+  defaults to `(1,0,0)` = temperature-independent shear modulus.
+
 - `stress_np` takes/returns numpy arrays; `stress_torch` takes/returns
   torch tensors and carries gradients back to any `theta` value that
   `requires_grad`.
 
-Zerilli-Armstrong (MAT_065) needs **absolute temperature** and the
-shear-modulus ratio `mu(T)/mu(293)`, so its backends extend the signature
-with keyword context:
-
-```python
-za_stress_fcc_np(theta, eps, edot, Tstar, edot_ref=1.0, *,
-                 T_room=293.0, T_melt, mu_coeffs=(1.0, 0.0, 0.0))
-```
-
-The pipeline stays in homologous `Tstar`; each ZA backend reconstructs
-`T = T_room + clip(Tstar,0,1)*(T_melt-T_room)` internally. `mu_coeffs` is
-`(B1, B2, B3)` of `mu(T)/mu(293) = B1 + B2*T + B3*T**2`. FCC and BCC are
-separate functions (their equations differ structurally — see the module
-docstring). Unifying these two shapes behind one `ModelContext` so a
-single caller can drive either family is a later slice (P4b/P5).
+FCC and BCC are separate functions (their equations differ structurally —
+see the module docstring). The two JC-delegating consumers (`jc_model.jc_stress`,
+`jc_layer.JCParameterLayer`) keep their own public signatures and build a
+`ModelContext` internally, so their ~40 downstream callers are unaffected.
+The `mu(T)` `B1..B3` ontology/loader plumbing is still pending (P4b ships the
+contract; the values default to T-independent until then).
 
 ## Torch stays optional
 

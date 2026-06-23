@@ -63,6 +63,7 @@ import numpy as np
 # consumers and tests that import them from this module keep working.
 # constitutive.johnson_cook stays torch-free at import (torch is only
 # imported inside its torch backend), so this module remains torch-free.
+from dynamat.models.constitutive import ModelContext
 from dynamat.models.constitutive.johnson_cook import (
     _EDOT_FLOOR,  # noqa: F401  (re-exported for back-compat)
     _RATE_FACTOR_FLOOR,  # noqa: F401  (re-exported for back-compat)
@@ -121,7 +122,7 @@ def jc_stress(
     method evaluates to the same numerical stress.
     """
     theta = dict(zip(PARAM_NAMES, params))
-    return jc_stress_np(theta, eps, eps_dot, T_star, eps_dot_0)
+    return jc_stress_np(theta, eps, eps_dot, T_star, ModelContext(edot_ref=eps_dot_0))
 
 
 def jc_stress_callable(

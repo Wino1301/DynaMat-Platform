@@ -36,15 +36,17 @@ Temperature reconstruction: the pipeline currency is homologous ``Tstar``;
 each backend reconstructs ``T = T_room + clip(Tstar,0,1)*(T_melt - T_room)``
 internally, so the upstream NN / solver / normalizer / collocation all
 stay in ``Tstar`` space (the JC contract).  ``T_room`` / ``T_melt`` /
-``mu_coeffs`` arrive as keyword context (the ZA-specific extension over
-JC's ``(theta, eps, edot, Tstar, edot_ref)`` signature); the uniform
-``ModelContext`` consolidation across JC + ZA is a later slice (P4b/P5).
+``mu_coeffs`` arrive on the shared :class:`~.base.ModelContext` (P4b) — the
+uniform fifth argument ``stress(theta, eps, edot, Tstar, ctx)`` that
+Johnson-Cook and Zerilli-Armstrong both accept, so a single caller drives
+either family.  ``ctx.T_melt`` MUST be set for ZA (raises otherwise).
 
 Scope status
 ------------
-Bounds/selector metadata (P3b) + the numpy/torch flow-stress backends with
-a parity test (P4a) are in place.  Still pending: ``ModelContext``
-consolidation + the ``mu(T)`` ``B1..B3`` ontology/loader plumbing (P4b),
+Bounds/selector metadata (P3b), the numpy/torch flow-stress backends with
+a parity test (P4a), and the uniform :class:`ModelContext` contract (P4b)
+are in place.  Still pending: the ``mu(T)`` ``B1..B3`` ontology/loader
+plumbing (currently ``mu_coeffs`` defaults to ``(1,0,0)`` = T-independent),
 the ``ZerilliArmstrongBuilder`` FEA card (P4c), and headless training
 integration / the (material, model) factory (P5).
 
@@ -93,7 +95,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from .base import ConstitutiveModel
+from .base import DEFAULT_CONTEXT, ConstitutiveModel, ModelContext
 
 # Numerical floor on |edot| before the log — prevents log(0) without
 # flattening sub-reference rates (mirrors the Johnson-Cook guard).
@@ -133,18 +135,25 @@ ZA_BCC_BOUNDS_PROPS: dict[str, str] = {
 # Flow-stress backends (MAT_065, pinned from docs/mat_065_ref.pdf)
 # ---------------------------------------------------------------------------
 #
-# Signature (both branches, both backends):
-#   stress(theta, eps, edot, Tstar, edot_ref=1.0, *,
-#          T_room=293.0, T_melt, mu_coeffs=(1.0, 0.0, 0.0))
+# Uniform signature (both branches, both backends), shared with Johnson-Cook:
+#   stress(theta, eps, edot, Tstar, ctx=DEFAULT_CONTEXT)
 #
-# theta      : Mapping keyed by the branch param_names.
-# eps/edot   : effective plastic strain / strain rate (per second).
-# Tstar      : homologous temperature (the pipeline currency); T is
-#              reconstructed internally to Kelvin.
-# edot_ref   : time-unit edot0 (1.0 for SI seconds → edot* == |edot|).
-# T_room/T_melt : reconstruct absolute T = T_room + clip(Tstar,0,1)*(T_melt-T_room).
-# mu_coeffs  : (B1, B2, B3) for mu(T)/mu(293) = B1 + B2*T + B3*T**2.
-#              Default (1, 0, 0) = temperature-independent shear modulus.
+# theta : Mapping keyed by the branch param_names.
+# eps/edot/Tstar : plastic strain / strain rate (/s) / homologous temperature.
+# ctx   : ModelContext — ZA uses ctx.edot_ref (time-unit edot0), ctx.T_room /
+#         ctx.T_melt (reconstruct absolute T = T_room + clip(Tstar,0,1)*(T_melt
+#         -T_room)), and ctx.mu_coeffs = (B1, B2, B3) for mu(T)/mu(293) =
+#         B1 + B2*T + B3*T**2.  ctx.T_melt MUST be set for ZA.
+
+
+def _require_t_melt(ctx: ModelContext) -> float:
+    """Return ``ctx.T_melt``, raising if unset (ZA needs absolute T)."""
+    if ctx.T_melt is None:
+        raise ValueError(
+            "Zerilli-Armstrong stress requires ctx.T_melt (absolute "
+            "temperature reconstruction); got ModelContext with T_melt=None"
+        )
+    return ctx.T_melt
 
 
 def za_stress_fcc_np(
@@ -152,11 +161,7 @@ def za_stress_fcc_np(
     eps: np.ndarray,
     edot: np.ndarray,
     Tstar: np.ndarray,
-    edot_ref: float = 1.0,
-    *,
-    T_room: float = 293.0,
-    T_melt: float,
-    mu_coeffs: tuple[float, float, float] = (1.0, 0.0, 0.0),
+    ctx: ModelContext = DEFAULT_CONTEXT,
 ) -> np.ndarray:
     """Evaluate the MAT_065 FCC flow stress (numpy backend).
 
@@ -168,12 +173,8 @@ def za_stress_fcc_np(
         Values keyed by :data:`ZA_FCC_PARAM_NAMES` (C1, C2, C3, C4, C5, m).
     eps, edot, Tstar : numpy.ndarray
         Plastic strain, strain rate /s, homologous temperature.
-    edot_ref : float, default 1.0
-        Time-unit ``edot0``.
-    T_room, T_melt : float
-        Bound the absolute-temperature reconstruction.
-    mu_coeffs : tuple of float, default (1.0, 0.0, 0.0)
-        ``(B1, B2, B3)`` of ``mu(T)/mu(293)``.
+    ctx : ModelContext, default DEFAULT_CONTEXT
+        Uses ``edot_ref``, ``T_room``, ``T_melt`` (required), ``mu_coeffs``.
 
     Returns
     -------
@@ -181,11 +182,12 @@ def za_stress_fcc_np(
         Flow stress in MPa.
     """
     C1, C2, C3, C4, C5, m = (theta[k] for k in ZA_FCC_PARAM_NAMES)
-    B1, B2, B3 = mu_coeffs
+    B1, B2, B3 = ctx.mu_coeffs
+    T_melt = _require_t_melt(ctx)
 
-    T = T_room + np.clip(Tstar, 0.0, 1.0) * (T_melt - T_room)
+    T = ctx.T_room + np.clip(Tstar, 0.0, 1.0) * (T_melt - ctx.T_room)
     eps_safe = np.maximum(eps, 1e-10)
-    edot_star = np.maximum(np.abs(edot), _EDOT_FLOOR) / edot_ref
+    edot_star = np.maximum(np.abs(edot), _EDOT_FLOOR) / ctx.edot_ref
     thermal = np.exp((-C3 + C4 * np.log(edot_star)) * T)
     mu = B1 + B2 * T + B3 * T * T
 
@@ -197,11 +199,7 @@ def za_stress_bcc_np(
     eps: np.ndarray,
     edot: np.ndarray,
     Tstar: np.ndarray,
-    edot_ref: float = 1.0,
-    *,
-    T_room: float = 293.0,
-    T_melt: float,
-    mu_coeffs: tuple[float, float, float] = (1.0, 0.0, 0.0),
+    ctx: ModelContext = DEFAULT_CONTEXT,
 ) -> np.ndarray:
     """Evaluate the MAT_065 BCC flow stress (numpy backend).
 
@@ -209,14 +207,15 @@ def za_stress_bcc_np(
 
     See Also
     --------
-    za_stress_fcc_np : the FCC branch; same context arguments.
+    za_stress_fcc_np : the FCC branch; same ``ctx`` context.
     """
     C1, C2, C3, C4, C5, C6, n = (theta[k] for k in ZA_BCC_PARAM_NAMES)
-    B1, B2, B3 = mu_coeffs
+    B1, B2, B3 = ctx.mu_coeffs
+    T_melt = _require_t_melt(ctx)
 
-    T = T_room + np.clip(Tstar, 0.0, 1.0) * (T_melt - T_room)
+    T = ctx.T_room + np.clip(Tstar, 0.0, 1.0) * (T_melt - ctx.T_room)
     eps_safe = np.maximum(eps, 1e-10)
-    edot_star = np.maximum(np.abs(edot), _EDOT_FLOOR) / edot_ref
+    edot_star = np.maximum(np.abs(edot), _EDOT_FLOOR) / ctx.edot_ref
     thermal = np.exp((-C3 + C4 * np.log(edot_star)) * T)
     mu = B1 + B2 * T + B3 * T * T
 
@@ -228,11 +227,7 @@ def za_stress_fcc_torch(
     eps: "object",
     edot: "object",
     Tstar: "object",
-    edot_ref: float = 1.0,
-    *,
-    T_room: float = 293.0,
-    T_melt: float,
-    mu_coeffs: tuple[float, float, float] = (1.0, 0.0, 0.0),
+    ctx: ModelContext = DEFAULT_CONTEXT,
 ) -> "object":
     """Evaluate the MAT_065 FCC flow stress (differentiable torch backend).
 
@@ -247,11 +242,12 @@ def za_stress_fcc_torch(
     import torch
 
     C1, C2, C3, C4, C5, m = (theta[k] for k in ZA_FCC_PARAM_NAMES)
-    B1, B2, B3 = mu_coeffs
+    B1, B2, B3 = ctx.mu_coeffs
+    T_melt = _require_t_melt(ctx)
 
-    T = T_room + torch.clamp(Tstar, min=0.0, max=1.0) * (T_melt - T_room)
+    T = ctx.T_room + torch.clamp(Tstar, min=0.0, max=1.0) * (T_melt - ctx.T_room)
     eps_safe = torch.clamp(eps, min=1e-10)
-    edot_star = torch.clamp(torch.abs(edot), min=_EDOT_FLOOR) / edot_ref
+    edot_star = torch.clamp(torch.abs(edot), min=_EDOT_FLOOR) / ctx.edot_ref
     thermal = torch.exp((-C3 + C4 * torch.log(edot_star)) * T)
     mu = B1 + B2 * T + B3 * T * T
 
@@ -263,11 +259,7 @@ def za_stress_bcc_torch(
     eps: "object",
     edot: "object",
     Tstar: "object",
-    edot_ref: float = 1.0,
-    *,
-    T_room: float = 293.0,
-    T_melt: float,
-    mu_coeffs: tuple[float, float, float] = (1.0, 0.0, 0.0),
+    ctx: ModelContext = DEFAULT_CONTEXT,
 ) -> "object":
     """Evaluate the MAT_065 BCC flow stress (differentiable torch backend).
 
@@ -278,11 +270,12 @@ def za_stress_bcc_torch(
     import torch
 
     C1, C2, C3, C4, C5, C6, n = (theta[k] for k in ZA_BCC_PARAM_NAMES)
-    B1, B2, B3 = mu_coeffs
+    B1, B2, B3 = ctx.mu_coeffs
+    T_melt = _require_t_melt(ctx)
 
-    T = T_room + torch.clamp(Tstar, min=0.0, max=1.0) * (T_melt - T_room)
+    T = ctx.T_room + torch.clamp(Tstar, min=0.0, max=1.0) * (T_melt - ctx.T_room)
     eps_safe = torch.clamp(eps, min=1e-10)
-    edot_star = torch.clamp(torch.abs(edot), min=_EDOT_FLOOR) / edot_ref
+    edot_star = torch.clamp(torch.abs(edot), min=_EDOT_FLOOR) / ctx.edot_ref
     thermal = torch.exp((-C3 + C4 * torch.log(edot_star)) * T)
     mu = B1 + B2 * T + B3 * T * T
 

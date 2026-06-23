@@ -30,6 +30,7 @@ import pytest
 from dynamat.models.constitutive import (
     ZERILLI_ARMSTRONG_BCC,
     ZERILLI_ARMSTRONG_FCC,
+    ModelContext,
     za_stress_bcc_np,
     za_stress_bcc_torch,
     za_stress_fcc_np,
@@ -59,8 +60,9 @@ class TestFCCReferencePoint:
         edot = np.array([1000.0])   # edot_ref 1.0 -> edot* = 1000
         Tstar = np.array([0.0])     # T = T_room = 293 K
         out = za_stress_fcc_np(
-            theta, eps, edot, Tstar, edot_ref=1.0,
-            T_room=293.0, T_melt=900.0, mu_coeffs=(1.0, 0.0, 0.0),
+            theta, eps, edot, Tstar,
+            ModelContext(edot_ref=1.0, T_room=293.0, T_melt=900.0,
+                         mu_coeffs=(1.0, 0.0, 0.0)),
         )
         expo = (-0.001 + 0.0001 * math.log(1000.0)) * 293.0
         expected = 100.0 + (50.0 * 0.2 * math.exp(expo) + 20.0)
@@ -84,13 +86,14 @@ class TestParity:
     def _check(self, theta, f_np, f_torch):
         torch = pytest.importorskip("torch")
         eps, edot, Tstar = self._grid()
-        np_out = f_np(theta, eps, edot, Tstar, edot_ref=1.0,
-                      T_room=_T_ROOM, T_melt=_T_MELT, mu_coeffs=_MU)
+        ctx = ModelContext(edot_ref=1.0, T_room=_T_ROOM, T_melt=_T_MELT,
+                           mu_coeffs=_MU)
+        np_out = f_np(theta, eps, edot, Tstar, ctx)
         theta_t = {k: torch.tensor(float(v), dtype=torch.float64)
                    for k, v in theta.items()}
         torch_out = f_torch(
             theta_t, torch.tensor(eps), torch.tensor(edot), torch.tensor(Tstar),
-            1.0, T_room=_T_ROOM, T_melt=_T_MELT, mu_coeffs=_MU,
+            ctx,
         ).numpy()
         np.testing.assert_allclose(torch_out, np_out, rtol=1e-9, atol=1e-9)
 
@@ -113,8 +116,9 @@ class TestDifferentiable:
                    for k, v in theta.items()}
         out = f_torch(
             theta_t, torch.tensor([0.1]), torch.tensor([1000.0]),
-            torch.tensor([0.3]), 1.0,
-            T_room=_T_ROOM, T_melt=_T_MELT, mu_coeffs=_MU,
+            torch.tensor([0.3]),
+            ModelContext(edot_ref=1.0, T_room=_T_ROOM, T_melt=_T_MELT,
+                         mu_coeffs=_MU),
         )
         out.sum().backward()
         for name, t in theta_t.items():
@@ -137,10 +141,10 @@ class TestBranchStructure:
         # A non-trivial (B2, B3) at elevated T changes the stress vs the
         # temperature-independent default — the mu ratio is wired in.
         eps = np.array([0.1]); edot = np.array([2000.0]); Tstar = np.array([0.5])
-        flat = za_stress_fcc_np(_FCC_THETA, eps, edot, Tstar, T_melt=_T_MELT,
-                                mu_coeffs=(1.0, 0.0, 0.0))
-        tdep = za_stress_fcc_np(_FCC_THETA, eps, edot, Tstar, T_melt=_T_MELT,
-                                mu_coeffs=_MU)
+        flat = za_stress_fcc_np(_FCC_THETA, eps, edot, Tstar,
+                                ModelContext(T_melt=_T_MELT, mu_coeffs=(1.0, 0.0, 0.0)))
+        tdep = za_stress_fcc_np(_FCC_THETA, eps, edot, Tstar,
+                                ModelContext(T_melt=_T_MELT, mu_coeffs=_MU))
         assert not np.isclose(flat[0], tdep[0])
 
     def test_bcc_bare_thermal_term_is_not_mu_scaled(self):
@@ -149,10 +153,10 @@ class TestBranchStructure:
         # Zero the hardening block (C5=C6=0) and mu must drop out entirely.
         theta = dict(_BCC_THETA, C5=0.0, C6=0.0)
         eps = np.array([0.2]); edot = np.array([3000.0]); Tstar = np.array([0.4])
-        a = za_stress_bcc_np(theta, eps, edot, Tstar, T_melt=_T_MELT,
-                             mu_coeffs=(1.0, 0.0, 0.0))
-        b = za_stress_bcc_np(theta, eps, edot, Tstar, T_melt=_T_MELT,
-                             mu_coeffs=_MU)
+        a = za_stress_bcc_np(theta, eps, edot, Tstar,
+                             ModelContext(T_melt=_T_MELT, mu_coeffs=(1.0, 0.0, 0.0)))
+        b = za_stress_bcc_np(theta, eps, edot, Tstar,
+                             ModelContext(T_melt=_T_MELT, mu_coeffs=_MU))
         np.testing.assert_allclose(a, b, rtol=1e-12)
 
     def test_descriptor_stress_backends_wired(self):
@@ -160,3 +164,10 @@ class TestBranchStructure:
         assert ZERILLI_ARMSTRONG_FCC.stress_torch is za_stress_fcc_torch
         assert ZERILLI_ARMSTRONG_BCC.stress_np is za_stress_bcc_np
         assert ZERILLI_ARMSTRONG_BCC.stress_torch is za_stress_bcc_torch
+
+    def test_requires_t_melt(self):
+        # ZA reconstructs absolute T, so a context without T_melt (the
+        # DEFAULT_CONTEXT) raises rather than producing a silent NaN.
+        eps = np.array([0.1]); edot = np.array([1000.0]); Tstar = np.array([0.3])
+        with pytest.raises(ValueError, match="T_melt"):
+            za_stress_fcc_np(_FCC_THETA, eps, edot, Tstar, ModelContext())

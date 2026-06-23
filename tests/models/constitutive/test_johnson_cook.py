@@ -32,6 +32,7 @@ from dynamat.models.constitutive import (
     ZERILLI_ARMSTRONG_BCC,
     ZERILLI_ARMSTRONG_FCC,
     ConstitutiveModel,
+    ModelContext,
     ParameterBounds,
     available_models,
     get_model,
@@ -68,7 +69,7 @@ class TestNumpyReferenceState:
         eps = np.array([0.05, 0.1, 0.2])
         edot = np.ones_like(eps)
         Tstar = np.zeros_like(eps)
-        out = jc_stress_np(_THETA, eps, edot, Tstar, edot_ref=1.0)
+        out = jc_stress_np(_THETA, eps, edot, Tstar, ModelContext(edot_ref=1.0))
         expected = _THETA["A"] + _THETA["B"] * eps ** _THETA["n"]
         np.testing.assert_allclose(out, expected, rtol=1e-9)
 
@@ -93,8 +94,8 @@ class TestParity:
         edot = np.array([g[1] for g in grid])
         Tstar = np.array([g[2] for g in grid])
 
-        edot_ref = 2000.0
-        np_out = jc_stress_np(_THETA, eps, edot, Tstar, edot_ref)
+        ctx = ModelContext(edot_ref=2000.0)
+        np_out = jc_stress_np(_THETA, eps, edot, Tstar, ctx)
 
         theta_t = {k: torch.tensor(float(v)) for k, v in _THETA.items()}
         torch_out = jc_stress_torch(
@@ -102,7 +103,7 @@ class TestParity:
             torch.tensor(eps),
             torch.tensor(edot),
             torch.tensor(Tstar),
-            edot_ref,
+            ctx,
         ).numpy()
 
         np.testing.assert_allclose(torch_out, np_out, rtol=1e-6, atol=1e-6)
@@ -117,7 +118,7 @@ class TestParity:
         eps = torch.tensor([0.1])
         edot = torch.tensor([1000.0])
         Tstar = torch.tensor([0.2])
-        out = jc_stress_torch(theta_t, eps, edot, Tstar, edot_ref=1.0)
+        out = jc_stress_torch(theta_t, eps, edot, Tstar, ModelContext(edot_ref=1.0))
         out.sum().backward()
         # Stress depends on every parameter -> all grads populated.
         for name, t in theta_t.items():

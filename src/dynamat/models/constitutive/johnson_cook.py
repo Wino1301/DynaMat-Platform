@@ -63,7 +63,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from .base import ConstitutiveModel
+from .base import DEFAULT_CONTEXT, ConstitutiveModel, ModelContext
 
 #: Canonical Johnson-Cook parameter ordering.
 JC_PARAM_NAMES: tuple[str, ...] = ("A", "B", "n", "C", "m")
@@ -82,7 +82,7 @@ def jc_stress_np(
     eps: np.ndarray,
     edot: np.ndarray,
     Tstar: np.ndarray,
-    edot_ref: float = 1.0,
+    ctx: ModelContext = DEFAULT_CONTEXT,
 ) -> np.ndarray:
     """Evaluate the Johnson-Cook equation (numpy backend).
 
@@ -100,14 +100,16 @@ def jc_stress_np(
     Tstar : np.ndarray
         Homologous temperature ``(T - T_room) / (T_melt - T_room)``,
         clipped to ``[0, 1 - 1e-7]``.
-    edot_ref : float, default 1.0
-        Reference strain rate ``edot_0`` (units must match ``edot``).
+    ctx : ModelContext, default DEFAULT_CONTEXT
+        Evaluation context; Johnson-Cook reads only ``ctx.edot_ref``
+        (the reference strain rate ``edot_0``).
 
     Returns
     -------
     np.ndarray
         Flow stress in MPa.
     """
+    edot_ref = ctx.edot_ref
     A, B, n, C, m = (theta[k] for k in JC_PARAM_NAMES)
 
     eps_safe = np.maximum(eps, 1e-10)
@@ -129,7 +131,7 @@ def jc_stress_torch(
     eps: "object",
     edot: "object",
     Tstar: "object",
-    edot_ref: float = 1.0,
+    ctx: ModelContext = DEFAULT_CONTEXT,
 ) -> "object":
     """Evaluate the Johnson-Cook equation (differentiable torch backend).
 
@@ -147,8 +149,8 @@ def jc_stress_torch(
     eps, edot, Tstar : torch.Tensor
         Strain, strain rate /s, and homologous temperature.  Same clamps
         as :func:`jc_stress_np`.
-    edot_ref : float, default 1.0
-        Reference strain rate ``edot_0``.
+    ctx : ModelContext, default DEFAULT_CONTEXT
+        Evaluation context; only ``ctx.edot_ref`` is used.
 
     Returns
     -------
@@ -157,6 +159,7 @@ def jc_stress_torch(
     """
     import torch
 
+    edot_ref = ctx.edot_ref
     A, B, n, C, m = (theta[k] for k in JC_PARAM_NAMES)
 
     eps_safe = torch.clamp(eps, min=1e-10)

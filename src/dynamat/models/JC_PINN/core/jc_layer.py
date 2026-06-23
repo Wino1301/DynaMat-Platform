@@ -57,6 +57,7 @@ import torch.nn as nn
 # Single-source JC equation + numerical-guard constants.  The constants
 # are re-exported here (assessment.uncertainty and the layer tests import
 # _EDOT_FLOOR / _RATE_FACTOR_FLOOR from this module).
+from dynamat.models.constitutive import ModelContext
 from dynamat.models.constitutive.johnson_cook import (
     _EDOT_FLOOR,  # noqa: F401  (re-exported for back-compat)
     _RATE_FACTOR_FLOOR,  # noqa: F401  (re-exported for back-compat)
@@ -266,7 +267,7 @@ class JCParameterLayer(nn.Module):
             name: theta[i] for i, name in enumerate(self.PARAM_NAMES)
         }
         return jc_stress_torch(
-            theta_by_name, eps, edot, Tstar, self.edot_ref,
+            theta_by_name, eps, edot, Tstar, ModelContext(edot_ref=self.edot_ref),
         )
 
     def get_params(self) -> dict[str, float]:

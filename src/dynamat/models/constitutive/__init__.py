@@ -27,7 +27,8 @@ Related Modules
 
 Public API
 ----------
-- :class:`ConstitutiveModel`, :class:`ParameterBounds`
+- :class:`ConstitutiveModel`, :class:`ParameterBounds`, :class:`ModelContext`
+- :data:`DEFAULT_CONTEXT`
 - :data:`JOHNSON_COOK`, :data:`JC_PARAM_NAMES`
 - :data:`ZERILLI_ARMSTRONG_FCC`, :data:`ZERILLI_ARMSTRONG_BCC`
 - :func:`jc_stress_np`, :func:`jc_stress_torch`
@@ -41,7 +42,12 @@ imports torch lazily on call.  This keeps the JC_fit numpy-only path
 torch-free.
 """
 
-from .base import ConstitutiveModel, ParameterBounds
+from .base import (
+    DEFAULT_CONTEXT,
+    ConstitutiveModel,
+    ModelContext,
+    ParameterBounds,
+)
 from .johnson_cook import (
     JC_PARAM_NAMES,
     JOHNSON_COOK,
@@ -66,6 +72,8 @@ from .registry import (
 __all__ = [
     "ConstitutiveModel",
     "ParameterBounds",
+    "ModelContext",
+    "DEFAULT_CONTEXT",
     "JOHNSON_COOK",
     "JC_PARAM_NAMES",
     "ZERILLI_ARMSTRONG_FCC",

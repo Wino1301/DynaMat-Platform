@@ -45,19 +45,21 @@ Public API
 ----------
 - :class:`ConstitutiveModel`
 - :class:`ParameterBounds`
-- :data:`StressFn`
+- :class:`ModelContext`
+- :data:`StressFn`, :data:`DEFAULT_CONTEXT`
 
 Notes
 -----
-A model's two stress functions share the signature
-``f(theta, eps, edot, Tstar, edot_ref=1.0)`` where ``theta`` is a
-``Mapping[str, value]`` keyed by :attr:`param_names`.  ``stress_np``
-takes/returns numpy arrays; ``stress_torch`` takes/returns torch
-tensors (and imports torch lazily, so referencing the field never
-requires torch — only calling it does).  Both default to ``None`` for
-models whose stress backend has not landed yet (e.g. Zerilli-Armstrong
-before P4): the bounds/selector metadata is usable while the equation
-is still pending.
+A model's two stress functions share the uniform signature
+``f(theta, eps, edot, Tstar, ctx=DEFAULT_CONTEXT)`` where ``theta`` is a
+``Mapping[str, value]`` keyed by :attr:`param_names` and ``ctx`` is a
+:class:`ModelContext` carrying the scalar context that differs between
+families (``edot_ref`` for Johnson-Cook; plus ``T_room`` / ``T_melt`` /
+``mu_coeffs`` for Zerilli-Armstrong, which reconstructs absolute
+temperature internally).  This one signature lets a single caller drive
+either family.  ``stress_np`` takes/returns numpy arrays; ``stress_torch``
+takes/returns torch tensors (and imports torch lazily, so referencing the
+field never requires torch — only calling it does).
 """
 
 from __future__ import annotations
@@ -65,10 +67,53 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-# A stress backend: (theta_mapping, eps, edot, Tstar, edot_ref) -> stress.
+# A stress backend: (theta_mapping, eps, edot, Tstar, ctx) -> stress.
 # Left intentionally loose (numpy ndarray for stress_np, torch.Tensor for
 # stress_torch) so this module carries no numpy/torch import.
 StressFn = Callable[..., object]
+
+
+@dataclass(frozen=True)
+class ModelContext:
+    """Scalar evaluation context shared by every flow-stress backend.
+
+    The uniform fifth argument to a model's ``stress_np`` / ``stress_torch``
+    so one caller can drive Johnson-Cook or Zerilli-Armstrong without
+    knowing which.  The per-point arrays (``eps``, ``edot``, ``Tstar``)
+    stay positional — only the scalar context that *differs* between
+    families is bundled here.  Johnson-Cook reads only :attr:`edot_ref`;
+    Zerilli-Armstrong additionally reconstructs absolute temperature from
+    :attr:`T_room` / :attr:`T_melt` and scales by the shear-modulus ratio
+    :attr:`mu_coeffs`.
+
+    Parameters
+    ----------
+    edot_ref : float, default 1.0
+        Reference / time-unit strain rate ``edot0`` (the rate term uses
+        ``ln(|edot| / edot_ref)``).  ``1.0`` = quasi-static / SI-seconds
+        convention.
+    T_room : float, default 293.0
+        Room-temperature reference (K) for the absolute-temperature
+        reconstruction ``T = T_room + clip(Tstar,0,1)*(T_melt - T_room)``.
+        Unused by Johnson-Cook.
+    T_melt : float or None, default None
+        Melting temperature (K).  Required by Zerilli-Armstrong;
+        ``None`` for Johnson-Cook (which never reconstructs absolute T).
+    mu_coeffs : tuple[float, float, float], default (1.0, 0.0, 0.0)
+        ``(B1, B2, B3)`` of the shear-modulus ratio
+        ``mu(T)/mu(293) = B1 + B2*T + B3*T**2``.  The default ``(1, 0, 0)``
+        is a temperature-independent shear modulus.  Unused by Johnson-Cook.
+    """
+
+    edot_ref: float = 1.0
+    T_room: float = 293.0
+    T_melt: float | None = None
+    mu_coeffs: tuple[float, float, float] = (1.0, 0.0, 0.0)
+
+
+#: Shared default context (edot_ref=1, T-independent) — frozen, so safe to
+#: use as a function default argument.
+DEFAULT_CONTEXT = ModelContext()
 
 
 @dataclass
