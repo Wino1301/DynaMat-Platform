@@ -20,16 +20,19 @@ None at this layer.
 
 Related Modules
 ---------------
-- :mod:`.base` — :class:`ConstitutiveModel` descriptor.
+- :mod:`.base` — :class:`ConstitutiveModel` descriptor + :class:`ParameterBounds`.
 - :mod:`.johnson_cook` — single-source JC equation + :data:`JOHNSON_COOK`.
+- :mod:`.zerilli_armstrong` — ZA FCC/BCC descriptors (bounds metadata; P4 stress).
 - :mod:`.registry` — key → model lookup.
 
 Public API
 ----------
-- :class:`ConstitutiveModel`
+- :class:`ConstitutiveModel`, :class:`ParameterBounds`
 - :data:`JOHNSON_COOK`, :data:`JC_PARAM_NAMES`
+- :data:`ZERILLI_ARMSTRONG_FCC`, :data:`ZERILLI_ARMSTRONG_BCC`
 - :func:`jc_stress_np`, :func:`jc_stress_torch`
-- :func:`get_model`, :func:`available_models`, :func:`register_model`
+- :func:`get_model`, :func:`available_models`, :func:`register_model`,
+  :func:`models_for_family`
 
 Notes
 -----
@@ -38,22 +41,35 @@ imports torch lazily on call.  This keeps the JC_fit numpy-only path
 torch-free.
 """
 
-from .base import ConstitutiveModel
+from .base import ConstitutiveModel, ParameterBounds
 from .johnson_cook import (
     JC_PARAM_NAMES,
     JOHNSON_COOK,
     jc_stress_np,
     jc_stress_torch,
 )
-from .registry import available_models, get_model, register_model
+from .zerilli_armstrong import (
+    ZERILLI_ARMSTRONG_BCC,
+    ZERILLI_ARMSTRONG_FCC,
+)
+from .registry import (
+    available_models,
+    get_model,
+    models_for_family,
+    register_model,
+)
 
 __all__ = [
     "ConstitutiveModel",
+    "ParameterBounds",
     "JOHNSON_COOK",
     "JC_PARAM_NAMES",
+    "ZERILLI_ARMSTRONG_FCC",
+    "ZERILLI_ARMSTRONG_BCC",
     "jc_stress_np",
     "jc_stress_torch",
     "available_models",
     "get_model",
     "register_model",
+    "models_for_family",
 ]

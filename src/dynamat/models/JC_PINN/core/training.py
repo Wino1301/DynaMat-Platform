@@ -282,10 +282,10 @@ class JCPINNTrainer:
         ).to(self.device)
 
         # Build the bounds dict by iterating the layer's parameter names
-        # rather than hard-coding the five JC keys, so a model with a
+        # against the dict-backed ParameterBounds, so a model with a
         # different parameter set needs no change here.
         bounds_dict = {
-            name: getattr(dataset.jc_bounds, name)
+            name: dataset.jc_bounds[name]
             for name in JCParameterLayer.PARAM_NAMES
         }
         # JC init: warm-start (init_params) > random (cfg flag) > midpoint.

@@ -35,6 +35,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from dynamat.models.constitutive import ParameterBounds
 from dynamat.models.JC_fit.core.fit import (
     FitResult,
     JCFitConfig,
@@ -61,7 +62,7 @@ def _make_test_node(stress, strain, strain_rate, T_star, w_point=None, w_test=1.
 
 def _make_bounds(A=(100.0, 500.0), B=(50.0, 500.0), n=(0.05, 1.0),
                  C=(0.001, 0.1), m=(0.5, 2.0)):
-    return SimpleNamespace(A=A, B=B, n=n, C=C, m=m)
+    return ParameterBounds(bounds={"A": A, "B": B, "n": n, "C": C, "m": m})
 
 
 def _make_dataset(tests, bounds=None, edot_ref=None):

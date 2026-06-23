@@ -40,6 +40,7 @@ Related Modules
 Public API
 ----------
 - :data:`JC_PARAM_NAMES`
+- :data:`JC_BOUNDS_PROPS`
 - :func:`jc_stress_np`
 - :func:`jc_stress_torch`
 - :data:`JOHNSON_COOK`
@@ -172,12 +173,26 @@ def jc_stress_torch(
     return hardening * rate * thermal
 
 
+#: Bounds-card predicate per JC parameter (loader side).  A/n use the
+#: JC-specific gray-zone subproperties (material_class.ttl split); B/C/m
+#: stay on their bare predicates (JC-only, no ZA equivalent).
+JC_BOUNDS_PROPS: dict[str, str] = {
+    "A": "dyn:hasJCYieldStrength",
+    "B": "dyn:hasHardeningConstant",
+    "n": "dyn:hasJCHardeningExponent",
+    "C": "dyn:hasStrainRateCoefficient",
+    "m": "dyn:hasThermalSofteningCoefficient",
+}
+
 #: The Johnson-Cook model as a registry descriptor.
 JOHNSON_COOK = ConstitutiveModel(
     key="johnson_cook",
     family="johnson_cook",
     param_names=JC_PARAM_NAMES,
     display_name="Johnson-Cook",
+    bounds_props=JC_BOUNDS_PROPS,
+    bounds_class="dyn:JCParameterBounds",
     stress_np=jc_stress_np,
     stress_torch=jc_stress_torch,
+    selector=None,
 )

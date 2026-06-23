@@ -40,10 +40,10 @@ from .batch_inheritance import (
     strip_batch_owned_for_export,
 )
 from .calibration_browse_queries import CalibrationBrowseQueries
+from dynamat.models.constitutive import ParameterBounds
 from .calibration_experiment_loader import (
     CalibrationDataset,
     CalibrationExperimentLoader,
-    JCBounds,
     TestData,
     TestManifestEntry,
 )
@@ -87,7 +87,7 @@ __all__ = [
     "CalibrationDataset",
     "TestData",
     "TestManifestEntry",
-    "JCBounds",
+    "ParameterBounds",
     # Calibration browse / discovery
     "CalibrationBrowseQueries",
     # Specimen -> SpecimenBatchID inheritance

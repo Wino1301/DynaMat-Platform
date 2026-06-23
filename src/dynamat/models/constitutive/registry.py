@@ -5,8 +5,8 @@ Role
 The single table of available flow-stress models.  Calibration code
 resolves a :class:`ConstitutiveModel` by key instead of importing a
 specific equation module, so adding a model is a registration, not a
-new branch at every call site.  Johnson-Cook is the sole entry today;
-Zerilli-Armstrong (FCC/BCC) registers two more in a later phase.
+new branch at every call site.  Johnson-Cook plus the two
+Zerilli-Armstrong variants (FCC/BCC) are registered at import time.
 
 Ontology Terms
 --------------
@@ -18,18 +18,22 @@ Related Modules
 - :mod:`.base` — :class:`ConstitutiveModel`, the registered value type.
 - :mod:`.johnson_cook` — defines :data:`JOHNSON_COOK`, registered here at
   import time.
+- :mod:`.zerilli_armstrong` — defines the FCC/BCC variants, registered
+  here at import time.
 
 Public API
 ----------
 - :func:`register_model`
 - :func:`get_model`
 - :func:`available_models`
+- :func:`models_for_family`
 """
 
 from __future__ import annotations
 
 from .base import ConstitutiveModel
 from .johnson_cook import JOHNSON_COOK
+from .zerilli_armstrong import ZERILLI_ARMSTRONG_BCC, ZERILLI_ARMSTRONG_FCC
 
 _REGISTRY: dict[str, ConstitutiveModel] = {}
 
@@ -94,4 +98,27 @@ def available_models() -> tuple[str, ...]:
     return tuple(sorted(_REGISTRY))
 
 
+def models_for_family(family: str) -> tuple[ConstitutiveModel, ...]:
+    """Return every registered model whose :attr:`~ConstitutiveModel.family` matches.
+
+    Parameters
+    ----------
+    family : str
+        Model family (e.g. ``"johnson_cook"``, ``"zerilli_armstrong"``).
+
+    Returns
+    -------
+    tuple[ConstitutiveModel, ...]
+        The variants for that family, ordered by key.  Empty when the
+        family is unknown.  A single-variant family (Johnson-Cook) returns
+        one entry whose key equals the family; a selector-driven family
+        (Zerilli-Armstrong) returns one entry per material descriptor.
+    """
+    return tuple(
+        m for _, m in sorted(_REGISTRY.items()) if m.family == family
+    )
+
+
 register_model(JOHNSON_COOK)
+register_model(ZERILLI_ARMSTRONG_FCC)
+register_model(ZERILLI_ARMSTRONG_BCC)

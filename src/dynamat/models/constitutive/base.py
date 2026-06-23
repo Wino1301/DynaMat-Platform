@@ -6,30 +6,45 @@ Defines :class:`ConstitutiveModel` — the frozen descriptor that lets the
 calibration pipeline treat a flow-stress model as data rather than as
 hard-coded equation calls.  One instance describes one model: its
 parameter names, its two stress backends (numpy + torch, kept in parity),
-and the presentation label.  The Johnson-Cook instance lives in
-:mod:`.johnson_cook`; future models (Zerilli-Armstrong FCC/BCC, …) add
-their own instances and register them in :mod:`.registry`.
+the loader-side ontology bindings (bounds predicates + bounds card class),
+the optional material-descriptor selector, and the presentation label.
+The Johnson-Cook instance lives in :mod:`.johnson_cook`; Zerilli-Armstrong
+(FCC/BCC) lives in :mod:`.zerilli_armstrong`; each registers itself in
+:mod:`.registry`.
 
 The two stress callables are the **only** place that knows a model's
 parameter shape — every other consumer iterates :attr:`param_names` or
 passes a name-keyed ``theta`` mapping, so adding a model with a different
 parameter count needs no change at the call sites.
 
+:class:`ParameterBounds` is the model-agnostic ``(lower, upper)`` corridor
+container the calibration loader resolves and the optimizers consume.  It
+is dict-backed (keyed by :attr:`ConstitutiveModel.param_names`) rather than
+carrying named JC attributes, so a model with any parameter set round-trips
+through the same type.
+
 Ontology Terms
 --------------
-None.  The ontology coupling (bounds predicates, parameter-card maps,
-FEA card builders) attaches to model instances in later phases; this
-base type is pure Python with no rdflib dependency.
+None resolved here, but :attr:`ConstitutiveModel.bounds_props` and
+:attr:`ConstitutiveModel.bounds_class` carry *prefixed* ``dyn:`` strings
+the loader resolves against the graph (e.g. ``"dyn:hasJCYieldStrength"``,
+``"dyn:JCParameterBounds"``).  This base type stays pure Python with no
+rdflib dependency — the strings are opaque tokens here.
 
 Related Modules
 ---------------
-- :mod:`.johnson_cook` — the first :class:`ConstitutiveModel` instance
-  (``JOHNSON_COOK``) plus its numpy/torch stress backends.
+- :mod:`.johnson_cook` — the Johnson-Cook :class:`ConstitutiveModel`
+  instance (``JOHNSON_COOK``) plus its numpy/torch stress backends.
+- :mod:`.zerilli_armstrong` — the ZA FCC/BCC instances (bounds metadata
+  only until the P4 stress backends land).
 - :mod:`.registry` — key → :class:`ConstitutiveModel` lookup.
+- :mod:`dynamat.ontology.query.calibration_experiment_loader` — resolves
+  a :class:`ParameterBounds` from the ontology via ``model.bounds_props``.
 
 Public API
 ----------
 - :class:`ConstitutiveModel`
+- :class:`ParameterBounds`
 - :data:`StressFn`
 
 Notes
@@ -39,18 +54,82 @@ A model's two stress functions share the signature
 ``Mapping[str, value]`` keyed by :attr:`param_names`.  ``stress_np``
 takes/returns numpy arrays; ``stress_torch`` takes/returns torch
 tensors (and imports torch lazily, so referencing the field never
-requires torch — only calling it does).
+requires torch — only calling it does).  Both default to ``None`` for
+models whose stress backend has not landed yet (e.g. Zerilli-Armstrong
+before P4): the bounds/selector metadata is usable while the equation
+is still pending.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # A stress backend: (theta_mapping, eps, edot, Tstar, edot_ref) -> stress.
 # Left intentionally loose (numpy ndarray for stress_np, torch.Tensor for
 # stress_torch) so this module carries no numpy/torch import.
 StressFn = Callable[..., object]
+
+
+@dataclass
+class ParameterBounds:
+    """Model-agnostic ``(lower, upper)`` corridor for calibration params.
+
+    Replaces the JC-specific named-attribute ``JCBounds`` dataclass: the
+    corridor is held in a dict keyed by a model's
+    :attr:`ConstitutiveModel.param_names`, so Johnson-Cook (5 params),
+    Zerilli-Armstrong FCC (6) and BCC (7) all use this one type.
+
+    Read a parameter's corridor with item access — ``bounds["A"]`` →
+    ``(lower, upper)``.  Membership (``"A" in bounds``) and iteration
+    (over parameter names) are supported.
+
+    Parameters
+    ----------
+    bounds : dict[str, tuple[float, float]]
+        ``param_name -> (lower, upper)``.
+    source_uri : str
+        URI of the bounds-card individual the corridor was read from.
+    level : int
+        ``2`` if from a target-material-specific card, ``1`` if from a
+        class / crystal-structure fallback card.
+
+    Notes
+    -----
+    **Transition shim.**  :meth:`__getattr__` bridges legacy named access
+    (``bounds.A``) to the dict during the P5/P6 migration of the writer
+    and GUI pages, which still read JC parameters as attributes.  New code
+    must use item access (``bounds["A"]``); the shim is removed once those
+    consumers move off attribute access.
+    """
+
+    bounds: dict[str, tuple[float, float]] = field(default_factory=dict)
+    source_uri: str = ""
+    level: int = 1  # 1 = class / fallback, 2 = material-specific
+
+    def __getitem__(self, name: str) -> tuple[float, float]:
+        return self.bounds[name]
+
+    def __contains__(self, name: object) -> bool:
+        return name in self.bounds
+
+    def __iter__(self):
+        return iter(self.bounds)
+
+    def names(self) -> tuple[str, ...]:
+        """Return the parameter names carried, in insertion order."""
+        return tuple(self.bounds)
+
+    def __getattr__(self, name: str) -> tuple[float, float]:
+        # Only fires when normal lookup fails, so the real fields
+        # (bounds, source_uri, level) never reach here. Guard against
+        # recursion before `bounds` is set (copy/pickle/dataclass internals).
+        if name.startswith("_") or name == "bounds":
+            raise AttributeError(name)
+        try:
+            return self.__dict__["bounds"][name]
+        except KeyError:
+            raise AttributeError(name) from None
 
 
 @dataclass(frozen=True)
@@ -71,15 +150,32 @@ class ConstitutiveModel:
         everywhere downstream (writers, assessors, bounds, Hessian SE).
     display_name : str
         Human-facing label for GUI selectors and plot legends.
-    stress_np : StressFn
-        Pure-numpy flow-stress backend.
-    stress_torch : StressFn
+    bounds_props : dict[str, str]
+        ``param_name -> prefixed dyn: property`` on the model's bounds
+        card (loader side).  The calibration loader reads each parameter's
+        ``qudt:lowerBound`` / ``qudt:upperBound`` through these predicates.
+    bounds_class : str
+        Prefixed ``dyn:`` RDF class of the bounds-card individuals for
+        this model (e.g. ``"dyn:JCParameterBounds"``).  The loader queries
+        cards of this type when walking the bounds hierarchy.
+    stress_np : StressFn or None
+        Pure-numpy flow-stress backend.  ``None`` when the backend has
+        not landed yet (ZA before P4).
+    stress_torch : StressFn or None
         Differentiable torch flow-stress backend (imports torch lazily).
+        ``None`` when not yet implemented.
+    selector : str or None
+        Name of the material descriptor that resolves this model's variant
+        (e.g. ``"crystal_structure"`` for ZA).  ``None`` for single-variant
+        families like Johnson-Cook.
     """
 
     key: str
     family: str
     param_names: tuple[str, ...]
     display_name: str
-    stress_np: StressFn
-    stress_torch: StressFn
+    bounds_props: dict[str, str]
+    bounds_class: str
+    stress_np: StressFn | None = None
+    stress_torch: StressFn | None = None
+    selector: str | None = None

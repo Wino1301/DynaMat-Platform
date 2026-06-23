@@ -20,7 +20,9 @@ Ontology Terms
 Classes:
 - ``dyn:Specimen``, ``dyn:SHPBCompression`` — discovered via SPARQL
 - ``dyn:Material`` — provides thermal properties + elastic modulus
-- ``dyn:JCParameterBounds`` — Level 1 / Level 2 bounds cards
+- ``dyn:JCParameterBounds`` / ``dyn:ZAParameterBounds`` — Level 1 /
+  Level 2 bounds cards (RDF class chosen from the resolved
+  ``model.bounds_class``)
 - ``dyn:ScienceTrustCard`` — DQV payload container
 - ``dyn:AnalysisFile`` — processed CSV path resolution
 - ``dyn:SpecimenBatchID`` — optional batch-level filter
@@ -35,9 +37,14 @@ Properties:
   ``dyn:hasScienceWindowEnd``
 - ``dyn:hasAnalysisFile``, ``dyn:hasFilePath``, ``dyn:hasFileFormat``
 - ``dyn:hasTargetMaterial``, ``dyn:hasMaterialClass``,
+  ``dyn:hasCrystalStructure`` (selector for the ZA FCC/BCC variant)
+- bounds predicates (per resolved ``model.bounds_props``): JC —
   ``dyn:hasJCYieldStrength``, ``dyn:hasHardeningConstant``,
   ``dyn:hasJCHardeningExponent``, ``dyn:hasStrainRateCoefficient``,
-  ``dyn:hasThermalSofteningCoefficient``, ``dyn:hasReferenceStrainRate``
+  ``dyn:hasThermalSofteningCoefficient``; ZA —
+  ``dyn:hasZAYieldStrength``, ``dyn:hasZA_C2`` … ``dyn:hasZA_C6``,
+  ``dyn:hasZAHardeningExponent``
+- ``dyn:hasReferenceStrainRate``
 - ``qudt:numericValue``, ``qudt:lowerBound``, ``qudt:upperBound``
 - ``dqv:hasQualityMeasurement``, ``dqv:isMeasurementOf``, ``dqv:value``,
   ``dqv:hasQualityAnnotation``
@@ -50,8 +57,8 @@ Every private query method routes caller-supplied URIs through
 dict to :meth:`SPARQLExecutor.execute_query` as the ``bindings``
 keyword (which forwards to :func:`rdflib.plugins.sparql.prepareQuery`
 ``initBindings``).  Per-method ``SPARQL Bindings`` sections enumerate
-the *structural* interpolations (predicates from platform-constant
-maps such as :attr:`_BOUNDS_PROPS`, fixed FILTER substrings) and the
+the *structural* interpolations (predicates from the resolved model's
+``bounds_props`` / ``bounds_class``, fixed FILTER substrings) and the
 *value bindings* (every URI derived from caller input).  Batch URIs
 in :meth:`_discover_tests` use a ``FILTER(?batch IN (?_b0, ?_b1, …))``
 pattern rather than ``VALUES`` because rdflib's ``initBindings`` does
@@ -67,6 +74,9 @@ Related Modules
   coercion via :func:`extract_numeric_value`.
 - :mod:`dynamat.ontology.qudt.qudt_converter` — SI conversions for
   density, temperature, time, and stress units.
+- :mod:`dynamat.models.constitutive` — supplies the :class:`ConstitutiveModel`
+  registry (``get_model`` / ``models_for_family``) and the
+  :class:`ParameterBounds` corridor the loader resolves and returns.
 - :mod:`dynamat.models.JC_PINN` — downstream consumer of the returned
   :class:`CalibrationDataset`.
 """
@@ -82,6 +92,12 @@ from dynamat.config import config
 from .binding_helpers import bind_uri, finalize
 from .quantity_helpers import extract_numeric_value
 from dynamat.ontology.qudt import QUDTConverter
+from dynamat.models.constitutive import (
+    ConstitutiveModel,
+    ParameterBounds,
+    get_model,
+    models_for_family,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -212,34 +228,6 @@ class TestManifestEntry:
 
 
 @dataclass
-class JCBounds:
-    """
-    Sigmoid lower/upper bounds for the five Johnson-Cook parameters.
-
-    Attributes
-    ----------
-    A, B, n, C, m : (float, float)
-        ``(lower, upper)`` tuples for yield strength, hardening
-        constant, hardening exponent, strain-rate coefficient, and
-        thermal softening coefficient respectively.
-    source_uri : str
-        URI of the :class:`dyn:JCParameterBounds` individual the
-        bounds were read from.
-    level : int
-        ``2`` if bounds came from a target-material-specific card,
-        ``1`` if from the material-class fallback.
-    """
-
-    A: Tuple[float, float]
-    B: Tuple[float, float]
-    n: Tuple[float, float]
-    C: Tuple[float, float]
-    m: Tuple[float, float]
-    source_uri: str = ""
-    level: int = 1  # 1 = class fallback, 2 = material-specific
-
-
-@dataclass
 class CalibrationDataset:
     """
     Complete payload returned by :meth:`CalibrationExperimentLoader.load`.
@@ -260,8 +248,12 @@ class CalibrationDataset:
         Melting temperature in K (SI).
     T_room : float
         Room-temperature reference in K.
-    jc_bounds : JCBounds
-        Resolved Johnson-Cook bounds card.
+    jc_bounds : ParameterBounds
+        Resolved parameter-bounds corridor for the calibrated model
+        (Johnson-Cook or Zerilli-Armstrong).  The attribute keeps its
+        ``jc_bounds`` name for back-compat with the writer/GUI consumers
+        until they migrate off it (P5/P6); the value is a model-agnostic
+        :class:`ParameterBounds`.
     edot_ref : float, default 1.0
         JC reference strain rate (/s).  Read from the resolved bounds
         card's ``dyn:hasReferenceStrainRate`` QuantityValue when the
@@ -297,8 +289,8 @@ class CalibrationDataset:
     melting_point: float    # K
     T_room: float           # K
 
-    # JC parameter bounds
-    jc_bounds: JCBounds
+    # Resolved parameter-bounds corridor (model-agnostic)
+    jc_bounds: ParameterBounds
 
     # Reference strain rate (/s) — from the bounds card's
     # dyn:hasReferenceStrainRate when present, else the load() argument
@@ -378,17 +370,6 @@ class CalibrationExperimentLoader:
     # from the peak-stress index).
     DEFAULT_STRESS_DROP_FRACTION = 0.80
 
-    # Bounds property mapping: JC param name → ontology property on JCParameterBounds.
-    # A/n use JC-specific subproperties (gray-zone split, material_class.ttl);
-    # B/C/m stay on their bare predicates (JC-only, no ZA equivalent).
-    _BOUNDS_PROPS = {
-        "A": "dyn:hasJCYieldStrength",
-        "B": "dyn:hasHardeningConstant",
-        "n": "dyn:hasJCHardeningExponent",
-        "C": "dyn:hasStrainRateCoefficient",
-        "m": "dyn:hasThermalSofteningCoefficient",
-    }
-
     def __init__(self, ontology_manager):
         self.om = ontology_manager
         self.sparql = ontology_manager.sparql_executor
@@ -402,6 +383,7 @@ class CalibrationExperimentLoader:
     def load(
         self,
         material_uri: str,
+        model: str = "johnson_cook",
         quality_measurement_criteria: Optional[Dict[str, tuple]] = None,
         quality_assessment_criteria: Optional[Dict[str, bool]] = None,
         batch_uris: Optional[List[str]] = None,
@@ -418,6 +400,14 @@ class CalibrationExperimentLoader:
         ----------
         material_uri : str
             Material URI — prefixed (``"dyn:A356"``) or full.
+        model : str, optional
+            Constitutive-model **family** to resolve bounds for —
+            ``"johnson_cook"`` (default, back-compat) or
+            ``"zerilli_armstrong"``.  A selector-driven family
+            (Zerilli-Armstrong) resolves its FCC/BCC variant from the
+            material's ``dyn:hasCrystalStructure`` descriptor.  The
+            headless / notebook caller passes this explicitly; the GUI
+            Page-3 selector wiring lands in P5.
         quality_measurement_criteria : dict, optional
             DQV metric gates as ``{metric_uri: (op, threshold)}``.
             Supported operators: ``">="``, ``"<="``, ``">"``, ``"<"``,
@@ -467,8 +457,10 @@ class CalibrationExperimentLoader:
         Raises
         ------
         ValueError
-            If the material properties cannot be resolved or no JC
-            bounds card can be found for the material.
+            If the material properties cannot be resolved, the *model*
+            family is unknown, a selector-driven family cannot resolve
+            its variant (material lacks ``dyn:hasCrystalStructure``), or
+            no bounds card can be found for the material.
 
         Notes
         -----
@@ -526,8 +518,10 @@ class CalibrationExperimentLoader:
         material_name = mat_props.get("name", material_uri)
         elastic_modulus_mpa = mat_props.get("elastic_modulus")  # MPa or None
 
-        # 4. Resolve JC bounds (Level 2 → Level 1 fallback)
-        jc_bounds = self._resolve_jc_bounds(material_full)
+        # 4. Resolve the constitutive model (family → variant) and its
+        # parameter bounds (Level 2 → Level 1 fallback).
+        resolved_model = self._resolve_model(model, material_full)
+        jc_bounds = self._resolve_bounds(material_full, resolved_model)
 
         # 4b. Reference strain rate: the bounds card's declared
         # convention always wins over the edot_ref argument — C bounds
@@ -1368,15 +1362,70 @@ class CalibrationExperimentLoader:
         vol_mm3 = np.pi / 4.0 * d_mm**2 * h_mm
         return vol_mm3 * 1e-9
 
-    def _resolve_jc_bounds(self, material_uri: str) -> JCBounds:
-        """
-        Resolve :class:`JCBounds` by walking the 2-level bounds hierarchy.
+    def _resolve_model(
+        self, family: str, material_uri: str
+    ) -> ConstitutiveModel:
+        """Resolve a model **family** to its concrete :class:`ConstitutiveModel`.
 
-        Level 2 = target-material-specific card
-        (``dyn:hasTargetMaterial <material>``).  Level 1 = class
-        fallback — find the material's RDF class and look up a card
-        keyed on ``dyn:hasMaterialClass`` with no target.  Ultimate
-        fallback is ``dyn:MetalJCBounds``.
+        Single-variant families (Johnson-Cook) return their sole entry.
+        Selector-driven families (Zerilli-Armstrong, ``selector ==
+        "crystal_structure"``) read the material's ``dyn:hasCrystalStructure``
+        descriptor and resolve the matching variant key
+        (``f"{family}_{descriptor}"``).
+
+        Parameters
+        ----------
+        family : str
+            Model family (``"johnson_cook"`` / ``"zerilli_armstrong"``).
+        material_uri : str
+            Full material URI (used only to read the descriptor for
+            selector-driven families).
+
+        Returns
+        -------
+        ConstitutiveModel
+            The resolved model descriptor.
+
+        Raises
+        ------
+        ValueError
+            If the family is unknown, declares more than one selector,
+            or a selector-driven family's material carries no
+            ``dyn:hasCrystalStructure``.
+        """
+        variants = models_for_family(family)
+        if not variants:
+            raise ValueError(
+                f"Unknown constitutive model family {family!r}; "
+                f"registered families derive from {variants!r}"
+            )
+
+        selectors = {v.selector for v in variants if v.selector}
+        if not selectors:
+            # Single-variant family (e.g. Johnson-Cook): key == family.
+            return get_model(family)
+        if len(selectors) > 1:
+            raise ValueError(
+                f"Model family {family!r} declares conflicting selectors "
+                f"{selectors!r}"
+            )
+
+        selector = next(iter(selectors))
+        if selector != "crystal_structure":
+            raise ValueError(
+                f"Unsupported model selector {selector!r} for family {family!r}"
+            )
+
+        descriptor = self._query_crystal_structure(material_uri)
+        if descriptor is None:
+            raise ValueError(
+                f"Material {material_uri} has no dyn:hasCrystalStructure; "
+                f"required to resolve a {family!r} variant"
+            )
+        return get_model(f"{family}_{descriptor.lower()}")
+
+    def _query_crystal_structure(self, material_uri: str) -> Optional[str]:
+        """Return the material's ``dyn:hasCrystalStructure`` local name (e.g. ``"FCC"``).
 
         Parameters
         ----------
@@ -1385,48 +1434,131 @@ class CalibrationExperimentLoader:
 
         Returns
         -------
-        JCBounds
-            Bounds with ``level`` set to ``2`` (target-specific) or
-            ``1`` (class / metal fallback) and ``source_uri``
-            populated.
+        str or None
+            Crystal-structure individual local name (``"FCC"`` / ``"BCC"``),
+            or ``None`` when the material declares none.
+
+        SPARQL Bindings
+        ---------------
+        Value bindings (via ``initBindings``):
+        - ``material_uri`` → ``URIRef`` in subject position.
+        """
+        bindings: dict = {}
+        material_ref = bind_uri(bindings, material_uri)
+        query = f"""
+        SELECT ?cs WHERE {{
+            {material_ref} dyn:hasCrystalStructure ?cs .
+        }} LIMIT 1
+        """
+        results = self.sparql.execute_query(query, bindings=finalize(bindings))
+        if not results:
+            return None
+        return self.ns.extract_local_name(str(results[0]["cs"]))
+
+    def _resolve_jc_bounds(self, material_uri: str) -> ParameterBounds:
+        """Resolve Johnson-Cook bounds — back-compat wrapper over :meth:`_resolve_bounds`.
+
+        See Also
+        --------
+        _resolve_bounds : the model-agnostic implementation.
+        """
+        return self._resolve_bounds(material_uri, get_model("johnson_cook"))
+
+    def _resolve_za_bounds(
+        self, material_uri: str, model: ConstitutiveModel
+    ) -> ParameterBounds:
+        """Resolve Zerilli-Armstrong bounds — thin wrapper over :meth:`_resolve_bounds`.
+
+        See Also
+        --------
+        _resolve_bounds : the model-agnostic implementation.
+        """
+        return self._resolve_bounds(material_uri, model)
+
+    def _resolve_bounds(
+        self, material_uri: str, model: ConstitutiveModel
+    ) -> ParameterBounds:
+        """
+        Resolve a :class:`ParameterBounds` corridor by walking the bounds hierarchy.
+
+        Level 2 = target-material-specific card
+        (``dyn:hasTargetMaterial <material>``).  Level 1 = class fallback —
+        find the material's RDF class and look up a card keyed on
+        ``dyn:hasMaterialClass`` with no target.  Ultimate fallback is the
+        family's generic card (``dyn:MetalJCBounds`` for Johnson-Cook;
+        ``dyn:{CRYSTAL}MetalZABounds`` for Zerilli-Armstrong).
+
+        All three tiers query cards of ``model.bounds_class`` and read the
+        corridor via ``model.bounds_props``.  For a selector-driven model
+        (Zerilli-Armstrong) the class-fallback and ultimate-fallback tiers
+        additionally constrain on the material's ``dyn:hasCrystalStructure``,
+        so an FCC material resolves the FCC card and never a BCC one.
+
+        Parameters
+        ----------
+        material_uri : str
+            Full material URI.
+        model : ConstitutiveModel
+            The resolved model whose ``bounds_class`` / ``bounds_props`` /
+            ``selector`` drive the queries.
+
+        Returns
+        -------
+        ParameterBounds
+            Corridor with ``level`` ``2`` (target-specific) or ``1``
+            (class / crystal fallback) and ``source_uri`` populated.
 
         Raises
         ------
         ValueError
-            If no bounds card can be resolved at any level.
+            If no bounds card can be resolved at any level, or a
+            crystal-aware model's material carries no
+            ``dyn:hasCrystalStructure``.
 
         SPARQL Bindings
         ---------------
-        Three queries (Level 2 → class → Level 1), each with its own
-        bindings dict:
+        Structural interpolations: ``bounds_class`` (from
+        ``model.bounds_class``) and, for crystal-aware models, the
+        ``dyn:hasCrystalStructure ?_crystal`` clause.
 
-        - L2 query — ``material_uri`` → ``URIRef`` in the
-          ``dyn:hasTargetMaterial`` object position.
-        - class query — ``material_uri`` → ``URIRef`` in subject
-          position.
-        - L1 query (per class candidate) — ``mat_class`` → ``URIRef``
-          in the ``dyn:hasMaterialClass`` object position.
+        Value bindings (via ``initBindings``): ``material_uri`` (L2 object /
+        class subject), ``mat_class`` (L1 object), and ``crystal`` (the
+        resolved crystal-structure URI) where applicable.
         """
-        # Level 2: exact material match
+        bounds_class = model.bounds_class
+        crystal_aware = model.selector == "crystal_structure"
+
+        crystal_uri = None
+        crystal_clause = ""
+        if crystal_aware:
+            descriptor = self._query_crystal_structure(material_uri)
+            if descriptor is None:
+                raise ValueError(
+                    f"Material {material_uri} has no dyn:hasCrystalStructure; "
+                    f"required to resolve {model.key!r} bounds"
+                )
+            crystal_uri = str(self.ns.DYN) + descriptor.upper()
+
+        # Level 2: exact material match (crystal structure is implied by the
+        # target material, so no extra clause needed here).
         l2_bindings: dict = {}
         material_ref = bind_uri(l2_bindings, material_uri)
         query_l2 = f"""
         SELECT ?bounds WHERE {{
-            ?bounds a dyn:JCParameterBounds .
+            ?bounds a {bounds_class} .
             ?bounds dyn:hasTargetMaterial {material_ref} .
         }}
         """
         results = self.sparql.execute_query(query_l2, bindings=finalize(l2_bindings))
         if results:
             bounds_uri = str(results[0]["bounds"])
-            bounds = self._extract_bounds(bounds_uri)
+            bounds = self._extract_bounds(bounds_uri, model)
             if bounds:
                 bounds.level = 2
-                bounds.source_uri = bounds_uri
-                logger.info(f"Using Level 2 JC bounds: {bounds_uri}")
+                logger.info(f"Using Level 2 {model.key} bounds: {bounds_uri}")
                 return bounds
 
-        # Level 1: class fallback — find material's class, then matching bounds
+        # Level 1: class fallback — find material's class, then matching bounds.
         class_bindings: dict = {}
         material_ref = bind_uri(class_bindings, material_uri)
         query_class = f"""
@@ -1441,49 +1573,78 @@ class CalibrationExperimentLoader:
             mat_class = str(cr["matClass"])
             l1_bindings: dict = {}
             class_ref = bind_uri(l1_bindings, mat_class)
+            if crystal_aware:
+                crystal_ref = bind_uri(l1_bindings, crystal_uri)
+                crystal_clause = f"?bounds dyn:hasCrystalStructure {crystal_ref} ."
             query_l1 = f"""
             SELECT ?bounds WHERE {{
-                ?bounds a dyn:JCParameterBounds .
+                ?bounds a {bounds_class} .
                 ?bounds dyn:hasMaterialClass {class_ref} .
+                {crystal_clause}
                 FILTER NOT EXISTS {{ ?bounds dyn:hasTargetMaterial ?any }}
             }}
             """
             l1_results = self.sparql.execute_query(query_l1, bindings=finalize(l1_bindings))
             if l1_results:
                 bounds_uri = str(l1_results[0]["bounds"])
-                bounds = self._extract_bounds(bounds_uri)
+                bounds = self._extract_bounds(bounds_uri, model)
                 if bounds:
                     bounds.level = 1
-                    bounds.source_uri = bounds_uri
-                    logger.info(f"Using Level 1 JC bounds: {bounds_uri}")
+                    logger.info(f"Using Level 1 {model.key} bounds: {bounds_uri}")
                     return bounds
 
-        # Ultimate fallback: MetalJCBounds
-        logger.warning("No specific JC bounds found — using MetalJCBounds fallback")
-        fallback_uri = str(self.ns.DYN) + "MetalJCBounds"
-        bounds = self._extract_bounds(fallback_uri)
+        # Ultimate fallback: family-generic card.
+        if crystal_aware:
+            fallback_uri = str(self.ns.DYN) + f"{descriptor.upper()}MetalZABounds"
+        else:
+            fallback_uri = str(self.ns.DYN) + "MetalJCBounds"
+        logger.warning(
+            "No specific %s bounds found — using %s fallback",
+            model.key, fallback_uri,
+        )
+        bounds = self._extract_bounds(fallback_uri, model)
         if bounds:
             bounds.level = 1
-            bounds.source_uri = fallback_uri
             return bounds
 
-        raise ValueError(f"Could not resolve JC bounds for {material_uri}")
+        raise ValueError(
+            f"Could not resolve {model.key} bounds for {material_uri}"
+        )
 
-    def _extract_bounds(self, bounds_uri: str) -> Optional[JCBounds]:
-        """Read ``(lower, upper)`` for each JC parameter from a bounds card.
+    def _extract_bounds(
+        self, bounds_uri: str, model: ConstitutiveModel
+    ) -> Optional[ParameterBounds]:
+        """Read ``(lower, upper)`` for each model parameter from a bounds card.
+
+        Iterates ``model.param_names`` and reads each parameter's corridor
+        through ``model.bounds_props[name]``.
+
+        Parameters
+        ----------
+        bounds_uri : str
+            Full URI of the bounds-card individual.
+        model : ConstitutiveModel
+            Supplies ``param_names`` (ordering) and ``bounds_props``
+            (param → ``dyn:`` predicate).
+
+        Returns
+        -------
+        ParameterBounds or None
+            Corridor keyed by ``model.param_names`` with ``source_uri``
+            set, or ``None`` when any parameter's bounds are missing.
 
         SPARQL Bindings
         ---------------
         Value bindings (via ``initBindings``, re-minted per parameter):
         - ``bounds_uri`` → ``URIRef`` in subject position.
         - ``prop_uri`` → ``URIRef`` in predicate position; values come
-          from the :attr:`_BOUNDS_PROPS` platform-constant map (e.g.
-          ``"dyn:hasJCYieldStrength"``) and are resolved to full URIs
-          via :meth:`NamespaceManager.resolve_prefixed_uri` before
-          binding.
+          from ``model.bounds_props`` (e.g. ``"dyn:hasJCYieldStrength"``)
+          and are resolved to full URIs via
+          :meth:`NamespaceManager.resolve_prefixed_uri` before binding.
         """
-        param_bounds = {}
-        for param_name, prop_uri in self._BOUNDS_PROPS.items():
+        param_bounds: dict[str, Tuple[float, float]] = {}
+        for param_name in model.param_names:
+            prop_uri = model.bounds_props[param_name]
             bindings: dict = {}
             bounds_ref = bind_uri(bindings, bounds_uri)
             prop_ref = bind_uri(
@@ -1506,7 +1667,7 @@ class CalibrationExperimentLoader:
                 return None
             param_bounds[param_name] = (lower, upper)
 
-        return JCBounds(**param_bounds)
+        return ParameterBounds(bounds=param_bounds, source_uri=bounds_uri)
 
     def _extract_reference_strain_rate(self, bounds_uri: str) -> Optional[float]:
         """Read ``dyn:hasReferenceStrainRate`` (/s) from a bounds card.

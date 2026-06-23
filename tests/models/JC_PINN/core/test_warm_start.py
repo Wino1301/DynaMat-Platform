@@ -42,9 +42,9 @@ torch = pytest.importorskip("torch")
 
 from dynamat.models.JC_PINN.core.config import TrainingConfig  # noqa: E402
 from dynamat.models.JC_PINN.core.training import JCPINNTrainer  # noqa: E402
+from dynamat.models.constitutive import ParameterBounds  # noqa: E402
 from dynamat.ontology.query.calibration_experiment_loader import (  # noqa: E402
     CalibrationDataset,
-    JCBounds,
     TestData as CalibTestData,  # rename: pytest collects classes named ``Test*``
 )
 
@@ -90,10 +90,10 @@ def _make_test(n_points: int = 80, seed: int = 0) -> CalibTestData:
 @pytest.fixture
 def dataset() -> CalibrationDataset:
     """Tiny 2-test calibration dataset sufficient for trainer warm-up."""
-    bounds = JCBounds(
-        A=(100.0, 500.0), B=(50.0, 800.0), n=(0.05, 1.0),
-        C=(0.001, 0.1), m=(0.5, 2.0),
-    )
+    bounds = ParameterBounds(bounds={
+        "A": (100.0, 500.0), "B": (50.0, 800.0), "n": (0.05, 1.0),
+        "C": (0.001, 0.1), "m": (0.5, 2.0),
+    })
     return CalibrationDataset(
         material_uri="dyn:TestMaterial",
         material_name="TestMaterial",

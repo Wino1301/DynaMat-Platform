@@ -29,11 +29,15 @@ import pytest
 from dynamat.models.constitutive import (
     JC_PARAM_NAMES,
     JOHNSON_COOK,
+    ZERILLI_ARMSTRONG_BCC,
+    ZERILLI_ARMSTRONG_FCC,
     ConstitutiveModel,
+    ParameterBounds,
     available_models,
     get_model,
     jc_stress_np,
     jc_stress_torch,
+    models_for_family,
     register_model,
 )
 
@@ -134,7 +138,7 @@ class TestRegistry:
 
     def test_unknown_key_raises_keyerror(self):
         with pytest.raises(KeyError):
-            get_model("zerilli_armstrong_fcc")
+            get_model("no_such_model")
 
     def test_duplicate_registration_raises(self):
         dup = ConstitutiveModel(
@@ -142,8 +146,118 @@ class TestRegistry:
             family="johnson_cook",
             param_names=JC_PARAM_NAMES,
             display_name="dup",
+            bounds_props=JOHNSON_COOK.bounds_props,
+            bounds_class="dyn:JCParameterBounds",
             stress_np=jc_stress_np,
             stress_torch=jc_stress_torch,
         )
         with pytest.raises(ValueError):
             register_model(dup)
+
+
+# ============================================================================
+# Johnson-Cook bounds metadata (loader-side ontology bindings)
+# ============================================================================
+
+class TestJohnsonCookBoundsMetadata:
+
+    def test_bounds_class(self):
+        assert JOHNSON_COOK.bounds_class == "dyn:JCParameterBounds"
+
+    def test_bounds_props_cover_every_param(self):
+        assert tuple(JOHNSON_COOK.bounds_props) == JC_PARAM_NAMES
+
+    def test_gray_zone_predicates_are_jc_specific(self):
+        # A and n use the JC gray-zone children; B/C/m stay bare.
+        assert JOHNSON_COOK.bounds_props["A"] == "dyn:hasJCYieldStrength"
+        assert JOHNSON_COOK.bounds_props["n"] == "dyn:hasJCHardeningExponent"
+
+    def test_no_selector(self):
+        assert JOHNSON_COOK.selector is None
+
+
+# ============================================================================
+# Zerilli-Armstrong descriptors (bounds metadata only until P4 stress)
+# ============================================================================
+
+class TestZerilliArmstrongDescriptors:
+
+    def test_fcc_param_names(self):
+        assert ZERILLI_ARMSTRONG_FCC.param_names == (
+            "C1", "C2", "C3", "C4", "C5", "m",
+        )
+
+    def test_bcc_param_names_add_c6_and_n(self):
+        assert ZERILLI_ARMSTRONG_BCC.param_names == (
+            "C1", "C2", "C3", "C4", "C5", "C6", "n",
+        )
+
+    def test_both_share_family_and_selector(self):
+        for m in (ZERILLI_ARMSTRONG_FCC, ZERILLI_ARMSTRONG_BCC):
+            assert m.family == "zerilli_armstrong"
+            assert m.selector == "crystal_structure"
+            assert m.bounds_class == "dyn:ZAParameterBounds"
+
+    def test_bounds_props_cover_every_param(self):
+        for m in (ZERILLI_ARMSTRONG_FCC, ZERILLI_ARMSTRONG_BCC):
+            assert tuple(m.bounds_props) == m.param_names
+
+    def test_c1_and_exponent_reuse_gray_zone_children(self):
+        assert ZERILLI_ARMSTRONG_FCC.bounds_props["C1"] == "dyn:hasZAYieldStrength"
+        assert ZERILLI_ARMSTRONG_FCC.bounds_props["m"] == "dyn:hasZAHardeningExponent"
+        assert ZERILLI_ARMSTRONG_BCC.bounds_props["n"] == "dyn:hasZAHardeningExponent"
+
+    def test_stress_backends_pending_p4(self):
+        # Bounds/selector metadata is usable; the equation lands in P4.
+        assert ZERILLI_ARMSTRONG_FCC.stress_np is None
+        assert ZERILLI_ARMSTRONG_FCC.stress_torch is None
+
+    def test_registered_under_variant_keys(self):
+        assert get_model("zerilli_armstrong_fcc") is ZERILLI_ARMSTRONG_FCC
+        assert get_model("zerilli_armstrong_bcc") is ZERILLI_ARMSTRONG_BCC
+
+    def test_models_for_family_returns_both_variants(self):
+        keys = {m.key for m in models_for_family("zerilli_armstrong")}
+        assert keys == {"zerilli_armstrong_fcc", "zerilli_armstrong_bcc"}
+
+    def test_models_for_family_johnson_cook_single(self):
+        variants = models_for_family("johnson_cook")
+        assert [m.key for m in variants] == ["johnson_cook"]
+
+    def test_models_for_family_unknown_empty(self):
+        assert models_for_family("no_such_family") == ()
+
+
+# ============================================================================
+# ParameterBounds — dict-backed container + named-access bridge
+# ============================================================================
+
+class TestParameterBounds:
+
+    def test_item_access(self):
+        pb = ParameterBounds(bounds={"A": (1.0, 2.0), "B": (3.0, 4.0)})
+        assert pb["A"] == (1.0, 2.0)
+        assert pb["B"] == (3.0, 4.0)
+
+    def test_defaults(self):
+        pb = ParameterBounds(bounds={"A": (0.0, 1.0)})
+        assert pb.source_uri == ""
+        assert pb.level == 1
+
+    def test_contains_and_iter_and_names(self):
+        pb = ParameterBounds(bounds={"A": (0.0, 1.0), "n": (0.1, 0.9)})
+        assert "A" in pb and "missing" not in pb
+        assert list(pb) == ["A", "n"]
+        assert pb.names() == ("A", "n")
+
+    def test_attribute_bridge_for_legacy_consumers(self):
+        # Transition shim: writer / GUI still read JC params as attributes.
+        pb = ParameterBounds(bounds={"A": (10.0, 20.0)}, source_uri="u", level=2)
+        assert pb.A == (10.0, 20.0)
+        assert pb.source_uri == "u"
+        assert pb.level == 2
+
+    def test_attribute_bridge_unknown_raises_attributeerror(self):
+        pb = ParameterBounds(bounds={"A": (0.0, 1.0)})
+        with pytest.raises(AttributeError):
+            _ = pb.does_not_exist

@@ -53,7 +53,7 @@ Dataclasses (returned by `CalibrationExperimentLoader.load`):
 - `CalibrationDataset` — top-level payload (material props, tests, manifest, JC bounds, `edot_ref` from the bounds card's `dyn:hasReferenceStrainRate` annotation when present, normalisation ranges)
 - `TestData` — per-test array bundle
 - `TestManifestEntry` — per-test audit record (included + excluded)
-- `JCBounds` — sigmoid bounds for the 5 Johnson-Cook parameters
+- `ParameterBounds` (re-exported from `dynamat.models.constitutive`) — the model-agnostic `(lower, upper)` corridor; dict-backed, keyed by the resolved model's `param_names`. Resolved via `load(model="johnson_cook" | "zerilli_armstrong")`; a selector-driven family (ZA) picks its FCC/BCC variant from the material's `dyn:hasCrystalStructure`.
 
 Functions:
 - `discover_elastic_tests(elastic_dir)` — standalone filesystem walker for elastic bar-to-bar tests, independent of the ontology graph
@@ -106,10 +106,14 @@ specimens = qb.find_all_instances("https://dynamat.utep.edu/ontology#Specimen")
 # Lazy full graph load for one instance
 full = qb.load_full_instance_data(specimens[0]["uri"])
 
-# Calibration dataset (JC-PINN)
+# Calibration dataset (JC-PINN) — Johnson-Cook by default
 loader = CalibrationExperimentLoader(om)
 dataset = loader.load("dyn:A356")
 print(f"{len(dataset.tests)} tests, {dataset.jc_bounds.level=}")
+
+# Zerilli-Armstrong: variant resolved from the material's crystal structure
+za_dataset = loader.load("dyn:A356", model="zerilli_armstrong")
+print(za_dataset.jc_bounds["C1"])     # (lower, upper) for the FCC C1 corridor
 
 # Value coercion — accepts whatever shape the read path returned
 from rdflib import Literal

@@ -6,16 +6,19 @@ dispatch, ``_resolve_uri`` URI delegation, and ``_apply_quality_gate``
 gate evaluation (with DQV query helpers monkeypatched to isolated stubs).
 
 The SPARQL- and filesystem-driven methods (``load``, ``_discover_tests``,
-``_get_material_properties``, ``_load_csv``, ``_resolve_jc_bounds``,
-etc.) need full ontology graphs + processed CSV fixtures and belong in
-a future integration pass. They are deliberately not exercised here —
-with one exception: ``_extract_reference_strain_rate`` runs against the
-session ``ontology_manager`` fixture (real graph, no specimen files
-needed) to pin the bounds-card ``dyn:hasReferenceStrainRate``
-round-trip for both annotated (SS316) and unannotated (A356) cards.
+``_get_material_properties``, ``_load_csv``, etc.) need full ontology
+graphs + processed CSV fixtures and belong in a future integration pass.
+They are deliberately not exercised here — with two exceptions that run
+against the session ``ontology_manager`` fixture (real graph, no specimen
+files needed): ``_extract_reference_strain_rate`` (bounds-card
+``dyn:hasReferenceStrainRate`` round-trip) and the P3b crystal-aware
+Zerilli-Armstrong bounds resolution (``_resolve_model`` /
+``_query_crystal_structure`` / ``_extract_bounds`` / ``_resolve_za_bounds``
+— the FCC fallback gate, with a synthetic FCC material minted into an
+isolated graph copy since the real materials live in the data dir).
 
 Validates that:
-- ``TestData``, ``TestManifestEntry``, ``JCBounds``, and
+- ``TestData``, ``TestManifestEntry``, ``ParameterBounds``, and
   ``CalibrationDataset`` construct with sane defaults and per-instance
   factory lists/dicts (no shared-mutable trap).
 - ``_OPS`` provides exactly the documented 5 comparison operators with
@@ -39,6 +42,7 @@ import numpy as np
 import pytest
 from rdflib import Graph, Namespace, URIRef
 
+from dynamat.models.constitutive import ParameterBounds
 from dynamat.ontology.core import NamespaceManager
 # Aliased imports — source classes start with ``Test`` referring to SHPB
 # physical tests, but pytest tries to collect anything named ``Test*`` as
@@ -46,7 +50,6 @@ from dynamat.ontology.core import NamespaceManager
 from dynamat.ontology.query.calibration_experiment_loader import (
     CalibrationDataset,
     CalibrationExperimentLoader,
-    JCBounds,
     TestData as SHPBTestData,
     TestManifestEntry as SHPBTestManifestEntry,
 )
@@ -154,35 +157,38 @@ class TestTestManifestEntry:
         assert m.strain_rate_mean == 0.0
 
 
-class TestJCBounds:
+def _jc_bounds(**kw) -> ParameterBounds:
+    """Build a JC-shaped ParameterBounds for dataset fixtures."""
+    defaults = {"A": (0, 1), "B": (0, 1), "n": (0, 1), "C": (0, 1), "m": (0, 1)}
+    return ParameterBounds(bounds=defaults, **kw)
 
-    def test_construction(self):
-        b = JCBounds(
-            A=(100.0, 500.0), B=(50.0, 1500.0), n=(0.1, 0.9),
-            C=(0.001, 0.1), m=(0.5, 2.0),
-        )
-        assert b.A == (100.0, 500.0)
-        assert b.B == (50.0, 1500.0)
-        assert b.n == (0.1, 0.9)
-        assert b.C == (0.001, 0.1)
-        assert b.m == (0.5, 2.0)
+
+class TestParameterBoundsContract:
+    """The dict-backed corridor returned by the loader (replaces JCBounds)."""
+
+    def test_item_access(self):
+        b = ParameterBounds(bounds={
+            "A": (100.0, 500.0), "B": (50.0, 1500.0), "n": (0.1, 0.9),
+            "C": (0.001, 0.1), "m": (0.5, 2.0),
+        })
+        assert b["A"] == (100.0, 500.0)
+        assert b["m"] == (0.5, 2.0)
 
     def test_defaults_level_one_class_fallback(self):
-        b = JCBounds(A=(0, 1), B=(0, 1), n=(0, 1), C=(0, 1), m=(0, 1))
+        b = _jc_bounds()
         assert b.source_uri == ""
         assert b.level == 1
 
     def test_level_two_target_material(self):
-        b = JCBounds(A=(0, 1), B=(0, 1), n=(0, 1), C=(0, 1), m=(0, 1),
-                     source_uri="dyn:JCBounds_A356", level=2)
+        b = _jc_bounds(source_uri="dyn:A356_JCBounds", level=2)
         assert b.level == 2
-        assert b.source_uri == "dyn:JCBounds_A356"
+        assert b.source_uri == "dyn:A356_JCBounds"
 
 
 class TestCalibrationDataset:
 
     def _make_minimal(self) -> CalibrationDataset:
-        bounds = JCBounds(A=(0, 1), B=(0, 1), n=(0, 1), C=(0, 1), m=(0, 1))
+        bounds = _jc_bounds()
         return CalibrationDataset(
             material_uri="dyn:A356", material_name="A356",
             tests=[], manifest=[],
@@ -694,3 +700,116 @@ class TestResolveCsvPathMultiRoot:
             (tmp_path / "a", tmp_path / "b"),
         )
         assert found is None
+
+
+# ============================================================================
+# P3b gate — crystal-aware Zerilli-Armstrong bounds resolution
+# ============================================================================
+
+_DYN = "https://dynamat.utep.edu/ontology#"
+
+
+class TestResolveModel:
+    """``_resolve_model`` maps a model *family* to its concrete descriptor,
+    reading ``dyn:hasCrystalStructure`` only for selector-driven families."""
+
+    @pytest.fixture
+    def real_loader(self, ontology_manager) -> CalibrationExperimentLoader:
+        return CalibrationExperimentLoader(ontology_manager)
+
+    def test_johnson_cook_needs_no_descriptor(self, real_loader):
+        # Single-variant family resolves without touching the material.
+        model = real_loader._resolve_model("johnson_cook", _DYN + "Specimen")
+        assert model.key == "johnson_cook"
+
+    def test_unknown_family_raises(self, real_loader):
+        with pytest.raises(ValueError, match="Unknown constitutive model family"):
+            real_loader._resolve_model("no_such_family", _DYN + "Specimen")
+
+    def test_za_without_crystal_structure_raises(self, real_loader):
+        # dyn:Specimen carries no hasCrystalStructure → cannot pick FCC/BCC.
+        with pytest.raises(ValueError, match="hasCrystalStructure"):
+            real_loader._resolve_model("zerilli_armstrong", _DYN + "Specimen")
+
+
+class TestExtractZABoundsFromFCCCard:
+    """``_extract_bounds`` reads the shipped FCC fallback card with the ZA-FCC
+    model's predicate map — runs against the real session graph (no mutation)."""
+
+    @pytest.fixture
+    def real_loader(self, ontology_manager) -> CalibrationExperimentLoader:
+        return CalibrationExperimentLoader(ontology_manager)
+
+    def test_extract_six_fcc_params(self, real_loader):
+        from dynamat.models.constitutive import get_model
+
+        za = get_model("zerilli_armstrong_fcc")
+        bounds = real_loader._extract_bounds(_DYN + "FCCMetalZABounds", za)
+        assert bounds is not None
+        assert bounds.names() == ("C1", "C2", "C3", "C4", "C5", "m")
+        assert bounds.source_uri == _DYN + "FCCMetalZABounds"
+        # Spot-check corridors from za_calibration_individuals.ttl.
+        assert bounds["C1"] == (1.0, 1500.0)
+        assert bounds["C3"] == (0.0001, 0.02)
+        assert bounds["m"] == (0.05, 1.5)
+
+
+class TestResolveZABoundsGate:
+    """P3b gate: an FCC material resolves ``dyn:FCCMetalZABounds`` into a
+    :class:`ParameterBounds` carrying the six FCC params.
+
+    The real ``dyn:A356`` / ``dyn:SS316`` material individuals live in the
+    external data dir and do not yet carry ``dyn:hasCrystalStructure`` (a
+    data-dir task), so the gate mints a synthetic FCC material into an
+    isolated copy of the real ontology graph (which already ships
+    ``dyn:FCCMetalZABounds`` + ``dyn:FCC`` + ``dyn:Metal``)."""
+
+    @pytest.fixture
+    def fcc_loader(self, ontology_manager):
+        from rdflib import Graph, Namespace, URIRef
+        from dynamat.ontology.query.sparql_executor import SPARQLExecutor
+
+        DYN = Namespace(_DYN)
+        RDF_TYPE = URIRef("http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
+
+        graph = Graph()
+        for triple in ontology_manager.loader.graph:
+            graph.add(triple)
+        mat = URIRef(_DYN + "_TestFCCMaterial")
+        graph.add((mat, RDF_TYPE, DYN.Metal))
+        graph.add((mat, DYN.hasCrystalStructure, DYN.FCC))
+
+        ns = ontology_manager.namespace_manager
+
+        class _StubLoader:
+            pass
+
+        class _StubOM:
+            pass
+
+        om = _StubOM()
+        om.namespace_manager = ns
+        om.sparql_executor = SPARQLExecutor(graph, ns)
+        om.loader = _StubLoader()
+        om.loader.graph = graph
+        return CalibrationExperimentLoader(om), str(mat)
+
+    def test_query_crystal_structure(self, fcc_loader):
+        loader, mat_uri = fcc_loader
+        assert loader._query_crystal_structure(mat_uri) == "FCC"
+
+    def test_resolve_model_picks_fcc_variant(self, fcc_loader):
+        loader, mat_uri = fcc_loader
+        model = loader._resolve_model("zerilli_armstrong", mat_uri)
+        assert model.key == "zerilli_armstrong_fcc"
+
+    def test_resolves_fcc_fallback_into_parameter_bounds(self, fcc_loader):
+        loader, mat_uri = fcc_loader
+        model = loader._resolve_model("zerilli_armstrong", mat_uri)
+        bounds = loader._resolve_za_bounds(mat_uri, model)
+        assert isinstance(bounds, ParameterBounds)
+        assert bounds.names() == ("C1", "C2", "C3", "C4", "C5", "m")
+        assert bounds.source_uri == _DYN + "FCCMetalZABounds"
+        assert bounds.level == 1
+        assert bounds["C1"] == (1.0, 1500.0)
+        assert bounds["m"] == (0.05, 1.5)
