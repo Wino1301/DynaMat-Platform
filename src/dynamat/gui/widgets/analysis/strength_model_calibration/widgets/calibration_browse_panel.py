@@ -122,9 +122,14 @@ class CalibrationRunSummary:
     n_seeds : int
         Seeds in the run.  Always 1 for single-seed runs.
     jc_params : dict[str, float]
-        Johnson-Cook parameters.  Required keys are ``A``, ``B``,
-        ``n``, ``C``, ``m``.  Missing keys render as an em-dash in
-        their column.
+        Calibrated parameters keyed by the model's param names
+        (Johnson-Cook ``A/B/n/C/m``; Zerilli-Armstrong ``C1…/m`` or
+        ``C1…/n``).  Missing keys render as an em-dash in their column.
+    model_key : str
+        Resolved constitutive-model registry key the card was read with
+        (``"johnson_cook"`` / ``"zerilli_armstrong_fcc"`` /
+        ``"zerilli_armstrong_bcc"``).  Lets downstream consumers (the FEA
+        resolver) pick the right parameter set + builder.
     mean_ccc : float | None
         Cohort-median CCC; rendered to three decimal places.
         ``None`` -> em-dash.
@@ -158,6 +163,7 @@ class CalibrationRunSummary:
     is_ensemble: bool
     n_seeds: int
     jc_params: dict[str, float] = field(default_factory=dict)
+    model_key: str = "johnson_cook"
     mean_ccc: float | None = None
     n_tests: int = 0
     is_active: bool = False

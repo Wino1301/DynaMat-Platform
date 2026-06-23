@@ -35,12 +35,12 @@ Ontology Terms
 - ``dyn:isActive`` — active-flag glyph in the Active column.
 - ``dyn:hasSeed`` — seed integer on single-seed cards
   (informational; not surfaced in the table).
-- ``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` /
-  ``dyn:hasJCHardeningExponent`` /
-  ``dyn:hasStrainRateCoefficient`` /
-  ``dyn:hasThermalSofteningCoefficient`` — JC parameter QV BNodes
-  (A and n are gray-zone subproperties; see :data:`_JC_PARAM_LOCALS`).
-- ``qudt:numericValue`` — scalar extraction from each JC QV BNode.
+- the resolved model's parameter predicates — JC
+  (``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` / …) or ZA
+  (``dyn:hasZAYieldStrength`` / ``dyn:hasZA_C2`` / …) QV BNodes.  The model
+  is resolved per card by :func:`_resolve_card_model` (ZA detected by
+  ``dyn:hasZAYieldStrength``; FCC vs BCC by ``dyn:hasZA_C6``).
+- ``qudt:numericValue`` — scalar extraction from each parameter QV BNode.
 - ``prov:startedAtTime`` — drives the Timestamp column.
 - ``prov:used`` — counted as ``n_tests`` (approximate; counts every
   object the activity references, dominated by ``dyn:MechanicalTest``
@@ -78,6 +78,7 @@ from typing import TYPE_CHECKING
 from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, RDFS
 
+from ...models.constitutive import ConstitutiveModel, get_model
 from ..core.namespace_manager import NamespaceManager
 
 if TYPE_CHECKING:
@@ -95,17 +96,22 @@ PROV = Namespace("http://www.w3.org/ns/prov#")
 DQV = Namespace("http://www.w3.org/ns/dqv#")
 
 
-#: JC parameter -> card predicate local-name.  Mirrors
-#: :data:`...models.calibration_io.ttl_writer.JC_PARAM_MAP` (which
-#: also carries quantity-kind + unit; only the predicate name matters
-#: for read-side scalar extraction).
-_JC_PARAM_LOCALS: dict[str, str] = {
-    "A": "hasJCYieldStrength",
-    "B": "hasHardeningConstant",
-    "n": "hasJCHardeningExponent",
-    "C": "hasStrainRateCoefficient",
-    "m": "hasThermalSofteningCoefficient",
-}
+def _resolve_card_model(card_graph: Graph, card_uri: URIRef) -> ConstitutiveModel:
+    """Resolve the constitutive model a parameter card was written with.
+
+    Detects by **predicate presence** (not the card RDF class, so it also
+    works for an ``EnsembleParameterCard`` carrying ZA params): a ZA card
+    carries ``dyn:hasZAYieldStrength``; the FCC/BCC variant is then
+    distinguished by the BCC-only ``dyn:hasZA_C6`` (FCC omits C6).  Falls
+    back to Johnson-Cook.
+    """
+    is_za = _first_object(card_graph, card_uri, DYN.hasZAYieldStrength) is not None
+    if not is_za:
+        return get_model("johnson_cook")
+    has_c6 = _first_object(card_graph, card_uri, DYN.hasZA_C6) is not None
+    return get_model(
+        "zerilli_armstrong_bcc" if has_c6 else "zerilli_armstrong_fcc"
+    )
 
 
 def _material_slug(name: str | None) -> str:
@@ -278,8 +284,15 @@ def _parse_run(
         logger.warning("Could not parse calibration TTL in %s: %s", run_dir, exc)
         return None
 
-    card_type = DYN.EnsembleParameterCard if is_ensemble else DYN.JCParameterCard
-    card_uri = _first_subject_of_type(card_graph, card_type)
+    # Single-seed cards are JC *or* ZA parameter cards; ensemble cards are
+    # the model-agnostic EnsembleParameterCard.
+    if is_ensemble:
+        card_uri = _first_subject_of_type(card_graph, DYN.EnsembleParameterCard)
+    else:
+        card_uri = (
+            _first_subject_of_type(card_graph, DYN.JCParameterCard)
+            or _first_subject_of_type(card_graph, DYN.ZAParameterCard)
+        )
     if card_uri is None:
         return None
 
@@ -322,8 +335,12 @@ def _parse_run(
             except (TypeError, ValueError):
                 pass
 
+    # Read the fitted parameters via the resolved model's writer-side map
+    # (JC: A/B/n/C/m; ZA: C1…/m or C1…/n).  The field keeps its jc_params
+    # name for back-compat; model_key tells consumers which set it holds.
+    card_model = _resolve_card_model(card_graph, card_uri)
     jc_params: dict[str, float] = {}
-    for param, local in _JC_PARAM_LOCALS.items():
+    for param, (local, _qk, _unit) in card_model.param_map.items():
         qv = _first_object(card_graph, card_uri, DYN[local])
         if qv is None:
             continue
@@ -355,6 +372,7 @@ def _parse_run(
         is_ensemble=is_ensemble,
         n_seeds=n_seeds,
         jc_params=jc_params,
+        model_key=card_model.key,
         mean_ccc=mean_ccc,
         n_tests=n_tests,
         is_active=is_active,
@@ -432,7 +450,10 @@ def _ensemble_cohort_ccc(
         except Exception as exc:
             logger.debug("Skip seed card %s: %s", seed_card_ttl, exc)
             continue
-        seed_card_uri = _first_subject_of_type(g, DYN.JCParameterCard)
+        seed_card_uri = (
+            _first_subject_of_type(g, DYN.JCParameterCard)
+            or _first_subject_of_type(g, DYN.ZAParameterCard)
+        )
         if seed_card_uri is None:
             continue
         if NamespaceManager.extract_local_name(str(seed_card_uri)) not in seed_local_names:
@@ -486,7 +507,10 @@ def _ensemble_median_seed_log(
         except Exception as exc:
             logger.debug("Skip seed card %s: %s", seed_card_ttl, exc)
             continue
-        seed_card_uri = _first_subject_of_type(g, DYN.JCParameterCard)
+        seed_card_uri = (
+            _first_subject_of_type(g, DYN.JCParameterCard)
+            or _first_subject_of_type(g, DYN.ZAParameterCard)
+        )
         if seed_card_uri is None:
             continue
         if NamespaceManager.extract_local_name(str(seed_card_uri)) in seed_local_names:

@@ -72,7 +72,8 @@ from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 from rdflib import URIRef
 
-from .material_cards import MaterialCardSpec
+from dynamat.models.constitutive import get_model
+from .material_cards import MODEL_SIMPLIFIED_JC, MaterialCardSpec
 from .ic import _TIME_COLUMN, _VELOCITY_COLUMN
 from ._rdf import DYN, parse_ttl, qv_numeric
 
@@ -251,7 +252,8 @@ def _reference_strain_rate(card_ttl: Path) -> float | None:
         return None
     from rdflib.namespace import RDF
 
-    for card_type in (DYN.JCParameterCard, DYN.EnsembleParameterCard):
+    for card_type in (DYN.JCParameterCard, DYN.ZAParameterCard,
+                      DYN.EnsembleParameterCard):
         for card in g.subjects(RDF.type, card_type):
             if isinstance(card, URIRef):
                 rate = qv_numeric(g, card, DYN.hasReferenceStrainRate)
@@ -360,10 +362,25 @@ def resolve_material_card_spec(
     if provenance is not None and getattr(run, "card_uri", None):
         provenance["card_uri"] = run.card_uri
 
+    # Map the calibration model to the FEA deck card.  Johnson-Cook
+    # calibrations feed the simplified-JC card (A/B/n/C; m/thermal-softening
+    # is not in *MAT_SIMPLIFIED_JOHNSON_COOK); Zerilli-Armstrong feeds the
+    # MAT_065 builder under its own key, needing every model parameter.
     jc = run.jc_params
-    missing = [k for k in ("A", "B", "n", "C") if jc.get(k) is None]
+    cal_model = get_model(getattr(run, "model_key", "johnson_cook"))
+    if cal_model.family == "johnson_cook":
+        fea_model = MODEL_SIMPLIFIED_JC
+        param_keys: tuple[str, ...] = ("A", "B", "n", "C")
+    else:
+        fea_model = cal_model.key
+        param_keys = cal_model.param_names
+
+    missing = [k for k in param_keys if jc.get(k) is None]
     if missing:
-        logger.info("Active card %s missing JC params %s", run.run_name, missing)
+        logger.info(
+            "Active card %s missing %s params %s",
+            run.run_name, cal_model.key, missing,
+        )
         return None
 
     card_ttl = next(Path(run.run_dir).glob("*_parameter_card.ttl"), None)
@@ -406,8 +423,9 @@ def resolve_material_card_spec(
         density_kg_m3=density_gcc * _GCC_TO_KG_M3,
         youngs_modulus_mpa=e_mpa,
         poisson_ratio=poisson,
-        params={"A": jc["A"], "B": jc["B"], "n": jc["n"], "C": jc["C"]},
+        params={k: jc[k] for k in param_keys},
         reference_strain_rate=ref_rate,
+        model=fea_model,
     )
 
 
