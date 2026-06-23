@@ -38,8 +38,11 @@ coupling.
 
 Related Modules
 ---------------
-- :mod:`dynamat.models.JC_fit.core.jc_model` — :func:`jc_stress`
-  is the residual function's inner predictor.
+- :mod:`dynamat.models.constitutive` — supplies the
+  :class:`ConstitutiveModel` whose ``stress_np`` backend is the
+  residual's inner predictor and whose ``param_names`` drive the box
+  corridor (Johnson-Cook by default; Zerilli-Armstrong FCC/BCC when
+  passed ``model=``).
 - :mod:`dynamat.models.JC_fit.assessment.uncertainty` — consumes
   :class:`FitResult.jacobian` for the covariance + SE calculation.
 - :mod:`dynamat.models.JC_fit.io.writer` — consumes the full
@@ -63,7 +66,11 @@ from typing import TYPE_CHECKING
 import numpy as np
 from scipy.optimize import least_squares
 
-from .jc_model import PARAM_NAMES, jc_stress
+from dynamat.models.constitutive import (
+    JOHNSON_COOK,
+    ConstitutiveModel,
+    ModelContext,
+)
 
 if TYPE_CHECKING:
     from dynamat.ontology.query.calibration_experiment_loader import (
@@ -123,9 +130,10 @@ class FitResult:
     params : dict[str, float]
         Fitted parameter values keyed by name.
     params_array : np.ndarray
-        Same values in :data:`PARAM_NAMES` order, shape ``(5,)``.
+        Same values in ``model.param_names`` order, shape ``(p,)``
+        (``p = 5`` for Johnson-Cook, ``6`` for ZA-FCC, ``7`` for ZA-BCC).
     jacobian : np.ndarray
-        Final Jacobian at the solution, shape ``(N, 5)``.  Consumed
+        Final Jacobian at the solution, shape ``(N, p)``.  Consumed
         by :mod:`assessment.uncertainty` for the covariance estimate.
     residuals : np.ndarray
         Final per-point weighted residuals, shape ``(N,)``.
@@ -164,27 +172,37 @@ class FitResult:
 def fit_jc_parameters(
     dataset: "CalibrationDataset",
     config: JCFitConfig | None = None,
+    model: ConstitutiveModel = JOHNSON_COOK,
 ) -> FitResult:
-    """Fit JC parameters to a calibration dataset via least squares.
+    """Fit constitutive-model parameters to a calibration dataset via least squares.
 
     Concatenates every test's strain / strain-rate / T* / stress
     arrays into single flat vectors, applies the combined
     ``√(w_point · w_test)`` weighting, and minimises the squared
-    residual under the dataset's JC bounds.  Initial guess is the
+    residual under the dataset's parameter bounds.  Initial guess is the
     midpoint of each parameter's ``[lower, upper]`` corridor.
+
+    Model-agnostic: ``model.param_names`` drives the box corridor and
+    ``model.stress_np`` is the residual's inner predictor, so the same
+    routine fits Johnson-Cook (default) or Zerilli-Armstrong FCC/BCC.
+    The keeps-its-name ``fit_jc_parameters`` is retained for back-compat.
 
     Parameters
     ----------
     dataset : CalibrationDataset
         Output of :class:`CalibrationExperimentLoader`.  Must carry
         ``.tests`` (each with ``strain`` / ``strain_rate`` / ``T_star``
-        / ``stress`` / ``w_point`` / ``w_test``), ``.jc_bounds`` (the
-        ``(A.[0..1], B.[0..1], n.[0..1], C.[0..1], m.[0..1])`` corridor),
-        and an optional ``.edot_ref`` attribute (defaults to 1.0 /s
-        when absent).
+        / ``stress`` / ``w_point`` / ``w_test``), ``.jc_bounds`` (a
+        :class:`ParameterBounds` covering every ``model.param_names``),
+        ``.edot_ref``, and — for Zerilli-Armstrong — ``.T_room`` /
+        ``.melting_point`` (the absolute-temperature reconstruction).
     config : JCFitConfig, optional
         Optimiser configuration.  ``None`` (default) uses the
         :class:`JCFitConfig` factory defaults (``trf``, tol 1e-8).
+    model : ConstitutiveModel, optional
+        The model to fit.  Defaults to :data:`JOHNSON_COOK`.  Must match
+        the family the dataset's bounds were resolved for (its
+        ``param_names`` must all be present in ``dataset.jc_bounds``).
 
     Returns
     -------
@@ -194,23 +212,35 @@ def fit_jc_parameters(
 
     Notes
     -----
-    The midpoint initial guess matches JC_PINN's default JC-parameter
+    The midpoint initial guess matches JC_PINN's default parameter
     init (sigmoid(0) = 0.5 → midpoint of the same corridor), so a
     side-by-side run of the two methods on the same dataset starts
-    from the same parameter values.
+    from the same parameter values.  ``mu_coeffs`` is left at the
+    temperature-independent default ``(1, 0, 0)`` until the μ(T)
+    handbook coefficients are plumbed through the ontology.
     """
     if config is None:
         config = JCFitConfig()
 
-    # Build the box corridor by iterating PARAM_NAMES against the
-    # dict-backed ParameterBounds, so a model with a different parameter
-    # set needs no change here.
+    param_names = model.param_names
+
+    # Build the box corridor by iterating the model's param_names against
+    # the dict-backed ParameterBounds, so a model with a different
+    # parameter set needs no change here.
     bounds = dataset.jc_bounds
-    lower = np.array([bounds[name][0] for name in PARAM_NAMES])
-    upper = np.array([bounds[name][1] for name in PARAM_NAMES])
+    lower = np.array([bounds[name][0] for name in param_names])
+    upper = np.array([bounds[name][1] for name in param_names])
     x0 = 0.5 * (lower + upper)
 
     edot_ref = getattr(dataset, "edot_ref", 1.0)
+
+    # Scalar evaluation context: Johnson-Cook uses only edot_ref;
+    # Zerilli-Armstrong also reconstructs absolute T from T_room/T_melt.
+    ctx = ModelContext(
+        edot_ref=edot_ref,
+        T_room=getattr(dataset, "T_room", 293.0),
+        T_melt=getattr(dataset, "melting_point", None),
+    )
 
     # Build concatenated arrays for all tests
     eps_all, edot_all, Ts_all, stress_all, w_point_all, w_test_all = [], [], [], [], [], []
@@ -234,8 +264,9 @@ def fit_jc_parameters(
     w_combined = np.sqrt(w_point_cat) * np.sqrt(w_test_cat)
 
     def residual_fn(params):
-        sigma_jc = jc_stress(params, eps_cat, edot_cat, Ts_cat, edot_ref)
-        return w_combined * (sigma_jc - stress_cat)
+        theta = dict(zip(param_names, params))
+        sigma = model.stress_np(theta, eps_cat, edot_cat, Ts_cat, ctx)
+        return w_combined * (sigma - stress_cat)
 
     result = least_squares(
         residual_fn,
@@ -249,13 +280,14 @@ def fit_jc_parameters(
         verbose=config.verbose,
     )
 
-    params_dict = {name: float(result.x[i]) for i, name in enumerate(PARAM_NAMES)}
+    params_dict = {name: float(result.x[i]) for i, name in enumerate(param_names)}
 
     logger.info(
-        "JC fit %s: A=%.2f B=%.2f n=%.4f C=%.6f m=%.4f | cost=%.4f nfev=%d",
+        "%s fit %s: %s | cost=%.4f nfev=%d",
+        model.key,
         "converged" if result.success else "FAILED",
-        params_dict["A"], params_dict["B"], params_dict["n"],
-        params_dict["C"], params_dict["m"], result.cost, result.nfev,
+        " ".join(f"{name}={params_dict[name]:.4g}" for name in param_names),
+        result.cost, result.nfev,
     )
 
     return FitResult(

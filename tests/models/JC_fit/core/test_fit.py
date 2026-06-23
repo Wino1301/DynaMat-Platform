@@ -26,6 +26,10 @@ Validates that:
 - ``config=None`` falls back to default JCFitConfig.
 - Method choice propagates: ``"dogbox"`` accepted (alternative
   bound-supporting algorithm).
+- ``model=`` drives a model-agnostic fit: a Zerilli-Armstrong FCC
+  round-trip recovers the identifiable params (C2/C3/C4/m and the
+  C1+C5 sum) headless, with the documented C1/C5 collinearity under
+  the temperature-independent ``mu_coeffs=(1,0,0)`` default.
 """
 
 from __future__ import annotations
@@ -35,7 +39,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from dynamat.models.constitutive import ParameterBounds
+from dynamat.models.constitutive import (
+    ModelContext,
+    ParameterBounds,
+    get_model,
+    za_stress_fcc_np,
+)
 from dynamat.models.JC_fit.core.fit import (
     FitResult,
     JCFitConfig,
@@ -376,3 +385,76 @@ class TestFitResultShape:
         r = self._single_test_result()
         assert isinstance(r.jacobian, np.ndarray)
         assert r.jacobian.shape == (30, 5)
+
+
+# ============================================================================
+# Model-agnostic fit — Zerilli-Armstrong FCC headless round-trip (P4d-fit)
+# ============================================================================
+
+class TestZAFitFCC:
+    """``fit_jc_parameters(..., model=ZA_FCC)`` fits the MAT_065 FCC model
+    headless — the Fit half of the P4 gate.
+
+    Synthetic data is generated from the FCC backend at three strain rates
+    with a temperature ramp, so the rate-coupled terms (C2, C3, C4, m) are
+    well-leveraged.  The dataset carries ``T_room`` / ``melting_point`` so
+    the fit builds the absolute-temperature ``ModelContext``.
+
+    Identifiability note: with the temperature-independent shear-modulus
+    default ``mu_coeffs=(1,0,0)`` the FCC law is
+    ``sigma = C1 + C2*eps**m*exp(...) + C5``, so C1 and C5 are perfectly
+    collinear additive constants — only their **sum** is identifiable.  The
+    fit converges (cost ~0) and recovers C2/C3/C4/m and C1+C5; it does NOT
+    pin C1 and C5 individually.  A genuine T-dependent mu(T) over a
+    temperature spread breaks the degeneracy (pending the B1..B3 plumbing).
+    """
+
+    _TRUTH = {"C1": 120.0, "C2": 400.0, "C3": 0.002, "C4": 0.0003,
+              "C5": 80.0, "m": 0.45}
+    _T_ROOM = 293.0
+    _T_MELT = 900.0
+    _BOUNDS = {"C1": (1.0, 1500.0), "C2": (1.0, 6000.0), "C3": (1e-4, 0.02),
+               "C4": (1e-5, 0.005), "C5": (1.0, 1500.0), "m": (0.05, 1.5)}
+
+    def _dataset(self):
+        ctx = ModelContext(edot_ref=1.0, T_room=self._T_ROOM, T_melt=self._T_MELT)
+        tests = []
+        for rate in (500.0, 2000.0, 8000.0):
+            eps = np.linspace(0.02, 0.30, 25)
+            Tstar = 0.5 * eps                      # ramp up to ~0.15
+            edot = np.full_like(eps, rate)
+            sigma = za_stress_fcc_np(self._TRUTH, eps, edot, Tstar, ctx)
+            tests.append(_make_test_node(sigma, eps, edot, Tstar))
+        return SimpleNamespace(
+            tests=tests,
+            jc_bounds=ParameterBounds(bounds=dict(self._BOUNDS)),
+            edot_ref=1.0, T_room=self._T_ROOM, melting_point=self._T_MELT,
+        )
+
+    def _result(self):
+        return fit_jc_parameters(self._dataset(), model=get_model("zerilli_armstrong_fcc"))
+
+    def test_returns_six_fcc_params(self):
+        r = self._result()
+        assert set(r.params) == {"C1", "C2", "C3", "C4", "C5", "m"}
+
+    def test_jacobian_has_six_columns(self):
+        r = self._result()
+        assert r.jacobian.shape == (75, 6)
+
+    def test_converges_to_near_zero_cost(self):
+        r = self._result()
+        assert r.success
+        assert r.cost < 1e-6
+
+    def test_recovers_identifiable_params(self):
+        r = self._result()
+        for k in ("C2", "C3", "C4", "m"):
+            assert r.params[k] == pytest.approx(self._TRUTH[k], rel=1e-3), k
+
+    def test_recovers_c1_plus_c5_sum_only(self):
+        # C1 and C5 are collinear under mu=(1,0,0); only the sum is pinned.
+        r = self._result()
+        assert r.params["C1"] + r.params["C5"] == pytest.approx(
+            self._TRUTH["C1"] + self._TRUTH["C5"], rel=1e-3
+        )
