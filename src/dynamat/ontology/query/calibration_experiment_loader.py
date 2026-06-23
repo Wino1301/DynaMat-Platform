@@ -1517,15 +1517,20 @@ class CalibrationExperimentLoader:
 
         SPARQL Bindings
         ---------------
-        Structural interpolations: ``bounds_class`` (from
-        ``model.bounds_class``) and, for crystal-aware models, the
-        ``dyn:hasCrystalStructure ?_crystal`` clause.
+        Structural interpolations: only the optional ``crystal_clause`` (a
+        ``dyn:hasCrystalStructure`` triple fragment whose own object is
+        bound) for crystal-aware models.
 
-        Value bindings (via ``initBindings``): ``material_uri`` (L2 object /
+        Value bindings (via ``initBindings``): ``bounds_class`` (the
+        registry-supplied prefixed class name resolved to a full URI and
+        bound in rdf:type object position), ``material_uri`` (L2 object /
         class subject), ``mat_class`` (L1 object), and ``crystal`` (the
         resolved crystal-structure URI) where applicable.
         """
-        bounds_class = model.bounds_class
+        # Resolve the registry-supplied prefixed class name to a full URI so
+        # it binds via initBindings like every other predicate, rather than
+        # interpolating a model-controlled name into the query text.
+        bounds_class_uri = str(self.ns.resolve_prefixed_uri(model.bounds_class))
         crystal_aware = model.selector == "crystal_structure"
 
         crystal_uri = None
@@ -1543,9 +1548,10 @@ class CalibrationExperimentLoader:
         # target material, so no extra clause needed here).
         l2_bindings: dict = {}
         material_ref = bind_uri(l2_bindings, material_uri)
+        bounds_ref = bind_uri(l2_bindings, bounds_class_uri)
         query_l2 = f"""
         SELECT ?bounds WHERE {{
-            ?bounds a {bounds_class} .
+            ?bounds a {bounds_ref} .
             ?bounds dyn:hasTargetMaterial {material_ref} .
         }}
         """
@@ -1573,12 +1579,13 @@ class CalibrationExperimentLoader:
             mat_class = str(cr["matClass"])
             l1_bindings: dict = {}
             class_ref = bind_uri(l1_bindings, mat_class)
+            bounds_ref = bind_uri(l1_bindings, bounds_class_uri)
             if crystal_aware:
                 crystal_ref = bind_uri(l1_bindings, crystal_uri)
                 crystal_clause = f"?bounds dyn:hasCrystalStructure {crystal_ref} ."
             query_l1 = f"""
             SELECT ?bounds WHERE {{
-                ?bounds a {bounds_class} .
+                ?bounds a {bounds_ref} .
                 ?bounds dyn:hasMaterialClass {class_ref} .
                 {crystal_clause}
                 FILTER NOT EXISTS {{ ?bounds dyn:hasTargetMaterial ?any }}

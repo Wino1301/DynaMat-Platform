@@ -99,6 +99,7 @@ STRUCTURAL_NAMES_ALLOWLIST = {
     "prop_vars",
     "sep",
     "batch_clause",
+    "crystal_clause",
     "dyn_ns",
     "DYN_NS",
     "dyn_namespace",
