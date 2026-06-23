@@ -175,6 +175,8 @@ def write_outputs(
         "activity_uri": f"dyn:{activity_id}",
         "seed": 0,
         "is_active": True,
+        # Resolved model drives the card RDF class + per-parameter predicates.
+        "model": getattr(dataset, "model", None),
         "jc_params": fit_result.params,
         "standard_errors": uncertainty_result.standard_errors,
         # Reference strain rate the fitted C is expressed against —

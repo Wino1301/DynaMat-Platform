@@ -72,6 +72,7 @@ Related Modules
 Public API
 ----------
 - :data:`ZA_FCC_PARAM_NAMES`, :data:`ZA_BCC_PARAM_NAMES`
+- :data:`ZA_FCC_PARAM_MAP`, :data:`ZA_BCC_PARAM_MAP`
 - :func:`za_stress_fcc_np`, :func:`za_stress_fcc_torch`
 - :func:`za_stress_bcc_np`, :func:`za_stress_bcc_torch`
 - :data:`ZERILLI_ARMSTRONG_FCC`, :data:`ZERILLI_ARMSTRONG_BCC`
@@ -129,6 +130,34 @@ ZA_BCC_BOUNDS_PROPS: dict[str, str] = {
     "C5": "dyn:hasZA_C5",
     "C6": "dyn:hasZA_C6",
     "n": "dyn:hasZAHardeningExponent",
+}
+
+# Parameter-card maps (writer side): (property_local_name, qkdv, unit).
+# C1/C2/C5/C6 are stress-like (MegaPA); C3/C4 are per-Kelvin
+# (InverseTemperature); the exponent is dimensionless.  Mirrors the units on
+# the ZA bounds individuals (za_calibration_individuals.ttl).
+_ZA_YIELD = ("hasZAYieldStrength", "qkdv:ForcePerArea", "unit:MegaPA")
+_ZA_EXP = ("hasZAHardeningExponent", "qkdv:DimensionlessRatio", "unit:UNITLESS")
+
+#: Parameter-card map per ZA-FCC parameter (writer side).
+ZA_FCC_PARAM_MAP: dict[str, tuple[str, str, str]] = {
+    "C1": _ZA_YIELD,
+    "C2": ("hasZA_C2", "qkdv:ForcePerArea",        "unit:MegaPA"),
+    "C3": ("hasZA_C3", "qkdv:InverseTemperature",  "unit:PER-K"),
+    "C4": ("hasZA_C4", "qkdv:InverseTemperature",  "unit:PER-K"),
+    "C5": ("hasZA_C5", "qkdv:ForcePerArea",        "unit:MegaPA"),
+    "m": _ZA_EXP,
+}
+
+#: Parameter-card map per ZA-BCC parameter (writer side).
+ZA_BCC_PARAM_MAP: dict[str, tuple[str, str, str]] = {
+    "C1": _ZA_YIELD,
+    "C2": ("hasZA_C2", "qkdv:ForcePerArea",        "unit:MegaPA"),
+    "C3": ("hasZA_C3", "qkdv:InverseTemperature",  "unit:PER-K"),
+    "C4": ("hasZA_C4", "qkdv:InverseTemperature",  "unit:PER-K"),
+    "C5": ("hasZA_C5", "qkdv:ForcePerArea",        "unit:MegaPA"),
+    "C6": ("hasZA_C6", "qkdv:ForcePerArea",        "unit:MegaPA"),
+    "n": _ZA_EXP,
 }
 
 # ---------------------------------------------------------------------------
@@ -290,6 +319,8 @@ ZERILLI_ARMSTRONG_FCC = ConstitutiveModel(
     display_name="Zerilli-Armstrong (FCC)",
     bounds_props=ZA_FCC_BOUNDS_PROPS,
     bounds_class="dyn:ZAParameterBounds",
+    param_map=ZA_FCC_PARAM_MAP,
+    card_class="dyn:ZAParameterCard",
     stress_np=za_stress_fcc_np,
     stress_torch=za_stress_fcc_torch,
     selector="crystal_structure",
@@ -303,6 +334,8 @@ ZERILLI_ARMSTRONG_BCC = ConstitutiveModel(
     display_name="Zerilli-Armstrong (BCC)",
     bounds_props=ZA_BCC_BOUNDS_PROPS,
     bounds_class="dyn:ZAParameterBounds",
+    param_map=ZA_BCC_PARAM_MAP,
+    card_class="dyn:ZAParameterCard",
     stress_np=za_stress_bcc_np,
     stress_torch=za_stress_bcc_torch,
     selector="crystal_structure",

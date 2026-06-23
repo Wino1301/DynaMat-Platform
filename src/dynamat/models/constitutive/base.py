@@ -203,6 +203,19 @@ class ConstitutiveModel:
         Prefixed ``dyn:`` RDF class of the bounds-card individuals for
         this model (e.g. ``"dyn:JCParameterBounds"``).  The loader queries
         cards of this type when walking the bounds hierarchy.
+    param_map : dict[str, tuple[str, str, str]]
+        ``param_name -> (property_local_name, qkdv_prefixed, unit_prefixed)``
+        — the writer side.  The calibration TTL writer emits each fitted
+        parameter as a ``qudt:QuantityValue`` BNode under ``dyn:{property}``
+        with the given quantity kind + unit (e.g.
+        ``("hasJCYieldStrength", "qkdv:ForcePerArea", "unit:MegaPA")``).
+        The property shares the predicate with :attr:`bounds_props` (one
+        carries a value QV, the other a bounds corridor); ``param_map`` adds
+        the quantity-kind + unit the writer needs.
+    card_class : str
+        Prefixed ``dyn:`` RDF class of the **parameter** card this model's
+        results serialise to (``"dyn:JCParameterCard"`` /
+        ``"dyn:ZAParameterCard"``) — distinct from :attr:`bounds_class`.
     stress_np : StressFn or None
         Pure-numpy flow-stress backend.  ``None`` when the backend has
         not landed yet (ZA before P4).
@@ -221,6 +234,8 @@ class ConstitutiveModel:
     display_name: str
     bounds_props: dict[str, str]
     bounds_class: str
+    param_map: dict[str, tuple[str, str, str]]
+    card_class: str
     stress_np: StressFn | None = None
     stress_torch: StressFn | None = None
     selector: str | None = None

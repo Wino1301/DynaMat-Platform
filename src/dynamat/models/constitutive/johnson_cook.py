@@ -41,6 +41,7 @@ Public API
 ----------
 - :data:`JC_PARAM_NAMES`
 - :data:`JC_BOUNDS_PROPS`
+- :data:`JC_PARAM_MAP`
 - :func:`jc_stress_np`
 - :func:`jc_stress_torch`
 - :data:`JOHNSON_COOK`
@@ -187,6 +188,19 @@ JC_BOUNDS_PROPS: dict[str, str] = {
     "m": "dyn:hasThermalSofteningCoefficient",
 }
 
+#: Parameter-card map per JC parameter (writer side):
+#: ``(property_local_name, qkdv_prefixed, unit_prefixed)``.  The canonical
+#: source for the calibration TTL writer's per-parameter QV emission;
+#: ``calibration_io.ttl_writer.JC_PARAM_MAP`` aliases this.  A/n use the
+#: gray-zone children so consensus never pools JC + ZA values.
+JC_PARAM_MAP: dict[str, tuple[str, str, str]] = {
+    "A": ("hasJCYieldStrength",             "qkdv:ForcePerArea",       "unit:MegaPA"),
+    "B": ("hasHardeningConstant",           "qkdv:ForcePerArea",       "unit:MegaPA"),
+    "n": ("hasJCHardeningExponent",         "qkdv:DimensionlessRatio", "unit:UNITLESS"),
+    "C": ("hasStrainRateCoefficient",       "qkdv:DimensionlessRatio", "unit:UNITLESS"),
+    "m": ("hasThermalSofteningCoefficient", "qkdv:DimensionlessRatio", "unit:UNITLESS"),
+}
+
 #: The Johnson-Cook model as a registry descriptor.
 JOHNSON_COOK = ConstitutiveModel(
     key="johnson_cook",
@@ -195,6 +209,8 @@ JOHNSON_COOK = ConstitutiveModel(
     display_name="Johnson-Cook",
     bounds_props=JC_BOUNDS_PROPS,
     bounds_class="dyn:JCParameterBounds",
+    param_map=JC_PARAM_MAP,
+    card_class="dyn:JCParameterCard",
     stress_np=jc_stress_np,
     stress_torch=jc_stress_torch,
     selector=None,

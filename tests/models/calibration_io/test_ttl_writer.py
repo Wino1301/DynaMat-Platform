@@ -619,6 +619,39 @@ class TestWriteParameterCard:
         flag = list(g.objects(card_uri, DYN.hasIdentifiabilityFlag_M))[0]
         assert str(flag) == "High"
 
+
+class TestWriteZAParameterCard:
+    """P6: a ZA model on the payload makes the writer emit a
+    dyn:ZAParameterCard with the ZA per-parameter predicates."""
+
+    def test_za_card_type_and_predicates(self, writer, tmp_path):
+        from dynamat.models.constitutive import get_model
+
+        out = tmp_path / "za_card.ttl"
+        data = {
+            "card_id": "TestZACard_1",
+            "material_uri": "dyn:SS316",
+            "model": get_model("zerilli_armstrong_fcc"),
+            "jc_params": {"C1": 120.0, "C2": 400.0, "C3": 0.002,
+                          "C4": 0.0003, "C5": 80.0, "m": 0.45},
+        }
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card_uri = DYN["TestZACard_1"]
+        # ZA card RDF class (not JC).
+        assert (card_uri, RDF.type, DYN.ZAParameterCard) in g
+        assert (card_uri, RDF.type, DYN.JCParameterCard) not in g
+        # Each ZA param emits a QV BNode under its ZA predicate.
+        assert len(list(g.objects(card_uri, DYN.hasZAYieldStrength))) == 1  # C1
+        assert len(list(g.objects(card_uri, DYN.hasZA_C2))) == 1
+        assert len(list(g.objects(card_uri, DYN.hasZA_C3))) == 1
+        assert len(list(g.objects(card_uri, DYN.hasZAHardeningExponent))) == 1  # m
+        # No JC-only predicates leaked in.
+        assert len(list(g.objects(card_uri, DYN.hasJCYieldStrength))) == 0
+
     def test_mat224_tables_emit_typed_link(self, writer, tmp_path):
         out = tmp_path / "card.ttl"
         data = {

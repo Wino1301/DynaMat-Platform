@@ -705,6 +705,9 @@ def _build_card_data(
         "activity_uri": f"dyn:{activity_id}",
         "seed": _resolve_seed(state),
         "is_active": bool(is_active),
+        # Resolved model — drives the card RDF class + per-parameter predicates
+        # (Johnson-Cook by default; ZA writes a dyn:ZAParameterCard).
+        "model": getattr(state.dataset, "model", None),
         "jc_params": jc_params,
         "standard_errors": se,
         # Reference strain rate the fitted C is expressed against —

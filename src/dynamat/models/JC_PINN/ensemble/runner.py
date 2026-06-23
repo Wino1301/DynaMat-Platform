@@ -743,6 +743,8 @@ class EnsembleRunner:
             "activity_uri": f"dyn:{activity_id}",
             "seed": seed,
             "is_active": False,  # seed cards are not active, ensemble card is
+            # Resolved model drives the card RDF class + per-parameter predicates.
+            "model": getattr(self.dataset, "model", None),
             "jc_params": training_result.jc_params,
             "standard_errors": uncertainty["standard_errors"],
             "edot_ref": self.dataset.edot_ref,
@@ -1098,6 +1100,9 @@ class EnsembleRunner:
             "activity_uri": f"dyn:{result.activity_id}",
             "is_active": True,
             "seed_card_uris": [f"dyn:{sr.card_id}" for sr in result.seed_results],
+            # Resolved model drives the per-parameter predicates (the
+            # EnsembleParameterCard RDF class itself is model-agnostic).
+            "model": getattr(self.dataset, "model", None),
             "jc_params": result.consensus_params,
             "standard_errors": result.consensus_se,
             "edot_ref": self.dataset.edot_ref,

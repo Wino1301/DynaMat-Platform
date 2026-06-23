@@ -116,6 +116,7 @@ from rdflib import OWL, RDF, RDFS, XSD, BNode, Graph, Literal, URIRef
 from rdflib.plugins.sparql import prepareQuery
 
 from dynamat.gui.parsers.rdf_core import create_quantity_value
+from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
 from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
 
 if TYPE_CHECKING:
@@ -364,7 +365,12 @@ class CalibrationTTLWriter:
             - ``activity_uri`` : str — back-link to the generating activity.
             - ``seed`` : int.
             - ``is_active`` : bool — ``dyn:isActive`` flag.
-            - ``jc_params`` : ``dict[str, float]`` — ``{A, B, n, C, m}``.
+            - ``model`` : ConstitutiveModel, optional — the resolved model
+              (defaults to Johnson-Cook).  Drives the card RDF class
+              (``dyn:JCParameterCard`` / ``dyn:ZAParameterCard``) and the
+              per-parameter predicate/quantity-kind/unit map.
+            - ``jc_params`` : ``dict[str, float]`` — fitted values keyed by
+              ``model.param_names`` (JC ``{A, B, n, C, m}``; ZA ``{C1, …}``).
             - ``standard_errors`` : ``dict[str, float]`` — Hessian SE per param.
             - ``edot_ref`` : float, optional — JC reference strain
               rate (/s); emitted as a ``dyn:hasReferenceStrainRate``
@@ -385,10 +391,15 @@ class CalibrationTTLWriter:
         g = Graph()
         ns.setup_graph_namespaces(g)
 
+        # Resolved constitutive model (Johnson-Cook by default) drives the
+        # card RDF class + the per-parameter predicate/unit map, so a ZA
+        # calibration serialises a dyn:ZAParameterCard with ZA predicates.
+        model: ConstitutiveModel = data.get("model") or JOHNSON_COOK
+
         card_uri = DYN[data["card_id"]]
 
-        # Type
-        g.add((card_uri, RDF.type, DYN.JCParameterCard))
+        # Type — dyn:JCParameterCard / dyn:ZAParameterCard per the model.
+        g.add((card_uri, RDF.type, self._uri(model.card_class)))
         g.add((card_uri, RDF.type, OWL.NamedIndividual))
 
         # Material link
@@ -413,10 +424,11 @@ class CalibrationTTLWriter:
         if parent_card_uri:
             g.add((card_uri, PROV.wasDerivedFrom, self._uri(parent_card_uri)))
 
-        # JC parameters as QuantityValue BNodes with uncertainty
+        # Fitted parameters as QuantityValue BNodes with uncertainty, keyed
+        # by the resolved model's writer-side param_map.
         jc_params = data.get("jc_params", {})
         se = data.get("standard_errors", {})
-        for param_name, (ont_prop, qk, unit) in JC_PARAM_MAP.items():
+        for param_name, (ont_prop, qk, unit) in model.param_map.items():
             if param_name in jc_params:
                 bnode = self._jc_param_qv(
                     g, jc_params[param_name], unit, qk, se.get(param_name),
@@ -1084,21 +1096,13 @@ class CalibrationTTLWriter:
 # ----------------------------------------------------------------------
 
 # JC parameter → (ontology property, quantity-kind URI, unit URI).
-# Module-level so :class:`EnsembleTTLWriter` can reuse the same mapping
-# without duplicating the table.  Quantity-kind + unit URIs are stored
-# as prefixed strings; the writer resolves them via
-# :meth:`NamespaceManager.resolve_prefixed_uri` at write time.
-# A and n use JC-specific subproperties of the shared material parents
-# (dyn:hasYieldStrength / dyn:hasHardeningExponent) so consensus never
-# pools JC and ZA values — see the gray-zone split in material_class.ttl.
-# B/C/m are JC-only and stay on their bare predicates.
-JC_PARAM_MAP: dict[str, tuple[str, str, str]] = {
-    "A": ("hasJCYieldStrength",              "qkdv:ForcePerArea",        "unit:MegaPA"),
-    "B": ("hasHardeningConstant",            "qkdv:ForcePerArea",        "unit:MegaPA"),
-    "n": ("hasJCHardeningExponent",          "qkdv:DimensionlessRatio",  "unit:UNITLESS"),
-    "C": ("hasStrainRateCoefficient",        "qkdv:DimensionlessRatio",  "unit:UNITLESS"),
-    "m": ("hasThermalSofteningCoefficient",  "qkdv:DimensionlessRatio",  "unit:UNITLESS"),
-}
+# Now the canonical single source on the Johnson-Cook model descriptor;
+# aliased here so :class:`EnsembleTTLWriter` + existing importers keep the
+# ``JC_PARAM_MAP`` name.  Model-agnostic writers read ``model.param_map``
+# (the resolved model arrives on ``data["model"]``); this alias is the JC
+# default.  A and n use JC-specific gray-zone subproperties so consensus
+# never pools JC and ZA values — see material_class.ttl.
+JC_PARAM_MAP: dict[str, tuple[str, str, str]] = JOHNSON_COOK.param_map
 
 
 # --- PINNHyperparameterConfig coupling ---------------------------------

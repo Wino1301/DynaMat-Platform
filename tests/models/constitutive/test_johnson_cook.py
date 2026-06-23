@@ -149,6 +149,8 @@ class TestRegistry:
             display_name="dup",
             bounds_props=JOHNSON_COOK.bounds_props,
             bounds_class="dyn:JCParameterBounds",
+            param_map=JOHNSON_COOK.param_map,
+            card_class="dyn:JCParameterCard",
             stress_np=jc_stress_np,
             stress_torch=jc_stress_torch,
         )

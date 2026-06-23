@@ -59,7 +59,8 @@ from typing import Any
 
 from rdflib import OWL, RDF, XSD, Graph, Literal
 
-from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter
+from dynamat.models.constitutive import JOHNSON_COOK
+from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter  # noqa: F401  (JC_PARAM_MAP re-exported)
 
 logger = logging.getLogger(__name__)
 
@@ -283,12 +284,15 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         for seed_card_uri in data.get("seed_card_uris", []):
             g.add((card_uri, PROV.hadMember, self._uri(seed_card_uri)))
 
-        # JC parameters as QV BNodes carrying standardUncertainty + ensembleIQR
+        # Fitted parameters as QV BNodes carrying standardUncertainty +
+        # ensembleIQR, keyed by the resolved model's writer-side param_map
+        # (the EnsembleParameterCard RDF class itself is model-agnostic).
+        model = data.get("model") or JOHNSON_COOK
         jc_params = data.get("jc_params", {})
         se = data.get("standard_errors", {})
         iqr = data.get("ensemble_iqr", {})
 
-        for param_name, (ont_prop, qk, unit) in JC_PARAM_MAP.items():
+        for param_name, (ont_prop, qk, unit) in model.param_map.items():
             if param_name in jc_params:
                 bnode = self._jc_param_qv(
                     g, jc_params[param_name], unit, qk, se.get(param_name),
