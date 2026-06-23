@@ -22,6 +22,9 @@ from __future__ import annotations
 from .deck_config import SimDeckConfig
 from .ic import IncidentVelocity, read_incident_velocity
 from .material_cards import (
+    MODEL_SIMPLIFIED_JC,
+    MODEL_ZA_BCC,
+    MODEL_ZA_FCC,
     MaterialCardSpec,
     available_models,
     build_material_card,
@@ -55,6 +58,9 @@ __all__ = [
     "IncidentVelocity",
     "read_incident_velocity",
     "MaterialCardSpec",
+    "MODEL_SIMPLIFIED_JC",
+    "MODEL_ZA_FCC",
+    "MODEL_ZA_BCC",
     "available_models",
     "build_material_card",
     "register_material_builder",

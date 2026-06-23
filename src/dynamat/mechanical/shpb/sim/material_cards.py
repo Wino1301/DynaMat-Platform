@@ -26,8 +26,12 @@ E=193.974 GPa).
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.sim.deck_builder` — consumes the cards
-- :mod:`dynamat.models.calibration_io.ttl_writer` — the JCParameterCard
-  these specs are read from (A/B/n/C + density/modulus)
+- :mod:`dynamat.mechanical.shpb.sim.resolver` — builds a
+  :class:`MaterialCardSpec` from a material's active parameter card
+- :mod:`dynamat.models.calibration_io.ttl_writer` — the JC/ZA parameter
+  cards these specs are read from (calibration params + density/modulus)
+- :mod:`dynamat.models.constitutive` — the model keys
+  (``zerilli_armstrong_fcc`` / ``_bcc``) shared with the builder registry
 """
 from __future__ import annotations
 
@@ -39,8 +43,19 @@ _MPA_TO_GPA: float = 1.0e-3
 #: kg/m^3 -> kg/mm^3 (deck density unit).
 _KG_M3_TO_KG_MM3: float = 1.0e-9
 
+#: MAT_065 room-temperature reference (K) — the μ(293) denominator and the
+#: absolute-temperature reconstruction baseline (matches the calibration).
+_T_ROOM_K: float = 293.0
+
 #: Model key for the simplified Johnson-Cook card (the reference default).
 MODEL_SIMPLIFIED_JC: str = "simplified_johnson_cook"
+#: Model keys for the modified Zerilli-Armstrong (MAT_065) cards — the FCC
+#: and BCC variants share one builder but carry distinct registry keys so a
+#: spec resolved from a ``dyn:ZAParameterCard`` selects the right branch.
+#: These match the constitutive-registry keys
+#: (:mod:`dynamat.models.constitutive`).
+MODEL_ZA_FCC: str = "zerilli_armstrong_fcc"
+MODEL_ZA_BCC: str = "zerilli_armstrong_bcc"
 
 
 @dataclass(frozen=True)
@@ -60,13 +75,15 @@ class MaterialCardSpec:
         Young's modulus (MPa).
     poisson_ratio : float
         Poisson's ratio (dimensionless).
-    jc_a_mpa, jc_b_mpa : float
-        Johnson-Cook yield strength A and hardening constant B (MPa).
-    jc_n, jc_c : float
-        Johnson-Cook hardening exponent n and strain-rate coefficient C
-        (dimensionless).
+    params : dict[str, float]
+        Model-specific calibration parameters, keyed by the constitutive
+        model's parameter names, in calibration units (MPa for stress-like
+        terms, dimensionless / per-Kelvin otherwise).  Johnson-Cook carries
+        ``{"A", "B", "n", "C"}``; Zerilli-Armstrong FCC
+        ``{"C1", "C2", "C3", "C4", "C5", "m"}`` and BCC
+        ``{"C1".."C6", "n"}``.  Each builder reads the keys it needs.
     reference_strain_rate : float
-        JC reference strain rate ``epso`` (1/s) the C coefficient was
+        Reference strain rate ``epso`` / ``e0`` (1/s) the rate term was
         calibrated against. Defaults to 1.0 (matches the template).
     model : str
         Builder key — defaults to :data:`MODEL_SIMPLIFIED_JC`.
@@ -77,31 +94,30 @@ class MaterialCardSpec:
     density_kg_m3: float
     youngs_modulus_mpa: float
     poisson_ratio: float
-    jc_a_mpa: float
-    jc_b_mpa: float
-    jc_n: float
-    jc_c: float
+    params: dict[str, float]
     reference_strain_rate: float = 1.0
     model: str = MODEL_SIMPLIFIED_JC
 
 
 def to_deck_units(spec: MaterialCardSpec) -> dict[str, float]:
     """
-    Convert a spec into the deck's mm-ms-kg field values.
+    Convert a (Johnson-Cook) spec into the deck's mm-ms-kg field values.
 
     Pure unit arithmetic — no ``ansys`` dependency — so the conversion is
-    testable on its own. Returns the ``*MAT_SIMPLIFIED_JOHNSON_COOK``
-    field set (``ro`` kg/mm^3, ``e`` / ``a`` / ``b`` GPa, ``pr`` / ``n`` /
-    ``c`` dimensionless, ``epso`` 1/s).
+    testable on its own. Reads the JC calibration params
+    (``spec.params["A"/"B"/"n"/"C"]``) and returns the
+    ``*MAT_SIMPLIFIED_JOHNSON_COOK`` field set (``ro`` kg/mm^3, ``e`` /
+    ``a`` / ``b`` GPa, ``pr`` / ``n`` / ``c`` dimensionless, ``epso`` 1/s).
     """
+    p = spec.params
     return {
         "ro": spec.density_kg_m3 * _KG_M3_TO_KG_MM3,
         "e": spec.youngs_modulus_mpa * _MPA_TO_GPA,
         "pr": spec.poisson_ratio,
-        "a": spec.jc_a_mpa * _MPA_TO_GPA,
-        "b": spec.jc_b_mpa * _MPA_TO_GPA,
-        "n": spec.jc_n,
-        "c": spec.jc_c,
+        "a": p["A"] * _MPA_TO_GPA,
+        "b": p["B"] * _MPA_TO_GPA,
+        "n": p["n"],
+        "c": p["C"],
         "epso": spec.reference_strain_rate,
     }
 
@@ -145,9 +161,84 @@ class SimplifiedJohnsonCookBuilder:
         return mat
 
 
+class ZerilliArmstrongBuilder:
+    """``*MAT_MODIFIED_ZERILLI_ARMSTRONG`` (MAT_065) builder, FCC + BCC.
+
+    Maps a calibrated ZA spec onto a ``kwd.MatModifiedZerilliArmstrong``
+    keyword in deck units.  One builder handles both branches — the FCC vs
+    BCC branch is read from ``spec.params`` (BCC carries ``"n"`` + ``"C6"``;
+    FCC carries ``"m"``) and encoded in the card's ``n`` / ``m`` fields per
+    MAT_065 semantics (``n = 0`` selects FCC and activates ``m``).
+
+    Field mapping
+    -------------
+    - ``c1``, ``c2``, ``c5``, ``c6`` are flow-stress terms (MPa → GPa);
+      ``c3``, ``c4`` are per-Kelvin (unchanged); ``m`` / ``n`` dimensionless.
+    - Elastic constants are derived from ``E`` / ``ν`` (isotropic):
+      shear ``g = E / (2(1+ν))``, ``bulk = E / (3(1-2ν))`` (both GPa).
+    - ``b1, b2, b3 = (1, 0, 0)`` — the temperature-independent shear-modulus
+      ratio ``μ(T)/μ(293)`` (matches the calibration's first-cut choice; the
+      handbook μ(T) coefficients are a later refinement).
+    - ``g1..g4`` (heat-capacity polynomial) left at keyword defaults (no
+      adiabatic-heating model emitted yet) and the FEA-control fields
+      (``pc``, ``spall``, ``efail``, ``vp``) at their defaults.
+
+    Notes
+    -----
+    ``e0`` carries ``reference_strain_rate`` with no time-unit conversion,
+    matching the existing ``*MAT_SIMPLIFIED_JOHNSON_COOK`` ``epso`` field
+    (the mm-ms-kg deck-time-unit caveat is shared by both and deferred).
+    """
+
+    def __init__(self, model: str):
+        self.model = model
+
+    def build(self, spec: MaterialCardSpec):
+        from ansys.dyna.core import keywords as kwd
+
+        p = spec.params
+        is_bcc = "n" in p  # BCC carries the n exponent; FCC carries m.
+
+        e_gpa = spec.youngs_modulus_mpa * _MPA_TO_GPA
+        nu = spec.poisson_ratio
+
+        mat = kwd.MatModifiedZerilliArmstrong()
+        mat.mid = spec.mid
+        mat.ro = spec.density_kg_m3 * _KG_M3_TO_KG_MM3
+        mat.g = e_gpa / (2.0 * (1.0 + nu))
+        mat.bulk = e_gpa / (3.0 * (1.0 - 2.0 * nu))
+        mat.e0 = spec.reference_strain_rate
+        mat.troom = _T_ROOM_K
+
+        mat.c1 = p["C1"] * _MPA_TO_GPA
+        mat.c2 = p["C2"] * _MPA_TO_GPA
+        mat.c3 = p["C3"]                      # per-Kelvin — unchanged
+        mat.c4 = p["C4"]                      # per-Kelvin — unchanged
+        mat.c5 = p["C5"] * _MPA_TO_GPA
+        mat.c6 = p.get("C6", 0.0) * _MPA_TO_GPA
+
+        # μ(T)/μ(293) = b1 + b2·T + b3·T² — temperature-independent default.
+        mat.b1 = 1.0
+        mat.b2 = 0.0
+        mat.b3 = 0.0
+
+        # MAT_065 branch switch: n = 0 ⇒ FCC (uses m); n > 0 ⇒ BCC.
+        if is_bcc:
+            mat.n = p["n"]
+            mat.m = 0.0
+        else:
+            mat.n = 0.0
+            mat.m = p["m"]
+
+        mat.title = spec.name
+        return mat
+
+
 # Registry keyed by model string — register a builder to extend coverage.
 _REGISTRY: dict[str, MaterialCardBuilder] = {
     SimplifiedJohnsonCookBuilder.model: SimplifiedJohnsonCookBuilder(),
+    MODEL_ZA_FCC: ZerilliArmstrongBuilder(MODEL_ZA_FCC),
+    MODEL_ZA_BCC: ZerilliArmstrongBuilder(MODEL_ZA_BCC),
 }
 
 

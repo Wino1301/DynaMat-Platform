@@ -18,7 +18,7 @@ from dynamat.mechanical.shpb.sim.material_cards import MaterialCardSpec
 
 _DUMMY_SPEC = MaterialCardSpec(
     mid=1, name="dummy", density_kg_m3=2700.0, youngs_modulus_mpa=68900.0,
-    poisson_ratio=0.3, jc_a_mpa=250.0, jc_b_mpa=380.0, jc_n=0.15, jc_c=0.02,
+    poisson_ratio=0.3, params={"A": 250.0, "B": 380.0, "n": 0.15, "C": 0.02},
 )
 
 

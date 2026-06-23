@@ -12,6 +12,7 @@ import pytest
 
 from dynamat.mechanical.shpb.sim.material_cards import (
     MODEL_SIMPLIFIED_JC,
+    MODEL_ZA_FCC,
     MaterialCardSpec,
     available_models,
     build_material_card,
@@ -24,7 +25,18 @@ def _ss316_spec(mid: int = 1) -> MaterialCardSpec:
     return MaterialCardSpec(
         mid=mid, name="SS316",
         density_kg_m3=7944.0, youngs_modulus_mpa=193974.0, poisson_ratio=0.29,
-        jc_a_mpa=324.0, jc_b_mpa=1195.0, jc_n=0.3129, jc_c=0.015,
+        params={"A": 324.0, "B": 1195.0, "n": 0.3129, "C": 0.015},
+    )
+
+
+def _za_fcc_spec(mid: int = 1) -> MaterialCardSpec:
+    # SS316 (FCC) ZA-shaped spec — params in calibration units (MPa / per-K).
+    return MaterialCardSpec(
+        mid=mid, name="SS316 ZA-FCC",
+        density_kg_m3=7944.0, youngs_modulus_mpa=193974.0, poisson_ratio=0.29,
+        params={"C1": 120.0, "C2": 400.0, "C3": 0.002, "C4": 0.0003,
+                "C5": 80.0, "m": 0.45},
+        reference_strain_rate=1.0, model=MODEL_ZA_FCC,
     )
 
 
@@ -47,7 +59,7 @@ class TestToDeckUnits:
         assert to_deck_units(_ss316_spec())["epso"] == 1.0
         spec = MaterialCardSpec(
             mid=1, name="x", density_kg_m3=1.0, youngs_modulus_mpa=1.0,
-            poisson_ratio=0.3, jc_a_mpa=1.0, jc_b_mpa=1.0, jc_n=0.1, jc_c=0.0,
+            poisson_ratio=0.3, params={"A": 1.0, "B": 1.0, "n": 0.1, "C": 0.0},
             reference_strain_rate=1000.0,
         )
         assert to_deck_units(spec)["epso"] == 1000.0
@@ -58,10 +70,15 @@ class TestRegistry:
     def test_default_model_registered(self):
         assert MODEL_SIMPLIFIED_JC in available_models()
 
+    def test_za_models_registered(self):
+        models = available_models()
+        assert MODEL_ZA_FCC in models
+        assert "zerilli_armstrong_bcc" in models
+
     def test_unknown_model_raises(self):
         spec = MaterialCardSpec(
             mid=1, name="x", density_kg_m3=1.0, youngs_modulus_mpa=1.0,
-            poisson_ratio=0.3, jc_a_mpa=1.0, jc_b_mpa=1.0, jc_n=0.1, jc_c=0.0,
+            poisson_ratio=0.3, params={"A": 1.0, "B": 1.0, "n": 0.1, "C": 0.0},
             model="not_a_model",
         )
         with pytest.raises(ValueError, match="No material-card builder"):
@@ -78,7 +95,7 @@ class TestRegistry:
         assert "dummy_model" in available_models()
         spec = MaterialCardSpec(
             mid=7, name="x", density_kg_m3=1.0, youngs_modulus_mpa=1.0,
-            poisson_ratio=0.3, jc_a_mpa=1.0, jc_b_mpa=1.0, jc_n=0.1, jc_c=0.0,
+            poisson_ratio=0.3, params={"A": 1.0, "B": 1.0, "n": 0.1, "C": 0.0},
             model="dummy_model",
         )
         assert build_material_card(spec) == ("built", 7)
@@ -98,3 +115,52 @@ class TestBuildKeyword:
         assert mat.n == pytest.approx(0.3129)
         assert mat.c == pytest.approx(0.015)
         assert mat.title == "SS316"
+
+
+class TestBuildZACard:
+    """ansys-gated: the *MAT_MODIFIED_ZERILLI_ARMSTRONG (MAT_065) keyword.
+
+    The P4c gate — a calibrated ZA-FCC spec emits a MAT_065 card that
+    re-imports in pyansys with the calibrated params + derived elastics.
+    """
+
+    def test_fcc_card_carries_mapped_fields(self):
+        pytest.importorskip("ansys.dyna.core")
+        mat = build_material_card(_za_fcc_spec(mid=3))
+        assert mat.mid == 3
+        assert mat.ro == pytest.approx(7.944e-6)
+        # Flow-stress terms: MPa -> GPa.
+        assert mat.c1 == pytest.approx(0.120)
+        assert mat.c2 == pytest.approx(0.400)
+        assert mat.c5 == pytest.approx(0.080)
+        # Per-Kelvin terms unchanged.
+        assert mat.c3 == pytest.approx(0.002)
+        assert mat.c4 == pytest.approx(0.0003)
+        # FCC branch: n field 0, m field carries the FCC exponent.
+        assert mat.n == pytest.approx(0.0)
+        assert mat.m == pytest.approx(0.45)
+        # Derived isotropic elastics (E=193.974 GPa, nu=0.29).
+        assert mat.g == pytest.approx(193.974 / (2 * 1.29))
+        assert mat.bulk == pytest.approx(193.974 / (3 * (1 - 0.58)))
+        # Temperature-independent mu(T)/mu(293).
+        assert mat.b1 == pytest.approx(1.0)
+        assert mat.b2 == pytest.approx(0.0)
+        assert mat.b3 == pytest.approx(0.0)
+        assert mat.troom == pytest.approx(293.0)
+        assert mat.title == "SS316 ZA-FCC"
+
+    def test_bcc_card_uses_n_exponent_and_c6(self):
+        pytest.importorskip("ansys.dyna.core")
+        from dynamat.mechanical.shpb.sim.material_cards import MODEL_ZA_BCC
+
+        spec = MaterialCardSpec(
+            mid=4, name="BCC", density_kg_m3=7800.0,
+            youngs_modulus_mpa=200000.0, poisson_ratio=0.3,
+            params={"C1": 100.0, "C2": 300.0, "C3": 0.003, "C4": 0.0002,
+                    "C5": 500.0, "C6": 40.0, "n": 0.5},
+            model=MODEL_ZA_BCC,
+        )
+        mat = build_material_card(spec)
+        assert mat.n == pytest.approx(0.5)     # BCC exponent in n field
+        assert mat.m == pytest.approx(0.0)
+        assert mat.c6 == pytest.approx(0.040)  # MPa -> GPa

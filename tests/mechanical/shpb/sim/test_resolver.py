@@ -116,7 +116,7 @@ class TestReferenceStrainRate:
 
 _DUMMY_SPEC = MaterialCardSpec(
     mid=1, name="dummy", density_kg_m3=2700.0, youngs_modulus_mpa=68900.0,
-    poisson_ratio=0.3, jc_a_mpa=250.0, jc_b_mpa=380.0, jc_n=0.15, jc_c=0.02,
+    poisson_ratio=0.3, params={"A": 250.0, "B": 380.0, "n": 0.15, "C": 0.02},
 )
 
 
@@ -431,7 +431,7 @@ class TestResolveMaterialCardSpecRealData:
         )
         if spec is None:
             pytest.skip(f"No active calibration card on disk for {material_uri}")
-        assert spec.jc_a_mpa > 0
+        assert spec.params["A"] > 0
         assert spec.density_kg_m3 > 1000.0      # kg/m^3, not g/cm^3
         assert spec.youngs_modulus_mpa > 1000.0  # MPa
         assert 0.0 < spec.poisson_ratio < 0.5

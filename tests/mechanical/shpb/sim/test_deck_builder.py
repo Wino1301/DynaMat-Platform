@@ -48,7 +48,7 @@ def ss316_spec():
     return MaterialCardSpec(
         mid=1, name="SS316",
         density_kg_m3=7944.0, youngs_modulus_mpa=193974.0, poisson_ratio=0.29,
-        jc_a_mpa=324.0, jc_b_mpa=1195.0, jc_n=0.3129, jc_c=0.015,
+        params={"A": 324.0, "B": 1195.0, "n": 0.3129, "C": 0.015},
     )
 
 
@@ -153,7 +153,7 @@ class TestBuildDeck:
         spec2 = MaterialCardSpec(
             mid=2, name="A356",
             density_kg_m3=2713.0, youngs_modulus_mpa=68948.0, poisson_ratio=0.33,
-            jc_a_mpa=140.0, jc_b_mpa=180.0, jc_n=0.23, jc_c=0.031,
+            params={"A": 140.0, "B": 180.0, "n": 0.23, "C": 0.031},
         )
         deck = build_deck(
             mesh_filename="mesh.k",

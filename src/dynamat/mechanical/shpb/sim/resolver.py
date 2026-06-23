@@ -406,10 +406,7 @@ def resolve_material_card_spec(
         density_kg_m3=density_gcc * _GCC_TO_KG_M3,
         youngs_modulus_mpa=e_mpa,
         poisson_ratio=poisson,
-        jc_a_mpa=jc["A"],
-        jc_b_mpa=jc["B"],
-        jc_n=jc["n"],
-        jc_c=jc["C"],
+        params={"A": jc["A"], "B": jc["B"], "n": jc["n"], "C": jc["C"]},
         reference_strain_rate=ref_rate,
     )
 
