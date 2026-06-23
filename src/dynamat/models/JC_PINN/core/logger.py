@@ -114,7 +114,12 @@ class TrainingLogger:
     ``surfaces/``).
     """
 
-    EPOCH_COLS = [
+    # Fixed prefix (loss / LR / EMA columns) shared by every model.  The
+    # per-parameter (``A``, ``B``, … or ``C1``, ``C2``, …) and ``delta_i``
+    # columns + the ``converged`` flag are appended per-model in __init__,
+    # driven by the trainer's ``param_names`` (5 for Johnson-Cook, 6 for
+    # ZA-FCC, 7 for ZA-BCC).
+    _EPOCH_PREFIX_COLS = [
         "epoch", "phase", "lr",
         "lambda_data", "lambda_phys", "lambda_jc_direct",
         "lambda_phys_off", "lambda_bound",
@@ -126,10 +131,26 @@ class TrainingLogger:
         "L_data_norm", "L_phys_norm", "L_jc_direct_norm",
         "L_phys_off_norm", "L_bound_norm",
         "L_total",
-        "A", "B", "n", "C", "m",
-        "delta_0", "delta_1", "delta_2", "delta_3", "delta_4",
-        "converged",
     ]
+
+    #: Johnson-Cook default epoch columns (back-compat for consumers that
+    #: read the class constant directly).
+    EPOCH_COLS = (
+        _EPOCH_PREFIX_COLS
+        + ["A", "B", "n", "C", "m"]
+        + [f"delta_{i}" for i in range(5)]
+        + ["converged"]
+    )
+
+    @classmethod
+    def epoch_columns(cls, param_names: tuple[str, ...]) -> list[str]:
+        """Epoch-CSV columns for a model with these ``param_names``."""
+        return (
+            list(cls._EPOCH_PREFIX_COLS)
+            + list(param_names)
+            + [f"delta_{i}" for i in range(len(param_names))]
+            + ["converged"]
+        )
 
     GRAD_COLS = [
         "epoch",
@@ -148,12 +169,20 @@ class TrainingLogger:
         "weight_norm", "weight_update_ratio",
     ]
 
-    def __init__(self, output_dir: Path):
+    def __init__(
+        self,
+        output_dir: Path,
+        param_names: tuple[str, ...] = ("A", "B", "n", "C", "m"),
+    ):
         self.output_dir = Path(output_dir)
         self.logs_dir = self.output_dir / "logs"
         self.assessment_dir = self.output_dir / "assessment"
         self.residuals_dir = self.assessment_dir / "residuals"
         self.surfaces_dir = self.output_dir / "surfaces"
+
+        # Per-model epoch columns (Johnson-Cook default; the trainer passes
+        # the resolved model's param_names for Zerilli-Armstrong).
+        self.epoch_cols = self.epoch_columns(param_names)
 
         # Create directories
         for d in [self.logs_dir, self.residuals_dir, self.surfaces_dir]:
@@ -161,7 +190,7 @@ class TrainingLogger:
 
         # Open CSV writers
         self._epoch_file = open(self.logs_dir / "epoch_metrics.csv", "w", newline="")
-        self._epoch_writer = csv.DictWriter(self._epoch_file, fieldnames=self.EPOCH_COLS)
+        self._epoch_writer = csv.DictWriter(self._epoch_file, fieldnames=self.epoch_cols)
         self._epoch_writer.writeheader()
 
         self._grad_file = open(self.logs_dir / "gradient_norms.csv", "w", newline="")
@@ -186,15 +215,15 @@ class TrainingLogger:
         Parameters
         ----------
         metrics : dict
-            Per-epoch metrics keyed by column name (see ``EPOCH_COLS``).
-            Missing keys are written as empty strings.
+            Per-epoch metrics keyed by column name (see
+            :attr:`epoch_cols`).  Missing keys are written as empty strings.
 
         Notes
         -----
-        Trainer keys absent from ``EPOCH_COLS`` are silently dropped
+        Trainer keys absent from :attr:`epoch_cols` are silently dropped
         — see the module docstring's schema-drift note.
         """
-        row = {k: metrics.get(k, "") for k in self.EPOCH_COLS}
+        row = {k: metrics.get(k, "") for k in self.epoch_cols}
         self._epoch_writer.writerow(row)
 
     def log_gradients(self, metrics: dict) -> None:

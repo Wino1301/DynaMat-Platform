@@ -98,6 +98,11 @@ if TYPE_CHECKING:
         CalibrationDataset,
     )
 
+from dynamat.models.constitutive import (
+    JOHNSON_COOK,
+    ConstitutiveModel,
+    ModelContext,
+)
 from .config import TrainingConfig
 from .network import SeparableNetwork
 from .jc_layer import JCParameterLayer
@@ -198,6 +203,13 @@ class JCPINNTrainer:
         (``sigmoid(δ)=0.5``).  Values must be inside
         ``dataset.jc_bounds``.  Mutually exclusive with
         ``config.random_jc_init``.
+    model : ConstitutiveModel, default JOHNSON_COOK
+        The constitutive model to calibrate.  Drives the bounded-parameter
+        layer's parameter set + stress backend.  Defaults to Johnson-Cook;
+        pass a Zerilli-Armstrong FCC/BCC descriptor (resolved from the
+        material's crystal structure) for the ZA branches — the layer then
+        reconstructs absolute temperature from ``dataset.T_room`` /
+        ``dataset.melting_point`` via the built ``ModelContext``.
 
     Attributes
     ----------
@@ -255,6 +267,7 @@ class JCPINNTrainer:
         seed: int | None = None,
         stop_event: threading.Event | None = None,
         init_params: dict[str, float] | None = None,
+        model: ConstitutiveModel = JOHNSON_COOK,
     ) -> None:
         if init_params is not None and config.random_jc_init:
             raise ValueError(
@@ -264,6 +277,7 @@ class JCPINNTrainer:
 
         self.dataset = dataset
         self.cfg = config
+        self.model = model
         self.output_dir = Path(output_dir)
         self.device = torch.device(device)
         self.seed = seed if seed is not None else config.seed
@@ -281,21 +295,30 @@ class JCPINNTrainer:
             output_activation=config.output_activation,
         ).to(self.device)
 
-        # Build the bounds dict by iterating the layer's parameter names
-        # against the dict-backed ParameterBounds, so a model with a
-        # different parameter set needs no change here.
+        # Build the bounds dict by iterating the resolved model's parameter
+        # names against the dict-backed ParameterBounds, so Johnson-Cook and
+        # Zerilli-Armstrong (FCC/BCC) need no change here.
         bounds_dict = {
             name: dataset.jc_bounds[name]
-            for name in JCParameterLayer.PARAM_NAMES
+            for name in model.param_names
         }
-        # JC init: warm-start (init_params) > random (cfg flag) > midpoint.
+        # Scalar context: edot_ref for all models; ZA additionally reconstructs
+        # absolute T from T_room/T_melt (mu_coeffs stays the T-independent
+        # default until the mu(T) handbook coefficients are plumbed through).
+        ctx = ModelContext(
+            edot_ref=dataset.edot_ref,
+            T_room=getattr(dataset, "T_room", 293.0),
+            T_melt=getattr(dataset, "melting_point", None),
+        )
+        # Init: warm-start (init_params) > random (cfg flag) > midpoint.
         # Mutual exclusion is enforced above; both paths default to midpoint
         # via the JCParameterLayer's own defaults when neither is active.
         self.jc_layer = JCParameterLayer(
             bounds_dict,
-            edot_ref=dataset.edot_ref,
             init_params=init_params,
             random_init=config.random_jc_init,
+            model=model,
+            ctx=ctx,
         ).to(self.device)
 
         # Set input normalization from data bounding box
@@ -326,7 +349,7 @@ class JCPINNTrainer:
         self.ema = EMANormalizer(n_losses=5, alpha=config.ema_alpha)
 
         # Logger
-        self.logger = TrainingLogger(self.output_dir)
+        self.logger = TrainingLogger(self.output_dir, param_names=model.param_names)
 
         # Activation hooks for network health
         self.network.register_activation_hooks()
@@ -609,13 +632,15 @@ class JCPINNTrainer:
             # is rendered as 0.0000 so the column structure stays
             # constant for downstream parsers / log scraping.
             if is_log_epoch:
+                params_str = " ".join(
+                    f"{name}={jc_params[name]:.4f}"
+                    for name in self.model.param_names
+                )
                 logger.info(
                     f"Epoch {epoch}/{self.cfg.max_epochs} | Phase {phase} | "
                     f"RMSE_NN={rmse_nn:.4f}  RMSE_JC={rmse_jc:.4f}  "
                     f"RMSE_PHYS={rmse_phys:.4f}  RMSE_OFF={rmse_phys_off:.4f} MPa  |  "
-                    f"L_bound={L_bound.item():.4f}  |  "
-                    f"A={jc_params['A']:.4f} B={jc_params['B']:.4f} "
-                    f"n={jc_params['n']:.4f} C={jc_params['C']:.4f} m={jc_params['m']:.4f}"
+                    f"L_bound={L_bound.item():.4f}  |  {params_str}"
                 )
 
         # Final checkpoint.  ``epoch`` is the last value bound by the
@@ -938,6 +963,7 @@ class JCPINNTrainer:
         *,
         device: str = "cpu",
         stop_event: threading.Event | None = None,
+        model: ConstitutiveModel = JOHNSON_COOK,
     ) -> "JCPINNTrainer":
         """Reconstruct a trainer ready to continue training.
 
@@ -994,6 +1020,11 @@ class JCPINNTrainer:
         stop_event : threading.Event or None, default None
             Optional cancellation hook for the continued
             :meth:`train` call.
+        model : ConstitutiveModel, default JOHNSON_COOK
+            The model the checkpoint was trained with.  Must match the
+            saved ``jc_layer_state`` parameter count (Johnson-Cook = 5,
+            ZA-FCC = 6, ZA-BCC = 7); pass the ZA descriptor when resuming a
+            Zerilli-Armstrong run.
 
         Returns
         -------
@@ -1024,6 +1055,7 @@ class JCPINNTrainer:
             seed=seed,
             stop_event=stop_event,
             init_params=None,
+            model=model,
         )
 
         # Model weights

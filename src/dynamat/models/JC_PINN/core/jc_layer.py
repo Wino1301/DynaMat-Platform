@@ -57,11 +57,14 @@ import torch.nn as nn
 # Single-source JC equation + numerical-guard constants.  The constants
 # are re-exported here (assessment.uncertainty and the layer tests import
 # _EDOT_FLOOR / _RATE_FACTOR_FLOOR from this module).
-from dynamat.models.constitutive import ModelContext
+from dynamat.models.constitutive import (
+    JOHNSON_COOK,
+    ConstitutiveModel,
+    ModelContext,
+)
 from dynamat.models.constitutive.johnson_cook import (
     _EDOT_FLOOR,  # noqa: F401  (re-exported for back-compat)
     _RATE_FACTOR_FLOOR,  # noqa: F401  (re-exported for back-compat)
-    jc_stress_torch,
 )
 
 
@@ -97,15 +100,32 @@ class JCParameterLayer(nn.Module):
         via ``torch.manual_seed(...)`` upstream gets a different
         deterministic init per seed.  Mutually exclusive with
         ``init_params``.
+    model : ConstitutiveModel, default JOHNSON_COOK
+        The model whose ``param_names`` drive the δ length/ordering and
+        whose ``stress_torch`` :meth:`forward` delegates to.  Defaults to
+        Johnson-Cook (``param_names == PARAM_NAMES``); pass a
+        Zerilli-Armstrong FCC/BCC descriptor for the ZA branches.
+    ctx : ModelContext or None, default None
+        Scalar evaluation context handed to ``model.stress_torch``.  When
+        ``None`` a ``ModelContext(edot_ref=edot_ref)`` is built (the
+        Johnson-Cook path).  Zerilli-Armstrong callers pass a ``ctx``
+        carrying ``T_room`` / ``T_melt`` / ``mu_coeffs``.
 
     Attributes
     ----------
     PARAM_NAMES : tuple[str, ...]
-        Class constant ``("A", "B", "n", "C", "m")`` — the canonical
-        ordering used everywhere downstream (writers, assessors,
-        Hessian SE).
+        Class constant ``("A", "B", "n", "C", "m")`` — the Johnson-Cook
+        parameter ordering (back-compat).  The *active* parameter set is
+        the instance attribute :attr:`param_names` (``== PARAM_NAMES`` for
+        Johnson-Cook; the ZA names for a ZA model).
+    param_names : tuple[str, ...]
+        The active model's parameter names (from ``model.param_names``).
+    model : ConstitutiveModel
+        The resolved model whose stress backend :meth:`forward` calls.
+    ctx : ModelContext
+        The evaluation context passed to every stress call.
     theta_min, theta_max : torch.Tensor
-        Length-5 buffers (not trainable) holding the bounds.
+        Length-``len(param_names)`` buffers (not trainable) holding the bounds.
     delta : torch.nn.Parameter
         Length-5 unconstrained tensor; ``sigmoid(delta)`` maps onto
         ``[0, 1]`` and then linearly into ``[theta_min, theta_max]``.
@@ -152,6 +172,8 @@ class JCParameterLayer(nn.Module):
         edot_ref: float = 1.0,
         init_params: dict[str, float] | None = None,
         random_init: bool = False,
+        model: ConstitutiveModel = JOHNSON_COOK,
+        ctx: ModelContext | None = None,
     ) -> None:
         super().__init__()
         if init_params is not None and random_init:
@@ -161,22 +183,29 @@ class JCParameterLayer(nn.Module):
                 "within bounds, not both"
             )
 
-        self.edot_ref = edot_ref
+        # Model-driven parameter set + stress backend.  Johnson-Cook is the
+        # default (param_names == PARAM_NAMES); Zerilli-Armstrong FCC/BCC
+        # pass model= + a ctx carrying T_room/T_melt/mu_coeffs.
+        self.model = model
+        self.param_names = tuple(model.param_names)
+        self.ctx = ctx if ctx is not None else ModelContext(edot_ref=edot_ref)
+        # Back-compat scalar attribute (checkpoint + diagnostics read it).
+        self.edot_ref = self.ctx.edot_ref
 
         # Store bounds as buffers (not trainable)
-        mins = torch.tensor([bounds[p][0] for p in self.PARAM_NAMES], dtype=torch.float32)
-        maxs = torch.tensor([bounds[p][1] for p in self.PARAM_NAMES], dtype=torch.float32)
+        mins = torch.tensor([bounds[p][0] for p in self.param_names], dtype=torch.float32)
+        maxs = torch.tensor([bounds[p][1] for p in self.param_names], dtype=torch.float32)
         self.register_buffer("theta_min", mins)
         self.register_buffer("theta_max", maxs)
 
         # Initialize raw unconstrained parameters δ via one of three modes
         self.delta = nn.Parameter(
-            self._init_delta(bounds, init_params, random_init)
+            self._init_delta(self.param_names, bounds, init_params, random_init)
         )
 
-    @classmethod
+    @staticmethod
     def _init_delta(
-        cls,
+        param_names: tuple[str, ...],
         bounds: dict[str, tuple[float, float]],
         init_params: dict[str, float] | None,
         random_init: bool,
@@ -189,6 +218,8 @@ class JCParameterLayer(nn.Module):
 
         Parameters
         ----------
+        param_names : tuple[str, ...]
+            The model's parameter names (drives the δ length + ordering).
         bounds : dict[str, tuple[float, float]]
             Per-parameter ``(min, max)`` from the caller; used both
             to validate ``init_params`` values and as the inversion
@@ -202,16 +233,17 @@ class JCParameterLayer(nn.Module):
         Returns
         -------
         torch.Tensor
-            Length-5 float32 tensor.
+            Length-``len(param_names)`` float32 tensor.
         """
+        n = len(param_names)
         if random_init:
             # Sample sigmoid(δ) ~ U(0, 1) (clamped to avoid logit ±inf)
-            u = torch.rand(5).clamp_(1e-7, 1.0 - 1e-7)
+            u = torch.rand(n).clamp_(1e-7, 1.0 - 1e-7)
             return torch.logit(u)
 
         if init_params is not None:
             delta_vals: list[float] = []
-            for name in cls.PARAM_NAMES:
+            for name in param_names:
                 if name not in init_params:
                     # Partial dict — fall back to midpoint for this param
                     delta_vals.append(0.0)
@@ -230,7 +262,7 @@ class JCParameterLayer(nn.Module):
             return torch.tensor(delta_vals, dtype=torch.float32)
 
         # Default: midpoint — sigmoid(0) = 0.5 → θ at midpoint of each bound
-        return torch.zeros(5)
+        return torch.zeros(n)
 
     def _bounded_params(self) -> torch.Tensor:
         """Map δ → θ via sigmoid."""
@@ -264,11 +296,9 @@ class JCParameterLayer(nn.Module):
         """
         theta = self._bounded_params()
         theta_by_name = {
-            name: theta[i] for i, name in enumerate(self.PARAM_NAMES)
+            name: theta[i] for i, name in enumerate(self.param_names)
         }
-        return jc_stress_torch(
-            theta_by_name, eps, edot, Tstar, ModelContext(edot_ref=self.edot_ref),
-        )
+        return self.model.stress_torch(theta_by_name, eps, edot, Tstar, self.ctx)
 
     def get_params(self) -> dict[str, float]:
         """Return current bounded parameter values keyed by name.
@@ -279,7 +309,7 @@ class JCParameterLayer(nn.Module):
             ``{name: theta_value}`` for each of A, B, n, C, m.
         """
         theta = self._bounded_params().detach().cpu()
-        return {name: float(theta[i]) for i, name in enumerate(self.PARAM_NAMES)}
+        return {name: float(theta[i]) for i, name in enumerate(self.param_names)}
 
     def get_raw(self) -> dict[str, float]:
         """Return raw (unbounded) δ values keyed by name.
@@ -293,7 +323,7 @@ class JCParameterLayer(nn.Module):
             ``{name: delta_value}`` for each of A, B, n, C, m.
         """
         d = self.delta.detach().cpu()
-        return {name: float(d[i]) for i, name in enumerate(self.PARAM_NAMES)}
+        return {name: float(d[i]) for i, name in enumerate(self.param_names)}
 
     def get_sigmoid_values(self) -> dict[str, float]:
         """Return ``sigmoid(δ)`` values keyed by name.
@@ -314,4 +344,4 @@ class JCParameterLayer(nn.Module):
             ``{name: sigmoid(delta)}`` for each of A, B, n, C, m.
         """
         s = torch.sigmoid(self.delta).detach().cpu()
-        return {name: float(s[i]) for i, name in enumerate(self.PARAM_NAMES)}
+        return {name: float(s[i]) for i, name in enumerate(self.param_names)}
