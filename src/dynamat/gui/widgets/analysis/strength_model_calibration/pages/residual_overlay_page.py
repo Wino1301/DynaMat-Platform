@@ -438,16 +438,19 @@ class ResidualOverlayPage(BaseWizardPage):
             self._render_single_overlay(bundle, title)
 
     def _render_single_overlay(self, arrays: dict, title: str) -> None:
-        """Single-seed render — observed / NN / JC traces + window markers."""
+        """Single-seed render — observed / NN / model traces + window markers."""
         in_window = arrays.get("in_window")
+        # In-memory key is model-agnostic "sigma_model"; legacy fallback.
+        sigma_model = arrays.get("sigma_model", arrays.get("sigma_jc"))
         ok = plot_residual_overlay_arrays(
             self._plot,
             strain=np.asarray(arrays["strain"]),
             sigma_obs=np.asarray(arrays["sigma_obs"]),
             sigma_nn=np.asarray(arrays["sigma_nn"]),
-            sigma_jc=np.asarray(arrays["sigma_jc"]),
+            sigma_model=np.asarray(sigma_model),
             in_window=np.asarray(in_window) if in_window is not None else None,
             title=title,
+            analytic_label=self.state.model.display_name,
         )
         if not ok:
             self._plot.set_title(

@@ -128,7 +128,7 @@ class PerTestArrays(TypedDict):
     T_star: np.ndarray
     sigma_obs: np.ndarray
     sigma_nn: np.ndarray
-    sigma_jc: np.ndarray
+    sigma_model: np.ndarray
     residual_data: np.ndarray
     residual_adequacy: np.ndarray
     in_window: np.ndarray
@@ -216,7 +216,7 @@ class ModelAssessor:
     #: window flagged via ``in_window``.
     RESIDUAL_COLS: tuple[str, ...] = (
         "time", "strain", "strain_rate", "T_star",
-        "sigma_obs", "sigma_nn", "sigma_jc",
+        "sigma_obs", "sigma_nn", "sigma_model",
         "residual_data", "residual_adequacy", "in_window",
     )
 
@@ -289,12 +289,12 @@ class ModelAssessor:
             w = test.w_point
 
             sigma_nn = self.network(eps, edot, Ts).cpu().numpy()
-            sigma_jc = self.jc_layer(eps, edot, Ts).cpu().numpy()
+            sigma_model = self.jc_layer(eps, edot, Ts).cpu().numpy()
 
             # Elastic cap via the shared helper (single source of
             # truth for the σ = min(E·ε, σ_model) rule across JC-PINN).
             sigma_nn = elastic_cap_array(sigma_nn, test.strain, self.E_mpa)
-            sigma_jc = elastic_cap_array(sigma_jc, test.strain, self.E_mpa)
+            sigma_model = elastic_cap_array(sigma_model, test.strain, self.E_mpa)
 
             # Apply assessment window (science window from DQV, or loading window)
             a_start = getattr(test, "assessment_start", 0)
@@ -308,7 +308,7 @@ class ModelAssessor:
 
             obs = sigma_obs[mask]
             nn_pred = sigma_nn[mask]
-            jc_pred = sigma_jc[mask]
+            jc_pred = sigma_model[mask]
 
             # --- Fit quality ---
             rmse_val = _rmse(nn_pred, obs)
@@ -355,14 +355,14 @@ class ModelAssessor:
                 "T_star": np.asarray(test.T_star),
                 "sigma_obs": np.asarray(sigma_obs),
                 "sigma_nn": np.asarray(sigma_nn),
-                "sigma_jc": np.asarray(sigma_jc),
+                "sigma_model": np.asarray(sigma_model),
                 "residual_data": np.asarray(sigma_nn) - np.asarray(sigma_obs),
-                "residual_adequacy": np.asarray(sigma_nn) - np.asarray(sigma_jc),
+                "residual_adequacy": np.asarray(sigma_nn) - np.asarray(sigma_model),
                 "in_window": mask.astype(int),
             }
 
             if self.write_residuals:
-                self._write_residual_csv(test, sigma_nn, sigma_jc, mask)
+                self._write_residual_csv(test, sigma_nn, sigma_model, mask)
 
         # Aggregate: median ± IQR
         summary = self._aggregate(per_test)
@@ -442,7 +442,7 @@ class ModelAssessor:
         self,
         test,
         sigma_nn: np.ndarray,
-        sigma_jc: np.ndarray,
+        sigma_model: np.ndarray,
         mask: np.ndarray,
     ) -> None:
         """Write ``residuals/{test_id}_residual.csv`` (full time series).
@@ -460,7 +460,7 @@ class ModelAssessor:
             interface (read access to ``test_id`` + numpy attributes
             ``time``, ``strain``, ``strain_rate``, ``T_star``,
             ``stress``, ``w_point``).
-        sigma_nn, sigma_jc : np.ndarray
+        sigma_nn, sigma_model : np.ndarray
             Predicted stress from the network and JC layer over the
             full test time series.
         mask : np.ndarray
@@ -480,8 +480,8 @@ class ModelAssessor:
                     "T_star": test.T_star[i],
                     "sigma_obs": test.stress[i],
                     "sigma_nn": sigma_nn[i],
-                    "sigma_jc": sigma_jc[i],
+                    "sigma_model": sigma_model[i],
                     "residual_data": sigma_nn[i] - test.stress[i],
-                    "residual_adequacy": sigma_nn[i] - sigma_jc[i],
+                    "residual_adequacy": sigma_nn[i] - sigma_model[i],
                     "in_window": int(mask[i]),
                 })

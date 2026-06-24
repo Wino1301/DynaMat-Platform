@@ -159,11 +159,21 @@ dyn:NNPredictedStress rdf:type owl:NamedIndividual, dyn:SeriesType ;
 
 dyn:JCPredictedStress rdf:type owl:NamedIndividual, dyn:SeriesType ;
     rdfs:label "JC Predicted Stress"@en ;
-    rdfs:comment "Johnson-Cook model predicted stress using fitted parameters."@en ;
+    rdfs:comment "Johnson-Cook model predicted stress using fitted parameters. Sibling of dyn:ZAPredictedStress; both are the analytic constitutive-surface stress, keyed per model so a run's CSV column resolves to the right legend."@en ;
     dyn:hasDefaultColumnName "sigma_jc" ;
     qudt:hasQuantityKind qkdv:ForcePerArea ;
     dyn:hasUnit unit:MegaPA ;
     dyn:hasLegendTemplate "σ_JC {test}" ;
+    dyn:hasDefaultSeriesClass dyn:ProcessedData ;
+    dyn:requiresStrainGauge false .
+
+dyn:ZAPredictedStress rdf:type owl:NamedIndividual, dyn:SeriesType ;
+    rdfs:label "ZA Predicted Stress"@en ;
+    rdfs:comment "Zerilli-Armstrong (MAT_065) model predicted stress using fitted parameters. Sibling of dyn:JCPredictedStress — the analytic constitutive-surface stress emitted by a ZA calibration run (column sigma_za), distinct from the NN surface (dyn:NNPredictedStress, sigma_nn)."@en ;
+    dyn:hasDefaultColumnName "sigma_za" ;
+    qudt:hasQuantityKind qkdv:ForcePerArea ;
+    dyn:hasUnit unit:MegaPA ;
+    dyn:hasLegendTemplate "σ_ZA {test}" ;
     dyn:hasDefaultSeriesClass dyn:ProcessedData ;
     dyn:requiresStrainGauge false .
 

@@ -37,7 +37,7 @@ Side primitives:
 - `ColormapLegend` — horizontal matplotlib-colormap strip widget with min/max value labels; companion to plots whose traces are rate-coded by a scalar quantity (backend-agnostic — the underlying plot widgets have no portable colorbar API across matplotlib/plotly)
 
 Residual-overlay helpers (added 2026-05-16 for the calibration wizard's residual / checkpoint / forward-validation pages):
-- `plot_residual_overlay_arrays(plot, *, strain, sigma_obs, sigma_nn, sigma_jc, in_window=None, title=None, …) -> bool` — core renderer; clears the canvas, draws σ_obs (black solid) / σ_NN (blue solid) / σ_JC (red dashed), brackets the loading window with two vertical reference lines.
+- `plot_residual_overlay_arrays(plot, *, strain, sigma_obs, sigma_nn, sigma_model, in_window=None, title=None, analytic_label="Model", …) -> bool` — core renderer; clears the canvas, draws σ_obs (black solid) / σ_NN (blue solid) / the analytic constitutive surface (red dashed, legend `analytic_label`), brackets the loading window with two vertical reference lines. `sigma_model` is model-agnostic (Johnson-Cook or Zerilli-Armstrong); callers pass the model's display name as `analytic_label`.
 - `plot_residual_overlay(plot, csv_path, *, title=None, …) -> bool` — CSV variant; parses an assessor per-test residual CSV and delegates to the array form.
 - `residual_csv_path_for(artefact_dir, test_id) -> Path` — centralises the slug rule `test_id.replace("-", "_").replace(" ", "_")` that matches `ModelAssessor._write_residual_csv`.
 
@@ -190,8 +190,9 @@ plot_residual_overlay(plot, csv_path, title=f"{test_id} · CCC={ccc:.3f}")
 plot_residual_overlay_arrays(
     plot,
     strain=test.strain, sigma_obs=test.stress,
-    sigma_nn=sigma_nn_pred, sigma_jc=sigma_jc_pred,
+    sigma_nn=sigma_nn_pred, sigma_model=sigma_model_pred,
     in_window=test.w_point, title=f"{stage} — {test.test_id}",
+    analytic_label=state.model.display_name,
 )
 ```
 

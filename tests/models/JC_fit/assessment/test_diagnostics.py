@@ -24,7 +24,7 @@ Validates that:
   ``material_summary.csv`` + per-test residual CSVs under
   ``<output_dir>/assessment/`` + ``<output_dir>/assessment/residuals/``.
 - Per-test residual CSV columns match the documented header
-  (``time, strain, strain_rate, T_star, sigma_obs, sigma_jc,
+  (``time, strain, strain_rate, T_star, sigma_obs, sigma_model,
   residual, in_window``).
 - ``edot_ref`` defaults to 1.0 when absent on the dataset.
 """
@@ -307,7 +307,7 @@ class TestWriteAssessmentCsvs:
             header = next(csv.reader(f))
         assert header == [
             "time", "strain", "strain_rate", "T_star",
-            "sigma_obs", "sigma_jc", "residual", "in_window",
+            "sigma_obs", "sigma_model", "residual", "in_window",
         ]
 
     def test_test_id_dashes_replaced_with_underscores_in_filename(self, tmp_path):

@@ -448,12 +448,18 @@ class ModelBrowserPage(BaseWizardPage):
                 continue
 
             try:
-                net, jc = load_constitutive_model(ckpt_path, device=device)
+                # Reconstruct the layer with the active model so a ZA
+                # checkpoint (6/7 params) loads cleanly and its analytic
+                # surface uses the right context (T_melt etc.).
+                net, jc = load_constitutive_model(
+                    ckpt_path, device=device,
+                    model=self.state.model, ctx=self.state.model_context(),
+                )
                 with torch.no_grad():
                     sigma_nn = net(eps_t, edot_t, Ts_t).cpu().numpy()
-                    sigma_jc = jc(eps_t, edot_t, Ts_t).cpu().numpy()
+                    sigma_model = jc(eps_t, edot_t, Ts_t).cpu().numpy()
                 sigma_nn = elastic_cap_array(sigma_nn, test.strain, E_mpa)
-                sigma_jc = elastic_cap_array(sigma_jc, test.strain, E_mpa)
+                sigma_model = elastic_cap_array(sigma_model, test.strain, E_mpa)
 
                 ckpt = torch.load(
                     ckpt_path, map_location=device, weights_only=False,
@@ -475,9 +481,10 @@ class ModelBrowserPage(BaseWizardPage):
                     strain=test.strain,
                     sigma_obs=test.stress,
                     sigma_nn=sigma_nn,
-                    sigma_jc=sigma_jc,
+                    sigma_model=sigma_model,
                     in_window=test.w_point if hasattr(test, "w_point") else None,
                     title=f"{short_label} — {test.test_id}",
+                    analytic_label=self.state.model.display_name,
                 )
                 rendered += 1
             except Exception as e:

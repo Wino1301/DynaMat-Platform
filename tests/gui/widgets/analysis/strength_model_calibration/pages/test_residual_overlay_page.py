@@ -527,7 +527,7 @@ class TestRenderOverlay:
                     "strain": [0.0, 0.1, 0.2],
                     "sigma_obs": [10.0, 20.0, 30.0],
                     "sigma_nn": [10.1, 20.1, 30.1],
-                    "sigma_jc": [10.2, 20.2, 30.2],
+                    "sigma_model": [10.2, 20.2, 30.2],
                     "in_window": [True, True, False],
                 },
             },
@@ -546,7 +546,7 @@ class TestRenderOverlay:
         assert isinstance(kw["strain"], np.ndarray)
         assert isinstance(kw["sigma_obs"], np.ndarray)
         assert isinstance(kw["sigma_nn"], np.ndarray)
-        assert isinstance(kw["sigma_jc"], np.ndarray)
+        assert isinstance(kw["sigma_model"], np.ndarray)
         assert isinstance(kw["in_window"], np.ndarray)
         # Title carries test_id + CCC (rounded to 3 decimals per the
         # documented format).
@@ -561,7 +561,7 @@ class TestRenderOverlay:
                     "strain": [0.0],
                     "sigma_obs": [10.0],
                     "sigma_nn": [10.0],
-                    "sigma_jc": [10.0],
+                    "sigma_model": [10.0],
                     "in_window": None,  # documented null case
                 },
             },
@@ -581,7 +581,7 @@ class TestRenderOverlay:
             "per_test_arrays": {
                 "T1": {
                     "strain": [0.0], "sigma_obs": [10.0],
-                    "sigma_nn": [10.0], "sigma_jc": [10.0],
+                    "sigma_nn": [10.0], "sigma_model": [10.0],
                 },
             },
         }
@@ -602,7 +602,7 @@ class TestRenderOverlay:
             "per_test_arrays": {
                 "T1": {
                     "strain": [], "sigma_obs": [], "sigma_nn": [],
-                    "sigma_jc": [],
+                    "sigma_model": [],
                 },
             },
         }

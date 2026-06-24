@@ -256,6 +256,14 @@ class ConstitutiveModel:
         so the wizard skips the tabulated export for it.  Orthogonal to the
         analytic deck, which the FEA resolver dispatches from the saved
         parameter card.
+    stress_column : str
+        CSV column base name for this model's **analytic** predicted-stress
+        series (``"sigma_jc"`` / ``"sigma_za"``) — the model-keyed sibling of
+        the NN surface's ``"sigma_nn"``.  Matches the ``dyn:SeriesType``
+        individual's ``dyn:hasDefaultColumnName`` (``dyn:JCPredictedStress`` /
+        ``dyn:ZAPredictedStress``), so a surface CSV column resolves to the
+        right legend/unit through the ontology series-metadata path.  Surface
+        writers suffix it per rate/strain (``f"{stress_column}_{rate}"``).
     """
 
     key: str
@@ -274,3 +282,4 @@ class ConstitutiveModel:
     stress_torch: StressFn | None = None
     selector: str | None = None
     tabulated_card: str | None = None
+    stress_column: str = "sigma_jc"

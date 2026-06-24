@@ -163,34 +163,36 @@ class TestPlotResidualOverlayArrays:
         strain = np.linspace(0.0, 0.2, n)
         sigma_obs = strain * 1000.0
         sigma_nn = strain * 980.0
-        sigma_jc = strain * 1020.0
-        return strain, sigma_obs, sigma_nn, sigma_jc
+        sigma_model = strain * 1020.0
+        return strain, sigma_obs, sigma_nn, sigma_model
 
     def test_returns_true_on_success(self):
         plot = _SpyPlot()
         s, so, sn, sj = self._make_arrays()
         assert plot_residual_overlay_arrays(
-            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj,
+            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj,
         ) is True
 
     def test_clears_canvas_first(self):
         plot = _SpyPlot()
         s, so, sn, sj = self._make_arrays()
-        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj)
+        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj)
         # First method call must be clear()
         assert plot.calls[0][0] == "clear"
 
     def test_renders_three_traces_in_order(self):
         plot = _SpyPlot()
         s, so, sn, sj = self._make_arrays()
-        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj)
+        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj)
         labels = [t.label for t in plot.traces]
-        assert labels == ["Observed", "NN", "JC"]
+        # Analytic trace label defaults to "Model" (model-agnostic); callers
+        # pass the model's display name.
+        assert labels == ["Observed", "NN", "Model"]
 
     def test_observed_trace_is_black_solid(self):
         plot = _SpyPlot()
         s, so, sn, sj = self._make_arrays()
-        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj)
+        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj)
         spec = plot.traces[0]
         assert spec.style["color"] == "#000000"
         assert spec.style["linestyle"] == "-"
@@ -198,7 +200,7 @@ class TestPlotResidualOverlayArrays:
     def test_nn_trace_is_blue_solid(self):
         plot = _SpyPlot()
         s, so, sn, sj = self._make_arrays()
-        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj)
+        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj)
         spec = plot.traces[1]
         assert spec.style["color"] == "#1f77b4"
         assert spec.style["linestyle"] == "-"
@@ -206,7 +208,7 @@ class TestPlotResidualOverlayArrays:
     def test_jc_trace_is_red_dashed(self):
         plot = _SpyPlot()
         s, so, sn, sj = self._make_arrays()
-        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj)
+        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj)
         spec = plot.traces[2]
         assert spec.style["color"] == "#d62728"
         assert spec.style["linestyle"] == "--"
@@ -214,14 +216,14 @@ class TestPlotResidualOverlayArrays:
     def test_grid_enabled_and_refresh_called(self):
         plot = _SpyPlot()
         s, so, sn, sj = self._make_arrays()
-        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj)
+        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj)
         assert plot.grid_on is True
         assert plot.refreshed is True
 
     def test_default_xlabel_ylabel(self):
         plot = _SpyPlot()
         s, so, sn, sj = self._make_arrays()
-        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj)
+        plot_residual_overlay_arrays(plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj)
         assert plot.xlabel == "True Strain"
         assert plot.ylabel == "Stress (MPa)"
 
@@ -229,7 +231,7 @@ class TestPlotResidualOverlayArrays:
         plot = _SpyPlot()
         s, so, sn, sj = self._make_arrays()
         plot_residual_overlay_arrays(
-            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj,
+            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj,
             xlabel="ε", ylabel="σ",
         )
         assert plot.xlabel == "ε"
@@ -247,7 +249,7 @@ class TestTitleHandling:
         plot_residual_overlay_arrays(
             plot,
             strain=np.linspace(0, 1, 5),
-            sigma_obs=np.zeros(5), sigma_nn=np.zeros(5), sigma_jc=np.zeros(5),
+            sigma_obs=np.zeros(5), sigma_nn=np.zeros(5), sigma_model=np.zeros(5),
             title=None,
         )
         names = [c[0] for c in plot.calls]
@@ -258,7 +260,7 @@ class TestTitleHandling:
         plot_residual_overlay_arrays(
             plot,
             strain=np.linspace(0, 1, 5),
-            sigma_obs=np.zeros(5), sigma_nn=np.zeros(5), sigma_jc=np.zeros(5),
+            sigma_obs=np.zeros(5), sigma_nn=np.zeros(5), sigma_model=np.zeros(5),
             title="My title",
         )
         assert plot.title == "My title"
@@ -275,7 +277,7 @@ class TestEmptyInput:
         result = plot_residual_overlay_arrays(
             plot,
             strain=np.array([]),
-            sigma_obs=np.array([]), sigma_nn=np.array([]), sigma_jc=np.array([]),
+            sigma_obs=np.array([]), sigma_nn=np.array([]), sigma_model=np.array([]),
         )
         assert result is False
 
@@ -284,7 +286,7 @@ class TestEmptyInput:
         plot_residual_overlay_arrays(
             plot,
             strain=np.array([]),
-            sigma_obs=np.array([]), sigma_nn=np.array([]), sigma_jc=np.array([]),
+            sigma_obs=np.array([]), sigma_nn=np.array([]), sigma_model=np.array([]),
         )
         assert plot.cleared_count == 1
         assert plot.traces == []
@@ -307,7 +309,7 @@ class TestWindowMarkers:
         plot = _SpyPlot()
         s, so, sn, sj = self._arrays()
         plot_residual_overlay_arrays(
-            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj,
+            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj,
             in_window=np.zeros_like(s, dtype=int),
         )
         assert plot.reference_lines == []
@@ -319,7 +321,7 @@ class TestWindowMarkers:
         mask[2] = 1
         mask[7] = 1
         plot_residual_overlay_arrays(
-            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj,
+            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj,
             in_window=mask,
         )
         assert len(plot.reference_lines) == 2
@@ -334,7 +336,7 @@ class TestWindowMarkers:
         s, so, sn, sj = self._arrays()
         mask = np.ones_like(s, dtype=int)
         plot_residual_overlay_arrays(
-            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj,
+            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj,
             in_window=mask, window_color="purple",
         )
         assert plot.reference_lines[0][2]["color"] == "purple"
@@ -345,7 +347,7 @@ class TestWindowMarkers:
         s, so, sn, sj = self._arrays()
         mask = np.ones_like(s, dtype=int)
         result = plot_residual_overlay_arrays(
-            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj,
+            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj,
             in_window=mask,
         )
         assert result is True
@@ -357,7 +359,7 @@ class TestWindowMarkers:
         mask = np.zeros_like(s, dtype=bool)
         mask[3] = True
         plot_residual_overlay_arrays(
-            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_jc=sj,
+            plot, strain=s, sigma_obs=so, sigma_nn=sn, sigma_model=sj,
             in_window=mask,
         )
         assert len(plot.reference_lines) == 2
@@ -374,7 +376,7 @@ class TestPlotTracesFailure:
         s = np.linspace(0, 1, 5)
         result = plot_residual_overlay_arrays(
             plot, strain=s,
-            sigma_obs=np.zeros(5), sigma_nn=np.zeros(5), sigma_jc=np.zeros(5),
+            sigma_obs=np.zeros(5), sigma_nn=np.zeros(5), sigma_model=np.zeros(5),
         )
         assert result is False
 
@@ -383,7 +385,7 @@ class TestPlotTracesFailure:
         s = np.linspace(0, 1, 5)
         plot_residual_overlay_arrays(
             plot, strain=s,
-            sigma_obs=np.zeros(5), sigma_nn=np.zeros(5), sigma_jc=np.zeros(5),
+            sigma_obs=np.zeros(5), sigma_nn=np.zeros(5), sigma_model=np.zeros(5),
         )
         assert plot.cleared_count == 1
 

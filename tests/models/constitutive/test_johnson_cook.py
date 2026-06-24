@@ -191,6 +191,10 @@ class TestJohnsonCookBoundsMetadata:
         assert JOHNSON_COOK.ensemble_card_class == "dyn:EnsembleParameterCard"
         assert JOHNSON_COOK.bounds_link_prop == "dyn:usedJCBounds"
 
+    def test_analytic_stress_column(self):
+        # Matches dyn:JCPredictedStress hasDefaultColumnName.
+        assert JOHNSON_COOK.stress_column == "sigma_jc"
+
 
 # ============================================================================
 # Zerilli-Armstrong descriptors (bounds metadata only until P4 stress)

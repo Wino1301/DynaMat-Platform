@@ -89,12 +89,13 @@ def plot_residual_overlay_arrays(
     strain: np.ndarray,
     sigma_obs: np.ndarray,
     sigma_nn: np.ndarray,
-    sigma_jc: np.ndarray,
+    sigma_model: np.ndarray,
     in_window: np.ndarray | None = None,
     title: str | None = None,
     xlabel: str = "True Strain",
     ylabel: str = "Stress (MPa)",
     window_color: str = "green",
+    analytic_label: str = "Model",
 ) -> bool:
     """Render the residual overlay from in-memory arrays.
 
@@ -116,7 +117,7 @@ def plot_residual_overlay_arrays(
         ``enable_grid`` / ``refresh``.  Loading-window markers are
         rendered via ``add_reference_line`` when available and silently
         skipped otherwise.
-    strain, sigma_obs, sigma_nn, sigma_jc : np.ndarray
+    strain, sigma_obs, sigma_nn, sigma_model : np.ndarray
         Common-length 1-D arrays — strain (independent axis) and the
         three stress traces in MPa.
     in_window : np.ndarray, optional
@@ -162,8 +163,8 @@ def plot_residual_overlay_arrays(
                 style={"color": "#1f77b4", "linestyle": "-", "linewidth": 1.0},
             ),
             TraceSpec(
-                x=strain_arr, y=np.asarray(sigma_jc),
-                label="JC",
+                x=strain_arr, y=np.asarray(sigma_model),
+                label=analytic_label,
                 style={"color": "#d62728", "linestyle": "--", "linewidth": 0.8},
             ),
         ]
@@ -209,6 +210,7 @@ def plot_residual_overlay(
     xlabel: str = "True Strain",
     ylabel: str = "Stress (MPa)",
     window_color: str = "green",
+    analytic_label: str = "Model",
 ) -> bool:
     """Render the three-trace residual overlay from a per-test CSV.
 
@@ -223,8 +225,9 @@ def plot_residual_overlay(
     csv_path : Path
         Per-test residual CSV — typically built by
         :func:`residual_csv_path_for`.  Expected columns:
-        ``strain`` / ``sigma_obs`` / ``sigma_nn`` / ``sigma_jc`` /
-        ``in_window`` (others are ignored; ``in_window`` is optional).
+        ``strain`` / ``sigma_obs`` / ``sigma_nn`` / ``sigma_model``
+        (legacy ``sigma_jc`` accepted) / ``in_window`` (others are
+        ignored; ``in_window`` is optional).
     title, xlabel, ylabel, window_color
         Forwarded to :func:`plot_residual_overlay_arrays`.
 
@@ -245,14 +248,17 @@ def plot_residual_overlay(
         strain: list[float] = []
         sigma_obs: list[float] = []
         sigma_nn: list[float] = []
-        sigma_jc: list[float] = []
+        sigma_model: list[float] = []
         in_window: list[int] = []
         with open(csv_path, "r", newline="") as f:
             for row in csv.DictReader(f):
                 strain.append(float(row["strain"]))
                 sigma_obs.append(float(row["sigma_obs"]))
                 sigma_nn.append(float(row["sigma_nn"]))
-                sigma_jc.append(float(row["sigma_jc"]))
+                # Back-compat: pre-rename residual CSVs carry "sigma_jc".
+                sigma_model.append(
+                    float(row.get("sigma_model", row.get("sigma_jc", "nan")))
+                )
                 try:
                     in_window.append(int(float(row["in_window"])))
                 except (KeyError, ValueError):
@@ -269,10 +275,11 @@ def plot_residual_overlay(
         strain=np.asarray(strain),
         sigma_obs=np.asarray(sigma_obs),
         sigma_nn=np.asarray(sigma_nn),
-        sigma_jc=np.asarray(sigma_jc),
+        sigma_model=np.asarray(sigma_model),
         in_window=np.asarray(in_window) if in_window else None,
         title=title,
         xlabel=xlabel,
         ylabel=ylabel,
         window_color=window_color,
+        analytic_label=analytic_label,
     )

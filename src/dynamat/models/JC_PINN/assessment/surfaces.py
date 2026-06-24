@@ -130,6 +130,12 @@ class SurfaceGenerator:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.device = torch.device(device)
         self.E_mpa = elastic_modulus  # MPa or None
+        # Analytic-surface column base name keyed on the resolved model
+        # (sigma_jc / sigma_za) — the model-aware layer carries it.  The
+        # SeriesType sibling (dyn:JCPredictedStress / dyn:ZAPredictedStress)
+        # maps it back to a legend/unit in the visualisation layer.
+        model = getattr(jc_layer, "model", None)
+        self.stress_col = getattr(model, "stress_column", "sigma_jc")
 
     def generate_all(
         self,
@@ -181,19 +187,19 @@ class SurfaceGenerator:
         Ts_flat = torch.full_like(eps_flat, Tstar_ref)
 
         sigma_nn_all = self.network(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
-        sigma_jc_all = self.jc_layer(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
+        sigma_model_all = self.jc_layer(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
 
         # Apply elastic cap via the shared helper.
         sigma_nn_all = elastic_cap_array(sigma_nn_all, eps_grid, self.E_mpa)
-        sigma_jc_all = elastic_cap_array(sigma_jc_all, eps_grid, self.E_mpa)
+        sigma_model_all = elastic_cap_array(sigma_model_all, eps_grid, self.E_mpa)
 
         path = self.output_dir / "sigma_vs_eps.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
-            header = ["strain"] + [f"sigma_nn_{r:.0f}" for r in rates] + [f"sigma_jc_{r:.0f}" for r in rates]
+            header = ["strain"] + [f"sigma_nn_{r:.0f}" for r in rates] + [f"{self.stress_col}_{r:.0f}" for r in rates]
             writer.writerow(header)
             for i, e in enumerate(eps_np):
-                row = [e] + sigma_nn_all[i].tolist() + sigma_jc_all[i].tolist()
+                row = [e] + sigma_nn_all[i].tolist() + sigma_model_all[i].tolist()
                 writer.writerow(row)
 
     @torch.no_grad()
@@ -221,21 +227,21 @@ class SurfaceGenerator:
         Ts_flat = torch.full_like(edot_flat, Tstar_ref)
 
         sigma_nn_all = self.network(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
-        sigma_jc_all = self.jc_layer(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
+        sigma_model_all = self.jc_layer(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
 
         # Elastic cap via the shared helper.  Broadcast is along
         # the rate axis — the cap is ε-only, identical across the
         # n_edot rows.
         sigma_nn_all = elastic_cap_array(sigma_nn_all, strain_grid, self.E_mpa)
-        sigma_jc_all = elastic_cap_array(sigma_jc_all, strain_grid, self.E_mpa)
+        sigma_model_all = elastic_cap_array(sigma_model_all, strain_grid, self.E_mpa)
 
         path = self.output_dir / "sigma_vs_edot.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
-            header = ["strain_rate"] + [f"sigma_nn_eps{e:.2f}" for e in strains] + [f"sigma_jc_eps{e:.2f}" for e in strains]
+            header = ["strain_rate"] + [f"sigma_nn_eps{e:.2f}" for e in strains] + [f"{self.stress_col}_eps{e:.2f}" for e in strains]
             writer.writerow(header)
             for i, ed in enumerate(edots):
-                row = [ed] + sigma_nn_all[i].tolist() + sigma_jc_all[i].tolist()
+                row = [ed] + sigma_nn_all[i].tolist() + sigma_model_all[i].tolist()
                 writer.writerow(row)
 
     @torch.no_grad()
@@ -265,7 +271,7 @@ class SurfaceGenerator:
         Ts_flat = torch.zeros_like(eps_flat)
 
         sigma_nn_flat = self.network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
-        sigma_jc_flat = self.jc_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
+        sigma_model_flat = self.jc_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
 
         # Elastic cap on both surfaces before the residual (shared
         # helper).  Without this, the residual at low ε would track
@@ -273,18 +279,18 @@ class SurfaceGenerator:
         # capping gives a genuine post-yield NN-vs-JC disagreement
         # signal.
         sigma_nn_flat = elastic_cap_array(sigma_nn_flat, eps_grid.ravel(), self.E_mpa)
-        sigma_jc_flat = elastic_cap_array(sigma_jc_flat, eps_grid.ravel(), self.E_mpa)
+        sigma_model_flat = elastic_cap_array(sigma_model_flat, eps_grid.ravel(), self.E_mpa)
 
         path = self.output_dir / "residual_surface.csv"
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["strain", "strain_rate", "sigma_nn", "sigma_jc", "residual"])
+            writer.writerow(["strain", "strain_rate", "sigma_nn", self.stress_col, "residual"])
             for k in range(len(eps_flat)):
-                s_nn, s_jc = float(sigma_nn_flat[k]), float(sigma_jc_flat[k])
+                s_nn, s_model = float(sigma_nn_flat[k]), float(sigma_model_flat[k])
                 writer.writerow([
                     float(eps_grid.ravel()[k]),
                     float(edot_grid.ravel()[k]),
-                    s_nn, s_jc, s_nn - s_jc,
+                    s_nn, s_model, s_nn - s_model,
                 ])
 
     def generate_sensitivity(

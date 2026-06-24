@@ -317,8 +317,9 @@ class OODSurfacesPage(BaseWizardPage):
         """Render σ vs ε with one curve pair per strain rate.
 
         Mirrors notebook cell ``20``.  Reads ``sigma_vs_eps.csv``,
-        finds the ``sigma_nn_<rate>`` / ``sigma_jc_<rate>`` column
-        pairs, and plots them in a single tab coloured by the plasma
+        finds the ``sigma_nn_<rate>`` / ``<model_column>_<rate>`` column
+        pairs (analytic column keyed per model — ``sigma_jc`` / ``sigma_za``),
+        and plots them in a single tab coloured by the plasma
         colormap.  NN solid + JC dashed share a colour per rate so
         the user can read agreement at a glance.
         """
@@ -343,7 +344,7 @@ class OODSurfacesPage(BaseWizardPage):
         try:
             strain, nn_by_rate, jc_by_rate = self._read_rate_indexed_csv(
                 csv_path, x_col="strain", prefix_nn="sigma_nn_",
-                prefix_jc="sigma_jc_",
+                prefix_jc=f"{self.state.model.stress_column}_",
             )
             if not nn_by_rate:
                 plot.set_title("σ vs ε — no NN columns in CSV")
@@ -390,7 +391,8 @@ class OODSurfacesPage(BaseWizardPage):
 
         Mirrors notebook cell ``22``.  Column prefix differs from
         Tab 1 — here NN columns are named ``sigma_nn_eps<strain>``
-        and JC counterparts ``sigma_jc_eps<strain>``.  Switches the
+        and the analytic counterparts ``<model_column>_eps<strain>``
+        (``sigma_jc`` / ``sigma_za`` per model).  Switches the
         x-axis to log scale via :meth:`Axes.set_xscale` when the
         matplotlib backend is available; falls back to linear
         otherwise.
@@ -416,7 +418,8 @@ class OODSurfacesPage(BaseWizardPage):
         try:
             edot, nn_by_strain, jc_by_strain = self._read_rate_indexed_csv(
                 csv_path, x_col="strain_rate",
-                prefix_nn="sigma_nn_eps", prefix_jc="sigma_jc_eps",
+                prefix_nn="sigma_nn_eps",
+                prefix_jc=f"{self.state.model.stress_column}_eps",
             )
             if not nn_by_strain:
                 plot.set_title("σ vs ε̇ — no NN columns in CSV")
@@ -543,7 +546,9 @@ class OODSurfacesPage(BaseWizardPage):
                 pass
             ax.set_xlabel("Strain Rate (/s)")
             ax.set_ylabel("Strain")
-            ax.set_title("σ_NN − σ_JC Residual")
+            # σ_JC / σ_ZA per the active model's analytic-stress column.
+            _analytic = "σ_" + self.state.model.stress_column.split("_", 1)[-1].upper()
+            ax.set_title(f"σ_NN − {_analytic} Residual")
             try:
                 self._residual_cbar = plot.figure.colorbar(
                     im, ax=ax, label="MPa",

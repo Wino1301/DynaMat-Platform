@@ -328,6 +328,8 @@ ZERILLI_ARMSTRONG_FCC = ConstitutiveModel(
     stress_np=za_stress_fcc_np,
     stress_torch=za_stress_fcc_torch,
     selector="crystal_structure",
+    # Analytic predicted-stress series column (dyn:ZAPredictedStress).
+    stress_column="sigma_za",
 )
 
 #: Zerilli-Armstrong BCC branch — registry descriptor.
@@ -347,4 +349,6 @@ ZERILLI_ARMSTRONG_BCC = ConstitutiveModel(
     stress_np=za_stress_bcc_np,
     stress_torch=za_stress_bcc_torch,
     selector="crystal_structure",
+    # Analytic predicted-stress series column (dyn:ZAPredictedStress).
+    stress_column="sigma_za",
 )

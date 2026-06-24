@@ -87,7 +87,7 @@ def compute_data_loss(
 
 def compute_physics_loss(
     sigma_nn_col: torch.Tensor,
-    sigma_jc_col: torch.Tensor,
+    sigma_model_col: torch.Tensor,
 ) -> torch.Tensor:
     """MSE between NN and JC predictions at collocation points.
 
@@ -95,7 +95,7 @@ def compute_physics_loss(
 
     - **On-trajectory physics** — ``sigma_nn_col`` is detached;
       gradient flows only to JC params δ (NN stays data-driven).
-    - **Off-trajectory physics** — ``sigma_jc_col`` is detached;
+    - **Off-trajectory physics** — ``sigma_model_col`` is detached;
       gradient flows only to NN weights φ (NN learns to match JC
       where data doesn't constrain it).
 
@@ -105,7 +105,7 @@ def compute_physics_loss(
     ----------
     sigma_nn_col : torch.Tensor
         NN stress at collocation points, shape ``(M,)``.
-    sigma_jc_col : torch.Tensor
+    sigma_model_col : torch.Tensor
         JC stress at collocation points, shape ``(M,)``.
 
     Returns
@@ -113,11 +113,11 @@ def compute_physics_loss(
     torch.Tensor
         Scalar mean-squared error.
     """
-    return torch.mean((sigma_nn_col - sigma_jc_col) ** 2)
+    return torch.mean((sigma_nn_col - sigma_model_col) ** 2)
 
 
 def compute_jc_direct_loss(
-    sigma_jc: torch.Tensor,
+    sigma_model: torch.Tensor,
     sigma_obs: torch.Tensor,
 ) -> torch.Tensor:
     """MSE between JC prediction and observed stress at valid-window points.
@@ -129,7 +129,7 @@ def compute_jc_direct_loss(
 
     Parameters
     ----------
-    sigma_jc : torch.Tensor
+    sigma_model : torch.Tensor
         JC predicted stress at valid-window points, shape ``(K,)``.
     sigma_obs : torch.Tensor
         Observed stress at valid-window points, shape ``(K,)``.
@@ -139,7 +139,7 @@ def compute_jc_direct_loss(
     torch.Tensor
         Scalar mean-squared error.
     """
-    return torch.mean((sigma_jc - sigma_obs) ** 2)
+    return torch.mean((sigma_model - sigma_obs) ** 2)
 
 
 def compute_bound_penalty(

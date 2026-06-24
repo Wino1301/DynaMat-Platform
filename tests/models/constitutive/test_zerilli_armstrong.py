@@ -176,6 +176,11 @@ class TestBranchStructure:
             assert m.ensemble_card_class == "dyn:ZAEnsembleParameterCard"
             assert m.bounds_link_prop == "dyn:usedZABounds"
 
+    def test_analytic_stress_column(self):
+        # Both ZA variants emit the sigma_za series (dyn:ZAPredictedStress).
+        assert ZERILLI_ARMSTRONG_FCC.stress_column == "sigma_za"
+        assert ZERILLI_ARMSTRONG_BCC.stress_column == "sigma_za"
+
     def test_requires_t_melt(self):
         # ZA reconstructs absolute T, so a context without T_melt (the
         # DEFAULT_CONTEXT) raises rather than producing a silent NaN.

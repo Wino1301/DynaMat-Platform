@@ -334,8 +334,8 @@ class HessianUncertainty:
 
         # Profile loss at optimum (full data, on original device)
         with torch.no_grad():
-            sigma_jc_star = self.jc_layer(eps, edot, Tstar)
-            L_star = torch.mean((target - sigma_jc_star) ** 2).item()
+            sigma_model_star = self.jc_layer(eps, edot, Tstar)
+            L_star = torch.mean((target - sigma_model_star) ** 2).item()
 
         # Variance estimate: s² = L* / (N - p)
         p = len(self.jc_layer.PARAM_NAMES)  # number of parameters

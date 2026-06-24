@@ -454,15 +454,15 @@ class JCPINNTrainer:
             L_phys = torch.tensor(0.0, device=self.device)
             if lambdas["phys"] > 0:
                 sigma_nn_col = self.network(self._col_eps, self._col_edot, self._col_Tstar)
-                sigma_jc_col = self.jc_layer(self._col_eps, self._col_edot, self._col_Tstar)
+                sigma_model_col = self.jc_layer(self._col_eps, self._col_edot, self._col_Tstar)
                 # Detach NN: only JC receives gradient from L_phys (NN stays data-driven)
-                L_phys = compute_physics_loss(sigma_nn_col.detach(), sigma_jc_col)
+                L_phys = compute_physics_loss(sigma_nn_col.detach(), sigma_model_col)
 
             # --- Direct JC-to-data loss (valid window only) ---
             L_jc_direct = torch.tensor(0.0, device=self.device)
             if lambdas["jc_direct"] > 0:
-                sigma_jc_vw = self.jc_layer(self._vw_strain, self._vw_rate, self._vw_Tstar)
-                L_jc_direct = compute_jc_direct_loss(sigma_jc_vw, self._vw_stress)
+                sigma_model_vw = self.jc_layer(self._vw_strain, self._vw_rate, self._vw_Tstar)
+                L_jc_direct = compute_jc_direct_loss(sigma_model_vw, self._vw_stress)
 
             # --- Off-trajectory NN→JC regularization (Phase 2 ramp onward) ---
             # Grads flow to NN only (JC detached) — NN learns to match JC
@@ -472,10 +472,10 @@ class JCPINNTrainer:
                 sigma_nn_off = self.network(
                     self._off_eps, self._off_edot, self._off_Tstar,
                 )
-                sigma_jc_off = self.jc_layer(
+                sigma_model_off = self.jc_layer(
                     self._off_eps, self._off_edot, self._off_Tstar,
                 )
-                L_phys_off = compute_physics_loss(sigma_nn_off, sigma_jc_off.detach())
+                L_phys_off = compute_physics_loss(sigma_nn_off, sigma_model_off.detach())
 
             # --- Soft-wall bound penalty (Phase 2+) ---
             L_bound = torch.tensor(0.0, device=self.device)

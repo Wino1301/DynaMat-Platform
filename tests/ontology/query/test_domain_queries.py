@@ -385,6 +385,16 @@ class TestGetSeriesTypeMetadata:
         for column_name in windowed:
             assert "_windowed" in column_name
 
+    def test_predicted_stress_siblings_present(self, ontology_manager):
+        # The analytic predicted-stress series are model-keyed siblings:
+        # JC -> sigma_jc, ZA -> sigma_za (dyn:ZAPredictedStress, added so a
+        # ZA run's surface column resolves to the σ_ZA legend).
+        metadata = ontology_manager.domain_queries.get_series_type_metadata()
+        assert "sigma_jc" in metadata
+        assert "sigma_za" in metadata
+        assert metadata["sigma_za"]["legend_template"] == "σ_ZA {test}"
+        assert str(metadata["sigma_za"]["series_type"]).endswith("ZAPredictedStress")
+
 
 class TestGetSeriesMetadataForShpb:
 

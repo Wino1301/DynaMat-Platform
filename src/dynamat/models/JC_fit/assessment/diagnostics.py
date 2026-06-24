@@ -144,7 +144,7 @@ def assess_fit(
 
     per_test: list[dict] = []
     for test in dataset.tests:
-        sigma_jc = jc_stress(
+        sigma_model = jc_stress(
             params_array, test.strain, test.strain_rate, test.T_star, edot_ref
         )
 
@@ -154,7 +154,7 @@ def assess_fit(
             mask = np.ones(len(test.stress), dtype=bool)
 
         obs = test.stress[mask]
-        pred = sigma_jc[mask]
+        pred = sigma_model[mask]
 
         e = pred - obs
         per_test.append({
@@ -230,7 +230,7 @@ def write_assessment_csvs(
     params_array = np.array([params[p] for p in PARAM_NAMES])
     edot_ref = getattr(dataset, "edot_ref", 1.0)
     for test in dataset.tests:
-        sigma_jc = jc_stress(
+        sigma_model = jc_stress(
             params_array, test.strain, test.strain_rate, test.T_star, edot_ref
         )
         mask = test.w_point > 0
@@ -243,13 +243,13 @@ def write_assessment_csvs(
             w = csv.writer(f)
             w.writerow([
                 "time", "strain", "strain_rate", "T_star",
-                "sigma_obs", "sigma_jc", "residual", "in_window",
+                "sigma_obs", "sigma_model", "residual", "in_window",
             ])
             for i in range(len(test.stress)):
                 w.writerow([
                     test.time[i], test.strain[i], test.strain_rate[i],
-                    test.T_star[i], test.stress[i], sigma_jc[i],
-                    sigma_jc[i] - test.stress[i], int(mask[i]),
+                    test.T_star[i], test.stress[i], sigma_model[i],
+                    sigma_model[i] - test.stress[i], int(mask[i]),
                 ])
 
     logger.info(
