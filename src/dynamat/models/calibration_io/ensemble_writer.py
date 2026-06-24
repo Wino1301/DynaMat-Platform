@@ -299,12 +299,17 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         jc_params = data.get("jc_params", {})
         se = data.get("standard_errors", {})
         iqr = data.get("ensemble_iqr", {})
+        flags = data.get("identifiability_flags", {}) or {}
 
         for param_name, (ont_prop, qk, unit) in model.param_map.items():
             if param_name in jc_params:
                 bnode = self._jc_param_qv(
                     g, jc_params[param_name], unit, qk, se.get(param_name),
                 )
+                flag = flags.get(param_name)
+                if flag:
+                    g.add((bnode, DYN.hasIdentifiabilityFlag,
+                           Literal(flag, datatype=XSD.string)))
                 # dyn:hasEnsembleIQR appended on the same BNode (parent
                 # helper writes numericValue / unit / quantityKind /
                 # standardUncertainty; this writer adds the IQR triple

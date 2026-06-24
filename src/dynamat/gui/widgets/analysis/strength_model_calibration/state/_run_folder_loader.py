@@ -327,6 +327,12 @@ def _load_single_seed(
     )
     assessment = _reconstruct_assessment(run_dir)
     uncertainty = _reconstruct_uncertainty(json_data)
+    # Per-parameter identifiability is canonical on the parameter card TTL
+    # (dyn:hasIdentifiabilityFlag on each QV); use it to fill in when the
+    # JSON training card predates the per-param dict.
+    uncertainty = _enrich_identifiability_from_card(
+        uncertainty, card_graph, card_uri, model,
+    )
 
     return state_cls(
         material_uri=material_uri,
@@ -755,6 +761,43 @@ def _read_jc_params_with_iqr(card_graph, card_uri, model):
             except (AttributeError, ValueError):
                 pass
     return params, se, iqr
+
+
+def _read_identifiability_flags(card_graph, card_uri, model):
+    """Read each parameter's ``dyn:hasIdentifiabilityFlag`` off its QV BNode.
+
+    Iterates the resolved model's ``param_map`` (JC A/B/n/C/m; ZA C1…), finds
+    each parameter's QuantityValue BNode on the card, and returns
+    ``{param_name: flag}`` for the parameters that carry the per-param flag.
+    Empty for cards written before the per-param flag landed.
+    """
+    flags = {}
+    for param_name, (prop_local, _qk, _unit) in model.param_map.items():
+        qv = card_graph.value(card_uri, URIRef(f"{_DYN}{prop_local}"))
+        if qv is None:
+            continue
+        flag = card_graph.value(qv, URIRef(f"{_DYN}hasIdentifiabilityFlag"))
+        if flag is not None:
+            flags[param_name] = str(flag)
+    return flags
+
+
+def _enrich_identifiability_from_card(uncertainty, card_graph, card_uri, model):
+    """Fill ``uncertainty['identifiability_flags']`` from the card TTL.
+
+    The parameter card carries the canonical per-parameter flags; this
+    back-fills them onto the reconstructed uncertainty when the JSON training
+    card predates the per-param dict (or omitted it).  JSON-sourced flags win
+    when already present.  Returns the (possibly newly created) uncertainty.
+    """
+    flags = _read_identifiability_flags(card_graph, card_uri, model)
+    if not flags:
+        return uncertainty
+    if uncertainty is None:
+        uncertainty = {}
+    if not uncertainty.get("identifiability_flags"):
+        uncertainty["identifiability_flags"] = flags
+    return uncertainty
 
 
 def _read_dqv_metrics(g, card_uri):

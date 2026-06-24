@@ -37,7 +37,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from rdflib import OWL, RDF, RDFS, XSD, Graph, Literal, URIRef
+from rdflib import OWL, RDF, RDFS, XSD, Graph, Literal, Namespace, URIRef
 
 from dynamat.models.calibration_io.ttl_writer import (
     JC_PARAM_MAP,
@@ -618,6 +618,30 @@ class TestWriteParameterCard:
         card_uri = DYN["TestCard_4"]
         flag = list(g.objects(card_uri, DYN.hasIdentifiabilityFlag_M))[0]
         assert str(flag) == "High"
+
+    def test_per_param_identifiability_flag_on_qv(self, writer, tmp_path):
+        # Each fitted parameter's QV BNode carries dyn:hasIdentifiabilityFlag.
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "TestCard_ident",
+            "material_uri": "dyn:A356",
+            "jc_params": {"A": 350.0, "C": 0.02},
+            "identifiability_flags": {"A": "identified", "C": "unidentifiable"},
+        }
+        writer.write_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        QUDT = Namespace("http://qudt.org/schema/qudt/")
+        card_uri = DYN["TestCard_ident"]
+        # A -> hasJCYieldStrength QV; C -> hasStrainRateCoefficient QV.
+        a_qv = list(g.objects(card_uri, DYN.hasJCYieldStrength))[0]
+        c_qv = list(g.objects(card_uri, DYN.hasStrainRateCoefficient))[0]
+        assert str(list(g.objects(a_qv, DYN.hasIdentifiabilityFlag))[0]) == "identified"
+        assert str(list(g.objects(c_qv, DYN.hasIdentifiabilityFlag))[0]) == "unidentifiable"
+        # The QV still carries its numeric value (flag is additive).
+        assert list(g.objects(a_qv, QUDT.numericValue))
 
 
 class TestWriteZAParameterCard:

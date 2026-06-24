@@ -756,6 +756,7 @@ class EnsembleRunner:
             # assessor's median summary into the same metric URIs the
             # single-seed wizard path emits via _derive_dqv_metrics.
             "dqv_metrics": _seed_dqv_metrics(assessment.get("summary") or {}),
+            "identifiability_flags": uncertainty.get("identifiability_flags", {}),
             "identifiability_flag_m": uncertainty.get("identifiability_flag_m", "unknown"),
         }
         self._attach_entity_metadata(seed_card_payload, timestamp)
@@ -1116,6 +1117,7 @@ class EnsembleRunner:
                 {"metric_uri": "dyn:SurfaceUncertaintyMetric", "value": result.surface_uncertainty},
                 {"metric_uri": "dyn:AdequacyConcordanceMetric", "value": result.adequacy_concordance},
             ],
+            "identifiability_flags": median_sr.uncertainty.get("identifiability_flags", {}),
             "identifiability_flag_m": median_sr.uncertainty.get("identifiability_flag_m", "unknown"),
             "applicability": self._build_applicability(),
         }

@@ -718,6 +718,7 @@ def _build_card_data(
         "edot_ref": getattr(state.dataset, "edot_ref", 1.0),
         "applicability": _build_applicability(state.dataset),
         "dqv_metrics": dqv_metrics,
+        "identifiability_flags": unc.get("identifiability_flags", {}),
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
         "mat224_tables": _build_mat224_tables(state, card_id),
     }

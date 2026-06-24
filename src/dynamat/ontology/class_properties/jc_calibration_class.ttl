@@ -164,7 +164,15 @@ dyn:hasIdentifiabilityFlag_M rdf:type owl:DatatypeProperty ;
     gui:hasDisplayOrder 3 ;
     gui:hasValidValues "identified,prior_dominated,unidentifiable" ;
     gui:isReadOnly true ;
-    rdfs:comment "Identifiability flag for thermal softening exponent m. Values: 'identified' (max off-diagonal correlation with m below 0.95), 'prior_dominated' (sigmoid saturated near a bound), 'unidentifiable' (Hessian correlation >= 0.95 with another parameter). Derived from Gauss-Newton covariance analysis; does NOT reflect physical data coverage (e.g., narrow T* range)."@en .
+    rdfs:comment "Identifiability flag for thermal softening exponent m. Values: 'identified' (max off-diagonal correlation with m below 0.95), 'prior_dominated' (sigmoid saturated near a bound), 'unidentifiable' (Hessian correlation >= 0.95 with another parameter). Derived from Gauss-Newton covariance analysis; does NOT reflect physical data coverage (e.g., narrow T* range). Card-level, JC m-only — superseded by the per-parameter dyn:hasIdentifiabilityFlag carried on each parameter's QuantityValue (retained for back-compatibility)."@en .
+
+dyn:hasIdentifiabilityFlag rdf:type owl:DatatypeProperty ;
+    rdfs:domain qudt:QuantityValue ;
+    rdfs:range xsd:string ;
+    rdfs:label "Identifiability Flag"@en ;
+    gui:isReadOnly true ;
+    gui:hasValidValues "identified,prior_dominated,poorly_identified,unidentifiable" ;
+    rdfs:comment "Per-parameter identifiability flag carried on a fitted parameter's QuantityValue (any model: JC A/B/n/C/m, ZA C1...). Values: 'identified', 'prior_dominated' (sigmoid pinned to a bound), 'poorly_identified' (large relative SE, SimplifiedFit), 'unidentifiable' (Hessian correlation with another parameter >= 0.95). Generalises dyn:hasIdentifiabilityFlag_M to every parameter; for ZA it surfaces the C3/C4 collinearity, not just m. Derived from Gauss-Newton (PINN) or Jacobian (SimplifiedFit) covariance — not physical data coverage."@en .
 
 dyn:hasApplicabilityCondition rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:JCParameterCard ;

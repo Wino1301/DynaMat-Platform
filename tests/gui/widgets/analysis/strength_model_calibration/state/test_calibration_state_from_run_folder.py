@@ -859,3 +859,43 @@ class TestRunFolderModelAwareness:
         g.serialize(destination=str(path), format="turtle")
         _, is_ensemble = _locate_activity_ttl(tmp_path)
         assert is_ensemble is True
+
+    def test_read_identifiability_flags_off_qv_bnodes(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _read_identifiability_flags,
+        )
+        from dynamat.models.constitutive import get_model
+
+        g = Graph()
+        card = URIRef(f"{DYN_NS}Card_ident")
+        # A's QV carries the per-param flag; C's does not.
+        a_qv = BNode()
+        g.add((card, URIRef(f"{DYN_NS}hasJCYieldStrength"), a_qv))
+        g.add((a_qv, URIRef(f"{DYN_NS}hasIdentifiabilityFlag"), Literal("unidentifiable")))
+        c_qv = BNode()
+        g.add((card, URIRef(f"{DYN_NS}hasStrainRateCoefficient"), c_qv))
+        flags = _read_identifiability_flags(g, card, get_model("johnson_cook"))
+        assert flags == {"A": "unidentifiable"}
+
+    def test_enrich_identifiability_backfills_when_json_absent(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _enrich_identifiability_from_card,
+        )
+        from dynamat.models.constitutive import get_model
+
+        g = Graph()
+        card = URIRef(f"{DYN_NS}Card_ident2")
+        a_qv = BNode()
+        g.add((card, URIRef(f"{DYN_NS}hasJCYieldStrength"), a_qv))
+        g.add((a_qv, URIRef(f"{DYN_NS}hasIdentifiabilityFlag"), Literal("identified")))
+        # JSON had no uncertainty → TTL flags create the dict.
+        unc = _enrich_identifiability_from_card(
+            None, g, card, get_model("johnson_cook"),
+        )
+        assert unc["identifiability_flags"] == {"A": "identified"}
+        # JSON-sourced flags win when already present.
+        unc2 = _enrich_identifiability_from_card(
+            {"identifiability_flags": {"A": "poorly_identified"}},
+            g, card, get_model("johnson_cook"),
+        )
+        assert unc2["identifiability_flags"] == {"A": "poorly_identified"}

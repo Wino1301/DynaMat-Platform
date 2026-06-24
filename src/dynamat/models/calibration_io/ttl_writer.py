@@ -443,14 +443,20 @@ class CalibrationTTLWriter:
             g.add((card_uri, PROV.wasDerivedFrom, self._uri(parent_card_uri)))
 
         # Fitted parameters as QuantityValue BNodes with uncertainty, keyed
-        # by the resolved model's writer-side param_map.
+        # by the resolved model's writer-side param_map.  Each QV also carries
+        # its per-parameter identifiability flag (dyn:hasIdentifiabilityFlag).
         jc_params = data.get("jc_params", {})
         se = data.get("standard_errors", {})
+        flags = data.get("identifiability_flags", {}) or {}
         for param_name, (ont_prop, qk, unit) in model.param_map.items():
             if param_name in jc_params:
                 bnode = self._jc_param_qv(
                     g, jc_params[param_name], unit, qk, se.get(param_name),
                 )
+                flag = flags.get(param_name)
+                if flag:
+                    g.add((bnode, DYN.hasIdentifiabilityFlag,
+                           Literal(flag, datatype=XSD.string)))
                 g.add((card_uri, DYN[ont_prop], bnode))
 
         # Reference strain rate — the convention C is expressed against
