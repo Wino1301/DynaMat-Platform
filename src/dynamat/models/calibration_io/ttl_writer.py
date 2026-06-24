@@ -1,14 +1,18 @@
-"""CalibrationTTLWriter: serialises JCCalibrationActivity + JCParameterCard.
+"""CalibrationTTLWriter: serialises the calibration activity + parameter card.
 
 Role
 ----
-Writes two TTL artifacts per single-seed JC-PINN calibration run:
+Writes two TTL artifacts per single-seed calibration run.  The RDF
+classes follow the resolved :class:`ConstitutiveModel` (Johnson-Cook by
+default, or Zerilli-Armstrong when ``data["model"]`` carries a ZA
+descriptor):
 
-- :class:`dyn:JCCalibrationActivity` — the PROV-O activity recording
-  the run (method, seed, timestamps, used tests, generated card,
-  bounds, calibration config + hyperparameter config blank nodes,
-  associated analysis files).
-- :class:`dyn:JCParameterCard` — the fitted-parameters output
+- :class:`dyn:JCCalibrationActivity` / :class:`dyn:ZACalibrationActivity`
+  — the PROV-O activity recording the run (method, seed, timestamps, used
+  tests, generated card, model-typed bounds link, calibration config +
+  hyperparameter config blank nodes, associated analysis files).
+- :class:`dyn:JCParameterCard` / :class:`dyn:ZAParameterCard` — the
+  fitted-parameters output
   (5 JC parameter QV BNodes with standard uncertainty,
   ``dyn:forMaterial`` link, ``dyn:isActive`` flag,
   ``prov:wasGeneratedBy`` back-link to the activity, applicability
@@ -235,7 +239,11 @@ class CalibrationTTLWriter:
         data: dict[str, Any],
         path: Path,
     ) -> Path:
-        """Write a :class:`dyn:JCCalibrationActivity` TTL file.
+        """Write a calibration-activity TTL file.
+
+        The activity RDF class follows the resolved model:
+        ``dyn:JCCalibrationActivity`` (default) or
+        ``dyn:ZACalibrationActivity``.
 
         Parameters
         ----------
@@ -245,10 +253,14 @@ class CalibrationTTLWriter:
             - ``activity_id`` : str — local name (e.g. ``"JCCalib_A356_seed42"``).
             - ``method`` : str — typically ``"PINN"``.
             - ``seed`` : int.
+            - ``model`` : ConstitutiveModel, optional — the resolved model
+              (defaults to Johnson-Cook).  Drives the activity RDF class and
+              the model-typed bounds link (``dyn:usedJCBounds`` /
+              ``dyn:usedZABounds``).
             - ``material_uri`` : str — full or prefixed URI.
             - ``test_uris`` : list[str] — tests used by this activity.
             - ``card_uri`` : str — generated parameter card URI.
-            - ``bounds_uri`` : str — JC bounds individual URI.
+            - ``bounds_uri`` : str — bounds individual URI.
             - ``config`` : dict — calibration config (thresholds + weighting).
             - ``training_config`` : TrainingConfig — full hyperparameter
               dataclass (serialised via the ontology-driven schema
@@ -268,10 +280,15 @@ class CalibrationTTLWriter:
         g = Graph()
         ns.setup_graph_namespaces(g)
 
+        # Resolved constitutive model drives the activity RDF class
+        # (dyn:JCCalibrationActivity / dyn:ZACalibrationActivity) and the
+        # model-typed bounds link, mirroring write_parameter_card.
+        model: ConstitutiveModel = data.get("model") or JOHNSON_COOK
+
         activity_uri = DYN[data["activity_id"]]
 
-        # Type
-        g.add((activity_uri, RDF.type, DYN.JCCalibrationActivity))
+        # Type — dyn:JCCalibrationActivity / dyn:ZACalibrationActivity.
+        g.add((activity_uri, RDF.type, self._uri(model.activity_class)))
         g.add((activity_uri, RDF.type, OWL.NamedIndividual))
 
         # Core properties — dyn:hasMethod takes a dyn:CalibrationMethod
@@ -317,9 +334,10 @@ class CalibrationTTLWriter:
         if parent_activity_uri:
             g.add((activity_uri, PROV.wasInformedBy, self._uri(parent_activity_uri)))
 
-        # Bounds
+        # Bounds — model-typed link (dyn:usedJCBounds / dyn:usedZABounds).
         if "bounds_uri" in data:
-            g.add((activity_uri, DYN.usedJCBounds, self._uri(data["bounds_uri"])))
+            g.add((activity_uri, self._uri(model.bounds_link_prop),
+                   self._uri(data["bounds_uri"])))
 
         # CalibrationConfig as BNode
         cfg = data.get("config", {})

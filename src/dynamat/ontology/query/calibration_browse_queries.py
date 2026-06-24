@@ -25,10 +25,13 @@ writer does at export time.  Duplicated locally (5 lines) to keep
 
 Ontology Terms
 --------------
-- ``dyn:JCParameterCard`` / ``dyn:EnsembleParameterCard`` —
-  parameter-card root types (``rdf:type`` filter).
-- ``dyn:JCCalibrationActivity`` /
-  ``dyn:EnsembleCalibrationActivity`` — activity root types.
+- ``dyn:JCParameterCard`` / ``dyn:ZAParameterCard`` and the ensemble
+  siblings ``dyn:EnsembleParameterCard`` / ``dyn:ZAEnsembleParameterCard``
+  — parameter-card root types (``rdf:type`` filter).
+- ``dyn:JCCalibrationActivity`` / ``dyn:ZACalibrationActivity`` and the
+  ensemble siblings ``dyn:EnsembleCalibrationActivity`` /
+  ``dyn:ZAEnsembleCalibrationActivity`` — activity root types (the family
+  variant is resolved per run from its card).
 - ``dyn:forMaterial`` — material filter on the card.
 - ``dyn:hasMethod`` — calibration method on the activity.
 - ``dyn:hasEnsembleSize`` — seed count on ensemble cards.
@@ -38,7 +41,7 @@ Ontology Terms
 - the resolved model's parameter predicates — JC
   (``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` / …) or ZA
   (``dyn:hasZAYieldStrength`` / ``dyn:hasZA_C2`` / …) QV BNodes.  The model
-  is resolved per card by :func:`_resolve_card_model` (ZA detected by
+  is resolved per card by :func:`resolve_card_model` (ZA detected by
   ``dyn:hasZAYieldStrength``; FCC vs BCC by ``dyn:hasZA_C6``).
 - ``qudt:numericValue`` — scalar extraction from each parameter QV BNode.
 - ``prov:startedAtTime`` — drives the Timestamp column.
@@ -96,7 +99,7 @@ PROV = Namespace("http://www.w3.org/ns/prov#")
 DQV = Namespace("http://www.w3.org/ns/dqv#")
 
 
-def _resolve_card_model(card_graph: Graph, card_uri: URIRef) -> ConstitutiveModel:
+def resolve_card_model(card_graph: Graph, card_uri: URIRef) -> ConstitutiveModel:
     """Resolve the constitutive model a parameter card was written with.
 
     Detects by **predicate presence** (not the card RDF class, so it also
@@ -104,6 +107,12 @@ def _resolve_card_model(card_graph: Graph, card_uri: URIRef) -> ConstitutiveMode
     carries ``dyn:hasZAYieldStrength``; the FCC/BCC variant is then
     distinguished by the BCC-only ``dyn:hasZA_C6`` (FCC omits C6).  Falls
     back to Johnson-Cook.
+
+    Shared with the wizard-reload parser
+    (:mod:`...strength_model_calibration.state._run_folder_loader`), which
+    only needs the resolved model's ``family`` to re-load the dataset under
+    the right model; this is the single predicate-detection rule for both
+    the cohort listing and single-run reconstruction.
     """
     is_za = _first_object(card_graph, card_uri, DYN.hasZAYieldStrength) is not None
     if not is_za:
@@ -284,10 +293,13 @@ def _parse_run(
         logger.warning("Could not parse calibration TTL in %s: %s", run_dir, exc)
         return None
 
-    # Single-seed cards are JC *or* ZA parameter cards; ensemble cards are
-    # the model-agnostic EnsembleParameterCard.
+    # Single-seed and ensemble cards are each JC *or* ZA (sibling classes);
+    # the predicate-based model resolution below works on either.
     if is_ensemble:
-        card_uri = _first_subject_of_type(card_graph, DYN.EnsembleParameterCard)
+        card_uri = (
+            _first_subject_of_type(card_graph, DYN.EnsembleParameterCard)
+            or _first_subject_of_type(card_graph, DYN.ZAEnsembleParameterCard)
+        )
     else:
         card_uri = (
             _first_subject_of_type(card_graph, DYN.JCParameterCard)
@@ -300,11 +312,18 @@ def _parse_run(
     if for_material is not None and str(for_material) != material_uri:
         return None
 
-    activity_type = (
-        DYN.EnsembleCalibrationActivity if is_ensemble
-        else DYN.JCCalibrationActivity
+    # Resolve the model from the card (predicate-based) so the activity-type
+    # lookup picks the matching family — JC and ZA write sibling activity
+    # classes (dyn:JCCalibrationActivity / dyn:ZACalibrationActivity, and the
+    # ensemble parallels).
+    card_model = resolve_card_model(card_graph, card_uri)
+    activity_class = (
+        card_model.ensemble_activity_class if is_ensemble
+        else card_model.activity_class
     )
-    activity_uri = _first_subject_of_type(activity_graph, activity_type)
+    activity_uri = _first_subject_of_type(
+        activity_graph, _dyn_uri(activity_class),
+    )
 
     method_uri = (
         _first_object(activity_graph, activity_uri, DYN.hasMethod)
@@ -338,7 +357,7 @@ def _parse_run(
     # Read the fitted parameters via the resolved model's writer-side map
     # (JC: A/B/n/C/m; ZA: C1…/m or C1…/n).  The field keeps its jc_params
     # name for back-compat; model_key tells consumers which set it holds.
-    card_model = _resolve_card_model(card_graph, card_uri)
+    # ``card_model`` resolved above (drives the activity-type lookup too).
     jc_params: dict[str, float] = {}
     for param, (local, _qk, _unit) in card_model.param_map.items():
         qv = _first_object(card_graph, card_uri, DYN[local])
@@ -522,6 +541,16 @@ def _ensemble_median_seed_log(
     median_seed_dir = seed_run_dirs[len(seed_run_dirs) // 2]
     candidate = median_seed_dir / "logs" / "epoch_metrics.csv"
     return candidate if candidate.is_file() else None
+
+
+def _dyn_uri(prefixed: str) -> URIRef:
+    """Resolve a ``dyn:LocalName`` prefixed string to a full URIRef.
+
+    The registry stores activity/card classes as prefixed ``dyn:`` strings
+    (e.g. ``"dyn:ZACalibrationActivity"``); the browse parser works in full
+    URIRefs against the local :data:`DYN` namespace.
+    """
+    return DYN[prefixed.split(":", 1)[1]]
 
 
 def _first_subject_of_type(graph: Graph, type_uri: URIRef) -> URIRef | None:

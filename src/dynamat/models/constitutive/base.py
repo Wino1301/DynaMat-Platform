@@ -216,6 +216,27 @@ class ConstitutiveModel:
         Prefixed ``dyn:`` RDF class of the **parameter** card this model's
         results serialise to (``"dyn:JCParameterCard"`` /
         ``"dyn:ZAParameterCard"``) — distinct from :attr:`bounds_class`.
+    activity_class : str
+        Prefixed ``dyn:`` RDF class of the single-seed **calibration
+        activity** this model's runs record under
+        (``"dyn:JCCalibrationActivity"`` / ``"dyn:ZACalibrationActivity"``).
+        Both are siblings under ``dyn:CalibrationActivity``, which carries
+        the shared activity properties.  The writer types the activity from
+        this; the readers detect it back.
+    bounds_link_prop : str
+        Prefixed ``dyn:`` object property linking an activity to the bounds
+        card it used (``"dyn:usedJCBounds"`` / ``"dyn:usedZABounds"``).  The
+        link is model-typed because each family's bounds card is a distinct
+        class (``dyn:JCParameterBounds`` / ``dyn:ZAParameterBounds``).
+    ensemble_activity_class : str
+        Prefixed ``dyn:`` RDF class of the **ensemble** calibration activity
+        (``"dyn:EnsembleCalibrationActivity"`` /
+        ``"dyn:ZAEnsembleCalibrationActivity"``) — the N-seed aggregate,
+        sibling-parallel to :attr:`activity_class`.
+    ensemble_card_class : str
+        Prefixed ``dyn:`` RDF class of the **ensemble** consensus parameter
+        card (``"dyn:EnsembleParameterCard"`` /
+        ``"dyn:ZAEnsembleParameterCard"``).
     stress_np : StressFn or None
         Pure-numpy flow-stress backend.  ``None`` when the backend has
         not landed yet (ZA before P4).
@@ -236,6 +257,10 @@ class ConstitutiveModel:
     bounds_class: str
     param_map: dict[str, tuple[str, str, str]]
     card_class: str
+    activity_class: str
+    bounds_link_prop: str
+    ensemble_activity_class: str
+    ensemble_card_class: str
     stress_np: StressFn | None = None
     stress_torch: StressFn | None = None
     selector: str | None = None

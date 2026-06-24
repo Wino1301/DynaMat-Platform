@@ -2,6 +2,8 @@
 @prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix qudt: <http://qudt.org/schema/qudt/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
 # =============================================================================
 # ZA CALIBRATION SHACL SHAPES
@@ -121,4 +123,112 @@ dyn:ZAParameterBoundsShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:name "Reference Strain Rate" ;
         sh:description "ZA reference strain rate (edot0); optional, defaults to 1.0 /s." ;
+    ] .
+
+
+# =============================================================================
+# ZACalibrationActivityShape — single-seed ZA calibration activity.
+# Mirrors jc_calibration_shapes.ttl::JCCalibrationActivityShape; the shared
+# activity properties are identical (the bounds link dyn:usedZABounds is
+# optional, exactly as dyn:usedJCBounds is unconstrained on the JC shape).
+# =============================================================================
+
+dyn:ZACalibrationActivityShape a sh:NodeShape ;
+    sh:targetClass dyn:ZACalibrationActivity ;
+    rdfs:comment "Validates single-seed ZA calibration activities (parallels JCCalibrationActivityShape)." ;
+
+    sh:property [
+        sh:path prov:used ;
+        sh:minCount 1 ;
+        sh:name "Used Tests" ;
+        sh:description "At least one test URI used as training data" ;
+    ] ;
+
+    sh:property [
+        sh:path prov:generated ;
+        sh:minCount 1 ;
+        sh:name "Generated Cards" ;
+        sh:description "At least one ZAParameterCard produced" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCalibrationConfig ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Calibration Config" ;
+        sh:description "Threshold and weighting configuration" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasMethod ;
+        sh:class dyn:CalibrationMethod ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Method" ;
+        sh:description "Calibration method individual (e.g., dyn:JCPINN, dyn:SimplifiedFit)" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasHyperparameterConfig ;
+        sh:class dyn:HyperparameterConfig ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Hyperparameter Config" ;
+        sh:description "Method-specific training/optimization configuration" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasAnalysisFile ;
+        sh:minCount 1 ;
+        sh:name "Analysis Files" ;
+        sh:description "At least one analysis output file" ;
+    ] ;
+
+    sh:property [
+        sh:path prov:startedAtTime ;
+        sh:datatype xsd:dateTime ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Started At" ;
+        sh:description "Timestamp when calibration started" ;
+    ] ;
+
+    sh:property [
+        sh:path prov:endedAtTime ;
+        sh:datatype xsd:dateTime ;
+        sh:maxCount 1 ;
+        sh:name "Ended At" ;
+        sh:description "Timestamp when calibration completed" ;
+    ] .
+
+
+# =============================================================================
+# ZAEnsembleParameterCardShape — consensus ZA card from an N-seed ensemble.
+# Structural validation only (member linkage + seed count), parallel to the
+# bounds-only validation ZA cards otherwise receive: there is no
+# ZAParameterCardShape, so per-parameter QV constraints are intentionally not
+# enforced here (kept consistent with single-seed ZA cards).  hadMember is
+# typed to dyn:ZAParameterCard so a ZA ensemble can't aggregate JC seed cards.
+# =============================================================================
+
+dyn:ZAEnsembleParameterCardShape a sh:NodeShape ;
+    sh:targetClass dyn:ZAEnsembleParameterCard ;
+    rdfs:comment "Validates ZA ensemble consensus parameter cards (structural: members + seed count)." ;
+
+    sh:property [
+        sh:path prov:hadMember ;
+        sh:class dyn:ZAParameterCard ;
+        sh:minCount 2 ;
+        sh:name "Ensemble Members" ;
+        sh:description "At least 2 individual ZA seed parameter cards" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasEnsembleSize ;
+        sh:datatype xsd:integer ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:minInclusive 2 ;
+        sh:name "Ensemble Size" ;
+        sh:description "Number of seeds in ensemble (minimum 2)" ;
     ] .

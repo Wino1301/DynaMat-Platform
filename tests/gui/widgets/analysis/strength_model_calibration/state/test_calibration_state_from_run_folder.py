@@ -800,3 +800,62 @@ class TestSimplifiedFitReconstruction:
             simplified_run_folder, fake_ontology_manager,
         )
         assert state.training_result is not None
+
+
+# ===========================================================================
+# Model-awareness of the run-folder parser (P6b-reload): a ZA run's
+# parameter card + activity classes are recognised so the loader opens it
+# under the right family.
+# ===========================================================================
+
+class TestRunFolderModelAwareness:
+
+    def test_resolve_run_model_detects_za(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _resolve_run_model,
+        )
+        g = Graph()
+        card = URIRef(f"{DYN_NS}ZACard_1")
+        g.add((card, RDF.type, URIRef(f"{DYN_NS}ZAParameterCard")))
+        bn = BNode()
+        g.add((card, URIRef(f"{DYN_NS}hasZAYieldStrength"), bn))
+        g.add((bn, URIRef(f"{QUDT}numericValue"), Literal(120.0, datatype=XSD.double)))
+        model = _resolve_run_model(g, card)
+        assert model.family == "zerilli_armstrong"
+        assert model.activity_class == "dyn:ZACalibrationActivity"
+
+    def test_find_parameter_card_subject_za_single_seed(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _find_parameter_card_subject,
+        )
+        g = Graph()
+        card = URIRef(f"{DYN_NS}ZACard_2")
+        g.add((card, RDF.type, URIRef(f"{DYN_NS}ZAParameterCard")))
+        found = _find_parameter_card_subject(
+            g, ttl_path=Path("x.ttl"), is_ensemble=False,
+        )
+        assert found == card
+
+    def test_find_parameter_card_subject_za_ensemble(self):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _find_parameter_card_subject,
+        )
+        g = Graph()
+        card = URIRef(f"{DYN_NS}ZAEnsCard_1")
+        g.add((card, RDF.type, URIRef(f"{DYN_NS}ZAEnsembleParameterCard")))
+        found = _find_parameter_card_subject(
+            g, ttl_path=Path("x.ttl"), is_ensemble=True,
+        )
+        assert found == card
+
+    def test_locate_activity_ttl_detects_za_ensemble(self, tmp_path):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _locate_activity_ttl,
+        )
+        g = Graph()
+        act = URIRef(f"{DYN_NS}ZAEnsAct_1")
+        g.add((act, RDF.type, URIRef(f"{DYN_NS}ZAEnsembleCalibrationActivity")))
+        path = tmp_path / "run_calibration_activity.ttl"
+        g.serialize(destination=str(path), format="turtle")
+        _, is_ensemble = _locate_activity_ttl(tmp_path)
+        assert is_ensemble is True

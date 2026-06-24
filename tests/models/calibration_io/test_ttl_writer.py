@@ -927,6 +927,50 @@ class TestWriteActivity:
         assert str(bounds).endswith("Bounds_A356_L2")
 
 
+class TestWriteActivityModelDriven:
+    """The activity RDF class + bounds link follow the resolved model."""
+
+    def test_za_activity_typed_and_bounds_link(self, writer, tmp_path):
+        from dynamat.models.constitutive import get_model
+
+        out = tmp_path / "activity.ttl"
+        data = {
+            "activity_id": "ZAActivity_1",
+            "method": "JCPINN",
+            "model": get_model("zerilli_armstrong_fcc"),
+            "bounds_uri": "dyn:FCCMetalZABounds",
+        }
+        writer.write_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["ZAActivity_1"]
+        # ZA sibling activity class, not the JC one.
+        assert (act, RDF.type, DYN.ZACalibrationActivity) in g
+        assert (act, RDF.type, DYN.JCCalibrationActivity) not in g
+        # Bounds link is the ZA-typed property.
+        assert list(g.objects(act, DYN.usedZABounds))
+        assert not list(g.objects(act, DYN.usedJCBounds))
+
+    def test_default_model_is_johnson_cook(self, writer, tmp_path):
+        # No model key → JC activity class + usedJCBounds (back-compat).
+        out = tmp_path / "activity.ttl"
+        data = {
+            "activity_id": "JCActivity_default",
+            "method": "JCPINN",
+            "bounds_uri": "dyn:MetalJCBounds",
+        }
+        writer.write_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["JCActivity_default"]
+        assert (act, RDF.type, DYN.JCCalibrationActivity) in g
+        assert list(g.objects(act, DYN.usedJCBounds))
+
+
 class TestWriteActivityParentLink:
 
     def test_parent_activity_uri_emits_was_informed_by(self, writer, tmp_path):

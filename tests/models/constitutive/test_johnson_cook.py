@@ -151,6 +151,10 @@ class TestRegistry:
             bounds_class="dyn:JCParameterBounds",
             param_map=JOHNSON_COOK.param_map,
             card_class="dyn:JCParameterCard",
+            activity_class="dyn:JCCalibrationActivity",
+            bounds_link_prop="dyn:usedJCBounds",
+            ensemble_activity_class="dyn:EnsembleCalibrationActivity",
+            ensemble_card_class="dyn:EnsembleParameterCard",
             stress_np=jc_stress_np,
             stress_torch=jc_stress_torch,
         )

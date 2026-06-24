@@ -27,8 +27,13 @@ Ontology Terms
 --------------
 Reads only -- no triples are emitted:
 
-- ``dyn:JCCalibrationActivity`` / ``dyn:EnsembleCalibrationActivity``.
-- ``dyn:JCParameterCard`` / ``dyn:EnsembleParameterCard``.
+- ``dyn:JCCalibrationActivity`` / ``dyn:ZACalibrationActivity`` and their
+  ensemble siblings ``dyn:EnsembleCalibrationActivity`` /
+  ``dyn:ZAEnsembleCalibrationActivity``.  The activity class is resolved
+  per run from its parameter card (model family), so a ZA run reopens
+  under the right model.
+- ``dyn:JCParameterCard`` / ``dyn:ZAParameterCard`` and their ensemble
+  siblings ``dyn:EnsembleParameterCard`` / ``dyn:ZAEnsembleParameterCard``.
 - ``dyn:hasMethod`` / ``dyn:hasCalibrationConfig`` /
   ``dyn:hasHyperparameterConfig`` / ``dyn:forMaterial`` /
   ``dyn:hasEnsembleSize`` / ``dyn:hasSeed`` /
@@ -172,8 +177,15 @@ def _locate_activity_ttl(run_dir: Path) -> tuple[Path, bool]:
     activity_path = candidates[0]
     probe = Graph()
     probe.parse(str(activity_path), format="turtle")
-    ensemble_type = URIRef(f"{_DYN}EnsembleCalibrationActivity")
-    is_ensemble = any(probe.subjects(RDF.type, ensemble_type))
+    # Ensemble = JC or ZA ensemble activity.  RDFLib doesn't infer the
+    # ZA-sibling subclassing, so probe both class names explicitly.
+    ensemble_types = (
+        URIRef(f"{_DYN}EnsembleCalibrationActivity"),
+        URIRef(f"{_DYN}ZAEnsembleCalibrationActivity"),
+    )
+    is_ensemble = any(
+        any(probe.subjects(RDF.type, t)) for t in ensemble_types
+    )
     return activity_path, is_ensemble
 
 
@@ -186,6 +198,75 @@ def _locate_parameter_card(run_dir: Path, is_ensemble: bool) -> Path:
             f"No parameter card TTL ({pattern}) found in {run_dir}",
         )
     return candidates[0]
+
+
+# ----------------------------------------------------------------------
+# Model resolution (shared with the cohort-listing browse parser)
+# ----------------------------------------------------------------------
+
+def _dyn_uri(prefixed: str) -> URIRef:
+    """Resolve a ``dyn:LocalName`` prefixed string to a full URIRef."""
+    return URIRef(f"{_DYN}{prefixed.split(':', 1)[1]}")
+
+
+def _resolve_run_model(card_graph: Graph, card_uri: URIRef):
+    """Resolve the run's :class:`ConstitutiveModel` from its parameter card.
+
+    Delegates to the single predicate-detection rule shared with the Model
+    Browser's cohort listing, so a ZA run reopens under the right family
+    (and FCC/BCC variant) without a second heuristic here.
+    """
+    from dynamat.ontology.query.calibration_browse_queries import (
+        resolve_card_model,
+    )
+    return resolve_card_model(card_graph, card_uri)
+
+
+def _first_seed_card_subject(g: Graph) -> "URIRef | None":
+    """First single-seed JC or ZA parameter-card subject in ``g``, else None."""
+    for local in ("JCParameterCard", "ZAParameterCard"):
+        for s in g.subjects(RDF.type, URIRef(f"{_DYN}{local}")):
+            if isinstance(s, URIRef):
+                return s
+    return None
+
+
+def _find_parameter_card_subject(
+    card_graph: Graph, *, ttl_path: Path, is_ensemble: bool,
+) -> URIRef:
+    """Return the parameter-card subject (JC or ZA), raising if absent.
+
+    Single-seed runs carry a ``JCParameterCard`` / ``ZAParameterCard``;
+    ensemble runs carry an ``EnsembleParameterCard`` /
+    ``ZAEnsembleParameterCard``.
+    """
+    locals_ = (
+        ("EnsembleParameterCard", "ZAEnsembleParameterCard") if is_ensemble
+        else ("JCParameterCard", "ZAParameterCard")
+    )
+    for local in locals_:
+        for s in card_graph.subjects(RDF.type, URIRef(f"{_DYN}{local}")):
+            if isinstance(s, URIRef):
+                return s
+    raise ValueError(
+        f"No parameter card of types {locals_} found in {ttl_path}",
+    )
+
+
+def _ctx_from_dataset(dataset: Any):
+    """Build the :class:`ModelContext` for a reloaded run's stress backend.
+
+    Mirrors :meth:`JCPINNTrainer.__init__`: ``edot_ref`` for every model;
+    Zerilli-Armstrong additionally reconstructs absolute temperature from
+    ``T_room`` / ``melting_point`` (``mu_coeffs`` stays the T-independent
+    default).  Johnson-Cook ignores the extra fields.
+    """
+    from dynamat.models.constitutive import ModelContext
+    return ModelContext(
+        edot_ref=getattr(dataset, "edot_ref", 1.0),
+        T_room=getattr(dataset, "T_room", 293.0),
+        T_melt=getattr(dataset, "melting_point", None),
+    )
 
 
 # ----------------------------------------------------------------------
@@ -203,12 +284,14 @@ def _load_single_seed(
     card_graph = Graph()
     card_graph.parse(str(card_path), format="turtle")
 
-    activity_uri = _find_subject_of_type(
-        activity_graph, URIRef(f"{_DYN}JCCalibrationActivity"),
-        ttl_path=card_path,
+    card_uri = _find_parameter_card_subject(
+        card_graph, ttl_path=card_path, is_ensemble=False,
     )
-    card_uri = _find_subject_of_type(
-        card_graph, URIRef(f"{_DYN}JCParameterCard"),
+    # Resolve the model from the card so the activity-type lookup picks the
+    # right family (JC / ZA sibling classes) and the dataset reloads under it.
+    run_model = _resolve_run_model(card_graph, card_uri)
+    activity_uri = _find_subject_of_type(
+        activity_graph, _dyn_uri(run_model.activity_class),
         ttl_path=card_path,
     )
 
@@ -228,14 +311,19 @@ def _load_single_seed(
 
     dataset = _reload_dataset(
         ontology_manager, material_uri, config_form_data,
-        qm_criteria, qa_criteria,
+        qm_criteria, qa_criteria, model_family=run_model.family,
     )
+    # dataset.model is the crystal-structure-resolved variant — the canonical
+    # model for the activity; fall back to the card-detected model when the
+    # dataset doesn't carry one (e.g. a pre-model dataset).
+    model = getattr(dataset, "model", None) or run_model
+    ctx = _ctx_from_dataset(dataset)
 
     training_config = _reconstruct_training_config(
         method_uri, pinn_form_data, simplified_form_data, json_data,
     )
     training_result = _reconstruct_training_result(
-        run_dir, training_config, method_uri, json_data,
+        run_dir, training_config, method_uri, json_data, model, ctx,
     )
     assessment = _reconstruct_assessment(run_dir)
     uncertainty = _reconstruct_uncertainty(json_data)
@@ -285,12 +373,12 @@ def _load_ensemble(
     card_graph = Graph()
     card_graph.parse(str(card_path), format="turtle")
 
-    activity_uri = _find_subject_of_type(
-        activity_graph, URIRef(f"{_DYN}EnsembleCalibrationActivity"),
-        ttl_path=card_path,
+    card_uri = _find_parameter_card_subject(
+        card_graph, ttl_path=card_path, is_ensemble=True,
     )
-    card_uri = _find_subject_of_type(
-        card_graph, URIRef(f"{_DYN}EnsembleParameterCard"),
+    run_model = _resolve_run_model(card_graph, card_uri)
+    activity_uri = _find_subject_of_type(
+        activity_graph, _dyn_uri(run_model.ensemble_activity_class),
         ttl_path=card_path,
     )
 
@@ -311,7 +399,7 @@ def _load_ensemble(
         seed_activity_graph = Graph()
         seed_activity_graph.parse(str(seed_activity_path), format="turtle")
         seed_activity_uri = _find_subject_of_type(
-            seed_activity_graph, URIRef(f"{_DYN}JCCalibrationActivity"),
+            seed_activity_graph, _dyn_uri(run_model.activity_class),
             ttl_path=seed_activity_path,
         )
         method_uri = _read_method_uri(seed_activity_graph, seed_activity_uri)
@@ -328,18 +416,20 @@ def _load_ensemble(
 
     dataset = _reload_dataset(
         ontology_manager, material_uri, config_form_data,
-        qm_criteria, qa_criteria,
+        qm_criteria, qa_criteria, model_family=run_model.family,
     )
+    model = getattr(dataset, "model", None) or run_model
+    ctx = _ctx_from_dataset(dataset)
 
     training_config = _reconstruct_training_config(
         method_uri, pinn_form_data, simplified_form_data, json_data={},
     )
 
     seed_results = _reconstruct_seed_results(
-        seed_run_dirs, training_config, method_uri,
+        seed_run_dirs, training_config, method_uri, model, ctx,
     )
     training_result = _reconstruct_ensemble_result(
-        card_graph, card_uri, run_dir, seed_results,
+        card_graph, card_uri, run_dir, seed_results, model,
     )
 
     return state_cls(
@@ -391,11 +481,9 @@ def _resolve_seed_run_dirs(ensemble_run_dir, seed_card_uris):
         try:
             g = Graph()
             g.parse(str(card_ttl), format="turtle")
-            for s, _p, _o in g.triples(
-                (None, RDF.type, URIRef(f"{_DYN}JCParameterCard"))
-            ):
+            s = _first_seed_card_subject(g)
+            if s is not None:
                 uri_to_dir[str(s)] = card_ttl.parent
-                break
         except Exception:
             logger.warning(
                 "Failed to parse per-seed card %s; skipping.", card_ttl,
@@ -417,7 +505,7 @@ def _resolve_seed_run_dirs(ensemble_run_dir, seed_card_uris):
     return resolved
 
 
-def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri):
+def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri, model, ctx):
     """Build SeedResult instances for each per-seed folder."""
     from dynamat.models.JC_PINN.ensemble.runner import SeedResult
 
@@ -429,7 +517,7 @@ def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri):
             if json_path is not None:
                 json_data = _read_json(json_path)
             tr = _reconstruct_training_result(
-                seed_dir, training_config, method_uri, json_data,
+                seed_dir, training_config, method_uri, json_data, model, ctx,
             )
             assessment = _reconstruct_assessment(seed_dir)
             uncertainty = _reconstruct_uncertainty(json_data)
@@ -453,12 +541,12 @@ def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri):
     return out
 
 
-def _reconstruct_ensemble_result(card_graph, card_uri, run_dir, seed_results):
+def _reconstruct_ensemble_result(card_graph, card_uri, run_dir, seed_results, model):
     """Build an EnsembleResult from the ensemble card + seed results."""
     from dynamat.models.JC_PINN.ensemble.runner import EnsembleResult
 
     consensus_params, consensus_se, param_iqr = _read_jc_params_with_iqr(
-        card_graph, card_uri,
+        card_graph, card_uri, model,
     )
     dqv = _read_dqv_metrics(card_graph, card_uri)
     return EnsembleResult(
@@ -634,21 +722,17 @@ def _parse_hyperparameter_config(g, activity_uri, method_uri):
     return form_data, None
 
 
-def _read_jc_params_with_iqr(card_graph, card_uri):
-    """Read JC parameter values + SE + IQR off a parameter cards QV BNodes."""
-    # A/n on the gray-zone JC subproperties (material_class.ttl split);
-    # B/C/m on their bare predicates. Mirrors JC_PARAM_MAP.
-    jc_param_props = {
-        "hasJCYieldStrength": "A",
-        "hasHardeningConstant": "B",
-        "hasJCHardeningExponent": "n",
-        "hasStrainRateCoefficient": "C",
-        "hasThermalSofteningCoefficient": "m",
-    }
+def _read_jc_params_with_iqr(card_graph, card_uri, model):
+    """Read parameter values + SE + IQR off a parameter card's QV BNodes.
+
+    Iterates the resolved model's writer-side ``param_map`` so JC
+    (A/B/n/C/m) and ZA (C1…/m or C1…/n) consensus cards read back through
+    the same code, each off its own predicates.
+    """
     params = {}
     se = {}
     iqr = {}
-    for prop_local, param_name in jc_param_props.items():
+    for param_name, (prop_local, _qk, _unit) in model.param_map.items():
         qv = card_graph.value(card_uri, URIRef(f"{_DYN}{prop_local}"))
         if qv is None:
             continue
@@ -698,9 +782,15 @@ def _read_dqv_metrics(g, card_uri):
 
 def _reload_dataset(
     ontology_manager, material_uri, config_form_data,
-    qm_criteria, qa_criteria,
+    qm_criteria, qa_criteria, model_family="johnson_cook",
 ):
-    """Reload the CalibrationDataset for material_uri."""
+    """Reload the CalibrationDataset for material_uri under ``model_family``.
+
+    ``model_family`` ("johnson_cook" / "zerilli_armstrong") is resolved from
+    the run's parameter card so ``dataset.model`` matches the model the run
+    was trained with (and ZA bounds resolve via the material's crystal
+    structure).
+    """
     from dynamat.ontology.query.calibration_experiment_loader import (
         CalibrationExperimentLoader,
     )
@@ -710,7 +800,7 @@ def _reload_dataset(
         kwargs["quality_measurement_criteria"] = qm_criteria
     if qa_criteria:
         kwargs["quality_assessment_criteria"] = qa_criteria
-    return loader.load(material_uri, **kwargs)
+    return loader.load(material_uri, model=model_family, **kwargs)
 
 
 def _reconstruct_training_config(
@@ -829,7 +919,9 @@ def _reconstruct_jc_fit_config(form_data, json_data):
     return cfg
 
 
-def _reconstruct_training_result(run_dir, training_config, method_uri, json_data):
+def _reconstruct_training_result(
+    run_dir, training_config, method_uri, json_data, model, ctx,
+):
     """Rebuild TrainingResult (PINN) or a FitResult (SimplifiedFit).
 
     SimplifiedFit has no checkpoint — the scipy fit is fully described
@@ -839,9 +931,14 @@ def _reconstruct_training_result(run_dir, training_config, method_uri, json_data
     Jacobian / residual arrays are not persisted (the pages don't read
     them); the scipy convergence counters round-trip through the JSON
     optimizer block when present, else default to ``None``.
+
+    ``model`` / ``ctx`` are the resolved constitutive model + its scalar
+    context: the checkpoint loader reconstructs the parameter layer with
+    the model's parameter count (so a ZA checkpoint loads cleanly) and
+    the SimplifiedFit branch orders its parameter array by the model.
     """
     if method_uri == METHOD_SIMPLIFIED_FIT:
-        return _reconstruct_fit_result(json_data)
+        return _reconstruct_fit_result(json_data, model)
     checkpoint_path = resolve_run_artefact(run_dir, "checkpoint_final.pt")
     if checkpoint_path is None:
         raise FileNotFoundError(
@@ -855,6 +952,7 @@ def _reconstruct_training_result(run_dir, training_config, method_uri, json_data
 
     network, jc_layer = load_constitutive_model(
         checkpoint_path, config=training_config, device="cpu",
+        model=model, ctx=ctx,
     )
 
     import torch
@@ -923,7 +1021,7 @@ def _coerce_csv_value(value):
             return value
 
 
-def _reconstruct_fit_result(json_data):
+def _reconstruct_fit_result(json_data, model):
     """Rebuild a JC_fit ``FitResult`` from the training-card JSON.
 
     Returns ``None`` when the JSON carries no fitted parameters (a
@@ -932,6 +1030,10 @@ def _reconstruct_fit_result(json_data):
     JSON ``optimizer`` block (persisted by ``_build_optimizer_block``
     when the writer ran with a FitResult in state); they default to
     ``None`` for cards written before convergence persistence landed.
+
+    ``params_array`` is ordered by ``model.param_names`` (JC A/B/n/C/m;
+    ZA C1…/m or C1…/n) so the SimplifiedFit pages index it consistently
+    with the active model.
     """
     if not json_data:
         return None
@@ -941,10 +1043,11 @@ def _reconstruct_fit_result(json_data):
 
     import numpy as np
     from dynamat.models.JC_fit.core.fit import FitResult
-    from dynamat.models.JC_fit.core.jc_model import PARAM_NAMES
 
     try:
-        params_array = np.array([params[p] for p in PARAM_NAMES], dtype=float)
+        params_array = np.array(
+            [params[p] for p in model.param_names], dtype=float,
+        )
     except KeyError:
         params_array = np.array(list(params.values()), dtype=float)
 

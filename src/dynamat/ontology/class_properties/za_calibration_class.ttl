@@ -7,6 +7,7 @@
 @prefix qudt: <http://qudt.org/schema/qudt/> .
 @prefix unit: <http://qudt.org/vocab/unit/> .
 @prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
 
 # =============================================================================
 # ZA CALIBRATION CLASS PROPERTIES
@@ -43,6 +44,40 @@ dyn:ZAParameterBounds rdf:type owl:Class ;
     rdfs:label "ZA Parameter Bounds"@en ;
     gui:allowsUserCreation true ;
     rdfs:comment "Sigmoid bounds for Zerilli-Armstrong parameter optimization. Crystal-structure-aware: an FCC bounds card omits the BCC-only C6. Supports the same 2-level hierarchy as JCParameterBounds (Level 1 material class, Level 2 specific material)."@en .
+
+#################################################################
+#    Calibration activities (sibling-parallel to the JC activities
+#    in jc_calibration_class.ttl).  ZA runs record under their own
+#    activity classes so process-specific properties can diverge from
+#    the JC process; the shared properties (hasMethod, hasConstitutiveModel,
+#    hasCalibrationConfig, hasHyperparameterConfig) are inherited from the
+#    dyn:CalibrationActivity parent defined in jc_calibration_class.ttl.
+#################################################################
+
+dyn:ZACalibrationActivity rdf:type owl:Class ;
+    rdfs:subClassOf dyn:CalibrationActivity ;
+    rdfs:label "ZA Calibration Activity"@en ;
+    rdfs:comment "Single-seed Zerilli-Armstrong (MAT_065) calibration run using PINN or SimplifiedFit. Sibling of dyn:JCCalibrationActivity under dyn:CalibrationActivity; differs in the bounds link it carries (dyn:usedZABounds vs dyn:usedJCBounds) and produces dyn:ZAParameterCard outputs."@en .
+
+dyn:ZAEnsembleCalibrationActivity rdf:type owl:Class ;
+    rdfs:subClassOf dyn:ZACalibrationActivity ;
+    rdfs:label "ZA Ensemble Calibration Activity"@en ;
+    rdfs:comment "Aggregates N single-seed ZACalibrationActivity runs into consensus ZA parameters with robustness metrics. Sibling-parallel to dyn:EnsembleCalibrationActivity; subclasses dyn:ZACalibrationActivity (not the JC ensemble activity) so a ZA ensemble is never mistyped as a JC run."@en .
+
+dyn:ZAEnsembleParameterCard rdf:type owl:Class ;
+    rdfs:subClassOf dyn:ZAParameterCard, prov:Collection ;
+    rdfs:label "ZA Ensemble Parameter Card"@en ;
+    rdfs:comment "Consensus Zerilli-Armstrong parameters from an ensemble of seed runs. Also a prov:Collection whose members are per-seed dyn:ZAParameterCards. Sibling-parallel to dyn:EnsembleParameterCard."@en .
+
+dyn:usedZABounds rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:ZACalibrationActivity ;
+    rdfs:range dyn:ZAParameterBounds ;
+    rdfs:label "ZA Bounds"@en ;
+    gui:hasDisplayName "Parameter Bounds" ;
+    gui:hasFormGroup "Method" ;
+    gui:hasGroupOrder 1 ;
+    gui:hasDisplayOrder 2 ;
+    rdfs:comment "ZAParameterBounds instance used for sigmoid parameter constraints during ZA optimization. Sibling of dyn:usedJCBounds (which ranges over JCParameterBounds); the bounds link is model-typed because each family's bounds card is a distinct class."@en .
 
 #################################################################
 #    Properties — ZA-private kinetics constants (C2..C6)

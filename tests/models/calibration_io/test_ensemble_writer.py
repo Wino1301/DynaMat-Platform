@@ -411,3 +411,55 @@ class TestWriteEnsembleParameterCard:
         card_uri = DYN["EnsembleCard_11"]
         act = list(g.objects(card_uri, PROV.wasGeneratedBy))[0]
         assert str(act).endswith("EnsembleAct_X")
+
+
+class TestEnsembleModelDriven:
+    """ZA ensemble runs serialise the ZA-sibling ensemble classes."""
+
+    def test_za_ensemble_activity_typed(self, writer, tmp_path):
+        from dynamat.models.constitutive import get_model
+
+        out = tmp_path / "act.ttl"
+        data = {
+            "activity_id": "ZAEnsembleAct_1",
+            "ensemble_size": 5,
+            "model": get_model("zerilli_armstrong_fcc"),
+        }
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["ZAEnsembleAct_1"]
+        assert (act, RDF.type, DYN.ZAEnsembleCalibrationActivity) in g
+        assert (act, RDF.type, DYN.EnsembleCalibrationActivity) not in g
+
+    def test_za_ensemble_card_typed(self, writer, tmp_path):
+        from dynamat.models.constitutive import get_model
+
+        out = tmp_path / "card.ttl"
+        data = {
+            "card_id": "ZAEnsembleCard_1",
+            "ensemble_size": 3,
+            "material_uri": "dyn:A356",
+            "model": get_model("zerilli_armstrong_fcc"),
+        }
+        writer.write_ensemble_parameter_card(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        card = DYN["ZAEnsembleCard_1"]
+        assert (card, RDF.type, DYN.ZAEnsembleParameterCard) in g
+        assert (card, RDF.type, DYN.EnsembleParameterCard) not in g
+
+    def test_default_model_is_johnson_cook(self, writer, tmp_path):
+        out = tmp_path / "act.ttl"
+        data = {"activity_id": "JCEnsembleAct_default", "ensemble_size": 4}
+        writer.write_ensemble_activity(data, out)
+
+        g = Graph()
+        g.parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        assert (DYN["JCEnsembleAct_default"], RDF.type,
+                DYN.EnsembleCalibrationActivity) in g

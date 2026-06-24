@@ -646,6 +646,9 @@ def _build_activity_data(
         "activity_id": activity_id,
         "method": method_label,
         "seed": _resolve_seed(state),
+        # Resolved model drives the activity RDF class + the model-typed
+        # bounds link (dyn:usedJCBounds / dyn:usedZABounds).
+        "model": getattr(dataset, "model", None),
         "material_uri": state.material_uri or "",
         "test_uris": test_uris,
         "card_uri": f"dyn:{card_id}",

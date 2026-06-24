@@ -124,10 +124,14 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         g = Graph()
         ns.setup_graph_namespaces(g)
 
+        # Resolved model drives the ensemble activity RDF class
+        # (dyn:EnsembleCalibrationActivity / dyn:ZAEnsembleCalibrationActivity).
+        model = data.get("model") or JOHNSON_COOK
+
         activity_uri = DYN[data["activity_id"]]
 
         # Types
-        g.add((activity_uri, RDF.type, DYN.EnsembleCalibrationActivity))
+        g.add((activity_uri, RDF.type, self._uri(model.ensemble_activity_class)))
         g.add((activity_uri, RDF.type, OWL.NamedIndividual))
 
         # Ensemble size
@@ -249,10 +253,15 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         g = Graph()
         ns.setup_graph_namespaces(g)
 
+        # Resolved model drives the ensemble card RDF class
+        # (dyn:EnsembleParameterCard / dyn:ZAEnsembleParameterCard) and the
+        # per-parameter predicate map (read again below for the QV BNodes).
+        model = data.get("model") or JOHNSON_COOK
+
         card_uri = DYN[data["card_id"]]
 
         # Types
-        g.add((card_uri, RDF.type, DYN.EnsembleParameterCard))
+        g.add((card_uri, RDF.type, self._uri(model.ensemble_card_class)))
         g.add((card_uri, RDF.type, OWL.NamedIndividual))
 
         # Ensemble size — required on the card per EnsembleParameterCardShape.
@@ -286,8 +295,7 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
 
         # Fitted parameters as QV BNodes carrying standardUncertainty +
         # ensembleIQR, keyed by the resolved model's writer-side param_map
-        # (the EnsembleParameterCard RDF class itself is model-agnostic).
-        model = data.get("model") or JOHNSON_COOK
+        # (``model`` resolved above where the card RDF class is set).
         jc_params = data.get("jc_params", {})
         se = data.get("standard_errors", {})
         iqr = data.get("ensemble_iqr", {})

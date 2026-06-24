@@ -50,6 +50,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel, ModelContext
+
 from .inputs import MaterialProperties
 
 if TYPE_CHECKING:
@@ -95,6 +97,8 @@ def load_constitutive_model(
     checkpoint_path: Path | str,
     config: "TrainingConfig | None" = None,
     device: str = "cpu",
+    model: ConstitutiveModel = JOHNSON_COOK,
+    ctx: ModelContext | None = None,
 ) -> tuple["SeparableNetwork", "JCParameterLayer"]:
     """Load a trained JC-PINN model from a checkpoint.
 
@@ -121,6 +125,19 @@ def load_constitutive_model(
         ``(16, 16)`` / ``(16, 16)`` / ``"silu"`` / ``"softplus"``.
     device : str, default "cpu"
         Torch device string for ``map_location`` and ``.to(device)``.
+    model : ConstitutiveModel, default JOHNSON_COOK
+        The constitutive model the checkpoint was trained with.  Its
+        ``param_names`` drive the :class:`JCParameterLayer` δ length, so
+        a Zerilli-Armstrong checkpoint (6/7 params) reconstructs into a
+        matching layer rather than failing ``load_state_dict`` against a
+        5-param Johnson-Cook default.
+    ctx : ModelContext or None, default None
+        Scalar evaluation context for the reconstructed layer's
+        ``forward`` (``edot_ref`` plus, for Zerilli-Armstrong,
+        ``T_room`` / ``T_melt`` / ``mu_coeffs``).  When ``None`` the
+        layer builds a Johnson-Cook ``ModelContext(edot_ref=...)`` from
+        the checkpoint's ``edot_ref``; ZA callers must pass a ``ctx``
+        carrying ``T_melt`` or the layer's flow-stress evaluation raises.
 
     Returns
     -------
@@ -198,8 +215,10 @@ def load_constitutive_model(
     # edot_ref is a Python attribute (not a buffer) — read from checkpoint
     # if present, else fall back to 1.0 (the constructor default).
     edot_ref = float(checkpoint.get("edot_ref", 1.0))
-    dummy_bounds = {p: (0.0, 1.0) for p in JCParameterLayer.PARAM_NAMES}
-    jc_layer = JCParameterLayer(dummy_bounds, edot_ref=edot_ref)
+    dummy_bounds = {p: (0.0, 1.0) for p in model.param_names}
+    jc_layer = JCParameterLayer(
+        dummy_bounds, edot_ref=edot_ref, model=model, ctx=ctx,
+    )
     jc_layer.load_state_dict(checkpoint["jc_layer_state"])
     jc_layer.to(device)
     jc_layer.eval()

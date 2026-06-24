@@ -721,6 +721,8 @@ class EnsembleRunner:
             "activity_id": activity_id,
             "method": "JCPINN",
             "seed": seed,
+            # Resolved model drives the activity RDF class + bounds link.
+            "model": getattr(self.dataset, "model", None),
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
             "card_uri": f"dyn:{card_id}",
@@ -1065,6 +1067,8 @@ class EnsembleRunner:
             "ensemble_size": len(result.seed_results),
             "seed_activity_uris": [f"dyn:{sr.activity_id}" for sr in result.seed_results],
             "card_uri": f"dyn:{result.card_id}",
+            # Resolved model drives the ensemble activity RDF class.
+            "model": getattr(self.dataset, "model", None),
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
             "config": self.calibration_config,
