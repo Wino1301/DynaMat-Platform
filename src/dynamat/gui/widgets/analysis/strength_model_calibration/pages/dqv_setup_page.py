@@ -130,7 +130,7 @@ class DQVSetupPage(BaseWizardPage):
 
     def _build_bounds_group(self, parent_layout: QVBoxLayout) -> None:
         """Read-only JC parameter bounds preview (populated on material change)."""
-        group = self._create_group_box("JC Parameter Bounds")
+        group = self._create_group_box("Parameter Bounds")
         gl = QVBoxLayout(group)
 
         self._bounds_table = QTableWidget(5, 3)
@@ -355,14 +355,32 @@ class DQVSetupPage(BaseWizardPage):
         return matching or None
 
     def _update_bounds_display(self, material_uri: str) -> None:
-        """Populate the JC bounds table from the ontology."""
+        """Populate the parameter-bounds table from the ontology.
+
+        Resolves bounds for the selected model family (``state.model_family``
+        — Johnson-Cook by default, set on Page 3); the resolved
+        :class:`ParameterBounds` reports its own parameter names, so the
+        table renders JC's five or ZA's six/seven.  A ZA family on a material
+        with no crystal structure raises during resolution and falls through
+        to the clear path below.
+        """
         try:
             from dynamat.ontology.query import CalibrationExperimentLoader
             loader = CalibrationExperimentLoader(self.ontology_manager)
-            bounds = loader._resolve_jc_bounds(material_uri)
+            family = getattr(self.state, "model_family", "johnson_cook")
+            model = loader._resolve_model(family, material_uri)
+            bounds = loader._resolve_bounds(material_uri, model)
             if bounds:
-                for row, name in enumerate(["A", "B", "n", "C", "m"]):
-                    lo, hi = getattr(bounds, name)
+                names = bounds.names()
+                self._bounds_table.setRowCount(len(names))
+                # Re-fit the scrollbar-less height to the actual row count
+                # (ZA carries 6/7 rows vs the JC-sized 5 built initially).
+                row_h = self._bounds_table.verticalHeader().defaultSectionSize()
+                header_h = self._bounds_table.horizontalHeader().height() or 25
+                self._bounds_table.setFixedHeight(header_h + row_h * len(names) + 4)
+                for row, name in enumerate(names):
+                    lo, hi = bounds[name]
+                    self._bounds_table.setItem(row, 0, QTableWidgetItem(name))
                     self._bounds_table.setItem(row, 1, QTableWidgetItem(f"{lo:.4g}"))
                     self._bounds_table.setItem(row, 2, QTableWidgetItem(f"{hi:.4g}"))
                 # Surface the card's reference-strain-rate convention —
@@ -385,7 +403,7 @@ class DQVSetupPage(BaseWizardPage):
     def _clear_bounds(self) -> None:
         if not self._bounds_table:
             return
-        for row in range(5):
+        for row in range(self._bounds_table.rowCount()):
             self._bounds_table.setItem(row, 1, QTableWidgetItem("—"))
             self._bounds_table.setItem(row, 2, QTableWidgetItem("—"))
 

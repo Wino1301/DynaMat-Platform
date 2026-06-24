@@ -95,9 +95,6 @@ from ..constants import METHOD_SIMPLIFIED_FIT
 
 logger = logging.getLogger(__name__)
 
-_JC_PARAM_NAMES = ["A", "B", "n", "C", "m"]
-_JC_PARAM_UNITS = ["MPa", "MPa", "—", "—", "—"]
-
 
 def _build_type_index(
     per_file_graphs: dict[Path, Graph],
@@ -328,14 +325,16 @@ class ExportPage(BaseWizardPage):
         rg.setColumnStretch(1, 1)
         lp.addWidget(run_group)
 
-        param_group = self._create_group_box("JC Parameter Card")
+        param_group = self._create_group_box("Parameter Card")
         pg = QVBoxLayout(param_group)
-        self._param_table = QTableWidget(5, 3)
+        names = self.state.param_names()
+        units = self.state.param_units()
+        self._param_table = QTableWidget(len(names), 3)
         self._param_table.setHorizontalHeaderLabels(["Parameter", "Value", "± SE"])
         self._param_table.horizontalHeader().setStretchLastSection(True)
         self._param_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._param_table.setMaximumHeight(180)
-        for row, (name, unit) in enumerate(zip(_JC_PARAM_NAMES, _JC_PARAM_UNITS)):
+        for row, (name, unit) in enumerate(zip(names, units)):
             label = f"{name} ({unit})" if unit != "—" else name
             self._param_table.setItem(row, 0, QTableWidgetItem(label))
             self._param_table.setItem(row, 1, QTableWidgetItem("—"))
@@ -610,7 +609,14 @@ class ExportPage(BaseWizardPage):
             return
         jc = self.state.get_jc_params() or {}
         se = self.state.get_standard_errors() or {}
-        for row, name in enumerate(_JC_PARAM_NAMES):
+        names = self.state.param_names()
+        units = self.state.param_units()
+        # Resize + relabel: a reloaded ZA run has 6/7 rows vs the JC-sized
+        # table built at construction.
+        self._param_table.setRowCount(len(names))
+        for row, (name, unit) in enumerate(zip(names, units)):
+            label = f"{name} ({unit})" if unit != "—" else name
+            self._param_table.setItem(row, 0, QTableWidgetItem(label))
             val = jc.get(name)
             self._param_table.setItem(
                 row, 1,
@@ -782,15 +788,20 @@ class ExportPage(BaseWizardPage):
                 "assessment/   (per_test_metrics.csv + material_summary.csv)",
             ]))
 
-            # MAT_224 tabulated output comes from the NN forward solver
-            # (PINN Page 10) — not applicable to the closed-form fit.
+            # Tabulated curve output comes from the NN forward solver
+            # (PINN Page 10) — not applicable to the closed-form fit.  JC
+            # writes a MAT_224 deliverable (mat224/); a model with no native
+            # tabulated card (ZA) writes the same curves as a surrogate
+            # (tabulated_surrogate/), not a MAT_224 instance.
+            tab_label = self.state.model.tabulated_card or "Tabulated surrogate"
+            tab_dir = "mat224" if self.state.model.tabulated_card else "tabulated_surrogate"
             if self.state.forward_predictions:
-                mat224 = [f"mat224/load_curve_{r}s.csv"
-                          for r in sorted(self.state.forward_predictions.keys())]
-                mat224.append("mat224/mat224_table1.csv")
-                groups.append(("MAT_224 (Page 10 cache)", mat224))
+                tab_files = [f"{tab_dir}/load_curve_{r}s.csv"
+                             for r in sorted(self.state.forward_predictions.keys())]
+                tab_files.append(f"{tab_dir}/mat224_table1.csv")
+                groups.append((f"{tab_label} (Page 10 cache)", tab_files))
             else:
-                groups.append(("MAT_224 (Page 10 cache)", [
+                groups.append((f"{tab_label} (Page 10 cache)", [
                     "(no cached predictions — Compute on Page 10 to include)",
                 ]))
 
@@ -1126,17 +1137,20 @@ class ExportPage(BaseWizardPage):
                 self._export_btn.setEnabled(True)
             return
 
-        # MAT_224 tabulated output is a PINN-only artefact (NN forward
+        # Tabulated curve output is a PINN-only artefact (NN forward
         # solver, Page 10).  SimplifiedFit never caches forward
         # predictions, so skip the write + the status counter entirely.
+        # JC writes a MAT_224 deliverable; ZA writes the same curves as a
+        # generic tabulated surrogate (no native LS-DYNA tabulated card).
         is_simplified = self.state.method_uri == METHOD_SIMPLIFIED_FIT
+        tabulated_label = self.state.model.tabulated_card or "Tabulated surrogate"
         mat224_count = 0
         if not is_simplified:
             try:
                 mat224_count = self._write_mat224(exported)
             except Exception as e:
-                logger.warning("MAT_224 write failed: %s", e)
-                self.show_warning("MAT_224 Write Failed", str(e))
+                logger.warning("%s write failed: %s", tabulated_label, e)
+                self.show_warning(f"{tabulated_label} Write Failed", str(e))
                 mat224_count = 0
 
         # Opt-in residual CSV emission — runs only after validation
@@ -1157,7 +1171,9 @@ class ExportPage(BaseWizardPage):
         residual_suffix = (
             f", residuals: {residual_count}" if residual_count else ""
         )
-        mat224_prefix = "" if is_simplified else f"MAT_224 rates: {mat224_count}, "
+        mat224_prefix = (
+            "" if is_simplified else f"{tabulated_label} rates: {mat224_count}, "
+        )
         self.set_status(
             f"Exported to {exported} — {mat224_prefix}"
             f"SHACL: {verdict}{residual_suffix}"
@@ -1278,7 +1294,16 @@ class ExportPage(BaseWizardPage):
         return count
 
     def _write_mat224(self, destination: Path) -> int:
-        """Write the per-rate + combined MAT_224 CSVs.
+        """Write the per-rate + combined tabulated-curve CSVs.
+
+        The curve content (effective stress vs. plastic strain + T*, per
+        rate) is the NN forward surface — model-agnostic.  The *deliverable*
+        differs by model: Johnson-Cook has a native LS-DYNA tabulated card
+        (``MAT_224``) so the curves land under ``mat224/``; a model with no
+        tabulated card (Zerilli-Armstrong) writes the same curves under
+        ``tabulated_surrogate/`` as a generic surrogate — they are **not** a
+        MAT_224 instance (see :func:`calibration_writer._build_mat224_tables`,
+        which suppresses the ``dyn:MAT224Table`` typing for such models).
 
         Returns
         -------
@@ -1290,7 +1315,8 @@ class ExportPage(BaseWizardPage):
         predictions = self.state.forward_predictions or {}
         if not predictions:
             return 0
-        mat224_dir = destination / "mat224"
+        subdir = "mat224" if self.state.model.tabulated_card else "tabulated_surrogate"
+        mat224_dir = destination / subdir
         mat224_dir.mkdir(parents=True, exist_ok=True)
 
         for rate, pred in predictions.items():

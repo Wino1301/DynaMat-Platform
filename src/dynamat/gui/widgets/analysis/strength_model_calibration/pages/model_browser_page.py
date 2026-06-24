@@ -213,7 +213,7 @@ class ModelBrowserPage(BaseWizardPage):
         btn_layout.addStretch()
         lp.addLayout(btn_layout)
 
-        param_group = self._create_group_box("JC Parameters by Checkpoint")
+        param_group = self._create_group_box("Parameters by Checkpoint")
         pg = QFormLayout(param_group)
         for label, filename in CHECKPOINT_STAGES:
             value_label = QLabel("—")

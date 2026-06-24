@@ -959,7 +959,18 @@ def _build_mat224_tables(
         individual.  Used as the URI prefix for the MAT_224
         individuals (``<card_id>_MAT224_<RATE>s`` /
         ``<card_id>_MAT224_Table1``).
+
+    Notes
+    -----
+    Emitted only for models with a native LS-DYNA tabulated card
+    (``model.tabulated_card == "MAT_224"`` — Johnson-Cook).  A model with
+    no tabulated form (Zerilli-Armstrong, whose only LS-DYNA card is the
+    analytic MAT_065) returns an empty list: its forward-prediction curves
+    are still written to disk as a generic tabulated *surrogate*, but they
+    are deliberately **not** typed as ``dyn:MAT224Table`` instances.
     """
+    if state.model.tabulated_card != "MAT_224":
+        return []
     predictions = state.forward_predictions or {}
     if not predictions:
         return []

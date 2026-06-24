@@ -59,12 +59,17 @@ from PyQt6.QtWidgets import (
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.evaluation_page import (
     EvaluationPage,
-    JC_PARAM_NAMES,
-    JC_PARAM_UNITS,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
 )
+
+# Johnson-Cook default parameter set the JC-default fixtures exercise.  The
+# page no longer hardcodes these — they come from ``state.param_names()`` /
+# ``state.param_units()`` (Johnson-Cook by default); defined here so the
+# JC-shaped table assertions stay readable.
+JC_PARAM_NAMES = ["A", "B", "n", "C", "m"]
+JC_PARAM_UNITS = ["MPa", "MPa", "—", "—", "—"]
 
 
 # ============================================================================
@@ -128,14 +133,25 @@ class TestConstruction:
         assert page._param_correlation_cbar is None
 
 
-class TestModuleConstants:
+class TestParamAccessors:
+    """The page reads its parameter set from the state's active model."""
 
-    def test_jc_param_names(self):
-        assert JC_PARAM_NAMES == ["A", "B", "n", "C", "m"]
+    def test_jc_default_param_names(self):
+        # A JC-default state (no dataset) yields the five JC names.
+        assert list(CalibrationState().param_names()) == ["A", "B", "n", "C", "m"]
 
-    def test_jc_param_units_aligned(self):
-        # Documented A and B are stress in MPa; n/C/m are dimensionless.
-        assert JC_PARAM_UNITS == ["MPa", "MPa", "—", "—", "—"]
+    def test_jc_default_param_units_aligned(self):
+        # A and B are stress in MPa; n/C/m are dimensionless.
+        assert list(CalibrationState().param_units()) == ["MPa", "MPa", "—", "—", "—"]
+
+    def test_za_fcc_param_names(self):
+        from types import SimpleNamespace
+
+        from dynamat.models.constitutive import get_model
+
+        state = CalibrationState()
+        state.dataset = SimpleNamespace(model=get_model("zerilli_armstrong_fcc"))
+        assert list(state.param_names()) == ["C1", "C2", "C3", "C4", "C5", "m"]
 
 
 # ============================================================================

@@ -776,6 +776,22 @@ class TestBuildMat224Tables:
             "mat224/load_curve_5000s.csv",
         ]
 
+    def test_za_model_emits_no_mat224_instance(self):
+        # Zerilli-Armstrong has no native LS-DYNA tabulated card
+        # (tabulated_card is None), so no dyn:MAT224Table links are built —
+        # its forward curves ship as a generic surrogate, not a MAT_224
+        # instance.  JC (tabulated_card == "MAT_224") still builds entries.
+        from types import SimpleNamespace
+
+        from dynamat.models.constitutive import get_model
+
+        s = CalibrationState(forward_predictions={1000: "p1", 5000: "p2"})
+        s.dataset = SimpleNamespace(model=get_model("zerilli_armstrong_fcc"))
+        assert cw._build_mat224_tables(s, "Card_X") == []
+        # Same predictions under the JC default → entries are built.
+        s_jc = CalibrationState(forward_predictions={1000: "p1", 5000: "p2"})
+        assert len(cw._build_mat224_tables(s_jc, "Card_X")) == 3
+
     def test_card_data_includes_mat224_tables_when_predictions_present(self):
         s = CalibrationState(
             material_uri=DYN_NS + "A356",

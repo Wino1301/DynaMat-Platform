@@ -218,4 +218,7 @@ JOHNSON_COOK = ConstitutiveModel(
     stress_np=jc_stress_np,
     stress_torch=jc_stress_torch,
     selector=None,
+    # LS-DYNA tabulated deck target: MAT_224 (*MAT_TABULATED_JOHNSON_COOK).
+    # ZA leaves this None (no native tabulated card -> surrogate only).
+    tabulated_card="MAT_224",
 )

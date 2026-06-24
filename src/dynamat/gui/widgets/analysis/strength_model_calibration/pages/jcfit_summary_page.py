@@ -72,10 +72,9 @@ from ._aggregate_overlay import (
 
 logger = logging.getLogger(__name__)
 
-# JC parameter ordering + display units, mirroring evaluation_page.
-_JC_PARAMS: tuple[tuple[str, str], ...] = (
-    ("A", "MPa"), ("B", "MPa"), ("n", "—"), ("C", "—"), ("m", "—"),
-)
+# Parameter ordering + display units come from the active model
+# (``state.param_names()`` / ``state.param_units()``), so JC's five and ZA's
+# six/seven render through the same table + plot code.
 
 # A fitted value within this fraction of either corridor wall is
 # flagged — bound-pinning means the data wanted to pull the parameter
@@ -138,7 +137,7 @@ class JCFitSummaryPage(BaseWizardPage):
         lp = QVBoxLayout(left_pane)
         lp.setContentsMargins(0, 0, 0, 0)
 
-        param_group = self._create_group_box("JC Parameters")
+        param_group = self._create_group_box("Parameters")
         pg = QVBoxLayout(param_group)
         self._build_param_table(pg)
         lp.addWidget(param_group)
@@ -205,16 +204,18 @@ class JCFitSummaryPage(BaseWizardPage):
         self._add_status_area()
 
     def _build_param_table(self, layout: QVBoxLayout) -> None:
-        """5-row parameter card: value, ± SE, and corridor position."""
+        """Parameter card: value, ± SE, and corridor position (p rows)."""
         cols = ["Parameter", "Value", "± SE", "Bound position"]
-        self._param_table = QTableWidget(len(_JC_PARAMS), len(cols))
+        names = self.state.param_names()
+        units = self.state.param_units()
+        self._param_table = QTableWidget(len(names), len(cols))
         self._param_table.setHorizontalHeaderLabels(cols)
         self._param_table.horizontalHeader().setStretchLastSection(True)
         self._param_table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers
         )
         self._param_table.setMaximumHeight(200)
-        for row, (name, unit) in enumerate(_JC_PARAMS):
+        for row, (name, unit) in enumerate(zip(names, units)):
             label = f"{name} ({unit})" if unit != "—" else name
             self._param_table.setItem(row, 0, QTableWidgetItem(label))
             for col in (1, 2, 3):
@@ -286,11 +287,16 @@ class JCFitSummaryPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _populate_param_table(self, fit) -> None:
-        """Fill value / SE / corridor-position for each JC parameter."""
+        """Fill value / SE / corridor-position for each model parameter."""
         params = fit.params or {}
         se = self.state.get_standard_errors() or {}
         bounds = getattr(self.state.dataset, "jc_bounds", None)
-        for row, (name, _unit) in enumerate(_JC_PARAMS):
+        names = self.state.param_names()
+        units = self.state.param_units()
+        self._param_table.setRowCount(len(names))
+        for row, (name, unit) in enumerate(zip(names, units)):
+            label = f"{name} ({unit})" if unit != "—" else name
+            self._param_table.setItem(row, 0, QTableWidgetItem(label))
             val = params.get(name)
             self._param_table.setItem(
                 row, 1, QTableWidgetItem(f"{val:.4g}" if val is not None else "—"),
@@ -324,7 +330,12 @@ class JCFitSummaryPage(BaseWizardPage):
 
     @staticmethod
     def _param_corridor(name: str, bounds) -> tuple[float, float] | None:
-        """Read ``(lo, hi)`` for a parameter off the JC bounds object."""
+        """Read ``(lo, hi)`` for a parameter off the bounds object (JC or ZA).
+
+        Attribute access goes through ``ParameterBounds.__getattr__`` for any
+        model's parameter names; item access migrates here in the P6e bridge
+        removal.
+        """
         if bounds is None:
             return None
         try:
@@ -374,8 +385,8 @@ class JCFitSummaryPage(BaseWizardPage):
         """Build the observed + JC-fit run lists for the aggregate overlay.
 
         One windowed ``(strain, stress)`` frame per test for the observed
-        data and for the JC prediction (the fitted ``(A, B, n, C, m)``
-        surface via :func:`jc_stress`, capped at the elastic line before
+        data and for the model prediction (the fitted parameter surface via
+        ``model.stress_np``, capped at the elastic line before
         yield — matching the PINN aggregate).  Tests with fewer than 10
         windowed points are skipped.  Pure NumPy, so it works on a loaded
         run as well as a fresh fit.  Returns ``(obs_runs, jc_runs, rates)``
@@ -384,15 +395,17 @@ class JCFitSummaryPage(BaseWizardPage):
         """
         import numpy as np
         import pandas as pd
-        from dynamat.models.JC_fit.core.jc_model import PARAM_NAMES, jc_stress
 
         params = getattr(fit, "params", None)
         dataset = self.state.dataset
         if not params or dataset is None or not getattr(dataset, "tests", None):
             return [], [], []
 
-        params_arr = np.array([params[p] for p in PARAM_NAMES], dtype=float)
-        edot_ref = getattr(dataset, "edot_ref", 1.0)
+        # Model-agnostic analytic surface: theta keyed by the resolved model's
+        # param_names, evaluated through its numpy backend (JC or ZA).
+        model = self.state.model
+        ctx = self.state.model_context()
+        theta = {p: params[p] for p in model.param_names if p in params}
         E_mpa = getattr(dataset, "elastic_modulus", None)
 
         obs_runs: list[pd.DataFrame] = []
@@ -404,8 +417,8 @@ class JCFitSummaryPage(BaseWizardPage):
                 continue
             eps = np.asarray(test.strain)[mask]
             edot = np.asarray(test.strain_rate)[mask]
-            s_jc = jc_stress(
-                params_arr, eps, edot, np.asarray(test.T_star)[mask], edot_ref,
+            s_jc = model.stress_np(
+                theta, eps, edot, np.asarray(test.T_star)[mask], ctx,
             )
             if E_mpa is not None:
                 s_jc = np.minimum(E_mpa * np.maximum(eps, 0.0), s_jc)
@@ -444,13 +457,14 @@ class JCFitSummaryPage(BaseWizardPage):
         if self._agg_config is None:
             self._agg_config = seed_config(obs_runs)
         n = len(obs_runs)
+        fit_label = self.state.model.display_name
         if self._is_grouped():
-            series = decade_series(obs_runs, [("JC fit", jc_runs, "--")], rates)
-            title = "Aggregate by strain-rate decade — solid = data, dashed = JC fit"
+            series = decade_series(obs_runs, [(f"{fit_label} fit", jc_runs, "--")], rates)
+            title = f"Aggregate by strain-rate decade — solid = data, dashed = {fit_label} fit"
         else:
             series = [
                 AggregateSeries(f"Data (median, n={n})", "black", obs_runs, show_band=True),
-                AggregateSeries("JC fit (median)", "red", jc_runs, show_band=False),
+                AggregateSeries(f"{fit_label} fit (median)", "red", jc_runs, show_band=False),
             ]
             title = f"Aggregate Stress-Strain ({n} tests, median ±1σ)"
         render_aggregate(plot, series, self._agg_config, title=title)
@@ -498,7 +512,7 @@ class JCFitSummaryPage(BaseWizardPage):
         names: list[str] = []
         fracs: list[float] = []
         colors: list[str] = []
-        for name, _unit in _JC_PARAMS:
+        for name in self.state.param_names():
             corridor = self._param_corridor(name, bounds)
             val = params.get(name)
             if corridor is None or val is None:
@@ -530,13 +544,13 @@ class JCFitSummaryPage(BaseWizardPage):
         plot.refresh()
 
     def _plot_correlation(self) -> None:
-        """5x5 parameter correlation heatmap from the uncertainty dict.
+        """p×p parameter correlation heatmap from the uncertainty dict.
 
         Mirrors the PINN evaluation page's Parameter Correlation tab —
         RdBu_r divergent map centred at zero, per-cell numeric
-        annotation, A/B/n/C/m tick labels.  The colorbar handle is
-        cached + removed before re-adding so repeated entries don't
-        stack colorbars.
+        annotation, model-parameter tick labels (JC A/B/n/C/m; ZA
+        C1…).  The colorbar handle is cached + removed before re-adding
+        so repeated entries don't stack colorbars.
         """
         plot = self._plots.get("correlation")
         if plot is None or not hasattr(plot, "get_axes"):
@@ -549,7 +563,9 @@ class JCFitSummaryPage(BaseWizardPage):
         import numpy as np
 
         R = np.asarray(R, dtype=float)
-        if R.shape != (5, 5) or not np.isfinite(R).any():
+        names = list(self.state.param_names())
+        p = len(names)
+        if R.shape != (p, p) or not np.isfinite(R).any():
             return
 
         plot.clear()
@@ -561,12 +577,11 @@ class JCFitSummaryPage(BaseWizardPage):
             self._corr_cbar = None
 
         ax = plot.get_axes()
-        names = ["A", "B", "n", "C", "m"]
         im = ax.imshow(R, vmin=-1.0, vmax=1.0, cmap="RdBu_r")
         self._corr_cbar = ax.figure.colorbar(im, ax=ax)
         self._corr_cbar.set_label("Correlation")
-        for i in range(5):
-            for j in range(5):
+        for i in range(p):
+            for j in range(p):
                 val = R[i, j]
                 if not np.isfinite(val):
                     continue
@@ -574,9 +589,9 @@ class JCFitSummaryPage(BaseWizardPage):
                     j, i, f"{val:+.2f}", ha="center", va="center",
                     color="black" if abs(val) < 0.5 else "white", fontsize=9,
                 )
-        ax.set_xticks(np.arange(5))
+        ax.set_xticks(np.arange(p))
         ax.set_xticklabels(names)
-        ax.set_yticks(np.arange(5))
+        ax.set_yticks(np.arange(p))
         ax.set_yticklabels(names)
         ax.set_title("Parameter Correlation Matrix")
         plot.refresh()

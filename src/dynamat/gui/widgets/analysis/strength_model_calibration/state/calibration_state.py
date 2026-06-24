@@ -65,7 +65,17 @@ if TYPE_CHECKING:
     from dynamat.models.JC_PINN.core.config import TrainingConfig
     from dynamat.models.JC_PINN.core.training import TrainingResult
     from dynamat.models.JC_PINN.ensemble.runner import EnsembleResult
+    from dynamat.models.constitutive import ConstitutiveModel, ModelContext
     from dynamat.ontology.query.calibration_experiment_loader import CalibrationDataset
+
+
+#: Short display labels for the ``param_map`` unit tokens used by the
+#: parameter tables / plot axes.  Falls back to the token's local name.
+_UNIT_DISPLAY_LABELS: dict[str, str] = {
+    "unit:MegaPA": "MPa",
+    "unit:UNITLESS": "—",
+    "unit:PER-K": "1/K",
+}
 
 
 #: Sentinel value used in ``CalibrationState.selected_model_id`` to mean
@@ -295,6 +305,60 @@ class CalibrationState:
         if hasattr(self.training_result, "consensus_params"):
             return self.training_result.consensus_params
         return None
+
+    @property
+    def model(self) -> "ConstitutiveModel":
+        """Resolved constitutive model for the activity (Johnson-Cook default).
+
+        Prefers ``dataset.model`` (the crystal-structure-resolved variant set
+        by the loader); falls back to Johnson-Cook so the evaluation pages
+        render with the 5-parameter set when no dataset is attached yet.
+        Single source for the GUI's param-name / count / unit rendering.
+        """
+        if self.dataset is not None:
+            resolved = getattr(self.dataset, "model", None)
+            if resolved is not None:
+                return resolved
+        from dynamat.models.constitutive import JOHNSON_COOK
+        return JOHNSON_COOK
+
+    def param_names(self) -> tuple[str, ...]:
+        """Calibration-parameter names for the active model (the GUI's ``p``)."""
+        return tuple(self.model.param_names)
+
+    def model_context(self) -> "ModelContext":
+        """Scalar :class:`ModelContext` for the active model's stress backends.
+
+        ``edot_ref`` for every model; Zerilli-Armstrong additionally needs
+        ``T_room`` / ``T_melt`` to reconstruct absolute temperature (its
+        ``mu_coeffs`` stays the T-independent default).  Built from the
+        attached dataset; safe defaults when fields are absent.
+        """
+        from dynamat.models.constitutive import ModelContext
+        ds = self.dataset
+        return ModelContext(
+            edot_ref=getattr(ds, "edot_ref", 1.0) if ds is not None else 1.0,
+            T_room=getattr(ds, "T_room", 293.0) if ds is not None else 293.0,
+            T_melt=getattr(ds, "melting_point", None) if ds is not None else None,
+        )
+
+    def param_units(self) -> tuple[str, ...]:
+        """Short display unit per parameter, derived from the model's param_map.
+
+        Parallel to :meth:`param_names`.  Maps the writer-side unit token
+        (``unit:MegaPA`` / ``unit:UNITLESS`` / ``unit:PER-K``) to a compact
+        label (``MPa`` / ``—`` / ``1/K``); unknown tokens fall back to their
+        local name.
+        """
+        param_map = self.model.param_map
+        labels: list[str] = []
+        for name in self.model.param_names:
+            entry = param_map.get(name)
+            token = entry[2] if entry else "unit:UNITLESS"
+            labels.append(
+                _UNIT_DISPLAY_LABELS.get(token, token.split(":", 1)[-1])
+            )
+        return tuple(labels)
 
     def get_standard_errors(self) -> dict[str, float] | None:
         """Parameter SEs from the uncertainty result, or ``None`` if absent."""

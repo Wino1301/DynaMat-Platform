@@ -165,6 +165,17 @@ class TestBranchStructure:
         assert ZERILLI_ARMSTRONG_BCC.stress_np is za_stress_bcc_np
         assert ZERILLI_ARMSTRONG_BCC.stress_torch is za_stress_bcc_torch
 
+    def test_descriptor_deck_and_activity_vocab(self):
+        # ZA has no native LS-DYNA tabulated card (analytic MAT_065 only),
+        # so tabulated_card is None — the wizard writes a surrogate, not a
+        # MAT_224 instance.  Activity/ensemble classes are the ZA siblings.
+        for m in (ZERILLI_ARMSTRONG_FCC, ZERILLI_ARMSTRONG_BCC):
+            assert m.tabulated_card is None
+            assert m.activity_class == "dyn:ZACalibrationActivity"
+            assert m.ensemble_activity_class == "dyn:ZAEnsembleCalibrationActivity"
+            assert m.ensemble_card_class == "dyn:ZAEnsembleParameterCard"
+            assert m.bounds_link_prop == "dyn:usedZABounds"
+
     def test_requires_t_melt(self):
         # ZA reconstructs absolute T, so a context without T_melt (the
         # DEFAULT_CONTEXT) raises rather than producing a silent NaN.

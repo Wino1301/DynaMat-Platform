@@ -329,16 +329,19 @@ class JCFitAssessmentPage(BaseWizardPage):
             return
 
         import numpy as np
-        from dynamat.models.JC_fit.core.jc_model import PARAM_NAMES, jc_stress
 
         try:
+            model = self.state.model
+            ctx = self.state.model_context()
             strain = np.asarray(test.strain, dtype=float)
             sigma_obs = np.asarray(test.stress, dtype=float)
-            params_arr = np.array([params[p] for p in PARAM_NAMES], dtype=float)
-            edot_ref = getattr(self.state.dataset, "edot_ref", 1.0)
-            sigma_jc = jc_stress(
-                params_arr, strain, np.asarray(test.strain_rate, dtype=float),
-                np.asarray(test.T_star, dtype=float), edot_ref,
+            # Model-agnostic analytic overlay: theta keyed by param_names,
+            # evaluated through the resolved model's numpy backend (JC or ZA).
+            theta = {p: params[p] for p in model.param_names if p in params}
+            sigma_fit = model.stress_np(
+                theta, strain,
+                np.asarray(test.strain_rate, dtype=float),
+                np.asarray(test.T_star, dtype=float), ctx,
             )
 
             plot.plot_traces([
@@ -347,7 +350,7 @@ class JCFitAssessmentPage(BaseWizardPage):
                     style={"color": "#000000", "linestyle": "-", "linewidth": 1.0},
                 ),
                 TraceSpec(
-                    x=strain, y=sigma_jc, label="JC fit",
+                    x=strain, y=sigma_fit, label=f"{model.display_name} fit",
                     style={"color": "#d62728", "linestyle": "--", "linewidth": 1.0},
                 ),
             ])
@@ -368,7 +371,7 @@ class JCFitAssessmentPage(BaseWizardPage):
 
             plot.set_xlabel("True Strain")
             plot.set_ylabel("Stress (MPa)")
-            plot.set_title(f"{test_id} — observed vs JC fit")
+            plot.set_title(f"{test_id} — observed vs {model.display_name} fit")
             plot.enable_grid()
             plot.refresh()
             self._selection_label.setText(f"Showing residual overlay for {test_id}.")

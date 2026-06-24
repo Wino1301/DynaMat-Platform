@@ -247,6 +247,15 @@ class ConstitutiveModel:
         Name of the material descriptor that resolves this model's variant
         (e.g. ``"crystal_structure"`` for ZA).  ``None`` for single-variant
         families like Johnson-Cook.
+    tabulated_card : str or None
+        LS-DYNA **tabulated** material card this model's NN surface can be
+        exported to (``"MAT_224"`` = ``*MAT_TABULATED_JOHNSON_COOK``, a
+        tabulated-not-analytic card whose curves are model-agnostic).
+        ``None`` when the model has no tabulated deck target — e.g.
+        Zerilli-Armstrong, whose only LS-DYNA form is the analytic MAT_065,
+        so the wizard skips the tabulated export for it.  Orthogonal to the
+        analytic deck, which the FEA resolver dispatches from the saved
+        parameter card.
     """
 
     key: str
@@ -264,3 +273,4 @@ class ConstitutiveModel:
     stress_np: StressFn | None = None
     stress_torch: StressFn | None = None
     selector: str | None = None
+    tabulated_card: str | None = None

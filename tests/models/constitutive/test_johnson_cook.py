@@ -182,6 +182,15 @@ class TestJohnsonCookBoundsMetadata:
     def test_no_selector(self):
         assert JOHNSON_COOK.selector is None
 
+    def test_deck_and_activity_vocab(self):
+        # JC has a native LS-DYNA tabulated card (MAT_224) and the JC-family
+        # activity/ensemble classes.
+        assert JOHNSON_COOK.tabulated_card == "MAT_224"
+        assert JOHNSON_COOK.activity_class == "dyn:JCCalibrationActivity"
+        assert JOHNSON_COOK.ensemble_activity_class == "dyn:EnsembleCalibrationActivity"
+        assert JOHNSON_COOK.ensemble_card_class == "dyn:EnsembleParameterCard"
+        assert JOHNSON_COOK.bounds_link_prop == "dyn:usedJCBounds"
+
 
 # ============================================================================
 # Zerilli-Armstrong descriptors (bounds metadata only until P4 stress)

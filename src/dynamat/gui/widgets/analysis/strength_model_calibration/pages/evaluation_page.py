@@ -66,8 +66,20 @@ from ._aggregate_overlay import (
 
 logger = logging.getLogger(__name__)
 
-JC_PARAM_NAMES = ["A", "B", "n", "C", "m"]
-JC_PARAM_UNITS = ["MPa", "MPa", "—", "—", "—"]
+# Position-indexed plot palette for calibration parameters.  The first five
+# colours match the historical Johnson-Cook A/B/n/C/m palette (so JC renders
+# unchanged); the trailing colours extend it for Zerilli-Armstrong's 6th/7th
+# parameter.  Indexed by parameter position, not name, so any model's
+# ``param_names`` colours consistently.
+_PARAM_PALETTE: tuple[str, ...] = (
+    "#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#000000",
+    "#ff7f0e", "#17becf", "#8c564b",
+)
+
+
+def _param_color(index: int) -> str:
+    """Plot colour for the parameter at ``index`` (wraps the palette)."""
+    return _PARAM_PALETTE[index % len(_PARAM_PALETTE)]
 
 
 def _stack_seed_column(
@@ -182,7 +194,7 @@ class EvaluationPage(BaseWizardPage):
         bg.addWidget(self._browser)
         lp.addWidget(self._browser_group)
 
-        param_group = self._create_group_box("JC Parameter Card")
+        param_group = self._create_group_box("Parameter Card")
         param_layout = QVBoxLayout(param_group)
         self._build_param_card(param_layout)
         lp.addWidget(param_group)
@@ -224,14 +236,21 @@ class EvaluationPage(BaseWizardPage):
         self._add_status_area()
 
     def _build_param_card(self, layout: QVBoxLayout) -> None:
-        """Build parameter card table."""
-        self._param_table = QTableWidget(5, 4)
+        """Build parameter card table.
+
+        Rows are seeded from the active model's parameters (Johnson-Cook's
+        five until a dataset is attached); the update path resizes to the
+        resolved model's count when results arrive.
+        """
+        names = self.state.param_names()
+        units = self.state.param_units()
+        self._param_table = QTableWidget(len(names), 4)
         self._param_table.setHorizontalHeaderLabels(["Parameter", "Value", "± SE", "Sigmoid"])
         self._param_table.horizontalHeader().setStretchLastSection(True)
         self._param_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._param_table.setMaximumHeight(180)
 
-        for row, (name, unit) in enumerate(zip(JC_PARAM_NAMES, JC_PARAM_UNITS)):
+        for row, (name, unit) in enumerate(zip(names, units)):
             label = f"{name} ({unit})" if unit != "—" else name
             self._param_table.setItem(row, 0, QTableWidgetItem(label))
             self._param_table.setItem(row, 1, QTableWidgetItem("—"))
@@ -275,7 +294,7 @@ class EvaluationPage(BaseWizardPage):
             tab_widget=self._viz_tabs, tab_name="Loss Curves",
         )
         self._plots["jc_trajectories"] = self._create_plot(
-            tab_widget=self._viz_tabs, tab_name="JC Trajectories",
+            tab_widget=self._viz_tabs, tab_name="Parameter Trajectories",
         )
         self._plots["rmse_tracking"] = self._create_plot(
             tab_widget=self._viz_tabs, tab_name="RMSE Tracking",
@@ -484,7 +503,13 @@ class EvaluationPage(BaseWizardPage):
                 ["Parameter", "Value", "± SE", "Sigmoid"],
             )
 
-        for row, (name, unit) in enumerate(zip(JC_PARAM_NAMES, JC_PARAM_UNITS)):
+        # Resize to the active model's parameter count (5 for JC, 6/7 for ZA)
+        # before repopulating — a reloaded ZA run carries more rows than the
+        # JC-sized table built at construction.
+        names = self.state.param_names()
+        units = self.state.param_units()
+        self._param_table.setRowCount(len(names))
+        for row, (name, unit) in enumerate(zip(names, units)):
             label = f"{name} ({unit})" if unit != "—" else name
             self._param_table.setItem(row, 0, QTableWidgetItem(label))
             val = jc.get(name)
@@ -857,14 +882,19 @@ class EvaluationPage(BaseWizardPage):
         plot.enable_grid()
         plot.refresh()
 
-    #: JC param → trace color, shared by single + ensemble paths.
-    _JC_PARAM_COLORS: dict[str, str] = {
-        "A": "#1f77b4", "B": "#d62728", "n": "#2ca02c",
-        "C": "#9467bd", "m": "#000000",
-    }
+    def _param_color_items(self) -> list[tuple[str, str]]:
+        """``(param_name, color)`` for the active model, shared single + ensemble.
+
+        Colour is position-indexed from :data:`_PARAM_PALETTE`, so any model's
+        parameter set (JC five, ZA six/seven) gets consistent trace colours.
+        """
+        return [
+            (name, _param_color(i))
+            for i, name in enumerate(self.state.param_names())
+        ]
 
     def _plot_jc_trajectories(self) -> None:
-        """JC parameter trajectories vs epoch — A, B, n, C, m.
+        """Model parameter trajectories vs epoch (JC A/B/n/C/m; ZA C1…).
 
         Two render modes:
 
@@ -889,7 +919,7 @@ class EvaluationPage(BaseWizardPage):
             self._plot_jc_trajectories_single(plot)
 
     def _plot_jc_trajectories_single(self, plot) -> None:
-        """Single-network render — one normalised trace per JC param."""
+        """Single-network render — one normalised trace per model param."""
         cols = self._read_epoch_metrics()
         if cols is None or "epoch" not in cols:
             return
@@ -898,7 +928,7 @@ class EvaluationPage(BaseWizardPage):
             import numpy as np
 
             signals: list[SignalSpec] = []
-            for name, color in self._JC_PARAM_COLORS.items():
+            for name, color in self._param_color_items():
                 arr = cols.get(name)
                 if arr is None or len(arr) == 0:
                     continue
@@ -916,7 +946,7 @@ class EvaluationPage(BaseWizardPage):
             logger.warning("Failed to plot JC trajectories: %s", e)
 
     def _plot_jc_trajectories_ensemble(self, plot) -> None:
-        """Mean line per JC param across seeds (no IQR band)."""
+        """Mean line per model param across seeds (no IQR band)."""
         all_seeds = self._read_all_seed_epoch_metrics()
         if not all_seeds:
             return
@@ -924,7 +954,7 @@ class EvaluationPage(BaseWizardPage):
             import numpy as np
 
             signals: list[SignalSpec] = []
-            for name, color in self._JC_PARAM_COLORS.items():
+            for name, color in self._param_color_items():
                 stacked = _stack_seed_column(all_seeds, name)
                 if stacked is None:
                     continue
@@ -1060,14 +1090,18 @@ class EvaluationPage(BaseWizardPage):
         plot.enable_grid()
         plot.refresh()
 
-    #: Parameter Position column → label / color mapping.
-    _PARAM_POSITION_SPECS: tuple[tuple[str, str, str], ...] = (
-        ("delta_0", "A", "#1f77b4"),
-        ("delta_1", "B", "#d62728"),
-        ("delta_2", "n", "#2ca02c"),
-        ("delta_3", "C", "#9467bd"),
-        ("delta_4", "m", "#000000"),
-    )
+    def _param_position_specs(self) -> list[tuple[str, str, str]]:
+        """``(delta_column, label, color)`` per active-model parameter.
+
+        The training logger writes the raw δ per parameter as positional
+        ``delta_0 … delta_{p-1}`` columns (``logger.epoch_columns``), so the
+        position strip maps each ``delta_i`` to the model's i-th parameter
+        name and palette colour — JC's five or ZA's six/seven.
+        """
+        return [
+            (f"delta_{i}", name, _param_color(i))
+            for i, name in enumerate(self.state.param_names())
+        ]
 
     def _plot_parameter_position(self) -> None:
         """Parameter position in sigmoid bounds vs epoch.
@@ -1104,7 +1138,7 @@ class EvaluationPage(BaseWizardPage):
         self._finalise_param_position_plot(plot)
 
     def _param_position_single_traces(self) -> list[SignalSpec] | None:
-        """Build the 5 σ(δ) traces for the single-network render path."""
+        """Build the σ(δ) traces for the single-network render path."""
         cols = self._read_epoch_metrics()
         if cols is None or "epoch" not in cols:
             return None
@@ -1113,7 +1147,7 @@ class EvaluationPage(BaseWizardPage):
             import numpy as np
 
             signals: list[SignalSpec] = []
-            for col, label, color in self._PARAM_POSITION_SPECS:
+            for col, label, color in self._param_position_specs():
                 arr = cols.get(col)
                 if arr is None:
                     continue
@@ -1137,7 +1171,7 @@ class EvaluationPage(BaseWizardPage):
             import numpy as np
 
             signals: list[SignalSpec] = []
-            for col, label, color in self._PARAM_POSITION_SPECS:
+            for col, label, color in self._param_position_specs():
                 stacked = _stack_seed_column(all_seeds, col)
                 if stacked is None:
                     continue
@@ -1319,16 +1353,20 @@ class EvaluationPage(BaseWizardPage):
         if self._agg_config is None:
             self._agg_config = seed_config(obs_runs)
         n = len(obs_runs)
+        model_label = self.state.model.display_name
         if self._is_grouped():
             series = decade_series(
-                obs_runs, [("NN", nn_runs, "--"), ("JC", jc_runs, ":")], rates,
+                obs_runs, [("NN", nn_runs, "--"), (model_label, jc_runs, ":")], rates,
             )
-            title = "Aggregate by strain-rate decade — solid = data, dashed = NN, dotted = JC"
+            title = (
+                "Aggregate by strain-rate decade — solid = data, dashed = NN, "
+                f"dotted = {model_label}"
+            )
         else:
             series = [
                 AggregateSeries(f"Data (median, n={n})", "black", obs_runs, show_band=True),
                 AggregateSeries("NN (median)", "blue", nn_runs, show_band=False),
-                AggregateSeries("JC (median)", "red", jc_runs, show_band=False),
+                AggregateSeries(f"{model_label} (median)", "red", jc_runs, show_band=False),
             ]
             title = f"Aggregate Stress-Strain ({n} tests, median ±1σ)"
         render_aggregate(
@@ -1394,13 +1432,13 @@ class EvaluationPage(BaseWizardPage):
             return
 
         try:
-            param_names = ["A", "B", "n", "C", "m"]
+            param_names = list(self.state.param_names())
             sig_vals = [float(sigmoid_values.get(p, 0.0)) for p in param_names]
             se_norm = []
             for p in param_names:
                 try:
                     lo, hi = getattr(bounds, p)
-                except AttributeError:
+                except (AttributeError, TypeError):
                     se_norm.append(0.0)
                     continue
                 span = float(hi) - float(lo)
@@ -1516,7 +1554,12 @@ class EvaluationPage(BaseWizardPage):
 
         try:
             R = np.asarray(R, dtype=float)
-            if R.shape != (5, 5) or not np.isfinite(R).any():
+            param_names = list(self.state.param_names())
+            p = len(param_names)
+            # Matrix must be square at the active model's parameter count
+            # (5 for JC, 6/7 for ZA) — a stale JC-sized matrix on a ZA run
+            # (or vice versa) is skipped rather than mislabelled.
+            if R.shape != (p, p) or not np.isfinite(R).any():
                 plot.refresh()
                 return
 
@@ -1527,13 +1570,12 @@ class EvaluationPage(BaseWizardPage):
                 plot.refresh()
                 return
             ax = plot.get_axes()
-            param_names = ["A", "B", "n", "C", "m"]
             im = ax.imshow(R, vmin=-1.0, vmax=1.0, cmap="RdBu_r")
             self._param_correlation_cbar = ax.figure.colorbar(im, ax=ax)
             self._param_correlation_cbar.set_label("Correlation")
 
-            for i in range(5):
-                for j in range(5):
+            for i in range(p):
+                for j in range(p):
                     val = R[i, j]
                     if not np.isfinite(val):
                         continue
@@ -1544,9 +1586,9 @@ class EvaluationPage(BaseWizardPage):
                         fontsize=9,
                     )
 
-            ax.set_xticks(np.arange(5))
+            ax.set_xticks(np.arange(p))
             ax.set_xticklabels(param_names)
-            ax.set_yticks(np.arange(5))
+            ax.set_yticks(np.arange(p))
             ax.set_yticklabels(param_names)
             ax.set_title("Parameter Correlation Matrix")
             plot.refresh()
@@ -1562,7 +1604,7 @@ class EvaluationPage(BaseWizardPage):
         if self._browser is not None:
             self._browser.clear()
         if self._param_table:
-            for row in range(5):
+            for row in range(self._param_table.rowCount()):
                 for col in range(1, self._param_table.columnCount()):
                     self._param_table.setItem(row, col, QTableWidgetItem("—"))
         if self._ident_label:

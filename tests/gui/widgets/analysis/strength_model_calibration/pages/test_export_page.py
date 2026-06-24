@@ -76,12 +76,16 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.pages import (
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.export_page import (
     ExportPage,
-    _JC_PARAM_NAMES,
-    _JC_PARAM_UNITS,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
 )
+
+# Johnson-Cook default parameter set the JC-default fixtures exercise.  The
+# page reads its parameter set from ``state.param_names()`` /
+# ``state.param_units()`` now; defined here for the JC-shaped assertions.
+_JC_PARAM_NAMES = ["A", "B", "n", "C", "m"]
+_JC_PARAM_UNITS = ["MPa", "MPa", "—", "—", "—"]
 
 
 # ============================================================================
@@ -155,13 +159,14 @@ class TestConstruction:
         assert page._last_validation is None
 
 
-class TestModuleConstants:
+class TestParamAccessors:
+    """The export page reads its parameter set from the state's active model."""
 
-    def test_jc_param_names(self):
-        assert _JC_PARAM_NAMES == ["A", "B", "n", "C", "m"]
+    def test_jc_default_param_names(self):
+        assert list(CalibrationState().param_names()) == ["A", "B", "n", "C", "m"]
 
-    def test_jc_param_units(self):
-        assert _JC_PARAM_UNITS == ["MPa", "MPa", "—", "—", "—"]
+    def test_jc_default_param_units(self):
+        assert list(CalibrationState().param_units()) == ["MPa", "MPa", "—", "—", "—"]
 
 
 # ============================================================================
