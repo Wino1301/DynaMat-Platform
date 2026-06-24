@@ -92,9 +92,44 @@ class UncertaintyResult(TypedDict, total=False):
     hessian_rank: int
     hessian_eigvals: list[float]
     profile_loss: float
+    identifiability_flags: dict[str, str]
     identifiability_flag_m: str
     failed: bool
     failure_reason: str
+
+
+def _per_param_flags(
+    R: np.ndarray,
+    sig_vals: np.ndarray,
+    param_names: list[str],
+    *,
+    corr_threshold: float,
+    corridor_low: float,
+    corridor_high: float,
+) -> dict[str, str]:
+    """Per-parameter identifiability flag from the correlation + sigmoid state.
+
+    Each parameter is flagged ``"unidentifiable"`` when its maximum absolute
+    correlation with any other parameter exceeds ``corr_threshold`` (a
+    collinear direction the data can't separate), ``"prior_dominated"`` when
+    its ``sigmoid(δ)`` sits outside ``[corridor_low, corridor_high]`` (pinned
+    to a bound — the prior, not the data, set it), else ``"identified"``.
+    Generalises the old ``m``-only flag to every model parameter.
+    """
+    p = len(param_names)
+    flags: dict[str, str] = {}
+    for idx, name in enumerate(param_names):
+        max_corr = max(
+            (abs(float(R[idx, j])) for j in range(p) if j != idx),
+            default=0.0,
+        )
+        if max_corr > corr_threshold:
+            flags[name] = "unidentifiable"
+        elif sig_vals[idx] < corridor_low or sig_vals[idx] > corridor_high:
+            flags[name] = "prior_dominated"
+        else:
+            flags[name] = "identified"
+    return flags
 
 
 class HessianUncertainty:
@@ -305,16 +340,20 @@ class HessianUncertainty:
         # the profile loss.
         delta_star = self.jc_layer.delta.data.cpu().double().clone().requires_grad_(True)
 
+        # Model-aware Jacobian: theta keyed by the resolved model's parameter
+        # names, evaluated through its differentiable backend (JC or ZA), so
+        # the Hessian/SE/correlation are computed over the right parameter set.
+        # Inputs are pre-clamped (eps_safe/edot_safe/Tstar_safe) for second-
+        # derivative stability; the backend re-clamps but the tighter floors
+        # here dominate.
+        model = self.jc_layer.model
+        ctx = self.jc_layer.ctx
+        param_names = list(self.jc_layer.param_names)
+
         def predict_fn(d):
-            theta = theta_min + (theta_max - theta_min) * torch.sigmoid(d)
-            A, B, n, C, m = theta[0], theta[1], theta[2], theta[3], theta[4]
-            hardening = A + B * torch.pow(eps_safe, n)
-            rate = torch.clamp(
-                1.0 + C * torch.log(edot_safe / edot_ref),
-                min=_RATE_FACTOR_FLOOR,
-            )
-            thermal = 1.0 - torch.pow(Tstar_safe, m)
-            return hardening * rate * thermal  # (M,)
+            theta_vec = theta_min + (theta_max - theta_min) * torch.sigmoid(d)
+            theta = {name: theta_vec[i] for i, name in enumerate(param_names)}
+            return model.stress_torch(theta, eps_safe, edot_safe, Tstar_safe, ctx)
 
         try:
             J = torch.autograd.functional.jacobian(predict_fn, delta_star)
@@ -338,7 +377,7 @@ class HessianUncertainty:
             L_star = torch.mean((target - sigma_model_star) ** 2).item()
 
         # Variance estimate: s² = L* / (N - p)
-        p = len(self.jc_layer.PARAM_NAMES)  # number of parameters
+        p = len(param_names)  # number of parameters (model-driven)
         dof = max(n_pts - p, 1)
         s2 = L_star / dof
 
@@ -378,7 +417,6 @@ class HessianUncertainty:
 
         se_theta = se_raw * np.abs(jacobian)
 
-        param_names = list(self.jc_layer.PARAM_NAMES)
         standard_errors = {name: float(se_theta[i]) for i, name in enumerate(param_names)}
 
         # Correlation matrix
@@ -386,24 +424,22 @@ class HessianUncertainty:
         R = Cov / np.outer(diag_se, diag_se)
         np.fill_diagonal(R, 1.0)
 
-        # Identifiability flag for m (m-specific; generalises to a
-        # per-parameter dict in the ontology phase — see P1b deferral).
-        m_idx = param_names.index("m")
-        max_corr_m = 0.0
-        for i in range(p):
-            if i != m_idx:
-                max_corr_m = max(max_corr_m, abs(R[m_idx, i]))
-
-        if max_corr_m > self.M_UNIDENTIFIABLE_CORR:
-            flag_m = "unidentifiable"
-        elif (sig_vals[m_idx] < corridor_low
-              or sig_vals[m_idx] > corridor_high):
-            flag_m = "prior_dominated"
-        else:
-            flag_m = "identified"
+        # Per-parameter identifiability flags (generalises the old m-only
+        # flag).  A parameter is "unidentifiable" when highly correlated with
+        # any other (collinear direction), "prior_dominated" when pinned
+        # outside the sigmoid corridor (the bound, not the data, set it), else
+        # "identified".  For Zerilli-Armstrong this surfaces the C3/C4
+        # collinearity (and the μ=const C1/C5 degeneracy), not just m.
+        identifiability_flags = _per_param_flags(
+            R, sig_vals, param_names,
+            corr_threshold=self.M_UNIDENTIFIABLE_CORR,
+            corridor_low=corridor_low, corridor_high=corridor_high,
+        )
+        # Back-compat: the JC m-flag is the m entry (absent for ZA-BCC).
+        flag_m = identifiability_flags.get("m", "unidentifiable")
 
         logger.info(
-            f"Gauss-Newton H: rank={rank}/5, cond={np.linalg.cond(H):.2e}, "
+            f"Gauss-Newton H: rank={rank}/{p}, cond={np.linalg.cond(H):.2e}, "
             f"diag={np.diag(H)}, "
             f"SE(θ)={[f'{v:.4f}' for v in se_theta]}"
         )
@@ -415,26 +451,29 @@ class HessianUncertainty:
             "hessian_rank": rank,
             "hessian_eigvals": eigvals.tolist(),
             "profile_loss": L_star,
+            "identifiability_flags": identifiability_flags,
             "identifiability_flag_m": flag_m,
         }
 
-    @staticmethod
-    def _empty_result(reason: str = "unknown") -> UncertaintyResult:
+    def _empty_result(self, reason: str = "unknown") -> UncertaintyResult:
         """Return a NaN-filled result dict for failed Jacobian paths.
 
         Preserves the full :class:`UncertaintyResult` key set so
         consumers don't need ``KeyError`` guards; the ``failed`` +
         ``failure_reason`` keys signal the failure mode
-        (``jacobian_failed: <exc>`` or ``jacobian_nan_inf``).
+        (``jacobian_failed: <exc>`` or ``jacobian_nan_inf``).  Sized to the
+        active model's parameter set (5 for JC, 6/7 for ZA).
         """
-        names = ("A", "B", "n", "C", "m")
+        names = tuple(self.jc_layer.param_names)
+        p = len(names)
         return {
             "standard_errors": {n: float("nan") for n in names},
-            "covariance_matrix": np.full((5, 5), float("nan")),
-            "correlation_matrix": np.full((5, 5), float("nan")),
+            "covariance_matrix": np.full((p, p), float("nan")),
+            "correlation_matrix": np.full((p, p), float("nan")),
             "hessian_rank": 0,
             "hessian_eigvals": [],
             "profile_loss": float("nan"),
+            "identifiability_flags": {n: "unidentifiable" for n in names},
             "identifiability_flag_m": "unidentifiable",
             "failed": True,
             "failure_reason": reason,

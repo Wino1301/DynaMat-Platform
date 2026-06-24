@@ -184,6 +184,7 @@ class TrainingWorker(QThread):
                 "covariance_matrix": unc.covariance_matrix,
                 "correlation_matrix": unc.correlation_matrix,
                 "residual_variance": unc.residual_variance,
+                "identifiability_flags": unc.identifiability_flags,
                 "identifiability_flag_m": unc.identifiability_flag_m,
             },
             "assessment": {

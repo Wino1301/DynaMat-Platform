@@ -61,8 +61,32 @@ class TestUncertaintyResultShape:
         assert isinstance(r, UncertaintyResult)
         for attr in ("standard_errors", "covariance_matrix",
                      "correlation_matrix", "residual_variance",
-                     "identifiability_flag_m"):
+                     "identifiability_flags", "identifiability_flag_m"):
             assert hasattr(r, attr)
+
+
+class TestPerParamIdentifiability:
+
+    def test_flags_one_entry_per_param_and_m_alias(self):
+        # identifiability_flags carries a flag per JC parameter; the legacy
+        # _m field aliases the m entry.
+        jac = np.eye(5)
+        r = compute_uncertainty(_make_fit_result(jac, np.zeros(5), 100))
+        assert set(r.identifiability_flags) == {"A", "B", "n", "C", "m"}
+        assert r.identifiability_flag_m == r.identifiability_flags["m"]
+
+    def test_model_aware_for_za_shaped_params(self):
+        # A ZA-FCC fit (6 params, no "m"-vs-A/B/n/C distinction) keys the
+        # flags by the model's parameter names, not the JC A/B/n/C/m set.
+        za_params = {
+            "C1": 300.0, "C2": 100.0, "C3": 1e-3,
+            "C4": 1e-4, "C5": 50.0, "m": 0.5,
+        }
+        r = compute_uncertainty(
+            _make_fit_result(np.eye(6), np.zeros(6), 100, params=za_params)
+        )
+        assert set(r.identifiability_flags) == set(za_params)
+        assert set(r.standard_errors) == set(za_params)
 
 
 # ============================================================================

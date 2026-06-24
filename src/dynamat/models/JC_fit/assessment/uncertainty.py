@@ -87,16 +87,22 @@ class UncertaintyResult:
         Parameter correlation matrix, shape ``(5, 5)``; diagonal
         forced to 1.0 to absorb small-SE numerical noise.
     residual_variance : float
-        ``s² = Σ r² / (N − 5)``.
+        ``s² = Σ r² / (N − p)``.
+    identifiability_flags : dict[str, str]
+        Per-parameter flag, each one of ``"identified"`` /
+        ``"poorly_identified"`` / ``"unidentifiable"`` (see module Notes for
+        thresholds).  Generalises the old ``m``-only flag to every model
+        parameter (JC: A/B/n/C/m; ZA: C1…).
     identifiability_flag_m : str
-        One of ``"identified"``, ``"poorly_identified"``,
-        ``"unidentifiable"`` (see module Notes for thresholds).
+        Back-compat alias for ``identifiability_flags["m"]`` (absent →
+        ``"unidentifiable"``).
     """
 
     standard_errors: dict[str, float]
     covariance_matrix: np.ndarray
     correlation_matrix: np.ndarray
     residual_variance: float
+    identifiability_flags: dict[str, str]
     identifiability_flag_m: str
 
 
@@ -133,7 +139,11 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
     """
     J = result.jacobian
     r = result.residuals
-    p = len(PARAM_NAMES)  # 5
+    # Model-driven parameter set: the fit keys result.params by the active
+    # model's param_names (JC A/B/n/C/m; ZA C1…); fall back to JC names for a
+    # malformed/empty result.
+    param_names = list(result.params.keys()) or list(PARAM_NAMES)
+    p = len(param_names)
     N = result.n_points
 
     # Residual variance
@@ -150,7 +160,7 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
 
     # Standard errors
     se_vals = np.sqrt(np.maximum(np.diag(Cov), 0.0))
-    standard_errors = {name: float(se_vals[i]) for i, name in enumerate(PARAM_NAMES)}
+    standard_errors = {name: float(se_vals[i]) for i, name in enumerate(param_names)}
 
     # Correlation matrix
     diag_se = np.sqrt(np.maximum(np.diag(Cov), 1e-20))
@@ -158,27 +168,34 @@ def compute_uncertainty(result: "FitResult") -> UncertaintyResult:
     R = D_inv @ Cov @ D_inv
     np.fill_diagonal(R, 1.0)
 
-    # Identifiability flag for m
-    m_idx = PARAM_NAMES.index("m")
-    max_corr_m = 0.0
-    for i in range(p):
-        if i != m_idx:
-            max_corr_m = max(max_corr_m, abs(R[m_idx, i]))
-
-    m_value = result.params.get("m", 0.0)
-    relative_se = standard_errors["m"] / abs(m_value) if abs(m_value) > 1e-12 else float("inf")
-
-    if max_corr_m > 0.95:
-        flag_m = "unidentifiable"
-    elif relative_se > 0.5:
-        flag_m = "poorly_identified"
-    else:
-        flag_m = "identified"
+    # Per-parameter identifiability flags (generalises the old m-only flag):
+    # "unidentifiable" when collinear with another parameter (|corr| > 0.95),
+    # "poorly_identified" when the relative SE exceeds 0.5, else "identified".
+    identifiability_flags: dict[str, str] = {}
+    for idx, name in enumerate(param_names):
+        max_corr = max(
+            (abs(float(R[idx, j])) for j in range(p) if j != idx),
+            default=0.0,
+        )
+        value = result.params.get(name, 0.0)
+        rel_se = (
+            standard_errors[name] / abs(value)
+            if abs(value) > 1e-12 else float("inf")
+        )
+        if max_corr > 0.95:
+            identifiability_flags[name] = "unidentifiable"
+        elif rel_se > 0.5:
+            identifiability_flags[name] = "poorly_identified"
+        else:
+            identifiability_flags[name] = "identified"
+    # Back-compat: the JC m-flag is the m entry (absent for ZA-BCC).
+    flag_m = identifiability_flags.get("m", "unidentifiable")
 
     return UncertaintyResult(
         standard_errors=standard_errors,
         covariance_matrix=Cov,
         correlation_matrix=R,
         residual_variance=s2,
+        identifiability_flags=identifiability_flags,
         identifiability_flag_m=flag_m,
     )

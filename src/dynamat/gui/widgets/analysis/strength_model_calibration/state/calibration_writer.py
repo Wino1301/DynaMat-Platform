@@ -784,9 +784,9 @@ def _build_json_data(
         from dynamat.models.JC_fit.core.jc_model import PARAM_NAMES
         for p in PARAM_NAMES:
             try:
-                lo, hi = getattr(dataset.jc_bounds, p)
+                lo, hi = dataset.jc_bounds[p]
                 bounds_payload[p] = (lo, hi)
-            except (AttributeError, ValueError):
+            except (KeyError, TypeError, ValueError):
                 continue
         bounds_source = getattr(dataset.jc_bounds, "source_uri", None)
         bounds_level = getattr(dataset.jc_bounds, "level", None)
@@ -818,6 +818,7 @@ def _build_json_data(
         "covariance_matrix": unc.get("covariance_matrix"),
         "correlation_matrix": unc.get("correlation_matrix"),
         "residual_variance": unc.get("residual_variance"),
+        "identifiability_flags": unc.get("identifiability_flags", {}),
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),
         "seed": _resolve_seed(state),
         "timestamp": timestamp,

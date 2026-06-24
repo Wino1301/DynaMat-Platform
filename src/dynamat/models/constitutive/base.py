@@ -141,11 +141,10 @@ class ParameterBounds:
 
     Notes
     -----
-    **Transition shim.**  :meth:`__getattr__` bridges legacy named access
-    (``bounds.A``) to the dict during the P5/P6 migration of the writer
-    and GUI pages, which still read JC parameters as attributes.  New code
-    must use item access (``bounds["A"]``); the shim is removed once those
-    consumers move off attribute access.
+    A parameter's corridor is read **only** by item access (``bounds["A"]``).
+    The legacy ``__getattr__`` shim that bridged attribute access
+    (``bounds.A``) during the P5/P6 migration was removed once every writer
+    and GUI consumer moved to item access (P6e).
     """
 
     bounds: dict[str, tuple[float, float]] = field(default_factory=dict)
@@ -164,17 +163,6 @@ class ParameterBounds:
     def names(self) -> tuple[str, ...]:
         """Return the parameter names carried, in insertion order."""
         return tuple(self.bounds)
-
-    def __getattr__(self, name: str) -> tuple[float, float]:
-        # Only fires when normal lookup fails, so the real fields
-        # (bounds, source_uri, level) never reach here. Guard against
-        # recursion before `bounds` is set (copy/pickle/dataclass internals).
-        if name.startswith("_") or name == "bounds":
-            raise AttributeError(name)
-        try:
-            return self.__dict__["bounds"][name]
-        except KeyError:
-            raise AttributeError(name) from None
 
 
 @dataclass(frozen=True)

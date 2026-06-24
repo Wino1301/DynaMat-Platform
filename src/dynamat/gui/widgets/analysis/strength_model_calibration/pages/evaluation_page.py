@@ -52,6 +52,7 @@ from PyQt6.QtWidgets import (
     QTabWidget, QWidget, QHeaderView, QAbstractItemView, QSplitter,
 )
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 
 from dynamat.gui.widgets.visualization.aggregate_dialog import (
     AggregateConfig, AggregateSettingsDialog,
@@ -80,6 +81,15 @@ _PARAM_PALETTE: tuple[str, ...] = (
 def _param_color(index: int) -> str:
     """Plot colour for the parameter at ``index`` (wraps the palette)."""
     return _PARAM_PALETTE[index % len(_PARAM_PALETTE)]
+
+
+# Per-parameter identifiability flag -> table-cell foreground colour.
+_IDENTIFIABILITY_COLORS: dict[str, str] = {
+    "identified": "#2e7d32",        # green
+    "prior_dominated": "#ef6c00",   # orange (pinned to a bound)
+    "poorly_identified": "#ef6c00",  # orange (large relative SE)
+    "unidentifiable": "#c62828",    # red (collinear direction)
+}
 
 
 def _stack_seed_column(
@@ -508,10 +518,23 @@ class EvaluationPage(BaseWizardPage):
         # JC-sized table built at construction.
         names = self.state.param_names()
         units = self.state.param_units()
+        # Per-parameter identifiability flags colour the name cell (red =
+        # collinear/unidentifiable, orange = prior-pinned, green = identified).
+        unc = self._resolve_uncertainty() or {}
+        flags = (
+            unc.get("identifiability_flags", {}) if isinstance(unc, dict) else {}
+        ) or {}
         self._param_table.setRowCount(len(names))
         for row, (name, unit) in enumerate(zip(names, units)):
             label = f"{name} ({unit})" if unit != "—" else name
-            self._param_table.setItem(row, 0, QTableWidgetItem(label))
+            name_item = QTableWidgetItem(label)
+            flag = flags.get(name)
+            if flag:
+                name_item.setToolTip(f"Identifiability: {flag}")
+                color = _IDENTIFIABILITY_COLORS.get(flag)
+                if color:
+                    name_item.setForeground(QColor(color))
+            self._param_table.setItem(row, 0, name_item)
             val = jc.get(name)
             self._param_table.setItem(
                 row, 1, QTableWidgetItem(f"{val:.4g}" if val is not None else "—"),
@@ -535,13 +558,19 @@ class EvaluationPage(BaseWizardPage):
 
         self._param_table.resizeColumnsToContents()
 
-        # Identifiability flag — from the active model's uncertainty.
-        unc = self._resolve_uncertainty() or {}
-        flag = unc.get("identifiability_flag_m", "") if isinstance(unc, dict) else ""
-        if flag:
-            color = "#2e7d32" if flag == "identified" else "#c62828"
-            self._ident_label.setText(f"Thermal softening (m): {flag}")
-            self._ident_label.setStyleSheet(f"color: {color}; font-weight: bold;")
+        # Identifiability summary — names every parameter the Hessian flags as
+        # not cleanly identified (collinear or prior-pinned).  Generalises the
+        # old m-only readout to the active model's full parameter set.
+        flagged = [
+            f"{n} ({flags[n]})" for n in names
+            if flags.get(n) and flags[n] != "identified"
+        ]
+        if flagged:
+            self._ident_label.setText("Identifiability: " + ", ".join(flagged))
+            self._ident_label.setStyleSheet("color: #c62828; font-weight: bold;")
+        elif flags:
+            self._ident_label.setText("Identifiability: all parameters identified")
+            self._ident_label.setStyleSheet("color: #2e7d32; font-weight: bold;")
         else:
             self._ident_label.setText("")
             self._ident_label.setStyleSheet("")
@@ -1437,8 +1466,8 @@ class EvaluationPage(BaseWizardPage):
             se_norm = []
             for p in param_names:
                 try:
-                    lo, hi = getattr(bounds, p)
-                except (AttributeError, TypeError):
+                    lo, hi = bounds[p]
+                except (KeyError, TypeError):
                     se_norm.append(0.0)
                     continue
                 span = float(hi) - float(lo)
@@ -1504,7 +1533,7 @@ class EvaluationPage(BaseWizardPage):
         return getattr(sr, "uncertainty", None)
 
     def _plot_parameter_correlation(self) -> None:
-        """5×5 JC parameter correlation heatmap (A, B, n, C, m).
+        """p×p parameter correlation heatmap for the active model.
 
         Renders the Hessian-derived parameter correlation matrix as
         an ``imshow`` heatmap on the divergent ``RdBu_r`` colormap

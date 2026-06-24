@@ -194,18 +194,40 @@ class TestPopulateParamCard:
             assert page._param_table.item(row, 2).text() == "—"
             assert page._param_table.item(row, 3).text() == "—"
 
-    def test_identifiability_flag_styled(self, page, fresh_state):
+    def test_identifiability_all_identified_styled_green(self, page, fresh_state):
         _make_param_table(page)
         page._ident_label = QLabel()
         fresh_state.training_result = SimpleNamespace(
             jc_params={"A": 100.0, "B": 200.0, "n": 0.3, "C": 0.01, "m": 0.5},
             sigmoid_values=None,
         )
-        fresh_state.uncertainty = {"identifiability_flag_m": "identified"}
+        # Per-param flags all identified → green "all identified" summary.
+        fresh_state.uncertainty = {
+            "identifiability_flags": {
+                n: "identified" for n in ("A", "B", "n", "C", "m")
+            },
+        }
         page._populate_param_card()
-        # Documented green color for "identified".
         assert "2e7d32" in page._ident_label.styleSheet()
-        assert "identified" in page._ident_label.text()
+        assert "all parameters identified" in page._ident_label.text()
+
+    def test_identifiability_flagged_param_summarised_red(self, page, fresh_state):
+        _make_param_table(page)
+        page._ident_label = QLabel()
+        fresh_state.training_result = SimpleNamespace(
+            jc_params={"A": 100.0, "B": 200.0, "n": 0.3, "C": 0.01, "m": 0.5},
+            sigmoid_values=None,
+        )
+        fresh_state.uncertainty = {
+            "identifiability_flags": {
+                "A": "identified", "B": "identified", "n": "identified",
+                "C": "identified", "m": "unidentifiable",
+            },
+        }
+        page._populate_param_card()
+        # The flagged parameter is named in a red summary.
+        assert "c62828" in page._ident_label.styleSheet()
+        assert "m (unidentifiable)" in page._ident_label.text()
 
 
 # ============================================================================

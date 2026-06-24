@@ -271,14 +271,18 @@ class TestParameterBounds:
         assert list(pb) == ["A", "n"]
         assert pb.names() == ("A", "n")
 
-    def test_attribute_bridge_for_legacy_consumers(self):
-        # Transition shim: writer / GUI still read JC params as attributes.
+    def test_param_read_is_item_access_only(self):
+        # The P6e bridge is gone: parameters are read by item access; the
+        # real fields stay attribute-accessible.
         pb = ParameterBounds(bounds={"A": (10.0, 20.0)}, source_uri="u", level=2)
-        assert pb.A == (10.0, 20.0)
+        assert pb["A"] == (10.0, 20.0)
         assert pb.source_uri == "u"
         assert pb.level == 2
-
-    def test_attribute_bridge_unknown_raises_attributeerror(self):
-        pb = ParameterBounds(bounds={"A": (0.0, 1.0)})
+        # Attribute access to a parameter no longer resolves.
         with pytest.raises(AttributeError):
-            _ = pb.does_not_exist
+            _ = pb.A
+
+    def test_missing_param_raises_keyerror(self):
+        pb = ParameterBounds(bounds={"A": (0.0, 1.0)})
+        with pytest.raises(KeyError):
+            _ = pb["does_not_exist"]

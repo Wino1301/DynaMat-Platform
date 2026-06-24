@@ -65,10 +65,11 @@ def _fake_fit():
 
 def _bounds():
     # A pinned low (350 in [100, 500] -> 0.625 interior); make C pinned high.
-    return SimpleNamespace(
-        A=(100.0, 800.0), B=(100.0, 1200.0), n=(0.05, 1.0),
-        C=(0.0, 0.021), m=(0.5, 2.0),
-    )
+    from dynamat.models.constitutive import ParameterBounds
+    return ParameterBounds(bounds={
+        "A": (100.0, 800.0), "B": (100.0, 1200.0), "n": (0.05, 1.0),
+        "C": (0.0, 0.021), "m": (0.5, 2.0),
+    })
 
 
 def _seed_widgets(page):

@@ -332,16 +332,15 @@ class JCFitSummaryPage(BaseWizardPage):
     def _param_corridor(name: str, bounds) -> tuple[float, float] | None:
         """Read ``(lo, hi)`` for a parameter off the bounds object (JC or ZA).
 
-        Attribute access goes through ``ParameterBounds.__getattr__`` for any
-        model's parameter names; item access migrates here in the P6e bridge
-        removal.
+        Item access on the dict-backed :class:`ParameterBounds`; works for any
+        model's parameter names.
         """
         if bounds is None:
             return None
         try:
-            lo, hi = getattr(bounds, name)
+            lo, hi = bounds[name]
             return float(lo), float(hi)
-        except (AttributeError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             return None
 
     def _populate_convergence(self, fit) -> None:
@@ -362,9 +361,17 @@ class JCFitSummaryPage(BaseWizardPage):
         self._conv_labels["njev"].setText(self._fmt(getattr(fit, "njev", None), "{:d}"))
         self._conv_labels["n_tests"].setText(self._fmt(getattr(fit, "n_tests", None), "{:d}"))
         self._conv_labels["n_points"].setText(self._fmt(getattr(fit, "n_points", None), "{:d}"))
-        self._conv_labels["identifiability_m"].setText(
-            str(unc.get("identifiability_flag_m") or "—")
-        )
+        # Per-parameter identifiability summary (falls back to the legacy
+        # m-only flag when the per-param dict is absent).
+        flags = unc.get("identifiability_flags") or {}
+        if flags:
+            flagged = [
+                f"{n} ({flags[n]})" for n in flags if flags[n] != "identified"
+            ]
+            ident_text = ", ".join(flagged) if flagged else "all identified"
+        else:
+            ident_text = str(unc.get("identifiability_flag_m") or "—")
+        self._conv_labels["identifiability_m"].setText(ident_text)
         self._conv_labels["message"].setText(str(getattr(fit, "message", "") or "—"))
 
     @staticmethod

@@ -192,7 +192,7 @@ def write_outputs(
 
     # --- JSON Training Card ---
     bounds_dict = {
-        p: (getattr(dataset.jc_bounds, p)[0], getattr(dataset.jc_bounds, p)[1])
+        p: (dataset.jc_bounds[p][0], dataset.jc_bounds[p][1])
         for p in PARAM_NAMES
     }
 

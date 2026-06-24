@@ -55,9 +55,12 @@ from dynamat.models.JC_fit.io.writer import (
 def _make_dataset(material_uri="dyn:A356", material_name="A356",
                   strain_range=(0.0, 0.3), strain_rate_range=(10.0, 5000.0),
                   T_star_range=(0.0, 0.5), n_tests=2):
-    bounds = SimpleNamespace(
-        A=(100.0, 500.0), B=(50.0, 500.0), n=(0.05, 1.0),
-        C=(0.001, 0.1), m=(0.5, 2.0),
+    from dynamat.models.constitutive import ParameterBounds
+    bounds = ParameterBounds(
+        bounds={
+            "A": (100.0, 500.0), "B": (50.0, 500.0), "n": (0.05, 1.0),
+            "C": (0.001, 0.1), "m": (0.5, 2.0),
+        },
         source_uri="dyn:Bounds_A356_L2", level=2,
     )
     tests = []

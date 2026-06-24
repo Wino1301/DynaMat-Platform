@@ -390,6 +390,9 @@ class TestSimplifiedFitDispatch:
                 covariance_matrix=np.eye(5),
                 correlation_matrix=np.eye(5),
                 residual_variance=12.3,
+                identifiability_flags={
+                    n: "identified" for n in ("A", "B", "n", "C", "m")
+                },
                 identifiability_flag_m="identified",
             )
 

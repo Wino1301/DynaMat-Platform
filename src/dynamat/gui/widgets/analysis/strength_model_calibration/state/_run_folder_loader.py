@@ -1089,6 +1089,8 @@ def _reconstruct_uncertainty(json_data):
                 continue
     if "residual_variance" in json_data:
         out["residual_variance"] = json_data["residual_variance"]
+    if "identifiability_flags" in json_data:
+        out["identifiability_flags"] = dict(json_data["identifiability_flags"] or {})
     if "identifiability_flag_m" in json_data:
         out["identifiability_flag_m"] = json_data["identifiability_flag_m"]
     return out or None
