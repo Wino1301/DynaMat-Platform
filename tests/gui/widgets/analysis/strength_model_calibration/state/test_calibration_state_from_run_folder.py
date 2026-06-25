@@ -87,8 +87,8 @@ def _write_minimal_checkpoint(checkpoint_path):
     """Write a minimal SeparableNetwork + JCParameterLayer checkpoint."""
     pytest.importorskip("torch")
     import torch
-    from dynamat.models.JC_PINN.core.jc_layer import JCParameterLayer
-    from dynamat.models.JC_PINN.core.network import SeparableNetwork
+    from dynamat.models.calibration.pinn.core.jc_layer import JCParameterLayer
+    from dynamat.models.calibration.pinn.core.network import SeparableNetwork
 
     network = SeparableNetwork(
         branch_dims=(8, 8), coupling_dims=(8, 8),
@@ -338,7 +338,7 @@ class TestSingleSeedHappyPath:
         state = CalibrationState.from_run_folder(
             single_seed_run_folder, fake_ontology_manager,
         )
-        from dynamat.models.JC_PINN.core.config import TrainingConfig
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
         assert isinstance(state.training_config, TrainingConfig)
         assert state.training_config.lr_initial == pytest.approx(0.001)
         assert state.training_config.max_epochs == 2000
@@ -596,7 +596,7 @@ class TestEnsembleHappyPath:
         state = CalibrationState.from_run_folder(
             ensemble_run_folder, fake_ontology_manager,
         )
-        from dynamat.models.JC_PINN.ensemble.runner import EnsembleResult
+        from dynamat.models.calibration.pinn.ensemble.runner import EnsembleResult
         assert isinstance(state.training_result, EnsembleResult)
 
     def test_seed_results_count(self, ensemble_run_folder, fake_ontology_manager):
@@ -753,7 +753,7 @@ class TestSimplifiedFitReconstruction:
         assert state.method_uri == METHOD_SIMPLIFIED_FIT
 
     def test_training_result_is_fitresult(self, simplified_run_folder, fake_ontology_manager):
-        from dynamat.models.JC_fit.core.fit import FitResult
+        from dynamat.models.calibration.fit.core.fit import FitResult
         state = CalibrationState.from_run_folder(
             simplified_run_folder, fake_ontology_manager,
         )

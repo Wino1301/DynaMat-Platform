@@ -46,7 +46,7 @@ Related Modules
 - :mod:`...state.calibration_state` — :data:`SELECTED_MODEL_ENSEMBLE`
   sentinel, ``state.selected_model_id`` write target, and
   :meth:`CalibrationState.get_ensemble_assessment` lazy accessor.
-- :mod:`dynamat.models.JC_PINN.assessment.ensemble_assessor` —
+- :mod:`dynamat.models.calibration.pinn.assessment.ensemble_assessor` —
   source of the ensemble row's metric columns.
 - :mod:`...pages.model_browser_page` — Page 7 (renamed "Model
   Evolution"): the original home of the table; now hosts this

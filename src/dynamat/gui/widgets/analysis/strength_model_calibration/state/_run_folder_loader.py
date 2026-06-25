@@ -45,13 +45,13 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer`
   -- the writer side of the same TTL schema this module parses back.
-- :mod:`dynamat.models.calibration_io.ttl_writer` --
+- :mod:`dynamat.models.calibration.io.ttl_writer` --
   :class:`CalibrationTTLWriter` whose ``_SCHEMA_SPECS`` registry +
   ``JC_PARAM_MAP`` we mirror here for the inverse mapping.
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` --
   reloads the underlying dataset given the parsed material URI +
   config criteria.
-- :mod:`dynamat.models.JC_PINN.forward.checkpoint` --
+- :mod:`dynamat.models.calibration.pinn.forward.checkpoint` --
   :func:`load_constitutive_model` rebuilds the trained
   network + JC layer from ``checkpoint_final.pt``.
 
@@ -513,7 +513,7 @@ def _resolve_seed_run_dirs(ensemble_run_dir, seed_card_uris):
 
 def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri, model, ctx):
     """Build SeedResult instances for each per-seed folder."""
-    from dynamat.models.JC_PINN.ensemble.runner import SeedResult
+    from dynamat.models.calibration.pinn.ensemble.runner import SeedResult
 
     out = []
     for idx, seed_dir in enumerate(seed_run_dirs):
@@ -549,7 +549,7 @@ def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri, model,
 
 def _reconstruct_ensemble_result(card_graph, card_uri, run_dir, seed_results, model):
     """Build an EnsembleResult from the ensemble card + seed results."""
-    from dynamat.models.JC_PINN.ensemble.runner import EnsembleResult
+    from dynamat.models.calibration.pinn.ensemble.runner import EnsembleResult
 
     consensus_params, consensus_se, param_iqr = _read_jc_params_with_iqr(
         card_graph, card_uri, model,
@@ -895,7 +895,7 @@ _PINN_PROPERTY_TO_FIELD = {
 
 def _reconstruct_pinn_training_config(form_data, json_data):
     """Build a TrainingConfig from parsed form data."""
-    from dynamat.models.JC_PINN.core.config import TrainingConfig
+    from dynamat.models.calibration.pinn.core.config import TrainingConfig
     cfg = TrainingConfig()
     if not form_data:
         return cfg
@@ -939,7 +939,7 @@ def _resolve_torch_name_from_uri(uri):
 
 def _reconstruct_jc_fit_config(form_data, json_data):
     """Build a JCFitConfig from parsed form data."""
-    from dynamat.models.JC_fit.core.fit import JCFitConfig
+    from dynamat.models.calibration.fit.core.fit import JCFitConfig
     cfg = JCFitConfig()
     if not form_data:
         return cfg
@@ -988,8 +988,8 @@ def _reconstruct_training_result(
             f"PINN run {run_dir} missing checkpoint_final.pt -- cannot "
             "reconstruct TrainingResult."
         )
-    from dynamat.models.JC_PINN.core.training import TrainingResult
-    from dynamat.models.JC_PINN.forward.checkpoint import (
+    from dynamat.models.calibration.pinn.core.training import TrainingResult
+    from dynamat.models.calibration.pinn.forward.checkpoint import (
         load_constitutive_model,
     )
 
@@ -1085,7 +1085,7 @@ def _reconstruct_fit_result(json_data, model):
         return None
 
     import numpy as np
-    from dynamat.models.JC_fit.core.fit import FitResult
+    from dynamat.models.calibration.fit.core.fit import FitResult
 
     try:
         params_array = np.array(

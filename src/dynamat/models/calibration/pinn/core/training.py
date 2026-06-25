@@ -1,0 +1,1272 @@
+"""JC-PINN training loop with 3-phase curriculum.
+
+Role
+----
+The orchestration layer of JC-PINN calibration.  Wires together the
+five core building blocks — :class:`SeparableNetwork`,
+:class:`JCParameterLayer`, the four loss functions in :mod:`losses`,
+:class:`EMANormalizer`, :class:`TrainingLogger` — into a single
+:class:`JCPINNTrainer` that drives the 3-phase curriculum end-to-end.
+
+Curriculum phases (controlled by lambda schedules in
+:meth:`JCPINNTrainer._get_lambdas`):
+
+- **Phase 1** ``[0, phase1_epochs)`` — data-only warm-up; only
+  ``L_data`` is active.  Network learns to fit observed stress; JC
+  parameters drift only via the bound penalty (which itself is
+  inactive in Phase 1).
+- **Phase 2** ``[phase2_start, phase3_start)`` — physics ramp.
+  ``L_phys``, ``L_jc_direct``, ``L_phys_off`` ramp linearly from 0
+  to their full ``cfg`` values.  ``L_bound`` becomes active at
+  constant strength.
+- **Phase 3** ``[phase3_start, max_epochs)`` — full-weight + cosine
+  LR annealing on both NN (``lr_initial → lr_final``) and JC
+  parameters (``jc_lr → jc_lr_final``) optimizers.
+
+Two separate optimizers run in parallel — Adam on the NN weights, SGD
+(default) or Adam on the JC delta parameters — to keep momentum
+buffers from coupling across the very different gradient magnitudes
+of the two parameter sets.
+
+Ontology Terms
+--------------
+None directly — outputs (CSV logs, .pt checkpoints) are referenced as
+:class:`dyn:AnalysisFile` by downstream RDF writers in
+:mod:`dynamat.models.calibration.io.ttl_writer`.  The ``cfg`` dataclass
+shadows :class:`dyn:PINNHyperparameterConfig` properties — see
+``config.py`` for the binding.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.calibration.pinn.core.config` — :class:`TrainingConfig`.
+- :mod:`dynamat.models.calibration.pinn.core.network` — :class:`SeparableNetwork`.
+- :mod:`dynamat.models.calibration.pinn.core.jc_layer` — :class:`JCParameterLayer`.
+- :mod:`dynamat.models.calibration.pinn.core.losses` — 4 loss primitives.
+- :mod:`dynamat.models.calibration.pinn.core.ema_normalizer` — loss balancing.
+- :mod:`dynamat.models.calibration.pinn.core.logger` — CSV outputs.
+- :mod:`dynamat.models.calibration.pinn.ensemble.runner` — wraps this trainer
+  for N-seed ensemble runs.
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker`
+  — GUI worker that drives the trainer in a background thread.
+
+Public API
+----------
+- :class:`JCPINNTrainer`
+- :class:`TrainingResult`
+
+Notes
+-----
+Mixed concerns by design — training is fundamentally stateful pipeline
+code; ``_prepare_data`` produces 12+ instance attributes consumed by
+the train loop and collocation samplers.  Reader-friendly substructure:
+
+- ``__init__`` — model + optimizer + EMA + logger + hooks.
+- :meth:`train` — main loop.
+- ``_get_phase`` / ``_get_lambdas`` / ``_get_lr`` / ``_get_jc_lr`` —
+  thin delegators to the pure-function curriculum schedules in
+  :mod:`_schedules`.
+- ``_prepare_data`` / ``_sample_on_trajectory`` /
+  ``_sample_off_trajectory`` — data prep + collocation sampling.
+- ``_save_checkpoint`` / ``_check_convergence`` — checkpointing +
+  convergence test.
+- ``_compute_diagnostic_gradients`` + network-health helpers
+  (``_snapshot_weight_norms`` / ``_build_health_rows``) — diagnostic
+  gradient decomposition + per-layer activation/weight health rows.
+- ``_grad_norm`` / ``_grad_max`` / ``_per_layer_grad_norms`` —
+  delegators to :mod:`_grad_utils`.
+
+A deeper refactor that extracts data prep + collocation + diagnostics
+into separate modules (and turns the trainer into pure orchestration)
+is plausible but warrants a separate validation pass — it changes the
+data-layout contract and the trainer's instance-state surface.
+"""
+
+import dataclasses
+import logging
+import math
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+if TYPE_CHECKING:
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationDataset,
+    )
+
+from dynamat.models.constitutive import (
+    JOHNSON_COOK,
+    ConstitutiveModel,
+    ModelContext,
+)
+from .config import TrainingConfig
+from .network import SeparableNetwork
+from .jc_layer import JCParameterLayer
+from .losses import (
+    compute_data_loss, compute_physics_loss, compute_jc_direct_loss,
+    compute_bound_penalty,
+)
+from .ema_normalizer import EMANormalizer
+from .logger import TrainingLogger
+from . import _grad_utils, _schedules
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class TrainingResult:
+    """Result returned by :meth:`JCPINNTrainer.train`.
+
+    Carries trained models + final parameter values + convergence
+    metadata; consumed by :class:`ModelAssessor`,
+    :class:`HessianUncertainty`, :class:`SurfaceGenerator`,
+    :class:`CalibrationTTLWriter`, and the GUI results page.
+
+    Attributes
+    ----------
+    network : SeparableNetwork
+        Trained network in eval mode.
+    jc_layer : JCParameterLayer
+        Trained JC layer in eval mode.
+    jc_params : dict[str, float]
+        Final bounded parameter values keyed by ``A``, ``B``, ``n``,
+        ``C``, ``m``.
+    sigmoid_values : dict[str, float]
+        Final ``sigmoid(δ)`` values — useful for the bound-corridor
+        health check.
+    final_epoch : int
+        The last epoch executed (may be less than ``max_epochs`` if
+        ``stop_event`` was triggered early).
+    converged : bool
+        Whether the trainer's stable-loss + parameter-stability +
+        sigmoid-corridor convergence test passed.
+    convergence_epoch : int or None
+        Epoch at which convergence was first detected; ``None`` if
+        the run terminated without converging.
+    best_data_loss, best_phys_loss : float
+        Lowest loss values seen across the run; used to choose
+        ``best_data`` and ``best_phys`` checkpoints.
+    output_dir : pathlib.Path
+        Root directory for this training run's artifacts (checkpoints,
+        CSV logs, residuals, surfaces).
+    """
+
+    network: SeparableNetwork
+    jc_layer: JCParameterLayer
+    jc_params: dict[str, float]
+    sigmoid_values: dict[str, float]
+    final_epoch: int
+    converged: bool
+    convergence_epoch: int | None
+    best_data_loss: float
+    best_phys_loss: float
+    output_dir: Path
+
+
+class JCPINNTrainer:
+    """Trains a JC-PINN model with the 3-phase curriculum.
+
+    See the module docstring for the curriculum overview.
+
+    Parameters
+    ----------
+    dataset : CalibrationDataset
+        Loaded calibration dataset (returned by
+        :meth:`CalibrationExperimentLoader.load`).  Trainer reads
+        ``dataset.tests``, ``dataset.jc_bounds``, ``dataset.edot_ref``.
+    config : TrainingConfig
+        Hyperparameters; see :class:`TrainingConfig` for every field's
+        meaning and default rationale.
+    output_dir : pathlib.Path or str
+        Root directory for checkpoints + CSV logs.  Subdirectory
+        layout (``logs/``, ``assessment/``, ``surfaces/``) is created
+        by :class:`TrainingLogger`.
+    device : str, default "cpu"
+        Torch device identifier; passed to :class:`torch.device`.
+    seed : int or None, default None
+        Reproducibility seed for ``torch.manual_seed`` and
+        ``numpy.random.seed``.  If ``None``, falls back to
+        ``config.seed``.
+    stop_event : threading.Event or None, default None
+        Optional cancellation hook.  When set (e.g. by the GUI worker
+        on a stop button), the train loop breaks cleanly at the next
+        epoch boundary and ``train()`` returns the partial result.
+    init_params : dict[str, float] or None, default None
+        Optional warm-start: ``{"A": ..., "B": ..., "n": ..., "C": ...,
+        "m": ...}`` of physical θ values used to initialise the JC
+        layer's δ via inverse sigmoid mapping.  Partial dicts are
+        accepted — missing keys fall back to midpoint
+        (``sigmoid(δ)=0.5``).  Values must be inside
+        ``dataset.jc_bounds``.  Mutually exclusive with
+        ``config.random_jc_init``.
+    model : ConstitutiveModel, default JOHNSON_COOK
+        The constitutive model to calibrate.  Drives the bounded-parameter
+        layer's parameter set + stress backend.  Defaults to Johnson-Cook;
+        pass a Zerilli-Armstrong FCC/BCC descriptor (resolved from the
+        material's crystal structure) for the ZA branches — the layer then
+        reconstructs absolute temperature from ``dataset.T_room`` /
+        ``dataset.melting_point`` via the built ``ModelContext``.
+
+    Attributes
+    ----------
+    network : SeparableNetwork
+        The data-driven half of the PINN.
+    jc_layer : JCParameterLayer
+        The differentiable JC equation with sigmoid-bounded parameters.
+    cfg : TrainingConfig
+        Stored config (alias for the constructor argument).
+    opt_nn, opt_jc : torch.optim.Optimizer
+        Separate optimizers for NN weights (Adam) and JC delta
+        (SGD or Adam, controlled by ``config.jc_optimizer``).
+    ema : EMANormalizer
+        5-loss EMA loss balancer (data, phys, jc_direct, phys_off, bound).
+    logger : TrainingLogger
+        CSV writer; opens 4 files in ``output_dir/logs/``
+        (``epoch_metrics``, ``gradient_norms``,
+        ``per_layer_gradient_norms``, ``network_health``).
+
+    Notes
+    -----
+    The trainer deliberately keeps NN and JC parameters on separate
+    optimizers because their gradient magnitudes differ by orders of
+    magnitude and their loss-coupling pattern requires different
+    momentum / step-size strategies.  Adam on NN is standard.  SGD
+    (no momentum by default) on JC avoids buffer explosion under the
+    noisy collocation gradients.
+
+    Cancellation: pass a :class:`threading.Event` as ``stop_event`` to
+    the constructor; the train loop polls ``stop_event.is_set()``
+    between epochs and breaks cleanly when set, returning a partial
+    :class:`TrainingResult`.
+
+    JC initialisation: by default the JC layer's δ starts at zero
+    (midpoint of every bound).  Two opt-in alternatives:
+
+    - ``config.random_jc_init=True`` — sample within bounds
+      (``sigmoid(δ) ~ U(0, 1)``); per-seed deterministic.  Enables
+      genuine per-seed init variability in ensemble runs.
+    - ``init_params={"A": ..., ...}`` constructor kwarg — warm-start
+      from a known parameter set (e.g., a literature JC fit or a
+      prior calibration).  Partial dicts allowed; missing keys
+      default to midpoint.
+
+    The two are mutually exclusive — passing both raises
+    ``ValueError`` at construction.
+    """
+
+    def __init__(
+        self,
+        dataset: "CalibrationDataset",
+        config: TrainingConfig,
+        output_dir: Path | str,
+        device: str = "cpu",
+        seed: int | None = None,
+        stop_event: threading.Event | None = None,
+        init_params: dict[str, float] | None = None,
+        model: ConstitutiveModel = JOHNSON_COOK,
+    ) -> None:
+        if init_params is not None and config.random_jc_init:
+            raise ValueError(
+                "init_params (warm-start) and config.random_jc_init "
+                "(random within bounds) are mutually exclusive — choose one"
+            )
+
+        self.dataset = dataset
+        self.cfg = config
+        self.model = model
+        self.output_dir = Path(output_dir)
+        self.device = torch.device(device)
+        self.seed = seed if seed is not None else config.seed
+        self.stop_event = stop_event
+
+        # Set seeds
+        torch.manual_seed(self.seed)
+        np.random.seed(self.seed)
+
+        # Build models
+        self.network = SeparableNetwork(
+            branch_dims=config.branch_dims,
+            coupling_dims=config.coupling_dims,
+            activation=config.activation,
+            output_activation=config.output_activation,
+        ).to(self.device)
+
+        # Build the bounds dict by iterating the resolved model's parameter
+        # names against the dict-backed ParameterBounds, so Johnson-Cook and
+        # Zerilli-Armstrong (FCC/BCC) need no change here.
+        bounds_dict = {
+            name: dataset.jc_bounds[name]
+            for name in model.param_names
+        }
+        # Scalar context: edot_ref for all models; ZA additionally reconstructs
+        # absolute T from T_room/T_melt (mu_coeffs stays the T-independent
+        # default until the mu(T) handbook coefficients are plumbed through).
+        ctx = ModelContext(
+            edot_ref=dataset.edot_ref,
+            T_room=getattr(dataset, "T_room", 293.0),
+            T_melt=getattr(dataset, "melting_point", None),
+        )
+        # Init: warm-start (init_params) > random (cfg flag) > midpoint.
+        # Mutual exclusion is enforced above; both paths default to midpoint
+        # via the JCParameterLayer's own defaults when neither is active.
+        self.jc_layer = JCParameterLayer(
+            bounds_dict,
+            init_params=init_params,
+            random_init=config.random_jc_init,
+            model=model,
+            ctx=ctx,
+        ).to(self.device)
+
+        # Set input normalization from data bounding box
+        self._set_normalization()
+
+        # Prepare test-level data tensors
+        self._prepare_data()
+
+        # Separate optimizers for NN and JC layer to avoid Adam moment explosion
+        self.opt_nn = torch.optim.Adam(
+            self.network.parameters(), lr=config.lr_initial,
+        )
+        if config.jc_optimizer == "sgd":
+            self.opt_jc = torch.optim.SGD(
+                self.jc_layer.parameters(), lr=config.jc_lr,
+                momentum=config.jc_momentum,
+            )
+        else:
+            self.opt_jc = torch.optim.Adam(
+                self.jc_layer.parameters(), lr=config.jc_lr,
+            )
+
+        # Cosine LR annealing in Phase 3 is applied manually inside the
+        # train loop via ``_get_lr`` / ``_get_jc_lr`` writes into
+        # ``pg["lr"]`` — no torch ``LRScheduler`` object is constructed.
+
+        # EMA normalizer (5 losses: data, phys_on, jc_direct, phys_off, bound)
+        self.ema = EMANormalizer(n_losses=5, alpha=config.ema_alpha)
+
+        # Logger
+        self.logger = TrainingLogger(self.output_dir, param_names=model.param_names)
+
+        # Activation hooks for network health
+        self.network.register_activation_hooks()
+
+        # Snapshot of weight norms for update-ratio computation
+        self._prev_weight_norms = self._snapshot_weight_norms()
+
+        # Convergence tracking
+        self._history: list[dict] = []
+        self._best_data_loss = float("inf")
+        self._best_phys_loss = float("inf")
+
+        # Cumulative-epoch resume marker.  Bumped to the next epoch by
+        # ``from_checkpoint`` so :meth:`train` iterates
+        # ``range(self._start_epoch, cfg.max_epochs)`` — the curriculum
+        # phase / lambda / LR schedules all see the global epoch index.
+        # Fresh-start trainers always begin at 0.
+        self._start_epoch = 0
+
+        # `self.stop_event` set in the body above from the constructor arg.
+        # The train() loop polls `self.stop_event.is_set()` between epochs.
+
+    def train(self) -> TrainingResult:
+        """Run the full training loop.
+
+        Iterates ``cfg.max_epochs`` times, checking ``self.stop_event``
+        at the top of each iteration so the GUI worker can request
+        early termination.  Per epoch:
+
+        1. Determine current phase + lambda + LR schedules.
+        2. Optionally resample collocation points (per ``cfg`` interval).
+        3. Forward pass on batched data + collocation tensors.
+        4. Compute the 5 raw losses.
+        5. EMA-normalize and weight-sum into total loss.
+        6. Backprop, clip JC gradients, step both optimizers.
+        7. Log epoch metrics; on ``log_interval`` epochs also log
+           aggregate gradient norms, per-layer gradient norms (long
+           format), and per-layer network-health rows.
+        8. Save best-data / best-phys / phase-boundary / final
+           checkpoints.
+        9. On convergence-check epochs (Phase 3+), test for
+           convergence.
+
+        Returns
+        -------
+        TrainingResult
+            Trained models + final parameters + convergence metadata.
+            See :class:`TrainingResult` for full attribute breakdown.
+        """
+        converged = False
+        convergence_epoch = None
+
+        # If a warm-started trainer has nothing to do (max_epochs already
+        # reached), surface the previous-final epoch so the result
+        # dataclass stays well-defined.
+        epoch = max(self._start_epoch - 1, 0)
+
+        for epoch in range(self._start_epoch, self.cfg.max_epochs):
+            if self.stop_event is not None and self.stop_event.is_set():
+                logger.info(f"Training stopped by user at epoch {epoch}")
+                break
+
+            phase = self._get_phase(epoch)
+            lambdas = self._get_lambdas(epoch, phase)
+            lr = self._get_lr(epoch, phase)
+
+            # Resample on-trajectory collocation when enabled and due.
+            # Only relevant while L_phys is active (Phase 2 ramp onward).
+            on_resample_iv = self.cfg.on_trajectory_resample_interval
+            if (on_resample_iv > 0 and epoch > 0 and lambdas["phys"] > 0
+                    and epoch % on_resample_iv == 0):
+                self._sample_on_trajectory(log=False)
+
+            # Resample off-trajectory collocation when enabled and due.
+            # Only relevant while L_phys_off is active (Phase 2 ramp onward).
+            resample_iv = self.cfg.off_trajectory_resample_interval
+            if (resample_iv > 0 and epoch > 0 and lambdas["phys_off"] > 0
+                    and epoch % resample_iv == 0):
+                self._sample_off_trajectory(log=False)
+
+            # Update LR (independent schedules for NN and JC)
+            for pg in self.opt_nn.param_groups:
+                pg["lr"] = lr
+            jc_lr = self._get_jc_lr(epoch, phase)
+            for pg in self.opt_jc.param_groups:
+                pg["lr"] = jc_lr
+
+            is_log_epoch = (epoch % self.cfg.log_interval == 0
+                            or epoch == self.cfg.max_epochs - 1)
+
+            # Clear activation stats (hooks only read on log epochs)
+            self.network.clear_activation_stats()
+
+            # --- Batched data loss (single forward pass for all tests) ---
+            sigma_nn_all = self.network(
+                self._batch_strain, self._batch_strain_rate, self._batch_T_star
+            )
+            residual_sq = (sigma_nn_all - self._batch_stress) ** 2
+            L_data_mean = (residual_sq * self._batch_w_norm).sum()
+
+            # --- Collocation physics loss (on-trajectory, pre-computed) ---
+            L_phys = torch.tensor(0.0, device=self.device)
+            if lambdas["phys"] > 0:
+                sigma_nn_col = self.network(self._col_eps, self._col_edot, self._col_Tstar)
+                sigma_model_col = self.jc_layer(self._col_eps, self._col_edot, self._col_Tstar)
+                # Detach NN: only JC receives gradient from L_phys (NN stays data-driven)
+                L_phys = compute_physics_loss(sigma_nn_col.detach(), sigma_model_col)
+
+            # --- Direct JC-to-data loss (valid window only) ---
+            L_jc_direct = torch.tensor(0.0, device=self.device)
+            if lambdas["jc_direct"] > 0:
+                sigma_model_vw = self.jc_layer(self._vw_strain, self._vw_rate, self._vw_Tstar)
+                L_jc_direct = compute_jc_direct_loss(sigma_model_vw, self._vw_stress)
+
+            # --- Off-trajectory NN→JC regularization (Phase 2 ramp onward) ---
+            # Grads flow to NN only (JC detached) — NN learns to match JC
+            # where data doesn't constrain it, improving surface predictions.
+            L_phys_off = torch.tensor(0.0, device=self.device)
+            if lambdas["phys_off"] > 0:
+                sigma_nn_off = self.network(
+                    self._off_eps, self._off_edot, self._off_Tstar,
+                )
+                sigma_model_off = self.jc_layer(
+                    self._off_eps, self._off_edot, self._off_Tstar,
+                )
+                L_phys_off = compute_physics_loss(sigma_nn_off, sigma_model_off.detach())
+
+            # --- Soft-wall bound penalty (Phase 2+) ---
+            L_bound = torch.tensor(0.0, device=self.device)
+            if lambdas["bound"] > 0:
+                low, high = self.cfg.sigmoid_corridor
+                L_bound = compute_bound_penalty(
+                    self.jc_layer.delta, inner_low=low, inner_high=high,
+                )
+
+            # --- EMA normalization ---
+            L_data_norm = self.ema.normalize(0, L_data_mean)
+            L_phys_norm = self.ema.normalize(1, L_phys)
+            L_jc_direct_norm = self.ema.normalize(2, L_jc_direct)
+            L_phys_off_norm = self.ema.normalize(3, L_phys_off)
+            L_bound_norm = self.ema.normalize(4, L_bound)
+
+            # --- Weighted total ---
+            total_loss = (
+                lambdas["data"] * L_data_norm
+                + lambdas["phys"] * L_phys_norm
+                + lambdas["jc_direct"] * L_jc_direct_norm
+                + lambdas["phys_off"] * L_phys_off_norm
+                + lambdas["bound"] * L_bound_norm
+            )
+
+            # --- Per-loss diagnostic gradients (only on log epochs) ---
+            diag_grads = {}
+            if (is_log_epoch and epoch > 0
+                    and epoch % self.cfg.convergence_check_interval == 0):
+                diag_grads = self._compute_diagnostic_gradients(
+                    L_data_mean, L_phys, lambdas,
+                )
+
+            # Backward + step
+            self.opt_nn.zero_grad()
+            self.opt_jc.zero_grad()
+            total_loss.backward()
+
+            # Clip JC parameter gradients to prevent moment explosion
+            if self.cfg.jc_grad_clip > 0:
+                nn.utils.clip_grad_norm_(
+                    self.jc_layer.parameters(), self.cfg.jc_grad_clip,
+                )
+
+            # Gradient norms + health only on log epochs (saves ~15ms/epoch)
+            if is_log_epoch:
+                grad_metrics = {
+                    "epoch": epoch,
+                    "grad_phi_total": self._grad_norm(self.network.parameters()),
+                    "grad_delta_total": self._grad_norm(self.jc_layer.parameters()),
+                    **diag_grads,
+                }
+                self.logger.log_gradients(grad_metrics)
+
+                # Per-layer gradient norms — long format, one row per
+                # Linear layer.  Separate file scales to any arch
+                # without column-schema drift (see logger.py).
+                self.logger.log_per_layer_grad_norms(
+                    epoch, self._per_layer_grad_norms(),
+                )
+
+                health_rows = self._build_health_rows(epoch)
+                self.logger.log_health(health_rows)
+
+            self.opt_nn.step()
+            self.opt_jc.step()
+
+            # --- Logging ---
+            jc_params = self.jc_layer.get_params()
+            jc_raw = self.jc_layer.get_raw()
+            emas = self.ema.get_emas()
+
+            rmse_nn = math.sqrt(max(L_data_mean.item(), 0.0))
+            rmse_phys = math.sqrt(max(L_phys.item(), 0.0))
+            rmse_jc = math.sqrt(max(L_jc_direct.item(), 0.0))
+            rmse_phys_off = math.sqrt(max(L_phys_off.item(), 0.0))
+
+            metrics = {
+                "epoch": epoch,
+                "phase": phase,
+                "lr": lr,
+                "lambda_data": lambdas["data"],
+                "lambda_phys": lambdas["phys"],
+                "lambda_jc_direct": lambdas["jc_direct"],
+                "lambda_phys_off": lambdas["phys_off"],
+                "lambda_bound": lambdas["bound"],
+                "L_data_raw": L_data_mean.item(),
+                "L_phys_raw": L_phys.item(),
+                "L_jc_direct_raw": L_jc_direct.item(),
+                "L_phys_off_raw": L_phys_off.item(),
+                "L_bound_raw": L_bound.item(),
+                "RMSE_NN": rmse_nn,
+                "RMSE_PHYS": rmse_phys,
+                "RMSE_JC": rmse_jc,
+                "RMSE_PHYS_OFF": rmse_phys_off,
+                "EMA_data": emas[0],
+                "EMA_phys": emas[1],
+                "EMA_jc_direct": emas[2],
+                "EMA_phys_off": emas[3],
+                "EMA_bound": emas[4],
+                "L_data_norm": L_data_norm.item(),
+                "L_phys_norm": L_phys_norm.item(),
+                "L_jc_direct_norm": L_jc_direct_norm.item(),
+                "L_phys_off_norm": L_phys_off_norm.item(),
+                "L_bound_norm": L_bound_norm.item(),
+                "L_total": total_loss.item(),
+                **{k: v for k, v in jc_params.items()},
+                **{f"delta_{i}": v for i, (_, v) in enumerate(jc_raw.items())},
+                "converged": converged,
+            }
+            self.logger.log_epoch(metrics)
+
+            # Flush CSV files periodically
+            if is_log_epoch:
+                self.logger.flush()
+
+            self._history.append(metrics)
+
+            # Track best losses
+            dl = L_data_mean.item()
+            pl = L_phys.item()
+            if dl < self._best_data_loss:
+                self._best_data_loss = dl
+                self._save_checkpoint("best_data", epoch)
+            if pl < self._best_phys_loss and phase >= 2:
+                self._best_phys_loss = pl
+                self._save_checkpoint("best_phys", epoch)
+
+            # Checkpoints at phase boundaries
+            if epoch == self.cfg.phase1_epochs:
+                self._save_checkpoint("phase1_end", epoch)
+            if epoch == (self.cfg.phase2_start + self.cfg.phase3_start) // 2:
+                self._save_checkpoint("phase2_mid", epoch)
+            if epoch == self.cfg.phase3_start:
+                self._save_checkpoint("phase3_start", epoch)
+
+            # Convergence check
+            if (epoch > 0 and epoch % self.cfg.convergence_check_interval == 0
+                    and phase >= 2 and not converged):
+                if self._check_convergence():
+                    converged = True
+                    convergence_epoch = epoch
+                    logger.info(f"Converged at epoch {epoch}")
+
+            # Progress logging — gated by `is_log_epoch` so the cadence
+            # matches `cfg.log_interval` (and the trainer's other
+            # log_interval-gated work).  Was hardcoded to every 500
+            # epochs, which silently ignored the configured knob.
+            #
+            # Shows all 5 losses: 4 stress-domain RMSEs (in MPa,
+            # comparable across phases) plus L_bound as a raw value
+            # (soft-wall penalty, dimensionless — no sqrt(L)
+            # interpretation).  Even when phys_off is inactive its RMSE
+            # is rendered as 0.0000 so the column structure stays
+            # constant for downstream parsers / log scraping.
+            if is_log_epoch:
+                params_str = " ".join(
+                    f"{name}={jc_params[name]:.4f}"
+                    for name in self.model.param_names
+                )
+                logger.info(
+                    f"Epoch {epoch}/{self.cfg.max_epochs} | Phase {phase} | "
+                    f"RMSE_NN={rmse_nn:.4f}  RMSE_MODEL={rmse_jc:.4f}  "
+                    f"RMSE_PHYS={rmse_phys:.4f}  RMSE_OFF={rmse_phys_off:.4f} MPa  |  "
+                    f"L_bound={L_bound.item():.4f}  |  {params_str}"
+                )
+
+        # Final checkpoint.  ``epoch`` is the last value bound by the
+        # ``for`` loop above — either ``cfg.max_epochs - 1`` (normal
+        # completion) or the iteration where ``stop_event`` fired
+        # (early-stop).  ``__post_init__`` guarantees ``max_epochs >= 1``
+        # so ``epoch`` is always defined here.
+        self._save_checkpoint("final", epoch)
+        self.logger.close()
+
+        return TrainingResult(
+            network=self.network,
+            jc_layer=self.jc_layer,
+            jc_params=self.jc_layer.get_params(),
+            sigmoid_values=self.jc_layer.get_sigmoid_values(),
+            final_epoch=epoch,
+            converged=converged,
+            convergence_epoch=convergence_epoch,
+            best_data_loss=self._best_data_loss,
+            best_phys_loss=self._best_phys_loss,
+            output_dir=self.output_dir,
+        )
+
+    # ------------------------------------------------------------------
+    # Phase / lambda helpers — delegators to module-scope pure functions
+    # in ``_schedules.py`` (Tier-C F2 extraction).
+    # ------------------------------------------------------------------
+
+    def _get_phase(self, epoch: int) -> int:
+        return _schedules.get_phase(epoch, self.cfg)
+
+    def _get_lambdas(self, epoch: int, phase: int) -> dict[str, float]:
+        return _schedules.get_lambdas(epoch, phase, self.cfg)
+
+    def _get_lr(self, epoch: int, phase: int) -> float:
+        return _schedules.get_lr(epoch, phase, self.cfg)
+
+    def _get_jc_lr(self, epoch: int, phase: int) -> float:
+        return _schedules.get_jc_lr(epoch, phase, self.cfg)
+
+    # ------------------------------------------------------------------
+    # Data preparation
+    # ------------------------------------------------------------------
+
+    def _prepare_data(self):
+        """Convert CalibrationDataset tests to GPU tensors."""
+        self._test_tensors = []
+        self._total_data_points = 0
+
+        for test in self.dataset.tests:
+            # w_point is authored by the loader from the CalibrationConfig
+            # data-window gates (stress_drop_fraction, min_stress_threshold,
+            # min_strain_threshold).  Consumed as-is here — no re-gating.
+            w = test.w_point.copy()
+
+            # Specimen volume (for energy loss V_s scaling)
+            V_s = test.specimen_volume_m3 if test.specimen_volume_m3 else 1.0
+
+            # Energy balance gating weight: g(E_bal) = exp(-((E_bal - 1) / 0.03)^2)
+            g_ebal = math.exp(-((test.E_bal - 1.0) / 0.03) ** 2)
+
+            td = {
+                "stress": torch.tensor(test.stress, dtype=torch.float32, device=self.device),
+                "strain": torch.tensor(test.strain, dtype=torch.float32, device=self.device),
+                "strain_rate": torch.tensor(test.strain_rate, dtype=torch.float32, device=self.device),
+                "T_star": torch.tensor(test.T_star, dtype=torch.float32, device=self.device),
+                "time": torch.tensor(test.time, dtype=torch.float32, device=self.device),
+                "w_point": torch.tensor(w, dtype=torch.float32, device=self.device),
+                "w_test": test.w_test,
+                "W_spec": torch.tensor(test.W_spec, dtype=torch.float32, device=self.device),
+                "V_s": V_s,
+                "g_ebal": g_ebal,
+            }
+            self._test_tensors.append(td)
+            self._total_data_points += len(test.stress)
+
+        # Build batched tensors for vectorized forward pass (1 call instead of N)
+        self._batch_strain = torch.cat([td["strain"] for td in self._test_tensors])
+        self._batch_strain_rate = torch.cat([td["strain_rate"] for td in self._test_tensors])
+        self._batch_T_star = torch.cat([td["T_star"] for td in self._test_tensors])
+        self._batch_stress = torch.cat([td["stress"] for td in self._test_tensors])
+
+        # Per-test slice boundaries for energy loss (Phase 3)
+        offset = 0
+        self._test_slices = []
+        for td in self._test_tensors:
+            n = td["strain"].shape[0]
+            self._test_slices.append((offset, offset + n))
+            offset += n
+
+        # Pre-compute normalized weights for fully vectorized data loss:
+        # w_norm_j = w_j * w_test / (denom * N_tests) so that
+        # L_data_mean = sum(residual² * w_norm)  — single dot product, no loop
+        n_tests = len(self._test_tensors)
+        batch_w_parts = []
+        for td in self._test_tensors:
+            denom = torch.clamp(td["w_point"].sum(), min=1.0)
+            batch_w_parts.append(td["w_point"] * td["w_test"] / (denom * n_tests))
+        self._batch_w_norm = torch.cat(batch_w_parts)
+
+        # Valid-window data tensors for L_jc_direct — uses loading window
+        # (w_point > 0 marks the loading window set by the loader)
+        vw_strain, vw_rate, vw_Tstar, vw_stress = [], [], [], []
+        for td in self._test_tensors:
+            mask = td["w_point"] > 0
+            vw_strain.append(td["strain"][mask])
+            vw_rate.append(td["strain_rate"][mask])
+            vw_Tstar.append(td["T_star"][mask])
+            vw_stress.append(td["stress"][mask])
+        self._vw_strain = torch.cat(vw_strain)
+        self._vw_rate = torch.cat(vw_rate)
+        self._vw_Tstar = torch.cat(vw_Tstar)
+        self._vw_stress = torch.cat(vw_stress)
+
+        logger.info(f"Valid-window data for L_jc_direct: {len(self._vw_strain)} points")
+
+        # On-trajectory collocation — initial draw.
+        self._sample_on_trajectory(log=True)
+
+        # Off-trajectory collocation: independent (ε, ε̇, T*) draws for
+        # NN surface regularization. Sampled uniformly within the data
+        # bounding box but NOT along test trajectories.
+        # Bounding box computed once; (re)sampling happens via _sample_off_trajectory.
+        all_eps = np.concatenate([t.strain[t.w_point > 0] for t in self.dataset.tests])
+        all_edot = np.concatenate([t.strain_rate[t.w_point > 0] for t in self.dataset.tests])
+        all_Ts = np.concatenate([t.T_star[t.w_point > 0] for t in self.dataset.tests])
+
+        self._off_eps_range = (float(all_eps.min()), float(all_eps.max()))
+        self._off_log_edot_range = (
+            float(np.log(max(np.abs(all_edot[all_edot != 0]).min(), 1.0))),
+            float(np.log(max(np.abs(all_edot).max(), 1.0 + 1e-8))),
+        )
+        self._off_Tstar_range = (float(all_Ts.min()), float(all_Ts.max()))
+
+        self._sample_off_trajectory(log=True)
+
+    def _sample_on_trajectory(self, log: bool = False):
+        """Draw a fresh batch of on-trajectory collocation points.
+
+        Interpolates along each test's loading window (time → ε, ε̇, T*) with
+        skewed early sampling (uniform in early region, normal-centered later).
+        Tensors are assigned to self._col_eps/edot/Tstar.
+
+        Args:
+            log: If True, emit an INFO log line (used at init only).
+        """
+        all_col_eps, all_col_edot, all_col_Tstar = [], [], []
+        early_strain = self.cfg.collocation_early_strain
+        early_frac = self.cfg.collocation_early_frac
+
+        for i, td in enumerate(self._test_tensors):
+            test = self.dataset.tests[i]
+            n_col = max(1, int(self.cfg.collocation_ratio * td["strain"].shape[0]))
+
+            strain_np = td["strain"].cpu().numpy()
+            time_np = td["time"].cpu().numpy()
+            edot_np = td["strain_rate"].cpu().numpy()
+            Tstar_np = td["T_star"].cpu().numpy()
+
+            i_start = test.loading_start
+            i_end = test.loading_end
+            if i_end - i_start < 2:
+                continue
+            t_start = time_np[i_start]
+            t_end = time_np[i_end]
+
+            eps_in_window = strain_np[i_start:i_end + 1]
+            early_target = min(early_strain, eps_in_window.max())
+            early_idx = np.where(strain_np >= early_target)[0]
+            if len(early_idx) > 0 and time_np[early_idx[0]] > t_start:
+                t_early = min(time_np[early_idx[0]], t_end)
+            else:
+                t_early = t_start + (t_end - t_start) * 0.3
+
+            n_early = max(1, int(early_frac * n_col))
+            n_later = max(1, n_col - n_early)
+            t_early_samples = np.random.uniform(t_start, t_early, n_early)
+
+            t_mid = (t_early + t_end) / 2
+            t_std = max((t_end - t_early) / 3, 1e-10)
+            t_later_samples = np.clip(
+                np.random.normal(t_mid, t_std, n_later), t_early, t_end,
+            )
+
+            t_samples = np.concatenate([t_early_samples, t_later_samples])
+
+            col_eps = np.interp(t_samples, time_np, strain_np)
+            col_edot = np.interp(t_samples, time_np, edot_np)
+            col_Tstar = np.interp(t_samples, time_np, Tstar_np)
+
+            all_col_eps.append(torch.tensor(col_eps, dtype=torch.float32, device=self.device))
+            all_col_edot.append(torch.tensor(col_edot, dtype=torch.float32, device=self.device))
+            all_col_Tstar.append(torch.tensor(col_Tstar, dtype=torch.float32, device=self.device))
+
+        self._col_eps = torch.cat(all_col_eps)
+        self._col_edot = torch.cat(all_col_edot)
+        self._col_Tstar = torch.cat(all_col_Tstar)
+
+        if log:
+            interval = self.cfg.on_trajectory_resample_interval
+            mode = f"resample every {interval} epochs" if interval > 0 else "fixed"
+            logger.info(
+                f"On-trajectory collocation: {len(self._col_eps)} points, "
+                f"loading window, "
+                f"early [0–{early_strain}] {early_frac:.0%}, "
+                f"{len(self._test_tensors)} tests, mode={mode}"
+            )
+
+    def _sample_off_trajectory(self, log: bool = False):
+        """Draw a fresh batch of off-trajectory collocation points.
+
+        Uses the bounding box stored during prepare() — uniform in ε and T*,
+        log-uniform in ε̇. Tensors are assigned to self._off_eps/edot/Tstar.
+
+        Args:
+            log: If True, emit an INFO log line (used at init only).
+        """
+        n_off = self.cfg.off_trajectory_n_points
+        eps_lo, eps_hi = self._off_eps_range
+        log_lo, log_hi = self._off_log_edot_range
+        T_lo, T_hi = self._off_Tstar_range
+
+        eps_off = np.random.uniform(eps_lo, eps_hi, n_off)
+        edot_off = np.exp(np.random.uniform(log_lo, log_hi, n_off))
+        Ts_off = np.random.uniform(T_lo, T_hi, n_off)
+
+        self._off_eps = torch.tensor(eps_off, dtype=torch.float32, device=self.device)
+        self._off_edot = torch.tensor(edot_off, dtype=torch.float32, device=self.device)
+        self._off_Tstar = torch.tensor(Ts_off, dtype=torch.float32, device=self.device)
+
+        if log:
+            interval = self.cfg.off_trajectory_resample_interval
+            mode = f"resample every {interval} epochs" if interval > 0 else "fixed"
+            logger.info(
+                f"Off-trajectory collocation: {n_off} points, "
+                f"ε∈[{eps_lo:.4f},{eps_hi:.4f}], "
+                f"ε̇∈[{np.exp(log_lo):.0f},{np.exp(log_hi):.0f}], "
+                f"mode={mode}"
+            )
+
+    def _set_normalization(self):
+        """Compute global bounding box from data and set NN normalization."""
+        all_eps = np.concatenate([t.strain for t in self.dataset.tests])
+        all_edot = np.concatenate([t.strain_rate for t in self.dataset.tests])
+        all_Ts = np.concatenate([t.T_star for t in self.dataset.tests])
+
+        self.network.set_normalization(
+            eps_range=(float(all_eps.min()), float(all_eps.max())),
+            edot_range=(float(all_edot.min()), float(all_edot.max())),
+            Tstar_range=(float(all_Ts.min()), float(all_Ts.max())),
+        )
+
+    # ------------------------------------------------------------------
+    # Checkpoints
+    # ------------------------------------------------------------------
+
+    def _save_checkpoint(self, tag: str, epoch: int) -> None:
+        """Save model checkpoint.
+
+        The checkpoint dict contains everything required to either (a)
+        reconstruct a forward-only model (network + jc_layer state +
+        architecture metadata) or (b) resume training bit-for-bit via
+        :meth:`from_checkpoint` — both optimizers' states, the EMA
+        normaliser's running averages, the torch / CUDA / numpy RNG
+        states, the full per-epoch history, the seed, and the config
+        as a plain dict.
+
+        Parameters
+        ----------
+        tag : str
+            Filename suffix (``checkpoint_{tag}.pt``).  Standard tags:
+            ``best_data`` / ``best_phys`` / ``phase1_end`` /
+            ``phase2_mid`` / ``phase3_start`` / ``final``.
+        epoch : int
+            Current training epoch.  Stored under ``"epoch"`` so
+            downstream consumers (notably the Evaluation notebook's
+            :class:`TrainingResult` stub) can report when the
+            checkpoint was taken.
+        """
+        path = self.output_dir / f"checkpoint_{tag}.pt"
+        torch.save({
+            "network_state": self.network.state_dict(),
+            "jc_layer_state": self.jc_layer.state_dict(),
+            "jc_params": self.jc_layer.get_params(),
+            "sigmoid_values": self.jc_layer.get_sigmoid_values(),
+            "tag": tag,
+            "epoch": epoch,
+            # Network architecture metadata for checkpoint loading
+            "activation": self.cfg.activation,
+            "output_activation": self.cfg.output_activation,
+            "branch_dims": self.cfg.branch_dims,
+            "coupling_dims": self.cfg.coupling_dims,
+            # JC reference rate (attribute, not buffer — not in state_dict)
+            "edot_ref": self.jc_layer.edot_ref,
+            # ---- Warm-start payload (consumed by from_checkpoint) ----
+            "opt_nn_state": self.opt_nn.state_dict(),
+            "opt_jc_state": self.opt_jc.state_dict(),
+            "ema_state": self.ema.state_dict(),
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": (
+                torch.cuda.get_rng_state() if torch.cuda.is_available() else None
+            ),
+            "numpy_rng": np.random.get_state(),
+            "history": list(self._history),
+            "seed": self.seed,
+            "config": dataclasses.asdict(self.cfg),
+            "best_data_loss": self._best_data_loss,
+            "best_phys_loss": self._best_phys_loss,
+        }, path)
+
+    # ------------------------------------------------------------------
+    # Warm-start factory
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        checkpoint_path: Path | str,
+        dataset: "CalibrationDataset",
+        *,
+        device: str = "cpu",
+        stop_event: threading.Event | None = None,
+        model: ConstitutiveModel = JOHNSON_COOK,
+    ) -> "JCPINNTrainer":
+        """Reconstruct a trainer ready to continue training.
+
+        Loads the warm-start payload written by :meth:`_save_checkpoint`
+        and restores **every** piece of state needed for bit-for-bit
+        reproducible continuation (modulo CUDA non-determinism): the
+        network + JC-layer weights, both optimizer states, the EMA
+        running averages, the torch / CUDA / numpy RNG states, the
+        full per-epoch ``_history`` (so the cumulative-timeline
+        convergence check sees the prior run), the best-loss markers,
+        and the original seed.
+
+        The :class:`TrainingConfig` is reconstructed from the
+        checkpoint's ``config`` dict, so calling code does **not** need
+        to keep the original config around.  The new ``output_dir`` is
+        set to the parent directory of ``checkpoint_path`` so further
+        checkpoints land alongside the resume point.
+
+        Curriculum boundary semantics
+        -----------------------------
+        ``phase1_epochs`` / ``phase2_start`` / ``phase3_start`` /
+        ``max_epochs`` refer to **cumulative epochs** across the
+        original + continued sessions, not new-session-only.  When the
+        continued :meth:`train` runs its ``for epoch in
+        range(cfg.max_epochs)`` loop the curriculum phase, lambda
+        schedule and cosine-LR position are all evaluated against the
+        same global epoch index used in the original run — meaning a
+        warm-start that begins inside Phase 3 keeps the cosine LR
+        annealing on its original trajectory.  To extend training
+        beyond the original ``max_epochs``, bump ``max_epochs`` on the
+        restored ``trainer.cfg`` before calling :meth:`train` again.
+
+        Convergence behaviour on warm-start
+        -----------------------------------
+        The restored ``_history`` is fed straight into
+        :meth:`_check_convergence`, so convergence is judged against
+        the unified timeline (not the continued-session window in
+        isolation).  This gives free post-convergence-drift detection:
+        a model that converged at epoch K and is then pushed outside
+        tolerance at K+N by the continued run will be re-flagged as
+        non-converged.
+
+        Parameters
+        ----------
+        checkpoint_path : pathlib.Path or str
+            Path to a ``.pt`` file written by :meth:`_save_checkpoint`.
+        dataset : CalibrationDataset
+            Calibration dataset to train against.  Must be compatible
+            with the network's input normalisation (the easiest
+            guarantee is to pass the same dataset used in the prior
+            session).
+        device : str, default "cpu"
+            Torch device identifier for the restored trainer.
+        stop_event : threading.Event or None, default None
+            Optional cancellation hook for the continued
+            :meth:`train` call.
+        model : ConstitutiveModel, default JOHNSON_COOK
+            The model the checkpoint was trained with.  Must match the
+            saved ``jc_layer_state`` parameter count (Johnson-Cook = 5,
+            ZA-FCC = 6, ZA-BCC = 7); pass the ZA descriptor when resuming a
+            Zerilli-Armstrong run.
+
+        Returns
+        -------
+        JCPINNTrainer
+            Trainer instance with every piece of state restored;
+            calling :meth:`train` resumes the curriculum from the
+            checkpoint's cumulative epoch position.
+        """
+        path = Path(checkpoint_path)
+        # ``weights_only=False`` is required for the numpy RNG state
+        # (it's a tuple containing a numpy.ndarray that the safe loader
+        # does not allow) and for the config dict.  This call site
+        # only ever loads our own checkpoints, never untrusted ones.
+        ckpt = torch.load(path, map_location=device, weights_only=False)
+
+        cfg = TrainingConfig(**ckpt["config"])
+        seed = ckpt.get("seed", cfg.seed)
+        output_dir = path.parent
+
+        # Build a fresh trainer (this seeds RNGs to ``seed`` and
+        # initialises optimisers / EMA / history fresh).  We override
+        # every piece of mutable state below.
+        trainer = cls(
+            dataset=dataset,
+            config=cfg,
+            output_dir=output_dir,
+            device=device,
+            seed=seed,
+            stop_event=stop_event,
+            init_params=None,
+            model=model,
+        )
+
+        # Model weights
+        trainer.network.load_state_dict(ckpt["network_state"])
+        trainer.jc_layer.load_state_dict(ckpt["jc_layer_state"])
+
+        # Optimisers — these carry Adam/SGD momentum buffers that are
+        # essential for bit-for-bit reproducible continuation.
+        trainer.opt_nn.load_state_dict(ckpt["opt_nn_state"])
+        trainer.opt_jc.load_state_dict(ckpt["opt_jc_state"])
+
+        # EMA loss balancer
+        trainer.ema.load_state_dict(ckpt["ema_state"])
+
+        # Per-epoch history (drives convergence checks on the unified
+        # cumulative timeline) + best-loss markers (drive best_data /
+        # best_phys checkpointing across the resume).
+        trainer._history = list(ckpt.get("history", []))
+        trainer._best_data_loss = ckpt.get("best_data_loss", float("inf"))
+        trainer._best_phys_loss = ckpt.get("best_phys_loss", float("inf"))
+
+        # Cumulative-epoch resume marker — train() iterates
+        # ``range(_start_epoch, cfg.max_epochs)`` so phase / lambda /
+        # LR schedules see the global epoch index.
+        #
+        # Use ``len(history)`` rather than ``ckpt["epoch"] + 1`` so an
+        # early-stop checkpoint (stop_event fired at the TOP of epoch
+        # K, before its body ran) resumes at epoch K rather than
+        # K+1.  Normal-completion checkpoints write ``epoch=K-1``
+        # with ``len(history)=K`` — same start point either way.
+        trainer._start_epoch = len(trainer._history)
+
+        # RNG states — restored LAST so the trainer's own constructor
+        # seeding above does not overwrite them.  Numpy / on-trajectory
+        # / off-trajectory resampling all rely on this for exact
+        # reproducibility of the continued session.
+        torch.set_rng_state(ckpt["torch_rng"])
+        if ckpt.get("cuda_rng") is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state(ckpt["cuda_rng"])
+        np.random.set_state(ckpt["numpy_rng"])
+
+        return trainer
+
+    # ------------------------------------------------------------------
+    # Convergence
+    # ------------------------------------------------------------------
+
+    def _check_convergence(self) -> bool:
+        """Check if training has converged (stable losses and params)."""
+        N = self.cfg.convergence_check_interval
+        if len(self._history) < 2 * N:
+            return False
+
+        recent = self._history[-N:]
+        prev = self._history[-2 * N:-N]
+
+        # Data loss relative change
+        dl_recent = np.mean([h["L_data_raw"] for h in recent])
+        dl_prev = np.mean([h["L_data_raw"] for h in prev])
+        if dl_prev > 0:
+            dl_change = abs(dl_recent - dl_prev) / (dl_prev + 1e-10)
+            if dl_change > self.cfg.data_loss_rel_tol:
+                return False
+
+        # Physics loss relative change
+        pl_recent = np.mean([h["L_phys_raw"] for h in recent])
+        pl_prev = np.mean([h["L_phys_raw"] for h in prev])
+        if pl_prev > 0:
+            pl_change = abs(pl_recent - pl_prev) / (pl_prev + 1e-10)
+            if pl_change > self.cfg.phys_loss_rel_tol:
+                return False
+
+        # Parameter stability — iterate the active model's parameter names
+        # (JC's A/B/n/C/m or ZA's C1..C6/m) so ZA's 6th/7th parameters are
+        # not silently skipped, which would let a run converge before they
+        # stabilise.
+        for p in self.model.param_names:
+            p_recent = np.mean([h[p] for h in recent])
+            p_prev = np.mean([h[p] for h in prev])
+            if abs(p_prev) > 1e-10:
+                p_change = abs(p_recent - p_prev) / (abs(p_prev) + 1e-10)
+                if p_change > self.cfg.param_rel_tol:
+                    return False
+
+        # Sigmoid health: all params must be inside the configured
+        # corridor.  Same band the soft-wall penalty uses — see
+        # ``TrainingConfig.sigmoid_corridor`` for the unified design.
+        sig = self.jc_layer.get_sigmoid_values()
+        low, high = self.cfg.sigmoid_corridor
+        for name, val in sig.items():
+            if val < low or val > high:
+                return False
+
+        return True
+
+    # ------------------------------------------------------------------
+    # Gradient / weight utilities — delegators to module-scope pure
+    # functions in ``_grad_utils.py`` (Tier-C F2 extraction).
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _grad_norm(params) -> float:
+        return _grad_utils.grad_norm(params)
+
+    @staticmethod
+    def _grad_max(params) -> float:
+        return _grad_utils.grad_max(params)
+
+    def _per_layer_grad_norms(self) -> list[dict[str, str | float]]:
+        """Per-layer gradient norms for the Linear layers in ``self.network``.
+
+        Returns a long-format list of dicts — one per Linear layer,
+        with keys ``sub_network``, ``layer``, ``grad_norm``.  Consumed
+        directly by :meth:`TrainingLogger.log_per_layer_grad_norms`.
+        Delegates to :func:`_grad_utils.per_layer_grad_norms`.
+        """
+        return _grad_utils.per_layer_grad_norms(self.network)
+
+    def _compute_diagnostic_gradients(
+        self,
+        L_data: torch.Tensor,
+        L_phys: torch.Tensor,
+        lambdas: dict[str, float],
+    ) -> dict[str, float]:
+        """Per-loss gradient decomposition (periodic diagnostic).
+
+        Requires separate backward passes per loss component. Called only at
+        convergence_check_interval epochs to avoid paying extra backward cost
+        every epoch.
+        """
+        result = {}
+
+        def _nn_grad_norm_from(loss_tensor):
+            self.opt_nn.zero_grad()
+            self.opt_jc.zero_grad()
+            if loss_tensor.requires_grad and loss_tensor.item() != 0.0:
+                loss_tensor.backward(retain_graph=True)
+                return self._grad_norm(self.network.parameters())
+            return 0.0
+
+        def _jc_grad_norm_from(loss_tensor):
+            self.opt_nn.zero_grad()
+            self.opt_jc.zero_grad()
+            if loss_tensor.requires_grad and loss_tensor.item() != 0.0:
+                loss_tensor.backward(retain_graph=True)
+                return self._grad_norm(self.jc_layer.parameters())
+            return 0.0
+
+        # grad_L_data_phi — data loss gradient on NN
+        result["grad_L_data_phi"] = _nn_grad_norm_from(L_data)
+
+        # grad_L_phys_phi — physics loss gradient on NN
+        result["grad_L_phys_phi"] = _nn_grad_norm_from(L_phys)
+
+        # grad_L_phys_delta — physics loss gradient on JC params
+        result["grad_L_phys_delta"] = _jc_grad_norm_from(L_phys)
+
+        # Clean up — zero grads so the next epoch starts fresh
+        self.opt_nn.zero_grad()
+        self.opt_jc.zero_grad()
+        return result
+
+    # ------------------------------------------------------------------
+    # Network health utilities
+    # ------------------------------------------------------------------
+
+    def _snapshot_weight_norms(self) -> dict[int, float]:
+        """Snapshot ||W|| for each Linear layer (for update-ratio)."""
+        return {
+            i: layer.weight.data.norm(2).item()
+            for i, layer in enumerate(self.network.get_linear_layers())
+        }
+
+    def _build_health_rows(self, epoch: int) -> list[dict]:
+        """Build per-layer health rows from activation stats and weights."""
+        linears = self.network.get_linear_layers()
+        act_stats = self.network.get_activation_stats()
+
+        # Compute weight update ratios against previous snapshot
+        current_norms = self._snapshot_weight_norms()
+
+        rows = []
+        # Layer names: W1, W2, W3, Wout
+        layer_names = [f"W{i+1}" for i in range(len(linears) - 1)] + ["Wout"]
+
+        for i, (name, layer) in enumerate(zip(layer_names, linears)):
+            w_norm = layer.weight.data.norm(2).item()
+            prev_norm = self._prev_weight_norms.get(i, w_norm)
+            if prev_norm > 0:
+                update_ratio = abs(w_norm - prev_norm) / prev_norm
+            else:
+                update_ratio = 0.0
+
+            row = {
+                "epoch": epoch,
+                "layer": name,
+                "weight_norm": w_norm,
+                "weight_update_ratio": update_ratio,
+            }
+
+            # Match activation stats to this layer's activation
+            # act_stats list has one entry per activation layer (3 hidden),
+            # no entry for output Linear.
+            if i < len(act_stats):
+                row["act_mean"] = act_stats[i].get("act_mean", "")
+                row["act_std"] = act_stats[i].get("act_std", "")
+                row["frac_saturated"] = act_stats[i].get("frac_saturated", "")
+
+            rows.append(row)
+
+        # Update snapshot for next epoch
+        self._prev_weight_norms = current_norms
+
+        return rows

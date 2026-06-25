@@ -188,7 +188,7 @@ def reset_ensemble_stub():
 @pytest.fixture
 def patch_single_seed_stack(monkeypatch):
     """Install single-seed stubs in the JC_PINN facade."""
-    import dynamat.models.JC_PINN as jcp
+    import dynamat.models.calibration.pinn as jcp
     monkeypatch.setattr(jcp, "JCPINNTrainer", _StubTrainer, raising=False)
     monkeypatch.setattr(jcp, "ModelAssessor", _StubAssessor, raising=False)
     monkeypatch.setattr(jcp, "HessianUncertainty", _StubHessian, raising=False)
@@ -197,7 +197,7 @@ def patch_single_seed_stack(monkeypatch):
 
 @pytest.fixture
 def patch_ensemble_stack(monkeypatch):
-    import dynamat.models.JC_PINN as jcp
+    import dynamat.models.calibration.pinn as jcp
     monkeypatch.setattr(jcp, "EnsembleConfig", _StubEnsembleConfig, raising=False)
     monkeypatch.setattr(jcp, "EnsembleRunner", _StubEnsembleRunner, raising=False)
 
@@ -376,7 +376,7 @@ class TestSimplifiedFitDispatch:
 
     @pytest.fixture
     def patch_jc_fit_stack(self, monkeypatch):
-        import dynamat.models.JC_fit as jcf
+        import dynamat.models.calibration.fit as jcf
 
         def _fake_fit(dataset, config, model=None):
             return SimpleNamespace(
@@ -416,7 +416,7 @@ class TestSimplifiedFitDispatch:
 
     @pytest.fixture
     def simplified_worker(self, qtbot, tmp_path, fake_dataset):
-        from dynamat.models.JC_fit.core.fit import JCFitConfig
+        from dynamat.models.calibration.fit.core.fit import JCFitConfig
         w = TrainingWorker(
             dataset=fake_dataset,
             training_config=JCFitConfig(method="trf"),
@@ -466,7 +466,7 @@ class TestRunFailure:
 
     def test_exception_emits_finished_error(self, qtbot, tmp_path, fake_dataset, monkeypatch):
         # Patch JCPINNTrainer to raise immediately
-        import dynamat.models.JC_PINN as jcp
+        import dynamat.models.calibration.pinn as jcp
 
         class _RaisingTrainer:
             def __init__(self, *a, **kw):

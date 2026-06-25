@@ -28,7 +28,7 @@ Related Modules
 - :mod:`dynamat.mechanical.shpb.sim.deck_builder` — consumes the cards
 - :mod:`dynamat.mechanical.shpb.sim.resolver` — builds a
   :class:`MaterialCardSpec` from a material's active parameter card
-- :mod:`dynamat.models.calibration_io.ttl_writer` — the JC/ZA parameter
+- :mod:`dynamat.models.calibration.io.ttl_writer` — the JC/ZA parameter
   cards these specs are read from (calibration params + density/modulus)
 - :mod:`dynamat.models.constitutive` — the model keys
   (``zerilli_armstrong_fcc`` / ``_bcc``) shared with the builder registry

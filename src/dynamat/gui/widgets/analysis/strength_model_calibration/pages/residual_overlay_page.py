@@ -52,7 +52,7 @@ Related Modules
   surface this page reads.  The two tables are independent widget
   instances populated from the same source so the data view stays
   consistent across both pages.
-- :mod:`dynamat.models.JC_PINN.assessment.model_assessor` — produces
+- :mod:`dynamat.models.calibration.pinn.assessment.model_assessor` — produces
   the per-test arrays this page renders from.  The assessor's
   ``per_test_arrays`` field is the source of truth; its on-disk
   CSV family is opt-in and not consulted here.
@@ -695,7 +695,7 @@ class ResidualOverlayPage(BaseWizardPage):
         """
         import tempfile
         from pathlib import Path
-        from dynamat.models.JC_PINN.assessment import ModelAssessor
+        from dynamat.models.calibration.pinn.assessment import ModelAssessor
 
         E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
         device = "cpu"

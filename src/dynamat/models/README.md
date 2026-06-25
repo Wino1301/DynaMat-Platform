@@ -4,16 +4,17 @@ Sibling packages that share a single calibration RDF schema and the matching `Tr
 
 ## Role in the Platform
 
-`dynamat.models` is where calibration of constitutive-model parameters lives — today the Johnson-Cook flow-stress model in two flavours (PINN and simplified nonlinear-LS fit), with a shared persistence layer that both methods write through.  Three sibling subpackages plus one flat helper module:
+`dynamat.models` is where constitutive-model calibration lives.  The **method** (PINN / simplified nonlinear-LS fit) is orthogonal to the **model** (Johnson-Cook / Zerilli-Armstrong): every method fits whichever model the activity selected.  The constitutive equations sit in `constitutive/`; the calibration methods + their shared persistence sit under the `calibration/` umbrella:
 
 | Subpackage / module | Purpose | Detailed README |
 |---|---|---|
-| **`JC_PINN/`** | Physics-Informed Neural Network calibration of the Johnson-Cook flow-stress model — 3-phase curriculum, separable network + differentiable JC layer, Hessian-based parameter SE + identifiability, multi-seed ensembles, forward solver | [`JC_PINN/README.md`](JC_PINN/README.md) |
-| **`JC_fit/`** | Baseline simplified-fit calibration via `scipy.optimize.least_squares` over the standard JC analytic form.  No PyTorch dependency; produces the same RDF + JSON artefacts as the PINN path | [`JC_fit/README.md`](JC_fit/README.md) |
-| **`calibration_io/`** | Shared RDF (TTL) + JSON writers (`CalibrationTTLWriter`, `EnsembleTTLWriter`, `TrainingCardWriter`).  Cross-method source of truth for the `dyn:JCCalibrationActivity` / `dyn:JCParameterCard` schema | [`calibration_io/README.md`](calibration_io/README.md) |
+| **`constitutive/`** | Flow-stress equations + parameter registry (Johnson-Cook, Zerilli-Armstrong FCC/BCC); `stress_np`/`stress_torch` backends keyed by `param_names` | [`constitutive/README.md`](constitutive/README.md) |
+| **`calibration/pinn/`** | Physics-Informed Neural Network calibration (the `dyn:PINN` method) — 3-phase curriculum, separable network + differentiable constitutive layer, Hessian-based parameter SE + identifiability, multi-seed ensembles, forward solver | [`calibration/pinn/README.md`](calibration/pinn/README.md) |
+| **`calibration/fit/`** | Baseline simplified-fit calibration via `scipy.optimize.least_squares` (the `dyn:SimplifiedFit` method).  No PyTorch dependency; produces the same RDF + JSON artefacts as the PINN path | [`calibration/fit/README.md`](calibration/fit/README.md) |
+| **`calibration/io/`** | Shared RDF (TTL) + JSON writers (`CalibrationTTLWriter`, `EnsembleTTLWriter`, `TrainingCardWriter`).  Cross-method source of truth for the activity / parameter-card schema | [`calibration/io/README.md`](calibration/io/README.md) |
 | **`calibration_defaults.py`** | Flat module of DQV gating defaults: `MEASUREMENT_CRITERIA_DEFAULTS` (numeric metric gates) + `ASSESSMENT_CRITERIA_DEFAULTS` (annotation-presence gates).  Re-exported from `dynamat.models` for notebook + GUI discoverability | n/a |
 
-The cross-package contract closed in Decision 6 of the doc pass: **both calibration methods are peer consumers of `calibration_io`, not parent / child packages**.  Adding a third calibration method (e.g. a Bayesian fit) means another consumer of these same writers, not a new RDF schema.  When the schema evolves (new parameter, new applicability condition, new DQV metric), update once in `calibration_io/` and `JC_PINN` + `JC_fit` both inherit it.
+**Both calibration methods are peer consumers of `calibration/io`, not parent / child packages.**  Adding a third method (e.g. a Bayesian fit) means another consumer of these same writers, not a new RDF schema.  When the schema evolves (new parameter, new applicability condition, new DQV metric), update once in `calibration/io/` and both methods inherit it.
 
 ## Ontology Terms Used
 
@@ -34,15 +35,15 @@ Subpackages are explicit imports — there's no lazy magic at the `dynamat.model
 from dynamat.models import MEASUREMENT_CRITERIA_DEFAULTS, ASSESSMENT_CRITERIA_DEFAULTS
 
 # Calibration writers (shared schema; torch-free)
-from dynamat.models.calibration_io import (
+from dynamat.models.calibration.io import (
     CalibrationTTLWriter, EnsembleTTLWriter, TrainingCardWriter, JC_PARAM_MAP,
 )
 
-# JC-PINN training (requires torch on first attribute access)
-from dynamat.models.JC_PINN import TrainingConfig, JCPINNTrainer, EnsembleRunner
+# PINN training (requires torch on first attribute access)
+from dynamat.models.calibration.pinn import TrainingConfig, JCPINNTrainer, EnsembleRunner
 
-# JC_fit baseline (requires scipy)
-from dynamat.models.JC_fit import fit_jc_parameters, write_outputs
+# Simplified fit baseline (requires scipy)
+from dynamat.models.calibration.fit import fit_jc_parameters, write_outputs
 ```
 
 ## Dependencies

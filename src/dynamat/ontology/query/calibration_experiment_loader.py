@@ -77,7 +77,7 @@ Related Modules
 - :mod:`dynamat.models.constitutive` — supplies the :class:`ConstitutiveModel`
   registry (``get_model`` / ``models_for_family``) and the
   :class:`ParameterBounds` corridor the loader resolves and returns.
-- :mod:`dynamat.models.JC_PINN` — downstream consumer of the returned
+- :mod:`dynamat.models.calibration.pinn` — downstream consumer of the returned
   :class:`CalibrationDataset`.
 """
 

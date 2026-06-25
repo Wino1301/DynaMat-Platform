@@ -4,7 +4,7 @@ Role
 ----
 Top-level ribbon activity (sibling of Calibration / FEA Batch Runner /
 Visualize / Inspect) that drives the JC-PINN **Level-2** SHPB forward
-solver — :func:`dynamat.models.JC_PINN.forward.solver.shpb_predict` —
+solver — :func:`dynamat.models.calibration.pinn.forward.solver.shpb_predict` —
 against a saved calibration run.  Mirrors notebook
 ``JC_PINN_Evaluation.ipynb`` Section 8.2.
 

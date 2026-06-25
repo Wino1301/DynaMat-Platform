@@ -28,7 +28,7 @@ method (see ``calibration_wizard._create_pages`` navigation).
 Ontology Terms
 --------------
 None directly read or written.  Pure surfacing of the
-:class:`dynamat.models.JC_fit.core.fit.FitResult` (``state.training_result``)
+:class:`dynamat.models.calibration.fit.core.fit.FitResult` (``state.training_result``)
 and the JC_fit-shaped ``state.uncertainty`` dict produced by
 :class:`TrainingWorker._run_simplified_fit`.
 
@@ -39,8 +39,8 @@ Related Modules
 - :mod:`.evaluation_page` — the PINN counterpart (Page 4); this page
   is the SimplifiedFit-shaped analogue of its parameter card +
   correlation tab.
-- :mod:`dynamat.models.JC_fit.core.fit` — :class:`FitResult` source.
-- :mod:`dynamat.models.JC_fit.assessment.uncertainty` —
+- :mod:`dynamat.models.calibration.fit.core.fit` — :class:`FitResult` source.
+- :mod:`dynamat.models.calibration.fit.assessment.uncertainty` —
   :class:`UncertaintyResult` (dict-ified onto ``state.uncertainty``).
 
 Public API

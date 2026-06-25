@@ -2,25 +2,31 @@
 
 Role
 ----
-Three sibling packages share a single calibration RDF schema:
+The :mod:`.constitutive` equations and the :mod:`.calibration`
+methods that fit them.  The method is orthogonal to the model —
+every calibration method trains whichever constitutive model the
+activity selected (Johnson-Cook or Zerilli-Armstrong).
 
-- :mod:`.JC_PINN` — Physics-Informed Neural Network calibration of
-  the Johnson-Cook flow-stress model.  3-phase curriculum
-  (data warm-up → physics ramp → full-weight + cosine LR annealing),
-  separable network + differentiable JC layer, Hessian uncertainty,
-  multi-seed ensembles.
-- :mod:`.JC_fit` — baseline simplified-fit calibration via
-  ``scipy.optimize.least_squares`` over the standard JC analytic
-  form.  No PyTorch dependency; produces the same RDF + JSON
-  artefacts as the PINN path.
-- :mod:`.calibration_io` — shared RDF (TTL) + JSON writers
-  (:class:`CalibrationTTLWriter`, :class:`EnsembleTTLWriter`,
-  :class:`TrainingCardWriter`).  Cross-method source of truth for
-  the :class:`dyn:JCCalibrationActivity` /
-  :class:`dyn:JCParameterCard` schema (Decision 6 of the doc pass).
-  Both :mod:`.JC_PINN` and :mod:`.JC_fit` import from here directly;
-  adding a third calibration method means adding a consumer, not a
-  new RDF schema.
+- :mod:`.constitutive` — the flow-stress equations + parameter
+  registry (Johnson-Cook, Zerilli-Armstrong FCC/BCC).
+- :mod:`.calibration` — umbrella for the calibration methods, which
+  share a single RDF schema:
+
+  - :mod:`.calibration.pinn` — Physics-Informed Neural Network
+    calibration (the ``dyn:PINN`` method).  3-phase curriculum
+    (data warm-up → physics ramp → full-weight + cosine LR
+    annealing), separable network + differentiable constitutive
+    layer, Hessian uncertainty, multi-seed ensembles.
+  - :mod:`.calibration.fit` — baseline simplified-fit calibration
+    via ``scipy.optimize.least_squares`` (the ``dyn:SimplifiedFit``
+    method).  No PyTorch dependency; same RDF + JSON artefacts as
+    the PINN path.
+  - :mod:`.calibration.io` — shared RDF (TTL) + JSON writers
+    (:class:`CalibrationTTLWriter`, :class:`EnsembleTTLWriter`,
+    :class:`TrainingCardWriter`).  Cross-method source of truth for
+    the activity / parameter-card schema; both methods import from
+    here directly, so adding a third method means adding a consumer,
+    not a new RDF schema.
 
 Plus :mod:`.calibration_defaults` — flat module of DQV gating
 defaults (numeric metric criteria + annotation-presence criteria)
@@ -43,8 +49,8 @@ Eager (no torch / scipy dependency):
 
 Subpackages are explicit imports — there's no lazy magic at the
 ``dynamat.models`` level.  Consumers reach the writers through
-``dynamat.models.calibration_io`` directly, and the trainer /
-runner / predictor through ``dynamat.models.JC_PINN``.
+``dynamat.models.calibration.io`` directly, and the trainer /
+runner / predictor through ``dynamat.models.calibration.pinn``.
 """
 
 from .calibration_defaults import (

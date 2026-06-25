@@ -12,7 +12,7 @@ and Residual Overlay (Page 6) folded into one page — there is no NN
 trace to overlay (the fit is a closed-form JC surface), so the residual
 view carries just the observed curve and the fitted JC curve.  The JC
 curve is re-evaluated on the fly from the fitted parameters via
-:func:`dynamat.models.JC_fit.core.jc_model.jc_stress` rather than read
+:func:`dynamat.models.calibration.fit.core.jc_model.jc_stress` rather than read
 from disk, so the page works before the user exports anything.
 
 Shown only on the SimplifiedFit branch of the wizard; reached from
@@ -31,9 +31,9 @@ Related Modules
   + convergence + correlation).
 - :mod:`.model_assessor_page` / :mod:`.residual_overlay_page` — the PINN
   counterparts this page consolidates for the scipy-fit case.
-- :mod:`dynamat.models.JC_fit.assessment.diagnostics` — ``assess_fit``
+- :mod:`dynamat.models.calibration.fit.assessment.diagnostics` — ``assess_fit``
   produces the ``per_test`` / ``summary`` dict read here.
-- :mod:`dynamat.models.JC_fit.core.jc_model` — :func:`jc_stress`,
+- :mod:`dynamat.models.calibration.fit.core.jc_model` — :func:`jc_stress`,
   re-evaluated per test for the residual overlay.
 
 Public API

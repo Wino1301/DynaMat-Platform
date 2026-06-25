@@ -470,7 +470,7 @@ class TrainingConfigPage(BaseWizardPage):
             log_interval = getattr(cfg, "log_interval", None) or 100
             max_ep = getattr(cfg, "max_epochs", None)
             if max_ep is None:
-                from dynamat.models.JC_PINN.core.config import TrainingConfig
+                from dynamat.models.calibration.pinn.core.config import TrainingConfig
                 max_ep = TrainingConfig().max_epochs
 
             for row in new_rows:
@@ -625,7 +625,7 @@ class TrainingConfigPage(BaseWizardPage):
 
     def _build_pinn_training_config(self):
         """Build a :class:`TrainingConfig` from PINN form data."""
-        from dynamat.models.JC_PINN.core.config import TrainingConfig
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
 
         form_data = self.state.pinn_form_data or {}
 
@@ -758,7 +758,7 @@ class TrainingConfigPage(BaseWizardPage):
         :meth:`_resolve_backend_name`.  ``lm`` is intentionally absent —
         scipy rejects it when bounds are passed.
         """
-        from dynamat.models.JC_fit.core.fit import JCFitConfig
+        from dynamat.models.calibration.fit.core.fit import JCFitConfig
 
         form_data = self.state.simplified_form_data or {}
 

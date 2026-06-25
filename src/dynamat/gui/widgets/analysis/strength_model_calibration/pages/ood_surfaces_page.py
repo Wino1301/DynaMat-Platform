@@ -39,7 +39,7 @@ Related Modules
 - :mod:`.residual_overlay_page` — Page 6; the per-test
   in-distribution counterpart this page complements (after the
   former Page 8 / SurfacesPage was consolidated into Page 6).
-- :mod:`dynamat.models.JC_PINN.assessment.surfaces` — writes the
+- :mod:`dynamat.models.calibration.pinn.assessment.surfaces` — writes the
   three CSVs consumed here via
   :meth:`SurfaceGenerator.generate_sigma_vs_eps` /
   :meth:`SurfaceGenerator.generate_sigma_vs_edot` /

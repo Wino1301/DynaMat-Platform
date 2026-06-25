@@ -30,9 +30,9 @@ Related Modules
 - :mod:`.forward_predictions_page` — Page 10; the synthetic-rate
   counterpart that runs the same solver at fixed rates rather than
   along measured trajectories.
-- :mod:`dynamat.models.JC_PINN.forward.solver` —
+- :mod:`dynamat.models.calibration.pinn.forward.solver` —
   :func:`constitutive_predict` is the ODE backend.
-- :mod:`dynamat.models.JC_PINN.forward.checkpoint` —
+- :mod:`dynamat.models.calibration.pinn.forward.checkpoint` —
   :func:`material_from_dataset` adapts the dataset into
   :class:`MaterialProperties`.
 
@@ -497,8 +497,8 @@ class ForwardValidationPage(BaseWizardPage):
         try:
             import torch
             from scipy.interpolate import interp1d
-            from dynamat.models.JC_PINN.forward.solver import constitutive_predict
-            from dynamat.models.JC_PINN.forward.checkpoint import material_from_dataset
+            from dynamat.models.calibration.pinn.forward.solver import constitutive_predict
+            from dynamat.models.calibration.pinn.forward.checkpoint import material_from_dataset
         except ImportError as e:
             self._update_selection_label(metrics, suffix=f" — import error: {e}")
             return

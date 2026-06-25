@@ -9,7 +9,7 @@ Two modules:
   training results, assessment / uncertainty dicts, and the
   cumulative SHACL graph.
 - :mod:`.calibration_writer` — :func:`export_calibration_session`
-  helper that mirrors :mod:`dynamat.models.JC_fit.io.writer` for
+  helper that mirrors :mod:`dynamat.models.calibration.fit.io.writer` for
   the single-seed write path + copies the output directory tree
   to the resolved destination under :attr:`Config.CALIBRATION_DIR`.
   :func:`resolve_calibration_destination` computes that destination.

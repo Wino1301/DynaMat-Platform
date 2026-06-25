@@ -3,7 +3,7 @@
 Role
 ----
 Renders the three-trace observed / NN / JC stress-strain overlay
-produced by :class:`dynamat.models.JC_PINN.assessment.model_assessor.ModelAssessor`
+produced by :class:`dynamat.models.calibration.pinn.assessment.model_assessor.ModelAssessor`
 into any :class:`BasePlotWidget`.  The assessor writes one CSV per test
 to ``<assessment_dir>/residuals/<test_id_slug>_residual.csv`` with a
 fixed column layout — see :attr:`ModelAssessor.RESIDUAL_COLS`.  This
@@ -24,7 +24,7 @@ in play, so there are no ontology URIs threaded through.
 
 Related Modules
 ---------------
-- :mod:`dynamat.models.JC_PINN.assessment.model_assessor` — produces
+- :mod:`dynamat.models.calibration.pinn.assessment.model_assessor` — produces
   the per-test residual CSVs consumed here; :attr:`RESIDUAL_COLS`
   documents the canonical column layout.
 - :mod:`dynamat.gui.widgets.plotting.base_plot_widget` — defines the

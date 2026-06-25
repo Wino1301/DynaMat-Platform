@@ -11,8 +11,8 @@ plugs in without touching every call site.
 
 Both calibration paths delegate their equation here:
 
-- :mod:`dynamat.models.JC_fit.core.jc_model` → :func:`jc_stress_np`
-- :mod:`dynamat.models.JC_PINN.core.jc_layer` → :func:`jc_stress_torch`
+- :mod:`dynamat.models.calibration.fit.core.jc_model` → :func:`jc_stress_np`
+- :mod:`dynamat.models.calibration.pinn.core.jc_layer` → :func:`jc_stress_torch`
 
 Ontology Terms
 --------------

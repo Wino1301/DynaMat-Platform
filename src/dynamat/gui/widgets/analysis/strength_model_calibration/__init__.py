@@ -31,7 +31,7 @@ Related Modules
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` —
   consumer of :class:`MetricGateWidget` / :class:`AssessmentGateWidget`
   criteria
-- :mod:`dynamat.models.JC_PINN` — backing model trained by this wizard
+- :mod:`dynamat.models.calibration.pinn` — backing model trained by this wizard
 """
 
 from .calibration_wizard import CalibrationWizard

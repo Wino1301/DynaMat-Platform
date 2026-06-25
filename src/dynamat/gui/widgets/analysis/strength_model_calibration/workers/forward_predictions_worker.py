@@ -36,7 +36,7 @@ launching the worker.
 
 Related Modules
 ---------------
-- :mod:`dynamat.models.JC_PINN.forward.solver` — the underlying
+- :mod:`dynamat.models.calibration.pinn.forward.solver` — the underlying
   :func:`constitutive_predict` entry point.
 - :mod:`..pages.forward_predictions_page` — the consumer.
 
@@ -155,7 +155,7 @@ class ForwardPredictionsWorker(QThread):
         """Submit every rate to a thread pool and collect predictions."""
         import os
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        from dynamat.models.JC_PINN.forward.solver import constitutive_predict
+        from dynamat.models.calibration.pinn.forward.solver import constitutive_predict
 
         n = len(self._rates)
         if n == 0:

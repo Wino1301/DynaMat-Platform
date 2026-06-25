@@ -3,8 +3,8 @@
 Closes the **build → write → re-parse** loop for the single-seed
 calibration export pipeline.  Spans
 :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer`
-+ :mod:`dynamat.models.calibration_io.ttl_writer` (parameter card +
-activity TTL) + :mod:`dynamat.models.calibration_io.json_writer`
++ :mod:`dynamat.models.calibration.io.ttl_writer` (parameter card +
+activity TTL) + :mod:`dynamat.models.calibration.io.json_writer`
 (training-card JSON).
 
 Today the calibration writer has 180 unit tests pinning the per-

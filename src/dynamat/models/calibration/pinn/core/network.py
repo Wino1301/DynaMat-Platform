@@ -1,0 +1,409 @@
+"""JC-PINN neural network: maps (ε, ε̇, T*) → σ̂ (always positive).
+
+Role
+----
+Provides the data-driven half of the PINN — a separable-backbone neural
+network that approximates flow stress as a function of strain, strain
+rate, and homologous temperature.  Architecture::
+
+    σ̂ = output_act( f_ε(ε) × f_rate(ε̇) × f_temp(T*) + δ(ε, ε̇, T*) )
+
+Each 1D branch (``f_ε``, ``f_rate``, ``f_temp``) consumes a single
+normalized scalar and outputs a positive factor via softplus.  Because
+each branch sees its variable's full range across all tests, the
+network can generalize to unseen (ε, ε̇, T*) combinations far better
+than a monolithic 3-input MLP — the key advantage when training data
+is on-trajectory only.
+
+The optional coupling network δ captures non-separable deviations
+(e.g. strain-rate–temperature interaction) where data supports them.
+Its output is unconstrained (signed); the final ``output_activation``
+(typically ``softplus``) ensures the sum is non-negative regardless.
+
+Ontology Terms
+--------------
+None directly — the network's architecture parameters are serialized
+on the :class:`dyn:PINNHyperparameterConfig` blank node by
+:mod:`dynamat.models.calibration.io.ttl_writer` after training, and
+predictions feed assessment / surface CSVs via downstream consumers.
+
+Related Modules
+---------------
+- :mod:`dynamat.models.calibration.pinn.core.training` — instantiates with
+  ``cfg.branch_dims`` / ``cfg.coupling_dims`` / ``cfg.activation`` /
+  ``cfg.output_activation`` from :class:`TrainingConfig`.
+- :mod:`dynamat.models.calibration.pinn.forward.checkpoint` —
+  :func:`load_constitutive_model` reconstructs this network from a
+  ``.pt`` checkpoint.
+- :mod:`dynamat.models.calibration.pinn.forward.solver` — uses the network
+  inside scipy ODE RHS for forward predictions (perf hotspot — see
+  ``forward/README.md``).
+- :mod:`dynamat.models.calibration.pinn.assessment.surfaces` — uses the
+  activation-stat hooks for diagnostic CSVs.
+
+Public API
+----------
+- :class:`SeparableNetwork`
+"""
+
+import math
+
+import torch
+import torch.nn as nn
+
+
+# ======================================================================
+# Shared helpers
+# ======================================================================
+
+_ACT_MAP = {"tanh": nn.Tanh, "relu": nn.ReLU, "silu": nn.SiLU}
+_OUT_ACT_MAP = {"softplus": nn.Softplus, "relu": nn.ReLU}
+
+
+def _compute_norm_buffers(eps_range, edot_range, Tstar_range, device):
+    """Return ``(mins, ranges)`` tensors for input normalization.
+
+    Strain rate is log-transformed before normalization so the network
+    sees a near-uniform distribution across orders-of-magnitude rate
+    variation (typical SHPB datasets span 500-3000 /s).
+    """
+    log_edot_min = math.log(max(edot_range[0], 1.0))
+    log_edot_max = math.log(max(edot_range[1], 1.0 + 1e-8))
+    mins = torch.tensor(
+        [eps_range[0], log_edot_min, Tstar_range[0]],
+        dtype=torch.float32, device=device,
+    )
+    ranges = torch.tensor([
+        max(eps_range[1] - eps_range[0], 1e-8),
+        max(log_edot_max - log_edot_min, 1e-8),
+        max(Tstar_range[1] - Tstar_range[0], 1e-8),
+    ], dtype=torch.float32, device=device)
+    return mins, ranges
+
+
+def _normalize_inputs(eps, edot, Tstar, input_min, input_range):
+    """Log-scale ε̇, stack inputs, and normalize to ~[0,1]."""
+    log_edot = torch.log(torch.clamp(torch.abs(edot), min=1.0))
+    x = torch.stack([eps, log_edot, Tstar], dim=-1)  # (N, 3)
+    if input_min is not None:
+        x = (x - input_min) / input_range
+    return x
+
+
+def _build_sequential(in_dim, hidden_dims, act_cls, out_dim=1,
+                       out_act_cls=None):
+    """Build a Sequential stack: ``Linear-Act-...-Linear[-OutAct]``."""
+    layers: list = []
+    d = in_dim
+    for h in hidden_dims:
+        layers.append(nn.Linear(d, h))
+        layers.append(act_cls())
+        d = h
+    layers.append(nn.Linear(d, out_dim))
+    if out_act_cls is not None:
+        layers.append(out_act_cls())
+    return nn.Sequential(*layers)
+
+
+def _register_act_hooks(sequential, stats_list, hooks_list, tag_offset=0):
+    """Register activation-stat hooks on every activation layer in a Sequential.
+
+    Each forward pass appends a per-layer dict to ``stats_list`` with
+    keys ``layer_idx``, ``act_mean``, ``act_std``, ``frac_saturated``.
+    Hook handles are accumulated in ``hooks_list`` so the trainer can
+    remove them later.  Used by the trainer's network-health logging.
+    """
+    layer_idx = tag_offset
+    for module in sequential:
+        if isinstance(module, (nn.Tanh, nn.ReLU, nn.SiLU, nn.Softplus)):
+            tag = layer_idx
+            layer_idx += 1
+
+            def hook_fn(mod, inp, out, _tag=tag):
+                with torch.no_grad():
+                    vals = out.detach()
+                    # correction=0 (population std, divisor N instead
+                    # of N-1) avoids torch's "degrees of freedom <= 0"
+                    # warning when the hook fires on a singleton — the
+                    # final-output softplus on each branch produces a
+                    # (batch, 1) tensor, so any forward call with
+                    # batch=1 lands here.  Activation stats are a
+                    # monitoring number, so unbiased vs biased makes
+                    # no difference for the downstream consumers.
+                    stats_list.append({
+                        "layer_idx": _tag,
+                        "act_mean": vals.mean().item(),
+                        "act_std": vals.std(correction=0).item(),
+                        "frac_saturated": (vals.abs() > 0.95).float().mean().item(),
+                    })
+
+            hooks_list.append(module.register_forward_hook(hook_fn))
+    return layer_idx
+
+
+# ======================================================================
+# SeparableNetwork — multiplicative backbone + coupling correction
+# ======================================================================
+
+class SeparableNetwork(nn.Module):
+    """Separable-backbone network for constitutive-space stress prediction.
+
+    Architecture::
+
+        σ̂ = output_act( f_ε(ε) × f_rate(ε̇) × f_temp(T*) + δ(ε, ε̇, T*) )
+
+    Each 1D branch (``f_ε``, ``f_rate``, ``f_temp``) is a small
+    MLP that takes a single normalized scalar and outputs a positive
+    factor via softplus.  The coupling network δ is a 3→1 MLP whose
+    output is unconstrained.  The final ``output_activation``
+    (typically softplus) enforces non-negativity on the combined
+    sum.
+
+    Parameters
+    ----------
+    branch_dims : tuple[int, ...], default (16, 16)
+        Hidden-layer widths for each 1D branch.  Same shape applied
+        to all three branches.  Default matches
+        :attr:`TrainingConfig.branch_dims`.
+    coupling_dims : tuple[int, ...] or None, default (16, 16)
+        Hidden-layer widths for the 3→1 coupling network.  ``None``
+        disables coupling — pure-separable mode.  Useful when data
+        coverage doesn't support fitting cross-variable interactions.
+    activation : str, default "silu"
+        Hidden-layer activation; one of ``"tanh"``, ``"relu"``,
+        ``"silu"``.  Matches :attr:`TrainingConfig.activation`.
+    output_activation : str, default "softplus"
+        Final positivity-enforcing activation; one of
+        ``"softplus"``, ``"relu"``.
+
+    Attributes
+    ----------
+    branch_eps, branch_edot, branch_Tstar : torch.nn.Sequential
+        The three 1D branches.
+    coupling : torch.nn.Sequential or None
+        The 3→1 coupling network, or ``None`` when ``coupling_dims``
+        was passed as ``None``.
+    out_act : torch.nn.Module
+        Instantiated final activation (e.g. :class:`nn.Softplus`).
+    _input_min, _input_range : torch.Tensor or None
+        Normalization buffers; set by :meth:`set_normalization` from
+        the data bounding box.  Forward passes raise if these are
+        not set.
+
+    Notes
+    -----
+    Strain rate input is log-transformed before normalization (see
+    :func:`_normalize_inputs`) so multi-decade rate variation maps to
+    a near-uniform input distribution.
+
+    The activation-stat hook system is opt-in — call
+    :meth:`register_activation_hooks` before training to enable
+    ``frac_saturated`` tracking, then :meth:`remove_activation_hooks`
+    when you're done (the trainer does both automatically).
+    """
+
+    def __init__(
+        self,
+        branch_dims: tuple[int, ...] = (16, 16),
+        coupling_dims: tuple[int, ...] | None = (16, 16),
+        activation: str = "silu",
+        output_activation: str = "softplus",
+    ):
+        super().__init__()
+        self.register_buffer("_input_min", None)
+        self.register_buffer("_input_range", None)
+
+        act = _ACT_MAP[activation]
+        out_act = _OUT_ACT_MAP[output_activation]
+
+        # 1D branches: scalar → softplus-positive factor
+        self.branch_eps = _build_sequential(
+            1, branch_dims, act, out_dim=1, out_act_cls=nn.Softplus,
+        )
+        self.branch_edot = _build_sequential(
+            1, branch_dims, act, out_dim=1, out_act_cls=nn.Softplus,
+        )
+        self.branch_Tstar = _build_sequential(
+            1, branch_dims, act, out_dim=1, out_act_cls=nn.Softplus,
+        )
+
+        # Coupling network: (ε, ε̇, T*) → raw correction scalar
+        # When coupling_dims is None, pure separable model (no coupling)
+        self.coupling = None
+        if coupling_dims is not None:
+            self.coupling = _build_sequential(
+                3, coupling_dims, act, out_dim=1, out_act_cls=None,
+            )
+
+        # Final output activation
+        self.out_act = out_act()
+
+        self._activation_stats: list[dict[str, float]] = []
+        self._hooks: list = []
+
+    def set_normalization(self, eps_range, edot_range, Tstar_range) -> None:
+        """Store input ranges as buffers for forward-pass normalization.
+
+        Must be called before :meth:`forward`.  The trainer derives
+        the three ranges from the data bounding box during
+        ``_set_normalization``.
+
+        Parameters
+        ----------
+        eps_range : tuple[float, float]
+            ``(min, max)`` strain across the dataset.
+        edot_range : tuple[float, float]
+            ``(min, max)`` strain rate (per second).  Log-transformed
+            internally; values below 1.0 are clamped up.
+        Tstar_range : tuple[float, float]
+            ``(min, max)`` homologous temperature.
+        """
+        device = next(self.parameters()).device
+        mins, ranges = _compute_norm_buffers(eps_range, edot_range,
+                                             Tstar_range, device)
+        self.register_buffer("_input_min", mins)
+        self.register_buffer("_input_range", ranges)
+
+    def forward(self, eps, edot, Tstar) -> torch.Tensor:
+        """Forward pass: ``(ε, ε̇, T*) → σ̂``.
+
+        Computes the multiplicative backbone and additive coupling
+        correction, then applies the output activation to ensure
+        positivity.
+
+        Parameters
+        ----------
+        eps, edot, Tstar : torch.Tensor
+            Each shape ``(N,)``.  ``edot`` may carry either sign;
+            normalization takes ``|edot|`` before the log.
+
+        Returns
+        -------
+        torch.Tensor
+            Predicted stress, shape ``(N,)``, always non-negative.
+
+        Raises
+        ------
+        RuntimeError
+            If :meth:`set_normalization` has not been called.
+        """
+        if self._input_min is None:
+            raise RuntimeError(
+                "SeparableNetwork.set_normalization() must be called before "
+                "forward(). Input ranges are not set."
+            )
+        x = _normalize_inputs(eps, edot, Tstar,
+                              self._input_min, self._input_range)
+
+        # 1D branches — each receives a single normalized feature
+        f_eps = self.branch_eps(x[..., 0:1]).squeeze(-1)       # (N,)
+        f_edot = self.branch_edot(x[..., 1:2]).squeeze(-1)     # (N,)
+        f_Tstar = self.branch_Tstar(x[..., 2:3]).squeeze(-1)   # (N,)
+
+        backbone = f_eps * f_edot * f_Tstar
+
+        # Coupling correction (when enabled)
+        if self.coupling is not None:
+            delta = self.coupling(x).squeeze(-1)               # (N,)
+            backbone = backbone + delta
+
+        return self.out_act(backbone)
+
+    # ------------------------------------------------------------------
+    # Activation hooks
+    # ------------------------------------------------------------------
+
+    def _sub_networks(self):
+        """Yield all active sub-networks (skips ``None`` coupling)."""
+        yield self.branch_eps
+        yield self.branch_edot
+        yield self.branch_Tstar
+        if self.coupling is not None:
+            yield self.coupling
+
+    def register_activation_hooks(self) -> None:
+        """Register forward hooks on every activation layer.
+
+        Stats are accumulated into ``self._activation_stats`` on each
+        forward pass; clear with :meth:`clear_activation_stats` and
+        retrieve with :meth:`get_activation_stats`.  Removes any
+        existing hooks first so the call is idempotent.
+        """
+        self.remove_activation_hooks()
+        offset = 0
+        for seq in self._sub_networks():
+            offset = _register_act_hooks(
+                seq, self._activation_stats, self._hooks, tag_offset=offset,
+            )
+
+    def get_activation_stats(self) -> list[dict[str, float]]:
+        """Return a snapshot copy of the accumulated activation stats."""
+        return list(self._activation_stats)
+
+    def clear_activation_stats(self) -> None:
+        """Reset accumulated activation stats."""
+        self._activation_stats.clear()
+
+    def remove_activation_hooks(self) -> None:
+        """Remove all registered hooks and clear accumulated stats."""
+        for h in self._hooks:
+            h.remove()
+        self._hooks.clear()
+        self._activation_stats.clear()
+
+    def get_linear_layers(self) -> list[nn.Linear]:
+        """Return all :class:`nn.Linear` layers across every sub-network.
+
+        Used by the trainer's ``_snapshot_weight_norms`` for per-layer
+        weight-norm tracking.  Callers that need to label each layer
+        with its sub-network of origin should use
+        :meth:`get_linear_layers_named` instead.
+        """
+        linears = []
+        for seq in self._sub_networks():
+            linears.extend(m for m in seq if isinstance(m, nn.Linear))
+        return linears
+
+    def get_linear_layers_named(self) -> list[tuple[str, str, nn.Linear]]:
+        """Return ``(sub_network_tag, layer_local_name, Linear)`` triples.
+
+        Yields the same Linears as :meth:`get_linear_layers`, but with
+        unambiguous labels:
+
+        - ``sub_network_tag`` ∈ ``{"branch_eps", "branch_edot",
+          "branch_Tstar", "coupling"}`` — identifies which of the
+          (up to four) sub-networks the Linear belongs to.  The
+          coupling tag is omitted when ``coupling_dims=None``.
+        - ``layer_local_name`` ∈ ``{"W1", "W2", ..., "Wout"}`` —
+          1-indexed position within the sub-network's
+          ``Linear-Act-...-Linear[-OutAct]`` stack, with the final
+          Linear always named ``"Wout"``.
+
+        Used by the trainer's per-layer gradient diagnostics
+        (``logs/per_layer_gradient_norms.csv``) so each row carries
+        an explicit sub-network label.
+
+        Returns
+        -------
+        list[tuple[str, str, torch.nn.Linear]]
+            One triple per Linear, in sub-network iteration order
+            (``branch_eps``, ``branch_edot``, ``branch_Tstar``,
+            optional ``coupling``).
+        """
+        result: list[tuple[str, str, nn.Linear]] = []
+        named_seqs: list[tuple[str, nn.Sequential]] = [
+            ("branch_eps", self.branch_eps),
+            ("branch_edot", self.branch_edot),
+            ("branch_Tstar", self.branch_Tstar),
+        ]
+        if self.coupling is not None:
+            named_seqs.append(("coupling", self.coupling))
+
+        for tag, seq in named_seqs:
+            linears = [m for m in seq if isinstance(m, nn.Linear)]
+            local_names = (
+                [f"W{i+1}" for i in range(len(linears) - 1)] + ["Wout"]
+            )
+            for name, layer in zip(local_names, linears):
+                result.append((tag, name, layer))
+        return result

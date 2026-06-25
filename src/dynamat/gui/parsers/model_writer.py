@@ -43,7 +43,7 @@ Ontology Terms
   ``dyn:appliesToPhase`` for per-phase STL/OBJ files, and
   ``prov:wasGeneratedBy`` back-link.  Attached to the Activity via
   ``dyn:hasAnalysisFile`` (matches the calibration
-  :mod:`dynamat.models.calibration_io.ttl_writer` precedent).
+  :mod:`dynamat.models.calibration.io.ttl_writer` precedent).
 
 Related Modules
 ---------------

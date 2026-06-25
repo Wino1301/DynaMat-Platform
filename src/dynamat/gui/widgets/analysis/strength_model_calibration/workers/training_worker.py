@@ -17,7 +17,7 @@ time.
 
 Related Modules
 ---------------
-- :mod:`dynamat.models.JC_PINN` — lazy facade re-exporting the
+- :mod:`dynamat.models.calibration.pinn` — lazy facade re-exporting the
   training + assessment classes consumed here.
 - :mod:`dynamat.ontology.qudt` — supplies :class:`QUDTConverter` for
   the GPa → MPa material-elastic-modulus conversion at the
@@ -119,7 +119,7 @@ class TrainingWorker(QThread):
             # SimplifiedFit (scipy NLLS) is dispatched on the config type —
             # it is CPU / torch-free and has no ensemble or warm-start path,
             # so it short-circuits before the torch import + device probe.
-            from dynamat.models.JC_fit.core.fit import JCFitConfig
+            from dynamat.models.calibration.fit.core.fit import JCFitConfig
             if isinstance(self.training_config, JCFitConfig):
                 self.finished_ok.emit(self._run_simplified_fit())
                 return
@@ -163,7 +163,7 @@ class TrainingWorker(QThread):
         ``assessment/`` CSVs so the Export page's AnalysisFile references
         resolve, matching the PINN ``ModelAssessor`` side effect.
         """
-        from dynamat.models.JC_fit import (
+        from dynamat.models.calibration.fit import (
             assess_fit, compute_uncertainty, fit_jc_parameters,
             write_assessment_csvs,
         )
@@ -201,7 +201,7 @@ class TrainingWorker(QThread):
         # JC-PINN's lazy facade re-exports every symbol below; importing
         # through it keeps consumer paths short + lets the package author
         # rewire internals without touching the GUI.
-        from dynamat.models.JC_PINN import (
+        from dynamat.models.calibration.pinn import (
             HessianUncertainty, JCPINNTrainer, ModelAssessor, SurfaceGenerator,
         )
         import torch
@@ -311,7 +311,7 @@ class TrainingWorker(QThread):
         would require per-seed checkpoint paths and an ensemble-shaped
         from_checkpoint factory; deferred until needed.
         """
-        from dynamat.models.JC_PINN import (
+        from dynamat.models.calibration.pinn import (
             HessianUncertainty, JCPINNTrainer, ModelAssessor, SurfaceGenerator,
         )
         import torch
@@ -387,7 +387,7 @@ class TrainingWorker(QThread):
 
     def _run_ensemble(self, device: str) -> dict[str, Any]:
         """Run ensemble training (N seeds)."""
-        from dynamat.models.JC_PINN import EnsembleConfig, EnsembleRunner
+        from dynamat.models.calibration.pinn import EnsembleConfig, EnsembleRunner
 
         ensemble_config = EnsembleConfig(
             n_seeds=self.ensemble_size,

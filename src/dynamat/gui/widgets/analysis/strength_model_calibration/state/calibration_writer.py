@@ -6,7 +6,7 @@ Single :func:`export_calibration_session` entry that takes the wizard's
 in-memory :class:`CalibrationState`, an :class:`OntologyManager`, and a
 destination directory; assembles the activity / parameter-card /
 training-card input dicts in the shape the
-:mod:`dynamat.models.calibration_io` writers expect; emits the TTL +
+:mod:`dynamat.models.calibration.io` writers expect; emits the TTL +
 JSON via those writers; and copies the full training output tree
 (``state.output_dir``) into the destination so the user gets every
 artefact (CSVs, checkpoints, surfaces) alongside the freshly-written
@@ -19,9 +19,9 @@ trains into a tempdir (``state.output_dir``) and promotes that tree to
 the resolver-computed path on save — single-seed and ensemble runs use
 the same destination shape.
 
-Mirrors :mod:`dynamat.models.JC_fit.io.writer.write_outputs` and the
+Mirrors :mod:`dynamat.models.calibration.fit.io.writer.write_outputs` and the
 TTL emission in
-:mod:`dynamat.models.JC_PINN.ensemble.runner._write_seed_ttl` so the
+:mod:`dynamat.models.calibration.pinn.ensemble.runner._write_seed_ttl` so the
 GUI-emitted output is byte-equivalent to the notebook / runner paths.
 Decision 4 + Decision 5 of the strength-model calibration plan.
 
@@ -42,7 +42,7 @@ Two paths by mode:
 Ontology Terms
 --------------
 No URIs added at this level — every triple goes through
-:mod:`dynamat.models.calibration_io.ttl_writer`.  This module provides:
+:mod:`dynamat.models.calibration.io.ttl_writer`.  This module provides:
 
 - ``dyn:hasMethod dyn:JCPINN`` or ``dyn:hasMethod dyn:SimplifiedFit``
   on the activity (URI individual references, not literals).
@@ -52,11 +52,11 @@ No URIs added at this level — every triple goes through
 
 Related Modules
 ---------------
-- :mod:`dynamat.models.calibration_io.ttl_writer` — emits the TTL.
-- :mod:`dynamat.models.calibration_io.json_writer` — emits the JSON.
-- :mod:`dynamat.models.JC_fit.io.writer` — notebook precedent
+- :mod:`dynamat.models.calibration.io.ttl_writer` — emits the TTL.
+- :mod:`dynamat.models.calibration.io.json_writer` — emits the JSON.
+- :mod:`dynamat.models.calibration.fit.io.writer` — notebook precedent
   (mirrors the dict-assembly shape).
-- :mod:`dynamat.models.JC_PINN.ensemble.runner` — equivalent caller
+- :mod:`dynamat.models.calibration.pinn.ensemble.runner` — equivalent caller
   for in-tree ensemble runs.
 
 Public API
@@ -119,8 +119,8 @@ def log_wall_time(label: str) -> "Iterator[None]":
         logger.debug("%s took %.3fs", label, dt)
 
 # Folder-name prefixes by training method.  Mirrors the established
-# module naming (``dynamat.models.JC_PINN`` → JCPINN,
-# ``dynamat.models.JC_fit`` → JCFIT).  Used in the canonical run-folder
+# module naming (``dynamat.models.calibration.pinn`` → JCPINN,
+# ``dynamat.models.calibration.fit`` → JCFIT).  Used in the canonical run-folder
 # name ``{prefix}_{YYYY-MM-DD}_{NNN}``.
 #
 # The ``"JCPINN"`` key matches the local name of the
@@ -530,7 +530,7 @@ def _write_single_seed_artefacts(
 ) -> None:
     """Write the three single-seed artefacts into ``state.output_dir``.
 
-    Mirrors the shape of :func:`dynamat.models.JC_fit.io.writer.write_outputs`.
+    Mirrors the shape of :func:`dynamat.models.calibration.fit.io.writer.write_outputs`.
     Three files land in ``state.output_dir``, all prefixed by the
     destination ``run_name`` so the staged file names match what the
     user-facing destination will see post-copy:
@@ -544,8 +544,8 @@ def _write_single_seed_artefacts(
     ``dyn:<run_name>_CalibCard``) so the URI scheme matches the
     folder + file scheme.
     """
-    from dynamat.models.calibration_io.json_writer import TrainingCardWriter
-    from dynamat.models.calibration_io.ttl_writer import CalibrationTTLWriter
+    from dynamat.models.calibration.io.json_writer import TrainingCardWriter
+    from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
 
     output_dir = Path(state.output_dir)
     method_label = _resolve_method_label(state)
@@ -782,7 +782,7 @@ def _build_json_data(
     bounds_source: str | None = None
     bounds_level: Any = None
     if dataset is not None:
-        from dynamat.models.JC_fit.core.jc_model import PARAM_NAMES
+        from dynamat.models.calibration.fit.core.jc_model import PARAM_NAMES
         for p in PARAM_NAMES:
             try:
                 lo, hi = dataset.jc_bounds[p]
@@ -897,10 +897,10 @@ def _resolve_seed(state: "CalibrationState") -> int:
 def _build_applicability(dataset) -> list[dict[str, Any]]:
     """Build the three :class:`dyn:hasApplicability` bound conditions.
 
-    Mirrors :func:`dynamat.models.JC_fit.io.writer._build_applicability`
+    Mirrors :func:`dynamat.models.calibration.fit.io.writer._build_applicability`
     line-for-line so GUI-emitted and notebook-emitted parameter cards
     carry identical applicability triples.  Promoting this to a shared
-    helper in :mod:`dynamat.models.calibration_io` is parked under
+    helper in :mod:`dynamat.models.calibration.io` is parked under
     Tier-C of the doc-pass commit; for now duplication keeps the
     cross-module change surface small.
     """

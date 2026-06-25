@@ -3,15 +3,15 @@
 The package root eagerly re-exports the two DQV-gate dicts from
 ``calibration_defaults`` (operator/threshold metric gates +
 annotation-presence assessment gates).  Subpackages
-(``calibration_io``, ``JC_PINN``, ``JC_fit``) are explicit imports —
+(``calibration``, ``constitutive``) are explicit imports —
 no lazy magic at this level.
 
 Validates that:
 - ``__all__`` exposes exactly the two documented DQV-gate dicts.
 - Each name resolves to the dict defined in
   ``calibration_defaults`` (``is`` identity, not just equality).
-- The three subpackages (``calibration_io``, ``JC_PINN``,
-  ``JC_fit``) are NOT eagerly imported at the facade — they live
+- The subpackages (``calibration``, ``constitutive``) are NOT
+  eagerly imported at the facade — they live
   on the explicit-import path the docstring documents.
 """
 
@@ -66,13 +66,10 @@ class TestReExportIdentity:
 # ============================================================================
 
 class TestSubpackagesNotEagerlyImported:
-    """``calibration_io`` / ``JC_PINN`` / ``JC_fit`` are explicit imports."""
+    """``calibration`` / ``constitutive`` are explicit imports, not facade."""
 
-    def test_calibration_io_not_at_facade(self):
-        assert "calibration_io" not in models_root.__all__
+    def test_calibration_not_at_facade(self):
+        assert "calibration" not in models_root.__all__
 
-    def test_jc_pinn_not_at_facade(self):
-        assert "JC_PINN" not in models_root.__all__
-
-    def test_jc_fit_not_at_facade(self):
-        assert "JC_fit" not in models_root.__all__
+    def test_constitutive_not_at_facade(self):
+        assert "constitutive" not in models_root.__all__

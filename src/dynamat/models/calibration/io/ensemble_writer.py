@@ -1,0 +1,347 @@
+"""EnsembleTTLWriter: serialises ensemble-level calibration TTL.
+
+Role
+----
+Sister writer to :class:`CalibrationTTLWriter`.  Writes the two TTL
+artifacts produced after an N-seed ensemble run completes:
+
+- :class:`dyn:EnsembleCalibrationActivity` — the PROV-O activity
+  recording the ensemble run.  Carries
+  ``dyn:hasEnsembleSize`` + ``prov:wasInformedBy`` links to each
+  per-seed activity, ``prov:generated`` link to the ensemble
+  parameter card, calibration config + analysis files (mirrors the
+  per-seed activity layout).
+- :class:`dyn:EnsembleParameterCard` — the consensus parameters
+  output.  Each JC parameter QV BNode carries both
+  ``qudt:standardUncertainty`` (Hessian SE from the median seed) and
+  ``dyn:hasEnsembleIQR`` (across-seed inter-quartile range).
+  ``prov:hadMember`` links each per-seed parameter card.  Three DQV
+  metrics are emitted:
+  ``dyn:Metric_ParamSpread`` / ``dyn:Metric_SurfaceUncertainty`` /
+  ``dyn:Metric_AdequacyConcordance``.
+
+Inherits from :class:`CalibrationTTLWriter` to reuse :meth:`_uri`,
+:meth:`_jc_param_qv`, :meth:`_write_calibration_config`,
+:meth:`_write_applicability_condition`,
+:meth:`_write_dqv_measurement`, :meth:`_write_analysis_files`, and
+the cached ``self._ns`` namespace handle.  Extends with two writers
+that emit the ensemble-only triples.
+
+Ontology Terms
+--------------
+Writes the per-seed-activity vocabulary (see :mod:`ttl_writer`
+Ontology Terms section) plus the ensemble-only:
+
+- ``dyn:EnsembleCalibrationActivity`` / ``dyn:EnsembleParameterCard``
+  classes.
+- ``dyn:hasEnsembleSize`` (integer literal).
+- ``dyn:hasEnsembleIQR`` (double literal on each JC param QV BNode).
+- ``prov:wasInformedBy`` (ensemble activity → seed activities).
+- ``prov:hadMember`` (ensemble card → seed cards).
+
+Related Modules
+---------------
+- :mod:`ttl_writer` — :class:`CalibrationTTLWriter` parent class +
+  shared :data:`JC_PARAM_MAP` table for the JC-parameter property /
+  quantity-kind / unit mapping.
+- :mod:`dynamat.models.calibration.pinn.ensemble.runner` — sole consumer.
+
+Public API
+----------
+- :class:`EnsembleTTLWriter`
+"""
+
+import logging
+import math
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from rdflib import OWL, RDF, XSD, Graph, Literal
+
+from dynamat.models.constitutive import JOHNSON_COOK
+from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter  # noqa: F401  (JC_PARAM_MAP re-exported)
+
+logger = logging.getLogger(__name__)
+
+
+class EnsembleTTLWriter(CalibrationTTLWriter):
+    """Write ensemble-level calibration TTL artifacts.
+
+    Inherits from :class:`CalibrationTTLWriter`; constructor signature
+    + behaviour are identical (requires an :class:`OntologyManager`).
+
+    See the module docstring for the role split between this class
+    and the parent.
+    """
+
+    def write_ensemble_activity(
+        self,
+        data: dict[str, Any],
+        path: Path,
+    ) -> Path:
+        """Write a :class:`dyn:EnsembleCalibrationActivity` TTL file.
+
+        Parameters
+        ----------
+        data : dict[str, Any]
+            Activity fields:
+
+            - ``activity_id`` : str.
+            - ``ensemble_size`` : int.
+            - ``method`` : str, default ``"JCPINN"`` — required by
+              ``JCCalibrationActivityShape`` (the ensemble activity
+              subclasses :class:`dyn:JCCalibrationActivity`).
+            - ``training_config`` : TrainingConfig — shared base
+              config used for every seed; written as a single
+              :class:`dyn:PINNHyperparameterConfig` BNode.  Required
+              by ``JCCalibrationActivityShape`` (sh:minCount 1).
+            - ``seed_activity_uris`` : list[str] —
+              :attr:`SeedResult.activity_id`-derived URIs.
+            - ``card_uri`` : str — generated ensemble card URI.
+            - ``material_uri`` : str.
+            - ``test_uris`` : list[str].
+            - ``config`` : dict — calibration config form data.
+              Threaded from the wizard's
+              ``state.calibration_config_form_data``; required by
+              ``JCCalibrationActivityShape``.
+            - ``analysis_files`` : list[dict].
+            - ``timestamp`` : str (ISO 8601).
+            - ``end_timestamp`` : str (optional).
+            - ``parent_activity_uri`` : str (optional) —
+              populated for Continue Training workflows; emits
+              ``prov:wasInformedBy <parent_activity_uri>`` on the
+              new activity.  Absent for Fork / New starts.
+
+        Returns
+        -------
+        pathlib.Path
+            The same ``path`` argument.
+        """
+        ns = self._ns
+        DYN, PROV = ns.DYN, ns.PROV
+
+        g = Graph()
+        ns.setup_graph_namespaces(g)
+
+        # Resolved model drives the ensemble activity RDF class
+        # (dyn:EnsembleCalibrationActivity / dyn:ZAEnsembleCalibrationActivity).
+        model = data.get("model") or JOHNSON_COOK
+
+        activity_uri = DYN[data["activity_id"]]
+
+        # Types
+        g.add((activity_uri, RDF.type, self._uri(model.ensemble_activity_class)))
+        g.add((activity_uri, RDF.type, OWL.NamedIndividual))
+
+        # Ensemble size
+        g.add((activity_uri, DYN.hasEnsembleSize,
+               Literal(data["ensemble_size"], datatype=XSD.integer)))
+
+        # dyn:hasMethod — required by JCCalibrationActivityShape now
+        # that EnsembleCalibrationActivity subclasses JCCalibrationActivity.
+        # The method label doubles as the CalibrationMethod individual
+        # local name (same dispatch as the per-seed writer).
+        method = data.get("method", "JCPINN")
+        g.add((activity_uri, DYN.hasMethod, DYN[method]))
+
+        # PROV-O timestamps (SHACL requires prov:startedAtTime)
+        ts = data.get("timestamp", datetime.now().isoformat())
+        g.add((activity_uri, PROV.startedAtTime,
+               Literal(ts, datatype=XSD.dateTime)))
+        if "end_timestamp" in data:
+            g.add((activity_uri, PROV.endedAtTime,
+                   Literal(data["end_timestamp"], datatype=XSD.dateTime)))
+
+        # PROV-O: wasInformedBy each seed activity
+        for seed_uri in data.get("seed_activity_uris", []):
+            g.add((activity_uri, PROV.wasInformedBy, self._uri(seed_uri)))
+
+        # PROV-O: wasInformedBy the forked parent activity — Continue
+        # Training workflows pass this in so the new ensemble's
+        # provenance chain reaches back to the run it warm-started
+        # from.  Fork / New starts leave it absent.
+        parent_activity_uri = data.get("parent_activity_uri")
+        if parent_activity_uri:
+            g.add((activity_uri, PROV.wasInformedBy, self._uri(parent_activity_uri)))
+
+        # PROV-O: generated ensemble card
+        if "card_uri" in data:
+            g.add((activity_uri, PROV.generated, self._uri(data["card_uri"])))
+
+        # PROV-O: used tests
+        for test_uri in data.get("test_uris", []):
+            g.add((activity_uri, PROV.used, self._uri(test_uri)))
+
+        # CalibrationConfig BNode (same structure as single-run)
+        cfg = data.get("config", {})
+        if cfg:
+            self._write_calibration_config(g, activity_uri, cfg)
+
+        # HyperparameterConfig BNode — required by
+        # JCCalibrationActivityShape (minCount 1).  Ensemble runs share
+        # one TrainingConfig across all seeds (only the random seed
+        # varies), so emitting it once on the ensemble activity is
+        # semantically correct.  Reuses the parent's schema-driven
+        # writer so the BNode shape matches the per-seed activities.
+        training_config = data.get("training_config")
+        if training_config is not None:
+            self._write_hyperparameter_config(
+                g, activity_uri, training_config, method,
+            )
+
+        # Analysis files (parent-class helper — same shape as the
+        # per-seed activity writer).
+        self._write_analysis_files(g, activity_uri, data.get("analysis_files", []))
+
+        # Canonical ``dyn:Entity`` metadata stamps (parent helper).
+        self._write_entity_metadata(g, activity_uri, data)
+
+        g.serialize(destination=str(path), format="turtle")
+        logger.info("Wrote ensemble activity TTL: %s", path)
+        return path
+
+    def write_ensemble_parameter_card(
+        self,
+        data: dict[str, Any],
+        path: Path,
+    ) -> Path:
+        """Write a :class:`dyn:EnsembleParameterCard` TTL file.
+
+        Each JC parameter QV BNode carries the parent-class
+        :meth:`_jc_param_qv` triples (numericValue / unit /
+        quantityKind / standardUncertainty from the median seed)
+        AND the ensemble-specific ``dyn:hasEnsembleIQR`` literal
+        appended after construction.
+
+        Parameters
+        ----------
+        data : dict[str, Any]
+            Card fields:
+
+            - ``card_id`` : str.
+            - ``ensemble_size`` : int — number of seeds aggregated.
+              Required by ``EnsembleParameterCardShape`` (``sh:minCount 1``
+              on ``dyn:hasEnsembleSize``).
+            - ``material_uri`` : str.
+            - ``activity_uri`` : str — back-link to ensemble activity.
+            - ``is_active`` : bool.
+            - ``seed_card_uris`` : list[str] — per-seed parameter card URIs.
+            - ``jc_params`` : ``dict[str, float]`` — consensus median.
+            - ``standard_errors`` : ``dict[str, float]`` — Hessian SE
+              from the median seed.
+            - ``edot_ref`` : float, optional — JC reference strain
+              rate (/s); emitted as ``dyn:hasReferenceStrainRate``.
+            - ``ensemble_iqr`` : ``dict[str, float]`` — across-seed IQR.
+            - ``dqv_metrics`` : list[dict] — 3 ensemble DQV metrics.
+            - ``identifiability_flag_m`` : str.
+            - ``applicability`` : list[dict].
+            - ``parent_card_uri`` : str (optional) — populated for
+              Fork / Continue Training workflows; emits
+              ``prov:wasDerivedFrom <parent_card_uri>`` on the new
+              ensemble card.  Mirrors the single-seed writer
+              (commit ``964a30d``).
+
+        Returns
+        -------
+        pathlib.Path
+            The same ``path`` argument.
+        """
+        ns = self._ns
+        DYN, PROV = ns.DYN, ns.PROV
+
+        g = Graph()
+        ns.setup_graph_namespaces(g)
+
+        # Resolved model drives the ensemble card RDF class
+        # (dyn:EnsembleParameterCard / dyn:ZAEnsembleParameterCard) and the
+        # per-parameter predicate map (read again below for the QV BNodes).
+        model = data.get("model") or JOHNSON_COOK
+
+        card_uri = DYN[data["card_id"]]
+
+        # Types
+        g.add((card_uri, RDF.type, self._uri(model.ensemble_card_class)))
+        g.add((card_uri, RDF.type, OWL.NamedIndividual))
+
+        # Ensemble size — required on the card per EnsembleParameterCardShape.
+        # Also carried on the activity (write_ensemble_activity) so the
+        # provenance graph documents the seed count from either side.
+        g.add((card_uri, DYN.hasEnsembleSize,
+               Literal(data["ensemble_size"], datatype=XSD.integer)))
+
+        # Material
+        g.add((card_uri, DYN.forMaterial, self._uri(data["material_uri"])))
+
+        # isActive
+        g.add((card_uri, DYN.isActive,
+               Literal(data.get("is_active", True), datatype=XSD.boolean)))
+
+        # PROV-O: wasGeneratedBy
+        if "activity_uri" in data:
+            g.add((card_uri, PROV.wasGeneratedBy, self._uri(data["activity_uri"])))
+
+        # PROV-O: wasDerivedFrom the parent card — Fork / Continue
+        # Training workflows populate ``parent_card_uri`` so the new
+        # ensemble card links back to its forked-from origin.  Absent
+        # for fresh New runs.
+        parent_card_uri = data.get("parent_card_uri")
+        if parent_card_uri:
+            g.add((card_uri, PROV.wasDerivedFrom, self._uri(parent_card_uri)))
+
+        # prov:hadMember for each seed card
+        for seed_card_uri in data.get("seed_card_uris", []):
+            g.add((card_uri, PROV.hadMember, self._uri(seed_card_uri)))
+
+        # Fitted parameters as QV BNodes carrying standardUncertainty +
+        # ensembleIQR, keyed by the resolved model's writer-side param_map
+        # (``model`` resolved above where the card RDF class is set).
+        jc_params = data.get("jc_params", {})
+        se = data.get("standard_errors", {})
+        iqr = data.get("ensemble_iqr", {})
+        flags = data.get("identifiability_flags", {}) or {}
+
+        for param_name, (ont_prop, qk, unit) in model.param_map.items():
+            if param_name in jc_params:
+                bnode = self._jc_param_qv(
+                    g, jc_params[param_name], unit, qk, se.get(param_name),
+                )
+                flag = flags.get(param_name)
+                if flag:
+                    g.add((bnode, DYN.hasIdentifiabilityFlag,
+                           Literal(flag, datatype=XSD.string)))
+                # dyn:hasEnsembleIQR appended on the same BNode (parent
+                # helper writes numericValue / unit / quantityKind /
+                # standardUncertainty; this writer adds the IQR triple
+                # for the across-seed spread).
+                iqr_val = iqr.get(param_name)
+                if iqr_val is not None and not (
+                    isinstance(iqr_val, float) and math.isnan(iqr_val)
+                ):
+                    g.add((bnode, DYN.hasEnsembleIQR,
+                           Literal(float(iqr_val), datatype=XSD.double)))
+                g.add((card_uri, DYN[ont_prop], bnode))
+
+        # Reference strain rate — convention C is expressed against
+        # (parent helper; skipped when payload has no edot_ref key)
+        self._write_reference_strain_rate(g, card_uri, data)
+
+        # Applicability conditions (parent helper)
+        for cond in data.get("applicability", []):
+            self._write_applicability_condition(g, card_uri, cond)
+
+        # DQV quality measurements (3 ensemble metrics; parent helper)
+        for m in data.get("dqv_metrics", []):
+            self._write_dqv_measurement(g, card_uri, m)
+
+        # Identifiability flag
+        if "identifiability_flag_m" in data:
+            g.add((card_uri, DYN.hasIdentifiabilityFlag_M,
+                   Literal(data["identifiability_flag_m"], datatype=XSD.string)))
+
+        # Canonical ``dyn:Entity`` metadata stamps (parent helper).
+        self._write_entity_metadata(g, card_uri, data)
+
+        g.serialize(destination=str(path), format="turtle")
+        logger.info("Wrote ensemble parameter card TTL: %s", path)
+        return path

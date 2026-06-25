@@ -603,14 +603,14 @@ class TestBuildTrainingConfigDispatch:
     def test_simplified_method_returns_jcfitconfig(
         self, page, fresh_state,
     ):
-        from dynamat.models.JC_fit.core.fit import JCFitConfig
+        from dynamat.models.calibration.fit.core.fit import JCFitConfig
         _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
         fresh_state.simplified_form_data = {}
         cfg = page._build_training_config()
         assert isinstance(cfg, JCFitConfig)
 
     def test_pinn_method_returns_trainingconfig(self, page, fresh_state):
-        from dynamat.models.JC_PINN.core.config import TrainingConfig
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
         _seed_method_combo(page, METHOD_PINN)
         fresh_state.pinn_form_data = {}
         # Stub _resolve_choice to avoid SPARQL on torch-name lookup.
@@ -627,7 +627,7 @@ class TestBuildPinnTrainingConfig:
     def test_empty_form_returns_dataclass_defaults(self, page, fresh_state):
         # No form data → every field falls back to the documented
         # default constant.
-        from dynamat.models.JC_PINN.core.config import TrainingConfig
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
         _seed_method_combo(page, METHOD_PINN)
         fresh_state.pinn_form_data = {}
         cfg = page._build_pinn_training_config()
@@ -695,7 +695,7 @@ class TestBuildPinnTrainingConfig:
 class TestBuildSimplifiedFitConfig:
 
     def test_empty_form_returns_defaults(self, page, fresh_state):
-        from dynamat.models.JC_fit.core.fit import JCFitConfig
+        from dynamat.models.calibration.fit.core.fit import JCFitConfig
         _seed_method_combo(page, METHOD_SIMPLIFIED_FIT)
         fresh_state.simplified_form_data = {}
         cfg = page._build_simplified_fit_config()

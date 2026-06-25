@@ -29,10 +29,10 @@ Related Modules
   :meth:`CalibrationState.is_ensemble_row_selected` is the
   authoritative source for the ``ensemble_mode`` arg consumers
   pass to :func:`format_metric_cell`.
-- :mod:`dynamat.models.JC_PINN.assessment.ensemble_assessor` —
+- :mod:`dynamat.models.calibration.pinn.assessment.ensemble_assessor` —
   produces the ``{field}_median`` / ``{field}_iqr`` keys this
   module's ensemble-mode branch reads.
-- :mod:`dynamat.models.JC_PINN.assessment.model_assessor` —
+- :mod:`dynamat.models.calibration.pinn.assessment.model_assessor` —
   produces the bare ``{field}`` keys this module's per-seed /
   single-seed branch reads.
 

@@ -2,7 +2,7 @@
 
 Role
 ----
-Wraps :func:`dynamat.models.JC_PINN.forward.solver.shpb_predict` so the
+Wraps :func:`dynamat.models.calibration.pinn.forward.solver.shpb_predict` so the
 Forward Solver tab's wave-mechanics integration runs off the GUI thread.
 The Level-2 solve simulates the full SHPB experiment (incident /
 reflected / transmitted bar pulses via the stress-equilibrium ODE) and a
@@ -29,7 +29,7 @@ None — the worker is pure model evaluation over plain dataclasses.
 
 Related Modules
 ---------------
-- :mod:`dynamat.models.JC_PINN.forward.solver` — the underlying
+- :mod:`dynamat.models.calibration.pinn.forward.solver` — the underlying
   :func:`shpb_predict` entry point.
 - :mod:`.shpb_forward_widget` — the consumer.
 
@@ -128,7 +128,7 @@ class SHPBForwardWorker(QThread):
     def run(self) -> None:
         """Thread entry point — run each requested mode and emit results."""
         try:
-            from dynamat.models.JC_PINN.forward.solver import shpb_predict
+            from dynamat.models.calibration.pinn.forward.solver import shpb_predict
         except Exception:
             msg = traceback.format_exc()
             logger.error("SHPBForwardWorker import failed: %s", msg)

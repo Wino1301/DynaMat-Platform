@@ -4,7 +4,7 @@ Role
 ----
 Top-level activity widget (sibling of Calibration / FEA Batch Runner /
 Visualize / Inspect) that drives the **Level-2** SHPB forward solver
-:func:`dynamat.models.JC_PINN.forward.solver.shpb_predict`.  Mirrors
+:func:`dynamat.models.calibration.pinn.forward.solver.shpb_predict`.  Mirrors
 notebook ``JC_PINN_Evaluation.ipynb`` Section 8.2 (cells 31-33): pick a
 saved JC-PINN calibration run, select one of its tests, and predict the
 full SHPB experiment — incident / reflected / transmitted bar pulses —
@@ -41,9 +41,9 @@ Reads (per selected test, via :attr:`OntologyManager.shpb_queries`):
 Related Modules
 ---------------
 - :mod:`.shpb_forward_worker` — the off-thread solver.
-- :mod:`dynamat.models.JC_PINN.forward.solver` — :func:`shpb_predict`.
-- :mod:`dynamat.models.JC_PINN.forward.inputs` — input dataclasses.
-- :mod:`dynamat.models.JC_PINN.forward.checkpoint` —
+- :mod:`dynamat.models.calibration.pinn.forward.solver` — :func:`shpb_predict`.
+- :mod:`dynamat.models.calibration.pinn.forward.inputs` — input dataclasses.
+- :mod:`dynamat.models.calibration.pinn.forward.checkpoint` —
   :func:`material_from_dataset`.
 - :mod:`...strength_model_calibration.state.calibration_state` —
   :meth:`CalibrationState.from_run_folder` reconstructs the model +
@@ -655,7 +655,7 @@ class ShpbForwardSolverWidget(QWidget):
         try:
             import pandas as pd
             from dynamat.config import config as app_config
-            from dynamat.models.JC_PINN.forward.inputs import MeasuredPulse
+            from dynamat.models.calibration.pinn.forward.inputs import MeasuredPulse
         except Exception as exc:  # noqa: BLE001
             logger.debug("Measured-pulse deps unavailable: %s", exc)
             return None
@@ -725,10 +725,10 @@ class ShpbForwardSolverWidget(QWidget):
 
         try:
             import torch
-            from dynamat.models.JC_PINN.forward.checkpoint import (
+            from dynamat.models.calibration.pinn.forward.checkpoint import (
                 material_from_dataset,
             )
-            from dynamat.models.JC_PINN.forward.inputs import (
+            from dynamat.models.calibration.pinn.forward.inputs import (
                 BarConfig, SpecimenGeometry, StrikerPulse,
             )
         except ImportError as exc:

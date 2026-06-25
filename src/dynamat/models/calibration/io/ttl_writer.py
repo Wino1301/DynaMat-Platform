@@ -1,0 +1,1162 @@
+"""CalibrationTTLWriter: serialises the calibration activity + parameter card.
+
+Role
+----
+Writes two TTL artifacts per single-seed calibration run.  The RDF
+classes follow the resolved :class:`ConstitutiveModel` (Johnson-Cook by
+default, or Zerilli-Armstrong when ``data["model"]`` carries a ZA
+descriptor):
+
+- :class:`dyn:JCCalibrationActivity` / :class:`dyn:ZACalibrationActivity`
+  — the PROV-O activity recording the run (method, seed, timestamps, used
+  tests, generated card, model-typed bounds link, calibration config +
+  hyperparameter config blank nodes, associated analysis files).
+- :class:`dyn:JCParameterCard` / :class:`dyn:ZAParameterCard` — the
+  fitted-parameters output
+  (5 JC parameter QV BNodes with standard uncertainty,
+  ``dyn:forMaterial`` link, ``dyn:isActive`` flag,
+  ``prov:wasGeneratedBy`` back-link to the activity, applicability
+  conditions, DQV quality measurements,
+  ``dyn:hasIdentifiabilityFlag_M``).
+
+The ensemble-level companion lives in :mod:`ensemble_writer`.
+
+QV BNode creation is delegated to
+:func:`dynamat.gui.parsers.rdf_core.create_quantity_value` — the
+canonical platform helper used by every other RDF-emitting module
+(SHPB writers, calibration data, instance writers).  This writer
+provides the JC-parameter-specific (property → unit, quantity-kind)
+mapping and lets :mod:`rdf_core` handle every other concern
+(numericValue + unit + standardUncertainty triples, NaN filtering).
+
+Ontology Terms
+--------------
+Writes:
+
+- ``rdf:type`` ``dyn:JCCalibrationActivity`` /
+  ``dyn:JCParameterCard`` /
+  ``dyn:CalibrationConfig`` /
+  ``dyn:PINNHyperparameterConfig`` (BNodes) /
+  ``owl:NamedIndividual``.
+- ``dyn:hasMethod`` / ``dyn:isActive`` / ``dyn:forMaterial`` /
+  ``dyn:hasIdentifiabilityFlag_M``.
+- ``dyn:hasSeed`` — emitted on the parameter card (informational)
+  and the PINNHyperparameterConfig BNode (reproducibility); not on
+  the activity (was a redundant third copy).
+- ``dyn:usedJCBounds`` / ``dyn:hasCalibrationConfig`` /
+  ``dyn:hasHyperparameterConfig`` / ``dyn:hasMeasurementCriterion``
+  / ``dyn:hasAssessmentCriterion`` / ``dyn:hasMetric`` /
+  ``dyn:hasOperator`` / ``dyn:hasThreshold`` /
+  ``dyn:hasAnnotation`` / ``dyn:hasRequired``.
+- ``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` /
+  ``dyn:hasJCHardeningExponent`` / ``dyn:hasStrainRateCoefficient``
+  / ``dyn:hasThermalSofteningCoefficient`` (the 5 JC parameter
+  properties; A and n are gray-zone subproperties of the shared
+  material parents, see :data:`JC_PARAM_MAP`).
+- ``dyn:hasReferenceStrainRate`` — QV BNode recording the
+  ``edot_ref`` convention the fitted C is expressed against
+  (emitted when the payload carries ``edot_ref``).
+- ``dyn:hasApplicabilityCondition`` / ``dyn:hasAnalysisFile`` /
+  ``dyn:hasFilePath``.
+- 33 ``dyn:has*`` PINN hyperparameter properties (full list in
+  :meth:`CalibrationTTLWriter._load_hyperparameter_schema`).
+- ``rdfs:label``.
+- ``prov:startedAtTime`` / ``prov:endedAtTime`` / ``prov:used`` /
+  ``prov:generated`` / ``prov:wasGeneratedBy``.
+- ``qudt:QuantityValue`` / ``qudt:numericValue`` / ``qudt:unit``
+  / ``qudt:hasQuantityKind`` / ``qudt:standardUncertainty`` /
+  ``qudt:lowerBound`` / ``qudt:upperBound`` (via :mod:`rdf_core`).
+- ``dqv:hasQualityMeasurement`` / ``dqv:isMeasurementOf`` /
+  ``dqv:value``.
+- ``gui:hasVisualizationType``.
+
+Related Modules
+---------------
+- :mod:`dynamat.gui.parsers.rdf_core` —
+  :func:`create_quantity_value` for QV BNode creation.
+- :mod:`dynamat.ontology.core.namespace_manager` — namespace
+  resolution + ``setup_graph_namespaces`` for prefix binding.
+- :mod:`dynamat.models.calibration.io.ensemble_writer` — sister writer
+  for the ensemble-level TTL artifacts; reuses
+  :data:`JC_PARAM_MAP` and the ``_uri`` / ``_jc_param_qv`` patterns.
+- :mod:`dynamat.models.calibration.pinn.ensemble.runner` — primary consumer
+  (per-seed calls).
+- :mod:`dynamat.models.calibration.fit.io.writer` — sibling-package consumer
+  (this writer's TTL schema is the de-facto shared calibration
+  RDF schema).
+
+Public API
+----------
+- :class:`CalibrationTTLWriter`
+
+Notes
+-----
+The hyperparameter schema is driven by the ontology — every
+property under a registered ``dyn:*HyperparameterConfig`` class
+carrying a ``gui:hasFieldName`` annotation is picked up at write
+time, along with its ``rdfs:range`` for typing.  Dispatch is by
+``data["method"]`` against :data:`_SCHEMA_SPECS`: ``"PINN"`` →
+:class:`dyn:PINNHyperparameterConfig`, ``"SimplifiedFit"`` →
+:class:`dyn:SimplifiedFitHyperparameterConfig`.  Two code-side
+adjuncts remain: :data:`_CONVERTER_OVERRIDES` for the four PINN
+fields that need non-trivial value coercion, and the per-spec
+``domain_free_fields`` tuple for properties reused across classes
+(e.g. ``dyn:hasSeed``).  Adding a new hyperparameter to either
+method requires only the dataclass field + the ontology property
+(with ``gui:hasFieldName "<field_name>"``) — the writer needs no
+edits unless the new field requires non-default coercion.  Adding
+a third calibration method means a new ontology subclass plus a
+new entry in :data:`_SCHEMA_SPECS`; everything else stays put.
+"""
+
+import logging
+import math
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from rdflib import OWL, RDF, RDFS, XSD, BNode, Graph, Literal, URIRef
+from rdflib.plugins.sparql import prepareQuery
+
+from dynamat.gui.parsers.rdf_core import create_quantity_value
+from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
+from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
+
+if TYPE_CHECKING:
+    from dynamat.models.calibration.pinn.core.config import TrainingConfig
+    from dynamat.ontology import OntologyManager
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _HyperparameterSchemaSpec:
+    """Per-method schema spec consumed by :meth:`_load_hyperparameter_schema`.
+
+    Attributes
+    ----------
+    class_local_name : str
+        Ontology class local name (e.g. ``"PINNHyperparameterConfig"``).
+        Used both as the SPARQL ``rdfs:domain`` filter and as the
+        ``rdf:type`` triple object on the emitted BNode.
+    domain_free_fields : tuple[str, ...]
+        Ontology property local names whose ``rdfs:domain`` is not the
+        config class but which logically belong to it (because they
+        are reused across multiple classes, e.g. ``dyn:hasSeed``).
+        Resolved by separate per-property lookups against the same
+        ``gui:hasFieldName`` + ``rdfs:range`` annotations.
+    """
+
+    class_local_name: str
+    domain_free_fields: tuple[str, ...] = ()
+
+
+# Spec registry — keyed by the ``method`` string the activity carries
+# in ``dyn:hasMethod``.  The key matches the local name of the
+# ``dyn:CalibrationMethod`` individual the writer emits via
+# ``DYN[method]``, so the dispatch label *is* the URI fragment.
+# Adding a third calibration method means adding a new ontology
+# subclass + a new ``_HyperparameterSchemaSpec`` here; the writer code
+# stays unchanged.
+_SCHEMA_SPECS: dict[str, _HyperparameterSchemaSpec] = {
+    # ``JCPINN`` matches ``dyn:JCPINN`` in
+    # ``class_individuals/jc_calibration_individuals.ttl``.  Named
+    # JCPINN (not PINN) so future PINN variants — Zerilli-Armstrong,
+    # JH-2, etc. — can each register a dedicated method individual
+    # without overloading the original name.
+    "JCPINN": _HyperparameterSchemaSpec(
+        class_local_name="PINNHyperparameterConfig",
+        domain_free_fields=("hasSeed",),
+    ),
+    "SimplifiedFit": _HyperparameterSchemaSpec(
+        class_local_name="SimplifiedFitHyperparameterConfig",
+        # JCFitConfig.verbose has no ontology counterpart (console-output
+        # knob; not a tunable parameter that affects fit results) — so
+        # the schema only carries the 5 properties that do.
+        domain_free_fields=(),
+    ),
+}
+
+
+class CalibrationTTLWriter:
+    """Write :class:`dyn:JCCalibrationActivity` + :class:`dyn:JCParameterCard` as TTL.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Required.  The writer reads ``ontology_manager.namespace_manager``
+        for namespace resolution + graph prefix binding.
+
+    Attributes
+    ----------
+    om : OntologyManager
+        Stored manager (alias for the constructor argument).
+    _ns : NamespaceManager
+        Cached ``om.namespace_manager`` for ergonomic
+        ``self._ns.DYN[...]`` and ``self._ns.resolve_prefixed_uri(...)``
+        access.
+    _schema_cache : dict[str, list]
+        Per-method hyperparameter schema cache keyed by class local
+        name.  Populated lazily by :meth:`_load_hyperparameter_schema`
+        on first use.
+    """
+
+    #: Datatype map for full-URI form-data keys emitted from the
+    #: ``dyn:CalibrationConfig`` BNode.  See
+    #: :meth:`_write_calibration_config` — only keys listed here are
+    #: round-tripped, so adding a new ontology property to the
+    #: CalibrationConfig schema also requires a one-line addition
+    #: below to make the writer emit it.  Keep the mapping consistent
+    #: with the ``rdfs:range`` declared in
+    #: ``class_properties/jc_calibration_class.ttl``.
+    _CFG_PROPERTY_TYPES: dict[str, URIRef] = {
+        "https://dynamat.utep.edu/ontology#hasForwardEvalPoints": XSD.integer,
+        # Data-window knobs — set by the DQV Setup page's auto-built
+        # CalibrationConfig form, consumed by
+        # :meth:`CalibrationExperimentLoader.load` to gate
+        # ``w_point`` (min stress / min strain) and the loading-window
+        # end (drop fraction).  Round-tripping these so a loaded run
+        # can reproduce the exact data-window the user trained against.
+        "https://dynamat.utep.edu/ontology#hasMinStressThreshold": XSD.double,
+        "https://dynamat.utep.edu/ontology#hasMinStrainThreshold": XSD.double,
+        "https://dynamat.utep.edu/ontology#hasStressDropFraction": XSD.double,
+    }
+
+    def __init__(self, ontology_manager: "OntologyManager") -> None:
+        if ontology_manager is None:
+            raise ValueError(
+                "CalibrationTTLWriter requires an OntologyManager — "
+                "the writer reads namespaces from "
+                "ontology_manager.namespace_manager."
+            )
+        self.om = ontology_manager
+        self._ns = ontology_manager.namespace_manager
+        self._schema_cache: dict[str, list[tuple[str, str, URIRef]]] = {}
+
+    def write_activity(
+        self,
+        data: dict[str, Any],
+        path: Path,
+    ) -> Path:
+        """Write a calibration-activity TTL file.
+
+        The activity RDF class follows the resolved model:
+        ``dyn:JCCalibrationActivity`` (default) or
+        ``dyn:ZACalibrationActivity``.
+
+        Parameters
+        ----------
+        data : dict[str, Any]
+            Activity fields:
+
+            - ``activity_id`` : str — local name (e.g. ``"JCCalib_A356_seed42"``).
+            - ``method`` : str — typically ``"PINN"``.
+            - ``seed`` : int.
+            - ``model`` : ConstitutiveModel, optional — the resolved model
+              (defaults to Johnson-Cook).  Drives the activity RDF class and
+              the model-typed bounds link (``dyn:usedJCBounds`` /
+              ``dyn:usedZABounds``).
+            - ``material_uri`` : str — full or prefixed URI.
+            - ``test_uris`` : list[str] — tests used by this activity.
+            - ``card_uri`` : str — generated parameter card URI.
+            - ``bounds_uri`` : str — bounds individual URI.
+            - ``config`` : dict — calibration config (thresholds + weighting).
+            - ``training_config`` : TrainingConfig — full hyperparameter
+              dataclass (serialised via the ontology-driven schema
+              built by :meth:`CalibrationTTLWriter._load_hyperparameter_schema`).
+            - ``analysis_files`` : list[dict] — ``{uri, label, path, vis_type}``.
+            - ``timestamp`` : str (ISO 8601) — ``prov:startedAtTime``.
+            - ``end_timestamp`` : str (optional) — ``prov:endedAtTime``.
+
+        Returns
+        -------
+        pathlib.Path
+            The same ``path`` argument.
+        """
+        ns = self._ns
+        DYN, PROV = ns.DYN, ns.PROV
+
+        g = Graph()
+        ns.setup_graph_namespaces(g)
+
+        # Resolved constitutive model drives the activity RDF class
+        # (dyn:JCCalibrationActivity / dyn:ZACalibrationActivity) and the
+        # model-typed bounds link, mirroring write_parameter_card.
+        model: ConstitutiveModel = data.get("model") or JOHNSON_COOK
+
+        activity_uri = DYN[data["activity_id"]]
+
+        # Type — dyn:JCCalibrationActivity / dyn:ZACalibrationActivity.
+        g.add((activity_uri, RDF.type, self._uri(model.activity_class)))
+        g.add((activity_uri, RDF.type, OWL.NamedIndividual))
+
+        # Core properties — dyn:hasMethod takes a dyn:CalibrationMethod
+        # individual URI (sh:class constraint on the shape), not a
+        # string literal.  The writer dispatches on the method *label*
+        # (``"JCPINN"`` / ``"SimplifiedFit"``) which doubles as the
+        # local name of the corresponding ``dyn:CalibrationMethod``
+        # individual (``dyn:JCPINN`` / ``dyn:SimplifiedFit``) defined
+        # in ``class_individuals/jc_calibration_individuals.ttl``.
+        method = data.get("method", "JCPINN")
+        g.add((activity_uri, DYN.hasMethod, DYN[method]))
+        # ``dyn:hasSeed`` is intentionally NOT emitted on the activity.
+        # The seed lives on the PINNHyperparameterConfig BNode (where
+        # it's reproducibility-load-bearing — re-running the trainer
+        # consumes it from there) and on the JCParameterCard (where
+        # it's informational, marking which seed produced this card).
+        # Repeating it on the activity was redundant — the activity's
+        # role is provenance (used tests, generated card, started/ended
+        # at), not config storage.
+
+        # PROV-O timestamps (SHACL requires prov:startedAtTime)
+        ts = data.get("timestamp", datetime.now().isoformat())
+        g.add((activity_uri, PROV.startedAtTime,
+               Literal(ts, datatype=XSD.dateTime)))
+        if "end_timestamp" in data:
+            g.add((activity_uri, PROV.endedAtTime,
+                   Literal(data["end_timestamp"], datatype=XSD.dateTime)))
+
+        # PROV-O: used tests
+        for test_uri in data.get("test_uris", []):
+            g.add((activity_uri, PROV.used, self._uri(test_uri)))
+
+        # PROV-O: generated card
+        if "card_uri" in data:
+            g.add((activity_uri, PROV.generated, self._uri(data["card_uri"])))
+
+        # PROV-O: wasInformedBy — populated by the wizard's launcher
+        # Continue Training action so the warm-start activity links to
+        # the parent run's activity (the "this session continues that
+        # session" provenance).  Stays absent for fresh starts and Fork
+        # (Fork uses prov:wasDerivedFrom on the card instead).
+        parent_activity_uri = data.get("parent_activity_uri")
+        if parent_activity_uri:
+            g.add((activity_uri, PROV.wasInformedBy, self._uri(parent_activity_uri)))
+
+        # Bounds — model-typed link (dyn:usedJCBounds / dyn:usedZABounds).
+        if "bounds_uri" in data:
+            g.add((activity_uri, self._uri(model.bounds_link_prop),
+                   self._uri(data["bounds_uri"])))
+
+        # CalibrationConfig as BNode
+        cfg = data.get("config", {})
+        if cfg:
+            self._write_calibration_config(g, activity_uri, cfg)
+
+        # HyperparameterConfig BNode (full training reproducibility).
+        # Dispatch by ``data["method"]`` so JCPINN runs serialise a
+        # ``dyn:PINNHyperparameterConfig`` BNode and SimplifiedFit runs
+        # serialise a ``dyn:SimplifiedFitHyperparameterConfig`` BNode —
+        # see :meth:`_write_hyperparameter_config` for the schema lookup.
+        training_config = data.get("training_config")
+        if training_config is not None:
+            method = data.get("method", "JCPINN")
+            self._write_hyperparameter_config(
+                g, activity_uri, training_config, method,
+            )
+
+        # Analysis files (shared helper — same shape for ensemble path)
+        self._write_analysis_files(g, activity_uri, data.get("analysis_files", []))
+
+        # Canonical metadata stamps (shared with ensemble writer).
+        self._write_entity_metadata(g, activity_uri, data)
+
+        g.serialize(destination=str(path), format="turtle")
+        logger.info("Wrote calibration activity TTL: %s", path)
+        return path
+
+    def write_parameter_card(
+        self,
+        data: dict[str, Any],
+        path: Path,
+    ) -> Path:
+        """Write a :class:`dyn:JCParameterCard` TTL file.
+
+        Parameters
+        ----------
+        data : dict[str, Any]
+            Card fields:
+
+            - ``card_id`` : str.
+            - ``material_uri`` : str.
+            - ``activity_uri`` : str — back-link to the generating activity.
+            - ``seed`` : int.
+            - ``is_active`` : bool — ``dyn:isActive`` flag.
+            - ``model`` : ConstitutiveModel, optional — the resolved model
+              (defaults to Johnson-Cook).  Drives the card RDF class
+              (``dyn:JCParameterCard`` / ``dyn:ZAParameterCard``) and the
+              per-parameter predicate/quantity-kind/unit map.
+            - ``jc_params`` : ``dict[str, float]`` — fitted values keyed by
+              ``model.param_names`` (JC ``{A, B, n, C, m}``; ZA ``{C1, …}``).
+            - ``standard_errors`` : ``dict[str, float]`` — Hessian SE per param.
+            - ``edot_ref`` : float, optional — JC reference strain
+              rate (/s); emitted as a ``dyn:hasReferenceStrainRate``
+              QV BNode so the C value travels with its convention.
+            - ``applicability`` : list[dict] — bounds QV with
+              ``{quantity_kind, lower, upper, unit}``.
+            - ``dqv_metrics`` : list[dict] — ``{metric_uri, value}``.
+            - ``identifiability_flag_m`` : str.
+
+        Returns
+        -------
+        pathlib.Path
+            The same ``path`` argument.
+        """
+        ns = self._ns
+        DYN, PROV = ns.DYN, ns.PROV
+
+        g = Graph()
+        ns.setup_graph_namespaces(g)
+
+        # Resolved constitutive model (Johnson-Cook by default) drives the
+        # card RDF class + the per-parameter predicate/unit map, so a ZA
+        # calibration serialises a dyn:ZAParameterCard with ZA predicates.
+        model: ConstitutiveModel = data.get("model") or JOHNSON_COOK
+
+        card_uri = DYN[data["card_id"]]
+
+        # Type — dyn:JCParameterCard / dyn:ZAParameterCard per the model.
+        g.add((card_uri, RDF.type, self._uri(model.card_class)))
+        g.add((card_uri, RDF.type, OWL.NamedIndividual))
+
+        # Material link
+        g.add((card_uri, DYN.forMaterial, self._uri(data["material_uri"])))
+
+        # Seed
+        g.add((card_uri, DYN.hasSeed,
+               Literal(data.get("seed", 42), datatype=XSD.integer)))
+
+        # isActive
+        g.add((card_uri, DYN.isActive,
+               Literal(data.get("is_active", True), datatype=XSD.boolean)))
+
+        # PROV-O: wasGeneratedBy link back to activity
+        if "activity_uri" in data:
+            g.add((card_uri, PROV.wasGeneratedBy, self._uri(data["activity_uri"])))
+
+        # PROV-O: wasDerivedFrom — populated by the wizard's launcher
+        # Fork and Continue Training actions so the new card links back
+        # to the parent run's card.  Stays absent for fresh starts.
+        parent_card_uri = data.get("parent_card_uri")
+        if parent_card_uri:
+            g.add((card_uri, PROV.wasDerivedFrom, self._uri(parent_card_uri)))
+
+        # Fitted parameters as QuantityValue BNodes with uncertainty, keyed
+        # by the resolved model's writer-side param_map.  Each QV also carries
+        # its per-parameter identifiability flag (dyn:hasIdentifiabilityFlag).
+        jc_params = data.get("jc_params", {})
+        se = data.get("standard_errors", {})
+        flags = data.get("identifiability_flags", {}) or {}
+        for param_name, (ont_prop, qk, unit) in model.param_map.items():
+            if param_name in jc_params:
+                bnode = self._jc_param_qv(
+                    g, jc_params[param_name], unit, qk, se.get(param_name),
+                )
+                flag = flags.get(param_name)
+                if flag:
+                    g.add((bnode, DYN.hasIdentifiabilityFlag,
+                           Literal(flag, datatype=XSD.string)))
+                g.add((card_uri, DYN[ont_prop], bnode))
+
+        # Reference strain rate — the convention C is expressed against
+        self._write_reference_strain_rate(g, card_uri, data)
+
+        # Applicability conditions (bounds QV)
+        for cond in data.get("applicability", []):
+            self._write_applicability_condition(g, card_uri, cond)
+
+        # DQV quality measurements
+        for m in data.get("dqv_metrics", []):
+            self._write_dqv_measurement(g, card_uri, m)
+
+        # Identifiability flag
+        if "identifiability_flag_m" in data:
+            g.add((card_uri, DYN.hasIdentifiabilityFlag_M,
+                   Literal(data["identifiability_flag_m"], datatype=XSD.string)))
+
+        # MAT_224 typed links — one per emitted load-curve file.  Each
+        # entry materialises a ``dyn:MAT224Table`` individual carrying
+        # path + format triples, linked back to the card via
+        # ``dyn:hasMAT224Table``.  Skipped when the caller didn't emit
+        # MAT_224 (no forward predictions cached on Page 10).
+        self._write_mat224_tables(g, card_uri, data.get("mat224_tables", []))
+
+        # Canonical metadata stamps (shared with ensemble writer).
+        self._write_entity_metadata(g, card_uri, data)
+
+        g.serialize(destination=str(path), format="turtle")
+        logger.info("Wrote parameter card TTL: %s", path)
+        return path
+
+    def _write_mat224_tables(
+        self,
+        graph: Graph,
+        card_uri: URIRef,
+        mat224_tables: list[dict[str, str]],
+    ) -> None:
+        """Attach ``dyn:MAT224Table`` individuals to a parameter card URI.
+
+        Mirrors :meth:`_write_analysis_files`'s structure for
+        :class:`dyn:AnalysisFile` — same path / format / label triple
+        pattern — but uses the typed ``dyn:MAT224Table`` class +
+        ``dyn:hasMAT224Table`` predicate so downstream LS-DYNA
+        tooling can find the load curves by SPARQL on a single typed
+        edge instead of regex-matching :meth:`_write_analysis_files`'s
+        generic file list.
+
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            Graph to mutate.
+        card_uri : URIRef
+            Parent :class:`dyn:JCParameterCard` URI.
+        mat224_tables : list[dict[str, str]]
+            One dict per emitted file with keys ``uri`` (local name;
+            required), ``label`` (optional ``rdfs:label@en``), and
+            ``path`` (optional ``dyn:hasFilePath``).  Format is
+            auto-derived from the path extension via
+            :attr:`_FORMAT_BY_EXT`; the property is required by
+            :class:`dyn:AnalysisFileShape` (MAT224Table inherits the
+            same minCount constraint).
+        """
+        DYN = self._ns.DYN
+        for entry in mat224_tables:
+            mat_uri = DYN[entry["uri"]]
+            graph.add((card_uri, DYN.hasMAT224Table, mat_uri))
+            graph.add((mat_uri, RDF.type, DYN.MAT224Table))
+            graph.add((mat_uri, RDF.type, OWL.NamedIndividual))
+
+            label = entry.get("label")
+            if label:
+                graph.add((mat_uri, RDFS.label, Literal(label, lang="en")))
+
+            path_str = entry.get("path")
+            if path_str:
+                graph.add((mat_uri, DYN.hasFilePath,
+                           Literal(path_str, datatype=XSD.string)))
+                from pathlib import PurePosixPath
+                ext = PurePosixPath(path_str.replace("\\", "/")).suffix.lower()
+            else:
+                ext = ""
+
+            fmt = entry.get("format") or self._FORMAT_BY_EXT.get(ext, "unknown")
+            graph.add((mat_uri, DYN.hasFileFormat,
+                       Literal(fmt, datatype=XSD.string)))
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _uri(self, uri_str: str) -> URIRef:
+        """Resolve a ``dyn:Foo`` / full-URI / bare-name string to URIRef.
+
+        Delegates to
+        :meth:`NamespaceManager.resolve_prefixed_uri` for prefixed
+        and full-URI cases; bare names (no scheme, no prefix) fall
+        back to ``self._ns.DYN[uri_str]`` to preserve the legacy
+        default-namespace convention.
+        """
+        if ":" in uri_str or uri_str.startswith("http"):
+            return self._ns.resolve_prefixed_uri(uri_str)
+        return self._ns.DYN[uri_str]
+
+    def _jc_param_qv(
+        self,
+        graph: Graph,
+        value: float,
+        unit_uri: str | URIRef,
+        quantity_kind_uri: str | URIRef | None,
+        uncertainty: float | None,
+    ) -> BNode:
+        """Build a JC-parameter ``qudt:QuantityValue`` BNode.
+
+        Thin wrapper around
+        :func:`dynamat.gui.parsers.rdf_core.create_quantity_value`
+        that filters NaN uncertainties (which would otherwise
+        serialise as a ``"NaN"`` literal).
+        """
+        value_dict: dict[str, Any] = {
+            "value": float(value),
+            "unit": str(unit_uri),
+        }
+        if quantity_kind_uri is not None:
+            value_dict["quantity_kind"] = str(quantity_kind_uri)
+        if uncertainty is not None and not (
+            isinstance(uncertainty, float) and math.isnan(uncertainty)
+        ):
+            value_dict["uncertainty"] = float(uncertainty)
+        return create_quantity_value(graph, value_dict, ns_manager=self._ns)
+
+    def _write_reference_strain_rate(
+        self,
+        graph: Graph,
+        card_uri: URIRef,
+        data: dict[str, Any],
+    ) -> None:
+        """Attach a ``dyn:hasReferenceStrainRate`` QV BNode when present.
+
+        The JC C parameter is only meaningful relative to its reference
+        strain rate, so every parameter card records the ``edot_ref``
+        the run trained against (mirroring the bounds card's
+        declaration).  Shared by :meth:`write_parameter_card` and
+        :meth:`EnsembleTTLWriter.write_ensemble_parameter_card`.
+        Skipped silently when the payload carries no ``edot_ref`` key
+        (legacy callers / partial test payloads).
+        """
+        edot_ref = data.get("edot_ref")
+        if edot_ref is None:
+            return
+        bnode = self._jc_param_qv(
+            graph, float(edot_ref), "unit:PER-SEC", "qkdv:StrainRate", None,
+        )
+        graph.add((card_uri, self._ns.DYN.hasReferenceStrainRate, bnode))
+
+    def _write_calibration_config(
+        self,
+        graph: Graph,
+        activity_uri: URIRef,
+        cfg: dict[str, Any],
+    ) -> None:
+        """Attach a :class:`dyn:CalibrationConfig` BNode to the activity.
+
+        Emits the quality measurement / assessment criteria sub-dicts
+        (when present) plus the per-property triples for any keys in
+        ``cfg`` that match a full ``dyn:`` URI in :attr:`_CFG_PROPERTY_TYPES`.
+        Form-data values keyed by full URI flow through the typed
+        emission path — this is how the wizard's Page 9
+        ``dyn:hasForwardEvalPoints`` (Compute time) lands in the
+        TTL so re-export can reproduce the MAT_224 row count.
+
+        Datawindow properties (``hasMinStressThreshold`` /
+        ``hasMinStrainThreshold`` / ``hasStressDropFraction``) flow
+        through :attr:`_CFG_PROPERTY_TYPES` since they round-trip
+        through the DQV Setup page's auto-built CalibrationConfig
+        form on ``state.calibration_config_form_data`` — the Dataset
+        Exploration page (Page 2) reads the same dict to thread the
+        thresholds into :class:`DataLoaderWorker`, so the TTL value
+        and the loader's actual effective window stay in sync.
+        """
+        DYN = self._ns.DYN
+
+        config_bnode = BNode()
+        graph.add((activity_uri, DYN.hasCalibrationConfig, config_bnode))
+        graph.add((config_bnode, RDF.type, DYN.CalibrationConfig))
+
+        # Measurement criteria: {metric_uri: (op, threshold)}
+        for metric_uri, (op, threshold) in cfg.get("quality_measurement_criteria", {}).items():
+            crit_bnode = BNode()
+            graph.add((config_bnode, DYN.hasMeasurementCriterion, crit_bnode))
+            graph.add((crit_bnode, DYN.hasMetric, self._uri(metric_uri)))
+            graph.add((crit_bnode, DYN.hasOperator,
+                       Literal(op, datatype=XSD.string)))
+            graph.add((crit_bnode, DYN.hasThreshold,
+                       Literal(float(threshold), datatype=XSD.double)))
+
+        # Assessment criteria: {annotation_uri: True/False}
+        for ann_uri, required in cfg.get("quality_assessment_criteria", {}).items():
+            crit_bnode = BNode()
+            graph.add((config_bnode, DYN.hasAssessmentCriterion, crit_bnode))
+            graph.add((crit_bnode, DYN.hasAnnotation, self._uri(ann_uri)))
+            graph.add((crit_bnode, DYN.hasRequired,
+                       Literal(bool(required), datatype=XSD.boolean)))
+
+        # Per-property typed literals from the form-data dict.  The
+        # dict is keyed by full URI; only entries listed in
+        # _CFG_PROPERTY_TYPES are emitted so an unrecognised key
+        # (caller mistake, future schema addition) is dropped with a
+        # debug log rather than silently flying through with a bad
+        # datatype.
+        for cfg_key, cfg_value in cfg.items():
+            if not isinstance(cfg_key, str) or not cfg_key.startswith(str(DYN)):
+                continue
+            datatype = self._CFG_PROPERTY_TYPES.get(cfg_key)
+            if datatype is None:
+                logger.debug(
+                    "CalibrationConfig form-data key %r has no datatype "
+                    "in _CFG_PROPERTY_TYPES; skipping emission.",
+                    cfg_key,
+                )
+                continue
+            graph.add((
+                config_bnode,
+                self._uri(cfg_key),
+                Literal(cfg_value, datatype=datatype),
+            ))
+
+    def _write_hyperparameter_config(
+        self,
+        graph: Graph,
+        activity_uri: URIRef,
+        training_config: Any,
+        method: str = "JCPINN",
+    ) -> None:
+        """Attach a method-specific hyperparameter-config BNode to the activity.
+
+        Dispatches on ``method`` to pick the right
+        :class:`dyn:*HyperparameterConfig` subclass + ontology schema:
+
+        - ``"JCPINN"`` → :class:`dyn:PINNHyperparameterConfig` driven by
+          ``_SCHEMA_SPECS["JCPINN"]`` (35 properties; 34 domain-bound +
+          the ``hasSeed`` addendum).
+        - ``"SimplifiedFit"`` → :class:`dyn:SimplifiedFitHyperparameterConfig`
+          driven by ``_SCHEMA_SPECS["SimplifiedFit"]`` (5 properties).
+
+        For each schema row, reads the dataclass field via ``getattr``
+        and writes a typed literal using the ontology's ``rdfs:range``
+        as the datatype.  Coercion is the natural Python type implied
+        by the range (:data:`_XSD_DEFAULT_PY`) unless a
+        :data:`_CONVERTER_OVERRIDES` entry replaces it.  Fields with
+        ``None`` values are skipped (the ``getattr(..., None)``
+        fallback lets callers pass partial configs without raising).
+        """
+        spec = _SCHEMA_SPECS.get(method)
+        if spec is None:
+            logger.warning(
+                "No hyperparameter schema registered for method %r — "
+                "skipping HyperparameterConfig BNode emission.", method,
+            )
+            return
+
+        DYN = self._ns.DYN
+        hp_bnode = BNode()
+        graph.add((activity_uri, DYN.hasHyperparameterConfig, hp_bnode))
+        graph.add((hp_bnode, RDF.type, DYN[spec.class_local_name]))
+
+        for prop_local, field_name, range_uri in self._load_hyperparameter_schema(spec):
+            value = getattr(training_config, field_name, None)
+            if value is None:
+                continue
+            # Enumerated-choice properties (range is a class outside the
+            # XSD namespace, e.g. dyn:ActivationFunction) — the
+            # dataclass holds the torch-name string ("silu", "sgd"); we
+            # look up the matching individual URI via dyn:hasTorchName
+            # and emit a URI ref so the activity graph carries
+            # ``prov:used dyn:Activation_SiLU`` rather than an opaque
+            # literal.
+            if range_uri not in _XSD_DEFAULT_PY:
+                ind_uri = self._resolve_choice_individual(
+                    range_uri, str(value),
+                )
+                if ind_uri is None:
+                    logger.warning(
+                        "No individual of class %s with dyn:hasTorchName=%r; "
+                        "skipping %s on the hyperparameter BNode.",
+                        range_uri, value, prop_local,
+                    )
+                    continue
+                graph.add((hp_bnode, DYN[prop_local], ind_uri))
+                continue
+            converter = _CONVERTER_OVERRIDES.get(prop_local) \
+                        or _XSD_DEFAULT_PY.get(range_uri)
+            if converter is None:
+                logger.warning(
+                    "No converter for ontology property %s (range %s); skipping",
+                    prop_local, range_uri,
+                )
+                continue
+            graph.add((hp_bnode, DYN[prop_local],
+                       Literal(converter(value), datatype=range_uri)))
+
+    def _resolve_choice_individual(
+        self,
+        range_class_uri: URIRef,
+        torch_name: str,
+    ) -> URIRef | None:
+        """Find the individual of class ``range_class_uri`` whose
+        ``dyn:hasTorchName`` literal matches ``torch_name``.
+
+        Used by :meth:`_write_hyperparameter_config` to translate the
+        ``TrainingConfig`` dataclass's string fields (``"silu"`` etc.)
+        back into URI references on emission — keeping the ontology
+        as the single source of truth for the URI ↔ torch-name
+        mapping.
+
+        Returns
+        -------
+        URIRef or None
+            The matching individual URI, or ``None`` when no
+            individual satisfies the query.  Callers should warn +
+            skip rather than raise to keep TTL emission robust
+            against a future torch-name addition without an ontology
+            update.
+        """
+        bindings: dict = {}
+        cls_ref = bind_uri(bindings, range_class_uri)
+        name_ref = bind_literal(bindings, torch_name)
+        q = f"""
+        SELECT ?ind WHERE {{
+            ?ind a {cls_ref} ;
+                 <{self._ns.DYN.hasTorchName}> ?name .
+            FILTER (STR(?name) = STR({name_ref}))
+        }} LIMIT 1
+        """
+        rows = self.om.sparql_executor.execute_query(q, bindings=finalize(bindings))
+        for row in rows:
+            return URIRef(str(row["ind"]))
+        return None
+
+    def _load_hyperparameter_schema(
+        self,
+        spec: "_HyperparameterSchemaSpec",
+    ) -> list[tuple[str, str, URIRef]]:
+        """Resolve a method-specific hyperparameter schema from the ontology.
+
+        SPARQL-queries every property with
+        ``rdfs:domain <spec.class_uri>`` carrying a ``gui:hasFieldName``
+        annotation, then appends the spec's ``domain_free_fields``
+        (e.g. ``hasSeed`` for PINN, which is reused across two classes
+        and thus can't carry a single ``rdfs:domain``).  Result cached
+        on the writer instance keyed by class local name so each
+        ``write_activity`` call costs at most one SPARQL execution per
+        method.
+
+        Parameters
+        ----------
+        spec : _HyperparameterSchemaSpec
+            Carries the class local name + the list of domain-free
+            property local names to include alongside the domain-bound
+            query results.
+
+        Returns
+        -------
+        list of (str, str, URIRef)
+            Tuples of ``(ontology_property_local_name,
+            dataclass_field_name, xsd_range_uri)`` sorted by property
+            local name for deterministic TTL output.
+        """
+        cache_key = spec.class_local_name
+        cached = self._schema_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        # SPARQL Bindings (local):
+        #   - spec.class_local_name → resolved to a full dyn: URI via
+        #     self._ns.DYN[...] and bound as URIRef in rdfs:domain
+        #     object position.  Direct-graph call uses prepareQuery +
+        #     initBindings since this bypasses SPARQLExecutor.
+        bindings: dict = {}
+        class_ref = bind_uri(bindings, self._ns.DYN[spec.class_local_name])
+
+        q = f"""
+        PREFIX gui: <https://dynamat.utep.edu/ontology/gui#>
+        PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+        SELECT ?prop ?field ?range WHERE {{
+            ?prop rdfs:domain {class_ref} ;
+                  gui:hasFieldName ?field ;
+                  rdfs:range ?range .
+        }}
+        """
+        rows: list[tuple[str, str, URIRef]] = []
+        for prop_uri, field_lit, range_uri in self.om.graph.query(
+            prepareQuery(q), initBindings=finalize(bindings)
+        ):
+            local = self._ns.extract_local_name(str(prop_uri))
+            rows.append((local, str(field_lit), URIRef(str(range_uri))))
+
+        # Domain-free addenda (e.g. hasSeed for PINN — reused on
+        # JCParameterCard + JCCalibrationActivity, so it can't carry a
+        # single rdfs:domain without overloading the semantics).
+        DYN = self._ns.DYN
+        GUI = self._ns.GUI
+        for prop_local in spec.domain_free_fields:
+            prop = DYN[prop_local]
+            field = self.om.graph.value(prop, GUI.hasFieldName)
+            rng = self.om.graph.value(prop, RDFS.range)
+            if field is None or rng is None:
+                logger.warning(
+                    "Domain-free field %s missing gui:hasFieldName "
+                    "or rdfs:range — skipping", prop_local,
+                )
+                continue
+            rows.append((prop_local, str(field), URIRef(str(rng))))
+
+        rows.sort(key=lambda r: r[0])
+        self._schema_cache[cache_key] = rows
+        return rows
+
+    def _write_applicability_condition(
+        self,
+        graph: Graph,
+        card_uri: URIRef,
+        cond: dict[str, str | float],
+    ) -> None:
+        """Write a single applicability-bounds BNode (lower/upper, no point value).
+
+        Bounds nodes are deliberately **untyped** — they do NOT
+        carry ``rdf:type qudt:QuantityValue``.  The platform's
+        ``qudt_shapes.ttl`` documents this convention explicitly
+        (lines 70-72): bare BNodes with ``qudt:lowerBound`` /
+        ``qudt:upperBound`` are targeted by the separate
+        ``BoundsQuantityValueShape`` via ``sh:targetSubjectsOf``,
+        so they never conflict with ``QuantityValueShape`` (which
+        targets the class and requires a single ``qudt:numericValue``).
+        Adding the ``rdf:type`` here triggers the wrong shape and
+        produces "QuantityValue must have exactly one
+        qudt:numericValue" violations.
+
+        Does NOT route through :func:`rdf_core.create_quantity_value`
+        (which expects a single point value).
+        """
+        DYN, QUDT = self._ns.DYN, self._ns.QUDT
+        bnode = BNode()
+        graph.add((card_uri, DYN.hasApplicabilityCondition, bnode))
+        # No rdf:type — see docstring.  BoundsQuantityValueShape
+        # picks this up via sh:targetSubjectsOf qudt:lowerBound.
+        if "quantity_kind" in cond:
+            graph.add((bnode, QUDT.hasQuantityKind,
+                       self._uri(cond["quantity_kind"])))
+        if "lower" in cond:
+            graph.add((bnode, QUDT.lowerBound,
+                       Literal(float(cond["lower"]), datatype=XSD.double)))
+        if "upper" in cond:
+            graph.add((bnode, QUDT.upperBound,
+                       Literal(float(cond["upper"]), datatype=XSD.double)))
+        if "unit" in cond:
+            graph.add((bnode, QUDT.unit, self._uri(cond["unit"])))
+
+    def _write_dqv_measurement(
+        self,
+        graph: Graph,
+        card_uri: URIRef,
+        m: dict[str, str | float],
+    ) -> None:
+        """Write a single DQV ``hasQualityMeasurement`` BNode."""
+        DQV = self._ns.DQV
+        meas_bnode = BNode()
+        graph.add((card_uri, DQV.hasQualityMeasurement, meas_bnode))
+        graph.add((meas_bnode, DQV.isMeasurementOf, self._uri(m["metric_uri"])))
+        graph.add((meas_bnode, DQV.value,
+                   Literal(float(m["value"]), datatype=XSD.double)))
+
+    #: File-extension → ``dyn:hasFileFormat`` literal mapping.  The
+    #: ``dyn:AnalysisFileShape`` requires exactly one ``xsd:string``
+    #: format per :class:`dyn:AnalysisFile`; the SHACL doesn't enum
+    #: the allowed values so we use a free-text token matching the
+    #: convention in the SHPB fixture TTLs ("csv", "parquet").
+    _FORMAT_BY_EXT: dict[str, str] = {
+        ".ttl":     "turtle",
+        ".json":    "json",
+        ".csv":     "csv",
+        ".parquet": "parquet",
+        ".pt":      "pytorch",
+        ".npz":     "npz",
+        ".png":     "png",
+        ".jpg":     "jpg",
+        ".jpeg":    "jpeg",
+        ".pdf":     "pdf",
+    }
+
+    #: vis_type tag → ``gui:VisualizationType_*`` individual local
+    #: name.  Tags are normalised to lower-case before lookup.
+    #: Unknown tags fall back to ``Binary`` (the safest "show
+    #: metadata only" individual).  The five canonical individuals
+    #: live in ``class_individuals/data_series_individuals.ttl``.
+    _VIS_TYPE_BY_TAG: dict[str, str] = {
+        "curve":    "VisualizationType_Curve",
+        "table":    "VisualizationType_Table",
+        "log":      "VisualizationType_Log",
+        "binary":   "VisualizationType_Binary",
+        "json":     "VisualizationType_JSON",
+    }
+
+    #: Extension → default vis_type when the caller doesn't supply
+    #: one.  TTL and JSON both render best as the JSON tree viewer;
+    #: CSV is tabular; checkpoints / parquet are binary.  Anything
+    #: not listed falls through to ``Binary``.
+    _DEFAULT_VIS_BY_EXT: dict[str, str] = {
+        ".ttl":     "json",
+        ".json":    "json",
+        ".csv":     "table",
+        ".parquet": "binary",
+        ".pt":      "binary",
+        ".npz":     "binary",
+    }
+
+    def _write_entity_metadata(
+        self,
+        graph: Graph,
+        subject_uri: URIRef,
+        data: dict[str, Any],
+    ) -> None:
+        """Emit canonical ``dyn:Entity`` metadata stamps on ``subject_uri``.
+
+        Mirrors the specimen-form pattern: every entity written by the
+        platform carries ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate``
+        / ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate`` /
+        ``dyn:hasAppVersion`` so FAIR provenance survives across
+        sessions.  Shared by every calibration writer entry-point
+        (activity + parameter card, single-seed + ensemble) so the
+        same five triples land regardless of which class produced
+        the file.
+
+        Each field is opt-in on the data dict:
+
+        - ``created_by`` (str URI) — user URI for ``hasCreatedBy``.
+        - ``created_date`` (str ISO-8601) — ``hasCreatedDate``.
+        - ``modified_by`` (str URI) — ``hasModifiedBy``.  Defaults
+          to ``created_by`` when missing (new run = creator is
+          also the modifier).
+        - ``modified_date`` (str ISO-8601) — ``hasModifiedDate``.
+          Defaults to ``created_date``.
+        - ``app_version`` (str) — ``hasAppVersion``.
+
+        Absent fields are silently skipped — the writer is tolerant
+        of partial metadata so ad-hoc / test callers don't have to
+        supply every stamp.
+        """
+        DYN = self._ns.DYN
+
+        created_by = data.get("created_by")
+        if created_by:
+            graph.add((subject_uri, DYN.hasCreatedBy, self._uri(created_by)))
+
+        created_date = data.get("created_date")
+        if created_date:
+            graph.add((subject_uri, DYN.hasCreatedDate,
+                       Literal(created_date, datatype=XSD.dateTime)))
+
+        modified_by = data.get("modified_by") or created_by
+        if modified_by:
+            graph.add((subject_uri, DYN.hasModifiedBy, self._uri(modified_by)))
+
+        modified_date = data.get("modified_date") or created_date
+        if modified_date:
+            graph.add((subject_uri, DYN.hasModifiedDate,
+                       Literal(modified_date, datatype=XSD.dateTime)))
+
+        app_version = data.get("app_version")
+        if app_version:
+            graph.add((subject_uri, DYN.hasAppVersion,
+                       Literal(app_version, datatype=XSD.string)))
+
+    def _write_analysis_files(
+        self,
+        graph: Graph,
+        activity_uri: URIRef,
+        analysis_files: list[dict[str, str]],
+    ) -> None:
+        """Attach :class:`dyn:AnalysisFile` BNodes to an activity URI.
+
+        Shared between :meth:`write_activity` (per-seed activities)
+        and :meth:`EnsembleTTLWriter.write_ensemble_activity`
+        (ensemble activities) — the analysis-files block is identical
+        across both writer paths.
+
+        Each file gets:
+
+        - ``rdf:type dyn:AnalysisFile`` — class type per the shape.
+        - ``rdfs:label`` (optional, when ``label`` is present).
+        - ``dyn:hasFilePath`` (optional, when ``path`` is present).
+        - ``dyn:hasFileFormat`` — derived from the file extension via
+          :attr:`_FORMAT_BY_EXT` when not supplied explicitly.
+          Required by ``dyn:AnalysisFileShape`` (``sh:minCount 1``).
+        - ``gui:hasVisualizationType`` — resolved to a
+          :class:`gui:VisualizationType` individual URI via
+          :attr:`_VIS_TYPE_BY_TAG`, defaulting per
+          :attr:`_DEFAULT_VIS_BY_EXT` for the extension.  The shape
+          requires ``sh:nodeKind sh:IRI`` here, so an inline string
+          literal would fail validation.
+
+        Parameters
+        ----------
+        graph : rdflib.Graph
+            Graph to mutate.
+        activity_uri : URIRef
+            Parent activity URI; each ``dyn:AnalysisFile`` is linked
+            via ``dyn:hasAnalysisFile``.
+        analysis_files : list[dict[str, str]]
+            One dict per file with keys ``uri`` (local name;
+            required), ``label`` (optional ``rdfs:label@en``),
+            ``path`` (optional ``dyn:hasFilePath``), ``vis_type``
+            (optional tag — one of curve / table / log / binary /
+            json — case-insensitive; falls back to a default based
+            on extension), and ``format`` (optional; auto-derived
+            from extension when omitted).
+        """
+        DYN, GUI = self._ns.DYN, self._ns.GUI
+        for af in analysis_files:
+            af_uri = DYN[af["uri"]]
+            graph.add((activity_uri, DYN.hasAnalysisFile, af_uri))
+            graph.add((af_uri, RDF.type, DYN.AnalysisFile))
+            if "label" in af:
+                graph.add((af_uri, RDFS.label, Literal(af["label"], lang="en")))
+
+            path_str = af.get("path")
+            if path_str:
+                graph.add((af_uri, DYN.hasFilePath,
+                           Literal(path_str, datatype=XSD.string)))
+
+            ext = ""
+            if path_str:
+                from pathlib import PurePosixPath
+                ext = PurePosixPath(path_str.replace("\\", "/")).suffix.lower()
+
+            # Required: dyn:hasFileFormat
+            fmt = af.get("format") or self._FORMAT_BY_EXT.get(ext, "unknown")
+            graph.add((af_uri, DYN.hasFileFormat,
+                       Literal(fmt, datatype=XSD.string)))
+
+            # Optional: gui:hasVisualizationType, resolved to a URI
+            vis_tag = (af.get("vis_type") or "").strip().lower()
+            if vis_tag and vis_tag in self._VIS_TYPE_BY_TAG:
+                vis_local = self._VIS_TYPE_BY_TAG[vis_tag]
+            else:
+                # Fall back to the extension default; ext-less paths
+                # land on Binary so the IRI is always populated when
+                # an extension is recognised.  When neither tag nor
+                # default matches, skip the triple — the property is
+                # optional (sh:maxCount 1, no minCount).
+                default = self._DEFAULT_VIS_BY_EXT.get(ext)
+                vis_local = (
+                    self._VIS_TYPE_BY_TAG[default] if default else None
+                )
+            if vis_local is not None:
+                graph.add((af_uri, GUI.hasVisualizationType, GUI[vis_local]))
+
+
+# ----------------------------------------------------------------------
+# Module-level constants — shared with ensemble_writer
+# ----------------------------------------------------------------------
+
+# JC parameter → (ontology property, quantity-kind URI, unit URI).
+# Now the canonical single source on the Johnson-Cook model descriptor;
+# aliased here so :class:`EnsembleTTLWriter` + existing importers keep the
+# ``JC_PARAM_MAP`` name.  Model-agnostic writers read ``model.param_map``
+# (the resolved model arrives on ``data["model"]``); this alias is the JC
+# default.  A and n use JC-specific gray-zone subproperties so consensus
+# never pools JC and ZA values — see material_class.ttl.
+JC_PARAM_MAP: dict[str, tuple[str, str, str]] = JOHNSON_COOK.param_map
+
+
+# --- PINNHyperparameterConfig coupling ---------------------------------
+#
+# The writer drives :class:`dyn:PINNHyperparameterConfig` serialisation
+# from the ontology: properties with ``rdfs:domain
+# dyn:PINNHyperparameterConfig`` or ``dyn:SimplifiedFitHyperparameterConfig``
+# carrying a ``gui:hasFieldName`` annotation are picked up at write
+# time + the corresponding dataclass attribute is emitted with the
+# datatype declared by ``rdfs:range``.  See
+# :meth:`CalibrationTTLWriter._load_hyperparameter_schema` and the
+# :data:`_SCHEMA_SPECS` registry above.
+#
+# Two code-side tables carry what cannot live in the ontology:
+#
+#  * ``_CONVERTER_OVERRIDES`` — value coercion for the 4 fields that
+#    aren't a direct ``getattr``-then-cast (the two tuple-valued
+#    architecture sizes + the two ends of ``sigmoid_corridor``).
+#  * ``_XSD_DEFAULT_PY`` — natural Python type implied by each XSD
+#    range URI, used when no override applies.
+_CONVERTER_OVERRIDES: dict[str, Any] = {
+    "hasBranchDims":          lambda v: ",".join(str(x) for x in v),
+    "hasCouplingDims":        lambda v: ",".join(str(x) for x in v),
+    "hasSigmoidCorridorLow":  lambda v: float(v[0]),
+    "hasSigmoidCorridorHigh": lambda v: float(v[1]),
+}
+
+_XSD_DEFAULT_PY: dict[URIRef, Any] = {
+    XSD.integer: int,
+    XSD.double:  float,
+    XSD.string:  str,
+    XSD.boolean: bool,
+}

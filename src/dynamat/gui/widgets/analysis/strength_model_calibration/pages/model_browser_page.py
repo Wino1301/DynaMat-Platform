@@ -47,10 +47,10 @@ Related Modules
   quality view.  Uses the same shared model browser.
 - :mod:`.residual_overlay_page` — Page 6; per-test view (no model
   browser).
-- :mod:`dynamat.models.JC_PINN.forward.checkpoint` —
+- :mod:`dynamat.models.calibration.pinn.forward.checkpoint` —
   :func:`load_constitutive_model` reconstructs each checkpoint's
   :class:`SeparableNetwork` + :class:`JCParameterLayer`.
-- :mod:`dynamat.models.JC_PINN.ensemble.runner` —
+- :mod:`dynamat.models.calibration.pinn.ensemble.runner` —
   :class:`EnsembleResult.seed_results` carries the per-seed
   ``output_dir`` fields the active-seed resolver indexes into.
 - :mod:`dynamat.gui.widgets.plotting.residual_overlay` — shared
@@ -417,8 +417,8 @@ class ModelBrowserPage(BaseWizardPage):
         # rationale as the training_worker's lazy torch import.
         try:
             import torch
-            from dynamat.models.JC_PINN.forward.checkpoint import load_constitutive_model
-            from dynamat.models.JC_PINN._elastic import elastic_cap_array
+            from dynamat.models.calibration.pinn.forward.checkpoint import load_constitutive_model
+            from dynamat.models.calibration.pinn._elastic import elastic_cap_array
         except ImportError as e:
             self.show_warning(
                 "PyTorch Missing",

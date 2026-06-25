@@ -32,9 +32,9 @@ Related Modules
   — consumes state at export time to build writer-input dicts.
 - :mod:`dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset`
   — runtime type of ``dataset``.
-- :mod:`dynamat.models.JC_PINN` — ``training_result`` is a
+- :mod:`dynamat.models.calibration.pinn` — ``training_result`` is a
   ``TrainingResult`` (single-seed) or ``EnsembleResult`` (ensemble).
-- :mod:`dynamat.models.JC_fit` — ``training_config`` may be a
+- :mod:`dynamat.models.calibration.fit` — ``training_config`` may be a
   ``JCFitConfig`` when ``method_uri`` is ``dyn:SimplifiedFit``.
 
 Public API
@@ -56,15 +56,15 @@ if TYPE_CHECKING:
     # rdflib in the load path.
     from rdflib import Graph
 
-    from dynamat.models.JC_fit.core.fit import FitResult, JCFitConfig
-    from dynamat.models.JC_PINN.assessment.ensemble_assessor import (
+    from dynamat.models.calibration.fit.core.fit import FitResult, JCFitConfig
+    from dynamat.models.calibration.pinn.assessment.ensemble_assessor import (
         EnsembleAssessmentResult,
     )
-    from dynamat.models.JC_PINN.assessment.model_assessor import AssessmentResult
-    from dynamat.models.JC_PINN.assessment.uncertainty import UncertaintyResult
-    from dynamat.models.JC_PINN.core.config import TrainingConfig
-    from dynamat.models.JC_PINN.core.training import TrainingResult
-    from dynamat.models.JC_PINN.ensemble.runner import EnsembleResult
+    from dynamat.models.calibration.pinn.assessment.model_assessor import AssessmentResult
+    from dynamat.models.calibration.pinn.assessment.uncertainty import UncertaintyResult
+    from dynamat.models.calibration.pinn.core.config import TrainingConfig
+    from dynamat.models.calibration.pinn.core.training import TrainingResult
+    from dynamat.models.calibration.pinn.ensemble.runner import EnsembleResult
     from dynamat.models.constitutive import ConstitutiveModel, ModelContext
     from dynamat.ontology.query.calibration_experiment_loader import CalibrationDataset
 
@@ -482,7 +482,7 @@ class CalibrationState:
 
         Returns ``None`` for non-ensemble runs (or before training
         completes).  Calls
-        :meth:`dynamat.models.JC_PINN.assessment.EnsembleAssessor.assess`
+        :meth:`dynamat.models.calibration.pinn.assessment.EnsembleAssessor.assess`
         on first read, stores the result on
         :attr:`ensemble_assessment`, and returns the cached value on
         subsequent reads.  :meth:`reset_from_training` clears the cache
@@ -503,7 +503,7 @@ class CalibrationState:
         ]
         if not per_seed_assessments:
             return None
-        from dynamat.models.JC_PINN.assessment import EnsembleAssessor
+        from dynamat.models.calibration.pinn.assessment import EnsembleAssessor
         self.ensemble_assessment = EnsembleAssessor(per_seed_assessments).assess()
         return self.ensemble_assessment
 

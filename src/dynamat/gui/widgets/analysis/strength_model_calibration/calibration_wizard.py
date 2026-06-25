@@ -147,7 +147,7 @@ class CalibrationWizard(QWizard):
         # wizard's already-loaded QUDT manager.  Without this, the
         # first ``constitutive_predict`` call (Page 10 Compute or
         # Page 11 row click) hit the lazy branch in
-        # :func:`dynamat.models.JC_PINN.forward.solver._resolve_mpa_to_pa`
+        # :func:`dynamat.models.calibration.pinn.forward.solver._resolve_mpa_to_pa`
         # and constructed a fresh ``QUDTManager()`` instead of reusing
         # the one the wizard already loaded — the "QUDT Manager
         # initialized … Loaded 698 units from cache" log lines that
@@ -157,7 +157,7 @@ class CalibrationWizard(QWizard):
         if self.qudt_manager is not None:
             try:
                 from dynamat.ontology.qudt import QUDTConverter
-                from dynamat.models.JC_PINN.forward.solver import (
+                from dynamat.models.calibration.pinn.forward.solver import (
                     _resolve_mpa_to_pa,
                 )
                 _resolve_mpa_to_pa(QUDTConverter(self.qudt_manager))

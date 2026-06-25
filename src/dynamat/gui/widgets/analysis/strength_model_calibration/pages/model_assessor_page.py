@@ -38,10 +38,10 @@ Related Modules
 - :mod:`.evaluation_page` — Page 4; keeps the Assessment Summary
   header populated from the same source so the medians stay visible
   while reviewing training diagnostics.
-- :mod:`dynamat.models.JC_PINN.assessment.model_assessor` —
+- :mod:`dynamat.models.calibration.pinn.assessment.model_assessor` —
   :class:`ModelAssessor.assess()` produces the
   ``{"per_test": [...], "summary": {...}}`` dict this page reads.
-- :mod:`dynamat.models.JC_PINN.ensemble.runner` — per-seed assessor
+- :mod:`dynamat.models.calibration.pinn.ensemble.runner` — per-seed assessor
   runs land on :class:`SeedResult.assessment`; the median seed is
   the fallback source when ``state.assessment`` is ``None``.
 

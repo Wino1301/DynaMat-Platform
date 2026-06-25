@@ -43,7 +43,7 @@ What gets written, by mode:
 Ontology Terms
 --------------
 No URIs added by this page UI code.  Every triple flows through
-:func:`dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter`
+:func:`dynamat.models.calibration.io.ttl_writer.CalibrationTTLWriter`
 called from :func:`export_calibration_session`.  SHACL validation
 loads the platform-wide shapes graph via :class:`SHACLValidator` and
 runs ``pyshacl.validate`` against each freshly-written ``*.ttl``
@@ -1275,7 +1275,7 @@ class ExportPage(BaseWizardPage):
         implementation.  Slug rule + column order pinned to
         :attr:`ModelAssessor.RESIDUAL_COLS`.
         """
-        from dynamat.models.JC_PINN.assessment.model_assessor import ModelAssessor
+        from dynamat.models.calibration.pinn.assessment.model_assessor import ModelAssessor
         if not arrays:
             return 0
         dest_dir.mkdir(parents=True, exist_ok=True)

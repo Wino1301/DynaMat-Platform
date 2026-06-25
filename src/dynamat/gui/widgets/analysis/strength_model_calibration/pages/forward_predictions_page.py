@@ -37,9 +37,9 @@ Related Modules
   counterpart to this page's synthetic-rate view.
 - :mod:`.export_page` — Page 12; consumes the cached
   ``state.forward_predictions`` to write the MAT_224 CSVs.
-- :mod:`dynamat.models.JC_PINN.forward.solver` —
+- :mod:`dynamat.models.calibration.pinn.forward.solver` —
   :func:`constitutive_predict` is the ODE backend.
-- :mod:`dynamat.models.JC_PINN.forward.checkpoint` —
+- :mod:`dynamat.models.calibration.pinn.forward.checkpoint` —
   :func:`material_from_dataset` adapts the dataset into
   :class:`MaterialProperties`.
 - :mod:`dynamat.gui.widgets.plotting.colormap_legend` —
@@ -332,7 +332,7 @@ class ForwardPredictionsPage(BaseWizardPage):
 
         try:
             import torch
-            from dynamat.models.JC_PINN.forward.checkpoint import material_from_dataset
+            from dynamat.models.calibration.pinn.forward.checkpoint import material_from_dataset
         except ImportError as e:
             self.show_warning(
                 "Dependencies Missing",
