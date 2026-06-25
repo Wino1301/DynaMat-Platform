@@ -67,6 +67,18 @@ from ._aggregate_overlay import (
 
 logger = logging.getLogger(__name__)
 
+# Legacy epoch_metrics.csv column names (pre method/model deconflation) mapped
+# to their model-agnostic replacements.  Applied on CSV parse so runs trained
+# before the rename still plot under the current column vocabulary.  Migrated
+# runs already carry the new names (this map is then a no-op).
+_LEGACY_EPOCH_COLUMNS: dict[str, str] = {
+    "lambda_jc_direct": "lambda_model_direct",
+    "L_jc_direct_raw": "L_model_direct_raw",
+    "L_jc_direct_norm": "L_model_direct_norm",
+    "EMA_jc_direct": "EMA_model_direct",
+    "RMSE_JC": "RMSE_MODEL",
+}
+
 # Position-indexed plot palette for calibration parameters.  The first five
 # colours match the historical Johnson-Cook A/B/n/C/m palette (so JC renders
 # unchanged); the trailing colours extend it for Zerilli-Armstrong's 6th/7th
@@ -706,6 +718,10 @@ class EvaluationPage(BaseWizardPage):
                     for k, v in row.items():
                         if k is None:
                             continue
+                        # Dual-read pre-rename runs: surface legacy "JC"
+                        # epoch columns under their model-agnostic names so
+                        # every downstream plot uses one column vocabulary.
+                        k = _LEGACY_EPOCH_COLUMNS.get(k, k)
                         try:
                             value: float | int = float(v)
                         except (TypeError, ValueError):
@@ -782,7 +798,7 @@ class EvaluationPage(BaseWizardPage):
     _LOSS_SPECS: tuple[tuple[str, str, str], ...] = (
         ("L_data_raw",      "L_data (NN)",            "#1f77b4"),
         ("L_phys_raw",      "L_phys (NN↔model)",      "#d62728"),
-        ("L_jc_direct_raw", "L_model_direct (model→data)", "#ff7f0e"),
+        ("L_model_direct_raw", "L_model_direct (model→data)", "#ff7f0e"),
         ("L_phys_off_raw",  "L_phys_off (off-traj)",  "#9467bd"),
         ("L_bound_raw",     "L_bound (soft-wall)",    "#2ca02c"),
     )
@@ -1017,7 +1033,7 @@ class EvaluationPage(BaseWizardPage):
     #: single + ensemble render paths.
     _RMSE_SPECS: tuple[tuple[str, str, str], ...] = (
         ("RMSE_NN",       "RMSE_NN",    "#1f77b4"),
-        ("RMSE_JC",       "RMSE_MODEL", "#ff7f0e"),
+        ("RMSE_MODEL",    "RMSE_MODEL", "#ff7f0e"),
         ("RMSE_PHYS",     "RMSE_PHYS",  "#d62728"),
         ("RMSE_PHYS_OFF", "RMSE_OFF",   "#9467bd"),
     )

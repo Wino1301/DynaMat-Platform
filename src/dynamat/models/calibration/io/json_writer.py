@@ -121,7 +121,7 @@ class TrainingCardWriter:
         card = self._sanitize(data)
 
         card.setdefault("timestamp", datetime.now().isoformat())
-        card.setdefault("generator", "JC-PINN v1.0 (DynaMat Platform)")
+        card.setdefault("generator", "PINN v1.0 (DynaMat Platform)")
 
         with open(path, "w") as f:
             json.dump(card, f, indent=2, default=self._json_default)

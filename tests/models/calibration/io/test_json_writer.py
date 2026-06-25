@@ -171,7 +171,7 @@ class TestAutoPopulatedMetadata:
         writer.write({"seed": 0}, out)
         loaded = json.loads(out.read_text())
         assert "generator" in loaded
-        assert "JC-PINN" in loaded["generator"]
+        assert "PINN" in loaded["generator"]
 
     def test_existing_timestamp_preserved(self, writer, tmp_path):
         out = tmp_path / "card.json"
