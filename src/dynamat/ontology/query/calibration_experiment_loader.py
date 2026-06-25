@@ -746,6 +746,81 @@ class CalibrationExperimentLoader:
             quality_assessment_criteria=quality_assessment_criteria,
         )
 
+    def rebind_model(
+        self,
+        dataset: CalibrationDataset,
+        model: str,
+        edot_ref: float = 1.0,
+    ) -> CalibrationDataset:
+        """Re-resolve only the constitutive model + bounds on an existing dataset.
+
+        Switching the constitutive-model family (Johnson-Cook ↔
+        Zerilli-Armstrong) on the training-config page changes only the
+        resolved :class:`ConstitutiveModel`, its :class:`ParameterBounds`
+        corridor, and the reference strain rate that travels with the bounds
+        card.  None of the loaded test data (CSV signals, loading windows,
+        normalisation ranges, manifest, thermal properties) depends on the
+        model, so re-running the full :meth:`load` sweep just to swap the
+        bounds is wasteful — and it forces the user to click *Load Data*
+        again after every model toggle.
+
+        This method performs the cheap part of :meth:`load` (step 4 +
+        step 4b) against the already-loaded dataset and mutates the model
+        fields in place.  Because model/bounds resolution is pure SPARQL over
+        material individuals and bounds cards already present in the core
+        graph, it is safe to call synchronously on the GUI thread.
+
+        Parameters
+        ----------
+        dataset : CalibrationDataset
+            A dataset previously returned by :meth:`load`.  Mutated in place.
+        model : str
+            Constitutive-model family to rebind to (``"johnson_cook"`` /
+            ``"zerilli_armstrong"``).  A selector-driven family resolves its
+            FCC/BCC variant from the material's ``dyn:hasCrystalStructure``.
+        edot_ref : float, optional
+            Fallback reference strain rate used only when the newly resolved
+            bounds card carries no ``dyn:hasReferenceStrainRate`` (default
+            ``1.0``, matching :meth:`load`).
+
+        Returns
+        -------
+        CalibrationDataset
+            The same ``dataset`` instance, with ``model``, ``jc_bounds`` and
+            ``edot_ref`` updated to the new family.
+
+        Raises
+        ------
+        ValueError
+            If the family is unknown or a selector-driven family cannot
+            resolve its variant (material lacks ``dyn:hasCrystalStructure``)
+            or no bounds card can be found — same contract as :meth:`load`.
+        """
+        material_full = self._resolve_uri(dataset.material_uri)
+        resolved_model = self._resolve_model(model, material_full)
+        bounds = self._resolve_bounds(material_full, resolved_model)
+
+        card_edot_ref = self._extract_reference_strain_rate(bounds.source_uri)
+        if card_edot_ref is not None:
+            edot_ref = card_edot_ref
+            logger.info(
+                "Rebind to %s: reference strain rate edot_ref = %.6g /s "
+                "(declared on bounds card %s)",
+                resolved_model.key, edot_ref, bounds.source_uri,
+            )
+        else:
+            logger.info(
+                "Rebind to %s: reference strain rate edot_ref = %.6g /s "
+                "(bounds card %s has no dyn:hasReferenceStrainRate; "
+                "using fallback)",
+                resolved_model.key, edot_ref, bounds.source_uri,
+            )
+
+        dataset.model = resolved_model
+        dataset.jc_bounds = bounds
+        dataset.edot_ref = edot_ref
+        return dataset
+
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------

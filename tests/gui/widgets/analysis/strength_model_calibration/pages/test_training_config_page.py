@@ -834,13 +834,46 @@ class TestOnModelChanged:
         page._on_model_changed(1)
         assert fresh_state.model_family == "zerilli_armstrong"
 
-    def test_invalidates_mismatched_dataset(self, page, fresh_state, monkeypatch):
+    def test_rebinds_mismatched_dataset_in_place(self, page, fresh_state, monkeypatch):
         from types import SimpleNamespace
         _seed_method_combo(page)
-        # Dataset previously loaded as johnson_cook — switching to ZA must
-        # invalidate it so the bounds get re-resolved on the data page.
+        # Dataset previously loaded as johnson_cook — switching to ZA
+        # rebinds the model/bounds in place (no Page-2 re-load).  Stub the
+        # loader so the rebind succeeds and stamps the new model.
+        ds = SimpleNamespace(model=SimpleNamespace(family="johnson_cook"))
+        fresh_state.dataset = ds
+
+        def fake_rebind(dataset, family, *a, **k):
+            dataset.model = SimpleNamespace(
+                family=family, display_name="Zerilli-Armstrong (FCC)")
+            return dataset
+
+        monkeypatch.setattr(
+            "dynamat.ontology.query.CalibrationExperimentLoader.rebind_model",
+            lambda self, dataset, family, *a, **k: fake_rebind(dataset, family),
+        )
+        monkeypatch.setattr(page, "set_status", lambda *a, **k: None)
+        page._model_combo.setCurrentIndex(1)  # Zerilli-Armstrong
+        page._on_model_changed(1)
+        assert fresh_state.dataset is ds
+        assert fresh_state.dataset.model.family == "zerilli_armstrong"
+
+    def test_invalidates_when_rebind_fails(self, page, fresh_state, monkeypatch):
+        from types import SimpleNamespace
+        _seed_method_combo(page)
+        # If the new family's bounds can't be resolved for this material
+        # (e.g. missing dyn:hasCrystalStructure), fall back to invalidation
+        # so the user re-loads on Page 2 and sees the loader's own error.
         fresh_state.dataset = SimpleNamespace(
             model=SimpleNamespace(family="johnson_cook"))
+
+        def boom(self, dataset, family, *a, **k):
+            raise ValueError("no crystal structure")
+
+        monkeypatch.setattr(
+            "dynamat.ontology.query.CalibrationExperimentLoader.rebind_model",
+            boom,
+        )
         monkeypatch.setattr(page, "set_status", lambda *a, **k: None)
         page._model_combo.setCurrentIndex(1)  # Zerilli-Armstrong
         page._on_model_changed(1)

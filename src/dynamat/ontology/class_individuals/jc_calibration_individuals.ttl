@@ -314,18 +314,18 @@ dyn:OutputActivation_ReLU rdf:type owl:NamedIndividual, dyn:OutputActivation ;
 #    Optimizer Individuals (2) — gradient-based optimizer choices
 #################################################################
 #
-# Used today for the JC parameter layer (see training.py:310).  NN
-# weights are hardcoded to Adam — adding an NN-side dropdown later
+# Used today for the constitutive parameter layer (see training.py:310).
+# NN weights are hardcoded to Adam — adding an NN-side dropdown later
 # would reuse this class.
 
 dyn:Optimizer_SGD rdf:type owl:NamedIndividual, dyn:Optimizer ;
     rdfs:label "SGD"@en ;
-    rdfs:comment "Stochastic Gradient Descent (no momentum by default).  Recommended for JC parameter optimization — noisy collocation gradients would explode Adam's moment buffers; SGD's plain step is the safe production default."@en ;
+    rdfs:comment "Stochastic Gradient Descent (no momentum by default).  Recommended for constitutive parameter optimization — noisy collocation gradients would explode Adam's moment buffers; SGD's plain step is the safe production default."@en ;
     dyn:hasTorchName "sgd" .
 
 dyn:Optimizer_Adam rdf:type owl:NamedIndividual, dyn:Optimizer ;
     rdfs:label "Adam"@en ;
-    rdfs:comment "Adaptive moment estimation.  Use only when investigating JC optimizer behaviour; production runs should stay on SGD per the calibration audit notes."@en ;
+    rdfs:comment "Adaptive moment estimation.  Use only when investigating constitutive optimizer behaviour; production runs should stay on SGD per the calibration audit notes."@en ;
     dyn:hasTorchName "adam" .
 
 #################################################################

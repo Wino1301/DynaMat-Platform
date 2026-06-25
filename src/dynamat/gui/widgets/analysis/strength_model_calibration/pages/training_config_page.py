@@ -203,23 +203,46 @@ class TrainingConfigPage(BaseWizardPage):
     def _on_model_changed(self, index: int) -> None:
         """Persist the constitutive-model family selection to state.
 
-        Orthogonal to the method.  The family string flows into Page 2's
-        ``loader.load(model=...)``, which resolves model-specific bounds and
-        stores the resolved model on ``dataset.model``.  If the family changes
-        after the dataset was loaded, the loaded bounds no longer match — so
-        invalidate the dataset, forcing a re-load on Page 2 before training.
+        Orthogonal to the method.  The family string selects which
+        constitutive model the activity calibrates.  Only the resolved
+        :class:`ConstitutiveModel`, its parameter-bounds corridor, and the
+        bounds card's reference strain rate depend on the family — none of
+        the loaded test data does — so when the dataset is already loaded we
+        **rebind it in place** (cheap SPARQL over the bounds cards) rather
+        than nulling it and forcing the user back to Page 2 to re-load every
+        CSV.  Rebind failures (e.g. the material lacks a crystal structure
+        the new family needs) fall back to invalidation with the reason
+        surfaced.
         """
         new_family = self._model_combo.currentData()
         self.state.model_family = new_family
         ds = self.state.dataset
         loaded_family = getattr(getattr(ds, "model", None), "family", None)
-        if ds is not None and loaded_family != new_family:
+        if ds is None or loaded_family == new_family:
+            return
+
+        from dynamat.ontology.query import CalibrationExperimentLoader
+        try:
+            loader = CalibrationExperimentLoader(self.ontology_manager)
+            loader.rebind_model(ds, new_family)
+        except Exception as e:
+            # Could not resolve the new family's bounds for this material
+            # (e.g. missing dyn:hasCrystalStructure) — invalidate so the
+            # user re-loads on Page 2 and sees the loader's own error there.
+            logger.warning("Model rebind to %s failed: %s", new_family, e)
             self.state.dataset = None
             self.set_status(
-                "Model changed — re-load the dataset on the data page so the "
-                "parameter bounds match the new model.",
+                f"Model changed to {new_family}, but its parameter bounds "
+                f"could not be resolved for this material — re-load on the "
+                f"data page. ({e})",
                 is_error=True,
             )
+            return
+
+        self.set_status(
+            f"Model changed — bounds rebound to "
+            f"{ds.model.display_name}. No re-load needed.",
+        )
 
     def _on_ensemble_toggled(self, checked: bool) -> None:
         self._seed_spinner.setEnabled(checked)

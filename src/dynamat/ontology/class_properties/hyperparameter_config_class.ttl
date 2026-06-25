@@ -52,7 +52,7 @@ dyn:OutputActivation rdf:type owl:Class ;
 
 dyn:Optimizer rdf:type owl:Class ;
     rdfs:label "Optimizer"@en ;
-    rdfs:comment "Gradient-based optimizer choice.  Individuals: dyn:Optimizer_SGD / Optimizer_Adam.  Used today for the JC parameter layer; the NN side is hardcoded to Adam in the trainer."@en .
+    rdfs:comment "Gradient-based optimizer choice.  Individuals: dyn:Optimizer_SGD / Optimizer_Adam.  Used today for the constitutive parameter layer; the NN side is hardcoded to Adam in the trainer."@en .
 
 dyn:OptimizerMethod rdf:type owl:Class ;
     rdfs:label "Optimizer Method"@en ;
@@ -200,68 +200,68 @@ dyn:hasLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:comment "Final learning rate for cosine annealing (Phase 3)."@en .
 
 #################################################################
-#    PINNHyperparameterConfig — JC Optimizer (groupOrder 4)
+#    PINNHyperparameterConfig — Constitutive Optimizer (groupOrder 4)
 #################################################################
 
 dyn:hasJCOptimizer rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range dyn:Optimizer ;
     gui:hasFieldName "jc_optimizer" ;
-    rdfs:label "JC Optimizer"@en ;
-    gui:hasDisplayName "JC Optimizer" ;
-    gui:hasFormGroup "JCOptimizer" ;
+    rdfs:label "Constitutive Optimizer"@en ;
+    gui:hasDisplayName "Constitutive Optimizer" ;
+    gui:hasFormGroup "ConstitutiveOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 1 ;
     gui:hasDefaultValue "dyn:Optimizer_SGD" ;
-    rdfs:comment "Optimizer for JC parameter layer.  Dropdown sourced from dyn:Optimizer individuals (SGD recommended — avoids oscillation; Adam available for investigation)."@en .
+    rdfs:comment "Optimizer for the constitutive parameter layer.  Dropdown sourced from dyn:Optimizer individuals (SGD recommended — avoids oscillation; Adam available for investigation)."@en .
 
 dyn:hasJCLearningRate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
     gui:hasFieldName "jc_lr" ;
-    rdfs:label "JC Learning Rate"@en ;
-    gui:hasDisplayName "JC Learning Rate" ;
-    gui:hasFormGroup "JCOptimizer" ;
+    rdfs:label "Constitutive Learning Rate"@en ;
+    gui:hasDisplayName "Constitutive Learning Rate" ;
+    gui:hasFormGroup "ConstitutiveOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 2 ;
     gui:hasDefaultValue 0.1 ;
-    rdfs:comment "Initial learning rate for JC parameter optimizer (independent of NN lr)."@en .
+    rdfs:comment "Initial learning rate for the constitutive parameter optimizer (independent of NN lr)."@en .
 
 dyn:hasJCLearningRateFinal rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
     gui:hasFieldName "jc_lr_final" ;
-    rdfs:label "JC Learning Rate Final"@en ;
-    gui:hasDisplayName "JC LR Final" ;
-    gui:hasFormGroup "JCOptimizer" ;
+    rdfs:label "Constitutive Learning Rate Final"@en ;
+    gui:hasDisplayName "Constitutive LR Final" ;
+    gui:hasFormGroup "ConstitutiveOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 3 ;
     gui:hasDefaultValue 0.0001 ;
-    rdfs:comment "Final JC learning rate for cosine annealing in Phase 3."@en .
+    rdfs:comment "Final constitutive-parameter learning rate for cosine annealing in Phase 3."@en .
 
 dyn:hasJCMomentum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
     gui:hasFieldName "jc_momentum" ;
-    rdfs:label "JC Momentum"@en ;
-    gui:hasDisplayName "JC Momentum" ;
-    gui:hasFormGroup "JCOptimizer" ;
+    rdfs:label "Constitutive Momentum"@en ;
+    gui:hasDisplayName "Constitutive Momentum" ;
+    gui:hasFormGroup "ConstitutiveOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 4 ;
     gui:hasDefaultValue 0.0 ;
-    rdfs:comment "SGD momentum for JC parameter optimizer. 0.0 recommended to avoid oscillation from collocation noise."@en .
+    rdfs:comment "SGD momentum for the constitutive parameter optimizer. 0.0 recommended to avoid oscillation from collocation noise."@en .
 
 dyn:hasJCGradientClip rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
     gui:hasFieldName "jc_grad_clip" ;
-    rdfs:label "JC Gradient Clip"@en ;
-    gui:hasDisplayName "JC Gradient Clip" ;
-    gui:hasFormGroup "JCOptimizer" ;
+    rdfs:label "Constitutive Gradient Clip"@en ;
+    gui:hasDisplayName "Constitutive Gradient Clip" ;
+    gui:hasFormGroup "ConstitutiveOptimizer" ;
     gui:hasGroupOrder 4 ;
     gui:hasDisplayOrder 5 ;
     gui:hasDefaultValue 10.0 ;
-    rdfs:comment "Maximum gradient norm for JC delta parameters."@en .
+    rdfs:comment "Maximum gradient norm for the constitutive delta parameters."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Loss Weights (groupOrder 5)
@@ -289,19 +289,19 @@ dyn:hasLambdaPhysics rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 2 ;
     gui:hasDefaultValue 0.3 ;
-    rdfs:comment "Weight for on-trajectory physics coupling loss (NN to JC agreement)."@en .
+    rdfs:comment "Weight for on-trajectory physics coupling loss (NN to constitutive-model agreement)."@en .
 
 dyn:hasLambdaJCDirect rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
     gui:hasFieldName "lambda_jc_direct" ;
-    rdfs:label "Lambda JC Direct"@en ;
-    gui:hasDisplayName "Lambda JC Direct" ;
+    rdfs:label "Lambda Constitutive Direct"@en ;
+    gui:hasDisplayName "Lambda Constitutive Direct" ;
     gui:hasFormGroup "LossWeights" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 3 ;
     gui:hasDefaultValue 1.0 ;
-    rdfs:comment "Weight for direct JC-to-data loss (gives JC parameters direct gradient signal)."@en .
+    rdfs:comment "Weight for the direct constitutive-model-to-data loss (gives the constitutive parameters direct gradient signal)."@en .
 
 dyn:hasLambdaPhysicsOff rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
@@ -313,7 +313,7 @@ dyn:hasLambdaPhysicsOff rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 4 ;
     gui:hasDefaultValue 0.1 ;
-    rdfs:comment "Weight for off-trajectory NN-to-JC regularization. Ramps linearly with lambda_phys and lambda_jc_direct during Phase 2, held at full weight in Phase 3. Regularizes the NN toward JC's smooth form in (ε, ε̇, T*) regions unreached by real test trajectories."@en .
+    rdfs:comment "Weight for off-trajectory NN-to-constitutive-model regularization. Ramps linearly with the on-trajectory physics and direct-loss weights during Phase 2, held at full weight in Phase 3. Regularizes the NN toward the constitutive model's smooth form in (ε, ε̇, T*) regions unreached by real test trajectories."@en .
 
 dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
@@ -325,7 +325,7 @@ dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 5 ;
     gui:hasDefaultValue 1.0 ;
-    rdfs:comment "Weight for soft-wall penalty on JC params near sigmoid bounds (Phase 2+)."@en .
+    rdfs:comment "Weight for soft-wall penalty on the constitutive params near sigmoid bounds (Phase 2+)."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Collocation (groupOrder 6)
@@ -483,13 +483,13 @@ dyn:hasRandomJCInit rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:boolean ;
     gui:hasFieldName "random_jc_init" ;
-    rdfs:label "Random JC Init"@en ;
-    gui:hasDisplayName "Random JC Init" ;
+    rdfs:label "Random Constitutive Init"@en ;
+    gui:hasDisplayName "Random Constitutive Init" ;
     gui:hasFormGroup "Convergence" ;
     gui:hasGroupOrder 7 ;
     gui:hasDisplayOrder 7 ;
     gui:hasDefaultValue "false"^^xsd:boolean ;
-    rdfs:comment "If true, JC parameters initialise at a random point uniformly sampled within bounds (sigmoid(δ) ~ U(0, 1)).  Combined with the per-seed RNG, this gives genuinely independent initial conditions across an ensemble.  Default false → midpoint init.  Mutually exclusive with warm-start (handled at the trainer API; not serialized here)."@en .
+    rdfs:comment "If true, the constitutive parameters initialise at a random point uniformly sampled within bounds (sigmoid(δ) ~ U(0, 1)).  Combined with the per-seed RNG, this gives genuinely independent initial conditions across an ensemble.  Default false → midpoint init.  Mutually exclusive with warm-start (handled at the trainer API; not serialized here)."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Reproducibility (groupOrder 8)
@@ -525,7 +525,7 @@ dyn:hasOptimizerMethod rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
     gui:hasDefaultValue "dyn:OptimizerMethod_TRF" ;
-    rdfs:comment "scipy.optimize.least_squares method.  Dropdown sourced from dyn:OptimizerMethod individuals: TRF (trust region reflective, default + recommended) or Dogbox (rectangular trust region).  Both support box-bound constraints; 'lm' (Levenberg-Marquardt) is unconstrained-only — scipy raises 'Method ''lm'' doesn''t support bounds' when bounds are passed — and is deliberately omitted because the JC parameter bounds are physically meaningful (loader-resolved from the dataset's JCBoundsIndividual).  Each individual carries dyn:hasTorchName with the scipy method token for backend dispatch, so the activity TTL records the optimiser as a queryable URI that round-trips into the form on fork / load."@en .
+    rdfs:comment "scipy.optimize.least_squares method.  Dropdown sourced from dyn:OptimizerMethod individuals: TRF (trust region reflective, default + recommended) or Dogbox (rectangular trust region).  Both support box-bound constraints; 'lm' (Levenberg-Marquardt) is unconstrained-only — scipy raises 'Method ''lm'' doesn''t support bounds' when bounds are passed — and is deliberately omitted because the constitutive parameter bounds are physically meaningful (loader-resolved from the dataset's bounds individual).  Each individual carries dyn:hasTorchName with the scipy method token for backend dispatch, so the activity TTL records the optimizer as a queryable URI that round-trips into the form on fork / load."@en .
 
 dyn:hasFTol rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SimplifiedFitHyperparameterConfig ;

@@ -626,13 +626,13 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:name "Output Activation" ;
     ] ;
 
-    # JC Optimizer
+    # Constitutive Optimizer
     sh:property [
         sh:path dyn:hasJCOptimizer ;
         sh:class dyn:Optimizer ;
         sh:nodeKind sh:IRI ;
         sh:maxCount 1 ;
-        sh:name "JC Optimizer" ;
+        sh:name "Constitutive Optimizer" ;
     ] ;
 
     sh:property [
@@ -640,7 +640,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minExclusive 0 ;
-        sh:name "JC Learning Rate" ;
+        sh:name "Constitutive Learning Rate" ;
     ] ;
 
     sh:property [
@@ -648,7 +648,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minExclusive 0 ;
-        sh:name "JC LR Final" ;
+        sh:name "Constitutive LR Final" ;
     ] ;
 
     sh:property [
@@ -657,7 +657,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:minInclusive 0 ;
         sh:maxInclusive 1 ;
-        sh:name "JC Momentum" ;
+        sh:name "Constitutive Momentum" ;
     ] ;
 
     # Loss Weights
@@ -666,7 +666,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minInclusive 0 ;
-        sh:name "Lambda JC Direct" ;
+        sh:name "Lambda Constitutive Direct" ;
     ] ;
 
     sh:property [
@@ -700,7 +700,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:datatype xsd:double ;
         sh:maxCount 1 ;
         sh:minExclusive 0 ;
-        sh:name "JC Gradient Clip" ;
+        sh:name "Constitutive Gradient Clip" ;
     ] ;
 
     # Collocation
@@ -796,7 +796,7 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:path dyn:hasRandomJCInit ;
         sh:datatype xsd:boolean ;
         sh:maxCount 1 ;
-        sh:name "Random JC Init" ;
+        sh:name "Random Constitutive Init" ;
     ] ;
 
     # Logging
