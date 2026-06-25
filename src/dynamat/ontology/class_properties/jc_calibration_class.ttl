@@ -94,7 +94,7 @@ dyn:hasMethod rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Method" ;
     gui:hasGroupOrder 1 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Calibration method used for this run. Points to a CalibrationMethod individual (e.g., dyn:JCPINN, dyn:SimplifiedFit)."@en .
+    rdfs:comment "Calibration method used for this run. Points to a CalibrationMethod individual (e.g., dyn:PINN, dyn:SimplifiedFit)."@en .
 
 dyn:hasConstitutiveModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationActivity ;

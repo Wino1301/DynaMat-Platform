@@ -89,7 +89,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_w
 
 
 DYN_NS = "https://dynamat.utep.edu/ontology#"
-TEST_RUN_NAME = "JCPINN_TestMat_001"
+TEST_RUN_NAME = "PINN_TestMat_001"
 
 
 # ============================================================================
@@ -108,7 +108,7 @@ def state(tmp_path) -> CalibrationState:
     s = CalibrationState()
     s.material_uri = f"{DYN_NS}TestMat_CalibIntegTest"
     s.material_name = "TestMat"
-    s.method_uri = f"{DYN_NS}JCPINN"
+    s.method_uri = f"{DYN_NS}PINN"
     s.training_result = SimpleNamespace(
         jc_params={
             "A": 200.0,
@@ -398,7 +398,7 @@ class TestErrorPaths:
         s = CalibrationState()
         s.material_uri = f"{DYN_NS}TestMat"
         s.material_name = "TestMat"
-        s.method_uri = f"{DYN_NS}JCPINN"
+        s.method_uri = f"{DYN_NS}PINN"
         # state.training_result intentionally None.
         s.output_dir = tmp_path / "staging"
         s.output_dir.mkdir(parents=True, exist_ok=True)
@@ -414,7 +414,7 @@ class TestErrorPaths:
         s = CalibrationState()
         s.material_uri = f"{DYN_NS}TestMat"
         s.material_name = "TestMat"
-        s.method_uri = f"{DYN_NS}JCPINN"
+        s.method_uri = f"{DYN_NS}PINN"
         s.training_result = SimpleNamespace(
             jc_params={"A": 1, "B": 1, "n": 0.1, "C": 0.01, "m": 0.1},
             seed=42,

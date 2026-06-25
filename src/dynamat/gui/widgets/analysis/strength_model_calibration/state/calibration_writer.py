@@ -14,7 +14,7 @@ TTL.
 
 Destinations are resolved by :func:`resolve_calibration_destination`,
 which lays runs out under :attr:`Config.CALIBRATION_DIR` as
-``<material_slug>/{JCPINN|JCFIT}_<YYYY-MM-DD>_<NNN>/``.  The wizard
+``<material_slug>/{PINN|FIT}_<YYYY-MM-DD>_<NNN>/``.  The wizard
 trains into a tempdir (``state.output_dir``) and promotes that tree to
 the resolver-computed path on save — single-seed and ensemble runs use
 the same destination shape.
@@ -44,7 +44,7 @@ Ontology Terms
 No URIs added at this level — every triple goes through
 :mod:`dynamat.models.calibration.io.ttl_writer`.  This module provides:
 
-- ``dyn:hasMethod dyn:JCPINN`` or ``dyn:hasMethod dyn:SimplifiedFit``
+- ``dyn:hasMethod dyn:PINN`` or ``dyn:hasMethod dyn:SimplifiedFit``
   on the activity (URI individual references, not literals).
 - ``qkdv:DimensionlessRatio`` / ``qkdv:StrainRate`` / ``unit:UNITLESS``
   / ``unit:PER-SEC`` — quantity-kind + unit URIs (prefixed forms)
@@ -119,21 +119,21 @@ def log_wall_time(label: str) -> "Iterator[None]":
         logger.debug("%s took %.3fs", label, dt)
 
 # Folder-name prefixes by training method.  Mirrors the established
-# module naming (``dynamat.models.calibration.pinn`` → JCPINN,
-# ``dynamat.models.calibration.fit`` → JCFIT).  Used in the canonical run-folder
+# module naming (``dynamat.models.calibration.pinn`` → PINN,
+# ``dynamat.models.calibration.fit`` → FIT).  Used in the canonical run-folder
 # name ``{prefix}_{YYYY-MM-DD}_{NNN}``.
 #
-# The ``"JCPINN"`` key matches the local name of the
-# ``dyn:JCPINN`` CalibrationMethod individual — same string is used as
+# The ``"PINN"`` key matches the local name of the
+# ``dyn:PINN`` CalibrationMethod individual — same string is used as
 # the method dispatch label everywhere, so the folder prefix equals
 # the URI fragment.
 _METHOD_FOLDER_PREFIX = {
-    "JCPINN": "JCPINN",
-    "SimplifiedFit": "JCFIT",
+    "PINN": "PINN",
+    "SimplifiedFit": "FIT",
 }
 
 # Modern run-folder naming: ``{METHOD}_{MATERIAL}_{NNN}`` for single-
-# seed (e.g. ``JCPINN_A356_001``) and
+# seed (e.g. ``PINN_A356_001``) and
 # ``{METHOD}_{MATERIAL}_Ensemble_{NNN}`` for the ensemble aggregate.
 # The material slug already contains only [A-Za-z0-9_-] characters
 # (see :func:`_material_slug`) so it cannot contain the literal
@@ -149,7 +149,7 @@ _RUN_NAME_RE = re.compile(
 # Ensemble aggregates live in a sibling ``ensemble/`` sub-directory.
 # Split is by run type, not by training method, so a future
 # ``SimplifiedFit`` ensemble would land under
-# ``<material>/ensemble/JCFIT_<material>_Ensemble_<NNN>/``.
+# ``<material>/ensemble/FIT_<material>_Ensemble_<NNN>/``.
 _SINGLE_SEED_SUBDIR = "single_seed"
 _ENSEMBLE_SUBDIR = "ensemble"
 
@@ -186,7 +186,7 @@ def resolve_calibration_destination(
     state : CalibrationState
         Wizard state.  ``material_name`` drives the material-slug
         component; ``method_uri`` selects the prefix
-        (``JCPINN`` / ``JCFIT``); ``is_ensemble()`` selects the
+        (``PINN`` / ``FIT``); ``is_ensemble()`` selects the
         sub-directory + naming pattern.
     base_dir : pathlib.Path or str or None, default None
         Override for the calibration root.  When ``None``, defaults to
@@ -250,7 +250,7 @@ def _material_slug(name: str | None) -> str:
 def _method_prefix(state: "CalibrationState") -> str:
     """Folder prefix from the state's calibration method."""
     label = _resolve_method_label(state)
-    return _METHOD_FOLDER_PREFIX.get(label, "JCPINN")
+    return _METHOD_FOLDER_PREFIX.get(label, "PINN")
 
 
 def _next_run_sequence(
@@ -268,7 +268,7 @@ def _next_run_sequence(
         The ``single_seed/`` or ``ensemble/`` sub-directory under the
         material root.  Each scope has an independent counter.
     prefix : str
-        Method prefix (``JCPINN`` / ``JCFIT``).
+        Method prefix (``PINN`` / ``FIT``).
     material_slug : str
         Material slug — used to disambiguate sibling materials that
         share a directory tree (only this material's prefix should
@@ -327,7 +327,7 @@ def prepare_calibration_artefacts(
     Single-seed runs land three files in ``state.output_dir``
     (``<run>_calibration_activity.ttl``, ``<run>_parameter_card.ttl``,
     ``<run>_training_card.json`` where ``<run>`` is the destination
-    folder name, e.g. ``JCPINN_A356_001``).  Ensemble runs no-op here
+    folder name, e.g. ``PINN_A356_001``).  Ensemble runs no-op here
     — the :class:`EnsembleRunner` already wrote per-seed TTL + JSON
     during training, so the temp area is the validate-ready artefact
     set.
@@ -346,10 +346,10 @@ def prepare_calibration_artefacts(
         :func:`finalize_calibration_export`.  The folder's basename is
         used as the per-file prefix and as the activity / card URI
         local name (e.g. destination
-        ``…/JCPINN_A356_001/`` → activity URI
-        ``dyn:JCPINN_A356_001_CalibActivity``, parameter card URI
-        ``dyn:JCPINN_A356_001_CalibCard``, files
-        ``JCPINN_A356_001_calibration_activity.ttl`` etc.).  When
+        ``…/PINN_A356_001/`` → activity URI
+        ``dyn:PINN_A356_001_CalibActivity``, parameter card URI
+        ``dyn:PINN_A356_001_CalibCard``, files
+        ``PINN_A356_001_calibration_activity.ttl`` etc.).  When
         ``None`` the function falls back to
         :func:`resolve_calibration_destination` — convenient for
         callers that don't preallocate, at the cost of a counter
@@ -593,7 +593,7 @@ def _write_single_seed_artefacts(
 def _resolve_method_label(state: "CalibrationState") -> str:
     """Map the state's `method_uri` to the string the writer dispatches on.
 
-    The writer's `_SCHEMA_SPECS` registry keys on ``"JCPINN"`` and
+    The writer's `_SCHEMA_SPECS` registry keys on ``"PINN"`` and
     ``"SimplifiedFit"`` exactly — match those strings here.  The
     dispatch label doubles as the URI fragment the writer feeds into
     ``DYN[method]`` when emitting ``dyn:hasMethod``, so the label
@@ -604,13 +604,13 @@ def _resolve_method_label(state: "CalibrationState") -> str:
     if state.method_uri == METHOD_SIMPLIFIED_FIT:
         return "SimplifiedFit"
     if state.method_uri == METHOD_PINN:
-        return "JCPINN"
+        return "PINN"
     # Fallback: trainer worker only supports JC-PINN today.
     logger.warning(
-        "state.method_uri=%r; defaulting to 'JCPINN' for the writer "
+        "state.method_uri=%r; defaulting to 'PINN' for the writer "
         "dispatch.", state.method_uri,
     )
-    return "JCPINN"
+    return "PINN"
 
 
 def _build_activity_data(
@@ -627,7 +627,7 @@ def _build_activity_data(
     """Assemble the activity_data dict ``CalibrationTTLWriter.write_activity`` expects.
 
     ``run_name`` is the destination folder's basename
-    (e.g. ``"JCPINN_A356_001"``) used to prefix the AnalysisFile
+    (e.g. ``"PINN_A356_001"``) used to prefix the AnalysisFile
     paths so they resolve correctly after the temp → destination
     copy.  When ``None`` the AnalysisFile paths use bare names —
     legacy path retained for callers that haven't migrated to the
@@ -1614,7 +1614,7 @@ def _rewrite_uris_in_ttl(
     :func:`dynamat.gui.parsers.rdf_core.rewrite_uri_fragments_in_ttl`
     for the graph-level work.  ``uri_map`` keys are fragment
     prefixes (e.g. ``"_seed_1_"``); each value is the replacement
-    prefix (``"JCPINN_A356_001_"``).  URIs outside the DynaMat
+    prefix (``"PINN_A356_001_"``).  URIs outside the DynaMat
     namespace pass through unchanged.
     """
     from dynamat.gui.parsers.rdf_core import rewrite_uri_fragments_in_ttl

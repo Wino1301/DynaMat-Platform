@@ -83,7 +83,7 @@ def _record(folder: Path, *, status="Completed", with_result=True) -> W.SimRunRe
         specimen_id="DYNML-A356-0001",
         specimen_uri="dyn:DYNML_A356_0001",
         mesh_model_uri="dyn:DYNML_A356_0001_Model_001",
-        jc_card_uri="dyn:JCPINN_A356_001_CalibCard",
+        jc_card_uri="dyn:PINN_A356_001_CalibCard",
         source_test_uri="dyn:DYNML_A356_0001_SHPBTest",
         status=status,
         ncpu=24, memory_gb=80.0, run_duration_s=412.5,

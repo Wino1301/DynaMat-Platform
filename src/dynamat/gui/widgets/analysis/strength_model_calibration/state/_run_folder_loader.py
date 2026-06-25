@@ -1153,7 +1153,7 @@ def resolve_run_artefact(run_dir: Path, basename: str) -> Path | None:
 
     The GUI finalize step prefix-renames every top-level file in a
     finalized run to ``<run_name>_<basename>`` (e.g.
-    ``JCPINN_A356_001_checkpoint_final.pt``); freshly trained runs
+    ``PINN_A356_001_checkpoint_final.pt``); freshly trained runs
     that have not yet been promoted to the user-facing destination
     still carry the bare ``<basename>`` form (e.g. the test fixtures,
     and a tempdir mid-training).  Both forms should resolve.

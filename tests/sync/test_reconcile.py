@@ -37,7 +37,7 @@ def _calibration_ttl(*sids: str) -> str:
     return (
         "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
         "@prefix prov: <http://www.w3.org/ns/prov#> .\n\n"
-        "dyn:JCPINN_A356_001_calibration_activity a dyn:JCCalibrationActivity ;\n"
+        "dyn:PINN_A356_001_calibration_activity a dyn:JCCalibrationActivity ;\n"
         f"    prov:used {used} .\n"
     )
 

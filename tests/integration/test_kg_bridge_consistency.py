@@ -5,14 +5,14 @@ across the bridge ↔ ontology seam, focused on the two failure modes
 that matter:
 
 1. **Canonical-term resolution**: a curated whitelist of platform
-   terms (``dyn:Specimen``, ``dyn:hasOriginalLength``, ``dyn:JCPINN``,
+   terms (``dyn:Specimen``, ``dyn:hasOriginalLength``, ``dyn:PINN``,
    etc.) MUST appear in ``ontology_graph.json``.  When one of these
    is renamed or removed, the test fails — catches ontology rename
    drift at the source.
 
 2. **Stale-rename stoplist**: no production code may reference URIs
    that were explicitly renamed (e.g. ``dyn:PINN`` after the
-   2026-05-20 rename to ``dyn:JCPINN``).  Catches incomplete renames
+   2026-05-20 rename to ``dyn:PINN``).  Catches incomplete renames
    that left stale docstring or code references behind.
 
 Plus the structural invariants from the 2026-05-20 ``tests/`` coverage
@@ -108,7 +108,7 @@ CANONICAL_TERMS = frozenset([
     DYN_NS + "hasSpecimenID",
     DYN_NS + "hasManufacturingMethod",
     # JC-PINN — verifies the 2026-05-20 rename landed in the ontology
-    DYN_NS + "JCPINN",
+    DYN_NS + "PINN",
     DYN_NS + "PINNHyperparameterConfig",
     DYN_NS + "SimplifiedFit",
     DYN_NS + "SimplifiedFitHyperparameterConfig",
@@ -119,7 +119,7 @@ CANONICAL_TERMS = frozenset([
 # annotated with the rename commit so future readers can trace the
 # decision.  Adding a new rename: add the OLD URI here.
 STALE_RENAME_STOPLIST = frozenset([
-    # ``dyn:PINN`` → ``dyn:JCPINN`` on 2026-05-20 commit `404101c`.
+    # ``dyn:PINN`` → ``dyn:PINN`` on 2026-05-20 commit `404101c`.
     # The bare ``PINN`` name is freed for future PINN variants
     # targeting other constitutive models.
     DYN_NS + "PINN",

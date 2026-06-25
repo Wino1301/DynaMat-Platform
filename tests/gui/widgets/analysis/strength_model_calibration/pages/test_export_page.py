@@ -195,10 +195,10 @@ class TestPopulateRunBlock:
     def test_method_label_strips_uri_to_local_name(self, page, fresh_state):
         _seed_run_labels(page)
         fresh_state.material_name = "SS316"
-        fresh_state.method_uri = "https://dynamat.utep.edu/ontology#JCPINN"
+        fresh_state.method_uri = "https://dynamat.utep.edu/ontology#PINN"
         page._populate_run_block()
         # Documented rsplit('#', 1)[-1] reduces the URI to the local name.
-        assert page._method_label.text() == "JCPINN"
+        assert page._method_label.text() == "PINN"
 
     def test_single_seed_mode_label(self, page, fresh_state):
         _seed_run_labels(page)
@@ -394,7 +394,7 @@ class TestPlannedArtefacts:
         # writer's resolver).
         monkeypatch.setattr(
             page, "_resolve_destination",
-            lambda: Path("JCPINN_A356_001"),
+            lambda: Path("PINN_A356_001"),
         )
         groups = page._planned_artefacts()
         names = [g[0] for g in groups]
@@ -409,7 +409,7 @@ class TestPlannedArtefacts:
             METHOD_SIMPLIFIED_FIT,
         )
         monkeypatch.setattr(
-            page, "_resolve_destination", lambda: Path("JCFIT_SS316_001"),
+            page, "_resolve_destination", lambda: Path("FIT_SS316_001"),
         )
         fresh_state.method_uri = METHOD_SIMPLIFIED_FIT
         names = [g[0] for g in page._planned_artefacts()]
@@ -421,7 +421,7 @@ class TestPlannedArtefacts:
     def test_ensemble_groups(self, page, fresh_state, monkeypatch):
         monkeypatch.setattr(
             page, "_resolve_destination",
-            lambda: Path("JCPINN_A356_Ensemble_001"),
+            lambda: Path("PINN_A356_Ensemble_001"),
         )
         # consensus_params marks is_ensemble() True.
         fresh_state.training_result = SimpleNamespace(
@@ -448,7 +448,7 @@ class TestPlannedArtefacts:
     ):
         monkeypatch.setattr(
             page, "_resolve_destination",
-            lambda: Path("JCPINN_A356_001"),
+            lambda: Path("PINN_A356_001"),
         )
         fresh_state.forward_predictions = {1000: "p1", 5000: "p2"}
         groups = dict(page._planned_artefacts())
@@ -463,7 +463,7 @@ class TestPlannedArtefacts:
     ):
         monkeypatch.setattr(
             page, "_resolve_destination",
-            lambda: Path("JCPINN_A356_001"),
+            lambda: Path("PINN_A356_001"),
         )
         # forward_predictions is None — documented "no cached predictions".
         groups = dict(page._planned_artefacts())
@@ -475,7 +475,7 @@ class TestPlannedArtefacts:
     ):
         monkeypatch.setattr(
             page, "_resolve_destination",
-            lambda: Path("JCPINN_A356_001"),
+            lambda: Path("PINN_A356_001"),
         )
         page._save_residuals_checkbox = QCheckBox()
         page._save_residuals_checkbox.setChecked(False)
@@ -650,7 +650,7 @@ class TestExportPushesToHub:
             def push_data_change(self, message, paths):
                 pushed.append((message, paths))
 
-        dest = tmp_path / "JCPINN_A356_001"
+        dest = tmp_path / "PINN_A356_001"
         monkeypatch.setattr(page, "get_main_window", lambda: _MW())
         monkeypatch.setattr(page, "_render_validation", lambda v: None)
         monkeypatch.setattr(page, "_populate_artefact_tree", lambda **k: None)

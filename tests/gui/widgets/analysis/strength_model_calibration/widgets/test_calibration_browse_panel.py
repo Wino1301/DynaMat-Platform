@@ -42,7 +42,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.widgets.calibration
 
 def _make_summary(name, **overrides):
     defaults = dict(
-        method="JCPINN", is_ensemble=False, n_seeds=1,
+        method="PINN", is_ensemble=False, n_seeds=1,
         A=200.0, B=300.0, n=0.3, C=0.01, m=1.0,
         mean_ccc=0.95, n_tests=5, is_active=False, timestamp="2026-05-22",
     )
@@ -254,7 +254,7 @@ class TestDetailPane:
         summary = CalibrationRunSummary(
             run_dir=tmp_path,
             run_name="nottl",
-            method="JCPINN",
+            method="PINN",
             is_ensemble=False,
             n_seeds=1,
         )
@@ -270,7 +270,7 @@ class TestDetailPane:
         summary = CalibrationRunSummary(
             run_dir=tmp_path,
             run_name="r",
-            method="JCPINN",
+            method="PINN",
             is_ensemble=False,
             n_seeds=1,
         )

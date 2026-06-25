@@ -727,7 +727,7 @@ class ExportPage(BaseWizardPage):
 
         # Run-name prefix derived from the resolved destination — the
         # writer prefixes every top-level file with the destination
-        # folder name (e.g. JCPINN_A356_001) so the planned-tree
+        # folder name (e.g. PINN_A356_001) so the planned-tree
         # display matches what will land on disk.
         try:
             run_name = self._resolve_destination().name
@@ -738,7 +738,7 @@ class ExportPage(BaseWizardPage):
         if self.state.is_ensemble():
             # Ensemble layout: top-level cards land in the ensemble
             # destination; each per-seed slot lands under
-            # ``single_seed/<JCPINN_<material>_<NNN>>/`` (allocated by
+            # ``single_seed/<PINN_<material>_<NNN>>/`` (allocated by
             # ``_finalize_ensemble_export`` at copy time).  Per-seed
             # slot names aren't known until finalize, so the planned
             # tree shows a count + the layout pattern instead of
@@ -892,7 +892,7 @@ class ExportPage(BaseWizardPage):
         per file with the file's contents in a read-only monospaced
         ``QPlainTextEdit``.  Tab labels are the path relative to the
         directory so per-seed ensemble cards stay distinguishable
-        (e.g. ``seed_42/JCPINN_A356_001_parameter_card.ttl``).  The
+        (e.g. ``seed_42/PINN_A356_001_parameter_card.ttl``).  The
         empty-state placeholder is hidden once at least one TTL is
         loaded.
 

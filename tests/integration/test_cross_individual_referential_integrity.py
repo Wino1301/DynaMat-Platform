@@ -35,7 +35,7 @@ Workflow steps:
   4. Enumerate ALL dyn: orphans (object references not in the
      defined-subjects set) and assert they're a subset of the
      documented baseline.  Runtime-instance URI patterns
-     (``DYNML_*``, ``ELASTIC_*``, ``JCPINN_*``) are excluded — those
+     (``DYNML_*``, ``ELASTIC_*``, ``PINN_*``) are excluded — those
      legitimately live in ``user_data/specimens/`` which the
      OntologyManager doesn't load by design.
   5. Same regression-guard for dyn: predicates (property URIs
@@ -102,7 +102,7 @@ CRITICAL_RELATIONSHIPS = (
 INSTANCE_URI_PATTERNS = (
     re.compile(r"^DYNML_"),       # Specimen / test instances
     re.compile(r"^ELASTIC_"),     # Elastic calibration tests
-    re.compile(r"^JCPINN_"),      # JC-PINN calibration runs
+    re.compile(r"^PINN_"),      # JC-PINN calibration runs
     re.compile(r"^Bounds_"),      # JC bounds instances
     re.compile(r"^JCBounds_"),
     re.compile(r"^Ensemble"),     # Ensemble calibration runs

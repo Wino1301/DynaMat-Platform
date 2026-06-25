@@ -80,7 +80,7 @@ CALIB_ACTIVITY_TTL = """\
 @prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 
-dyn:JCPINN_DEL_001_CalibActivity a owl:NamedIndividual ;
+dyn:PINN_DEL_001_CalibActivity a owl:NamedIndividual ;
     prov:used dyn:DYNML_DEL_0001_SHPBTest .
 """
 
@@ -89,9 +89,9 @@ ENSEMBLE_CARD_TTL = """\
 @prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 
-dyn:JCPINN_DEL_Ensemble_001_CalibCard a owl:NamedIndividual,
+dyn:PINN_DEL_Ensemble_001_CalibCard a owl:NamedIndividual,
         dyn:EnsembleParameterCard ;
-    prov:hadMember dyn:JCPINN_DEL_002_CalibCard .
+    prov:hadMember dyn:PINN_DEL_002_CalibCard .
 """
 
 MODEL_BUNDLE_TTL = """\
@@ -297,9 +297,9 @@ def test_step_5_tail_delete_frees_id_gap_preserved(roots, ontology_manager):
 # ============================================================================
 
 def test_step_6_calibration_using_test_blocks(roots, ontology_manager):
-    run_dir = roots["CALIBRATION_DIR"] / "DEL" / "single_seed" / "JCPINN_DEL_001"
+    run_dir = roots["CALIBRATION_DIR"] / "DEL" / "single_seed" / "PINN_DEL_001"
     run_dir.mkdir(parents=True)
-    (run_dir / "JCPINN_DEL_001_calibration_activity.ttl").write_text(
+    (run_dir / "PINN_DEL_001_calibration_activity.ttl").write_text(
         CALIB_ACTIVITY_TTL, encoding="utf-8",
     )
 
@@ -307,7 +307,7 @@ def test_step_6_calibration_using_test_blocks(roots, ontology_manager):
         ontology_manager, {f"{DYN}DYNML_DEL_0001_SHPBTest"},
     )
     assert len(blockers) == 1
-    assert blockers[0].referrer_uri == f"{DYN}JCPINN_DEL_001_CalibActivity"
+    assert blockers[0].referrer_uri == f"{DYN}PINN_DEL_001_CalibActivity"
     assert blockers[0].predicate == "prov:used"
 
     # An unrelated test is not blocked.
@@ -315,19 +315,19 @@ def test_step_6_calibration_using_test_blocks(roots, ontology_manager):
 
 
 def test_step_6_ensemble_member_blocks(roots, ontology_manager):
-    ens_dir = roots["CALIBRATION_DIR"] / "DEL" / "ensemble" / "JCPINN_DEL_Ensemble_001"
+    ens_dir = roots["CALIBRATION_DIR"] / "DEL" / "ensemble" / "PINN_DEL_Ensemble_001"
     ens_dir.mkdir(parents=True)
-    (ens_dir / "JCPINN_DEL_Ensemble_001_parameter_card.ttl").write_text(
+    (ens_dir / "PINN_DEL_Ensemble_001_parameter_card.ttl").write_text(
         ENSEMBLE_CARD_TTL, encoding="utf-8",
     )
 
-    blockers = ensembles_referencing(ontology_manager, f"{DYN}JCPINN_DEL_002_CalibCard")
+    blockers = ensembles_referencing(ontology_manager, f"{DYN}PINN_DEL_002_CalibCard")
     assert len(blockers) == 1
-    assert blockers[0].referrer_uri == f"{DYN}JCPINN_DEL_Ensemble_001_CalibCard"
+    assert blockers[0].referrer_uri == f"{DYN}PINN_DEL_Ensemble_001_CalibCard"
     assert blockers[0].predicate == "prov:hadMember"
 
     # A non-member card is free to delete.
-    assert ensembles_referencing(ontology_manager, f"{DYN}JCPINN_DEL_999_CalibCard") == []
+    assert ensembles_referencing(ontology_manager, f"{DYN}PINN_DEL_999_CalibCard") == []
 
 
 # ============================================================================

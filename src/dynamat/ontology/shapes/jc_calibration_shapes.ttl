@@ -221,7 +221,7 @@ dyn:JCCalibrationActivityShape a sh:NodeShape ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Method" ;
-        sh:description "Calibration method individual (e.g., dyn:JCPINN, dyn:SimplifiedFit)" ;
+        sh:description "Calibration method individual (e.g., dyn:PINN, dyn:SimplifiedFit)" ;
     ] ;
 
     sh:property [

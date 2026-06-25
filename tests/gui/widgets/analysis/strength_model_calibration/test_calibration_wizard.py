@@ -485,7 +485,7 @@ class TestSimplifiedFitNavigation:
         w.state.method_uri = METHOD_SIMPLIFIED_FIT
         return w
 
-    def test_training_routes_to_jcfit_summary(self, real_wizard):
+    def test_training_routes_to_fit_summary(self, real_wizard):
         assert real_wizard.training_page.nextId() == PAGE_FIT_SUMMARY
 
     def test_summary_routes_to_assessment(self, real_wizard):
@@ -497,7 +497,7 @@ class TestSimplifiedFitNavigation:
     def test_export_is_terminal(self, real_wizard):
         assert real_wizard.export_page.nextId() == -1
 
-    def test_pinn_training_skips_jcfit(self, qtbot, ontology_manager, qudt_manager):
+    def test_pinn_training_skips_fit(self, qtbot, ontology_manager, qudt_manager):
         from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
             METHOD_PINN,
         )

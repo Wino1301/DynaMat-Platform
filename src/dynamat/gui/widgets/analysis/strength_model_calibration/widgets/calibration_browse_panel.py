@@ -114,9 +114,9 @@ class CalibrationRunSummary:
     run_name : str
         Display name shown in column 1.  Typically the run-id slug
         used in the new artefact-restructure scheme
-        (``JCPINN_<material>_<NNN>``).
+        (``PINN_<material>_<NNN>``).
     method : str
-        Calibration method tag (``"JCPINN"``, ``"Hopkinson_fit"`` ...).
+        Calibration method tag (``"PINN"``, ``"Hopkinson_fit"`` ...).
     is_ensemble : bool
         Drives the Type column (``"Single"`` vs ``"Ensemble"``).
     n_seeds : int
@@ -681,7 +681,7 @@ class CalibrationBrowsePanel(QWidget):
     def _populate_detail(self, summary: CalibrationRunSummary) -> None:
         """Load TTL + epoch-log thumbnail for ``summary``."""
         # Writer emits ``<run_name>_parameter_card.ttl`` (e.g.
-        # ``JCPINN_A356_005_parameter_card.ttl``); match by glob so
+        # ``PINN_A356_005_parameter_card.ttl``); match by glob so
         # the launcher stays agnostic to the run-name slug rule.
         run_dir = Path(summary.run_dir)
         ttl_matches = sorted(run_dir.glob("*_parameter_card.ttl"))

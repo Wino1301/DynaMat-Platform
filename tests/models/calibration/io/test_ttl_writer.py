@@ -86,7 +86,7 @@ class TestSchemaSpecs:
     """_SCHEMA_SPECS registry: method label → schema spec."""
 
     def test_pinn_spec_present(self):
-        assert "JCPINN" in _SCHEMA_SPECS
+        assert "PINN" in _SCHEMA_SPECS
 
     def test_simplified_fit_spec_present(self):
         assert "SimplifiedFit" in _SCHEMA_SPECS
@@ -94,7 +94,7 @@ class TestSchemaSpecs:
     def test_pinn_spec_has_has_seed_addendum(self):
         # PINN reuses hasSeed across two classes; can't carry a single
         # rdfs:domain so the spec lists it as a domain-free addendum.
-        spec = _SCHEMA_SPECS["JCPINN"]
+        spec = _SCHEMA_SPECS["PINN"]
         assert "hasSeed" in spec.domain_free_fields
 
 
@@ -487,11 +487,11 @@ class TestWriteAnalysisFiles:
 class TestSchemaCache:
 
     def test_pinn_schema_loads_non_empty(self, writer):
-        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["JCPINN"])
+        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
         assert len(rows) > 0
 
     def test_each_row_is_three_tuple(self, writer):
-        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["JCPINN"])
+        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
         for row in rows:
             assert len(row) == 3
             local, field, rng = row
@@ -500,19 +500,19 @@ class TestSchemaCache:
             assert isinstance(rng, URIRef)
 
     def test_rows_are_sorted_by_local_name(self, writer):
-        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["JCPINN"])
+        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
         locals_ = [r[0] for r in rows]
         assert locals_ == sorted(locals_)
 
     def test_pinn_schema_includes_has_seed_addendum(self, writer):
         # spec.domain_free_fields = ("hasSeed",)
-        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["JCPINN"])
+        rows = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
         local_names = [r[0] for r in rows]
         assert "hasSeed" in local_names
 
     def test_cache_reused_on_second_call(self, writer):
-        first = writer._load_hyperparameter_schema(_SCHEMA_SPECS["JCPINN"])
-        second = writer._load_hyperparameter_schema(_SCHEMA_SPECS["JCPINN"])
+        first = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
+        second = writer._load_hyperparameter_schema(_SCHEMA_SPECS["PINN"])
         # Same list object — cache returned the cached reference.
         assert first is second
 
@@ -830,7 +830,7 @@ class TestWriteActivity:
         out = tmp_path / "activity.ttl"
         data = {
             "activity_id": "TestActivity_1",
-            "method": "JCPINN",
+            "method": "PINN",
             "seed": 42,
             "timestamp": "2026-05-19T00:00:00",
         }
@@ -840,7 +840,7 @@ class TestWriteActivity:
 
     def test_activity_is_typed(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
-        data = {"activity_id": "TestActivity_2", "method": "JCPINN"}
+        data = {"activity_id": "TestActivity_2", "method": "PINN"}
         writer.write_activity(data, out)
 
         g = Graph()
@@ -853,7 +853,7 @@ class TestWriteActivity:
         # Documented: dyn:hasMethod takes a CalibrationMethod individual URI
         # (sh:class constraint), not a string literal.
         out = tmp_path / "activity.ttl"
-        data = {"activity_id": "TestActivity_3", "method": "JCPINN"}
+        data = {"activity_id": "TestActivity_3", "method": "PINN"}
         writer.write_activity(data, out)
 
         g = Graph()
@@ -862,7 +862,7 @@ class TestWriteActivity:
         act = DYN["TestActivity_3"]
         method = list(g.objects(act, DYN.hasMethod))[0]
         assert isinstance(method, URIRef)
-        assert str(method) == str(DYN.JCPINN)
+        assert str(method) == str(DYN.PINN)
 
     def test_seed_NOT_emitted_on_activity(self, writer, tmp_path):
         """dyn:hasSeed lives on card + hyperparameter config, never on activity.
@@ -874,7 +874,7 @@ class TestWriteActivity:
         (the trainer reads it back from there).
         """
         out = tmp_path / "activity.ttl"
-        data = {"activity_id": "TestActivity_4", "method": "JCPINN", "seed": 17}
+        data = {"activity_id": "TestActivity_4", "method": "PINN", "seed": 17}
         writer.write_activity(data, out)
 
         g = Graph()
@@ -887,7 +887,7 @@ class TestWriteActivity:
         out = tmp_path / "activity.ttl"
         data = {
             "activity_id": "TestActivity_5",
-            "method": "JCPINN",
+            "method": "PINN",
             "test_uris": ["dyn:Test_001", "dyn:Test_002"],
         }
         writer.write_activity(data, out)
@@ -904,7 +904,7 @@ class TestWriteActivity:
         # SHACL requires prov:startedAtTime; the writer auto-supplies
         # datetime.now().isoformat() when the caller omits it.
         out = tmp_path / "activity.ttl"
-        data = {"activity_id": "TestActivity_6", "method": "JCPINN"}
+        data = {"activity_id": "TestActivity_6", "method": "PINN"}
         writer.write_activity(data, out)
 
         g = Graph()
@@ -919,7 +919,7 @@ class TestWriteActivity:
         out = tmp_path / "activity.ttl"
         data = {
             "activity_id": "TestActivity_7",
-            "method": "JCPINN",
+            "method": "PINN",
             "timestamp": "2026-05-19T00:00:00",
             "end_timestamp": "2026-05-19T01:00:00",
         }
@@ -938,7 +938,7 @@ class TestWriteActivity:
         out = tmp_path / "activity.ttl"
         data = {
             "activity_id": "TestActivity_8",
-            "method": "JCPINN",
+            "method": "PINN",
             "bounds_uri": "dyn:Bounds_A356_L2",
         }
         writer.write_activity(data, out)
@@ -960,7 +960,7 @@ class TestWriteActivityModelDriven:
         out = tmp_path / "activity.ttl"
         data = {
             "activity_id": "ZAActivity_1",
-            "method": "JCPINN",
+            "method": "PINN",
             "model": get_model("zerilli_armstrong_fcc"),
             "bounds_uri": "dyn:FCCMetalZABounds",
         }
@@ -982,7 +982,7 @@ class TestWriteActivityModelDriven:
         out = tmp_path / "activity.ttl"
         data = {
             "activity_id": "JCActivity_default",
-            "method": "JCPINN",
+            "method": "PINN",
             "bounds_uri": "dyn:MetalJCBounds",
         }
         writer.write_activity(data, out)
@@ -1001,7 +1001,7 @@ class TestWriteActivityParentLink:
         out = tmp_path / "activity.ttl"
         data = {
             "activity_id": "TestActivity_Continue",
-            "method": "JCPINN",
+            "method": "PINN",
             "parent_activity_uri": "dyn:TestActivity_Parent",
         }
         writer.write_activity(data, out)
@@ -1018,7 +1018,7 @@ class TestWriteActivityParentLink:
         out = tmp_path / "activity.ttl"
         data = {
             "activity_id": "TestActivity_Fresh",
-            "method": "JCPINN",
+            "method": "PINN",
         }
         writer.write_activity(data, out)
         g = Graph()

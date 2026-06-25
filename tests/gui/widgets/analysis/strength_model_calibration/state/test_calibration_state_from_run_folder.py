@@ -130,7 +130,7 @@ def _build_single_seed_activity_ttl(path, *, run_name, material_uri, with_calib_
     activity = URIRef(f"{DYN_NS}{run_name}_CalibActivity")
     g.add((activity, RDF.type, URIRef(DYN_NS + 'JCCalibrationActivity')))
     g.add((activity, RDF.type, OWL.NamedIndividual))
-    g.add((activity, URIRef(DYN_NS + 'hasMethod'), URIRef(DYN_NS + 'JCPINN')))
+    g.add((activity, URIRef(DYN_NS + 'hasMethod'), URIRef(DYN_NS + 'PINN')))
     g.add((activity, URIRef(PROV + "startedAtTime"),
            Literal("2026-05-15T10:00:00", datatype=XSD.dateTime)))
 
@@ -205,7 +205,7 @@ def _build_single_seed_card_ttl(path, *, run_name, material_uri):
 def _build_training_card_json(path):
     """Hand-write a minimal training_card.json."""
     data = {
-        "method": "JCPINN",
+        "method": "PINN",
         "material_name": "A356",
         "seed": 42,
         "jc_params": {"A": 350.0, "B": 275.0, "n": 0.36, "C": 0.022, "m": 1.0},
@@ -239,7 +239,7 @@ def single_seed_run_folder(tmp_path):
     """Build a minimal single-seed run folder under tmp_path."""
     material_root = tmp_path / "A356"
     single_seed_root = material_root / 'single_seed'
-    run_name = "JCPINN_A356_001"
+    run_name = "PINN_A356_001"
     run_dir = single_seed_root / run_name
     run_dir.mkdir(parents=True)
 
@@ -288,7 +288,7 @@ class TestSingleSeedHappyPath:
         )
         assert state.material_name == "A356"
 
-    def test_method_uri_is_jcpinn(self, single_seed_run_folder, fake_ontology_manager):
+    def test_method_uri_is_pinn(self, single_seed_run_folder, fake_ontology_manager):
         state = CalibrationState.from_run_folder(
             single_seed_run_folder, fake_ontology_manager,
         )
@@ -428,18 +428,18 @@ class TestMissingCalibConfig:
         self, fake_ontology_manager, tmp_path,
     ):
         material_root = tmp_path / "A356"
-        run_dir = material_root / "single_seed" / "JCPINN_A356_001"
+        run_dir = material_root / "single_seed" / "PINN_A356_001"
         run_dir.mkdir(parents=True)
 
         material_uri = f"{DYN_NS}A356"
         _build_single_seed_activity_ttl(
-            run_dir / "JCPINN_A356_001_calibration_activity.ttl",
-            run_name="JCPINN_A356_001", material_uri=material_uri,
+            run_dir / "PINN_A356_001_calibration_activity.ttl",
+            run_name="PINN_A356_001", material_uri=material_uri,
             with_calib_config=False,
         )
         _build_single_seed_card_ttl(
-            run_dir / "JCPINN_A356_001_parameter_card.ttl",
-            run_name="JCPINN_A356_001", material_uri=material_uri,
+            run_dir / "PINN_A356_001_parameter_card.ttl",
+            run_name="PINN_A356_001", material_uri=material_uri,
         )
         _build_training_card_json(run_dir / "training_card.json")
         _write_minimal_checkpoint(run_dir / "checkpoint_final.pt")
@@ -532,7 +532,7 @@ def ensemble_run_folder(tmp_path):
     material_root = tmp_path / "A356"
     single_seed_root = material_root / "single_seed"
     ensemble_root = material_root / "ensemble"
-    ensemble_run_name = "JCPINN_A356_Ensemble_001"
+    ensemble_run_name = "PINN_A356_Ensemble_001"
     ensemble_dir = ensemble_root / ensemble_run_name
     ensemble_dir.mkdir(parents=True)
 
@@ -540,7 +540,7 @@ def ensemble_run_folder(tmp_path):
     seed_card_uris = []
     seed_activity_uris = []
     seed_run_names = [
-        "JCPINN_A356_002", "JCPINN_A356_003", "JCPINN_A356_004",
+        "PINN_A356_002", "PINN_A356_003", "PINN_A356_004",
     ]
     for seed_name in seed_run_names:
         seed_dir = single_seed_root / seed_name
@@ -721,7 +721,7 @@ def simplified_run_folder(tmp_path):
     """Build a minimal SimplifiedFit single-seed run folder (no checkpoint)."""
     material_root = tmp_path / "A356"
     single_seed_root = material_root / 'single_seed'
-    run_name = "JCFIT_A356_001"
+    run_name = "FIT_A356_001"
     run_dir = single_seed_root / run_name
     run_dir.mkdir(parents=True)
 

@@ -167,7 +167,7 @@ def interlinked_graph() -> Graph:
     prov_used = URIRef("http://www.w3.org/ns/prov#used")
     prov_generated = URIRef("http://www.w3.org/ns/prov#generated")
     g.add((DYN.SimRun_001, prov_used, DYN.Model_001))
-    g.add((DYN.SimRun_001, prov_used, DYN.JCPINN_SS316_001_CalibCard))  # cross-ref
+    g.add((DYN.SimRun_001, prov_used, DYN.PINN_SS316_001_CalibCard))  # cross-ref
     g.add((DYN.SimRun_001, prov_generated, DYN.SimResult_001))
     g.add((DYN.SimResult_001, RDF.type, DYN.SHPBSimulationResult))
     g.add((DYN.SimResult_001, DYN.hasAnalysisFile, DYN.SimRun_001_stress_strain))
@@ -222,7 +222,7 @@ class TestBuildActivityTree:
         sim = _member(_section(root, "Simulations"), "SimRun_001")
         used = next(p for p in sim.subject.properties if p.predicate_uri.endswith("#used"))
         uris = {o.uri for o in used.objects}
-        assert str(DYN.JCPINN_SS316_001_CalibCard) in uris
+        assert str(DYN.PINN_SS316_001_CalibCard) in uris
 
     def test_no_specimen_falls_back_to_subjects(self, nsmgr):
         g = Graph()

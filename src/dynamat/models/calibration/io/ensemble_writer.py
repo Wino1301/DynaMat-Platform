@@ -89,7 +89,7 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
 
             - ``activity_id`` : str.
             - ``ensemble_size`` : int.
-            - ``method`` : str, default ``"JCPINN"`` — required by
+            - ``method`` : str, default ``"PINN"`` — required by
               ``JCCalibrationActivityShape`` (the ensemble activity
               subclasses :class:`dyn:JCCalibrationActivity`).
             - ``training_config`` : TrainingConfig — shared base
@@ -142,7 +142,7 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         # that EnsembleCalibrationActivity subclasses JCCalibrationActivity.
         # The method label doubles as the CalibrationMethod individual
         # local name (same dispatch as the per-seed writer).
-        method = data.get("method", "JCPINN")
+        method = data.get("method", "PINN")
         g.add((activity_uri, DYN.hasMethod, DYN[method]))
 
         # PROV-O timestamps (SHACL requires prov:startedAtTime)

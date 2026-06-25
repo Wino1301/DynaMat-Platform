@@ -18,8 +18,8 @@ Validates that:
 - ``_material_slug`` keeps alphanumerics + dash + underscore;
   collapses whitespace to underscore; drops everything else; falls
   back to ``"unknown"`` for None / empty / sanitised-empty input.
-- ``_method_prefix`` maps PINN -> ``"JCPINN"``, SimplifiedFit ->
-  ``"JCFIT"``; unknown method labels fall back to ``"JCPINN"``.
+- ``_method_prefix`` maps PINN -> ``"PINN"``, SimplifiedFit ->
+  ``"FIT"``; unknown method labels fall back to ``"PINN"``.
 - ``_next_run_sequence`` returns 1 when the material directory
   doesn't exist; otherwise returns ``max(existing seq) + 1``;
   ignores directories with foreign prefixes or dates.
@@ -27,8 +27,8 @@ Validates that:
   ``<base>/<slug>/<prefix>_<YYYY-MM-DD>_<NNN>`` and the resulting
   path does NOT yet exist on disk.
 - ``_resolve_method_label`` matches ``METHOD_PINN`` ->
-  ``"JCPINN"``, ``METHOD_SIMPLIFIED_FIT`` -> ``"SimplifiedFit"``,
-  unknown -> ``"JCPINN"`` with a warning.
+  ``"PINN"``, ``METHOD_SIMPLIFIED_FIT`` -> ``"SimplifiedFit"``,
+  unknown -> ``"PINN"`` with a warning.
 - ``_resolve_seed`` returns ``config.seed`` (coerced to int) when
   present, 0 otherwise.
 - ``_build_applicability`` emits up to three condition dicts
@@ -105,15 +105,15 @@ class TestMethodPrefix:
 
     def test_pinn(self):
         s = CalibrationState(method_uri=METHOD_PINN)
-        assert cw._method_prefix(s) == "JCPINN"
+        assert cw._method_prefix(s) == "PINN"
 
     def test_simplified_fit(self):
         s = CalibrationState(method_uri=METHOD_SIMPLIFIED_FIT)
-        assert cw._method_prefix(s) == "JCFIT"
+        assert cw._method_prefix(s) == "FIT"
 
-    def test_unknown_falls_back_to_jcpinn(self):
+    def test_unknown_falls_back_to_pinn(self):
         s = CalibrationState(method_uri="dyn:UnknownMethod")
-        assert cw._method_prefix(s) == "JCPINN"
+        assert cw._method_prefix(s) == "PINN"
 
 
 # ============================================================================
@@ -124,7 +124,7 @@ class TestResolveMethodLabel:
 
     def test_pinn(self):
         s = CalibrationState(method_uri=METHOD_PINN)
-        assert cw._resolve_method_label(s) == "JCPINN"
+        assert cw._resolve_method_label(s) == "PINN"
 
     def test_simplified(self):
         s = CalibrationState(method_uri=METHOD_SIMPLIFIED_FIT)
@@ -133,8 +133,8 @@ class TestResolveMethodLabel:
     def test_unknown_logs_warning_and_returns_pinn(self, caplog):
         s = CalibrationState(method_uri="dyn:Mystery")
         with caplog.at_level(logging.WARNING):
-            assert cw._resolve_method_label(s) == "JCPINN"
-        assert any("JCPINN" in r.message for r in caplog.records)
+            assert cw._resolve_method_label(s) == "PINN"
+        assert any("PINN" in r.message for r in caplog.records)
 
 
 # ============================================================================
@@ -154,34 +154,34 @@ class TestNextRunSequence:
     def test_missing_dir_returns_one(self, tmp_path):
         missing = tmp_path / "SS316" / "single_seed"
         assert cw._next_run_sequence(
-            missing, "JCPINN", "SS316", ensemble=False,
+            missing, "PINN", "SS316", ensemble=False,
         ) == 1
 
     def test_empty_dir_returns_one(self, tmp_path):
         run_dir = tmp_path / "SS316" / "single_seed"
         run_dir.mkdir(parents=True)
         assert cw._next_run_sequence(
-            run_dir, "JCPINN", "SS316", ensemble=False,
+            run_dir, "PINN", "SS316", ensemble=False,
         ) == 1
 
     def test_increments_past_max(self, tmp_path):
         run_dir = tmp_path / "SS316" / "single_seed"
         run_dir.mkdir(parents=True)
-        (run_dir / "JCPINN_SS316_001").mkdir()
-        (run_dir / "JCPINN_SS316_002").mkdir()
-        (run_dir / "JCPINN_SS316_005").mkdir()
+        (run_dir / "PINN_SS316_001").mkdir()
+        (run_dir / "PINN_SS316_002").mkdir()
+        (run_dir / "PINN_SS316_005").mkdir()
         assert cw._next_run_sequence(
-            run_dir, "JCPINN", "SS316", ensemble=False,
+            run_dir, "PINN", "SS316", ensemble=False,
         ) == 6
 
     def test_ignores_foreign_prefix(self, tmp_path):
         run_dir = tmp_path / "SS316" / "single_seed"
         run_dir.mkdir(parents=True)
-        (run_dir / "JCPINN_SS316_001").mkdir()
-        (run_dir / "JCFIT_SS316_005").mkdir()  # different prefix
-        # Only JCPINN_SS316_001 counts -> next is 2
+        (run_dir / "PINN_SS316_001").mkdir()
+        (run_dir / "FIT_SS316_005").mkdir()  # different prefix
+        # Only PINN_SS316_001 counts -> next is 2
         assert cw._next_run_sequence(
-            run_dir, "JCPINN", "SS316", ensemble=False,
+            run_dir, "PINN", "SS316", ensemble=False,
         ) == 2
 
     def test_ignores_foreign_material(self, tmp_path):
@@ -192,17 +192,17 @@ class TestNextRunSequence:
         # is defensive, not load-bearing.
         run_dir = tmp_path / "shared" / "single_seed"
         run_dir.mkdir(parents=True)
-        (run_dir / "JCPINN_A356_005").mkdir()  # different material
+        (run_dir / "PINN_A356_005").mkdir()  # different material
         assert cw._next_run_sequence(
-            run_dir, "JCPINN", "SS316", ensemble=False,
+            run_dir, "PINN", "SS316", ensemble=False,
         ) == 1
 
     def test_ignores_non_directories(self, tmp_path):
         run_dir = tmp_path / "SS316" / "single_seed"
         run_dir.mkdir(parents=True)
-        (run_dir / "JCPINN_SS316_007.txt").write_text("not a dir")
+        (run_dir / "PINN_SS316_007.txt").write_text("not a dir")
         assert cw._next_run_sequence(
-            run_dir, "JCPINN", "SS316", ensemble=False,
+            run_dir, "PINN", "SS316", ensemble=False,
         ) == 1
 
     def test_single_and_ensemble_counters_independent(self, tmp_path):
@@ -214,18 +214,18 @@ class TestNextRunSequence:
         # An entry with _Ensemble_ in its name in the single_seed
         # scope is malformed but defensively shouldn't bump the
         # single-seed counter.
-        (single_dir / "JCPINN_SS316_Ensemble_005").mkdir()
+        (single_dir / "PINN_SS316_Ensemble_005").mkdir()
         assert cw._next_run_sequence(
-            single_dir, "JCPINN", "SS316", ensemble=False,
+            single_dir, "PINN", "SS316", ensemble=False,
         ) == 1
 
     def test_ensemble_naming_pattern(self, tmp_path):
         ensemble_dir = tmp_path / "SS316" / "ensemble"
         ensemble_dir.mkdir(parents=True)
-        (ensemble_dir / "JCPINN_SS316_Ensemble_001").mkdir()
-        (ensemble_dir / "JCPINN_SS316_Ensemble_003").mkdir()
+        (ensemble_dir / "PINN_SS316_Ensemble_001").mkdir()
+        (ensemble_dir / "PINN_SS316_Ensemble_003").mkdir()
         assert cw._next_run_sequence(
-            ensemble_dir, "JCPINN", "SS316", ensemble=True,
+            ensemble_dir, "PINN", "SS316", ensemble=True,
         ) == 4
 
 
@@ -237,8 +237,8 @@ class TestResolveDestination:
     """Layout: ``<base>/<material>/{single_seed,ensemble}/<run>``.
 
     Single-seed runs land under ``single_seed/`` with name
-    ``JCPINN_<material>_<NNN>``.  Ensemble runs land under
-    ``ensemble/`` with name ``JCPINN_<material>_Ensemble_<NNN>``.
+    ``PINN_<material>_<NNN>``.  Ensemble runs land under
+    ``ensemble/`` with name ``PINN_<material>_Ensemble_<NNN>``.
     No date-part in the name anymore.
     """
 
@@ -252,7 +252,7 @@ class TestResolveDestination:
         assert dest.parent.name == "single_seed"
         assert dest.parent.parent.name == "SS316"
         assert dest.parent.parent.parent == tmp_path
-        assert dest.name == "JCPINN_SS316_001"
+        assert dest.name == "PINN_SS316_001"
 
     def test_builds_ensemble_layout(self, tmp_path):
         s = CalibrationState(
@@ -269,20 +269,20 @@ class TestResolveDestination:
         dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
         assert dest.parent.name == "ensemble"
         assert dest.parent.parent.name == "SS316"
-        assert dest.name == "JCPINN_SS316_Ensemble_001"
+        assert dest.name == "PINN_SS316_Ensemble_001"
 
     def test_does_not_create_destination(self, tmp_path):
         s = CalibrationState(material_name="SS316", method_uri=METHOD_PINN)
         dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
         assert not dest.exists()
 
-    def test_simplified_fit_uses_jcfit_prefix(self, tmp_path):
+    def test_simplified_fit_uses_fit_prefix(self, tmp_path):
         s = CalibrationState(
             material_name="SS316",
             method_uri=METHOD_SIMPLIFIED_FIT,
         )
         dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
-        assert dest.name.startswith("JCFIT_")
+        assert dest.name.startswith("FIT_")
 
     def test_str_base_dir_coerced_to_path(self, tmp_path):
         s = CalibrationState(material_name="SS316", method_uri=METHOD_PINN)
@@ -411,11 +411,11 @@ class TestBuildAnalysisFiles:
         (tmp_path / "checkpoint_final.pt").write_bytes(b"\x00")
         (tmp_path / "checkpoint_best_data.pt").write_bytes(b"\x00")
         result = cw._build_analysis_files(
-            "Activity_X", tmp_path, run_name="JCPINN_SS316_001",
+            "Activity_X", tmp_path, run_name="PINN_SS316_001",
         )
         paths = {d["path"] for d in result}
-        assert "JCPINN_SS316_001_checkpoint_final.pt" in paths
-        assert "JCPINN_SS316_001_checkpoint_best_data.pt" in paths
+        assert "PINN_SS316_001_checkpoint_final.pt" in paths
+        assert "PINN_SS316_001_checkpoint_best_data.pt" in paths
 
     def test_subfolder_files_enumerated(self, tmp_path):
         (tmp_path / "logs").mkdir()
@@ -448,13 +448,13 @@ class TestBuildAnalysisFiles:
         (tmp_path / "logs").mkdir()
         (tmp_path / "logs" / "epoch_metrics.csv").write_text("x\n")
         result = cw._build_analysis_files(
-            "Activity_X", tmp_path, run_name="JCPINN_SS316_001",
+            "Activity_X", tmp_path, run_name="PINN_SS316_001",
         )
         paths = {d["path"] for d in result}
         # Top-level files get the prefix.
-        assert "JCPINN_SS316_001_parameter_card.ttl" in paths
-        assert "JCPINN_SS316_001_training_card.json" in paths
-        assert "JCPINN_SS316_001_checkpoint_final.pt" in paths
+        assert "PINN_SS316_001_parameter_card.ttl" in paths
+        assert "PINN_SS316_001_training_card.json" in paths
+        assert "PINN_SS316_001_checkpoint_final.pt" in paths
         # Sub-folder file contents stay un-prefixed — folder names
         # are stable across all runs in the material's tree.
         assert "logs/epoch_metrics.csv" in paths
@@ -484,11 +484,11 @@ class TestBuildAnalysisFiles:
     def test_no_activity_self_reference(self, tmp_path):
         """Regression: activity TTL is no longer listed as an AnalysisFile."""
         result = cw._build_analysis_files(
-            "Activity_X", tmp_path, run_name="JCPINN_SS316_001",
+            "Activity_X", tmp_path, run_name="PINN_SS316_001",
         )
         paths = [d["path"] for d in result]
         labels = [d["label"] for d in result]
-        assert "JCPINN_SS316_001_calibration_activity.ttl" not in paths
+        assert "PINN_SS316_001_calibration_activity.ttl" not in paths
         assert "calibration_activity.ttl" not in paths
         assert not any("activity" in label.lower() and "calibration" in label.lower()
                        for label in labels)
@@ -543,8 +543,8 @@ class TestBuildOptimizerBlock:
 
     def test_none_config_minimal_block(self):
         s = CalibrationState(method_uri=METHOD_PINN)
-        result = cw._build_optimizer_block(s, "JCPINN")
-        assert result == {"type": "JCPINN"}
+        result = cw._build_optimizer_block(s, "PINN")
+        assert result == {"type": "PINN"}
 
     def test_simplified_fit_block(self):
         cfg = SimpleNamespace(
@@ -573,7 +573,7 @@ class TestBuildOptimizerBlock:
             ensemble_enabled=True,
             ensemble_size=5,
         )
-        result = cw._build_optimizer_block(s, "JCPINN")
+        result = cw._build_optimizer_block(s, "PINN")
         assert result["type"] == "PINNTrainer"
         assert result["max_epochs"] == 5000
         assert result["ensemble_enabled"] is True
@@ -586,7 +586,7 @@ class TestBuildOptimizerBlock:
             ensemble_enabled=False,
             ensemble_size=5,
         )
-        result = cw._build_optimizer_block(s, "JCPINN")
+        result = cw._build_optimizer_block(s, "PINN")
         assert result["ensemble_size"] is None
 
 
@@ -618,12 +618,12 @@ class TestBuildActivityData:
             state=self._state(),
             activity_id="Act_X",
             card_id="Card_X",
-            method_label="JCPINN",
+            method_label="PINN",
             timestamp="2026-05-18T10:00:00",
             output_dir=tmp_path,
         )
         assert data["activity_id"] == "Act_X"
-        assert data["method"] == "JCPINN"
+        assert data["method"] == "PINN"
         assert data["seed"] == 42
         assert data["material_uri"] == DYN_NS + "SS316"
         assert data["card_uri"] == "dyn:Card_X"
@@ -633,7 +633,7 @@ class TestBuildActivityData:
         data = cw._build_activity_data(
             state=self._state(),
             activity_id="A", card_id="C",
-            method_label="JCPINN", timestamp="ts", output_dir=tmp_path,
+            method_label="PINN", timestamp="ts", output_dir=tmp_path,
         )
         assert data["test_uris"] == ["dyn:Test1", "dyn:Test2"]
 
@@ -641,7 +641,7 @@ class TestBuildActivityData:
         data = cw._build_activity_data(
             state=self._state(),
             activity_id="A", card_id="C",
-            method_label="JCPINN", timestamp="ts", output_dir=tmp_path,
+            method_label="PINN", timestamp="ts", output_dir=tmp_path,
         )
         assert data["bounds_uri"] == "dyn:Level2Bounds"
 
@@ -653,7 +653,7 @@ class TestBuildActivityData:
         data = cw._build_activity_data(
             state=s,
             activity_id="A", card_id="C",
-            method_label="JCPINN", timestamp="ts", output_dir=tmp_path,
+            method_label="PINN", timestamp="ts", output_dir=tmp_path,
         )
         assert data["test_uris"] == []
         assert data["bounds_uri"] == ""
@@ -870,18 +870,18 @@ class TestRewriteUrisInTtl:
         ttl = tmp_path / "test.ttl"
         self._write_placeholder_ttl(ttl)
         cw._rewrite_uris_in_ttl(
-            ttl, {"_seed_1_": "JCPINN_A356_001_"},
+            ttl, {"_seed_1_": "PINN_A356_001_"},
         )
         text = ttl.read_text(encoding="utf-8")
         assert "_seed_1_" not in text
-        assert "JCPINN_A356_001_CalibActivity" in text
-        assert "JCPINN_A356_001_CalibCard" in text
+        assert "PINN_A356_001_CalibActivity" in text
+        assert "PINN_A356_001_CalibCard" in text
 
     def test_preserves_non_dynamat_uris(self, tmp_path):
         ttl = tmp_path / "test.ttl"
         self._write_placeholder_ttl(ttl)
         cw._rewrite_uris_in_ttl(
-            ttl, {"_seed_1_": "JCPINN_A356_001_"},
+            ttl, {"_seed_1_": "PINN_A356_001_"},
         )
         text = ttl.read_text(encoding="utf-8")
         # PROV-O URIs preserved.
@@ -899,16 +899,16 @@ class TestRewriteUrisInTtl:
             encoding="utf-8",
         )
         cw._rewrite_uris_in_ttl(ttl, {
-            "_ensemble_": "JCPINN_A356_Ensemble_001_",
-            "_seed_1_":   "JCPINN_A356_001_",
-            "_seed_2_":   "JCPINN_A356_002_",
+            "_ensemble_": "PINN_A356_Ensemble_001_",
+            "_seed_1_":   "PINN_A356_001_",
+            "_seed_2_":   "PINN_A356_002_",
         })
         text = ttl.read_text(encoding="utf-8")
         assert "_seed_" not in text
         assert "_ensemble_" not in text
-        assert "JCPINN_A356_Ensemble_001_CalibCard" in text
-        assert "JCPINN_A356_001_CalibCard" in text
-        assert "JCPINN_A356_002_CalibCard" in text
+        assert "PINN_A356_Ensemble_001_CalibCard" in text
+        assert "PINN_A356_001_CalibCard" in text
+        assert "PINN_A356_002_CalibCard" in text
 
     def test_no_match_leaves_file_unchanged_semantically(self, tmp_path):
         ttl = tmp_path / "test.ttl"
@@ -1117,9 +1117,9 @@ class TestDeactivateOtherCards:
     def test_demotes_prior_cards_in_other_slots(self, tmp_path):
         # Layout: <material>/{single_seed,ensemble}/...
         mat_root = tmp_path / "A356"
-        old_single = mat_root / "single_seed" / "JCPINN_A356_001"
-        old_ensemble = mat_root / "ensemble" / "JCPINN_A356_Ensemble_001"
-        new_destination = mat_root / "single_seed" / "JCPINN_A356_002"
+        old_single = mat_root / "single_seed" / "PINN_A356_001"
+        old_ensemble = mat_root / "ensemble" / "PINN_A356_Ensemble_001"
+        new_destination = mat_root / "single_seed" / "PINN_A356_002"
         for slot in (old_single, old_ensemble, new_destination):
             slot.mkdir(parents=True)
             self._write_active_card(slot / "card.ttl")
@@ -1135,7 +1135,7 @@ class TestDeactivateOtherCards:
 
     def test_no_op_when_no_other_active_cards(self, tmp_path):
         mat_root = tmp_path / "A356"
-        new_destination = mat_root / "single_seed" / "JCPINN_A356_001"
+        new_destination = mat_root / "single_seed" / "PINN_A356_001"
         new_destination.mkdir(parents=True)
         self._write_active_card(new_destination / "card.ttl")
 
@@ -1145,7 +1145,7 @@ class TestDeactivateOtherCards:
 
     def test_no_material_name_short_circuits(self, tmp_path):
         # Defensive: missing material name should NOT walk arbitrary trees.
-        new_destination = tmp_path / "single_seed" / "JCPINN_A356_001"
+        new_destination = tmp_path / "single_seed" / "PINN_A356_001"
         new_destination.mkdir(parents=True)
         self._write_active_card(new_destination / "card.ttl")
 
@@ -1156,7 +1156,7 @@ class TestDeactivateOtherCards:
 
     def test_unexpected_layout_skips_scan(self, tmp_path, caplog):
         # destination.parent.parent.name != material_slug → skip.
-        weird_destination = tmp_path / "unrelated_tree" / "subdir" / "JCPINN_X_001"
+        weird_destination = tmp_path / "unrelated_tree" / "subdir" / "PINN_X_001"
         weird_destination.mkdir(parents=True)
         self._write_active_card(weird_destination / "card.ttl")
 
@@ -1275,7 +1275,7 @@ class TestFinalizeEnsembleExport:
 
         # Material root layout: <material>/ensemble/<run>/
         material_root = tmp_path / "calibration" / "A356"
-        ensemble_dest = material_root / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest = material_root / "ensemble" / "PINN_A356_Ensemble_001"
         ensemble_dest.mkdir(parents=True)
 
         cw._finalize_ensemble_export(state, ensemble_dest)
@@ -1284,7 +1284,7 @@ class TestFinalizeEnsembleExport:
         seed_slots = sorted((material_root / "single_seed").iterdir())
         assert len(seed_slots) == 2
         for slot in seed_slots:
-            assert slot.name.startswith("JCPINN_A356_")
+            assert slot.name.startswith("PINN_A356_")
             assert (slot / f"{slot.name}_calibration_activity.ttl").exists()
             assert (slot / f"{slot.name}_parameter_card.ttl").exists()
             assert (slot / "logs" / "epoch_metrics.csv").exists()
@@ -1295,7 +1295,7 @@ class TestFinalizeEnsembleExport:
         self._stage_ensemble_temp(temp, n_seeds=2)
         state = self._make_state(temp, n_seeds=2)
 
-        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "PINN_A356_Ensemble_001"
         ensemble_dest.mkdir(parents=True)
         cw._finalize_ensemble_export(state, ensemble_dest)
 
@@ -1311,7 +1311,7 @@ class TestFinalizeEnsembleExport:
         temp.mkdir()
         self._stage_ensemble_temp(temp, n_seeds=2)
         state = self._make_state(temp, n_seeds=2)
-        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "PINN_A356_Ensemble_001"
         ensemble_dest.mkdir(parents=True)
 
         cw._finalize_ensemble_export(state, ensemble_dest)
@@ -1324,7 +1324,7 @@ class TestFinalizeEnsembleExport:
         temp.mkdir()
         self._stage_ensemble_temp(temp, n_seeds=2)
         state = self._make_state(temp, n_seeds=2)
-        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "PINN_A356_Ensemble_001"
         ensemble_dest.mkdir(parents=True)
 
         cw._finalize_ensemble_export(state, ensemble_dest)
@@ -1345,7 +1345,7 @@ class TestFinalizeEnsembleExport:
         temp.mkdir()
         self._stage_ensemble_temp(temp, n_seeds=2)
         state = self._make_state(temp, n_seeds=2)
-        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "PINN_A356_Ensemble_001"
         ensemble_dest.mkdir(parents=True)
 
         cw._finalize_ensemble_export(state, ensemble_dest)
@@ -1374,7 +1374,7 @@ class TestFinalizeEnsembleExport:
         # MAT_224 emission.
         state.forward_predictions = {1000: "p1", 5000: "p2"}
 
-        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "PINN_A356_Ensemble_001"
         ensemble_dest.mkdir(parents=True)
         cw._finalize_ensemble_export(state, ensemble_dest)
 
@@ -1408,7 +1408,7 @@ class TestFinalizeEnsembleExport:
         state = self._make_state(temp, n_seeds=2)
         # state.forward_predictions left None.
 
-        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "PINN_A356_Ensemble_001"
         ensemble_dest.mkdir(parents=True)
         cw._finalize_ensemble_export(state, ensemble_dest)
 
@@ -1426,7 +1426,7 @@ class TestFinalizeEnsembleExport:
             "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n", encoding="utf-8",
         )
         state = self._make_state(temp, n_seeds=0)
-        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "JCPINN_A356_Ensemble_001"
+        ensemble_dest = tmp_path / "calibration" / "A356" / "ensemble" / "PINN_A356_Ensemble_001"
         ensemble_dest.mkdir(parents=True)
         with pytest.raises(ValueError, match="No seed_NN"):
             cw._finalize_ensemble_export(state, ensemble_dest)

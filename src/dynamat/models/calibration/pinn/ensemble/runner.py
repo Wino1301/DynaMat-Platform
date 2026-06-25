@@ -719,7 +719,7 @@ class EnsembleRunner:
 
         seed_activity_payload: dict[str, Any] = {
             "activity_id": activity_id,
-            "method": "JCPINN",
+            "method": "PINN",
             "seed": seed,
             # Resolved model drives the activity RDF class + bounds link.
             "model": getattr(self.dataset, "model", None),
@@ -854,7 +854,7 @@ class EnsembleRunner:
         # Placeholder URIs — rewritten to ``<run_name>_CalibActivity``
         # / ``<run_name>_CalibCard`` at finalize time, where
         # ``run_name`` is the destination ensemble folder's basename
-        # (e.g. ``JCPINN_A356_Ensemble_001``).  See the matching
+        # (e.g. ``PINN_A356_Ensemble_001``).  See the matching
         # placeholder scheme for per-seed URIs in
         # :meth:`_run_single_seed`.
         activity_id = "_ensemble_CalibActivity"
@@ -1076,7 +1076,7 @@ class EnsembleRunner:
             # Method + shared TrainingConfig — required by
             # JCCalibrationActivityShape (minCount 1 each) now that
             # EnsembleCalibrationActivity subclasses JCCalibrationActivity.
-            "method": "JCPINN",
+            "method": "PINN",
             "training_config": self.config.training_config,
             "analysis_files": [
                 {"uri": f"{result.activity_id}_param_spread",

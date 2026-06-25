@@ -755,11 +755,11 @@ class TestBuildSimplifiedFitConfig:
 
 class TestNextIdRouting:
 
-    def test_simplified_routes_to_jcfit_summary(self, page, fresh_state):
+    def test_simplified_routes_to_fit_summary(self, page, fresh_state):
         fresh_state.method_uri = METHOD_SIMPLIFIED_FIT
         assert page.nextId() == PAGE_FIT_SUMMARY
 
-    def test_pinn_does_not_route_to_jcfit(self, page, fresh_state):
+    def test_pinn_does_not_route_to_fit(self, page, fresh_state):
         # PINN keeps the default sequential flow (super().nextId()); the
         # one thing we must guarantee is it never lands on the JCFit page.
         fresh_state.method_uri = METHOD_PINN
