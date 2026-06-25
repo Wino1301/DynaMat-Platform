@@ -638,7 +638,7 @@ class JCPINNTrainer:
                 )
                 logger.info(
                     f"Epoch {epoch}/{self.cfg.max_epochs} | Phase {phase} | "
-                    f"RMSE_NN={rmse_nn:.4f}  RMSE_JC={rmse_jc:.4f}  "
+                    f"RMSE_NN={rmse_nn:.4f}  RMSE_MODEL={rmse_jc:.4f}  "
                     f"RMSE_PHYS={rmse_phys:.4f}  RMSE_OFF={rmse_phys_off:.4f} MPa  |  "
                     f"L_bound={L_bound.item():.4f}  |  {params_str}"
                 )
@@ -1128,8 +1128,11 @@ class JCPINNTrainer:
             if pl_change > self.cfg.phys_loss_rel_tol:
                 return False
 
-        # Parameter stability
-        for p in ("A", "B", "n", "C", "m"):
+        # Parameter stability — iterate the active model's parameter names
+        # (JC's A/B/n/C/m or ZA's C1..C6/m) so ZA's 6th/7th parameters are
+        # not silently skipped, which would let a run converge before they
+        # stabilise.
+        for p in self.model.param_names:
             p_recent = np.mean([h[p] for h in recent])
             p_prev = np.mean([h[p] for h in prev])
             if abs(p_prev) > 1e-10:

@@ -88,9 +88,9 @@ class JCFitAssessmentPage(BaseWizardPage):
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
 
-        self.setTitle("JC Fit — Per-Test Assessment")
+        self.setTitle("Simplified Fit — Per-Test Assessment")
         self.setSubTitle(
-            "Per-test fit quality and the observed-vs-JC stress-strain "
+            "Per-test fit quality and the observed-vs-model stress-strain "
             "overlay for the selected test."
         )
 

@@ -115,7 +115,7 @@ def page(qtbot, fresh_state, ontology_manager):
 def _seed_method_combo(page, current_method_uri=METHOD_PINN):
     """Build _method_combo (+ the peer _model_combo) for a partial page."""
     page._method_combo = QComboBox()
-    page._method_combo.addItem("JC-PINN", METHOD_PINN)
+    page._method_combo.addItem("PINN", METHOD_PINN)
     page._method_combo.addItem("Simplified Fit", METHOD_SIMPLIFIED_FIT)
     target_idx = 0 if current_method_uri == METHOD_PINN else 1
     page._method_combo.setCurrentIndex(target_idx)
@@ -459,9 +459,11 @@ class TestOnTrainingFinished:
         )
         page._on_training_finished({"training_result": fresh_state.training_result})
         text = page._log_display.toPlainText()
-        assert "Final JC params" in text
-        assert "A=100.00" in text
-        assert "B=200.00" in text
+        # Model-agnostic final-parameters line: iterates the fitted dict
+        # (no hardcoded JC keys), so a ZA run no longer KeyErrors.
+        assert "Final parameters" in text
+        assert "A=100" in text
+        assert "B=200" in text
 
 
 # ============================================================================
@@ -556,20 +558,40 @@ class TestFormatMetricsRow:
             "A": "100", "B": "200", "n": "0.3", "C": "0.01", "m": "0.5",
         }
         out = TrainingConfigPage._format_metrics_row(row, max_ep=100)
-        # Verify the documented "RMSE_NN, RMSE_JC, RMSE_PHYS, RMSE_OFF"
-        # order — the cell labels appear in the rendered string.
+        # Verify the documented "RMSE_NN, RMSE_MODEL, RMSE_PHYS, RMSE_OFF"
+        # order — the cell labels appear in the rendered string.  The
+        # constitutive-model direct-fit RMSE is displayed model-agnostically
+        # as RMSE_MODEL (read from the legacy RMSE_JC CSV column).
         i_nn = out.find("RMSE_NN")
-        i_jc = out.find("RMSE_JC")
+        i_model = out.find("RMSE_MODEL")
         i_phys = out.find("RMSE_PHYS=")
         i_off = out.find("RMSE_OFF")
         i_bound = out.find("L_bound")
-        assert 0 < i_nn < i_jc < i_phys < i_off < i_bound
+        assert 0 < i_nn < i_model < i_phys < i_off < i_bound
 
     def test_epoch_phase_in_header(self):
         row = {"epoch": "42", "phase": "3"}
         out = TrainingConfigPage._format_metrics_row(row, max_ep=100)
         assert "Epoch 42/100" in out
         assert "Phase 3" in out
+
+    def test_param_columns_are_model_agnostic(self):
+        # ZA run: param_names drives the trailing parameter columns, so the
+        # row renders C1..C6/m (read from the model's CSV columns) rather
+        # than the Johnson-Cook A/B/n/C/m default.
+        row = {
+            "epoch": "10", "phase": "2",
+            "C1": "532.87", "C2": "3205.29", "C3": "0.0025",
+            "C4": "0.0028", "C5": "241.98", "C6": "0.5", "m": "0.85",
+        }
+        names = ("C1", "C2", "C3", "C4", "C5", "C6", "m")
+        out = TrainingConfigPage._format_metrics_row(row, max_ep=100, param_names=names)
+        assert "C1=532.8700" in out
+        assert "C6=0.5000" in out
+        assert "m=0.8500" in out
+        # No Johnson-Cook leakage.
+        assert "A=" not in out
+        assert "n=" not in out
 
 
 # ============================================================================

@@ -1,11 +1,12 @@
-"""DQV Setup Page — Filter, quality gates, JC bounds preview, calibration config.
+"""DQV Setup Page — Filter, quality gates, parameter-bounds preview, calibration config.
 
-Page 1 of the JC-PINN Calibration Wizard.  The user picks a material,
-optionally filters by manufacturing method, configures DQV gates
-(metric + assessment-label), reviews the JC parameter bounds the
-ontology will resolve at fit time, and fills in the
-``dyn:CalibrationConfig`` form (DataWindow knobs the loader consumes).
-No data is loaded here — that happens on Page 2.
+Page 1 of the Strength-Model Calibration Wizard.  The user picks a
+material, optionally filters by manufacturing method, configures DQV
+gates (metric + assessment-label), previews the parameter bounds the
+ontology will resolve at fit time for either constitutive family
+(Johnson-Cook or Zerilli-Armstrong, via the bounds-preview toggle), and
+fills in the ``dyn:CalibrationConfig`` form (DataWindow knobs the loader
+consumes).  No data is loaded here — that happens on Page 2.
 
 Outputs persisted to :class:`CalibrationState` for the
 :class:`DatasetExplorationPage` to consume on Next:
@@ -22,7 +23,7 @@ import logging
 from typing import Any
 
 from PyQt6.QtWidgets import (
-    QVBoxLayout, QLabel, QComboBox,
+    QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
     QTableWidget, QTableWidgetItem, QWidget,
     QScrollArea, QAbstractItemView, QListWidget, QListWidgetItem,
 )
@@ -32,7 +33,10 @@ from ....base.base_wizard_page import BaseWizardPage
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ......ontology.query.binding_helpers import bind_uri, finalize
 from ...shared.gates import AssessmentGateWidget, MetricGateWidget
-from ..constants import CALIBRATION_CONFIG_URI, MATERIAL_URI
+from ..constants import (
+    CALIBRATION_CONFIG_URI, MATERIAL_URI,
+    MODEL_JOHNSON_COOK, MODEL_ZERILLI_ARMSTRONG,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +63,10 @@ class DQVSetupPage(BaseWizardPage):
         self._metric_gate: MetricGateWidget | None = None
         self._assessment_gate: AssessmentGateWidget | None = None
         self._bounds_table: QTableWidget | None = None
+        self._bounds_model_combo: QComboBox | None = None
+        # Material whose bounds are currently previewed — retained so the
+        # bounds-model toggle can re-resolve without another material pick.
+        self._bounds_material_uri: str | None = None
         self._calib_config_form: QWidget | None = None
         self._calib_config_builder: CustomizableFormBuilder | None = None
         self._materials: list[dict[str, Any]] = []
@@ -129,9 +137,28 @@ class DQVSetupPage(BaseWizardPage):
         parent_layout.addWidget(group)
 
     def _build_bounds_group(self, parent_layout: QVBoxLayout) -> None:
-        """Read-only JC parameter bounds preview (populated on material change)."""
+        """Read-only parameter-bounds preview (populated on material change).
+
+        A model toggle lets the user preview the resolved bounds — and the
+        discovered tier (Level 1 class-fallback vs Level 2 material-specific)
+        reported in the status line — for either constitutive family before
+        the configuration page commits to one.  The preview is informational
+        only; Page 3's model selector remains authoritative for the run.
+        """
         group = self._create_group_box("Parameter Bounds")
         gl = QVBoxLayout(group)
+
+        model_row = QHBoxLayout()
+        model_row.addWidget(QLabel("Preview model:"))
+        self._bounds_model_combo = QComboBox()
+        self._bounds_model_combo.addItem("Johnson-Cook", MODEL_JOHNSON_COOK)
+        self._bounds_model_combo.addItem("Zerilli-Armstrong", MODEL_ZERILLI_ARMSTRONG)
+        self._bounds_model_combo.currentIndexChanged.connect(
+            self._on_bounds_model_changed
+        )
+        model_row.addWidget(self._bounds_model_combo)
+        model_row.addStretch()
+        gl.addLayout(model_row)
 
         self._bounds_table = QTableWidget(5, 3)
         self._bounds_table.setHorizontalHeaderLabels(["Parameter", "Lower", "Upper"])
@@ -354,20 +381,30 @@ class DQVSetupPage(BaseWizardPage):
         matching = [b["uri"] for b in batches if {m["uri"] for m in b["methods"]} & method_set]
         return matching or None
 
+    def _on_bounds_model_changed(self, _index: int) -> None:
+        """Re-render the bounds preview for the toggled model family."""
+        if self._bounds_material_uri:
+            self._update_bounds_display(self._bounds_material_uri)
+
     def _update_bounds_display(self, material_uri: str) -> None:
         """Populate the parameter-bounds table from the ontology.
 
-        Resolves bounds for the selected model family (``state.model_family``
-        — Johnson-Cook by default, set on Page 3); the resolved
+        Resolves bounds for the model family chosen in the bounds-preview
+        combo (Johnson-Cook or Zerilli-Armstrong); the resolved
         :class:`ParameterBounds` reports its own parameter names, so the
-        table renders JC's five or ZA's six/seven.  A ZA family on a material
+        table renders JC's five or ZA's six/seven and the status line names
+        the discovered tier (Level 1 vs Level 2).  A ZA family on a material
         with no crystal structure raises during resolution and falls through
         to the clear path below.
         """
+        self._bounds_material_uri = material_uri
         try:
             from dynamat.ontology.query import CalibrationExperimentLoader
             loader = CalibrationExperimentLoader(self.ontology_manager)
-            family = getattr(self.state, "model_family", "johnson_cook")
+            if self._bounds_model_combo is not None:
+                family = self._bounds_model_combo.currentData()
+            else:
+                family = getattr(self.state, "model_family", MODEL_JOHNSON_COOK)
             model = loader._resolve_model(family, material_uri)
             bounds = loader._resolve_bounds(material_uri, model)
             if bounds:
@@ -389,8 +426,12 @@ class DQVSetupPage(BaseWizardPage):
                 edot_ref = loader._extract_reference_strain_rate(
                     bounds.source_uri
                 )
+                model_label = (
+                    self._bounds_model_combo.currentText()
+                    if self._bounds_model_combo is not None else "model"
+                )
                 self.set_status(
-                    f"Bounds loaded (Level {bounds.level}, "
+                    f"{model_label} bounds loaded (Level {bounds.level}, "
                     f"reference strain rate {edot_ref or 1.0:g} /s)"
                 )
             else:

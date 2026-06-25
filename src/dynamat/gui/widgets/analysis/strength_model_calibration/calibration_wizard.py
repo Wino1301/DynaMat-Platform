@@ -1,4 +1,4 @@
-"""JC-PINN Calibration Wizard — Main container for constitutive model calibration.
+"""Strength-Model Calibration Wizard — Main container for constitutive model calibration.
 
 A QWizard following the SHPB Analysis Wizard pattern.  Pages are
 appended over time as the evaluation workflow expands toward parity
@@ -220,7 +220,7 @@ class CalibrationWizard(QWizard):
 
     def _setup_wizard(self) -> None:
         """Configure wizard appearance."""
-        self.setWindowTitle("JC-PINN Calibration Wizard")
+        self.setWindowTitle("Strength-Model Calibration Wizard")
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
 
         self.setMinimumSize(1000, 750)

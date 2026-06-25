@@ -81,7 +81,7 @@ def _seed_table(page):
 
 class TestConstruction:
     def test_title(self, page):
-        assert page.title() == "JC Fit — Per-Test Assessment"
+        assert page.title() == "Simplified Fit — Per-Test Assessment"
 
     def test_subtitle_non_empty(self, page):
         assert page.subTitle().strip() != ""

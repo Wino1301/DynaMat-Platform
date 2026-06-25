@@ -112,7 +112,7 @@ def wizard(qtbot, patch_pages, ontology_manager, qudt_manager):
 class TestConstruction:
 
     def test_window_title(self, wizard):
-        assert wizard.windowTitle() == "JC-PINN Calibration Wizard"
+        assert wizard.windowTitle() == "Strength-Model Calibration Wizard"
 
     def test_wizard_style(self, wizard):
         assert wizard.wizardStyle() == QWizard.WizardStyle.ModernStyle

@@ -334,9 +334,9 @@ class EvaluationPage(BaseWizardPage):
         self._agg_group_combo.addItem("All tests", False)
         self._agg_group_combo.addItem("By strain-rate decade", True)
         self._agg_group_combo.setToolTip(
-            "All tests: one observed band + NN / JC medians over the cohort.\n"
+            "All tests: one observed band + NN / model medians over the cohort.\n"
             "By strain-rate decade: a separate observed band (solid) + NN "
-            "(dashed) + JC (dotted) median per 10ⁿ–10ⁿ⁺¹ /s decade, "
+            "(dashed) + model (dotted) median per 10ⁿ–10ⁿ⁺¹ /s decade, "
             "coloured by rate."
         )
         self._agg_group_combo.currentIndexChanged.connect(self._on_grouping_changed)
@@ -780,11 +780,11 @@ class EvaluationPage(BaseWizardPage):
     #: ensemble paths — keeps the column / label / color mapping in
     #: one place.
     _LOSS_SPECS: tuple[tuple[str, str, str], ...] = (
-        ("L_data_raw",      "L_data (NN)",          "#1f77b4"),
-        ("L_phys_raw",      "L_phys (NN↔JC)",       "#d62728"),
-        ("L_jc_direct_raw", "L_jc_direct (JC→data)", "#ff7f0e"),
-        ("L_phys_off_raw",  "L_phys_off (off-traj)", "#9467bd"),
-        ("L_bound_raw",     "L_bound (soft-wall)",   "#2ca02c"),
+        ("L_data_raw",      "L_data (NN)",            "#1f77b4"),
+        ("L_phys_raw",      "L_phys (NN↔model)",      "#d62728"),
+        ("L_jc_direct_raw", "L_model_direct (model→data)", "#ff7f0e"),
+        ("L_phys_off_raw",  "L_phys_off (off-traj)",  "#9467bd"),
+        ("L_bound_raw",     "L_bound (soft-wall)",    "#2ca02c"),
     )
 
     def _plot_losses(self) -> None:
@@ -1016,10 +1016,10 @@ class EvaluationPage(BaseWizardPage):
     #: RMSE tracking column → label / color mapping.  Shared by
     #: single + ensemble render paths.
     _RMSE_SPECS: tuple[tuple[str, str, str], ...] = (
-        ("RMSE_NN",       "RMSE_NN",   "#1f77b4"),
-        ("RMSE_JC",       "RMSE_JC",   "#ff7f0e"),
-        ("RMSE_PHYS",     "RMSE_PHYS", "#d62728"),
-        ("RMSE_PHYS_OFF", "RMSE_OFF",  "#9467bd"),
+        ("RMSE_NN",       "RMSE_NN",    "#1f77b4"),
+        ("RMSE_JC",       "RMSE_MODEL", "#ff7f0e"),
+        ("RMSE_PHYS",     "RMSE_PHYS",  "#d62728"),
+        ("RMSE_PHYS_OFF", "RMSE_OFF",   "#9467bd"),
     )
 
     def _plot_rmse_tracking(self) -> None:

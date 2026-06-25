@@ -100,9 +100,9 @@ class JCFitSummaryPage(BaseWizardPage):
     def __init__(self, state, ontology_manager, qudt_manager=None, parent=None):
         super().__init__(state, ontology_manager, qudt_manager, parent)
 
-        self.setTitle("JC Fit — Summary")
+        self.setTitle("Simplified Fit — Summary")
         self.setSubTitle(
-            "Fitted Johnson-Cook parameters, optimiser convergence, and "
+            "Fitted model parameters, optimiser convergence, and "
             "parameter identifiability for the scipy least-squares fit."
         )
 
@@ -176,8 +176,8 @@ class JCFitSummaryPage(BaseWizardPage):
         self._agg_group_combo.addItem("All tests", False)
         self._agg_group_combo.addItem("By strain-rate decade", True)
         self._agg_group_combo.setToolTip(
-            "All tests: one observed band + JC median over the whole cohort.\n"
-            "By strain-rate decade: a separate observed band (solid) + JC "
+            "All tests: one observed band + model median over the whole cohort.\n"
+            "By strain-rate decade: a separate observed band (solid) + model "
             "median (dashed) per 10ⁿ–10ⁿ⁺¹ /s decade, coloured by rate."
         )
         self._agg_group_combo.currentIndexChanged.connect(self._on_grouping_changed)

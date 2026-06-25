@@ -87,7 +87,7 @@ def _seed_widgets(page):
 
 class TestConstruction:
     def test_title(self, page):
-        assert page.title() == "JC Fit — Summary"
+        assert page.title() == "Simplified Fit — Summary"
 
     def test_subtitle_non_empty(self, page):
         assert page.subTitle().strip() != ""

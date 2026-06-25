@@ -79,7 +79,7 @@ class TrainingConfigPage(BaseWizardPage):
         # Method selector
         controls_layout.addWidget(QLabel("Method:"))
         self._method_combo = QComboBox()
-        self._method_combo.addItem("JC-PINN", METHOD_PINN)
+        self._method_combo.addItem("PINN", METHOD_PINN)
         self._method_combo.addItem("Simplified Fit", METHOD_SIMPLIFIED_FIT)
         self._method_combo.currentIndexChanged.connect(self._on_method_changed)
         controls_layout.addWidget(self._method_combo)
@@ -471,7 +471,9 @@ class TrainingConfigPage(BaseWizardPage):
                 # ``is_log_epoch`` semantics).
                 if ep % log_interval == 0 or ep == max_ep - 1:
                     self._log_display.appendPlainText(
-                        self._format_metrics_row(row, max_ep)
+                        self._format_metrics_row(
+                            row, max_ep, self.state.param_names()
+                        )
                     )
 
             if new_rows:
@@ -481,18 +483,25 @@ class TrainingConfigPage(BaseWizardPage):
             logger.debug("CSV poll error (non-fatal): %s", e)
 
     @staticmethod
-    def _format_metrics_row(row: dict, max_ep: int) -> str:
+    def _format_metrics_row(
+        row: dict, max_ep: int, param_names: tuple[str, ...] = ("A", "B", "n", "C", "m"),
+    ) -> str:
         """Format one ``epoch_metrics.csv`` row to match the trainer's stdout line.
 
-        Mirrors :meth:`JCPINNTrainer.train`'s progress-logging block —
-        same field order, same 4-decimal precision for every numeric
-        value, all 5 losses displayed every line (4 stress-domain
-        RMSEs in MPa + ``L_bound`` as a dimensionless penalty term).
-        Losses that are inactive in the current phase show as
-        ``0.0000`` so the column structure stays constant.  Floats
-        that can't be parsed (the row is malformed or a column is
-        missing) render as ``"—"`` so the line stays readable instead
-        of crashing the poll loop.
+        Mirrors the trainer's progress-logging block — same field order,
+        same 4-decimal precision for every numeric value, all 5 losses
+        displayed every line (4 stress-domain RMSEs in MPa + ``L_bound``
+        as a dimensionless penalty term).  The trailing parameter columns
+        are model-agnostic: ``param_names`` is the active model's parameter
+        tuple (``state.param_names()``), so a Zerilli-Armstrong run prints
+        ``C1..C6 m`` rather than the Johnson-Cook ``A B n C m`` (the default
+        preserves the legacy JC layout for direct callers).  ``RMSE_MODEL``
+        is the constitutive model's direct-fit RMSE (persisted under the
+        legacy ``RMSE_JC`` CSV column).  Losses that are inactive in the
+        current phase show as ``0.0000`` so the column structure stays
+        constant.  Floats that can't be parsed (the row is malformed or a
+        column is missing) render as ``"—"`` so the line stays readable
+        instead of crashing the poll loop.
         """
         def _f(key: str) -> str:
             raw = row.get(key)
@@ -505,13 +514,13 @@ class TrainingConfigPage(BaseWizardPage):
 
         epoch = row.get("epoch", "?")
         phase = row.get("phase", "?")
+        params_str = " ".join(f"{name}={_f(name)}" for name in param_names)
 
         return (
             f"Epoch {epoch}/{max_ep} | Phase {phase} | "
-            f"RMSE_NN={_f('RMSE_NN')}  RMSE_JC={_f('RMSE_JC')}  "
+            f"RMSE_NN={_f('RMSE_NN')}  RMSE_MODEL={_f('RMSE_JC')}  "
             f"RMSE_PHYS={_f('RMSE_PHYS')}  RMSE_OFF={_f('RMSE_PHYS_OFF')} MPa  |  "
-            f"L_bound={_f('L_bound_raw')}  |  "
-            f"A={_f('A')} B={_f('B')} n={_f('n')} C={_f('C')} m={_f('m')}"
+            f"L_bound={_f('L_bound_raw')}  |  {params_str}"
         )
 
     def _on_training_finished(self, result: dict) -> None:
@@ -541,13 +550,13 @@ class TrainingConfigPage(BaseWizardPage):
             self.set_status("Training complete!")
             self._log_display.appendPlainText("\n--- Training complete ---")
 
-        # Display final parameters
-        jc = self.state.get_jc_params()
-        if jc:
-            self._log_display.appendPlainText(
-                f"\nFinal JC params: A={jc['A']:.2f} B={jc['B']:.2f} "
-                f"n={jc['n']:.4f} C={jc['C']:.5f} m={jc['m']:.4f}"
-            )
+        # Display final parameters — model-agnostic: iterate the fitted
+        # dict (JC's A/B/n/C/m or ZA's C1..C6/m) rather than indexing
+        # hardcoded Johnson-Cook keys, which crashed on a ZA run.
+        params = self.state.get_jc_params()
+        if params:
+            params_str = " ".join(f"{k}={v:.4g}" for k, v in params.items())
+            self._log_display.appendPlainText(f"\nFinal parameters: {params_str}")
 
     def _on_training_error(self, error_msg: str) -> None:
         """Handle training error."""
