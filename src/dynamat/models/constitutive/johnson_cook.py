@@ -207,6 +207,7 @@ JOHNSON_COOK = ConstitutiveModel(
     family="johnson_cook",
     param_names=JC_PARAM_NAMES,
     display_name="Johnson-Cook",
+    abbrev="JC",
     bounds_props=JC_BOUNDS_PROPS,
     bounds_class="dyn:JCParameterBounds",
     param_map=JC_PARAM_MAP,

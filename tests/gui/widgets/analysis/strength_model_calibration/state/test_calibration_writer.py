@@ -18,8 +18,10 @@ Validates that:
 - ``_material_slug`` keeps alphanumerics + dash + underscore;
   collapses whitespace to underscore; drops everything else; falls
   back to ``"unknown"`` for None / empty / sanitised-empty input.
-- ``_method_prefix`` maps PINN -> ``"PINN"``, SimplifiedFit ->
-  ``"FIT"``; unknown method labels fall back to ``"PINN"``.
+- ``_run_prefix`` builds the model-aware ``{model_abbrev}{method}``
+  prefix: Johnson-Cook + PINN -> ``"JCPINN"``, ZA + PINN -> ``"ZAPINN"``,
+  JC + SimplifiedFit -> ``"JCFIT"``; unknown method labels fall back to
+  the PINN half (``"JCPINN"`` for the default JC model).
 - ``_next_run_sequence`` returns 1 when the material directory
   doesn't exist; otherwise returns ``max(existing seq) + 1``;
   ignores directories with foreign prefixes or dates.
@@ -98,22 +100,30 @@ class TestMaterialSlug:
 
 
 # ============================================================================
-# _method_prefix
+# _run_prefix — model-aware {model_abbrev}{method} (JCPINN / ZAPINN / JCFIT)
 # ============================================================================
 
-class TestMethodPrefix:
+class TestRunPrefix:
 
-    def test_pinn(self):
+    def test_jc_pinn(self):
+        # No dataset → state.model defaults to Johnson-Cook (abbrev "JC").
         s = CalibrationState(method_uri=METHOD_PINN)
-        assert cw._method_prefix(s) == "PINN"
+        assert cw._run_prefix(s) == "JCPINN"
 
-    def test_simplified_fit(self):
+    def test_jc_simplified_fit(self):
         s = CalibrationState(method_uri=METHOD_SIMPLIFIED_FIT)
-        assert cw._method_prefix(s) == "FIT"
+        assert cw._run_prefix(s) == "JCFIT"
 
-    def test_unknown_falls_back_to_pinn(self):
+    def test_za_pinn(self):
+        from types import SimpleNamespace
+        from dynamat.models.constitutive import ZERILLI_ARMSTRONG_FCC
+        s = CalibrationState(method_uri=METHOD_PINN)
+        s.dataset = SimpleNamespace(model=ZERILLI_ARMSTRONG_FCC)
+        assert cw._run_prefix(s) == "ZAPINN"
+
+    def test_unknown_method_falls_back_to_pinn(self):
         s = CalibrationState(method_uri="dyn:UnknownMethod")
-        assert cw._method_prefix(s) == "PINN"
+        assert cw._run_prefix(s) == "JCPINN"
 
 
 # ============================================================================
@@ -252,7 +262,7 @@ class TestResolveDestination:
         assert dest.parent.name == "single_seed"
         assert dest.parent.parent.name == "SS316"
         assert dest.parent.parent.parent == tmp_path
-        assert dest.name == "PINN_SS316_001"
+        assert dest.name == "JCPINN_SS316_001"
 
     def test_builds_ensemble_layout(self, tmp_path):
         s = CalibrationState(
@@ -269,7 +279,7 @@ class TestResolveDestination:
         dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
         assert dest.parent.name == "ensemble"
         assert dest.parent.parent.name == "SS316"
-        assert dest.name == "PINN_SS316_Ensemble_001"
+        assert dest.name == "JCPINN_SS316_Ensemble_001"
 
     def test_does_not_create_destination(self, tmp_path):
         s = CalibrationState(material_name="SS316", method_uri=METHOD_PINN)
@@ -282,7 +292,7 @@ class TestResolveDestination:
             method_uri=METHOD_SIMPLIFIED_FIT,
         )
         dest = cw.resolve_calibration_destination(s, base_dir=tmp_path)
-        assert dest.name.startswith("FIT_")
+        assert dest.name.startswith("JCFIT_")
 
     def test_str_base_dir_coerced_to_path(self, tmp_path):
         s = CalibrationState(material_name="SS316", method_uri=METHOD_PINN)
@@ -1284,7 +1294,7 @@ class TestFinalizeEnsembleExport:
         seed_slots = sorted((material_root / "single_seed").iterdir())
         assert len(seed_slots) == 2
         for slot in seed_slots:
-            assert slot.name.startswith("PINN_A356_")
+            assert slot.name.startswith("JCPINN_A356_")
             assert (slot / f"{slot.name}_calibration_activity.ttl").exists()
             assert (slot / f"{slot.name}_parameter_card.ttl").exists()
             assert (slot / "logs" / "epoch_metrics.csv").exists()

@@ -118,18 +118,25 @@ def log_wall_time(label: str) -> "Iterator[None]":
         dt = time.monotonic() - t0
         logger.debug("%s took %.3fs", label, dt)
 
-# Folder-name prefixes by training method.  Mirrors the established
-# module naming (``dynamat.models.calibration.pinn`` → PINN,
-# ``dynamat.models.calibration.fit`` → FIT).  Used in the canonical run-folder
-# name ``{prefix}_{YYYY-MM-DD}_{NNN}``.
-#
-# The ``"PINN"`` key matches the local name of the
-# ``dyn:PINN`` CalibrationMethod individual — same string is used as
-# the method dispatch label everywhere, so the folder prefix equals
-# the URI fragment.
-_METHOD_FOLDER_PREFIX = {
+# Method half of a run's folder/URI prefix, keyed by the method dispatch
+# label (``_resolve_method_label``).  The FULL prefix is
+# ``{model_abbrev}{method}`` — e.g. ``JCPINN`` / ``ZAPINN`` / ``JCFIT`` /
+# ``ZAFIT`` — so the artefact name reflects BOTH the calibrated model and
+# the method (a JC-PINN run and a ZA-PINN run carry different parameter
+# sets, so their activities must be distinguishable by name).  The method
+# half is model-agnostic (it matches the ``dyn:PINN`` / ``dyn:SimplifiedFit``
+# method individual); the model half comes from ``state.model.abbrev``
+# (see :func:`_run_prefix`).
+_METHOD_PREFIX = {
     "PINN": "PINN",
     "SimplifiedFit": "FIT",
+}
+
+# Fallback model abbreviations by family, used when a resolved model lacks
+# an explicit ``abbrev`` (older descriptors / test doubles).
+_FAMILY_ABBREV = {
+    "johnson_cook": "JC",
+    "zerilli_armstrong": "ZA",
 }
 
 # Modern run-folder naming: ``{METHOD}_{MATERIAL}_{NNN}`` for single-
@@ -219,7 +226,7 @@ def resolve_calibration_destination(
         base = Path(base_dir)
 
     material_slug = _material_slug(state.material_name)
-    prefix = _method_prefix(state)
+    prefix = _run_prefix(state)
     is_ensemble = state.is_ensemble()
 
     sub_dir_name = _ENSEMBLE_SUBDIR if is_ensemble else _SINGLE_SEED_SUBDIR
@@ -247,10 +254,24 @@ def _material_slug(name: str | None) -> str:
     return cleaned or "unknown"
 
 
-def _method_prefix(state: "CalibrationState") -> str:
-    """Folder prefix from the state's calibration method."""
+def _model_abbrev(state: "CalibrationState") -> str:
+    """Model half of the run prefix (``JC`` / ``ZA``) from the resolved model."""
+    model = state.model
+    return getattr(model, "abbrev", "") or _FAMILY_ABBREV.get(
+        getattr(model, "family", ""), ""
+    )
+
+
+def _run_prefix(state: "CalibrationState") -> str:
+    """Run folder/URI prefix ``{model_abbrev}{method}`` (e.g. ``ZAPINN``).
+
+    The model half (``JC`` / ``ZA``) comes from the resolved constitutive
+    model so a JC-PINN run and a ZA-PINN run get distinct, content-revealing
+    names; the method half (``PINN`` / ``FIT``) comes from the method label.
+    """
     label = _resolve_method_label(state)
-    return _METHOD_FOLDER_PREFIX.get(label, "PINN")
+    method = _METHOD_PREFIX.get(label, "PINN")
+    return f"{_model_abbrev(state)}{method}"
 
 
 def _next_run_sequence(
@@ -1265,7 +1286,7 @@ def _finalize_ensemble_export(
         )
 
     material_slug = _material_slug(state.material_name)
-    method_prefix = _method_prefix(state)
+    method_prefix = _run_prefix(state)
     # ``destination.parent.parent`` is the material root (the
     # ``ensemble/`` directory's parent); the single_seed allocation
     # lives in the sibling ``single_seed/`` directory under the same

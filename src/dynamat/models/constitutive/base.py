@@ -271,3 +271,9 @@ class ConstitutiveModel:
     selector: str | None = None
     tabulated_card: str | None = None
     stress_column: str = "sigma_jc"
+    #: Short model abbreviation (e.g. ``"JC"`` / ``"ZA"``) used as the
+    #: model half of a calibration run's folder/URI prefix
+    #: (``{abbrev}{method}_<material>_<NNN>``, e.g. ``JCPINN`` / ``ZAPINN``)
+    #: so the artefact name reflects the calibrated model, not just the
+    #: method.  Empty falls back to a family-derived abbreviation.
+    abbrev: str = ""

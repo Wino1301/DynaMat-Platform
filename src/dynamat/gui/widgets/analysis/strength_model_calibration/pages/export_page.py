@@ -744,7 +744,7 @@ class ExportPage(BaseWizardPage):
             # tree shows a count + the layout pattern instead of
             # enumerating them.
             from ..state.calibration_writer import (
-                _material_slug, _method_prefix,
+                _material_slug, _run_prefix,
             )
             n_seeds = self._count_planned_seeds()
             ensemble_files = [
@@ -756,7 +756,7 @@ class ExportPage(BaseWizardPage):
             ]
             groups.append(("Ensemble TTL (this folder)", ensemble_files))
             slot_pattern = (
-                f"single_seed/{_method_prefix(self.state)}_"
+                f"single_seed/{_run_prefix(self.state)}_"
                 f"{_material_slug(self.state.material_name)}_<NNN>/"
             )
             groups.append((
