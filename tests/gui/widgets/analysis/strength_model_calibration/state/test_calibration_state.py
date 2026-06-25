@@ -19,7 +19,7 @@ Validates that:
   otherwise.
 - ``has_dataset`` / ``has_training_result`` track the underlying
   field being non-None.
-- ``get_jc_params`` resolves three documented result shapes:
+- ``get_params`` resolves three documented result shapes:
   - single-seed ``TrainingResult.jc_params`` (PINN)
   - single-seed ``FitResult.params`` (SimplifiedFit)
   - ensemble ``EnsembleResult.consensus_params``
@@ -174,13 +174,13 @@ class TestHasChecks:
 
 
 # ============================================================================
-# get_jc_params — three result-shape branches
+# get_params — three result-shape branches
 # ============================================================================
 
 class TestGetJcParams:
 
     def test_none_when_no_training_result(self):
-        assert CalibrationState().get_jc_params() is None
+        assert CalibrationState().get_params() is None
 
     def test_pinn_training_result_jc_params(self):
         # TrainingResult.jc_params shape
@@ -188,7 +188,7 @@ class TestGetJcParams:
         s = CalibrationState(
             training_result=SimpleNamespace(jc_params=params),
         )
-        assert s.get_jc_params() == params
+        assert s.get_params() == params
 
     def test_fit_result_params(self):
         # FitResult.params shape (SimplifiedFit)
@@ -196,14 +196,14 @@ class TestGetJcParams:
         s = CalibrationState(
             training_result=SimpleNamespace(params=params),
         )
-        assert s.get_jc_params() == params
+        assert s.get_params() == params
 
     def test_ensemble_consensus_params(self):
         params = {"A": 350.0, "B": 275.0, "C": 0.022}
         s = CalibrationState(
             training_result=SimpleNamespace(consensus_params=params),
         )
-        assert s.get_jc_params() == params
+        assert s.get_params() == params
 
     def test_attribute_lookup_priority(self):
         # jc_params wins over params when both are present
@@ -213,12 +213,12 @@ class TestGetJcParams:
                 params={"secondary": 2.0},
             ),
         )
-        assert s.get_jc_params() == {"primary": 1.0}
+        assert s.get_params() == {"primary": 1.0}
 
     def test_unknown_shape_returns_none(self):
         # Object without any of the three documented attributes
         s = CalibrationState(training_result=SimpleNamespace(other="x"))
-        assert s.get_jc_params() is None
+        assert s.get_params() is None
 
 
 # ============================================================================

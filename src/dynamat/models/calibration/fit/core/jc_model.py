@@ -33,7 +33,7 @@ Related Modules
   for the residual + DQV metrics.
 - :mod:`dynamat.models.constitutive.johnson_cook` — single-source
   equation; :func:`jc_stress` delegates to its numpy backend.
-- :mod:`dynamat.models.calibration.pinn.core.jc_layer` — torch sibling that
+- :mod:`dynamat.models.calibration.pinn.core.parameter_layer` — torch sibling that
   delegates to the same single-source module's torch backend, so JC
   parameter values transfer cleanly between calibration methods.
 
@@ -117,7 +117,7 @@ def jc_stress(
     rate-factor floor, ``Tstar_safe``) live in the single-source
     :func:`dynamat.models.constitutive.johnson_cook.jc_stress_np`,
     which the torch layer
-    (:class:`dynamat.models.calibration.pinn.core.jc_layer.JCParameterLayer`)
+    (:class:`dynamat.models.calibration.pinn.core.parameter_layer.ParameterLayer`)
     also delegates to, so a parameter vector calibrated by either
     method evaluates to the same numerical stress.
     """

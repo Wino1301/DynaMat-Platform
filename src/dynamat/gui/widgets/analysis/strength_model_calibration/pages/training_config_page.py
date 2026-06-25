@@ -22,7 +22,7 @@ from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ..constants import (
     DYN_NS, PINN_HYPERPARAMETER_URI, SIMPLIFIED_FIT_HYPERPARAMETER_URI,
     METHOD_PINN, METHOD_SIMPLIFIED_FIT, MODEL_JOHNSON_COOK,
-    MODEL_ZERILLI_ARMSTRONG, PAGE_JCFIT_SUMMARY,
+    MODEL_ZERILLI_ARMSTRONG, PAGE_FIT_SUMMARY,
 )
 from ..workers.training_worker import TrainingWorker
 
@@ -576,7 +576,7 @@ class TrainingConfigPage(BaseWizardPage):
         # Display final parameters — model-agnostic: iterate the fitted
         # dict (JC's A/B/n/C/m or ZA's C1..C6/m) rather than indexing
         # hardcoded Johnson-Cook keys, which crashed on a ZA run.
-        params = self.state.get_jc_params()
+        params = self.state.get_params()
         if params:
             params_str = " ".join(f"{k}={v:.4g}" for k, v in params.items())
             self._log_display.appendPlainText(f"\nFinal parameters: {params_str}")
@@ -599,12 +599,12 @@ class TrainingConfigPage(BaseWizardPage):
         """Branch the evaluation flow by calibration method.
 
         SimplifiedFit (scipy least-squares) routes to its own pair of
-        evaluation pages (:data:`PAGE_JCFIT_SUMMARY` → assessment →
+        evaluation pages (:data:`PAGE_FIT_SUMMARY` → assessment →
         Export); the PINN flow keeps the default sequential order
         (PAGE_EVALUATION and the downstream PINN diagnostic pages).
         """
         if self.state.method_uri == METHOD_SIMPLIFIED_FIT:
-            return PAGE_JCFIT_SUMMARY
+            return PAGE_FIT_SUMMARY
         return super().nextId()
 
     def _build_training_config(self):

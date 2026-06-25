@@ -12,7 +12,7 @@ curriculum.  Living in their own module so:
   through 800 lines of trainer state.
 - Sweep / ensemble work that wants alternative schedules can swap
   this module for an experimental variant without subclassing
-  :class:`JCPINNTrainer`.
+  :class:`PINNTrainer`.
 
 All four functions are stateless — they read the dataclass-frozen
 ``TrainingConfig`` and return new values.
@@ -27,14 +27,14 @@ Related Modules
   shape consumed by every function here.
 - :mod:`dynamat.models.calibration.pinn.core.training` — sole consumer; the
   trainer's ``_get_phase`` / ``_get_lambdas`` / ``_get_lr`` /
-  ``_get_jc_lr`` methods are 2-line delegators to these functions.
+  ``_get_model_lr`` methods are 2-line delegators to these functions.
 
 Public API
 ----------
 - :func:`get_phase`
 - :func:`get_lambdas`
 - :func:`get_lr`
-- :func:`get_jc_lr`
+- :func:`get_model_lr`
 """
 
 import math
@@ -149,7 +149,7 @@ def get_lr(epoch: int, phase: int, config: TrainingConfig) -> float:
     return config.lr_final + (config.lr_initial - config.lr_final) * cosine_decay
 
 
-def get_jc_lr(epoch: int, phase: int, config: TrainingConfig) -> float:
+def get_model_lr(epoch: int, phase: int, config: TrainingConfig) -> float:
     """Return the JC-parameter learning rate for the given epoch + phase.
 
     Mirrors :func:`get_lr` but with the JC LR bounds

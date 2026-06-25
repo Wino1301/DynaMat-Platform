@@ -690,7 +690,7 @@ class ResidualOverlayPage(BaseWizardPage):
     def _regenerate_arrays(self) -> int:
         """Rebuild per_test_arrays for single-seed or every ensemble seed.
 
-        Returns the number of (network, jc_layer) pairs assessed —
+        Returns the number of (network, parameter_layer) pairs assessed —
         ``1`` for single-seed, ``len(seed_results)`` for ensemble.
         """
         import tempfile
@@ -709,16 +709,16 @@ class ResidualOverlayPage(BaseWizardPage):
                 n = 0
                 for idx, sr in enumerate(seed_results):
                     network = getattr(sr, "network", None)
-                    jc_layer = getattr(sr, "jc_layer", None)
-                    if network is None or jc_layer is None:
+                    parameter_layer = getattr(sr, "parameter_layer", None)
+                    if network is None or parameter_layer is None:
                         logger.warning(
-                            "Seed %d missing network or jc_layer; skipping.", idx,
+                            "Seed %d missing network or parameter_layer; skipping.", idx,
                         )
                         continue
                     seed_scratch = scratch / f"seed_{idx:03d}"
                     seed_scratch.mkdir(parents=True, exist_ok=True)
                     result = ModelAssessor(
-                        network, jc_layer, self.state.dataset,
+                        network, parameter_layer, self.state.dataset,
                         seed_scratch, device, elastic_modulus=E_mpa,
                     ).assess()
                     if sr.assessment is None:
@@ -736,13 +736,13 @@ class ResidualOverlayPage(BaseWizardPage):
             # Single-seed
             tr = self.state.training_result
             network = getattr(tr, "network", None)
-            jc_layer = getattr(tr, "jc_layer", None)
-            if network is None or jc_layer is None:
+            parameter_layer = getattr(tr, "parameter_layer", None)
+            if network is None or parameter_layer is None:
                 raise ValueError(
-                    "Loaded training result has no network / jc_layer to assess.",
+                    "Loaded training result has no network / parameter_layer to assess.",
                 )
             result = ModelAssessor(
-                network, jc_layer, self.state.dataset,
+                network, parameter_layer, self.state.dataset,
                 scratch, device, elastic_modulus=E_mpa,
             ).assess()
             if self.state.assessment is None:

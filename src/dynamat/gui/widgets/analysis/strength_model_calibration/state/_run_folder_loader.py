@@ -256,7 +256,7 @@ def _find_parameter_card_subject(
 def _ctx_from_dataset(dataset: Any):
     """Build the :class:`ModelContext` for a reloaded run's stress backend.
 
-    Mirrors :meth:`JCPINNTrainer.__init__`: ``edot_ref`` for every model;
+    Mirrors :meth:`PINNTrainer.__init__`: ``edot_ref`` for every model;
     Zerilli-Armstrong additionally reconstructs absolute temperature from
     ``T_room`` / ``melting_point`` (``mu_coeffs`` stays the T-independent
     default).  Johnson-Cook ignores the extra fields.
@@ -993,7 +993,7 @@ def _reconstruct_training_result(
         load_constitutive_model,
     )
 
-    network, jc_layer = load_constitutive_model(
+    network, parameter_layer = load_constitutive_model(
         checkpoint_path, config=training_config, device="cpu",
         model=model, ctx=ctx,
     )
@@ -1005,7 +1005,7 @@ def _reconstruct_training_result(
 
     return TrainingResult(
         network=network,
-        jc_layer=jc_layer,
+        parameter_layer=parameter_layer,
         jc_params=dict(
             checkpoint.get("jc_params") or json_data.get("jc_params") or {}
         ),

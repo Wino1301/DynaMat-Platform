@@ -28,7 +28,7 @@ Model selection semantics:
 - **Ensemble + Ensemble (median) row selected**: checkpoints from
   the median seed's ``output_dir`` (since the "ensemble" doesn't
   have a single checkpoint trajectory — the median seed is the
-  canonical representative per :func:`aggregate_jc_params`'s
+  canonical representative per :func:`aggregate_params`'s
   median-seed selection rule).
 
 Ontology Terms
@@ -49,7 +49,7 @@ Related Modules
   browser).
 - :mod:`dynamat.models.calibration.pinn.forward.checkpoint` —
   :func:`load_constitutive_model` reconstructs each checkpoint's
-  :class:`SeparableNetwork` + :class:`JCParameterLayer`.
+  :class:`SeparableNetwork` + :class:`ParameterLayer`.
 - :mod:`dynamat.models.calibration.pinn.ensemble.runner` —
   :class:`EnsembleResult.seed_results` carries the per-seed
   ``output_dir`` fields the active-seed resolver indexes into.

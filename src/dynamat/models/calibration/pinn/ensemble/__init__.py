@@ -28,12 +28,12 @@ ensemble-level consensus parameters with quality metrics:
 The runner is the **training** side of the ensemble pipeline; the
 predictor is the **inference** side.  They share the JC parameter
 aggregation primitive (median + IQR + median-seed-index) via
-``_aggregation.aggregate_jc_params`` so consensus calculations are
+``_aggregation.aggregate_params`` so consensus calculations are
 identical across both call paths.
 
 Cancellation / GUI progress: :class:`EnsembleRunner` accepts a
 ``stop_event: threading.Event`` (checked between seeds and
-propagated into each per-seed :class:`JCPINNTrainer` for
+propagated into each per-seed :class:`PINNTrainer` for
 between-epoch cancellation) and an ``on_seed_start`` callback for
 the GUI to update its live ``epoch_metrics.csv`` watch.
 
@@ -62,7 +62,7 @@ in :mod:`calibration_io.ttl_writer` / :mod:`calibration_io.ensemble_writer`):
 Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.pinn.core` — supplies
-  :class:`JCPINNTrainer` + :class:`TrainingConfig` consumed by every
+  :class:`PINNTrainer` + :class:`TrainingConfig` consumed by every
   per-seed pipeline.
 - :mod:`dynamat.models.calibration.pinn.assessment` — supplies
   :class:`ModelAssessor`, :class:`HessianUncertainty`,
@@ -88,10 +88,10 @@ Public API
 - :class:`EnsemblePrediction`
 - :class:`Mode1Curve`
 - :class:`Mode2Curve`
-- :func:`aggregate_jc_params`
+- :func:`aggregate_params`
 """
 
-from ._aggregation import aggregate_jc_params
+from ._aggregation import aggregate_params
 from .predictor import (
     EnsemblePrediction,
     EnsemblePredictor,
@@ -114,5 +114,5 @@ __all__ = [
     "EnsemblePrediction",
     "Mode1Curve",
     "Mode2Curve",
-    "aggregate_jc_params",
+    "aggregate_params",
 ]

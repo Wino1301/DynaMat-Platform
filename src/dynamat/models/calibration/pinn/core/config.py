@@ -3,7 +3,7 @@
 Role
 ----
 Single source of truth for every hyperparameter the JC-PINN trainer
-reads.  Consumed by :class:`JCPINNTrainer` (one-to-one), by
+reads.  Consumed by :class:`PINNTrainer` (one-to-one), by
 :class:`EnsembleConfig` (per-seed/per-sweep override base), and by
 :func:`load_constitutive_model` (architecture defaults during
 checkpoint reconstruction when the checkpoint omits arch fields).
@@ -36,8 +36,8 @@ needed unless the new field requires non-default value coercion.
 Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.pinn.core.training` — primary consumer;
-  every field is read at least once in :meth:`JCPINNTrainer.__init__`
-  or :meth:`JCPINNTrainer.train`.
+  every field is read at least once in :meth:`PINNTrainer.__init__`
+  or :meth:`PINNTrainer.train`.
 - :mod:`dynamat.models.calibration.pinn.ensemble.runner` — per-seed override
   via ``dataclasses.replace`` in sweep mode.
 - :mod:`dynamat.models.calibration.io.ttl_writer` — serializes a populated
@@ -149,7 +149,7 @@ class TrainingConfig:
         Single sigmoid-space corridor consumed by **both** the
         soft-wall bound penalty (:func:`compute_bound_penalty`) and
         the convergence-healthy check
-        (:meth:`JCPINNTrainer._check_convergence`).  Inside the band
+        (:meth:`PINNTrainer._check_convergence`).  Inside the band
         the penalty is zero and the convergence check accepts the
         parameter; outside, the penalty grows quadratically and
         convergence is refused.  Default ``(0.10, 0.90)`` — widen
@@ -157,7 +157,7 @@ class TrainingConfig:
         physical bounds; narrow toward ``(0.20, 0.80)`` for a more
         aggressive midpoint bias.
     random_jc_init : bool, default False
-        If True, the trainer constructs :class:`JCParameterLayer` with
+        If True, the trainer constructs :class:`ParameterLayer` with
         ``random_init=True`` — JC parameters start at a random point
         uniformly sampled within bounds (``sigmoid(δ) ~ U(0, 1)``).
         Combined with the per-seed ``torch.manual_seed(...)`` already
@@ -165,7 +165,7 @@ class TrainingConfig:
         initial conditions across an ensemble of seeds.  Default
         ``False`` preserves the legacy midpoint init.  Mutually
         exclusive with passing ``init_params`` to
-        :class:`JCPINNTrainer` (warm-start workflow).
+        :class:`PINNTrainer` (warm-start workflow).
     seed : int
         Reproducibility seed for ``torch.manual_seed`` and
         ``numpy.random.seed``.
@@ -173,7 +173,7 @@ class TrainingConfig:
     Notes
     -----
     The ``lambda_data`` weight is hardcoded to 1.0 in the trainer
-    (:meth:`JCPINNTrainer._get_lambdas`) — it is NOT a configurable
+    (:meth:`PINNTrainer._get_lambdas`) — it is NOT a configurable
     field here.  All other lambdas are scaled relative to it.
     """
 
@@ -233,7 +233,7 @@ class TrainingConfig:
     sigmoid_corridor: tuple[float, float] = (0.10, 0.90)
 
     # JC parameter initialisation strategy (mutually exclusive with
-    # JCPINNTrainer's ``init_params`` warm-start kwarg)
+    # PINNTrainer's ``init_params`` warm-start kwarg)
     random_jc_init: bool = False
 
     # Reproducibility
@@ -244,7 +244,7 @@ class TrainingConfig:
 
         Catches the most common authoring mistakes — degenerate phase
         ordering (which would silently collide phase-boundary
-        checkpoints in ``JCPINNTrainer._save_checkpoint``), inverted
+        checkpoints in ``PINNTrainer._save_checkpoint``), inverted
         LR ranges, out-of-band ``ema_alpha``, empty ``branch_dims``,
         and out-of-band collocation fractions.  Runs once at
         construction; the dataclass itself remains immutable in

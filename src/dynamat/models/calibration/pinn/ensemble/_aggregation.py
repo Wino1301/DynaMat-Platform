@@ -22,7 +22,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.pinn.ensemble.runner` —
   :class:`EnsembleRunner._aggregate` consumes
-  :func:`aggregate_jc_params` after collecting per-seed
+  :func:`aggregate_params` after collecting per-seed
   ``training_result.jc_params``.
 - :mod:`dynamat.models.calibration.pinn.ensemble.predictor` —
   :class:`EnsemblePredictor._extract_jc_params` consumes the same
@@ -30,20 +30,20 @@ Related Modules
 
 Public API
 ----------
-- :func:`aggregate_jc_params`
+- :func:`aggregate_params`
 """
 
 from collections.abc import Sequence
 
 import numpy as np
 
-# Canonical JC parameter ordering — matches JCParameterLayer.PARAM_NAMES
+# Canonical JC parameter ordering — matches ParameterLayer.PARAM_NAMES
 # but kept here as a module-level constant so the helper has zero
 # imports back to the core/ subpackage.
 PARAM_NAMES: tuple[str, ...] = ("A", "B", "n", "C", "m")
 
 
-def aggregate_jc_params(
+def aggregate_params(
     per_seed: Sequence[dict[str, float]],
 ) -> tuple[dict[str, float], dict[str, float], int]:
     """Compute per-parameter median + IQR + median-seed index across seeds.
@@ -54,7 +54,7 @@ def aggregate_jc_params(
         One dict per seed; each must contain the 5 JC parameter keys
         ``A``, ``B``, ``n``, ``C``, ``m``.  The runner pulls these
         from ``sr.training_result.jc_params``; the predictor pulls
-        from ``jc_layer.get_params()``.
+        from ``parameter_layer.get_params()``.
 
     Returns
     -------
@@ -78,7 +78,7 @@ def aggregate_jc_params(
     """
     n_seeds = len(per_seed)
     if n_seeds == 0:
-        raise ValueError("aggregate_jc_params: per_seed is empty")
+        raise ValueError("aggregate_params: per_seed is empty")
 
     # Per-parameter median + IQR
     values = {p: np.array([s[p] for s in per_seed]) for p in PARAM_NAMES}

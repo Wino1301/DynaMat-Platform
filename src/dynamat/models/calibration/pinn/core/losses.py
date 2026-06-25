@@ -31,7 +31,7 @@ Related Modules
 - :mod:`dynamat.models.calibration.pinn.core.training` — sole consumer; see the
   ``train()`` loop for the per-phase lambda weighting and detach
   strategy that distinguishes on-trajectory from off-trajectory
-  physics losses.  The trainer passes ``self.jc_layer.delta`` into
+  physics losses.  The trainer passes ``self.parameter_layer.delta`` into
   :func:`compute_bound_penalty`; this module has no dependency on
   the JC layer class itself.
 
@@ -39,7 +39,7 @@ Public API
 ----------
 - :func:`compute_data_loss`
 - :func:`compute_physics_loss`
-- :func:`compute_jc_direct_loss`
+- :func:`compute_model_direct_loss`
 - :func:`compute_bound_penalty`
 """
 
@@ -116,7 +116,7 @@ def compute_physics_loss(
     return torch.mean((sigma_nn_col - sigma_model_col) ** 2)
 
 
-def compute_jc_direct_loss(
+def compute_model_direct_loss(
     sigma_model: torch.Tensor,
     sigma_obs: torch.Tensor,
 ) -> torch.Tensor:
@@ -125,7 +125,7 @@ def compute_jc_direct_loss(
     Gives JC parameters a direct gradient from observed data,
     bypassing the NN intermediary.  Valid-window points are those
     inside the loading window (``w_point > 0``) — the trainer slices
-    them out in :meth:`JCPINNTrainer._prepare_data`.
+    them out in :meth:`PINNTrainer._prepare_data`.
 
     Parameters
     ----------
@@ -161,14 +161,14 @@ def compute_bound_penalty(
     Mathematically generic: any sigmoid-bounded parameter tensor will
     do.  The JC-PINN trainer threads
     ``TrainingConfig.sigmoid_corridor`` into both this call and
-    :meth:`JCPINNTrainer._check_convergence`, so "penalty active" and
+    :meth:`PINNTrainer._check_convergence`, so "penalty active" and
     "convergence refused" agree exactly.
 
     Parameters
     ----------
     delta : torch.Tensor
         The unbounded sigmoid-space coordinates — typically
-        :attr:`JCParameterLayer.delta`, a length-5 :class:`nn.Parameter`.
+        :attr:`ParameterLayer.delta`, a length-5 :class:`nn.Parameter`.
         Any shape is accepted; the penalty is summed over all elements.
     inner_low : float, default 0.10
         Lower sigmoid threshold below which the quadratic penalty

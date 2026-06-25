@@ -19,7 +19,7 @@ metrics.  Supports two modes:
 
 Per-seed pipeline (inside :meth:`_run_single_seed`):
 
-1. Train via :class:`JCPINNTrainer`.
+1. Train via :class:`PINNTrainer`.
 2. Assess fit quality + JC adequacy via :class:`ModelAssessor`.
 3. Compute Hessian SE via :class:`HessianUncertainty`.
 4. Generate constitutive surface CSVs via :class:`SurfaceGenerator`.
@@ -41,7 +41,7 @@ Cancellation / progress: :class:`EnsembleRunner` accepts a
 ``stop_event: threading.Event`` and an
 ``on_seed_start: Callable[[int, int, Path], None]`` callback for
 GUI integration.  The ``stop_event`` is checked before each seed
-*and* propagated into each per-seed :class:`JCPINNTrainer` for
+*and* propagated into each per-seed :class:`PINNTrainer` for
 between-epoch cancellation; the callback receives the 1-based
 seed index, total seed count, and the live ``epoch_metrics.csv``
 path so the GUI can poll training progress.
@@ -58,7 +58,7 @@ modules' docstrings for the URI inventory (``dyn:JCCalibrationActivity``,
 
 Related Modules
 ---------------
-- :mod:`dynamat.models.calibration.pinn.core.training` — :class:`JCPINNTrainer`.
+- :mod:`dynamat.models.calibration.pinn.core.training` — :class:`PINNTrainer`.
 - :mod:`dynamat.models.calibration.pinn.assessment.model_assessor`
 - :mod:`dynamat.models.calibration.pinn.assessment.uncertainty`
 - :mod:`dynamat.models.calibration.pinn.assessment.surfaces`
@@ -66,7 +66,7 @@ Related Modules
   :mod:`dynamat.models.calibration.io.ensemble_writer` /
   :mod:`dynamat.models.calibration.io.json_writer`
 - :mod:`dynamat.models.calibration.pinn.ensemble._aggregation` —
-  :func:`aggregate_jc_params` shared helper.
+  :func:`aggregate_params` shared helper.
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker`
   — GUI worker that drives the runner in a background thread.
 
@@ -94,7 +94,7 @@ import numpy as np
 from dynamat.ontology.core.namespace_manager import NamespaceManager
 
 from ..core.config import TrainingConfig
-from ._aggregation import PARAM_NAMES, aggregate_jc_params
+from ._aggregation import PARAM_NAMES, aggregate_params
 
 if TYPE_CHECKING:
     from dynamat.models.calibration.pinn.assessment import (
@@ -317,14 +317,14 @@ class SeedResult:
     ----------
     seed : int
         Per-seed reproducibility seed (also passed to
-        ``JCPINNTrainer``).
+        ``PINNTrainer``).
     seed_index : int
         1-based index of this seed within the ensemble.
     label : str
         Human-readable run label (``"seed_01"`` style or per
         ``EnsembleConfig.labels``).
     training_result : TrainingResult
-        Output of :meth:`JCPINNTrainer.train` — trained network +
+        Output of :meth:`PINNTrainer.train` — trained network +
         JC layer + convergence metadata.
     assessment : AssessmentResult
         Output of :meth:`ModelAssessor.assess` — per-test fit-quality
@@ -372,7 +372,7 @@ class EnsembleResult:
     consensus_params : dict[str, float]
         Per-parameter median across seeds, keys ``A`` / ``B`` /
         ``n`` / ``C`` / ``m``.  Produced by
-        :func:`_aggregation.aggregate_jc_params`.
+        :func:`_aggregation.aggregate_params`.
     consensus_se : dict[str, float]
         Hessian SE for each JC parameter from the **median seed
         only** (not averaged across seeds — see README).
@@ -447,7 +447,7 @@ class EnsembleRunner:
     stop_event : threading.Event or None, default None
         Optional cancellation hook.  Polled between seeds in
         :meth:`_run_sequential` and propagated into each per-seed
-        :class:`JCPINNTrainer` for between-epoch cancellation.
+        :class:`PINNTrainer` for between-epoch cancellation.
     on_seed_start : Callable[[int, int, Path], None] or None, default None
         Optional GUI-progress callback invoked before each seed is
         trained.  Receives ``(seed_index, n_seeds, csv_path)`` where
@@ -478,7 +478,7 @@ class EnsembleRunner:
 
         # Cancellation + per-seed progress callback (checked between
         # seeds in `_run_sequential` and propagated into each per-seed
-        # JCPINNTrainer for between-epoch cancellation).
+        # PINNTrainer for between-epoch cancellation).
         self.stop_event = stop_event
         self.on_seed_start = on_seed_start
 
@@ -628,7 +628,7 @@ class EnsembleRunner:
     ) -> SeedResult:
         """Train, assess, and write outputs for one run."""
         import torch
-        from ..core.training import JCPINNTrainer
+        from ..core.training import PINNTrainer
         from ..assessment.model_assessor import ModelAssessor
         from ..assessment.uncertainty import HessianUncertainty
         from ..assessment.surfaces import SurfaceGenerator
@@ -655,18 +655,18 @@ class EnsembleRunner:
 
         # 1. Train — the resolved model travels on the dataset (JC or a
         # Zerilli-Armstrong variant); every seed trains the same model.
-        trainer = JCPINNTrainer(
+        trainer = PINNTrainer(
             self.dataset, cfg, seed_dir, self.device, seed=seed,
             stop_event=self.stop_event, model=self.dataset.model,
         )
         training_result = trainer.train()
 
         network = training_result.network
-        jc_layer = training_result.jc_layer
+        parameter_layer = training_result.parameter_layer
 
         # 2. Assess
         assessor = ModelAssessor(
-            network, jc_layer, self.dataset, seed_dir, self.device,
+            network, parameter_layer, self.dataset, seed_dir, self.device,
             elastic_modulus=getattr(self.dataset, "elastic_modulus", None),
         )
         assessment = assessor.assess()
@@ -690,7 +690,7 @@ class EnsembleRunner:
             for t in self.dataset.tests
         ])
 
-        hessian = HessianUncertainty(jc_layer, device=self.device)
+        hessian = HessianUncertainty(parameter_layer, device=self.device)
         # Pass cfg.sigmoid_corridor so the prior_dominated diagnostic
         # uses the same band as the trainer's convergence-healthy
         # check (Item 5 of the assessment audit).
@@ -704,7 +704,7 @@ class EnsembleRunner:
         # call above, so per-seed CSVs are consistent across the
         # ensemble run.
         surfaces = SurfaceGenerator(
-            network, jc_layer, seed_dir, self.device,
+            network, parameter_layer, seed_dir, self.device,
             elastic_modulus=getattr(self.dataset, "elastic_modulus", None),
         )
         surfaces.generate_all(
@@ -811,7 +811,7 @@ class EnsembleRunner:
         """Compute consensus parameters and quality metrics across seeds.
 
         Median + IQR + median-seed-index delegate to
-        :func:`_aggregation.aggregate_jc_params`; the param-spread
+        :func:`_aggregation.aggregate_params`; the param-spread
         (max coefficient of variation), surface uncertainty, and
         adequacy concordance are computed locally.
 
@@ -828,7 +828,7 @@ class EnsembleRunner:
         # Per-parameter median + IQR + median-seed selection
         # (shared helper consumed by both runner and predictor)
         per_seed = [sr.training_result.jc_params for sr in seed_results]
-        consensus_params, param_iqr, median_seed_index = aggregate_jc_params(per_seed)
+        consensus_params, param_iqr, median_seed_index = aggregate_params(per_seed)
 
         # Param spread = max coefficient of variation across the 5 JC params
         param_cv = {}

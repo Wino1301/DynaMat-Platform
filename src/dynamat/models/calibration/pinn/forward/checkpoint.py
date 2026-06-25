@@ -6,9 +6,9 @@ Two functions:
 
 - :func:`load_constitutive_model` — reconstruct a trained
   :class:`~dynamat.models.calibration.pinn.core.network.SeparableNetwork` +
-  :class:`~dynamat.models.calibration.pinn.core.jc_layer.JCParameterLayer`
+  :class:`~dynamat.models.calibration.pinn.core.parameter_layer.ParameterLayer`
   from a ``.pt`` checkpoint produced by
-  :meth:`JCPINNTrainer._save_checkpoint`.
+  :meth:`PINNTrainer._save_checkpoint`.
 - :func:`material_from_dataset` — adapt a
   :class:`CalibrationDataset` into a :class:`MaterialProperties`
   instance for the solver.
@@ -31,7 +31,7 @@ Related Modules
   ``.pt`` checkpoint format consumed by :func:`load_constitutive_model`.
 - :mod:`dynamat.models.calibration.pinn.core.network` — :class:`SeparableNetwork`
   reconstructed from ``checkpoint["network_state"]``.
-- :mod:`dynamat.models.calibration.pinn.core.jc_layer` — :class:`JCParameterLayer`
+- :mod:`dynamat.models.calibration.pinn.core.parameter_layer` — :class:`ParameterLayer`
   reconstructed from ``checkpoint["jc_layer_state"]``.
 - :mod:`dynamat.models.calibration.pinn.forward.inputs` —
   :class:`MaterialProperties` returned by
@@ -56,7 +56,7 @@ from .inputs import MaterialProperties
 
 if TYPE_CHECKING:
     from dynamat.models.calibration.pinn.core.config import TrainingConfig
-    from dynamat.models.calibration.pinn.core.jc_layer import JCParameterLayer
+    from dynamat.models.calibration.pinn.core.parameter_layer import ParameterLayer
     from dynamat.models.calibration.pinn.core.network import SeparableNetwork
     from dynamat.ontology.query.calibration_experiment_loader import (
         CalibrationDataset,
@@ -99,11 +99,11 @@ def load_constitutive_model(
     device: str = "cpu",
     model: ConstitutiveModel = JOHNSON_COOK,
     ctx: ModelContext | None = None,
-) -> tuple["SeparableNetwork", "JCParameterLayer"]:
+) -> tuple["SeparableNetwork", "ParameterLayer"]:
     """Load a trained JC-PINN model from a checkpoint.
 
     Reconstructs both the :class:`SeparableNetwork` and the
-    :class:`JCParameterLayer` from a ``.pt`` checkpoint, returns
+    :class:`ParameterLayer` from a ``.pt`` checkpoint, returns
     them in eval mode.  Architecture parameters are resolved with
     a three-source precedence (checkpoint → config → defaults) via
     :func:`_resolve_field`; the dummy normalization + dummy bounds
@@ -114,7 +114,7 @@ def load_constitutive_model(
     ----------
     checkpoint_path : pathlib.Path or str
         Path to a ``.pt`` checkpoint produced by
-        :meth:`JCPINNTrainer._save_checkpoint`.
+        :meth:`PINNTrainer._save_checkpoint`.
     config : TrainingConfig or None, default None
         Optional :class:`TrainingConfig` whose architecture fields
         (``branch_dims`` / ``coupling_dims`` / ``activation`` /
@@ -127,7 +127,7 @@ def load_constitutive_model(
         Torch device string for ``map_location`` and ``.to(device)``.
     model : ConstitutiveModel, default JOHNSON_COOK
         The constitutive model the checkpoint was trained with.  Its
-        ``param_names`` drive the :class:`JCParameterLayer` δ length, so
+        ``param_names`` drive the :class:`ParameterLayer` δ length, so
         a Zerilli-Armstrong checkpoint (6/7 params) reconstructs into a
         matching layer rather than failing ``load_state_dict`` against a
         5-param Johnson-Cook default.
@@ -141,7 +141,7 @@ def load_constitutive_model(
 
     Returns
     -------
-    tuple[SeparableNetwork, JCParameterLayer]
+    tuple[SeparableNetwork, ParameterLayer]
         Both in eval mode and on the requested device.
 
     Raises
@@ -171,13 +171,13 @@ def load_constitutive_model(
     """
     import torch
     from ..core.network import SeparableNetwork
-    from ..core.jc_layer import JCParameterLayer
+    from ..core.parameter_layer import ParameterLayer
 
     checkpoint_path = Path(checkpoint_path)
-    # ``weights_only=False`` mirrors ``JCPINNTrainer.from_checkpoint``: the
+    # ``weights_only=False`` mirrors ``PINNTrainer.from_checkpoint``: the
     # checkpoint payload includes the numpy RNG state and the config dict,
     # neither of which the safe loader allows. Only our own trainer writes
-    # these files (see ``core.training.JCPINNTrainer._save_checkpoint``).
+    # these files (see ``core.training.PINNTrainer._save_checkpoint``).
     checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
 
     # Architecture resolution: checkpoint → config → defaults.
@@ -210,25 +210,25 @@ def load_constitutive_model(
     network.to(device)
     network.eval()
 
-    # Reconstruct JCParameterLayer with dummy bounds, then load_state_dict
+    # Reconstruct ParameterLayer with dummy bounds, then load_state_dict
     # which restores theta_min, theta_max, and delta buffers/params.
     # edot_ref is a Python attribute (not a buffer) — read from checkpoint
     # if present, else fall back to 1.0 (the constructor default).
     edot_ref = float(checkpoint.get("edot_ref", 1.0))
     dummy_bounds = {p: (0.0, 1.0) for p in model.param_names}
-    jc_layer = JCParameterLayer(
+    parameter_layer = ParameterLayer(
         dummy_bounds, edot_ref=edot_ref, model=model, ctx=ctx,
     )
-    jc_layer.load_state_dict(checkpoint["jc_layer_state"])
-    jc_layer.to(device)
-    jc_layer.eval()
+    parameter_layer.load_state_dict(checkpoint["jc_layer_state"])
+    parameter_layer.to(device)
+    parameter_layer.eval()
 
     logger.info(
         f"Loaded model from {checkpoint_path.name}: "
         f"tag={checkpoint.get('tag', '?')}, "
         f"params={checkpoint.get('jc_params', {})}"
     )
-    return network, jc_layer
+    return network, parameter_layer
 
 
 def material_from_dataset(dataset: "CalibrationDataset") -> MaterialProperties:

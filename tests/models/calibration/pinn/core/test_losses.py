@@ -13,7 +13,7 @@ Validates that:
 - ``compute_data_loss`` per-test weight scales the loss linearly.
 - ``compute_physics_loss`` returns simple MSE of the two
   collocation predictions.
-- ``compute_jc_direct_loss`` returns MSE between JC prediction
+- ``compute_model_direct_loss`` returns MSE between JC prediction
   and observed stress (no weighting).
 - ``compute_bound_penalty``: zero when ``sigmoid(δ)`` stays inside
   ``[inner_low, inner_high]``; rises quadratically outside; sums
@@ -23,7 +23,7 @@ Validates that:
   ``inner_high=0.90``) so direct callers get the canonical band.
 - Gradient flow: ``compute_data_loss`` produces a gradient on
   ``sigma_nn`` (NN-only); ``compute_physics_loss`` propagates to
-  both predictions; ``compute_jc_direct_loss`` propagates to
+  both predictions; ``compute_model_direct_loss`` propagates to
   ``sigma_jc``; ``compute_bound_penalty`` propagates to ``delta``.
 """
 
@@ -38,7 +38,7 @@ torch = pytest.importorskip("torch")
 from dynamat.models.calibration.pinn.core.losses import (  # noqa: E402
     compute_bound_penalty,
     compute_data_loss,
-    compute_jc_direct_loss,
+    compute_model_direct_loss,
     compute_physics_loss,
 )
 
@@ -132,27 +132,27 @@ class TestPhysicsLoss:
 
 
 # ============================================================================
-# compute_jc_direct_loss
+# compute_model_direct_loss
 # ============================================================================
 
 class TestJcDirectLoss:
 
     def test_zero_when_predictions_match(self):
         a = torch.tensor([1.0, 2.0])
-        out = compute_jc_direct_loss(a, a).item()
+        out = compute_model_direct_loss(a, a).item()
         assert out == pytest.approx(0.0, abs=1e-6)
 
     def test_simple_mse_formula(self):
         sigma_jc = torch.tensor([3.0, 5.0])
         sigma_obs = torch.tensor([1.0, 2.0])
         # residuals [2, 3] -> mean(4 + 9) = 6.5.
-        out = compute_jc_direct_loss(sigma_jc, sigma_obs).item()
+        out = compute_model_direct_loss(sigma_jc, sigma_obs).item()
         assert out == pytest.approx(6.5, rel=1e-6)
 
     def test_gradient_flows_to_sigma_jc(self):
         sigma_jc = torch.tensor([3.0], requires_grad=True)
         sigma_obs = torch.tensor([1.0])
-        loss = compute_jc_direct_loss(sigma_jc, sigma_obs)
+        loss = compute_model_direct_loss(sigma_jc, sigma_obs)
         loss.backward()
         assert sigma_jc.grad is not None
 

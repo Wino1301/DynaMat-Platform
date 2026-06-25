@@ -7,7 +7,7 @@ calibration paths delegate here so a single edit changes both backends:
 
 - :mod:`dynamat.models.calibration.fit.core.jc_model` (``jc_stress``) wraps
   :func:`jc_stress_np` for the scipy least-squares fit.
-- :mod:`dynamat.models.calibration.pinn.core.jc_layer` (``JCParameterLayer``)
+- :mod:`dynamat.models.calibration.pinn.core.parameter_layer` (``ParameterLayer``)
   wraps :func:`jc_stress_torch` inside the differentiable bounded-parameter
   layer.
 
@@ -33,7 +33,7 @@ Related Modules
 - :mod:`.registry` — registers :data:`JOHNSON_COOK` under key
   ``"johnson_cook"``.
 - :mod:`dynamat.models.calibration.fit.core.jc_model` /
-  :mod:`dynamat.models.calibration.pinn.core.jc_layer` — the two delegating
+  :mod:`dynamat.models.calibration.pinn.core.parameter_layer` — the two delegating
   consumers; they re-export :data:`_EDOT_FLOOR` / :data:`_RATE_FACTOR_FLOOR`
   for back-compat with existing imports.
 

@@ -1,6 +1,6 @@
 """Tests for the SimplifiedFit JC Fit Summary page.
 
-``JCFitSummaryPage`` is shown only on the SimplifiedFit branch of the
+``FitSummaryPage`` is shown only on the SimplifiedFit branch of the
 calibration wizard.  It surfaces the fitted JC parameters, their
 Jacobian standard errors, the corridor position of each fitted value,
 the scipy convergence diagnostics, and the parameter correlation
@@ -32,10 +32,10 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QLabel, QTableWidget, QTableWidgetItem
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
-    PAGE_JCFIT_ASSESSMENT,
+    PAGE_FIT_ASSESSMENT,
 )
-from dynamat.gui.widgets.analysis.strength_model_calibration.pages.jcfit_summary_page import (
-    JCFitSummaryPage,
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages.fit_summary_page import (
+    FitSummaryPage,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
@@ -49,7 +49,7 @@ def fresh_state():
 
 @pytest.fixture
 def page(qtbot, fresh_state, ontology_manager):
-    p = JCFitSummaryPage(state=fresh_state, ontology_manager=ontology_manager)
+    p = FitSummaryPage(state=fresh_state, ontology_manager=ontology_manager)
     qtbot.addWidget(p)
     return p
 
@@ -100,7 +100,7 @@ class TestConstruction:
 
 class TestNextId:
     def test_routes_to_assessment(self, page):
-        assert page.nextId() == PAGE_JCFIT_ASSESSMENT
+        assert page.nextId() == PAGE_FIT_ASSESSMENT
 
 
 class TestFitResultGuard:
@@ -279,7 +279,7 @@ class TestAggregateSettingsDialog:
 
         import dataclasses
         from PyQt6.QtWidgets import QDialog
-        import dynamat.gui.widgets.analysis.strength_model_calibration.pages.jcfit_summary_page as mod
+        import dynamat.gui.widgets.analysis.strength_model_calibration.pages.fit_summary_page as mod
 
         class _FakeDialog:
             # Mirrors the real dialog: never mutates its seed, returns a
@@ -308,7 +308,7 @@ class TestAggregateSettingsDialog:
         before = page._agg_config.statistic
 
         from PyQt6.QtWidgets import QDialog
-        import dynamat.gui.widgets.analysis.strength_model_calibration.pages.jcfit_summary_page as mod
+        import dynamat.gui.widgets.analysis.strength_model_calibration.pages.fit_summary_page as mod
 
         class _RejectDialog:
             def __init__(self, cfg, parent=None):
@@ -331,9 +331,9 @@ class TestViewTargetPage:
 
     def test_simplified_routes_to_summary(self):
         from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
-            view_target_page, METHOD_SIMPLIFIED_FIT, PAGE_JCFIT_SUMMARY,
+            view_target_page, METHOD_SIMPLIFIED_FIT, PAGE_FIT_SUMMARY,
         )
-        assert view_target_page(METHOD_SIMPLIFIED_FIT) == PAGE_JCFIT_SUMMARY
+        assert view_target_page(METHOD_SIMPLIFIED_FIT) == PAGE_FIT_SUMMARY
 
     def test_pinn_routes_to_evaluation(self):
         from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (

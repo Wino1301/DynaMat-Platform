@@ -105,7 +105,7 @@ def write_outputs(
     Parameters
     ----------
     fit_result : FitResult
-        Output of :func:`dynamat.models.calibration.fit.core.fit.fit_jc_parameters`.
+        Output of :func:`dynamat.models.calibration.fit.core.fit.fit_parameters`.
     uncertainty_result : UncertaintyResult
         Output of :func:`dynamat.models.calibration.fit.assessment.uncertainty.compute_uncertainty`.
     diagnostics_result : DiagnosticsResult

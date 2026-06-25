@@ -69,7 +69,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` —
   upstream loader producing the :class:`CalibrationDataset` consumed
-  by :class:`JCPINNTrainer` + :class:`EnsembleRunner` +
+  by :class:`PINNTrainer` + :class:`EnsembleRunner` +
   :class:`EnsemblePredictor` + :func:`material_from_dataset`.
 - :mod:`dynamat.gui.parsers.rdf_core` — canonical platform
   ``qudt:QuantityValue`` BNode builder consumed by the TTL writers
@@ -100,11 +100,11 @@ Lazy (torch + scipy required, imported on first attribute access):
 
 Core training:
 
-- :class:`SeparableNetwork`, :class:`JCParameterLayer`,
+- :class:`SeparableNetwork`, :class:`ParameterLayer`,
   :class:`EMANormalizer`
-- :class:`JCPINNTrainer`, :class:`TrainingResult`
+- :class:`PINNTrainer`, :class:`TrainingResult`
 - :func:`compute_data_loss`, :func:`compute_physics_loss`,
-  :func:`compute_jc_direct_loss`, :func:`compute_bound_penalty`
+  :func:`compute_model_direct_loss`, :func:`compute_bound_penalty`
 - :func:`grad_norm`, :func:`grad_max`, :func:`per_layer_grad_norms`
 
 Assessment:
@@ -130,7 +130,7 @@ Ensemble:
   :class:`EnsembleResult`, :class:`SeedResult`
 - :class:`EnsemblePredictor`, :class:`EnsemblePrediction`,
   :class:`Mode1Curve`, :class:`Mode2Curve`
-- :func:`aggregate_jc_params`
+- :func:`aggregate_params`
 
 IO:
 
@@ -164,13 +164,13 @@ from ..io.ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter
 _LAZY = {
     # --- Core training (.core) ---
     "SeparableNetwork":              ".core.network",
-    "JCParameterLayer":              ".core.jc_layer",
+    "ParameterLayer":              ".core.parameter_layer",
     "EMANormalizer":                 ".core.ema_normalizer",
-    "JCPINNTrainer":                 ".core.training",
+    "PINNTrainer":                 ".core.training",
     "TrainingResult":                ".core.training",
     "compute_data_loss":             ".core.losses",
     "compute_physics_loss":          ".core.losses",
-    "compute_jc_direct_loss":        ".core.losses",
+    "compute_model_direct_loss":        ".core.losses",
     "compute_bound_penalty":         ".core.losses",
     "grad_norm":                     ".core._grad_utils",
     "grad_max":                      ".core._grad_utils",
@@ -214,7 +214,7 @@ _LAZY = {
     "Mode2Curve":                    ".ensemble.predictor",
 
     # --- Ensemble aggregation primitive (.ensemble._aggregation) ---
-    "aggregate_jc_params":           ".ensemble._aggregation",
+    "aggregate_params":           ".ensemble._aggregation",
 
     # --- Ensemble TTL writer (lives in the sibling calibration_io package) ---
     "EnsembleTTLWriter":             "..io.ensemble_writer",

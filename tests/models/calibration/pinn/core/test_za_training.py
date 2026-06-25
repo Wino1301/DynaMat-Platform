@@ -1,9 +1,9 @@
 """Headless Zerilli-Armstrong (FCC) PINN training smoke test — P4d-pinn.
 
-The PINN half of the P4 gate: ``JCPINNTrainer(..., model=ZA_FCC)`` trains
+The PINN half of the P4 gate: ``PINNTrainer(..., model=ZA_FCC)`` trains
 end-to-end on a synthetic FCC dataset without crashing and produces the six
 FCC parameters.  This exercises the model-agnostic
-:class:`JCParameterLayer` (param-set + ``stress_torch`` driven by the passed
+:class:`ParameterLayer` (param-set + ``stress_torch`` driven by the passed
 model) and the trainer's ``ModelContext`` construction from the dataset's
 ``T_room`` / ``melting_point`` (the ZA absolute-temperature reconstruction).
 
@@ -27,7 +27,7 @@ from dynamat.models.constitutive import (  # noqa: E402
     za_stress_fcc_np,
 )
 from dynamat.models.calibration.pinn.core.config import TrainingConfig  # noqa: E402
-from dynamat.models.calibration.pinn.core.training import JCPINNTrainer  # noqa: E402
+from dynamat.models.calibration.pinn.core.training import PINNTrainer  # noqa: E402
 from dynamat.ontology.query.calibration_experiment_loader import (  # noqa: E402
     CalibrationDataset,
     TestData as CalibTestData,
@@ -96,7 +96,7 @@ class TestZAFccPinnSmoke:
     @pytest.fixture(scope="class")
     def trained(self, tmp_path_factory):
         out = tmp_path_factory.mktemp("za_pinn")
-        trainer = JCPINNTrainer(
+        trainer = PINNTrainer(
             dataset=_make_dataset(), config=_tiny_config(),
             output_dir=out, device="cpu", seed=123,
             model=get_model("zerilli_armstrong_fcc"),
@@ -106,8 +106,8 @@ class TestZAFccPinnSmoke:
 
     def test_layer_carries_six_fcc_params(self, trained):
         trainer, _ = trained
-        assert trainer.jc_layer.param_names == _FCC_NAMES
-        assert tuple(trainer.jc_layer.theta_min.shape) == (6,)
+        assert trainer.parameter_layer.param_names == _FCC_NAMES
+        assert tuple(trainer.parameter_layer.theta_min.shape) == (6,)
 
     def test_trainer_holds_resolved_model(self, trained):
         trainer, _ = trained

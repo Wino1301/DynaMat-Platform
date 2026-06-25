@@ -607,7 +607,7 @@ class ExportPage(BaseWizardPage):
         """Mirror Page 4's parameter card — value + ± SE columns only."""
         if self._param_table is None:
             return
-        jc = self.state.get_jc_params() or {}
+        jc = self.state.get_params() or {}
         se = self.state.get_standard_errors() or {}
         names = self.state.param_names()
         units = self.state.param_units()
@@ -1612,7 +1612,7 @@ class ExportPage(BaseWizardPage):
         """Always the wizard's final page (shows Finish, never Next).
 
         Export is no longer the highest-numbered page — the SimplifiedFit
-        evaluation pages (PAGE_JCFIT_SUMMARY / _ASSESSMENT) are registered
+        evaluation pages (PAGE_FIT_SUMMARY / _ASSESSMENT) are registered
         after it — so the default ``nextId`` would fall through into them.
         Returning -1 pins Export as the terminus of every flow.
         """

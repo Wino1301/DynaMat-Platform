@@ -62,7 +62,7 @@ Eager (no scipy / rdflib dependency):
 
 Lazy (scipy required, imported on first attribute access):
 
-- :class:`JCFitConfig`, :class:`FitResult`, :func:`fit_jc_parameters`
+- :class:`JCFitConfig`, :class:`FitResult`, :func:`fit_parameters`
 - :class:`UncertaintyResult`, :func:`compute_uncertainty`
 - :class:`DiagnosticsResult`, :func:`assess_fit`,
   :func:`write_assessment_csvs`
@@ -89,7 +89,7 @@ _LAZY: dict[str, str] = {
     # --- Core fit driver (.core.fit) ---
     "JCFitConfig":            ".core.fit",
     "FitResult":              ".core.fit",
-    "fit_jc_parameters":      ".core.fit",
+    "fit_parameters":      ".core.fit",
 
     # --- Uncertainty (.assessment.uncertainty) ---
     "UncertaintyResult":      ".assessment.uncertainty",

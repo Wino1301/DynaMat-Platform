@@ -3,7 +3,7 @@
 Role
 ----
 Post-training fit-quality + JC-adequacy assessment.  Given a trained
-:class:`SeparableNetwork` + :class:`JCParameterLayer` and the
+:class:`SeparableNetwork` + :class:`ParameterLayer` and the
 :class:`CalibrationDataset` they were calibrated on, computes:
 
 - **Fit quality** (per test): RMSE, NRMSE, Lin's Concordance
@@ -45,7 +45,7 @@ fit-quality metrics produced here populate
 Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.pinn.core.network` — :class:`SeparableNetwork`.
-- :mod:`dynamat.models.calibration.pinn.core.jc_layer` — :class:`JCParameterLayer`.
+- :mod:`dynamat.models.calibration.pinn.core.parameter_layer` — :class:`ParameterLayer`.
 - :mod:`dynamat.models.calibration.pinn.assessment.uncertainty` — companion
   Hessian-SE assessor (different concern: parameter uncertainty rather
   than fit quality).
@@ -78,7 +78,7 @@ from ...io._metrics import (
 )
 
 if TYPE_CHECKING:
-    from dynamat.models.calibration.pinn.core.jc_layer import JCParameterLayer
+    from dynamat.models.calibration.pinn.core.parameter_layer import ParameterLayer
     from dynamat.models.calibration.pinn.core.network import SeparableNetwork
     from dynamat.ontology.query.calibration_experiment_loader import (
         CalibrationDataset,
@@ -156,7 +156,7 @@ class ModelAssessor:
     ----------
     network : SeparableNetwork
         Trained network in eval mode (assessor calls ``.eval()`` defensively).
-    jc_layer : JCParameterLayer
+    parameter_layer : ParameterLayer
         Trained JC layer in eval mode.
     dataset : CalibrationDataset
         Source dataset; iterates ``dataset.tests`` and consumes each
@@ -223,7 +223,7 @@ class ModelAssessor:
     def __init__(
         self,
         network: "SeparableNetwork",
-        jc_layer: "JCParameterLayer",
+        parameter_layer: "ParameterLayer",
         dataset: "CalibrationDataset",
         output_dir: Path | str,
         device: str = "cpu",
@@ -231,7 +231,7 @@ class ModelAssessor:
         write_residuals: bool = False,
     ) -> None:
         self.network = network
-        self.jc_layer = jc_layer
+        self.parameter_layer = parameter_layer
         self.dataset = dataset
         self.output_dir = Path(output_dir)
         self.device = torch.device(device)
@@ -277,7 +277,7 @@ class ModelAssessor:
             one-for-one — see :class:`PerTestArrays`.
         """
         self.network.eval()
-        self.jc_layer.eval()
+        self.parameter_layer.eval()
 
         per_test = []
         per_test_arrays: dict[str, PerTestArrays] = {}
@@ -289,7 +289,7 @@ class ModelAssessor:
             w = test.w_point
 
             sigma_nn = self.network(eps, edot, Ts).cpu().numpy()
-            sigma_model = self.jc_layer(eps, edot, Ts).cpu().numpy()
+            sigma_model = self.parameter_layer(eps, edot, Ts).cpu().numpy()
 
             # Elastic cap via the shared helper (single source of
             # truth for the σ = min(E·ε, σ_model) rule across JC-PINN).

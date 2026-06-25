@@ -49,8 +49,8 @@ Outputs flow into:
 
 Related Modules
 ---------------
-- :mod:`dynamat.models.calibration.pinn.core.jc_layer` —
-  :class:`JCParameterLayer`; the Hessian is computed against its
+- :mod:`dynamat.models.calibration.pinn.core.parameter_layer` —
+  :class:`ParameterLayer`; the Hessian is computed against its
   ``delta`` parameter via :func:`torch.autograd.functional.jacobian`.
 - :mod:`dynamat.models.calibration.io.ttl_writer` — consumes
   ``standard_errors`` and ``identifiability_flag_m`` for the
@@ -69,10 +69,10 @@ from typing import TYPE_CHECKING, TypedDict
 import numpy as np
 import torch
 
-from ..core.jc_layer import _EDOT_FLOOR, _RATE_FACTOR_FLOOR
+from ..core.parameter_layer import _EDOT_FLOOR, _RATE_FACTOR_FLOOR
 
 if TYPE_CHECKING:
-    from dynamat.models.calibration.pinn.core.jc_layer import JCParameterLayer
+    from dynamat.models.calibration.pinn.core.parameter_layer import ParameterLayer
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +162,7 @@ class HessianUncertainty:
 
     Parameters
     ----------
-    jc_layer : JCParameterLayer
+    parameter_layer : ParameterLayer
         Trained layer carrying the unbounded δ parameter and the
         ``theta_min`` / ``theta_max`` buffers.
     device : str, default "cpu"
@@ -203,10 +203,10 @@ class HessianUncertainty:
 
     def __init__(
         self,
-        jc_layer: "JCParameterLayer",
+        parameter_layer: "ParameterLayer",
         device: str = "cpu",
     ) -> None:
-        self.jc_layer = jc_layer
+        self.parameter_layer = parameter_layer
         self.device = torch.device(device)
 
     def compute(
@@ -319,7 +319,7 @@ class HessianUncertainty:
         # have finite second derivatives: d²(x^n)/dn² = x^n·ln(x)² which
         # is NaN at x=0 because ln(0)=-inf.
         eps_safe = torch.clamp(eps_h, min=1e-6).cpu().double()
-        # Mirror JCParameterLayer.forward: floor |edot| numerically
+        # Mirror ParameterLayer.forward: floor |edot| numerically
         # (NOT at edot_ref — sub-reference rates keep their lever arm
         # on C) and floor the rate factor below.
         edot_safe = torch.clamp(
@@ -329,16 +329,16 @@ class HessianUncertainty:
         target_cpu = target_h.cpu().double()
 
         # Buffers on CPU float64
-        theta_min = self.jc_layer.theta_min.cpu().double()
-        theta_max = self.jc_layer.theta_max.cpu().double()
-        edot_ref = self.jc_layer.edot_ref
+        theta_min = self.parameter_layer.theta_min.cpu().double()
+        theta_max = self.parameter_layer.theta_max.cpu().double()
+        edot_ref = self.parameter_layer.edot_ref
 
         # Gauss-Newton Hessian: H ≈ (2/N) · J^T · J, where
         # J[i,k] = ∂σ_JC_i/∂δ_k is the Jacobian of the JC prediction w.r.t.
         # the unconstrained delta parameters.  Always PSD, numerically
         # stable, and independent of whether δ* is a stationary point of
         # the profile loss.
-        delta_star = self.jc_layer.delta.data.cpu().double().clone().requires_grad_(True)
+        delta_star = self.parameter_layer.delta.data.cpu().double().clone().requires_grad_(True)
 
         # Model-aware Jacobian: theta keyed by the resolved model's parameter
         # names, evaluated through its differentiable backend (JC or ZA), so
@@ -346,9 +346,9 @@ class HessianUncertainty:
         # Inputs are pre-clamped (eps_safe/edot_safe/Tstar_safe) for second-
         # derivative stability; the backend re-clamps but the tighter floors
         # here dominate.
-        model = self.jc_layer.model
-        ctx = self.jc_layer.ctx
-        param_names = list(self.jc_layer.param_names)
+        model = self.parameter_layer.model
+        ctx = self.parameter_layer.ctx
+        param_names = list(self.parameter_layer.param_names)
 
         def predict_fn(d):
             theta_vec = theta_min + (theta_max - theta_min) * torch.sigmoid(d)
@@ -373,7 +373,7 @@ class HessianUncertainty:
 
         # Profile loss at optimum (full data, on original device)
         with torch.no_grad():
-            sigma_model_star = self.jc_layer(eps, edot, Tstar)
+            sigma_model_star = self.parameter_layer(eps, edot, Tstar)
             L_star = torch.mean((target - sigma_model_star) ** 2).item()
 
         # Variance estimate: s² = L* / (N - p)
@@ -410,9 +410,9 @@ class HessianUncertainty:
 
         # Map SE from δ-space to θ-space via chain rule:
         # ∂θ/∂δ = (θ_max - θ_min) · σ(δ) · (1 - σ(δ))
-        sig_vals = torch.sigmoid(self.jc_layer.delta).detach().cpu().numpy()
-        theta_min_np = self.jc_layer.theta_min.cpu().numpy()
-        theta_max_np = self.jc_layer.theta_max.cpu().numpy()
+        sig_vals = torch.sigmoid(self.parameter_layer.delta).detach().cpu().numpy()
+        theta_min_np = self.parameter_layer.theta_min.cpu().numpy()
+        theta_max_np = self.parameter_layer.theta_max.cpu().numpy()
         jacobian = (theta_max_np - theta_min_np) * sig_vals * (1.0 - sig_vals)
 
         se_theta = se_raw * np.abs(jacobian)
@@ -464,7 +464,7 @@ class HessianUncertainty:
         (``jacobian_failed: <exc>`` or ``jacobian_nan_inf``).  Sized to the
         active model's parameter set (5 for JC, 6/7 for ZA).
         """
-        names = tuple(self.jc_layer.param_names)
+        names = tuple(self.parameter_layer.param_names)
         p = len(names)
         return {
             "standard_errors": {n: float("nan") for n in names},

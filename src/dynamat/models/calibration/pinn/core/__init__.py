@@ -6,7 +6,7 @@ The numerical + orchestration core of the Johnson-Cook PINN
 calibration pipeline.  Owns the network, the differentiable JC
 constitutive layer, the four loss primitives, EMA-based loss
 balancing, the CSV logger, the curriculum schedule functions, and
-the :class:`JCPINNTrainer` that wires the rest together.
+the :class:`PINNTrainer` that wires the rest together.
 
 The trainer drives a 3-phase curriculum:
 
@@ -27,7 +27,7 @@ Eight modules:
   source of truth for every hyperparameter.
 - :mod:`.network` — :class:`SeparableNetwork` separable-backbone
   ``(ε, ε̇, T*) → σ̂`` regressor with optional coupling head.
-- :mod:`.jc_layer` — :class:`JCParameterLayer` differentiable JC
+- :mod:`.parameter_layer` — :class:`ParameterLayer` differentiable JC
   flow-stress equation with sigmoid-bounded δ parameters.
 - :mod:`.losses` — four pure-function loss primitives
   (``data`` / ``physics`` / ``jc_direct`` / ``bound``).
@@ -37,7 +37,7 @@ Eight modules:
   per-epoch metrics (wide), aggregate gradient norms (wide), per-layer
   gradient norms (long format, scales to any arch), per-layer
   network-health snapshots (long).
-- :mod:`.training` — :class:`JCPINNTrainer` + :class:`TrainingResult`
+- :mod:`.training` — :class:`PINNTrainer` + :class:`TrainingResult`
   orchestrate the curriculum end-to-end.
 - :mod:`._schedules`, :mod:`._grad_utils` — pure-function helpers
   extracted from ``training.py`` (Tier-C F2) for readability +
@@ -66,16 +66,16 @@ Related Modules
 - :mod:`dynamat.models.calibration.pinn.assessment` — consumes
   :class:`TrainingResult` for residuals / Hessian SE / surface CSVs.
 - :mod:`dynamat.models.calibration.pinn.forward` — reconstructs the trained
-  :class:`SeparableNetwork` + :class:`JCParameterLayer` from
+  :class:`SeparableNetwork` + :class:`ParameterLayer` from
   checkpoints for ODE-based forward prediction.
 - :mod:`dynamat.models.calibration.pinn.ensemble` — wraps
-  :class:`JCPINNTrainer` for multi-seed runs; aggregates per-seed
+  :class:`PINNTrainer` for multi-seed runs; aggregates per-seed
   :class:`TrainingResult` via ``ensemble._aggregation``.
 - :mod:`dynamat.models.calibration.io` — serializes
   :class:`TrainingConfig` + final JC parameters to TTL / JSON.
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` —
   upstream loader that produces the :class:`CalibrationDataset`
-  consumed by :class:`JCPINNTrainer`.
+  consumed by :class:`PINNTrainer`.
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker`
   — GUI worker that drives the trainer in a background thread,
   passing a ``threading.Event`` for cooperative cancellation and an
@@ -90,25 +90,25 @@ Non-torch (eager):
 - :func:`get_phase`
 - :func:`get_lambdas`
 - :func:`get_lr`
-- :func:`get_jc_lr`
+- :func:`get_model_lr`
 
 Torch-dependent (lazy):
 
 - :class:`SeparableNetwork`
-- :class:`JCParameterLayer`
+- :class:`ParameterLayer`
 - :class:`EMANormalizer`
-- :class:`JCPINNTrainer`
+- :class:`PINNTrainer`
 - :class:`TrainingResult`
 - :func:`compute_data_loss`
 - :func:`compute_physics_loss`
-- :func:`compute_jc_direct_loss`
+- :func:`compute_model_direct_loss`
 - :func:`compute_bound_penalty`
 - :func:`grad_norm`
 - :func:`grad_max`
 - :func:`per_layer_grad_norms`
 """
 
-from ._schedules import get_jc_lr, get_lambdas, get_lr, get_phase
+from ._schedules import get_model_lr, get_lambdas, get_lr, get_phase
 from .config import TrainingConfig
 from .logger import TrainingLogger
 
@@ -119,16 +119,16 @@ __all__ = [
     "get_phase",
     "get_lambdas",
     "get_lr",
-    "get_jc_lr",
+    "get_model_lr",
     # Torch-dependent (lazy via __getattr__)
     "SeparableNetwork",
-    "JCParameterLayer",
+    "ParameterLayer",
     "EMANormalizer",
-    "JCPINNTrainer",
+    "PINNTrainer",
     "TrainingResult",
     "compute_data_loss",
     "compute_physics_loss",
-    "compute_jc_direct_loss",
+    "compute_model_direct_loss",
     "compute_bound_penalty",
     "grad_norm",
     "grad_max",
@@ -138,13 +138,13 @@ __all__ = [
 
 _LAZY = {
     "SeparableNetwork": ".network",
-    "JCParameterLayer": ".jc_layer",
+    "ParameterLayer": ".parameter_layer",
     "EMANormalizer": ".ema_normalizer",
-    "JCPINNTrainer": ".training",
+    "PINNTrainer": ".training",
     "TrainingResult": ".training",
     "compute_data_loss": ".losses",
     "compute_physics_loss": ".losses",
-    "compute_jc_direct_loss": ".losses",
+    "compute_model_direct_loss": ".losses",
     "compute_bound_penalty": ".losses",
     "grad_norm": "._grad_utils",
     "grad_max": "._grad_utils",

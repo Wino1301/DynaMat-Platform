@@ -35,7 +35,7 @@ _EAGER = {"PARAM_NAMES", "jc_stress", "jc_stress_callable"}
 _LAZY_EXPECTED = {
     "JCFitConfig",
     "FitResult",
-    "fit_jc_parameters",
+    "fit_parameters",
     "UncertaintyResult",
     "compute_uncertainty",
     "DiagnosticsResult",
@@ -83,7 +83,7 @@ class TestLazyDispatchTable:
     """_LAZY maps each lazy name to its documented submodule path."""
 
     def test_fit_symbols_target_core_fit(self):
-        for name in ("JCFitConfig", "FitResult", "fit_jc_parameters"):
+        for name in ("JCFitConfig", "FitResult", "fit_parameters"):
             assert _LAZY[name] == ".core.fit"
 
     def test_uncertainty_symbols_target_assessment_uncertainty(self):
@@ -110,9 +110,9 @@ class TestLazyResolution:
         from dynamat.models.calibration.fit.core.fit import JCFitConfig
         assert jc_fit_root.JCFitConfig is JCFitConfig
 
-    def test_fit_jc_parameters_resolves(self):
-        from dynamat.models.calibration.fit.core.fit import fit_jc_parameters
-        assert jc_fit_root.fit_jc_parameters is fit_jc_parameters
+    def test_fit_parameters_resolves(self):
+        from dynamat.models.calibration.fit.core.fit import fit_parameters
+        assert jc_fit_root.fit_parameters is fit_parameters
 
     def test_compute_uncertainty_resolves(self):
         from dynamat.models.calibration.fit.assessment.uncertainty import (

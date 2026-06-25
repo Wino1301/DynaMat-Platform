@@ -50,10 +50,10 @@ launcher insertion shifted every downstream ID by +1.
   TTL + JSON via :func:`export_calibration_session`, trainer-tree
   copy, MAT_224 emission (when Page 10's predictions are cached),
   and SHACL validation against every freshly written graph.
-- :mod:`.jcfit_summary_page` — Page 13 (SimplifiedFit branch only):
+- :mod:`.fit_summary_page` — Page 13 (SimplifiedFit branch only):
   fitted JC parameters + bounds position + scipy convergence +
   parameter correlation for the least-squares fit.
-- :mod:`.jcfit_assessment_page` — Page 14 (SimplifiedFit branch only):
+- :mod:`.fit_assessment_page` — Page 14 (SimplifiedFit branch only):
   per-test fit-quality table driving RMSE/CCC-vs-rate plots and a
   row-linked observed-vs-JC residual overlay.
 
@@ -85,8 +85,8 @@ from .ood_surfaces_page import OODSurfacesPage
 from .forward_predictions_page import ForwardPredictionsPage
 from .forward_validation_page import ForwardValidationPage
 from .export_page import ExportPage
-from .jcfit_summary_page import JCFitSummaryPage
-from .jcfit_assessment_page import JCFitAssessmentPage
+from .fit_summary_page import FitSummaryPage
+from .fit_assessment_page import FitAssessmentPage
 
 __all__ = [
     "CalibrationLauncherPage",
@@ -101,6 +101,6 @@ __all__ = [
     "ForwardPredictionsPage",
     "ForwardValidationPage",
     "ExportPage",
-    "JCFitSummaryPage",
-    "JCFitAssessmentPage",
+    "FitSummaryPage",
+    "FitAssessmentPage",
 ]

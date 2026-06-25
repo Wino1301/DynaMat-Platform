@@ -419,12 +419,12 @@ class EvaluationPage(BaseWizardPage):
 
         - Single-seed: ``state.training_result.jc_params``.
         - Ensemble + Ensemble (median) row: ``consensus_params`` (the
-          median across seeds — what ``state.get_jc_params`` returns
+          median across seeds — what ``state.get_params`` returns
           by default for ensembles).
         - Ensemble + per-seed row: that seed's ``jc_params``.
         """
         if not self.state.is_ensemble():
-            return self.state.get_jc_params()
+            return self.state.get_params()
         if self.state.is_ensemble_row_selected():
             return getattr(self.state.training_result, "consensus_params", None)
         seed_idx = self.state.active_seed_index()
@@ -1253,7 +1253,7 @@ class EvaluationPage(BaseWizardPage):
     # ------------------------------------------------------------------
 
     def _resolve_active_run(self):
-        """Return ``(network, jc_layer, sigmoid_values)`` for the active model.
+        """Return ``(network, parameter_layer, sigmoid_values)`` for the active model.
 
         Selection-aware:
         - Single-seed run: lone TrainingResult.
@@ -1267,10 +1267,10 @@ class EvaluationPage(BaseWizardPage):
         result = self.state.training_result
         if result is None:
             return None, None, None
-        if hasattr(result, "network") and hasattr(result, "jc_layer"):
+        if hasattr(result, "network") and hasattr(result, "parameter_layer"):
             return (
                 result.network,
-                result.jc_layer,
+                result.parameter_layer,
                 getattr(result, "sigmoid_values", None),
             )
         # Ensemble — honor the active-seed-index resolver (per-seed
@@ -1287,7 +1287,7 @@ class EvaluationPage(BaseWizardPage):
             return None, None, None
         return (
             getattr(tr, "network", None),
-            getattr(tr, "jc_layer", None),
+            getattr(tr, "parameter_layer", None),
             getattr(tr, "sigmoid_values", None),
         )
 
@@ -1303,8 +1303,8 @@ class EvaluationPage(BaseWizardPage):
         ``rates`` is each test's windowed mean ``|ε̇|`` (parallel to the run
         lists, used for rate-decade grouping).
         """
-        network, jc_layer, _ = self._resolve_active_run()
-        if network is None or jc_layer is None:
+        network, parameter_layer, _ = self._resolve_active_run()
+        if network is None or parameter_layer is None:
             return [], [], [], []
         if not self.state.dataset or not self.state.dataset.tests:
             return [], [], [], []
@@ -1327,7 +1327,7 @@ class EvaluationPage(BaseWizardPage):
         E_mpa = getattr(self.state.dataset, "elastic_modulus", None)
 
         network.eval()
-        jc_layer.eval()
+        parameter_layer.eval()
         for test in self.state.dataset.tests:
             mask = test.w_point > 0
             if mask.sum() < 10:
@@ -1339,7 +1339,7 @@ class EvaluationPage(BaseWizardPage):
             Ts_t = torch.tensor(test.T_star[mask], dtype=torch.float32, device=device_t)
             with torch.no_grad():
                 s_nn = network(eps_t, edot_t, Ts_t).cpu().numpy()
-                s_jc = jc_layer(eps_t, edot_t, Ts_t).cpu().numpy()
+                s_jc = parameter_layer(eps_t, edot_t, Ts_t).cpu().numpy()
             if E_mpa is not None:
                 elastic = E_mpa * np.maximum(eps, 0.0)
                 s_nn = np.minimum(elastic, s_nn)

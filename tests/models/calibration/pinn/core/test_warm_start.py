@@ -1,4 +1,4 @@
-"""Tests for JCPINNTrainer warm-start (save -> from_checkpoint -> resume).
+"""Tests for PINNTrainer warm-start (save -> from_checkpoint -> resume).
 
 The warm-start surface is the wizards "Continue Training" feature.  A
 checkpoint saved mid-training must restore enough state -- model
@@ -9,9 +9,9 @@ straight-through run (modulo CUDA non-determinism; tests run on CPU
 to make this deterministic).
 
 Validates that:
-- :meth:`JCPINNTrainer._save_checkpoint` writes all the warm-start
+- :meth:`PINNTrainer._save_checkpoint` writes all the warm-start
   keys documented in its docstring.
-- :meth:`JCPINNTrainer.from_checkpoint` restores:
+- :meth:`PINNTrainer.from_checkpoint` restores:
   - network + JC layer weights (forward parity at restore time);
   - both optimizer states (Adam moments + SGD momentum buffers);
   - EMA normaliser running averages;
@@ -41,7 +41,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from dynamat.models.calibration.pinn.core.config import TrainingConfig  # noqa: E402
-from dynamat.models.calibration.pinn.core.training import JCPINNTrainer  # noqa: E402
+from dynamat.models.calibration.pinn.core.training import PINNTrainer  # noqa: E402
 from dynamat.models.constitutive import ParameterBounds  # noqa: E402
 from dynamat.ontology.query.calibration_experiment_loader import (  # noqa: E402
     CalibrationDataset,
@@ -158,7 +158,7 @@ def _make_config(
 def _run_full(dataset, tmp_path, *, max_epochs):
     """Helper: train straight-through and return ``(params, trainer)``."""
     cfg = _make_config(max_epochs=max_epochs)
-    trainer = JCPINNTrainer(
+    trainer = PINNTrainer(
         dataset=dataset, config=cfg,
         output_dir=tmp_path / "full", device="cpu", seed=cfg.seed,
     )
@@ -175,7 +175,7 @@ class TestCheckpointPayload:
 
     def test_payload_keys_present(self, dataset, tmp_path):
         cfg = _make_config(max_epochs=5, phase1_epochs=1, phase3_start=2)
-        trainer = JCPINNTrainer(
+        trainer = PINNTrainer(
             dataset=dataset, config=cfg,
             output_dir=tmp_path, device="cpu", seed=cfg.seed,
         )
@@ -193,7 +193,7 @@ class TestCheckpointPayload:
 
     def test_config_roundtrips_through_asdict(self, dataset, tmp_path):
         cfg = _make_config(max_epochs=5, phase1_epochs=1, phase3_start=2)
-        trainer = JCPINNTrainer(
+        trainer = PINNTrainer(
             dataset=dataset, config=cfg,
             output_dir=tmp_path, device="cpu", seed=cfg.seed,
         )
@@ -204,7 +204,7 @@ class TestCheckpointPayload:
 
     def test_history_serialised_as_list(self, dataset, tmp_path):
         cfg = _make_config(max_epochs=5, phase1_epochs=1, phase3_start=2)
-        trainer = JCPINNTrainer(
+        trainer = PINNTrainer(
             dataset=dataset, config=cfg,
             output_dir=tmp_path, device="cpu", seed=cfg.seed,
         )
@@ -248,7 +248,7 @@ class TestReproducibility:
         ckpt_dir = tmp_path / "resume"
         ckpt_dir.mkdir()
         stop = threading.Event()
-        trainer = JCPINNTrainer(
+        trainer = PINNTrainer(
             dataset=dataset, config=cfg,
             output_dir=ckpt_dir, device="cpu", seed=cfg.seed,
             stop_event=stop,
@@ -265,7 +265,7 @@ class TestReproducibility:
         stop.is_set = is_set_after_k  # type: ignore[method-assign]
         trainer.train()
 
-        resumed = JCPINNTrainer.from_checkpoint(
+        resumed = PINNTrainer.from_checkpoint(
             ckpt_dir / "checkpoint_final.pt",
             dataset=dataset, device="cpu",
         )
@@ -294,7 +294,7 @@ class TestStateRestoration:
     def saved_trainer(self, dataset, tmp_path):
         """Train a few epochs, save a checkpoint, return the live trainer."""
         cfg = _make_config(max_epochs=30, phase1_epochs=5, phase3_start=15)
-        trainer = JCPINNTrainer(
+        trainer = PINNTrainer(
             dataset=dataset, config=cfg,
             output_dir=tmp_path, device="cpu", seed=cfg.seed,
         )
@@ -302,7 +302,7 @@ class TestStateRestoration:
         return trainer
 
     def test_optimizer_nn_state_restored(self, saved_trainer, dataset, tmp_path):
-        restored = JCPINNTrainer.from_checkpoint(
+        restored = PINNTrainer.from_checkpoint(
             tmp_path / "checkpoint_final.pt", dataset=dataset, device="cpu",
         )
         before = saved_trainer.opt_nn.state_dict()
@@ -317,7 +317,7 @@ class TestStateRestoration:
                         f"{field} mismatch for param {k}"
 
     def test_optimizer_jc_state_restored(self, saved_trainer, dataset, tmp_path):
-        restored = JCPINNTrainer.from_checkpoint(
+        restored = PINNTrainer.from_checkpoint(
             tmp_path / "checkpoint_final.pt", dataset=dataset, device="cpu",
         )
         before = saved_trainer.opt_jc.state_dict()
@@ -326,14 +326,14 @@ class TestStateRestoration:
         assert set(before["state"].keys()) == set(after["state"].keys())
 
     def test_ema_state_restored(self, saved_trainer, dataset, tmp_path):
-        restored = JCPINNTrainer.from_checkpoint(
+        restored = PINNTrainer.from_checkpoint(
             tmp_path / "checkpoint_final.pt", dataset=dataset, device="cpu",
         )
         assert saved_trainer.ema.get_emas() == restored.ema.get_emas()
         assert saved_trainer.ema.alpha == restored.ema.alpha
 
     def test_history_restored(self, saved_trainer, dataset, tmp_path):
-        restored = JCPINNTrainer.from_checkpoint(
+        restored = PINNTrainer.from_checkpoint(
             tmp_path / "checkpoint_final.pt", dataset=dataset, device="cpu",
         )
         assert len(restored._history) == len(saved_trainer._history)
@@ -349,26 +349,26 @@ class TestStateRestoration:
                     assert h_a[k] == h_b[k]
 
     def test_best_losses_restored(self, saved_trainer, dataset, tmp_path):
-        restored = JCPINNTrainer.from_checkpoint(
+        restored = PINNTrainer.from_checkpoint(
             tmp_path / "checkpoint_final.pt", dataset=dataset, device="cpu",
         )
         assert restored._best_data_loss == saved_trainer._best_data_loss
         assert restored._best_phys_loss == saved_trainer._best_phys_loss
 
     def test_seed_restored(self, saved_trainer, dataset, tmp_path):
-        restored = JCPINNTrainer.from_checkpoint(
+        restored = PINNTrainer.from_checkpoint(
             tmp_path / "checkpoint_final.pt", dataset=dataset, device="cpu",
         )
         assert restored.seed == saved_trainer.seed
 
     def test_config_restored(self, saved_trainer, dataset, tmp_path):
-        restored = JCPINNTrainer.from_checkpoint(
+        restored = PINNTrainer.from_checkpoint(
             tmp_path / "checkpoint_final.pt", dataset=dataset, device="cpu",
         )
         assert dataclasses.asdict(restored.cfg) == dataclasses.asdict(saved_trainer.cfg)
 
     def test_network_weights_restored(self, saved_trainer, dataset, tmp_path):
-        restored = JCPINNTrainer.from_checkpoint(
+        restored = PINNTrainer.from_checkpoint(
             tmp_path / "checkpoint_final.pt", dataset=dataset, device="cpu",
         )
         x_eps = torch.linspace(0.0, 0.2, 10)
@@ -380,11 +380,11 @@ class TestStateRestoration:
         assert torch.allclose(y_before, y_after, atol=1e-7)
 
     def test_jc_params_restored(self, saved_trainer, dataset, tmp_path):
-        restored = JCPINNTrainer.from_checkpoint(
+        restored = PINNTrainer.from_checkpoint(
             tmp_path / "checkpoint_final.pt", dataset=dataset, device="cpu",
         )
-        before = saved_trainer.jc_layer.get_params()
-        after = restored.jc_layer.get_params()
+        before = saved_trainer.parameter_layer.get_params()
+        after = restored.parameter_layer.get_params()
         for k in before:
             assert before[k] == pytest.approx(after[k], abs=1e-7)
 

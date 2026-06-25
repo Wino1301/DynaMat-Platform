@@ -693,7 +693,7 @@ def _build_card_data(
     the global-singleton invariant whenever the user re-exported
     after a parameter rework.
     """
-    jc_params = state.get_jc_params() or {}
+    jc_params = state.get_params() or {}
     se = state.get_standard_errors() or {}
     unc = state.uncertainty or {}
     assessment = state.assessment or {}
@@ -771,7 +771,7 @@ def _build_json_data(
     import numpy as np  # local import — JSON writer needs numpy values intact
 
     dataset = state.dataset
-    jc_params = state.get_jc_params() or {}
+    jc_params = state.get_params() or {}
     se = state.get_standard_errors() or {}
     unc = state.uncertainty or {}
     assessment = state.assessment or {}
@@ -865,7 +865,7 @@ def _build_optimizer_block(
         return block
     # PINN
     return {
-        "type": "JCPINNTrainer",
+        "type": "PINNTrainer",
         "max_epochs": getattr(cfg, "max_epochs", None),
         "phase1_epochs": getattr(cfg, "phase1_epochs", None),
         "phase2_start": getattr(cfg, "phase2_start", None),

@@ -16,7 +16,7 @@ curve is re-evaluated on the fly from the fitted parameters via
 from disk, so the page works before the user exports anything.
 
 Shown only on the SimplifiedFit branch of the wizard; reached from
-:class:`JCFitSummaryPage` and advancing to the Export page.
+:class:`FitSummaryPage` and advancing to the Export page.
 
 Ontology Terms
 --------------
@@ -27,7 +27,7 @@ on ``state.training_result``.
 
 Related Modules
 ---------------
-- :mod:`.jcfit_summary_page` — the first SimplifiedFit page (parameters
+- :mod:`.fit_summary_page` — the first SimplifiedFit page (parameters
   + convergence + correlation).
 - :mod:`.model_assessor_page` / :mod:`.residual_overlay_page` — the PINN
   counterparts this page consolidates for the scipy-fit case.
@@ -38,7 +38,7 @@ Related Modules
 
 Public API
 ----------
-- :class:`JCFitAssessmentPage`
+- :class:`FitAssessmentPage`
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ _COLUMNS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-class JCFitAssessmentPage(BaseWizardPage):
+class FitAssessmentPage(BaseWizardPage):
     """Per-test metrics table driving RMSE/CCC plots + an observed/JC overlay.
 
     Parameters

@@ -11,7 +11,7 @@ Validates that:
 - ``JCFitConfig`` dataclass defaults: ``method="trf"``, tolerances
   1e-8, ``max_nfev=None``, ``verbose=0``.
 - ``FitResult`` dataclass exposes the documented attributes.
-- ``fit_jc_parameters`` recovers known synthetic parameters
+- ``fit_parameters`` recovers known synthetic parameters
   (round-trip identity within bound-corridor tolerance) for a
   well-conditioned dataset.
 - The optimiser respects ``dataset.jc_bounds`` — fitted parameters
@@ -48,7 +48,7 @@ from dynamat.models.constitutive import (
 from dynamat.models.calibration.fit.core.fit import (
     FitResult,
     JCFitConfig,
-    fit_jc_parameters,
+    fit_parameters,
 )
 from dynamat.models.calibration.fit.core.jc_model import PARAM_NAMES, jc_stress
 
@@ -141,7 +141,7 @@ class TestRecoveryContract:
         theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
         ds = self._make_recovery_dataset(theta_true)
 
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         # Tight tolerance — synthetic data with no noise; the fit should
         # converge to theta_true to better than 0.5 % per parameter.
         np.testing.assert_allclose(result.params_array, theta_true, rtol=5e-3)
@@ -149,13 +149,13 @@ class TestRecoveryContract:
     def test_returns_dict_with_canonical_keys(self):
         theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
         ds = self._make_recovery_dataset(theta_true)
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         assert set(result.params.keys()) == set(PARAM_NAMES)
 
     def test_params_array_ordering_matches_param_names(self):
         theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
         ds = self._make_recovery_dataset(theta_true)
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         for i, name in enumerate(PARAM_NAMES):
             assert result.params[name] == pytest.approx(
                 result.params_array[i], rel=1e-12
@@ -164,27 +164,27 @@ class TestRecoveryContract:
     def test_n_tests_matches_dataset(self):
         theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
         ds = self._make_recovery_dataset(theta_true)
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         # Six tests: 3 rates × 2 T* values.
         assert result.n_tests == 6
 
     def test_n_points_is_concatenated_length(self):
         theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
         ds = self._make_recovery_dataset(theta_true)
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         # Six tests of 60 points each.
         assert result.n_points == 360
 
     def test_residuals_length_matches_n_points(self):
         theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
         ds = self._make_recovery_dataset(theta_true)
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         assert result.residuals.shape == (result.n_points,)
 
     def test_jacobian_shape(self):
         theta_true = np.array([250.0, 200.0, 0.3, 0.014, 1.1])
         ds = self._make_recovery_dataset(theta_true)
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         assert result.jacobian.shape == (result.n_points, 5)
         assert result.jacobian.shape == (360, 5)
 
@@ -212,7 +212,7 @@ class TestBoundsRespected:
             ),
         )
 
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         # Every param must stay in its corridor.
         assert 100.0 <= result.params["A"] <= 250.0
         assert 50.0 <= result.params["B"] <= 200.0
@@ -238,7 +238,7 @@ class TestWeightPropagation:
             [_make_test_node(sigma, eps, edot_arr, T_star, w_point=w_point)],
         )
 
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         # Every residual should be zero -> cost = 0.
         np.testing.assert_allclose(result.residuals, 0.0, atol=1e-12)
         assert result.cost == pytest.approx(0.0, abs=1e-12)
@@ -266,8 +266,8 @@ class TestWeightPropagation:
             [_make_test_node(sigma_obs, eps, edot_arr, T_star, w_test=4.0)],
         )
 
-        result_w1 = fit_jc_parameters(ds_w1)
-        result_w4 = fit_jc_parameters(ds_w4)
+        result_w1 = fit_parameters(ds_w1)
+        result_w4 = fit_parameters(ds_w4)
         # Both converge to the same parameters (the residual scaling
         # leaves the argmin unchanged).
         np.testing.assert_allclose(
@@ -301,7 +301,7 @@ class TestEdotRef:
         theta_true = np.array([200.0, 100.0, 0.3, 0.014, 1.0])
         ds = _make_dataset(self._make_identifiable_tests(theta_true, 1.0))
         # No edot_ref attribute (deliberately omitted).
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         np.testing.assert_allclose(result.params_array, theta_true, rtol=5e-2)
 
     def test_caller_supplied_edot_ref_propagates(self):
@@ -311,7 +311,7 @@ class TestEdotRef:
             self._make_identifiable_tests(theta_true, 10.0),
             edot_ref=10.0,
         )
-        result = fit_jc_parameters(ds)
+        result = fit_parameters(ds)
         np.testing.assert_allclose(result.params_array, theta_true, rtol=5e-2)
 
 
@@ -329,7 +329,7 @@ class TestOptimiserConfig:
         T_star = np.full_like(eps, 0.05)
         sigma = jc_stress(theta_true, eps, edot_arr, T_star, eps_dot_0=1.0)
         ds = _make_dataset([_make_test_node(sigma, eps, edot_arr, T_star)])
-        result = fit_jc_parameters(ds, config=None)
+        result = fit_parameters(ds, config=None)
         assert result.success or result.cost < 1e-3  # one of the two
 
     def test_dogbox_method_accepted(self):
@@ -339,7 +339,7 @@ class TestOptimiserConfig:
         # Reuse the identifiable multi-T* fixture.
         tests = TestEdotRef._make_identifiable_tests(theta_true, 1.0)
         ds = _make_dataset(tests)
-        result = fit_jc_parameters(ds, config=JCFitConfig(method="dogbox"))
+        result = fit_parameters(ds, config=JCFitConfig(method="dogbox"))
         np.testing.assert_allclose(result.params_array, theta_true, rtol=5e-2)
 
 
@@ -358,7 +358,7 @@ class TestFitResultShape:
         T_star = np.full_like(eps, 0.05)
         sigma = jc_stress(theta_true, eps, edot_arr, T_star, eps_dot_0=1.0)
         ds = _make_dataset([_make_test_node(sigma, eps, edot_arr, T_star)])
-        return fit_jc_parameters(ds)
+        return fit_parameters(ds)
 
     def test_is_fit_result(self):
         r = self._single_test_result()
@@ -392,7 +392,7 @@ class TestFitResultShape:
 # ============================================================================
 
 class TestZAFitFCC:
-    """``fit_jc_parameters(..., model=ZA_FCC)`` fits the MAT_065 FCC model
+    """``fit_parameters(..., model=ZA_FCC)`` fits the MAT_065 FCC model
     headless — the Fit half of the P4 gate.
 
     Synthetic data is generated from the FCC backend at three strain rates
@@ -432,7 +432,7 @@ class TestZAFitFCC:
         )
 
     def _result(self):
-        return fit_jc_parameters(self._dataset(), model=get_model("zerilli_armstrong_fcc"))
+        return fit_parameters(self._dataset(), model=get_model("zerilli_armstrong_fcc"))
 
     def test_returns_six_fcc_params(self):
         r = self._result()

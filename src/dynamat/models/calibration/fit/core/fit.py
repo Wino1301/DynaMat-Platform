@@ -20,7 +20,7 @@ trust region) is also accepted via :class:`JCFitConfig`.  scipy's
 so dropping the bounds isn't a safe diagnostic option here.
 
 Designed as the **baseline** calibration method for cross-checking
-:class:`dynamat.models.calibration.pinn.core.training.JCPINNTrainer`: same
+:class:`dynamat.models.calibration.pinn.core.training.PINNTrainer`: same
 inputs (a :class:`CalibrationDataset`), same outputs (a card-shaped
 parameter dict), same bounds + per-point weighting + reference
 strain rate.  When the PINN and the simplified fit converge to
@@ -30,7 +30,7 @@ schedule influence on the PINN, or a JC-form-adequacy issue).
 
 Ontology Terms
 --------------
-None directly — :func:`fit_jc_parameters` is pure numerical work.
+None directly — :func:`fit_parameters` is pure numerical work.
 Outputs (``FitResult.params``, ``FitResult.jacobian``) feed
 :mod:`dynamat.models.calibration.fit.assessment.uncertainty` and
 :mod:`dynamat.models.calibration.fit.io.writer` which carry the ontology
@@ -56,7 +56,7 @@ Public API
 ----------
 - :class:`JCFitConfig`
 - :class:`FitResult`
-- :func:`fit_jc_parameters`
+- :func:`fit_parameters`
 """
 
 import logging
@@ -169,7 +169,7 @@ class FitResult:
     n_points: int
 
 
-def fit_jc_parameters(
+def fit_parameters(
     dataset: "CalibrationDataset",
     config: JCFitConfig | None = None,
     model: ConstitutiveModel = JOHNSON_COOK,
@@ -185,7 +185,7 @@ def fit_jc_parameters(
     Model-agnostic: ``model.param_names`` drives the box corridor and
     ``model.stress_np`` is the residual's inner predictor, so the same
     routine fits Johnson-Cook (default) or Zerilli-Armstrong FCC/BCC.
-    The keeps-its-name ``fit_jc_parameters`` is retained for back-compat.
+    The keeps-its-name ``fit_parameters`` is retained for back-compat.
 
     Parameters
     ----------

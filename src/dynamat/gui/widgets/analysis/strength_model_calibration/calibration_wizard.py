@@ -64,7 +64,7 @@ from .constants import (
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
-    PAGE_JCFIT_SUMMARY, PAGE_JCFIT_ASSESSMENT,
+    PAGE_FIT_SUMMARY, PAGE_FIT_ASSESSMENT,
     view_target_page,
 )
 from .pages import (
@@ -73,7 +73,7 @@ from .pages import (
     EvaluationPage, ModelAssessorPage, ResidualOverlayPage,
     ModelBrowserPage, OODSurfacesPage,
     ForwardPredictionsPage, ForwardValidationPage, ExportPage,
-    JCFitSummaryPage, JCFitAssessmentPage,
+    FitSummaryPage, FitAssessmentPage,
 )
 from .widgets.calibration_browse_panel import CalibrationRunSummary
 
@@ -313,15 +313,15 @@ class CalibrationWizard(QWizard):
         # SimplifiedFit branch via TrainingConfigPage.nextId; both chain
         # forward to PAGE_EXPORT.  Registered after Export but ExportPage
         # forces nextId == -1, so the PINN flow never reaches these.
-        self.jcfit_summary_page = JCFitSummaryPage(
+        self.fit_summary_page = FitSummaryPage(
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
-        self.setPage(PAGE_JCFIT_SUMMARY, self.jcfit_summary_page)
+        self.setPage(PAGE_FIT_SUMMARY, self.fit_summary_page)
 
-        self.jcfit_assessment_page = JCFitAssessmentPage(
+        self.fit_assessment_page = FitAssessmentPage(
             self.state, self.ontology_manager, self.qudt_manager, self,
         )
-        self.setPage(PAGE_JCFIT_ASSESSMENT, self.jcfit_assessment_page)
+        self.setPage(PAGE_FIT_ASSESSMENT, self.fit_assessment_page)
 
         self.logger.info("Created %d wizard pages", len(self.pageIds()))
 
@@ -358,8 +358,8 @@ class CalibrationWizard(QWizard):
             PAGE_FORWARD_PREDICTIONS: "Forward Predictions",
             PAGE_FORWARD_VALIDATION: "Forward Validation",
             PAGE_EXPORT: "Export",
-            PAGE_JCFIT_SUMMARY: "JC Fit Summary",
-            PAGE_JCFIT_ASSESSMENT: "JC Fit Assessment",
+            PAGE_FIT_SUMMARY: "JC Fit Summary",
+            PAGE_FIT_ASSESSMENT: "JC Fit Assessment",
         }
         self.logger.info("Navigated to page: %s", page_names.get(page_id, page_id))
 

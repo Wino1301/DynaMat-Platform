@@ -46,8 +46,8 @@ Public API
 - :data:`PAGE_FORWARD_PREDICTIONS`
 - :data:`PAGE_FORWARD_VALIDATION`
 - :data:`PAGE_EXPORT`
-- :data:`PAGE_JCFIT_SUMMARY`
-- :data:`PAGE_JCFIT_ASSESSMENT`
+- :data:`PAGE_FIT_SUMMARY`
+- :data:`PAGE_FIT_ASSESSMENT`
 - :func:`view_target_page`
 """
 
@@ -116,8 +116,8 @@ PAGE_EXPORT = 12
 # (no NN, loss curves, checkpoints, or forward solver), so the scipy fit
 # gets its own pair: a parameter/convergence summary and a per-test
 # assessment + observed/JC residual overlay.
-PAGE_JCFIT_SUMMARY = 13
-PAGE_JCFIT_ASSESSMENT = 14
+PAGE_FIT_SUMMARY = 13
+PAGE_FIT_ASSESSMENT = 14
 
 
 def view_target_page(method_uri: str | None) -> int:
@@ -130,5 +130,5 @@ def view_target_page(method_uri: str | None) -> int:
     a loaded run to the right first page.
     """
     if method_uri == METHOD_SIMPLIFIED_FIT:
-        return PAGE_JCFIT_SUMMARY
+        return PAGE_FIT_SUMMARY
     return PAGE_EVALUATION

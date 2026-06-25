@@ -39,7 +39,7 @@ None directly — outputs are CSV artifacts referenced as
 Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.pinn.core.network` — :class:`SeparableNetwork`.
-- :mod:`dynamat.models.calibration.pinn.core.jc_layer` — :class:`JCParameterLayer`.
+- :mod:`dynamat.models.calibration.pinn.core.parameter_layer` — :class:`ParameterLayer`.
 - :mod:`dynamat.models.calibration.pinn.assessment.model_assessor` — companion
   per-test fit-quality + JC adequacy assessor.
 - :mod:`dynamat.models.calibration.pinn.assessment.uncertainty` — companion
@@ -61,7 +61,7 @@ import torch
 from .._elastic import elastic_cap, elastic_cap_array
 
 if TYPE_CHECKING:
-    from dynamat.models.calibration.pinn.core.jc_layer import JCParameterLayer
+    from dynamat.models.calibration.pinn.core.parameter_layer import ParameterLayer
     from dynamat.models.calibration.pinn.core.network import SeparableNetwork
 
 logger = logging.getLogger(__name__)
@@ -81,7 +81,7 @@ class SurfaceGenerator:
     ----------
     network : SeparableNetwork
         Trained network in eval mode.
-    jc_layer : JCParameterLayer
+    parameter_layer : ParameterLayer
         Trained JC layer in eval mode.
     output_dir : pathlib.Path or str
         Root output directory; surfaces land under
@@ -109,7 +109,7 @@ class SurfaceGenerator:
     iterates tests but vectorises within each.
 
     The sensitivity surface uses pointwise autograd: because both
-    :class:`SeparableNetwork` and :class:`JCParameterLayer` are
+    :class:`SeparableNetwork` and :class:`ParameterLayer` are
     elementwise-in-batch (no cross-sample coupling), ``grad(sum(σ),
     [eps, edot, Tstar])`` yields the per-point partials in a single
     backward pass per surface — O(2) backward passes total regardless
@@ -119,13 +119,13 @@ class SurfaceGenerator:
     def __init__(
         self,
         network: "SeparableNetwork",
-        jc_layer: "JCParameterLayer",
+        parameter_layer: "ParameterLayer",
         output_dir: Path | str,
         device: str = "cpu",
         elastic_modulus: float | None = None,
     ) -> None:
         self.network = network
-        self.jc_layer = jc_layer
+        self.parameter_layer = parameter_layer
         self.output_dir = Path(output_dir) / "surfaces"
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.device = torch.device(device)
@@ -134,7 +134,7 @@ class SurfaceGenerator:
         # (sigma_jc / sigma_za) — the model-aware layer carries it.  The
         # SeriesType sibling (dyn:JCPredictedStress / dyn:ZAPredictedStress)
         # maps it back to a legend/unit in the visualisation layer.
-        model = getattr(jc_layer, "model", None)
+        model = getattr(parameter_layer, "model", None)
         self.stress_col = getattr(model, "stress_column", "sigma_jc")
 
     def generate_all(
@@ -187,7 +187,7 @@ class SurfaceGenerator:
         Ts_flat = torch.full_like(eps_flat, Tstar_ref)
 
         sigma_nn_all = self.network(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
-        sigma_model_all = self.jc_layer(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
+        sigma_model_all = self.parameter_layer(eps_flat, rate_flat, Ts_flat).cpu().numpy().reshape(n_eps, n_rates)
 
         # Apply elastic cap via the shared helper.
         sigma_nn_all = elastic_cap_array(sigma_nn_all, eps_grid, self.E_mpa)
@@ -227,7 +227,7 @@ class SurfaceGenerator:
         Ts_flat = torch.full_like(edot_flat, Tstar_ref)
 
         sigma_nn_all = self.network(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
-        sigma_model_all = self.jc_layer(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
+        sigma_model_all = self.parameter_layer(strain_flat, edot_flat, Ts_flat).cpu().numpy().reshape(n_edot, n_strains)
 
         # Elastic cap via the shared helper.  Broadcast is along
         # the rate axis — the cap is ε-only, identical across the
@@ -271,7 +271,7 @@ class SurfaceGenerator:
         Ts_flat = torch.zeros_like(eps_flat)
 
         sigma_nn_flat = self.network(eps_flat, edot_flat, Ts_flat).cpu().numpy()
-        sigma_model_flat = self.jc_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
+        sigma_model_flat = self.parameter_layer(eps_flat, edot_flat, Ts_flat).cpu().numpy()
 
         # Elastic cap on both surfaces before the residual (shared
         # helper).  Without this, the residual at low ε would track
@@ -309,7 +309,7 @@ class SurfaceGenerator:
         per-point partials in one backward pass per surface.
 
         Pointwise correctness relies on both :class:`SeparableNetwork`
-        and :class:`JCParameterLayer` being elementwise-in-batch (no
+        and :class:`ParameterLayer` being elementwise-in-batch (no
         cross-sample coupling).  Verified at module-design time —
         neither model touches batch statistics or attention.
 
@@ -347,7 +347,7 @@ class SurfaceGenerator:
                              device=self.device, requires_grad=True)
         Ts_t2 = torch.full((n_pts,), float(Tstar_mid), dtype=torch.float32,
                            device=self.device, requires_grad=True)
-        s_jc = self.jc_layer(eps_t2, edot_t2, Ts_t2)
+        s_jc = self.parameter_layer(eps_t2, edot_t2, Ts_t2)
         grads_jc = torch.autograd.grad(s_jc.sum(), [eps_t2, edot_t2, Ts_t2],
                                        create_graph=False)
         grads_jc_np = [g.detach().cpu().numpy() for g in grads_jc]

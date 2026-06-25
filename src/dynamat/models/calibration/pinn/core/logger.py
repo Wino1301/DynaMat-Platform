@@ -26,7 +26,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.pinn.core.training` — sole consumer;
   instantiates one ``TrainingLogger`` per training run inside
-  ``JCPINNTrainer.__init__``.
+  ``PINNTrainer.__init__``.
 - :mod:`dynamat.models.calibration.io.ttl_writer` — references the produced
   CSV files via ``dyn:hasFilePath`` triples on
   :class:`dyn:AnalysisFile` individuals.
@@ -85,7 +85,7 @@ class TrainingLogger:
 
     The four CSV files in ``logs/`` are opened on ``__init__`` and
     held open until :meth:`close` is called (typically at the end of
-    :meth:`JCPINNTrainer.train`).  Headers are written immediately.
+    :meth:`PINNTrainer.train`).  Headers are written immediately.
     Two are wide-format (one row per log-epoch):
     ``epoch_metrics.csv`` (all aggregate per-epoch metrics) and
     ``gradient_norms.csv`` (aggregate gradient diagnostics).  Two are

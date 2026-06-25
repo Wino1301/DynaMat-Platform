@@ -21,7 +21,7 @@ Validates that:
   from ``lr_initial`` to ``lr_final`` across Phase 3.
 - ``get_lr`` cosine endpoints: at phase3_start returns ``lr_initial``;
   at max_epochs returns ``lr_final``.
-- ``get_jc_lr`` mirrors ``get_lr`` with the JC LR bounds
+- ``get_model_lr`` mirrors ``get_lr`` with the JC LR bounds
   (``jc_lr`` → ``jc_lr_final``).
 - ``lambda_data = 1.0`` invariant across all phases (documented in
   the source — not configurable in ``TrainingConfig``).
@@ -34,7 +34,7 @@ import math
 import pytest
 
 from dynamat.models.calibration.pinn.core._schedules import (
-    get_jc_lr,
+    get_model_lr,
     get_lambdas,
     get_lr,
     get_phase,
@@ -180,27 +180,27 @@ class TestGetLR:
 
 
 # ============================================================================
-# get_jc_lr
+# get_model_lr
 # ============================================================================
 
 class TestGetJcLR:
     """Mirror ``get_lr`` with the JC LR bounds."""
 
     def test_phase_1_constant_at_jc_lr(self, cfg):
-        assert get_jc_lr(epoch=0, phase=1, config=cfg) == cfg.jc_lr
+        assert get_model_lr(epoch=0, phase=1, config=cfg) == cfg.jc_lr
 
     def test_phase_2_constant_at_jc_lr(self, cfg):
-        assert get_jc_lr(
+        assert get_model_lr(
             epoch=cfg.phase2_start, phase=2, config=cfg,
         ) == cfg.jc_lr
 
     def test_phase_3_start_returns_jc_lr(self, cfg):
-        assert get_jc_lr(
+        assert get_model_lr(
             epoch=cfg.phase3_start, phase=3, config=cfg,
         ) == pytest.approx(cfg.jc_lr, rel=1e-9)
 
     def test_phase_3_end_returns_jc_lr_final(self, cfg):
-        assert get_jc_lr(
+        assert get_model_lr(
             epoch=cfg.max_epochs, phase=3, config=cfg,
         ) == pytest.approx(cfg.jc_lr_final, rel=1e-9)
 
@@ -209,5 +209,5 @@ class TestGetJcLR:
         # NN LR and JC LR should differ.
         mid = cfg.phase3_start + (cfg.max_epochs - cfg.phase3_start) // 2
         nn_lr = get_lr(epoch=mid, phase=3, config=cfg)
-        jc_lr = get_jc_lr(epoch=mid, phase=3, config=cfg)
+        jc_lr = get_model_lr(epoch=mid, phase=3, config=cfg)
         assert nn_lr != jc_lr

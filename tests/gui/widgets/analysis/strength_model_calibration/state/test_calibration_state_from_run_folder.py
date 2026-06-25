@@ -84,10 +84,10 @@ def fake_ontology_manager(monkeypatch):
 
 
 def _write_minimal_checkpoint(checkpoint_path):
-    """Write a minimal SeparableNetwork + JCParameterLayer checkpoint."""
+    """Write a minimal SeparableNetwork + ParameterLayer checkpoint."""
     pytest.importorskip("torch")
     import torch
-    from dynamat.models.calibration.pinn.core.jc_layer import JCParameterLayer
+    from dynamat.models.calibration.pinn.core.parameter_layer import ParameterLayer
     from dynamat.models.calibration.pinn.core.network import SeparableNetwork
 
     network = SeparableNetwork(
@@ -99,11 +99,11 @@ def _write_minimal_checkpoint(checkpoint_path):
         "A": (100.0, 500.0), "B": (100.0, 500.0),
         "n": (0.1, 1.0), "C": (0.001, 0.1), "m": (0.5, 1.5),
     }
-    jc_layer = JCParameterLayer(bounds, edot_ref=1.0)
+    parameter_layer = ParameterLayer(bounds, edot_ref=1.0)
 
     torch.save({
         "network_state": network.state_dict(),
-        "jc_layer_state": jc_layer.state_dict(),
+        "jc_layer_state": parameter_layer.state_dict(),
         "branch_dims": (8, 8),
         "coupling_dims": (8, 8),
         "activation": "silu",
@@ -630,12 +630,12 @@ class TestEnsembleHappyPath:
         assert state.training_result.surface_uncertainty == pytest.approx(12.0)
         assert state.training_result.adequacy_concordance == pytest.approx(0.80)
 
-    def test_get_jc_params_returns_consensus(self, ensemble_run_folder, fake_ontology_manager):
-        """CalibrationState.get_jc_params() resolves to consensus_params for ensemble."""
+    def test_get_params_returns_consensus(self, ensemble_run_folder, fake_ontology_manager):
+        """CalibrationState.get_params() resolves to consensus_params for ensemble."""
         state = CalibrationState.from_run_folder(
             ensemble_run_folder, fake_ontology_manager,
         )
-        jc = state.get_jc_params()
+        jc = state.get_params()
         assert jc is not None
         assert jc["A"] == pytest.approx(350.0)
 
@@ -763,7 +763,7 @@ class TestSimplifiedFitReconstruction:
         state = CalibrationState.from_run_folder(
             simplified_run_folder, fake_ontology_manager,
         )
-        jc = state.get_jc_params()
+        jc = state.get_params()
         assert jc["A"] == pytest.approx(350.0)
         assert jc["m"] == pytest.approx(1.0)
 

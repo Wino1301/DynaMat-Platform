@@ -89,7 +89,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     DYN_NS,
     METHOD_PINN,
     METHOD_SIMPLIFIED_FIT,
-    PAGE_JCFIT_SUMMARY,
+    PAGE_FIT_SUMMARY,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
@@ -449,7 +449,7 @@ class TestOnTrainingFinished:
     def test_jc_params_logged_when_present(
         self, page, fresh_state, monkeypatch,
     ):
-        # When state.get_jc_params() returns a dict, the final
+        # When state.get_params() returns a dict, the final
         # parameters line is appended to the log.  Single-seed path:
         # TrainingResult.jc_params is the surface.
         self._seed_finished_widgets(page)
@@ -757,13 +757,13 @@ class TestNextIdRouting:
 
     def test_simplified_routes_to_jcfit_summary(self, page, fresh_state):
         fresh_state.method_uri = METHOD_SIMPLIFIED_FIT
-        assert page.nextId() == PAGE_JCFIT_SUMMARY
+        assert page.nextId() == PAGE_FIT_SUMMARY
 
     def test_pinn_does_not_route_to_jcfit(self, page, fresh_state):
         # PINN keeps the default sequential flow (super().nextId()); the
         # one thing we must guarantee is it never lands on the JCFit page.
         fresh_state.method_uri = METHOD_PINN
-        assert page.nextId() != PAGE_JCFIT_SUMMARY
+        assert page.nextId() != PAGE_FIT_SUMMARY
 
 
 # ============================================================================

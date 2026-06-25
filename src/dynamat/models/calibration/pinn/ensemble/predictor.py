@@ -45,7 +45,7 @@ Related Modules
   :func:`material_from_dataset` (via ``forward.checkpoint``)
   adapts dataset → :class:`MaterialProperties`.
 - :mod:`dynamat.models.calibration.pinn.ensemble._aggregation` —
-  :func:`aggregate_jc_params` shared with :class:`EnsembleRunner`.
+  :func:`aggregate_params` shared with :class:`EnsembleRunner`.
 
 Public API
 ----------
@@ -67,7 +67,7 @@ from scipy.interpolate import interp1d
 
 from .._elastic import elastic_cap_array
 from ..core.config import TrainingConfig
-from ._aggregation import aggregate_jc_params
+from ._aggregation import aggregate_params
 
 if TYPE_CHECKING:
     from dynamat.ontology.query.calibration_experiment_loader import (
@@ -156,7 +156,7 @@ class EnsemblePrediction:
     jc_params_median : dict[str, float]
         Per-parameter median across seeds (keys ``A`` / ``B`` /
         ``n`` / ``C`` / ``m``).  Produced by
-        :func:`_aggregation.aggregate_jc_params`.
+        :func:`_aggregation.aggregate_params`.
     jc_params_iqr : dict[str, float]
         Per-parameter inter-quartile range across seeds.
     per_seed_params : list[dict[str, float]]
@@ -243,7 +243,7 @@ class EnsemblePredictor:
         self.checkpoint_name = checkpoint_name
 
         # Loaded on first call to predict()
-        self._models: list[tuple] = []   # [(network, jc_layer), ...]
+        self._models: list[tuple] = []   # [(network, parameter_layer), ...]
 
     # ------------------------------------------------------------------
     # Public API
@@ -348,10 +348,10 @@ class EnsemblePredictor:
             if not ckpt.exists():
                 logger.warning("Checkpoint not found: %s, skipping", ckpt)
                 continue
-            network, jc_layer = load_constitutive_model(
+            network, parameter_layer = load_constitutive_model(
                 ckpt, config=self.config, device=self.device,
             )
-            self._models.append((network, jc_layer))
+            self._models.append((network, parameter_layer))
             logger.info("Loaded checkpoint: %s", ckpt)
 
         if len(self._models) < 2:
@@ -370,7 +370,7 @@ class EnsemblePredictor:
         """Extract JC params from all seeds, compute median + IQR + median-seed.
 
         Delegates aggregation to
-        :func:`._aggregation.aggregate_jc_params` (shared with
+        :func:`._aggregation.aggregate_params` (shared with
         :class:`EnsembleRunner`).
 
         Returns
@@ -379,7 +379,7 @@ class EnsemblePredictor:
             ``(median, iqr, per_seed_params, median_seed_index)``.
         """
         per_seed = [jc.get_params() for _, jc in self._models]
-        median, iqr, best_idx = aggregate_jc_params(per_seed)
+        median, iqr, best_idx = aggregate_params(per_seed)
         return median, iqr, per_seed, best_idx
 
     # ------------------------------------------------------------------

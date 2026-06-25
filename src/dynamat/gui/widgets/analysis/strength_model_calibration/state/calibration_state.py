@@ -238,7 +238,7 @@ class CalibrationState:
     # Absolute path to the parent run's final checkpoint
     # (``checkpoint_final.pt``).  Populated by the Continue Training
     # action; consumed by :class:`TrainingWorker._run_continued` to
-    # call :meth:`JCPINNTrainer.from_checkpoint`.  Stays ``None`` for
+    # call :meth:`PINNTrainer.from_checkpoint`.  Stays ``None`` for
     # New and Fork modes.
     parent_checkpoint_path: Path | None = None
 
@@ -283,7 +283,7 @@ class CalibrationState:
         """Whether Page 3's training worker has produced a result."""
         return self.training_result is not None
 
-    def get_jc_params(self) -> dict[str, float] | None:
+    def get_params(self) -> dict[str, float] | None:
         """Fitted JC parameter dict, regardless of single-seed vs ensemble.
 
         Returns

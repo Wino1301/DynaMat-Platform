@@ -4,7 +4,7 @@ Role
 ----
 Three independent post-training assessors that share a common input
 contract (trained :class:`SeparableNetwork` +
-:class:`JCParameterLayer` + a :class:`CalibrationDataset`) and write
+:class:`ParameterLayer` + a :class:`CalibrationDataset`) and write
 CSV artefacts under ``output_dir/assessment/`` (residuals, summary
 metrics) and ``output_dir/surfaces/`` (constitutive surface grids):
 

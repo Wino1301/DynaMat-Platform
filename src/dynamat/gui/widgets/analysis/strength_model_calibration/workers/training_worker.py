@@ -2,7 +2,7 @@
 
 Role
 ----
-Wraps :class:`JCPINNTrainer` (single-seed) or :class:`EnsembleRunner`
+Wraps :class:`PINNTrainer` (single-seed) or :class:`EnsembleRunner`
 (multi-seed) in a :class:`QThread` so the GUI stays responsive while
 training runs.  The worker exposes a ``stop_requested``
 :class:`threading.Event` the GUI sets to cooperatively cancel between
@@ -44,7 +44,7 @@ logger = logging.getLogger(__name__)
 class TrainingWorker(QThread):
     """Run JC-PINN training in a background thread.
 
-    Wraps JCPINNTrainer (single seed) or EnsembleRunner (multi-seed).
+    Wraps PINNTrainer (single seed) or EnsembleRunner (multi-seed).
     The GUI polls epoch_metrics.csv for live progress updates.
 
     Signals:
@@ -152,7 +152,7 @@ class TrainingWorker(QThread):
         ``calibration_writer``) need no special-casing:
 
         - ``training_result`` — the :class:`FitResult` (carries ``.params``,
-          read by :meth:`CalibrationState.get_jc_params`).
+          read by :meth:`CalibrationState.get_params`).
         - ``uncertainty`` / ``assessment`` — **dicts** (the writer reads
           them via ``.get(...)``), mirroring the JC_fit-shaped payload
           ``calibration_writer`` already expects.
@@ -164,13 +164,13 @@ class TrainingWorker(QThread):
         resolve, matching the PINN ``ModelAssessor`` side effect.
         """
         from dynamat.models.calibration.fit import (
-            assess_fit, compute_uncertainty, fit_jc_parameters,
+            assess_fit, compute_uncertainty, fit_parameters,
             write_assessment_csvs,
         )
 
         self.seed_started.emit(1, 1)
 
-        fit_result = fit_jc_parameters(
+        fit_result = fit_parameters(
             self.dataset, self.training_config, model=self.dataset.model,
         )
         unc = compute_uncertainty(fit_result)
@@ -202,7 +202,7 @@ class TrainingWorker(QThread):
         # through it keeps consumer paths short + lets the package author
         # rewire internals without touching the GUI.
         from dynamat.models.calibration.pinn import (
-            HessianUncertainty, JCPINNTrainer, ModelAssessor, SurfaceGenerator,
+            HessianUncertainty, PINNTrainer, ModelAssessor, SurfaceGenerator,
         )
         import torch
 
@@ -210,7 +210,7 @@ class TrainingWorker(QThread):
 
         # Train — stop_event arg is the explicit cancellation hook
         # (Decision 9 / Tier-C C of the JC-PINN doc pass).
-        trainer = JCPINNTrainer(
+        trainer = PINNTrainer(
             self.dataset, self.training_config, self.output_dir, device,
             stop_event=self.stop_requested, model=self.dataset.model,
         )
@@ -236,19 +236,19 @@ class TrainingWorker(QThread):
         # assessor boundary on every successful train.
         E_mpa: float | None = getattr(self.dataset, "elastic_modulus", None)
         assessor = ModelAssessor(
-            training_result.network, training_result.jc_layer,
+            training_result.network, training_result.parameter_layer,
             self.dataset, self.output_dir, device,
             elastic_modulus=E_mpa,
         )
         assessment = assessor.assess()
 
         # Uncertainty — every input tensor lives on the same device as
-        # the jc_layer (cuda when available, cpu otherwise).  Omitting
+        # the parameter_layer (cuda when available, cpu otherwise).  Omitting
         # ``device=`` defaults to cpu and crashes inside
         # ``HessianUncertainty.compute`` with "Expected all tensors to
         # be on the same device".  Mirrors the ensemble runner's
         # tensor construction in ``ensemble/runner.py``.
-        hessian = HessianUncertainty(training_result.jc_layer, device)
+        hessian = HessianUncertainty(training_result.parameter_layer, device)
         device_t = torch.device(device)
         eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
         for test in self.dataset.tests:
@@ -273,7 +273,7 @@ class TrainingWorker(QThread):
 
         # Surfaces
         sg = SurfaceGenerator(
-            training_result.network, training_result.jc_layer,
+            training_result.network, training_result.parameter_layer,
             self.output_dir, device, elastic_modulus=E_mpa,
         )
         # Trajectory predictions removed — Page 6 (Residual Overlay)
@@ -293,7 +293,7 @@ class TrainingWorker(QThread):
         """Warm-start a single-seed continuation from ``_parent_checkpoint_path``.
 
         Mirrors :meth:`_run_single` end-to-end but instantiates the
-        trainer via :meth:`JCPINNTrainer.from_checkpoint` so the
+        trainer via :meth:`PINNTrainer.from_checkpoint` so the
         network + JC layer + both optimizers + EMA + RNG state +
         per-epoch ``_history`` all carry over from the parent run.
         The continued ``train()`` call resumes the curriculum at the
@@ -312,13 +312,13 @@ class TrainingWorker(QThread):
         from_checkpoint factory; deferred until needed.
         """
         from dynamat.models.calibration.pinn import (
-            HessianUncertainty, JCPINNTrainer, ModelAssessor, SurfaceGenerator,
+            HessianUncertainty, PINNTrainer, ModelAssessor, SurfaceGenerator,
         )
         import torch
 
         self.seed_started.emit(1, 1)
 
-        trainer = JCPINNTrainer.from_checkpoint(
+        trainer = PINNTrainer.from_checkpoint(
             self._parent_checkpoint_path, self.dataset,
             device=device, stop_event=self.stop_requested,
             model=self.dataset.model,
@@ -349,13 +349,13 @@ class TrainingWorker(QThread):
 
         E_mpa: float | None = getattr(self.dataset, "elastic_modulus", None)
         assessor = ModelAssessor(
-            training_result.network, training_result.jc_layer,
+            training_result.network, training_result.parameter_layer,
             self.dataset, self.output_dir, device,
             elastic_modulus=E_mpa,
         )
         assessment = assessor.assess()
 
-        hessian = HessianUncertainty(training_result.jc_layer, device)
+        hessian = HessianUncertainty(training_result.parameter_layer, device)
         device_t = torch.device(device)
         eps_all, edot_all, Tstar_all, sigma_all = [], [], [], []
         for test in self.dataset.tests:
@@ -372,7 +372,7 @@ class TrainingWorker(QThread):
         )
 
         sg = SurfaceGenerator(
-            training_result.network, training_result.jc_layer,
+            training_result.network, training_result.parameter_layer,
             self.output_dir, device, elastic_modulus=E_mpa,
         )
         sg.generate_all()

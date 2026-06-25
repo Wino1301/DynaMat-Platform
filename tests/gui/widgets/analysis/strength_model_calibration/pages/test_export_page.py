@@ -257,7 +257,7 @@ class TestPopulateParamCard:
 
     def test_missing_params_render_em_dash(self, page, fresh_state):
         _seed_param_table(page)
-        # No training_result → get_jc_params returns None / empty.
+        # No training_result → get_params returns None / empty.
         page._populate_param_card()
         for row in range(5):
             assert page._param_table.item(row, 1).text() == "—"

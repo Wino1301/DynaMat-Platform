@@ -4,12 +4,12 @@ Role
 ----
 The orchestration layer of JC-PINN calibration.  Wires together the
 five core building blocks — :class:`SeparableNetwork`,
-:class:`JCParameterLayer`, the four loss functions in :mod:`losses`,
+:class:`ParameterLayer`, the four loss functions in :mod:`losses`,
 :class:`EMANormalizer`, :class:`TrainingLogger` — into a single
-:class:`JCPINNTrainer` that drives the 3-phase curriculum end-to-end.
+:class:`PINNTrainer` that drives the 3-phase curriculum end-to-end.
 
 Curriculum phases (controlled by lambda schedules in
-:meth:`JCPINNTrainer._get_lambdas`):
+:meth:`PINNTrainer._get_lambdas`):
 
 - **Phase 1** ``[0, phase1_epochs)`` — data-only warm-up; only
   ``L_data`` is active.  Network learns to fit observed stress; JC
@@ -40,7 +40,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.pinn.core.config` — :class:`TrainingConfig`.
 - :mod:`dynamat.models.calibration.pinn.core.network` — :class:`SeparableNetwork`.
-- :mod:`dynamat.models.calibration.pinn.core.jc_layer` — :class:`JCParameterLayer`.
+- :mod:`dynamat.models.calibration.pinn.core.parameter_layer` — :class:`ParameterLayer`.
 - :mod:`dynamat.models.calibration.pinn.core.losses` — 4 loss primitives.
 - :mod:`dynamat.models.calibration.pinn.core.ema_normalizer` — loss balancing.
 - :mod:`dynamat.models.calibration.pinn.core.logger` — CSV outputs.
@@ -51,7 +51,7 @@ Related Modules
 
 Public API
 ----------
-- :class:`JCPINNTrainer`
+- :class:`PINNTrainer`
 - :class:`TrainingResult`
 
 Notes
@@ -62,7 +62,7 @@ the train loop and collocation samplers.  Reader-friendly substructure:
 
 - ``__init__`` — model + optimizer + EMA + logger + hooks.
 - :meth:`train` — main loop.
-- ``_get_phase`` / ``_get_lambdas`` / ``_get_lr`` / ``_get_jc_lr`` —
+- ``_get_phase`` / ``_get_lambdas`` / ``_get_lr`` / ``_get_model_lr`` —
   thin delegators to the pure-function curriculum schedules in
   :mod:`_schedules`.
 - ``_prepare_data`` / ``_sample_on_trajectory`` /
@@ -105,9 +105,9 @@ from dynamat.models.constitutive import (
 )
 from .config import TrainingConfig
 from .network import SeparableNetwork
-from .jc_layer import JCParameterLayer
+from .parameter_layer import ParameterLayer
 from .losses import (
-    compute_data_loss, compute_physics_loss, compute_jc_direct_loss,
+    compute_data_loss, compute_physics_loss, compute_model_direct_loss,
     compute_bound_penalty,
 )
 from .ema_normalizer import EMANormalizer
@@ -119,7 +119,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class TrainingResult:
-    """Result returned by :meth:`JCPINNTrainer.train`.
+    """Result returned by :meth:`PINNTrainer.train`.
 
     Carries trained models + final parameter values + convergence
     metadata; consumed by :class:`ModelAssessor`,
@@ -130,7 +130,7 @@ class TrainingResult:
     ----------
     network : SeparableNetwork
         Trained network in eval mode.
-    jc_layer : JCParameterLayer
+    parameter_layer : ParameterLayer
         Trained JC layer in eval mode.
     jc_params : dict[str, float]
         Final bounded parameter values keyed by ``A``, ``B``, ``n``,
@@ -156,7 +156,7 @@ class TrainingResult:
     """
 
     network: SeparableNetwork
-    jc_layer: JCParameterLayer
+    parameter_layer: ParameterLayer
     jc_params: dict[str, float]
     sigmoid_values: dict[str, float]
     final_epoch: int
@@ -167,7 +167,7 @@ class TrainingResult:
     output_dir: Path
 
 
-class JCPINNTrainer:
+class PINNTrainer:
     """Trains a JC-PINN model with the 3-phase curriculum.
 
     See the module docstring for the curriculum overview.
@@ -215,7 +215,7 @@ class JCPINNTrainer:
     ----------
     network : SeparableNetwork
         The data-driven half of the PINN.
-    jc_layer : JCParameterLayer
+    parameter_layer : ParameterLayer
         The differentiable JC equation with sigmoid-bounded parameters.
     cfg : TrainingConfig
         Stored config (alias for the constructor argument).
@@ -312,8 +312,8 @@ class JCPINNTrainer:
         )
         # Init: warm-start (init_params) > random (cfg flag) > midpoint.
         # Mutual exclusion is enforced above; both paths default to midpoint
-        # via the JCParameterLayer's own defaults when neither is active.
-        self.jc_layer = JCParameterLayer(
+        # via the ParameterLayer's own defaults when neither is active.
+        self.parameter_layer = ParameterLayer(
             bounds_dict,
             init_params=init_params,
             random_init=config.random_jc_init,
@@ -333,16 +333,16 @@ class JCPINNTrainer:
         )
         if config.jc_optimizer == "sgd":
             self.opt_jc = torch.optim.SGD(
-                self.jc_layer.parameters(), lr=config.jc_lr,
+                self.parameter_layer.parameters(), lr=config.jc_lr,
                 momentum=config.jc_momentum,
             )
         else:
             self.opt_jc = torch.optim.Adam(
-                self.jc_layer.parameters(), lr=config.jc_lr,
+                self.parameter_layer.parameters(), lr=config.jc_lr,
             )
 
         # Cosine LR annealing in Phase 3 is applied manually inside the
-        # train loop via ``_get_lr`` / ``_get_jc_lr`` writes into
+        # train loop via ``_get_lr`` / ``_get_model_lr`` writes into
         # ``pg["lr"]`` — no torch ``LRScheduler`` object is constructed.
 
         # EMA normalizer (5 losses: data, phys_on, jc_direct, phys_off, bound)
@@ -433,7 +433,7 @@ class JCPINNTrainer:
             # Update LR (independent schedules for NN and JC)
             for pg in self.opt_nn.param_groups:
                 pg["lr"] = lr
-            jc_lr = self._get_jc_lr(epoch, phase)
+            jc_lr = self._get_model_lr(epoch, phase)
             for pg in self.opt_jc.param_groups:
                 pg["lr"] = jc_lr
 
@@ -454,15 +454,15 @@ class JCPINNTrainer:
             L_phys = torch.tensor(0.0, device=self.device)
             if lambdas["phys"] > 0:
                 sigma_nn_col = self.network(self._col_eps, self._col_edot, self._col_Tstar)
-                sigma_model_col = self.jc_layer(self._col_eps, self._col_edot, self._col_Tstar)
+                sigma_model_col = self.parameter_layer(self._col_eps, self._col_edot, self._col_Tstar)
                 # Detach NN: only JC receives gradient from L_phys (NN stays data-driven)
                 L_phys = compute_physics_loss(sigma_nn_col.detach(), sigma_model_col)
 
             # --- Direct JC-to-data loss (valid window only) ---
             L_jc_direct = torch.tensor(0.0, device=self.device)
             if lambdas["jc_direct"] > 0:
-                sigma_model_vw = self.jc_layer(self._vw_strain, self._vw_rate, self._vw_Tstar)
-                L_jc_direct = compute_jc_direct_loss(sigma_model_vw, self._vw_stress)
+                sigma_model_vw = self.parameter_layer(self._vw_strain, self._vw_rate, self._vw_Tstar)
+                L_jc_direct = compute_model_direct_loss(sigma_model_vw, self._vw_stress)
 
             # --- Off-trajectory NN→JC regularization (Phase 2 ramp onward) ---
             # Grads flow to NN only (JC detached) — NN learns to match JC
@@ -472,7 +472,7 @@ class JCPINNTrainer:
                 sigma_nn_off = self.network(
                     self._off_eps, self._off_edot, self._off_Tstar,
                 )
-                sigma_model_off = self.jc_layer(
+                sigma_model_off = self.parameter_layer(
                     self._off_eps, self._off_edot, self._off_Tstar,
                 )
                 L_phys_off = compute_physics_loss(sigma_nn_off, sigma_model_off.detach())
@@ -482,7 +482,7 @@ class JCPINNTrainer:
             if lambdas["bound"] > 0:
                 low, high = self.cfg.sigmoid_corridor
                 L_bound = compute_bound_penalty(
-                    self.jc_layer.delta, inner_low=low, inner_high=high,
+                    self.parameter_layer.delta, inner_low=low, inner_high=high,
                 )
 
             # --- EMA normalization ---
@@ -517,7 +517,7 @@ class JCPINNTrainer:
             # Clip JC parameter gradients to prevent moment explosion
             if self.cfg.jc_grad_clip > 0:
                 nn.utils.clip_grad_norm_(
-                    self.jc_layer.parameters(), self.cfg.jc_grad_clip,
+                    self.parameter_layer.parameters(), self.cfg.jc_grad_clip,
                 )
 
             # Gradient norms + health only on log epochs (saves ~15ms/epoch)
@@ -525,7 +525,7 @@ class JCPINNTrainer:
                 grad_metrics = {
                     "epoch": epoch,
                     "grad_phi_total": self._grad_norm(self.network.parameters()),
-                    "grad_delta_total": self._grad_norm(self.jc_layer.parameters()),
+                    "grad_delta_total": self._grad_norm(self.parameter_layer.parameters()),
                     **diag_grads,
                 }
                 self.logger.log_gradients(grad_metrics)
@@ -544,8 +544,8 @@ class JCPINNTrainer:
             self.opt_jc.step()
 
             # --- Logging ---
-            jc_params = self.jc_layer.get_params()
-            jc_raw = self.jc_layer.get_raw()
+            jc_params = self.parameter_layer.get_params()
+            jc_raw = self.parameter_layer.get_raw()
             emas = self.ema.get_emas()
 
             rmse_nn = math.sqrt(max(L_data_mean.item(), 0.0))
@@ -653,9 +653,9 @@ class JCPINNTrainer:
 
         return TrainingResult(
             network=self.network,
-            jc_layer=self.jc_layer,
-            jc_params=self.jc_layer.get_params(),
-            sigmoid_values=self.jc_layer.get_sigmoid_values(),
+            parameter_layer=self.parameter_layer,
+            jc_params=self.parameter_layer.get_params(),
+            sigmoid_values=self.parameter_layer.get_sigmoid_values(),
             final_epoch=epoch,
             converged=converged,
             convergence_epoch=convergence_epoch,
@@ -678,8 +678,8 @@ class JCPINNTrainer:
     def _get_lr(self, epoch: int, phase: int) -> float:
         return _schedules.get_lr(epoch, phase, self.cfg)
 
-    def _get_jc_lr(self, epoch: int, phase: int) -> float:
-        return _schedules.get_jc_lr(epoch, phase, self.cfg)
+    def _get_model_lr(self, epoch: int, phase: int) -> float:
+        return _schedules.get_model_lr(epoch, phase, self.cfg)
 
     # ------------------------------------------------------------------
     # Data preparation
@@ -901,7 +901,7 @@ class JCPINNTrainer:
         """Save model checkpoint.
 
         The checkpoint dict contains everything required to either (a)
-        reconstruct a forward-only model (network + jc_layer state +
+        reconstruct a forward-only model (network + parameter_layer state +
         architecture metadata) or (b) resume training bit-for-bit via
         :meth:`from_checkpoint` — both optimizers' states, the EMA
         normaliser's running averages, the torch / CUDA / numpy RNG
@@ -923,9 +923,9 @@ class JCPINNTrainer:
         path = self.output_dir / f"checkpoint_{tag}.pt"
         torch.save({
             "network_state": self.network.state_dict(),
-            "jc_layer_state": self.jc_layer.state_dict(),
-            "jc_params": self.jc_layer.get_params(),
-            "sigmoid_values": self.jc_layer.get_sigmoid_values(),
+            "jc_layer_state": self.parameter_layer.state_dict(),
+            "jc_params": self.parameter_layer.get_params(),
+            "sigmoid_values": self.parameter_layer.get_sigmoid_values(),
             "tag": tag,
             "epoch": epoch,
             # Network architecture metadata for checkpoint loading
@@ -934,7 +934,7 @@ class JCPINNTrainer:
             "branch_dims": self.cfg.branch_dims,
             "coupling_dims": self.cfg.coupling_dims,
             # JC reference rate (attribute, not buffer — not in state_dict)
-            "edot_ref": self.jc_layer.edot_ref,
+            "edot_ref": self.parameter_layer.edot_ref,
             # ---- Warm-start payload (consumed by from_checkpoint) ----
             "opt_nn_state": self.opt_nn.state_dict(),
             "opt_jc_state": self.opt_jc.state_dict(),
@@ -964,7 +964,7 @@ class JCPINNTrainer:
         device: str = "cpu",
         stop_event: threading.Event | None = None,
         model: ConstitutiveModel = JOHNSON_COOK,
-    ) -> "JCPINNTrainer":
+    ) -> "PINNTrainer":
         """Reconstruct a trainer ready to continue training.
 
         Loads the warm-start payload written by :meth:`_save_checkpoint`
@@ -1028,7 +1028,7 @@ class JCPINNTrainer:
 
         Returns
         -------
-        JCPINNTrainer
+        PINNTrainer
             Trainer instance with every piece of state restored;
             calling :meth:`train` resumes the curriculum from the
             checkpoint's cumulative epoch position.
@@ -1060,7 +1060,7 @@ class JCPINNTrainer:
 
         # Model weights
         trainer.network.load_state_dict(ckpt["network_state"])
-        trainer.jc_layer.load_state_dict(ckpt["jc_layer_state"])
+        trainer.parameter_layer.load_state_dict(ckpt["jc_layer_state"])
 
         # Optimisers — these carry Adam/SGD momentum buffers that are
         # essential for bit-for-bit reproducible continuation.
@@ -1143,7 +1143,7 @@ class JCPINNTrainer:
         # Sigmoid health: all params must be inside the configured
         # corridor.  Same band the soft-wall penalty uses — see
         # ``TrainingConfig.sigmoid_corridor`` for the unified design.
-        sig = self.jc_layer.get_sigmoid_values()
+        sig = self.parameter_layer.get_sigmoid_values()
         low, high = self.cfg.sigmoid_corridor
         for name, val in sig.items():
             if val < low or val > high:
@@ -1201,7 +1201,7 @@ class JCPINNTrainer:
             self.opt_jc.zero_grad()
             if loss_tensor.requires_grad and loss_tensor.item() != 0.0:
                 loss_tensor.backward(retain_graph=True)
-                return self._grad_norm(self.jc_layer.parameters())
+                return self._grad_norm(self.parameter_layer.parameters())
             return 0.0
 
         # grad_L_data_phi — data loss gradient on NN

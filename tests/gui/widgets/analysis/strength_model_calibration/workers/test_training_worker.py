@@ -1,6 +1,6 @@
 """Unit tests for dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker.
 
-``TrainingWorker`` is a :class:`QThread` that wraps JCPINNTrainer
+``TrainingWorker`` is a :class:`QThread` that wraps PINNTrainer
 (single seed) or EnsembleRunner (multi-seed). Tests invoke
 ``run()`` synchronously and patch the heavy training backend so no
 real model trains.
@@ -74,7 +74,7 @@ class _StubLogger:
 
 
 class _StubTrainer:
-    """Replaces JCPINNTrainer — captures construction args, returns a fixed result."""
+    """Replaces PINNTrainer — captures construction args, returns a fixed result."""
 
     from_checkpoint_calls: list = []
 
@@ -93,7 +93,7 @@ class _StubTrainer:
     def train(self):
         return SimpleNamespace(
             network=SimpleNamespace(),
-            jc_layer=SimpleNamespace(),
+            parameter_layer=SimpleNamespace(),
             jc_params={"A": 350.0},
         )
 
@@ -189,7 +189,7 @@ def reset_ensemble_stub():
 def patch_single_seed_stack(monkeypatch):
     """Install single-seed stubs in the JC_PINN facade."""
     import dynamat.models.calibration.pinn as jcp
-    monkeypatch.setattr(jcp, "JCPINNTrainer", _StubTrainer, raising=False)
+    monkeypatch.setattr(jcp, "PINNTrainer", _StubTrainer, raising=False)
     monkeypatch.setattr(jcp, "ModelAssessor", _StubAssessor, raising=False)
     monkeypatch.setattr(jcp, "HessianUncertainty", _StubHessian, raising=False)
     monkeypatch.setattr(jcp, "SurfaceGenerator", _StubSurfaceGenerator, raising=False)
@@ -408,7 +408,7 @@ class TestSimplifiedFitDispatch:
         def _fake_write(result, params, dataset, output_dir):
             calls["write"] = (params, output_dir)
 
-        monkeypatch.setattr(jcf, "fit_jc_parameters", _fake_fit, raising=False)
+        monkeypatch.setattr(jcf, "fit_parameters", _fake_fit, raising=False)
         monkeypatch.setattr(jcf, "compute_uncertainty", _fake_unc, raising=False)
         monkeypatch.setattr(jcf, "assess_fit", _fake_assess, raising=False)
         monkeypatch.setattr(jcf, "write_assessment_csvs", _fake_write, raising=False)
@@ -435,7 +435,7 @@ class TestSimplifiedFitDispatch:
             "training_result", "assessment", "uncertainty",
             "output_dir", "stopped_early",
         }
-        # training_result carries .params (read by state.get_jc_params).
+        # training_result carries .params (read by state.get_params).
         assert result["training_result"].params["A"] == 350.0
         # uncertainty + assessment are JC_fit-shaped dicts the writer reads.
         assert result["uncertainty"]["identifiability_flag_m"] == "identified"
@@ -465,14 +465,14 @@ class TestSimplifiedFitDispatch:
 class TestRunFailure:
 
     def test_exception_emits_finished_error(self, qtbot, tmp_path, fake_dataset, monkeypatch):
-        # Patch JCPINNTrainer to raise immediately
+        # Patch PINNTrainer to raise immediately
         import dynamat.models.calibration.pinn as jcp
 
         class _RaisingTrainer:
             def __init__(self, *a, **kw):
                 raise RuntimeError("boom")
 
-        monkeypatch.setattr(jcp, "JCPINNTrainer", _RaisingTrainer, raising=False)
+        monkeypatch.setattr(jcp, "PINNTrainer", _RaisingTrainer, raising=False)
         monkeypatch.setattr(jcp, "ModelAssessor", _StubAssessor, raising=False)
         monkeypatch.setattr(jcp, "HessianUncertainty", _StubHessian, raising=False)
         monkeypatch.setattr(jcp, "SurfaceGenerator", _StubSurfaceGenerator, raising=False)

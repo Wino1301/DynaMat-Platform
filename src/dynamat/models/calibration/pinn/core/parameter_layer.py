@@ -17,7 +17,7 @@ JC equation (standard rate term)::
 
 The equation and its numerical guards live once in
 :func:`dynamat.models.constitutive.johnson_cook.jc_stress_torch`;
-:meth:`JCParameterLayer.forward` only maps δ → bounded θ and delegates
+:meth:`ParameterLayer.forward` only maps δ → bounded θ and delegates
 there, so this layer and the JC_fit numpy path stay in lock-step.
 
 Outputs are positive flow stress in MPa.  Inputs are SI unitless or
@@ -46,7 +46,7 @@ Related Modules
 
 Public API
 ----------
-- :class:`JCParameterLayer`
+- :class:`ParameterLayer`
 """
 
 import math
@@ -68,7 +68,7 @@ from dynamat.models.constitutive.johnson_cook import (
 )
 
 
-class JCParameterLayer(nn.Module):
+class ParameterLayer(nn.Module):
     """Differentiable Johnson-Cook equation with sigmoid-bounded parameters.
 
     Parameters

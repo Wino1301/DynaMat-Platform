@@ -161,7 +161,7 @@ class TestParamAccessors:
 class TestPopulateParamCard:
 
     def test_no_op_without_params(self, page, fresh_state):
-        # No training_result + no fit_result → get_jc_params returns None.
+        # No training_result + no fit_result → get_params returns None.
         _make_param_table(page)
         page._populate_param_card()
         # Cells stay default (empty / em-dash placeholders depending on
@@ -384,14 +384,14 @@ class TestResolveActiveRun:
     def test_single_run_returns_network_jc_sigmoid(self, page, fresh_state):
         net, jc, sig = object(), object(), {"A": 0.5}
         fresh_state.training_result = SimpleNamespace(
-            network=net, jc_layer=jc, sigmoid_values=sig,
+            network=net, parameter_layer=jc, sigmoid_values=sig,
         )
         assert page._resolve_active_run() == (net, jc, sig)
 
     def test_ensemble_walks_to_median_seed(self, page, fresh_state):
         net, jc = object(), object()
         median_tr = SimpleNamespace(
-            network=net, jc_layer=jc, sigmoid_values={"A": 0.5},
+            network=net, parameter_layer=jc, sigmoid_values={"A": 0.5},
         )
         median_sr = SimpleNamespace(training_result=median_tr)
         fresh_state.training_result = SimpleNamespace(

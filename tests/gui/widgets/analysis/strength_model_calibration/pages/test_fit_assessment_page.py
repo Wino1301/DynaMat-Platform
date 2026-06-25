@@ -1,6 +1,6 @@
 """Tests for the SimplifiedFit JC Fit Assessment page.
 
-``JCFitAssessmentPage`` is shown only on the SimplifiedFit branch.  A
+``FitAssessmentPage`` is shown only on the SimplifiedFit branch.  A
 per-test metrics table drives RMSE/CCC-vs-rate plots and a row-linked
 observed-vs-JC residual overlay (the JC curve re-evaluated from the
 fitted parameters via ``jc_stress``).
@@ -29,8 +29,8 @@ from PyQt6.QtWidgets import QLabel, QTableWidget
 from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_EXPORT,
 )
-from dynamat.gui.widgets.analysis.strength_model_calibration.pages.jcfit_assessment_page import (
-    JCFitAssessmentPage,
+from dynamat.gui.widgets.analysis.strength_model_calibration.pages.fit_assessment_page import (
+    FitAssessmentPage,
     _COLUMNS,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
@@ -45,7 +45,7 @@ def fresh_state():
 
 @pytest.fixture
 def page(qtbot, fresh_state, ontology_manager):
-    p = JCFitAssessmentPage(state=fresh_state, ontology_manager=ontology_manager)
+    p = FitAssessmentPage(state=fresh_state, ontology_manager=ontology_manager)
     qtbot.addWidget(p)
     return p
 

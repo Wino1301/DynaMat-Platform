@@ -34,7 +34,7 @@ and the JC_fit-shaped ``state.uncertainty`` dict produced by
 
 Related Modules
 ---------------
-- :mod:`.jcfit_assessment_page` — the second SimplifiedFit page
+- :mod:`.fit_assessment_page` — the second SimplifiedFit page
   (per-test fit quality + observed/JC residual overlay).
 - :mod:`.evaluation_page` — the PINN counterpart (Page 4); this page
   is the SimplifiedFit-shaped analogue of its parameter card +
@@ -45,7 +45,7 @@ Related Modules
 
 Public API
 ----------
-- :class:`JCFitSummaryPage`
+- :class:`FitSummaryPage`
 """
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ logger = logging.getLogger(__name__)
 _BOUND_WALL_FRAC = 0.10
 
 
-class JCFitSummaryPage(BaseWizardPage):
+class FitSummaryPage(BaseWizardPage):
     """Fitted JC parameters + convergence + identifiability for a scipy fit.
 
     Parameters
@@ -609,8 +609,8 @@ class JCFitSummaryPage(BaseWizardPage):
 
     def nextId(self) -> int:
         """Advance to the per-test assessment page."""
-        from ..constants import PAGE_JCFIT_ASSESSMENT
-        return PAGE_JCFIT_ASSESSMENT
+        from ..constants import PAGE_FIT_ASSESSMENT
+        return PAGE_FIT_ASSESSMENT
 
     def validatePage(self) -> bool:
         """Informational page — never blocks navigation."""

@@ -400,14 +400,14 @@ class CalibrationLauncherPage(BaseWizardPage):
         triples (emitted by the Export writer), and resolves the
         parent's ``checkpoint_final.pt`` so
         :meth:`TrainingWorker._run_continued` can warm-start via
-        :meth:`JCPINNTrainer.from_checkpoint`.
+        :meth:`PINNTrainer.from_checkpoint`.
 
         Locks Pages 1-2 in view mode (the parent's material + DQV
         gates + calibration config + dataset selection must not
         change for warm-start to be meaningful).  Page 3 stays
         editable so the user can bump ``max_epochs`` — the wizard
         relies on the user not editing other hyperparameters since
-        :meth:`JCPINNTrainer.from_checkpoint` reloads the
+        :meth:`PINNTrainer.from_checkpoint` reloads the
         :class:`TrainingConfig` from the checkpoint regardless of
         what the form holds.  A banner on Page 3 explains the
         contract.

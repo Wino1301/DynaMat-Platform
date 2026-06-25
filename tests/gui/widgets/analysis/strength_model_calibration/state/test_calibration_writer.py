@@ -574,7 +574,7 @@ class TestBuildOptimizerBlock:
             ensemble_size=5,
         )
         result = cw._build_optimizer_block(s, "JCPINN")
-        assert result["type"] == "JCPINNTrainer"
+        assert result["type"] == "PINNTrainer"
         assert result["max_epochs"] == 5000
         assert result["ensemble_enabled"] is True
         assert result["ensemble_size"] == 5

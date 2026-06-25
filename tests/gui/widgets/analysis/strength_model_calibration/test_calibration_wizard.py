@@ -56,7 +56,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_EVALUATION, PAGE_MODEL_ASSESSOR, PAGE_RESIDUAL_OVERLAY,
     PAGE_MODEL_BROWSER, PAGE_OOD_SURFACES,
     PAGE_FORWARD_PREDICTIONS, PAGE_FORWARD_VALIDATION, PAGE_EXPORT,
-    PAGE_JCFIT_SUMMARY, PAGE_JCFIT_ASSESSMENT,
+    PAGE_FIT_SUMMARY, PAGE_FIT_ASSESSMENT,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
@@ -84,7 +84,7 @@ _PAGE_CLASS_NAMES = (
     "EvaluationPage", "ModelAssessorPage", "ResidualOverlayPage",
     "ModelBrowserPage", "OODSurfacesPage",
     "ForwardPredictionsPage", "ForwardValidationPage", "ExportPage",
-    "JCFitSummaryPage", "JCFitAssessmentPage",
+    "FitSummaryPage", "FitAssessmentPage",
 )
 
 
@@ -186,8 +186,8 @@ class TestPageRegistration:
             PAGE_FORWARD_PREDICTIONS,
             PAGE_FORWARD_VALIDATION,
             PAGE_EXPORT,
-            PAGE_JCFIT_SUMMARY,
-            PAGE_JCFIT_ASSESSMENT,
+            PAGE_FIT_SUMMARY,
+            PAGE_FIT_ASSESSMENT,
         ]
         assert 8 not in ids
 
@@ -208,8 +208,8 @@ class TestPageRegistration:
             (PAGE_FORWARD_PREDICTIONS, "forward_predictions_page"),
             (PAGE_FORWARD_VALIDATION, "forward_validation_page"),
             (PAGE_EXPORT, "export_page"),
-            (PAGE_JCFIT_SUMMARY, "jcfit_summary_page"),
-            (PAGE_JCFIT_ASSESSMENT, "jcfit_assessment_page"),
+            (PAGE_FIT_SUMMARY, "fit_summary_page"),
+            (PAGE_FIT_ASSESSMENT, "fit_assessment_page"),
         ]
         for page_id, attr_name in mapping:
             assert hasattr(wizard, attr_name), f"Missing attribute {attr_name}"
@@ -486,13 +486,13 @@ class TestSimplifiedFitNavigation:
         return w
 
     def test_training_routes_to_jcfit_summary(self, real_wizard):
-        assert real_wizard.training_page.nextId() == PAGE_JCFIT_SUMMARY
+        assert real_wizard.training_page.nextId() == PAGE_FIT_SUMMARY
 
     def test_summary_routes_to_assessment(self, real_wizard):
-        assert real_wizard.jcfit_summary_page.nextId() == PAGE_JCFIT_ASSESSMENT
+        assert real_wizard.fit_summary_page.nextId() == PAGE_FIT_ASSESSMENT
 
     def test_assessment_routes_to_export(self, real_wizard):
-        assert real_wizard.jcfit_assessment_page.nextId() == PAGE_EXPORT
+        assert real_wizard.fit_assessment_page.nextId() == PAGE_EXPORT
 
     def test_export_is_terminal(self, real_wizard):
         assert real_wizard.export_page.nextId() == -1
@@ -506,7 +506,7 @@ class TestSimplifiedFitNavigation:
         )
         qtbot.addWidget(w)
         w.state.method_uri = METHOD_PINN
-        assert w.training_page.nextId() != PAGE_JCFIT_SUMMARY
+        assert w.training_page.nextId() != PAGE_FIT_SUMMARY
 
 
 # ============================================================================

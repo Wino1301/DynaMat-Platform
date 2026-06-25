@@ -3,7 +3,7 @@
 Role
 ----
 Three modules that together let a trained JC-PINN
-:class:`SeparableNetwork` + :class:`JCParameterLayer` predict
+:class:`SeparableNetwork` + :class:`ParameterLayer` predict
 material response at arbitrary ``(ε, ε̇, T*)`` conditions:
 
 - :mod:`.inputs` — five SI-unit dataclasses
@@ -57,8 +57,8 @@ Related Modules
 - :mod:`dynamat.models.calibration.pinn.core.network` — supplies the trained
   :class:`SeparableNetwork`; ``forward(eps, edot, Tstar)`` invoked
   at every solver ODE-RHS evaluation.
-- :mod:`dynamat.models.calibration.pinn.core.jc_layer` — supplies the
-  trained :class:`JCParameterLayer`; reconstructed alongside the
+- :mod:`dynamat.models.calibration.pinn.core.parameter_layer` — supplies the
+  trained :class:`ParameterLayer`; reconstructed alongside the
   network from the checkpoint.
 - :mod:`dynamat.models.calibration.pinn.ensemble.predictor` — primary
   consumer; calls :func:`load_constitutive_model` per checkpoint
