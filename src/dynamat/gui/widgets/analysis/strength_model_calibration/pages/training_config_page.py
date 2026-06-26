@@ -519,22 +519,30 @@ class TrainingConfigPage(BaseWizardPage):
         tuple (``state.param_names()``), so a Zerilli-Armstrong run prints
         ``C1..C6 m`` rather than the Johnson-Cook ``A B n C m`` (the default
         preserves the legacy JC layout for direct callers).  ``RMSE_MODEL``
-        is the constitutive model's direct-fit RMSE (persisted under the
-        ``RMSE_MODEL`` CSV column; the legacy ``RMSE_JC`` column from
-        pre-rename runs is still read via the fallback below).  Losses that
-        are inactive in the
+        is the constitutive model's direct-fit RMSE, persisted on disk
+        under a model-keyed column (``RMSE_JC`` / ``RMSE_ZA``; the brief
+        interim ``RMSE_MODEL`` column is read first via the fallback
+        below).  Losses that are inactive in the
         current phase show as ``0.0000`` so the column structure stays
         constant.  Floats that can't be parsed (the row is malformed or a
         column is missing) render as ``"—"`` so the line stays readable
         instead of crashing the poll loop.
         """
-        # Legacy aliases for pre-rename run CSVs (dual-read).
-        _legacy = {"RMSE_MODEL": "RMSE_JC", "L_model_direct_raw": "L_jc_direct_raw"}
+        # On-disk model-branch columns are model-keyed (RMSE_JC / RMSE_ZA …),
+        # the JC names being the original pre-rename schema; the canonical
+        # agnostic key is tried first (interim runs), then each model variant.
+        _fallbacks = {
+            "RMSE_MODEL": ("RMSE_JC", "RMSE_ZA"),
+            "L_model_direct_raw": ("L_jc_direct_raw", "L_za_direct_raw"),
+        }
 
         def _f(key: str) -> str:
             raw = row.get(key)
-            if raw in (None, "") and key in _legacy:
-                raw = row.get(_legacy[key])
+            if raw in (None, ""):
+                for alt in _fallbacks.get(key, ()):
+                    raw = row.get(alt)
+                    if raw not in (None, ""):
+                        break
             if raw in (None, ""):
                 return "—"
             try:

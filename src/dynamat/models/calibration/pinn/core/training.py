@@ -348,8 +348,14 @@ class PINNTrainer:
         # EMA normalizer (5 losses: data, phys_on, jc_direct, phys_off, bound)
         self.ema = EMANormalizer(n_losses=5, alpha=config.ema_alpha)
 
-        # Logger
-        self.logger = TrainingLogger(self.output_dir, param_names=model.param_names)
+        # Logger.  Pass the model abbreviation so the five model-branch
+        # epoch columns are keyed to the active model (RMSE_JC / RMSE_ZA …);
+        # the metrics dict below keeps the agnostic keys (RMSE_MODEL …).
+        self.logger = TrainingLogger(
+            self.output_dir,
+            param_names=model.param_names,
+            model_abbrev=getattr(model, "abbrev", "") or "JC",
+        )
 
         # Activation hooks for network health
         self.network.register_activation_hooks()

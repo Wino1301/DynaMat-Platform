@@ -67,16 +67,27 @@ from ._aggregate_overlay import (
 
 logger = logging.getLogger(__name__)
 
-# Legacy epoch_metrics.csv column names (pre method/model deconflation) mapped
-# to their model-agnostic replacements.  Applied on CSV parse so runs trained
-# before the rename still plot under the current column vocabulary.  Migrated
-# runs already carry the new names (this map is then a no-op).
+# Model-keyed epoch_metrics.csv column names mapped to their model-agnostic
+# canonical form, applied on CSV parse so the plotting code can address a
+# single canonical key (``RMSE_MODEL`` etc.) regardless of which model the run
+# trained.  The on-disk columns are keyed per model (``RMSE_JC`` / ``RMSE_ZA``,
+# the JC names being the original pre-rename schema) so JC and ZA epoch logs
+# stay distinct siblings; this folds either back to canonical for display.  The
+# brief interim ``RMSE_MODEL`` column (runs written during the agnostic-column
+# window) maps to itself by identity and so loads unchanged.
 _LEGACY_EPOCH_COLUMNS: dict[str, str] = {
+    # Johnson-Cook (== original pre-rename names)
     "lambda_jc_direct": "lambda_model_direct",
     "L_jc_direct_raw": "L_model_direct_raw",
     "L_jc_direct_norm": "L_model_direct_norm",
     "EMA_jc_direct": "EMA_model_direct",
     "RMSE_JC": "RMSE_MODEL",
+    # Zerilli-Armstrong
+    "lambda_za_direct": "lambda_model_direct",
+    "L_za_direct_raw": "L_model_direct_raw",
+    "L_za_direct_norm": "L_model_direct_norm",
+    "EMA_za_direct": "EMA_model_direct",
+    "RMSE_ZA": "RMSE_MODEL",
 }
 
 # Position-indexed plot palette for calibration parameters.  The first five

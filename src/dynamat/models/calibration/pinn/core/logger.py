@@ -1,4 +1,4 @@
-"""CSV-based training logger for JC-PINN.
+"""CSV-based training logger for the strength-model PINN trainer.
 
 Role
 ----
@@ -7,6 +7,18 @@ Captures per-epoch training metrics, periodic gradient diagnostics
 four flat CSV files in the trainer's output directory.  No torch
 dependency — the trainer extracts plain Python floats / ints from
 the model state and hands them to this logger as dicts.
+
+The five model-branch metric columns are **model-keyed** on disk:
+the trainer emits model-agnostic dict keys (``RMSE_MODEL``,
+``lambda_model_direct``, ``L_model_direct_{raw,norm}``,
+``EMA_model_direct``) and this logger renames them per the active
+model's abbreviation when writing the CSV header + rows — ``RMSE_JC``
+/ ``RMSE_ZA``, ``lambda_jc_direct`` / ``lambda_za_direct``, etc.  A
+Johnson-Cook run and a Zerilli-Armstrong run therefore produce
+sibling columns that don't collide when their epoch logs are
+compared side by side, mirroring the model-keyed predicted-stress
+column (``sigma_jc`` / ``sigma_za``).  In-memory consumers
+(``trainer._history``, the assessor) keep the agnostic keys.
 
 The logger is fail-soft on missing keys: ``DictWriter`` writes empty
 strings when a metric isn't present in the dict (used for per-loss
@@ -67,6 +79,50 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
+#: Model-agnostic dict keys the trainer emits for the five model-branch
+#: metrics.  Renamed to model-keyed CSV columns by :func:`_model_keyed`
+#: (e.g. ``RMSE_MODEL`` → ``RMSE_JC`` / ``RMSE_ZA``).  Every other epoch
+#: column keeps its name verbatim.
+_MODEL_BRANCH_CANONICAL = (
+    "lambda_model_direct",
+    "L_model_direct_raw",
+    "RMSE_MODEL",
+    "EMA_model_direct",
+    "L_model_direct_norm",
+)
+
+
+def _model_keyed(canonical: str, abbrev: str) -> str:
+    """Model-keyed CSV column name for a canonical model-branch metric.
+
+    ``RMSE_MODEL`` → ``RMSE_JC`` / ``RMSE_ZA`` (upper-cased abbrev);
+    ``lambda_model_direct`` → ``lambda_jc_direct`` / ``lambda_za_direct``,
+    and likewise for ``L_*_direct_{raw,norm}`` / ``EMA_*_direct``
+    (lower-cased abbrev).  Reverts Johnson-Cook columns to their original
+    pre-rename names, so historical JC run CSVs are natively in-schema.
+
+    Parameters
+    ----------
+    canonical : str
+        One of :data:`_MODEL_BRANCH_CANONICAL`.
+    abbrev : str
+        Model abbreviation (``"JC"`` / ``"ZA"``); empty falls back to JC.
+
+    Returns
+    -------
+    str
+        The model-keyed column name.
+    """
+    a = (abbrev or "JC").lower()
+    return {
+        "lambda_model_direct": f"lambda_{a}_direct",
+        "L_model_direct_raw": f"L_{a}_direct_raw",
+        "L_model_direct_norm": f"L_{a}_direct_norm",
+        "RMSE_MODEL": f"RMSE_{(abbrev or 'JC').upper()}",
+        "EMA_model_direct": f"EMA_{a}_direct",
+    }[canonical]
+
+
 class TrainingLogger:
     """Logs training metrics to CSV files.
 
@@ -114,7 +170,10 @@ class TrainingLogger:
     ``surfaces/``).
     """
 
-    # Fixed prefix (loss / LR / EMA columns) shared by every model.  The
+    # Canonical (model-agnostic) prefix columns — loss / LR / EMA — shared
+    # by every model.  The five model-branch entries (``RMSE_MODEL`` etc.)
+    # are renamed to model-keyed columns (``RMSE_JC`` / ``RMSE_ZA`` …) by
+    # :meth:`_epoch_prefix_cols` driven by the model abbreviation.  The
     # per-parameter (``A``, ``B``, … or ``C1``, ``C2``, …) and ``delta_i``
     # columns + the ``converged`` flag are appended per-model in __init__,
     # driven by the trainer's ``param_names`` (5 for Johnson-Cook, 6 for
@@ -134,19 +193,35 @@ class TrainingLogger:
     ]
 
     #: Johnson-Cook default epoch columns (back-compat for consumers that
-    #: read the class constant directly).
+    #: read the class constant directly).  Model-keyed to JC — i.e. the
+    #: original pre-rename column names (``RMSE_JC`` …).
     EPOCH_COLS = (
-        _EPOCH_PREFIX_COLS
+        [_model_keyed(c, "JC") if c in _MODEL_BRANCH_CANONICAL else c
+         for c in _EPOCH_PREFIX_COLS]
         + ["A", "B", "n", "C", "m"]
         + [f"delta_{i}" for i in range(5)]
         + ["converged"]
     )
 
     @classmethod
-    def epoch_columns(cls, param_names: tuple[str, ...]) -> list[str]:
-        """Epoch-CSV columns for a model with these ``param_names``."""
+    def _epoch_prefix_cols(cls, abbrev: str) -> list[str]:
+        """Prefix columns with the five model-branch entries model-keyed."""
+        return [
+            _model_keyed(c, abbrev) if c in _MODEL_BRANCH_CANONICAL else c
+            for c in cls._EPOCH_PREFIX_COLS
+        ]
+
+    @classmethod
+    def epoch_columns(
+        cls, param_names: tuple[str, ...], abbrev: str = "JC",
+    ) -> list[str]:
+        """Epoch-CSV columns for a model with these ``param_names``.
+
+        The five model-branch columns are keyed to ``abbrev`` (``"JC"`` /
+        ``"ZA"``); the default preserves the legacy Johnson-Cook schema.
+        """
         return (
-            list(cls._EPOCH_PREFIX_COLS)
+            cls._epoch_prefix_cols(abbrev)
             + list(param_names)
             + [f"delta_{i}" for i in range(len(param_names))]
             + ["converged"]
@@ -173,6 +248,7 @@ class TrainingLogger:
         self,
         output_dir: Path,
         param_names: tuple[str, ...] = ("A", "B", "n", "C", "m"),
+        model_abbrev: str = "JC",
     ):
         self.output_dir = Path(output_dir)
         self.logs_dir = self.output_dir / "logs"
@@ -181,8 +257,17 @@ class TrainingLogger:
         self.surfaces_dir = self.output_dir / "surfaces"
 
         # Per-model epoch columns (Johnson-Cook default; the trainer passes
-        # the resolved model's param_names for Zerilli-Armstrong).
-        self.epoch_cols = self.epoch_columns(param_names)
+        # the resolved model's param_names + abbrev for Zerilli-Armstrong).
+        self.model_abbrev = model_abbrev or "JC"
+        self.epoch_cols = self.epoch_columns(param_names, self.model_abbrev)
+
+        # Reverse map: model-keyed CSV column -> agnostic metric-dict key,
+        # so log_epoch() can look up the trainer's agnostic keys while
+        # writing model-keyed headers.  Identity for non-model-branch cols.
+        self._col_to_metric = {
+            _model_keyed(c, self.model_abbrev): c
+            for c in _MODEL_BRANCH_CANONICAL
+        }
 
         # Create directories
         for d in [self.logs_dir, self.residuals_dir, self.surfaces_dir]:
@@ -215,15 +300,21 @@ class TrainingLogger:
         Parameters
         ----------
         metrics : dict
-            Per-epoch metrics keyed by column name (see
-            :attr:`epoch_cols`).  Missing keys are written as empty strings.
+            Per-epoch metrics keyed by the trainer's model-agnostic dict
+            keys (``RMSE_MODEL`` etc.).  The five model-branch keys are
+            resolved to model-keyed columns via :attr:`_col_to_metric`;
+            all others map by identity.  Missing keys are written as empty
+            strings.
 
         Notes
         -----
         Trainer keys absent from :attr:`epoch_cols` are silently dropped
         — see the module docstring's schema-drift note.
         """
-        row = {k: metrics.get(k, "") for k in self.epoch_cols}
+        row = {
+            col: metrics.get(self._col_to_metric.get(col, col), "")
+            for col in self.epoch_cols
+        }
         self._epoch_writer.writerow(row)
 
     def log_gradients(self, metrics: dict) -> None:
