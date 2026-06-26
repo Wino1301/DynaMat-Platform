@@ -119,10 +119,12 @@ CANONICAL_TERMS = frozenset([
 # annotated with the rename commit so future readers can trace the
 # decision.  Adding a new rename: add the OLD URI here.
 STALE_RENAME_STOPLIST = frozenset([
-    # ``dyn:PINN`` → ``dyn:PINN`` on 2026-05-20 commit `404101c`.
-    # The bare ``PINN`` name is freed for future PINN variants
-    # targeting other constitutive models.
-    DYN_NS + "PINN",
+    # ``dyn:JCPINN`` → ``dyn:PINN`` on 2026-06-25 (Phase 4a, commit
+    # `a16b2e03`).  The method individual was renamed off "JC" to
+    # deconflate the model-agnostic PINN method (trains JC or ZA) from
+    # the Johnson-Cook model; ``dyn:PINN`` is now the canonical name
+    # (see CANONICAL_TERMS above) and ``dyn:JCPINN`` must not reappear.
+    DYN_NS + "JCPINN",
 ])
 
 

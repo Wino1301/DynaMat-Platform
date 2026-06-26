@@ -162,7 +162,8 @@ class _HyperparameterSchemaSpec:
 _SCHEMA_SPECS: dict[str, _HyperparameterSchemaSpec] = {
     # ``PINN`` matches the ``dyn:PINN`` CalibrationMethod individual in
     # ``class_individuals/jc_calibration_individuals.ttl`` (renamed from
-    # ``dyn:JCPINN`` 2026-06-25 — the PINN method is model-agnostic).
+    # the old ``JCPINN`` individual 2026-06-25 — the PINN method is
+    # model-agnostic).
     "PINN": _HyperparameterSchemaSpec(
         class_local_name="PINNHyperparameterConfig",
         domain_free_fields=("hasSeed",),

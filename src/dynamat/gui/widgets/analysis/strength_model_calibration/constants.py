@@ -62,7 +62,8 @@ MATERIAL_URI = f"{DYN_NS}Material"
 
 # CalibrationMethod individual URIs.  ``dyn:PINN`` is the model-agnostic
 # Physics-Informed Neural Network method (trains JC or ZA); renamed from
-# ``dyn:JCPINN`` 2026-06-25 to deconflate the PINN method from the JC model.
+# the old ``JCPINN`` individual 2026-06-25 to deconflate the PINN method
+# from the JC model.
 # See ``class_individuals/jc_calibration_individuals.ttl``.
 METHOD_PINN = f"{DYN_NS}PINN"
 METHOD_SIMPLIFIED_FIT = f"{DYN_NS}SimplifiedFit"
