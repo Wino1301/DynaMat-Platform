@@ -1,7 +1,7 @@
 """Facade tests for dynamat.models.calibration.io.__init__.
 
 The ``calibration_io`` subpackage owns the shared RDF + JSON
-writers consumed by both ``JC_PINN`` and ``JC_fit`` (Decision 6 of
+writers consumed by both ``PINN`` and ``Fit`` (Decision 6 of
 the doc pass — single source of truth for the
 :class:`dyn:JCCalibrationActivity` schema).  Its ``__init__``
 re-exports four symbols from three sibling modules.

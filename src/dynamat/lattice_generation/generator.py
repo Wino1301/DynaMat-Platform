@@ -12,7 +12,7 @@ pipeline stage-by-stage (with intermediate visualisation between
 stages) without re-implementing the orchestration logic, and gives
 the eventual GUI a single entry point per stage.
 
-Follows the JC-PINN ``Trainer`` pattern: ``__init__`` captures the
+Follows the PINN ``Trainer`` pattern: ``__init__`` captures the
 configuration trio (``config``, ``porosity``, ``export``) and
 pre-instantiates the stage classes that depend only on the base
 config. Per-stage methods then drive those instances.

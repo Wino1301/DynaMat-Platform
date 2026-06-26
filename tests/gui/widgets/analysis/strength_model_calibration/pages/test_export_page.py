@@ -1,6 +1,6 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.export_page``.
 
-``ExportPage`` is Page 12 of the JC-PINN calibration wizard.  Single
+``ExportPage`` is Page 12 of the Strength-Model calibration wizard.  Single
 source of truth for the calibration write: TTL + JSON via
 :func:`export_calibration_session`, trainer-tree copy, MAT_224
 emission (when Page 10's predictions are cached), and SHACL

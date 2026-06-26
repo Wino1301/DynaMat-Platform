@@ -430,7 +430,7 @@ class NamespaceManager:
 
         Used to mint per-file ``dyn:AnalysisFile`` URI fragments from
         filesystem paths inside the calibration export pipeline (and
-        the JC-PINN ensemble runner, which can't import from
+        the PINN ensemble runner, which can't import from
         :mod:`gui.parsers` due to the GUI→models architectural
         boundary — this static method lives in the lower-level
         ontology layer that both can call).

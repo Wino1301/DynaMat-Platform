@@ -1,15 +1,15 @@
-# JC-PINN Ensemble
+# PINN Ensemble
 
-Multi-seed training orchestration + prediction aggregation for JC-PINN — produces consensus parameters + DQV quality metrics for the ensemble parameter card.
+Multi-seed training orchestration + prediction aggregation for the PINN — produces consensus parameters + DQV quality metrics for the ensemble parameter card.
 
 ## Role in the Platform
 
-`models.JC_PINN.ensemble` is the top of the JC-PINN training pipeline.  Where `core/` trains one seed end-to-end, `assessment/` evaluates one trained model, and `forward/` predicts from one trained model, **`ensemble/` coordinates N of them and aggregates the results**.  Three modules:
+`models.calibration.pinn.ensemble` is the top of the PINN training pipeline.  Where `core/` trains one seed end-to-end, `assessment/` evaluates one trained model, and `forward/` predicts from one trained model, **`ensemble/` coordinates N of them and aggregates the results**.  Three modules:
 
 1. **`_aggregation.py`** — pure-function aggregation primitive `aggregate_jc_params(per_seed) -> (median, iqr, median_seed_index)` shared by both the runner and the predictor.  Median seed = `argmin_i Σ_p |p_i − median_p| / max(iqr_p, 1.0)` (IQR-weighted L1 distance from the per-param median).  Torch-free; consumed by both call paths so consensus calculations are identical.
 
 2. **`runner.py`** — `EnsembleRunner` trains N seeds end-to-end through the full per-seed pipeline:
-   1. Train via `JCPINNTrainer`.
+   1. Train via `PINNTrainer`.
    2. Assess fit-quality + JC adequacy via `ModelAssessor`.
    3. Compute Hessian SE via `HessianUncertainty` (with `cfg.sigmoid_corridor` threaded through so the `prior_dominated` diagnostic uses the same band as the convergence-healthy check).
    4. Generate constitutive surface CSVs via `SurfaceGenerator` (with the dataset's `elastic_modulus` threaded through so per-seed surfaces are consistently capped).
@@ -36,7 +36,7 @@ Multi-seed training orchestration + prediction aggregation for JC-PINN — produ
 
 ## Ontology Terms Used
 
-**Direct writes** flow through `calibration_io.ttl_writer` / `calibration_io.ensemble_writer` (see those modules for the full inventory).  The ensemble subpackage assembles the input dicts for the writers; key URIs emitted by the pipeline:
+**Direct writes** flow through `calibration.io.ttl_writer` / `calibration.io.ensemble_writer` (see those modules for the full inventory).  The ensemble subpackage assembles the input dicts for the writers; key URIs emitted by the pipeline:
 
 - **`dyn:JCCalibrationActivity`** — one per seed; produced by `_run_single_seed` step 5.
 - **`dyn:EnsembleCalibrationActivity`** — one per ensemble; aggregates all seed activity URIs via `prov:hadMember`.
@@ -71,8 +71,8 @@ Upstream the runner reads:
 from pathlib import Path
 from dynamat.ontology import OntologyManager
 from dynamat.ontology.query import CalibrationExperimentLoader
-from dynamat.models.JC_PINN.core import TrainingConfig
-from dynamat.models.JC_PINN.ensemble import EnsembleRunner, EnsembleConfig
+from dynamat.models.calibration.pinn.core import TrainingConfig
+from dynamat.models.calibration.pinn.ensemble import EnsembleRunner, EnsembleConfig
 
 om = OntologyManager()
 dataset = CalibrationExperimentLoader(om).load("dyn:A356")
@@ -94,7 +94,7 @@ print(f"Param spread: {result.param_spread:.4f}")
 
 **Inference-mode prediction** (loads checkpoints written by `EnsembleRunner.run`):
 ```python
-from dynamat.models.JC_PINN.ensemble import EnsemblePredictor
+from dynamat.models.calibration.pinn.ensemble import EnsemblePredictor
 
 predictor = EnsemblePredictor(
     dataset=dataset,
@@ -117,16 +117,16 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 
 **Upstream** (imports from):
 - `torch`, `numpy`, `scipy.interpolate.interp1d` — model forward + interpolation.
-- `dynamat.models.JC_PINN._elastic.elastic_cap_array` — vectorised elastic cap (consumed in `predictor._predict_mode1`).
-- `dynamat.models.JC_PINN.core.config.TrainingConfig` — per-seed training config.
-- `dynamat.models.JC_PINN.core.training.JCPINNTrainer` — per-seed trainer (lazy import inside `_run_single_seed`).
-- `dynamat.models.JC_PINN.assessment.{ModelAssessor, HessianUncertainty, SurfaceGenerator}` — per-seed assessment + uncertainty + surfaces (lazy).
-- `dynamat.models.JC_PINN.forward.{load_constitutive_model, constitutive_predict, material_from_dataset}` — predictor inference path (lazy).
-- `dynamat.models.calibration_io.{ttl_writer, ensemble_writer, json_writer}` — RDF + JSON output writers (lazy).
+- `dynamat.models.calibration.pinn._elastic.elastic_cap_array` — vectorised elastic cap (consumed in `predictor._predict_mode1`).
+- `dynamat.models.calibration.pinn.core.config.TrainingConfig` — per-seed training config.
+- `dynamat.models.calibration.pinn.core.training.PINNTrainer` — per-seed trainer (lazy import inside `_run_single_seed`).
+- `dynamat.models.calibration.pinn.assessment.{ModelAssessor, HessianUncertainty, SurfaceGenerator}` — per-seed assessment + uncertainty + surfaces (lazy).
+- `dynamat.models.calibration.pinn.forward.{load_constitutive_model, constitutive_predict, material_from_dataset}` — predictor inference path (lazy).
+- `dynamat.models.calibration.io.{ttl_writer, ensemble_writer, json_writer}` — RDF + JSON output writers (lazy).
 - `dynamat.ontology.OntologyManager` — type-only via `TYPE_CHECKING`; required at runtime when the runner's TTL-writing path fires.
 
 **Downstream** (imported by):
-- `dynamat.models.JC_PINN.__init__` — re-exports every public symbol lazily.
+- `dynamat.models.calibration.pinn.__init__` — re-exports every public symbol lazily.
 - `dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker` — GUI worker that drives `EnsembleRunner` in a background thread.
 - Notebooks under `notebooks/JC-PINN/` — `JC_PINN_Ensemble.ipynb` (training-mode) and `JC_PINN_Evaluation.ipynb` (inference-mode via `EnsemblePredictor`).
 
@@ -137,7 +137,7 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 - **`OntologyManager` is required at runtime for TTL writing.**  `EnsembleRunner(..., ontology_manager=None)` constructs OK but every TTL-writing path inside `_run_single_seed` will raise `ValueError` when `CalibrationTTLWriter(self.om)` validates its `ontology_manager` arg.  Fail-soft pattern in `_run_sequential` catches and rolls into `failed_seeds`; the runner then raises `RuntimeError` from `run()` when fewer than 3 seeds succeeded.
 - **`sigmoid_corridor` threaded through to per-seed Hessian.**  The trainer's `cfg.sigmoid_corridor` is passed into `HessianUncertainty.compute(..., sigmoid_corridor=cfg.sigmoid_corridor)` so the `prior_dominated` identifiability flag agrees with the convergence-healthy check.  (Item 5 of the C2 audit.)
 - **`elastic_modulus` threaded through to per-seed surfaces.**  `SurfaceGenerator(..., elastic_modulus=getattr(dataset, "elastic_modulus", None))` ensures per-seed σ surfaces are capped consistently with the per-seed model assessor.  Without this, ensemble surface CSVs would be uncapped while single-seed GUI runs were capped.  (Item 4 of the C2 audit.)
-- **Cancellation propagation: trainer + runner share `stop_event`.**  `EnsembleRunner.stop_event` is checked between seeds *and* forwarded into each per-seed `JCPINNTrainer` for between-epoch cancellation.  The `on_seed_start` callback fires before each seed is trained, with the live `epoch_metrics.csv` path so the GUI can update its CSV-watch without polling the filesystem.
+- **Cancellation propagation: trainer + runner share `stop_event`.**  `EnsembleRunner.stop_event` is checked between seeds *and* forwarded into each per-seed `PINNTrainer` for between-epoch cancellation.  The `on_seed_start` callback fires before each seed is trained, with the live `epoch_metrics.csv` path so the GUI can update its CSV-watch without polling the filesystem.
 - **`_aggregate` returns `(EnsembleResult, surface_grid_data)` — no hidden state.**  Previous versions stashed the per-point grid data on `self._surface_grid_data` as a side effect; this leaked an implicit coupling between `_aggregate` and `_write_surface_uncertainty_csv`.  The tuple-return makes the data flow explicit; the writer accepts the grid as an explicit arg.
 - **`SeedResult.{training_result, assessment, uncertainty}`** carry `TrainingResult`, `AssessmentResult`, `UncertaintyResult` types via `TYPE_CHECKING` imports — consumers get static knowledge of the dict shapes without forcing eager imports.
 - **`Mode2Curve.rate: int`** matches the `int` keys of `EnsemblePrediction.mode2`.  Previous `float` mismatch is closed.
@@ -146,11 +146,11 @@ GUI integration uses `stop_event` + `on_seed_start`; see `gui.widgets.analysis.s
 
 ## See Also
 
-- `src/dynamat/models/JC_PINN/_elastic.py` — shared `elastic_cap_array` consumed by `predictor._predict_mode1`.
-- `src/dynamat/models/JC_PINN/core/` — supplies the trainer + per-seed `TrainingResult`.
-- `src/dynamat/models/JC_PINN/assessment/` — supplies the per-seed assessor + uncertainty + surface generators.
-- `src/dynamat/models/JC_PINN/forward/` — supplies the checkpoint loader + `constitutive_predict` (predictor's Mode 2 driver).
-- `src/dynamat/models/calibration_io/` — RDF + JSON writers consumed by `EnsembleRunner._run_single_seed` + `_write_ensemble_outputs`.
+- `src/dynamat/models/calibration/pinn/_elastic.py` — shared `elastic_cap_array` consumed by `predictor._predict_mode1`.
+- `src/dynamat/models/calibration/pinn/core/` — supplies the trainer + per-seed `TrainingResult`.
+- `src/dynamat/models/calibration/pinn/assessment/` — supplies the per-seed assessor + uncertainty + surface generators.
+- `src/dynamat/models/calibration/pinn/forward/` — supplies the checkpoint loader + `constitutive_predict` (predictor's Mode 2 driver).
+- `src/dynamat/models/calibration/io/` — RDF + JSON writers consumed by `EnsembleRunner._run_single_seed` + `_write_ensemble_outputs`.
 - `notebooks/JC-PINN/JC_PINN_Ensemble.ipynb` — training-mode walk-through.
 - `notebooks/JC-PINN/JC_PINN_Evaluation.ipynb` — inference-mode walk-through (via `EnsemblePredictor`).
 - `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the doc pass this README closes the ensemble leg of.

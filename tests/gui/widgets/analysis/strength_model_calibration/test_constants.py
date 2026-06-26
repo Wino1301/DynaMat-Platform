@@ -1,6 +1,6 @@
 """Unit tests for dynamat.gui.widgets.analysis.strength_model_calibration.constants.
 
-Single-source-of-truth module for the JC-PINN Calibration Wizard
+Single-source-of-truth module for the Strength-Model Calibration Wizard
 URIs and page-id constants.
 
 Validates that:

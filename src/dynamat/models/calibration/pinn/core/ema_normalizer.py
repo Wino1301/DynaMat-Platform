@@ -1,8 +1,8 @@
-"""EMA loss normalizer for multi-objective JC-PINN training.
+"""EMA loss normalizer for multi-objective PINN training.
 
 Role
 ----
-Equalizes loss-term magnitudes across the five JC-PINN losses (data,
+Equalizes loss-term magnitudes across the five PINN losses (data,
 physics, jc_direct, phys_off, bound) by dividing each by its running
 exponential moving average.  Without normalization, losses with
 naturally-larger raw values would dominate the gradient signal even

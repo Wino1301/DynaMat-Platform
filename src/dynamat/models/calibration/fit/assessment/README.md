@@ -1,18 +1,18 @@
-# JC_fit Assessment
+# Fit Assessment
 
 Post-fit Jacobian uncertainty + per-test fit-quality metrics for the simplified JC fit.
 
 ## Role in the Platform
 
-`models.JC_fit.assessment` turns a `FitResult` into the assessment fields the writer serialises onto `dyn:JCParameterCard`.  Two modules with different concerns:
+`models.calibration.fit.assessment` turns a `FitResult` into the assessment fields the writer serialises onto `dyn:JCParameterCard`.  Two modules with different concerns:
 
-1. **`uncertainty.py`** — `compute_uncertainty(fit_result) → UncertaintyResult`.  Standard nonlinear-regression covariance estimate from the scipy least-squares Jacobian: `s² = Σr²/(N−p)`, `Cov = s²·(JᵀJ)⁻¹`, `SE = √diag(Cov)`.  Pseudo-inverse fallback when `JᵀJ` is singular.  Also produces the **`identifiability_flag_m`** classifier (`"identified"` / `"poorly_identified"` / `"unidentifiable"`) using the same thresholds as `JC_PINN.assessment.uncertainty.HessianUncertainty` so the cross-method comparison is apples-to-apples.
+1. **`uncertainty.py`** — `compute_uncertainty(fit_result) → UncertaintyResult`.  Standard nonlinear-regression covariance estimate from the scipy least-squares Jacobian: `s² = Σr²/(N−p)`, `Cov = s²·(JᵀJ)⁻¹`, `SE = √diag(Cov)`.  Pseudo-inverse fallback when `JᵀJ` is singular.  Also produces the **`identifiability_flag_m`** classifier (`"identified"` / `"poorly_identified"` / `"unidentifiable"`) using the same thresholds as `calibration.pinn.assessment.uncertainty.HessianUncertainty` so the cross-method comparison is apples-to-apples.
 
-2. **`diagnostics.py`** — `assess_fit(params, dataset) → DiagnosticsResult`.  Per-test fit quality under the test's `w_point > 0` science window (RMSE / NRMSE / Lin's CCC / mean bias / max abs error / lag-1 residual autocorrelation `ρ_e`), median ± IQR aggregate across tests, and the DQV metric list ready for the writer.  Scalar primitives come from `dynamat.models.calibration_io._metrics` (shared with JC_PINN's `ModelAssessor`).  Tier-C C of the doc pass split the orchestrator into **compute** (`assess_fit`, pure) vs **IO** (`write_assessment_csvs`, explicit).
+2. **`diagnostics.py`** — `assess_fit(params, dataset) → DiagnosticsResult`.  Per-test fit quality under the test's `w_point > 0` science window (RMSE / NRMSE / Lin's CCC / mean bias / max abs error / lag-1 residual autocorrelation `ρ_e`), median ± IQR aggregate across tests, and the DQV metric list ready for the writer.  Scalar primitives come from `dynamat.models.calibration.io._metrics` (shared with the PINN's `ModelAssessor`).  Tier-C C of the doc pass split the orchestrator into **compute** (`assess_fit`, pure) vs **IO** (`write_assessment_csvs`, explicit).
 
 ## Ontology Terms Used
 
-**None directly read or written.**  Outputs feed `models.JC_fit.io.writer` which serialises them via the shared `calibration_io` writers:
+**None directly read or written.**  Outputs feed `models.calibration.fit.io.writer` which serialises them via the shared `calibration.io` writers:
 
 - `qudt:standardUncertainty` literals on each JC parameter `qudt:QuantityValue` BNode — from `UncertaintyResult.standard_errors`.
 - `dyn:hasIdentifiabilityFlag_M` literal on the parameter card — from `UncertaintyResult.identifiability_flag_m`.
@@ -39,7 +39,7 @@ CSV outputs from `write_assessment_csvs` land as `dyn:AnalysisFile` references v
 ## Usage
 
 ```python
-from dynamat.models.JC_fit.assessment import (
+from dynamat.models.calibration.fit.assessment import (
     compute_uncertainty, assess_fit, write_assessment_csvs,
 )
 
@@ -61,24 +61,24 @@ write_assessment_csvs(diag, fit_result.params, dataset, output_dir="./output")
 
 **Upstream**:
 - `numpy` — array math, percentile aggregation.
-- `dynamat.models.calibration_io._metrics` — shared scalar metric primitives.
-- `dynamat.models.JC_fit.core.jc_model.jc_stress` — re-evaluated at fitted parameters to compute per-test predictions for the residual + DQV pipeline.
-- `dynamat.models.JC_fit.core.fit.FitResult` — input to `compute_uncertainty` (TYPE_CHECKING only).
+- `dynamat.models.calibration.io._metrics` — shared scalar metric primitives.
+- `dynamat.models.calibration.fit.core.jc_model.jc_stress` — re-evaluated at fitted parameters to compute per-test predictions for the residual + DQV pipeline.
+- `dynamat.models.calibration.fit.core.fit.FitResult` — input to `compute_uncertainty` (TYPE_CHECKING only).
 - `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — input type for `assess_fit` / `write_assessment_csvs` (TYPE_CHECKING only).
 
 **Downstream consumers**:
-- `JC_fit.io.writer.write_outputs` — consumes `UncertaintyResult.standard_errors` + `identifiability_flag_m` + `DiagnosticsResult.dqv_metrics` + `summary`.
+- `calibration.fit.io.writer.write_outputs` — consumes `UncertaintyResult.standard_errors` + `identifiability_flag_m` + `DiagnosticsResult.dqv_metrics` + `summary`.
 
 ## Notes
 
 - **Compute / IO split (Tier-C C, closed 2026-05-13).**  `assess_fit` is pure (returns a result with no side effects); `write_assessment_csvs` is the explicit IO entry.  Previously `assess_fit` had an `output_dir` kwarg that mixed return-value semantics with file emission.
-- **Identifiability thresholds match JC_PINN.**  The flag is `"unidentifiable"` when `max |R_mi|` ≥ 0.95 across the other four parameters; `"poorly_identified"` when `SE(m) / |m|` > 0.5; otherwise `"identified"`.  Same thresholds as `JC_PINN.assessment.uncertainty.HessianUncertainty` so the cross-method comparison agrees on what counts as a problem.
+- **Identifiability thresholds match the PINN.**  The flag is `"unidentifiable"` when `max |R_mi|` ≥ 0.95 across the other four parameters; `"poorly_identified"` when `SE(m) / |m|` > 0.5; otherwise `"identified"`.  Same thresholds as `calibration.pinn.assessment.uncertainty.HessianUncertainty` so the cross-method comparison agrees on what counts as a problem.
 - **Pseudo-inverse fallback.**  When `JᵀJ` is rank-deficient (typically a parameter sitting at a bound after the fit), `compute_uncertainty` logs a warning and falls back to `np.linalg.pinv`.  Treat the warning as a calibration smell — the SE estimate is still produced but its statistical meaning is degraded.
 - **DQV metric URIs are hard-coded** in `_DQV_METRIC_MAP` at module scope.  Adding a seventh metric here means extending the tuple + adding a `dyn:Metric_*` individual to the ontology.  No SHACL-level wiring needed; the writer just consumes the URI string.
-- **Empty-dataset safety.**  Both `assess_fit` and `compute_uncertainty` handle small / degenerate datasets without raising — the metric primitives return safe scalars (`0.0` / `1.0`) for the degenerate cases (see `calibration_io._metrics`), and the aggregator returns `None` for empty per-test lists.
+- **Empty-dataset safety.**  Both `assess_fit` and `compute_uncertainty` handle small / degenerate datasets without raising — the metric primitives return safe scalars (`0.0` / `1.0`) for the degenerate cases (see `calibration.io._metrics`), and the aggregator returns `None` for empty per-test lists.
 
 ## See Also
 
-- `src/dynamat/models/calibration_io/_metrics.py` — shared scalar metric primitives (Tier-C A).
-- `src/dynamat/models/JC_PINN/assessment/` — torch / autograd sibling assessment package; same fields, different computation.
-- `src/dynamat/models/JC_fit/io/writer.py` — primary consumer.
+- `src/dynamat/models/calibration/io/_metrics.py` — shared scalar metric primitives (Tier-C A).
+- `src/dynamat/models/calibration/pinn/assessment/` — torch / autograd sibling assessment package; same fields, different computation.
+- `src/dynamat/models/calibration/fit/io/writer.py` — primary consumer.

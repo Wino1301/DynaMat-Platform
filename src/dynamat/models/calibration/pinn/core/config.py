@@ -1,8 +1,8 @@
-"""TrainingConfig dataclass for JC-PINN hyperparameters.
+"""TrainingConfig dataclass for PINN hyperparameters.
 
 Role
 ----
-Single source of truth for every hyperparameter the JC-PINN trainer
+Single source of truth for every hyperparameter the PINN trainer
 reads.  Consumed by :class:`PINNTrainer` (one-to-one), by
 :class:`EnsembleConfig` (per-seed/per-sweep override base), and by
 :func:`load_constitutive_model` (architecture defaults during
@@ -58,7 +58,7 @@ from dataclasses import dataclass
 
 @dataclass
 class TrainingConfig:
-    """Hyperparameters for JC-PINN training.
+    """Hyperparameters for PINN training.
 
     Defaults reflect the values that produced the SS316 5-seed
     ensemble in April 2026 (see ``project_jcpinn_calibration_progress.md``).

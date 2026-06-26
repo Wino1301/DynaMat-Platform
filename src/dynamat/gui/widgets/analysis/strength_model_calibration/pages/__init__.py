@@ -1,4 +1,4 @@
-"""Wizard pages for the JC-PINN Calibration Wizard.
+"""Wizard pages for the Strength-Model Calibration Wizard.
 
 Role
 ----

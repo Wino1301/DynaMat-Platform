@@ -1,9 +1,9 @@
-"""Elastic-cap helpers — sub-yield stress correction shared across JC-PINN.
+"""Elastic-cap helpers — sub-yield stress correction shared across the PINN.
 
 Role
 ----
 The single source of truth for the elastic-cap rule
-``σ = min(E·max(ε, 0), σ_model)`` applied throughout JC-PINN at the
+``σ = min(E·max(ε, 0), σ_model)`` applied throughout the PINN at the
 boundary between the elastic (sub-yield) and plastic regimes.
 Without this cap, the network surface can over-predict in the
 sub-elastic regime where its training signal is weakest;
@@ -49,9 +49,9 @@ Public API
 Notes
 -----
 The module is intentionally leaf-only — zero imports back into any
-JC-PINN subpackage, so any subpackage can import without creating a
+PINN subpackage, so any subpackage can import without creating a
 cross-subpackage edge.  Lift-able to ``models/_elastic.py`` (one
-directory up) if a future material-model subpackage (e.g. JC_fit)
+directory up) if a future material-model subpackage (e.g. Fit)
 needs the same rule; the API surface (two free functions) is stable
 across the move.
 """

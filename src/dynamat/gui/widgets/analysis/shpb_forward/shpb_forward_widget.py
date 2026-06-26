@@ -6,7 +6,7 @@ Top-level activity widget (sibling of Calibration / FEA Batch Runner /
 Visualize / Inspect) that drives the **Level-2** SHPB forward solver
 :func:`dynamat.models.calibration.pinn.forward.solver.shpb_predict`.  Mirrors
 notebook ``JC_PINN_Evaluation.ipynb`` Section 8.2 (cells 31-33): pick a
-saved JC-PINN calibration run, select one of its tests, and predict the
+saved PINN calibration run, select one of its tests, and predict the
 full SHPB experiment — incident / reflected / transmitted bar pulses —
 in two modes:
 
@@ -734,7 +734,7 @@ class ShpbForwardSolverWidget(QWidget):
         except ImportError as exc:
             QMessageBox.warning(
                 self, "Dependencies Missing",
-                f"Could not import PyTorch / JC-PINN modules: {exc}",
+                f"Could not import PyTorch / PINN modules: {exc}",
             )
             return
 

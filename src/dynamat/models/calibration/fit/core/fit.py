@@ -212,7 +212,7 @@ def fit_parameters(
 
     Notes
     -----
-    The midpoint initial guess matches JC_PINN's default parameter
+    The midpoint initial guess matches the PINN's default parameter
     init (sigmoid(0) = 0.5 → midpoint of the same corridor), so a
     side-by-side run of the two methods on the same dataset starts
     from the same parameter values.  ``mu_coeffs`` is left at the

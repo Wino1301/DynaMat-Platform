@@ -25,7 +25,7 @@ Related Modules
   manager activity
 - :mod:`dynamat.gui.widgets.analysis.shpb` — SHPB wizard activity
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration` —
-  JC-PINN calibration wizard activity (lazy import to avoid loading
+  strength-model calibration wizard activity (lazy import to avoid loading
   PyTorch on startup)
 """
 
@@ -251,9 +251,9 @@ class MainWindow(QMainWindow):
             ("lattice_designs", "Lattice Designs", "Create and manage LatticeDesign / MonolithicDesign instances"),
             ("model_designer", "Model Designer", "Design manufacturing batches + attach FEA models to specimens"),
             ("mechanical", "Mechanical Test", "Configure and run mechanical tests"),
-            ("calibration", "Calibration", "JC-PINN constitutive model calibration"),
+            ("calibration", "Calibration", "Strength-model constitutive model calibration"),
             ("fea_batch_runner", "FEA Batch Runner", "Assemble + solve LS-DYNA SHPB simulations for selected specimens"),
-            ("shpb_forward", "Forward Solver", "Predict SHPB pulses from a calibrated JC-PINN model (Level-2 forward solver)"),
+            ("shpb_forward", "Forward Solver", "Predict SHPB pulses from a calibrated PINN model (Level-2 forward solver)"),
             ("visualize", "Visualize", "View and analyze test data"),
             ("inspect", "Inspect", "Browse saved TTL metadata as a navigable graph"),
         ]
@@ -654,8 +654,8 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("Analysis cancelled")
 
     def _show_calibration_activity(self):
-        """Show JC-PINN calibration wizard"""
-        self.content_title.setText("Calibration - JC-PINN")
+        """Show strength-model calibration wizard"""
+        self.content_title.setText("Calibration - Strength Model")
 
         if "calibration" not in self.activity_widgets:
             try:

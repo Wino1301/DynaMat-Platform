@@ -1,4 +1,4 @@
-"""JC_fit output driver: TTL + JSON serialisation.
+"""Fit output driver: TTL + JSON serialisation.
 
 Role
 ----
@@ -16,7 +16,7 @@ writers expect.
 Ontology Terms
 --------------
 None directly — see :mod:`.writer` for the URI inventory of what gets
-emitted via the shared calibration_io writers.
+emitted via the shared calibration.io writers.
 
 Public API
 ----------

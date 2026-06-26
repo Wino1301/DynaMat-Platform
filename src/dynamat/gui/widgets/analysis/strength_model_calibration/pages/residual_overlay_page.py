@@ -2,7 +2,7 @@
 
 Role
 ----
-Page 6 of the JC-PINN Calibration Wizard.  Where Page 5 (Model
+Page 6 of the Strength-Model Calibration Wizard.  Where Page 5 (Model
 Assessor) shows the *cohort* fit quality at a glance, this page lets
 the user drill into a *single* test at a time: pick a row in the
 per-test metrics table and the plot panel switches to that test's

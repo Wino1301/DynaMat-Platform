@@ -1,7 +1,7 @@
 """Tests for dynamat.models.calibration.pinn.core.config.
 
 ``TrainingConfig`` is the single-source-of-truth hyperparameter
-dataclass for the JC-PINN trainer.  ``__post_init__`` is the
+dataclass for the PINN trainer.  ``__post_init__`` is the
 authoritative gate against common authoring mistakes — degenerate
 phase ordering, inverted LR ranges, out-of-band ``ema_alpha``,
 empty architecture tuples, bad collocation fractions, unknown

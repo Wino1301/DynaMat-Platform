@@ -1,7 +1,7 @@
 """Tests for dynamat.models.calibration_defaults.
 
 Default DQV gating thresholds + annotation-presence criteria
-consumed by both ``JC_PINN`` and ``JC_fit`` calibration paths via
+consumed by both ``PINN`` and ``Fit`` calibration paths via
 the package-root re-export.  This module is a flat constants file
 with no logic — tests pin the documented schema:
 

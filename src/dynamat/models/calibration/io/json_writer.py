@@ -31,7 +31,7 @@ Related Modules
 - :mod:`dynamat.models.calibration.pinn.ensemble.runner` — per-seed +
   ensemble-level consumer.
 - :mod:`dynamat.models.calibration.fit.io.writer` — sibling-package consumer
-  (JC_fit's writer delegates to this one as the de-facto shared
+  (Fit's writer delegates to this one as the de-facto shared
   calibration JSON schema).
 
 Public API

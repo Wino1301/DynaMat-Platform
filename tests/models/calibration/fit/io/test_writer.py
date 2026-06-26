@@ -1,6 +1,6 @@
 """Tests for dynamat.models.calibration.fit.io.writer.
 
-``write_outputs`` is the JC_fit calibration driver — assembles the
+``write_outputs`` is the Fit calibration driver — assembles the
 shared-writer input dicts from the per-method FitResult /
 UncertaintyResult / DiagnosticsResult / CalibrationDataset and
 delegates the actual RDF + JSON emission to

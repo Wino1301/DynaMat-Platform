@@ -1,6 +1,6 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.dqv_setup_page``.
 
-``DQVSetupPage`` is Page 1 of the JC-PINN calibration wizard.  The
+``DQVSetupPage`` is Page 1 of the Strength-Model calibration wizard.  The
 user picks a material, optionally filters by manufacturing method,
 configures DQV gates, reviews the JC parameter bounds the ontology
 will resolve at fit time, and fills in the ``dyn:CalibrationConfig``

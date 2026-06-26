@@ -1,5 +1,5 @@
 """
-Strength-model (JC-PINN) calibration wizard.
+Strength-model calibration wizard.
 
 Role
 ----

@@ -3,7 +3,7 @@
 Role
 ----
 Six pure-NumPy scalar metrics consumed by both calibration assessors
-to ensure JC_PINN and JC_fit measure fit quality identically:
+to ensure the PINN and Fit methods measure fit quality identically:
 
 - :func:`rmse` — root mean squared error.
 - :func:`nrmse` — RMSE normalised by observed range.
@@ -48,8 +48,8 @@ Public API
 
 Notes
 -----
-Module-private name (underscore prefix) — consumed by JC_PINN's
-:class:`ModelAssessor` and JC_fit's :func:`assess_fit`; not part of
+Module-private name (underscore prefix) — consumed by the PINN's
+:class:`ModelAssessor` and Fit's :func:`assess_fit`; not part of
 :mod:`dynamat.models.calibration.io`'s public ``__all__``.  Promote
 to a public ``metrics`` submodule if a third consumer outside the
 calibration subpackage appears.

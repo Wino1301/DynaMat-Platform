@@ -17,7 +17,7 @@ Post-fit assessment.  Given a :class:`FitResult` from
 
 The metric primitives themselves live in
 :mod:`dynamat.models.calibration.io._metrics` — shared with
-JC_PINN's :class:`ModelAssessor` (Tier-C A of the doc pass) so both
+the PINN's :class:`ModelAssessor` (Tier-C A of the doc pass) so both
 methods compute fit quality identically.
 
 Tier-C C of this pass split the orchestrator into **compute** vs

@@ -1,4 +1,4 @@
-"""Background worker for JC-PINN training (single-seed or ensemble).
+"""Background worker for PINN training (single-seed or ensemble).
 
 Role
 ----
@@ -11,7 +11,7 @@ updates.
 
 Ontology Terms
 --------------
-None directly — the worker hands off to JC-PINN's training pipeline,
+None directly — the worker hands off to the PINN training pipeline,
 which carries the ontology coupling via its writer modules at write
 time.
 
@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 
 class TrainingWorker(QThread):
-    """Run JC-PINN training in a background thread.
+    """Run PINN training in a background thread.
 
     Wraps PINNTrainer (single seed) or EnsembleRunner (multi-seed).
     The GUI polls epoch_metrics.csv for live progress updates.
@@ -144,7 +144,7 @@ class TrainingWorker(QThread):
     def _run_simplified_fit(self) -> dict[str, Any]:
         """Run the SimplifiedFit (scipy least-squares) JC calibration.
 
-        The baseline cross-check method (``models.JC_fit``): fit five JC
+        The baseline cross-check method (``models.calibration.fit``): fit five JC
         parameters via ``scipy.optimize.least_squares``, derive
         Jacobian-based uncertainty, and assess per-test fit quality.
         Returns the same result-dict contract the PINN paths emit so the
@@ -154,7 +154,7 @@ class TrainingWorker(QThread):
         - ``training_result`` — the :class:`FitResult` (carries ``.params``,
           read by :meth:`CalibrationState.get_params`).
         - ``uncertainty`` / ``assessment`` — **dicts** (the writer reads
-          them via ``.get(...)``), mirroring the JC_fit-shaped payload
+          them via ``.get(...)``), mirroring the Fit-shaped payload
           ``calibration_writer`` already expects.
 
         Fast (seconds) and synchronous — no epoch CSV, ``stop_event``, or
@@ -198,7 +198,7 @@ class TrainingWorker(QThread):
 
     def _run_single(self, device: str) -> dict[str, Any]:
         """Run a single-seed training + assessment + uncertainty + surfaces."""
-        # JC-PINN's lazy facade re-exports every symbol below; importing
+        # The PINN package's lazy facade re-exports every symbol below; importing
         # through it keeps consumer paths short + lets the package author
         # rewire internals without touching the GUI.
         from dynamat.models.calibration.pinn import (
@@ -209,7 +209,7 @@ class TrainingWorker(QThread):
         self.seed_started.emit(1, 1)
 
         # Train — stop_event arg is the explicit cancellation hook
-        # (Decision 9 / Tier-C C of the JC-PINN doc pass).
+        # (Decision 9 / Tier-C C of the PINN doc pass).
         trainer = PINNTrainer(
             self.dataset, self.training_config, self.output_dir, device,
             stop_event=self.stop_requested, model=self.dataset.model,
@@ -397,7 +397,7 @@ class TrainingWorker(QThread):
         # Per-seed progress callback: emit the GUI signal + track the
         # active CSV path for live polling.  Replaces a previous
         # monkey-patch on `runner._run_single_seed` (Decision 9 of the
-        # JC-PINN doc pass — the runner now exposes both `stop_event`
+        # PINN doc pass — the runner now exposes both `stop_event`
         # and `on_seed_start` as explicit constructor arguments).
         def _on_seed_start(seed_idx, total, csv_path):
             self.seed_started.emit(seed_idx, total)

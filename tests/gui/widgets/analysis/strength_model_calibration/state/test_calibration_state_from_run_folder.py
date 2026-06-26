@@ -656,7 +656,7 @@ class TestEnsembleHappyPath:
 
 
 # ===========================================================================
-# SimplifiedFit (JC_fit) single-seed reconstruction — no checkpoint, torch-free
+# SimplifiedFit (Fit) single-seed reconstruction — no checkpoint, torch-free
 # ===========================================================================
 
 def _build_simplified_activity_ttl(path, *, run_name, material_uri):

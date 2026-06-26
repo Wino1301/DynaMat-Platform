@@ -1,4 +1,4 @@
-"""Ontology + page-id constants for the JC-PINN Calibration Wizard.
+"""Ontology + page-id constants for the Strength-Model Calibration Wizard.
 
 Role
 ----
@@ -104,7 +104,7 @@ PAGE_FORWARD_PREDICTIONS = 10
 PAGE_FORWARD_VALIDATION = 11
 PAGE_EXPORT = 12
 
-# SimplifiedFit (JC_fit) evaluation pages.  Appended at the right of the
+# SimplifiedFit evaluation pages.  Appended at the right of the
 # existing integer set per the stable-IDs convention (the launcher
 # insertion established "append, don't renumber").  They are shown only
 # on the SimplifiedFit branch: TrainingConfigPage.nextId routes here

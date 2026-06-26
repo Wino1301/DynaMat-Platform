@@ -1,6 +1,6 @@
 """Unit tests for dynamat.gui.widgets.plotting.residual_overlay.
 
-Three pure functions render the JC-PINN assessor's three-trace
+Three pure functions render the PINN assessor's three-trace
 residual overlay (observed / NN / JC) into any
 :class:`BasePlotWidget`. The plot widget is exercised via a spy class
 that records every method call — the test never touches a real

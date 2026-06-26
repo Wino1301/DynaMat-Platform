@@ -1,4 +1,4 @@
-"""Default thresholds and weighting parameters for JC-PINN calibration."""
+"""Default thresholds and weighting parameters for PINN calibration."""
 
 # ---------------------------------------------------------------------------
 # DQV Quality Measurement Criteria (numeric metric gates)

@@ -1,6 +1,6 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.evaluation_page``.
 
-``EvaluationPage`` is Page 4 of the JC-PINN calibration wizard.
+``EvaluationPage`` is Page 4 of the Strength-Model calibration wizard.
 Surfaces the headline JC parameter values and seven visualization
 tabs — four training-diagnostic plots from ``epoch_metrics.csv``
 plus three end-of-run snapshots (Aggregate Stress-Strain, Parameter
@@ -14,7 +14,7 @@ matplotlib path with its own try/except logging wrapper; they are
 exercised transitively through the _on_page_ready dispatcher and
 the test below pin the dispatch shape rather than the rendering
 fidelity (which lives in the plot_residual_overlay tests + the
-JC_PINN diagnostics tests).
+PINN diagnostics tests).
 
 Validates that:
 - Construction wires title / subtitle, widget slots None, summary

@@ -17,7 +17,7 @@ computes:
   ``"unidentifiable"`` based on its correlation with other parameters
   and its relative standard error.
 
-This is the JC_fit counterpart of
+This is the Fit counterpart of
 :class:`dynamat.models.calibration.pinn.assessment.HessianUncertainty`; both
 write the same ``qudt:standardUncertainty`` triples to the
 :class:`dyn:JCParameterCard` plus the same
@@ -55,7 +55,7 @@ strong correlation indicates the fit can trade ``m`` for another
 parameter with negligible cost change.  It's "poorly_identified" when
 ``SE(m) / |m| > 0.5`` — large relative SE indicates ``m`` is weakly
 determined by the data.  Otherwise "identified".  These thresholds
-match JC_PINN's same flag computation so the cross-method comparison
+match the PINN's same flag computation so the cross-method comparison
 agrees on what counts as a problem.
 """
 

@@ -2,7 +2,7 @@
 
 Role
 ----
-Page 9 of the JC-PINN Calibration Wizard.  Where Page 8 surfaces the
+Page 9 of the Strength-Model Calibration Wizard.  Where Page 8 surfaces the
 *in-distribution* trajectory predictions (one test at a time, against
 the strains the network actually saw), this page shows the
 *out-of-distribution* constitutive surfaces — model evaluations over

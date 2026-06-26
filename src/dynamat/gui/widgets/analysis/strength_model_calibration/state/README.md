@@ -11,7 +11,7 @@
 
 ## Ontology Terms Used
 
-`CalibrationState` itself holds prefixed URIs as plain strings — no direct triples written. The export helper assembles input dicts that the `calibration_io` writers consume; URIs that flow through include:
+`CalibrationState` itself holds prefixed URIs as plain strings — no direct triples written. The export helper assembles input dicts that the `calibration.io` writers consume; URIs that flow through include:
 
 - `dyn:JCCalibrationActivity`, `dyn:JCParameterCard` — emitted by the writer when the helper calls `write_activity` / `write_parameter_card`.
 - `dyn:hasMethod` literal `"PINN"` or `"SimplifiedFit"` — selected from `state.method_uri`.
@@ -58,11 +58,11 @@ output_path = export_calibration_session(state, ontology_manager, destination="/
 ## Dependencies
 
 **Upstream**:
-- `dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter` — emits the TTLs.
-- `dynamat.models.calibration_io.json_writer.TrainingCardWriter` — emits the JSON.
-- `dynamat.models.JC_PINN.core.config.TrainingConfig` — referenced via `TYPE_CHECKING` for state field typing.
-- `dynamat.models.JC_PINN.{core.training, ensemble.runner, assessment.{model_assessor, uncertainty}}` — same, for `TrainingResult` / `EnsembleResult` / `AssessmentResult` / `UncertaintyResult`.
-- `dynamat.models.JC_fit.core.fit` — same, for `JCFitConfig` / `FitResult`.
+- `dynamat.models.calibration.io.ttl_writer.CalibrationTTLWriter` — emits the TTLs.
+- `dynamat.models.calibration.io.json_writer.TrainingCardWriter` — emits the JSON.
+- `dynamat.models.calibration.pinn.core.config.TrainingConfig` — referenced via `TYPE_CHECKING` for state field typing.
+- `dynamat.models.calibration.pinn.{core.training, ensemble.runner, assessment.{model_assessor, uncertainty}}` — same, for `TrainingResult` / `EnsembleResult` / `AssessmentResult` / `UncertaintyResult`.
+- `dynamat.models.calibration.fit.core.fit` — same, for `JCFitConfig` / `FitResult`.
 - `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — same, for `state.dataset`.
 
 **Downstream consumers**:
@@ -74,12 +74,12 @@ output_path = export_calibration_session(state, ontology_manager, destination="/
 - **Form data is dict-shaped.** `pinn_form_data`, `simplified_form_data`, and `calibration_config_form_data` are `{property_uri: value}` dicts so adding an ontology property automatically extends the corresponding form on next render. Don't add typed accessors for individual hyperparameter fields — read through `state.get_active_form_data()` or directly out of the dict at consumption time.
 - **`state.training_config` carries different dataclass types by method.** `TrainingConfig` for PINN runs, `JCFitConfig` for SimplifiedFit runs. The export helper inspects `state.method_uri` (or falls back to type checks) to build the JSON optimizer block. Always use `getattr(cfg, field, default)` rather than typed attribute access to handle the dual-type contract.
 - **`state.is_ensemble()` checks for `consensus_params`.** This is the distinguishing field on `EnsembleResult` vs `TrainingResult`/`FitResult`. Any future result class that needs to participate in the ensemble branch should expose `consensus_params` to opt in.
-- **Single-seed export writes the activity TTL freshly because the trainer doesn't.** `JCPINNTrainer.train()` writes CSVs + checkpoint but stops short of the RDF + JSON artefacts. The runner DOES write everything for ensemble mode — so the helper has to dispatch.
-- **`_build_applicability` is duplicated in three places** (JC_PINN runner, JC_fit writer, this helper). All three implementations are byte-identical. Promoting it to `calibration_io` as a shared helper is deferred — small Tier-C item parked in the doc-pass plan.
+- **Single-seed export writes the activity TTL freshly because the trainer doesn't.** `PINNTrainer.train()` writes CSVs + checkpoint but stops short of the RDF + JSON artefacts. The runner DOES write everything for ensemble mode — so the helper has to dispatch.
+- **`_build_applicability` is duplicated in three places** (PINN runner, Fit writer, this helper). All three implementations are byte-identical. Promoting it to `calibration.io` as a shared helper is deferred — small Tier-C item parked in the doc-pass plan.
 - **`_copy_tree` uses `shutil.copytree(src, dest, dirs_exist_ok=True)`.** Source contents land flat under destination (source basename is not preserved as a subfolder).
 
 ## See Also
 
-- `src/dynamat/models/calibration_io/README.md` — the writers `calibration_writer.py` delegates to.
-- `src/dynamat/models/JC_fit/io/writer.py` — notebook-side export with the exact same dict-assembly shape this helper mirrors.
-- `src/dynamat/models/JC_PINN/ensemble/runner.py` — ensemble-side internal writes (the helper's "skip" branch leans on these).
+- `src/dynamat/models/calibration/io/README.md` — the writers `calibration_writer.py` delegates to.
+- `src/dynamat/models/calibration/fit/io/writer.py` — notebook-side export with the exact same dict-assembly shape this helper mirrors.
+- `src/dynamat/models/calibration/pinn/ensemble/runner.py` — ensemble-side internal writes (the helper's "skip" branch leans on these).

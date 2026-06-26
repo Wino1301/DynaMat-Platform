@@ -1,4 +1,4 @@
-"""JC-PINN neural network: maps (ε, ε̇, T*) → σ̂ (always positive).
+"""PINN neural network: maps (ε, ε̇, T*) → σ̂ (always positive).
 
 Role
 ----

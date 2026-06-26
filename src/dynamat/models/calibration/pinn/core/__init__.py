@@ -1,4 +1,4 @@
-"""JC-PINN core training primitives.
+"""PINN core training primitives.
 
 Role
 ----

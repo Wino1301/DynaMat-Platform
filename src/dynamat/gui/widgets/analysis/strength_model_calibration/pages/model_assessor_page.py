@@ -2,7 +2,7 @@
 
 Role
 ----
-Page 5 of the JC-PINN Calibration Wizard.  Where the training
+Page 5 of the Strength-Model Calibration Wizard.  Where the training
 diagnostics on Page 4 answer "did training converge?", this page
 answers "how does the fit look on each individual test?".  Mirrors
 Section 5 of ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb`` (cell

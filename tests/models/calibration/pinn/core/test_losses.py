@@ -1,6 +1,6 @@
 """Tests for dynamat.models.calibration.pinn.core.losses.
 
-Four pure-tensor loss primitives for the JC-PINN 3-phase
+Four pure-tensor loss primitives for the PINN 3-phase
 curriculum.  Tests pin both the closed-form formula and the
 gradient-flow shape (which parameters receive non-zero gradients)
 since the trainer's correctness depends on those signatures.

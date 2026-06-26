@@ -102,7 +102,7 @@ CRITICAL_RELATIONSHIPS = (
 INSTANCE_URI_PATTERNS = (
     re.compile(r"^DYNML_"),       # Specimen / test instances
     re.compile(r"^ELASTIC_"),     # Elastic calibration tests
-    re.compile(r"^PINN_"),      # JC-PINN calibration runs
+    re.compile(r"^PINN_"),      # PINN calibration runs
     re.compile(r"^Bounds_"),      # JC bounds instances
     re.compile(r"^JCBounds_"),
     re.compile(r"^Ensemble"),     # Ensemble calibration runs

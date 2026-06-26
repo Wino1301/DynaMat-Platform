@@ -1,10 +1,10 @@
-# JC_fit IO
+# Fit IO
 
-Single-function driver that assembles the calibration artefact trio and delegates RDF + JSON emission to the shared `calibration_io` writers.
+Single-function driver that assembles the calibration artefact trio and delegates RDF + JSON emission to the shared `calibration.io` writers.
 
 ## Role in the Platform
 
-`models.JC_fit.io.writer.write_outputs` is the package's only output-facing function.  Given the three result dataclasses (`FitResult`, `UncertaintyResult`, `DiagnosticsResult`) plus the source `CalibrationDataset`, it builds the activity / card / JSON input dicts in the shape `calibration_io`'s writers expect and invokes them in sequence.
+`models.calibration.fit.io.writer.write_outputs` is the package's only output-facing function.  Given the three result dataclasses (`FitResult`, `UncertaintyResult`, `DiagnosticsResult`) plus the source `CalibrationDataset`, it builds the activity / card / JSON input dicts in the shape `calibration.io`'s writers expect and invokes them in sequence.
 
 Three files land in `output_dir/`:
 
@@ -12,11 +12,11 @@ Three files land in `output_dir/`:
 - **`parameter_card.ttl`** — `dyn:JCParameterCard` with five JC parameter `qudt:QuantityValue` BNodes (each carrying `qudt:standardUncertainty`), `dyn:hasApplicability` bounds, six `dqv:QualityMeasurement` BNodes, `dyn:hasIdentifiabilityFlag_M`.
 - **`training_card.json`** — pure-JSON reproducibility record carrying everything the TTL captures plus the full covariance + correlation matrices and the scipy optimiser diagnostics.
 
-This package owns no RDF emission itself — every triple goes through `calibration_io.ttl_writer.CalibrationTTLWriter` or `calibration_io.json_writer.TrainingCardWriter`.  Adding a new applicability condition or DQV metric means updating the writer in `calibration_io` once; both JC_PINN and JC_fit pick it up automatically.
+This package owns no RDF emission itself — every triple goes through `calibration.io.ttl_writer.CalibrationTTLWriter` or `calibration.io.json_writer.TrainingCardWriter`.  Adding a new applicability condition or DQV metric means updating the writer in `calibration.io` once; both the PINN and Fit methods pick it up automatically.
 
 ## Ontology Terms Used
 
-None directly added at the writer-driver level — every URI emission goes through `calibration_io`.  This module provides:
+None directly added at the writer-driver level — every URI emission goes through `calibration.io`.  This module provides:
 
 - `dyn:hasMethod "SimplifiedFit"` on the activity.
 - `qkdv:DimensionlessRatio` / `qkdv:StrainRate` / `unit:UNITLESS` / `unit:PER-SEC` — quantity-kind + unit URIs (prefixed forms) attached to applicability conditions.
@@ -31,7 +31,7 @@ None directly added at the writer-driver level — every URI emission goes throu
 
 ```python
 from dynamat.ontology import OntologyManager
-from dynamat.models.JC_fit.io import write_outputs
+from dynamat.models.calibration.fit.io import write_outputs
 
 om = OntologyManager()
 paths = write_outputs(
@@ -57,9 +57,9 @@ print(paths["training_card_json"])
 
 **Upstream**:
 - `numpy` — only used to compute per-test mean strain rate for the JSON.
-- `dynamat.models.calibration_io.ttl_writer.CalibrationTTLWriter` — emits both TTL files.
-- `dynamat.models.calibration_io.json_writer.TrainingCardWriter` — emits the JSON.
-- `dynamat.models.JC_fit.core.jc_model.PARAM_NAMES` — used to assemble the bounds dict in canonical order.
+- `dynamat.models.calibration.io.ttl_writer.CalibrationTTLWriter` — emits both TTL files.
+- `dynamat.models.calibration.io.json_writer.TrainingCardWriter` — emits the JSON.
+- `dynamat.models.calibration.fit.core.jc_model.PARAM_NAMES` — used to assemble the bounds dict in canonical order.
 - `dynamat.ontology.OntologyManager` — required by `CalibrationTTLWriter`.
 
 **Downstream consumers**:
@@ -75,6 +75,6 @@ print(paths["training_card_json"])
 
 ## See Also
 
-- `src/dynamat/models/calibration_io/README.md` — the shared writers.
-- `src/dynamat/models/JC_PINN/ensemble/runner.py` — JC_PINN equivalent caller (same dict shape).
+- `src/dynamat/models/calibration/io/README.md` — the shared writers.
+- `src/dynamat/models/calibration/pinn/ensemble/runner.py` — the PINN equivalent caller (same dict shape).
 - `src/dynamat/ontology/class_individuals/jc_calibration_individuals.ttl` — `dyn:SimplifiedFit` method individual.

@@ -1,8 +1,8 @@
-"""Ensemble analysis: N-seed orchestration + aggregation for JC-PINN.
+"""Ensemble analysis: N-seed orchestration + aggregation for the PINN.
 
 Role
 ----
-Orchestrates N-seed JC-PINN training and aggregates the per-seed
+Orchestrates N-seed PINN training and aggregates the per-seed
 results into ensemble-level consensus parameters with quality
 metrics.  Supports two modes:
 
@@ -136,7 +136,7 @@ ADEQUACY_RHO_R_THRESHOLD: float = 0.3
 
 # Per-seed DQV metric mapping — mirrors
 # `_derive_dqv_metrics` in the wizard's `calibration_writer.py` and
-# `JC_fit.assessment.diagnostics._DQV_METRIC_MAP`.  Inlined (rather
+# `calibration.fit.assessment.diagnostics._DQV_METRIC_MAP`.  Inlined (rather
 # than imported from the GUI layer) to keep the ensemble runner
 # free of GUI dependencies.  Keys reference the assessment summary
 # field; values are the DQV metric URI emitted on the per-seed

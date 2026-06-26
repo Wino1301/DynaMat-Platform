@@ -1,6 +1,6 @@
 """Training Configuration Page — Method selection, hyperparameters, training execution.
 
-Page 2 of the JC-PINN Calibration Wizard. Provides method-specific
+Page 2 of the Strength-Model Calibration Wizard. Provides method-specific
 hyperparameter forms (auto-generated from ontology), ensemble controls,
 and a training logger with progress monitoring.
 """

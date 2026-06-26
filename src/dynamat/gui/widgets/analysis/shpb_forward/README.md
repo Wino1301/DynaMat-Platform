@@ -1,13 +1,13 @@
 # SHPB Forward Solver (shpb_forward)
 
-Standalone ribbon activity driving the JC-PINN Level-2 SHPB forward solver.
+Standalone ribbon activity driving the PINN Level-2 SHPB forward solver.
 
 ## Role in the Platform
 
 A top-level ribbon activity (sibling of Calibration, FEA Batch Runner,
 Visualize, and Inspect) that predicts a full SHPB experiment from a saved
-JC-PINN calibration — the incident, reflected, and transmitted bar pulses —
-via the Level-2 forward solver `dynamat.models.JC_PINN.forward.solver.shpb_predict`.
+PINN calibration — the incident, reflected, and transmitted bar pulses —
+via the Level-2 forward solver `dynamat.models.calibration.pinn.forward.solver.shpb_predict`.
 It mirrors notebook `JC_PINN_Evaluation.ipynb` Section 8.2 as an interactive
 tab: pick a saved calibration run, select one of its tests, and Compute. Unlike
 the calibration wizard's Level-1 forward pages (which read a live
@@ -16,7 +16,7 @@ from an on-disk run via `CalibrationState.from_run_folder`, reusing the
 calibration wizard's browse panel for run selection. Bar/striker/specimen
 parameters are seeded from the ontology and stay editable so the user can run
 what-ifs (e.g. change striker velocity before a test). This package is the Qt
-front end; the wave mechanics live in `models.JC_PINN.forward`.
+front end; the wave mechanics live in `models.calibration.pinn.forward`.
 
 ## Ontology Terms Used
 
@@ -46,7 +46,7 @@ widget = ShpbForwardSolverWidget(ontology_manager=om)
 ## Dependencies
 
 - **Upstream** (what this package imports from):
-  - `dynamat.models.JC_PINN.forward.solver.shpb_predict` — the Level-2 forward solve
+  - `dynamat.models.calibration.pinn.forward.solver.shpb_predict` — the Level-2 forward solve
   - `dynamat.ontology.query` — bar/specimen property reads
   - `dynamat.gui.widgets.analysis.strength_model_calibration` — `CalibrationState.from_run_folder`, the browse panel, shared constants
   - `dynamat.gui.widgets.plotting` — the four output plots
@@ -61,6 +61,6 @@ widget = ShpbForwardSolverWidget(ontology_manager=om)
 
 ## See Also
 
-- `src/dynamat/models/JC_PINN/forward/` — the Level-1 / Level-2 forward solvers
-- `src/dynamat/gui/widgets/analysis/shpb_sim/README.md` — sibling FEA Batch Runner (LS-DYNA, not JC-PINN)
+- `src/dynamat/models/calibration/pinn/forward/` — the Level-1 / Level-2 forward solvers
+- `src/dynamat/gui/widgets/analysis/shpb_sim/README.md` — sibling FEA Batch Runner (LS-DYNA, not PINN)
 - `notebooks/JC-PINN/JC_PINN_Evaluation.ipynb` — Section 8.2, the notebook this tab mirrors

@@ -1,4 +1,4 @@
-"""JC_fit post-fit assessment: uncertainty + per-test fit quality.
+"""Fit post-fit assessment: uncertainty + per-test fit quality.
 
 Role
 ----
@@ -14,7 +14,7 @@ fields the writer serialises onto :class:`dyn:JCParameterCard`:
   CCC / mean bias / max abs error / lag-1 residual autocorrelation)
   + median ± IQR aggregate + DQV metric list.  Scalar primitives come
   from :mod:`dynamat.models.calibration.io._metrics` (shared with
-  JC_PINN's :class:`ModelAssessor`).
+  the PINN's :class:`ModelAssessor`).
 
 CSV emission is split from the compute path:
 :func:`assess_fit` is pure (returns a :class:`DiagnosticsResult`);

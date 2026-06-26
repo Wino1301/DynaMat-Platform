@@ -1,4 +1,4 @@
-"""ModelAssessor: per-test and aggregate quality metrics for a trained JC-PINN.
+"""ModelAssessor: per-test and aggregate quality metrics for a trained PINN model.
 
 Role
 ----
@@ -150,7 +150,7 @@ class AssessmentResult(TypedDict):
 
 
 class ModelAssessor:
-    """Compute per-test + aggregate assessment metrics for a JC-PINN.
+    """Compute per-test + aggregate assessment metrics for a PINN model.
 
     Parameters
     ----------
@@ -292,7 +292,7 @@ class ModelAssessor:
             sigma_model = self.parameter_layer(eps, edot, Ts).cpu().numpy()
 
             # Elastic cap via the shared helper (single source of
-            # truth for the σ = min(E·ε, σ_model) rule across JC-PINN).
+            # truth for the σ = min(E·ε, σ_model) rule across the PINN).
             sigma_nn = elastic_cap_array(sigma_nn, test.strain, self.E_mpa)
             sigma_model = elastic_cap_array(sigma_model, test.strain, self.E_mpa)
 

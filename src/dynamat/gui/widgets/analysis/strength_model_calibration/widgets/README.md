@@ -4,7 +4,7 @@ Reusable Qt widgets shared across calibration-wizard pages — currently the mod
 
 ## Role in the Platform
 
-Holds widgets used by more than one page in the JC-PINN Calibration Wizard.  Created in commit `c353e2e` (2026-05-21) when the per-model selection table was lifted out of Page 7 (Model Evolution) so Pages 4 / 5 / 7 / 9 / 10 / 11 could each host the same table on their left panel without duplicating population + highlighting logic.
+Holds widgets used by more than one page in the Strength-Model Calibration Wizard.  Created in commit `c353e2e` (2026-05-21) when the per-model selection table was lifted out of Page 7 (Model Evolution) so Pages 4 / 5 / 7 / 9 / 10 / 11 could each host the same table on their left panel without duplicating population + highlighting logic.
 
 Single-seed runs do not use anything in this package — consumer pages gate on `CalibrationState.is_ensemble()` and skip instantiating widgets here.
 
@@ -70,4 +70,4 @@ The widget writes the user's selection to `state.selected_model_id`, which consu
 
 - `../pages/README.md` — page-level details; the "Ensemble model selection" Notes bullet documents the full selection-state contract.
 - `../state/README.md` — `CalibrationState` field reference; covers `selected_model_id`, `ensemble_assessment`, `get_ensemble_assessment`, `is_ensemble_row_selected`, `active_seed_index`.
-- `../../../../models/JC_PINN/assessment/README.md` — `EnsembleAssessor` (the cross-seed median + IQR aggregator the ensemble row's metric cells are sourced from).
+- `../../../../models/calibration/pinn/assessment/README.md` — `EnsembleAssessor` (the cross-seed median + IQR aggregator the ensemble row's metric cells are sourced from).

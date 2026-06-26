@@ -1,6 +1,6 @@
 # Wizard Pages
 
-Eleven pages for the JC-PINN calibration workflow. Each subclasses `BaseWizardPage` (from `gui/widgets/base/base_wizard_page.py`); page-specific UI goes in `_setup_ui()`, navigation is gated by `validatePage()`. The former Page 8 (`SurfacesPage`, in-distribution trajectory predictions) was consolidated into Page 6 (Residual Overlay) on 2026-05-18 — both surfaced the same observed/NN/JC arrays. Page ID 7 is intentionally vacant to keep downstream IDs stable.
+Eleven pages for the strength-model calibration workflow. Each subclasses `BaseWizardPage` (from `gui/widgets/base/base_wizard_page.py`); page-specific UI goes in `_setup_ui()`, navigation is gated by `validatePage()`. The former Page 8 (`SurfacesPage`, in-distribution trajectory predictions) was consolidated into Page 6 (Residual Overlay) on 2026-05-18 — both surfaced the same observed/NN/JC arrays. Page ID 7 is intentionally vacant to keep downstream IDs stable.
 
 ## Role in the Platform
 
@@ -73,9 +73,9 @@ Pages are instantiated by `calibration_wizard.CalibrationWizard._create_pages` a
 - `rdflib.Graph` — Page 12 only; re-parses each written TTL file for SHACL validation.
 - `workers.data_loader_worker.DataLoaderWorker` — Page 2 only.
 - `workers.training_worker.TrainingWorker` — Page 3 only.
-- `dynamat.models.JC_PINN.forward.checkpoint.{load_constitutive_model, material_from_dataset}` — Pages 7 / 10 / 11 only.
-- `dynamat.models.JC_PINN.forward.solver.constitutive_predict` — Pages 10 / 11 only.
-- `dynamat.models.JC_PINN._elastic.elastic_cap_array` — Page 7 only.
+- `dynamat.models.calibration.pinn.forward.checkpoint.{load_constitutive_model, material_from_dataset}` — Pages 7 / 10 / 11 only.
+- `dynamat.models.calibration.pinn.forward.solver.constitutive_predict` — Pages 10 / 11 only.
+- `dynamat.models.calibration.pinn._elastic.elastic_cap_array` — Page 7 only.
 
 **Downstream consumers**:
 - `calibration_wizard.CalibrationWizard` — owns all 11 page instances.

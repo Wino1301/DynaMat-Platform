@@ -1,7 +1,7 @@
 """Unit tests for dynamat.gui.widgets.analysis.strength_model_calibration.calibration_wizard.
 
 ``CalibrationWizard`` is the QWizard composer for the 12-page
-JC-PINN calibration workflow — PAGE_LAUNCHER at 0 plus the original
+Strength-Model calibration workflow — PAGE_LAUNCHER at 0 plus the original
 eleven pages shifted +1, with the historical PAGE_SURFACES slot now
 at 8 left vacant (consolidated into PAGE_RESIDUAL_OVERLAY before the
 launcher insertion).  Tests stub each page class with a lightweight

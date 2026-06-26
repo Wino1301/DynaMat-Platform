@@ -1,6 +1,6 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.residual_overlay_page``.
 
-``ResidualOverlayPage`` is Page 6 of the JC-PINN calibration wizard.
+``ResidualOverlayPage`` is Page 6 of the Strength-Model calibration wizard.
 Where Page 5 surfaces the cohort fit quality at a glance, this page
 lets the user drill into a single test at a time: a row click in the
 per-test metrics table switches the right-pane plot to that test's

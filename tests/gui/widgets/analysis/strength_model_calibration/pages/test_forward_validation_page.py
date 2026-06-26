@@ -1,13 +1,13 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.forward_validation_page``.
 
-``ForwardValidationPage`` is Page 11 of the JC-PINN calibration
+``ForwardValidationPage`` is Page 11 of the Strength-Model calibration
 wizard.  Per-test forward-solver predictions: select a row in the
 metrics table, click Compute, the page runs ``constitutive_predict``
 along the test's measured strain-rate profile and renders observed
 vs forward on two tabs (σ-ε, T*-ε).
 
 The heavy compute path (torch + scipy ODE per test) is exercised by
-the JC_PINN.forward.solver unit tests; this file focuses on the
+the calibration.pinn.forward.solver unit tests; this file focuses on the
 table + row-selection + cache + dispatch surface.
 
 Validates that:

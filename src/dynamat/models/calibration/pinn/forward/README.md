@@ -1,14 +1,14 @@
-# JC-PINN Forward
+# PINN Forward
 
-Forward prediction for a trained JC-PINN — checkpoint loading, ODE-based constitutive + SHPB simulations.
+Forward prediction for a trained PINN model — checkpoint loading, ODE-based constitutive + SHPB simulations.
 
 ## Role in the Platform
 
-`models.JC_PINN.forward` turns a trained JC-PINN into a predictor over arbitrary `(ε, ε̇, T*)` conditions.  Three modules with a clean separation of concerns:
+`models.calibration.pinn.forward` turns a trained PINN model into a predictor over arbitrary `(ε, ε̇, T*)` conditions.  Three modules with a clean separation of concerns:
 
 1. **`inputs.py`** — five SI-unit dataclasses that describe the experimental setup: `MaterialProperties` (specimen thermal + physical properties, optional `elastic_modulus` in MPa), `BarConfig` (SHPB bar wave speed / elastic modulus in Pa / area / density), `SpecimenGeometry` (height + cross-section), `StrikerPulse` (trapezoidal-with-cosine-rise/fall incident pulse for planning mode), `MeasuredPulse` (interpolated experimental incident strain for post-test mode).  Pure-dataclass module — no torch, no scipy, no RDF coupling.  Importable on a torch-free Python install for inspection.
 
-2. **`checkpoint.py`** — `load_constitutive_model()` reconstructs both the `SeparableNetwork` and the `JCParameterLayer` from a `.pt` checkpoint produced by `JCPINNTrainer._save_checkpoint`.  Architecture fields are resolved with a three-source precedence (checkpoint → caller-supplied config → notebook-canonical defaults `(16, 16)` / `(16, 16)` / `"silu"` / `"softplus"`) via the `_resolve_field` helper.  The dummy normalization + dummy bounds passed to the constructors are immediately overwritten by `load_state_dict`.  `material_from_dataset()` adapts a `CalibrationDataset` into a `MaterialProperties` for the solver — reads `density`, `specific_heat`, `melting_point`, `T_room` directly, defaults `elastic_modulus` to `None` if the dataset doesn't carry one.  Torch imported lazily so this module stays usable without a PyTorch install.
+2. **`checkpoint.py`** — `load_constitutive_model()` reconstructs both the `SeparableNetwork` and the `ParameterLayer` from a `.pt` checkpoint produced by `PINNTrainer._save_checkpoint`.  Architecture fields are resolved with a three-source precedence (checkpoint → caller-supplied config → notebook-canonical defaults `(16, 16)` / `(16, 16)` / `"silu"` / `"softplus"`) via the `_resolve_field` helper.  The dummy normalization + dummy bounds passed to the constructors are immediately overwritten by `load_state_dict`.  `material_from_dataset()` adapts a `CalibrationDataset` into a `MaterialProperties` for the solver — reads `density`, `specific_heat`, `melting_point`, `T_room` directly, defaults `elastic_modulus` to `None` if the dataset doesn't carry one.  Torch imported lazily so this module stays usable without a PyTorch install.
 
 3. **`solver.py`** — two ODE-based predictors:
    - **Level 1: `constitutive_predict()`** — integrates `dε/dt = edot(t)` and `dT*/dt = β·σ̂·|edot| / (ρ·C_p·ΔT_melt)` with σ̂ from the network at a prescribed strain-rate profile (constant scalar or `t → edot(t)` callable).  Use cases: planning sweeps over rate / temperature, MAT_224 export tables, surface visualisation.  No wave mechanics.
@@ -48,7 +48,7 @@ Functions (lazy — torch + scipy required):
 
 | Symbol | Purpose |
 |---|---|
-| `load_constitutive_model(path, config=None, device="cpu")` | Reconstructs `(SeparableNetwork, JCParameterLayer)` from `.pt` |
+| `load_constitutive_model(path, config=None, device="cpu")` | Reconstructs `(SeparableNetwork, ParameterLayer)` from `.pt` |
 | `material_from_dataset(dataset)` | Adapts `CalibrationDataset` → `MaterialProperties` |
 | `constitutive_predict(network, edot_profile, material, t_span, ...)` | Level 1 ODE predict (no wave mechanics) |
 | `shpb_predict(network, bar, specimen, material, striker_pulse=..., measured_pulse=..., ...)` | Level 2 equilibrium-based SHPB ODE |
@@ -57,7 +57,7 @@ Functions (lazy — torch + scipy required):
 
 ```python
 from pathlib import Path
-from dynamat.models.JC_PINN.forward import (
+from dynamat.models.calibration.pinn.forward import (
     load_constitutive_model, material_from_dataset,
     constitutive_predict, shpb_predict,
     BarConfig, SpecimenGeometry, StrikerPulse, MeasuredPulse,
@@ -65,7 +65,7 @@ from dynamat.models.JC_PINN.forward import (
 
 # 1. Load a trained model from a checkpoint
 ckpt_path = Path("runs/A356_seed42/checkpoint_final.pt")
-network, jc_layer = load_constitutive_model(ckpt_path, device="cpu")
+network, parameter_layer = load_constitutive_model(ckpt_path, device="cpu")
 
 # 2. Build a MaterialProperties from the calibration dataset
 material = material_from_dataset(dataset)
@@ -101,15 +101,15 @@ For multi-seed forward predictions see `ensemble.predictor.EnsemblePredictor`.
 - `torch` (lazy inside `checkpoint.py` + `solver.py`) — network reconstruction + forward queries.
 - `scipy.integrate.solve_ivp`, `scipy.interpolate.interp1d` — ODE integration + measured-pulse interpolation.
 - `numpy` — array operations + grid construction.
-- `dynamat.models.JC_PINN.core.network.SeparableNetwork`,
-  `dynamat.models.JC_PINN.core.jc_layer.JCParameterLayer` — reconstructed by `load_constitutive_model`.
-- `dynamat.models.JC_PINN.core.config.TrainingConfig` — type-only via `TYPE_CHECKING` (optional architecture-default source for `load_constitutive_model`).
+- `dynamat.models.calibration.pinn.core.network.SeparableNetwork`,
+  `dynamat.models.calibration.pinn.core.parameter_layer.ParameterLayer` — reconstructed by `load_constitutive_model`.
+- `dynamat.models.calibration.pinn.core.config.TrainingConfig` — type-only via `TYPE_CHECKING` (optional architecture-default source for `load_constitutive_model`).
 - `dynamat.ontology.qudt.QUDTConverter` / `.QUDTManager` — MPa↔Pa conversion source (lazy-imported by `_resolve_mpa_to_pa` when no converter threaded in).
 - `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — type-only via `TYPE_CHECKING` (`material_from_dataset` reads from it).
 
 **Downstream** (imported by):
-- `dynamat.models.JC_PINN.__init__` — re-exports every public symbol lazily.
-- `dynamat.models.JC_PINN.ensemble.predictor` — primary in-tree consumer; loads N checkpoints + runs `constitutive_predict` per rate per seed for the Mode 2 ensemble pipeline.
+- `dynamat.models.calibration.pinn.__init__` — re-exports every public symbol lazily.
+- `dynamat.models.calibration.pinn.ensemble.predictor` — primary in-tree consumer; loads N checkpoints + runs `constitutive_predict` per rate per seed for the Mode 2 ensemble pipeline.
 - Notebooks under `notebooks/JC-PINN/` — `JC_PINN_Evaluation.ipynb` is the primary direct consumer (multi-stage checkpoint diff, MAT_224 export, planning vs measured-pulse comparison).
 
 ## Notes / Gotchas
@@ -125,8 +125,8 @@ For multi-seed forward predictions see `ensemble.predictor.EnsemblePredictor`.
 
 ## See Also
 
-- `src/dynamat/models/JC_PINN/core/` — supplies the trained network + JC layer reconstructed here.
-- `src/dynamat/models/JC_PINN/ensemble/predictor.py` — primary consumer; orchestrates multi-checkpoint forward prediction.
+- `src/dynamat/models/calibration/pinn/core/` — supplies the trained network + JC layer reconstructed here.
+- `src/dynamat/models/calibration/pinn/ensemble/predictor.py` — primary consumer; orchestrates multi-checkpoint forward prediction.
 - `src/dynamat/ontology/qudt/` — `QUDTConverter` source; threaded into the solver via the `converter` kwarg or lazy-initialised when omitted.
 - `notebooks/JC-PINN/JC_PINN_Evaluation.ipynb` — interactive walk-through of all four public functions (checkpoint diff, MAT_224 export, planning vs measured-pulse SHPB).
 - `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the doc pass this README closes the forward leg of.

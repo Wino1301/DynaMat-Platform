@@ -3,8 +3,8 @@
 The ``constitutive`` package holds the Johnson-Cook flow-stress
 equation once, with two backends (numpy + torch) that both consume a
 name-keyed ``theta`` mapping, plus a key → :class:`ConstitutiveModel`
-registry.  The two delegating consumers (``JC_fit.core.jc_model`` and
-``JC_PINN.core.parameter_layer``) are covered by their own test modules; here
+registry.  The two delegating consumers (``calibration.fit.core.jc_model`` and
+``calibration.pinn.core.parameter_layer``) are covered by their own test modules; here
 we pin the contract of the shared layer itself.
 
 Validates that:

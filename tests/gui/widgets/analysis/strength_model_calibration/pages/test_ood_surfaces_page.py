@@ -1,6 +1,6 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.ood_surfaces_page``.
 
-``OODSurfacesPage`` is Page 9 of the JC-PINN calibration wizard.
+``OODSurfacesPage`` is Page 9 of the Strength-Model calibration wizard.
 Renders out-of-distribution constitutive surfaces from the four CSVs
 the surface generator writes (sigma_vs_eps, sigma_vs_edot,
 residual_surface, sensitivity).  Four tabs cover the mirrored

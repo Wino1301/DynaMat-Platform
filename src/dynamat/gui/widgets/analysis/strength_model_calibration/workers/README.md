@@ -6,20 +6,20 @@ Two `QThread` subclasses that keep the GUI responsive during long-running data l
 
 - **`data_loader_worker.py`** — `DataLoaderWorker` wraps `CalibrationExperimentLoader.load`. Used by Page 2 ("Dataset Exploration"). The loader does SPARQL discovery + CSV parsing + adiabatic-temperature-rise computation + science-window resolution — none of which should run on the Qt main thread, especially when the dataset spans 10+ tests across multiple CSV files.
 
-- **`training_worker.py`** — `TrainingWorker` wraps `JCPINNTrainer` (single-seed) or `EnsembleRunner` (multi-seed). Used by Page 3 ("Training Configuration"). Training can take minutes; the worker exposes `stop_requested` (a `threading.Event`) for cooperative cancellation between epochs and `active_csv_path` so the page can poll `epoch_metrics.csv` for live progress display.
+- **`training_worker.py`** — `TrainingWorker` wraps `PINNTrainer` (single-seed) or `EnsembleRunner` (multi-seed). Used by Page 3 ("Training Configuration"). Training can take minutes; the worker exposes `stop_requested` (a `threading.Event`) for cooperative cancellation between epochs and `active_csv_path` so the page can poll `epoch_metrics.csv` for live progress display.
 
 Both workers handle their own exception envelope — uncaught errors are caught + formatted as tracebacks + re-emitted as `finished_error` signals so the page can show a dialog without the application crashing.
 
 ## Ontology Terms Used
 
-None directly. Both workers hand off to lower-level pipelines (`CalibrationExperimentLoader`, `JCPINNTrainer`, `EnsembleRunner`) which carry the ontology coupling internally.
+None directly. Both workers hand off to lower-level pipelines (`CalibrationExperimentLoader`, `PINNTrainer`, `EnsembleRunner`) which carry the ontology coupling internally.
 
 ## Public API
 
 | Symbol | Kind | Purpose |
 |---|---|---|
 | `DataLoaderWorker(om, material_uri, ...) ` | class | Wraps `CalibrationExperimentLoader.load` |
-| `TrainingWorker(dataset, training_config, output_dir, ensemble_enabled, ensemble_size, ontology_manager, parent)` | class | Wraps `JCPINNTrainer` or `EnsembleRunner` |
+| `TrainingWorker(dataset, training_config, output_dir, ensemble_enabled, ensemble_size, ontology_manager, parent)` | class | Wraps `PINNTrainer` or `EnsembleRunner` |
 
 ### Signals
 
@@ -77,7 +77,7 @@ self._worker.start()
 **Upstream**:
 - `PyQt6.QtCore.QThread` / `pyqtSignal` — Qt thread + signal types.
 - `dynamat.ontology.query.CalibrationExperimentLoader` — loader the data worker wraps.
-- `dynamat.models.JC_PINN` (lazy facade) — `JCPINNTrainer`, `ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`, `EnsembleConfig`, `EnsembleRunner`.
+- `dynamat.models.calibration.pinn` (lazy facade) — `PINNTrainer`, `ModelAssessor`, `HessianUncertainty`, `SurfaceGenerator`, `EnsembleConfig`, `EnsembleRunner`.
 
 **Downstream consumers**:
 - `pages.dataset_exploration_page.DatasetExplorationPage` — owns `DataLoaderWorker`.
@@ -87,12 +87,12 @@ self._worker.start()
 
 - **Cooperative cancellation, not pre-emption.** `TrainingWorker.stop_requested` is a `threading.Event`; the trainer / runner check it between epochs. The GUI can request a stop but can't force one mid-epoch — fine for typical 100-epoch runs but worth knowing if a future training mode introduces 10+ second epochs.
 - **Elastic modulus passes through in MPa.** The ontology stores `dyn:hasElasticModulus` as a QV BNode with `unit:MegaPA` (see `material_individuals.ttl`) and `CalibrationExperimentLoader._get_material_properties` extracts the numeric value as-is into `dataset.elastic_modulus`. The worker hands it to `ModelAssessor` / `SurfaceGenerator` without conversion. A previous incarnation of this worker assumed GPa and called a `_gpa_to_mpa(self.dataset.elastic_modulus_gpa)` helper — both the attribute name and the conversion were wrong; the helper has been removed.
-- **All `dynamat.models.JC_PINN` imports go through the lazy facade.** `from dynamat.models.JC_PINN import ModelAssessor, ...` instead of the long path `dynamat.models.JC_PINN.assessment.model_assessor.ModelAssessor`; lets the JC-PINN package author rewire internals without breaking the GUI worker (Tier-C 4).
-- **`TrainingWorker` dispatches PINN vs SimplifiedFit by config type.** When `training_config` is a `JCFitConfig`, `run()` short-circuits to `_run_simplified_fit` — a CPU / torch-free `fit_jc_parameters` → `compute_uncertainty` → `assess_fit` chain that returns the same result-dict contract the PINN paths emit (`training_result` = `FitResult`; `uncertainty` / `assessment` as JC_fit-shaped dicts the writer reads via `.get(...)`). It runs synchronously in seconds, so there is no epoch CSV, `stop_event`, or `active_csv_path` (Page 3's poll no-ops when the latter is `None`), and no ensemble / warm-start branch. The PINN paths (`_run_single` / `_run_continued` / `_run_ensemble`) construct `JCPINNTrainer` / `EnsembleRunner` as before.
+- **All `dynamat.models.calibration.pinn` imports go through the lazy facade.** `from dynamat.models.calibration.pinn import ModelAssessor, ...` instead of the long path `dynamat.models.calibration.pinn.assessment.model_assessor.ModelAssessor`; lets the PINN package author rewire internals without breaking the GUI worker (Tier-C 4).
+- **`TrainingWorker` dispatches PINN vs SimplifiedFit by config type.** When `training_config` is a `JCFitConfig`, `run()` short-circuits to `_run_simplified_fit` — a CPU / torch-free `fit_jc_parameters` → `compute_uncertainty` → `assess_fit` chain that returns the same result-dict contract the PINN paths emit (`training_result` = `FitResult`; `uncertainty` / `assessment` as Fit-shaped dicts the writer reads via `.get(...)`). It runs synchronously in seconds, so there is no epoch CSV, `stop_event`, or `active_csv_path` (Page 3's poll no-ops when the latter is `None`), and no ensemble / warm-start branch. The PINN paths (`_run_single` / `_run_continued` / `_run_ensemble`) construct `PINNTrainer` / `EnsembleRunner` as before.
 - **Active-CSV tracking.** `active_csv_path` is set immediately after the trainer (single-seed) or runner (per-seed via `on_seed_start` callback) constructs its logger. Page 3's `_poll_training_progress` reads this attribute on a 500-ms timer.
 
 ## See Also
 
-- `src/dynamat/models/JC_PINN/core/training.py` — `JCPINNTrainer` (single-seed).
-- `src/dynamat/models/JC_PINN/ensemble/runner.py` — `EnsembleRunner` (multi-seed).
+- `src/dynamat/models/calibration/pinn/core/training.py` — `PINNTrainer` (single-seed).
+- `src/dynamat/models/calibration/pinn/ensemble/runner.py` — `EnsembleRunner` (multi-seed).
 - `src/dynamat/ontology/query/calibration_experiment_loader.py` — the loader the data worker wraps.

@@ -1,4 +1,4 @@
-"""Shared state for the JC-PINN Calibration Wizard.
+"""Shared state for the Strength-Model Calibration Wizard.
 
 Role
 ----

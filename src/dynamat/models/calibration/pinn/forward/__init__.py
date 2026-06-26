@@ -1,8 +1,8 @@
-"""JC-PINN forward solver: dataclasses + checkpoint loading + ODE prediction.
+"""PINN forward solver: dataclasses + checkpoint loading + ODE prediction.
 
 Role
 ----
-Three modules that together let a trained JC-PINN
+Three modules that together let a trained PINN
 :class:`SeparableNetwork` + :class:`ParameterLayer` predict
 material response at arbitrary ``(ε, ε̇, T*)`` conditions:
 

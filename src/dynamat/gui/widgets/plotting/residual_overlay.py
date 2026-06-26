@@ -1,4 +1,4 @@
-"""Reusable residual-overlay rendering for JC-PINN evaluation pages.
+"""Reusable residual-overlay rendering for PINN evaluation pages.
 
 Role
 ----
@@ -129,7 +129,7 @@ def plot_residual_overlay_arrays(
         callers stacking multiple renders into a tabbed view often
         prefer to set the title once at construction time.
     xlabel, ylabel : str
-        Axis labels.  Defaults match the JC-PINN convention.
+        Axis labels.  Defaults match the PINN convention.
     window_color : str
         Colour of the two loading-window markers.
 

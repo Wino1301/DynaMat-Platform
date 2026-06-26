@@ -2,7 +2,7 @@
 
 Role
 ----
-Page 10 of the JC-PINN Calibration Wizard.  Mirrors the trajectory
+Page 10 of the Strength-Model Calibration Wizard.  Mirrors the trajectory
 half of notebook cells ``28`` / ``29`` (Section 8 first half): runs
 the constitutive ODE solver at a fixed set of synthetic strain rates
 spanning the dataset's rate envelope and plots the three resulting
@@ -336,7 +336,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         except ImportError as e:
             self.show_warning(
                 "Dependencies Missing",
-                f"Could not import PyTorch / JC-PINN modules: {e}",
+                f"Could not import PyTorch / PINN modules: {e}",
             )
             return
 

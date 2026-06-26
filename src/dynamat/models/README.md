@@ -18,7 +18,7 @@ Sibling packages that share a single calibration RDF schema and the matching `Tr
 
 ## Ontology Terms Used
 
-None directly at the package root — every URI is consumed inside the subpackages.  See `calibration_io/README.md` for the full inventory of writes (`dyn:JCCalibrationActivity`, `dyn:JCParameterCard`, `dyn:PINNHyperparameterConfig`, `dyn:CalibrationConfig`, the three ensemble DQV metric URIs, the QV BNode shape used everywhere).
+None directly at the package root — every URI is consumed inside the subpackages.  See `calibration/io/README.md` for the full inventory of writes (`dyn:JCCalibrationActivity`, `dyn:JCParameterCard`, `dyn:PINNHyperparameterConfig`, `dyn:CalibrationConfig`, the three ensemble DQV metric URIs, the QV BNode shape used everywhere).
 
 ## Public API
 
@@ -40,7 +40,7 @@ from dynamat.models.calibration.io import (
 )
 
 # PINN training (requires torch on first attribute access)
-from dynamat.models.calibration.pinn import TrainingConfig, JCPINNTrainer, EnsembleRunner
+from dynamat.models.calibration.pinn import TrainingConfig, PINNTrainer, EnsembleRunner
 
 # Simplified fit baseline (requires scipy)
 from dynamat.models.calibration.fit import fit_jc_parameters, write_outputs
@@ -52,12 +52,12 @@ from dynamat.models.calibration.fit import fit_jc_parameters, write_outputs
 - `dynamat.ontology` — every writer requires an `OntologyManager` at construction (Decision 8); `calibration_defaults` URIs match what the ontology declares.
 
 **Downstream consumers**:
-- `dynamat.gui.widgets.analysis.strength_model_calibration` — GUI wizard driving the JC-PINN trainer in a background thread.
+- `dynamat.gui.widgets.analysis.strength_model_calibration` — GUI wizard driving the PINN trainer in a background thread.
 - Notebooks under `notebooks/JC-PINN/` — interactive calibration + ensemble + evaluation walk-throughs.
 
 ## Notes
 
-- **Shared schema, peer consumers.**  Closed Decision 6 (2026-05-13): `JC_PINN.io` was deleted; the three writer modules now live in `calibration_io/`.  `JC_PINN/__init__` re-exports the four eager symbols (`CalibrationTTLWriter`, `EnsembleTTLWriter`, `TrainingCardWriter`, `JC_PARAM_MAP`) so existing import sites don't break, but new code should import from `dynamat.models.calibration_io` directly.
+- **Shared schema, peer consumers.**  Closed Decision 6 (2026-05-13): `calibration.pinn.io` was deleted; the three writer modules now live in `calibration/io/`.  `calibration/pinn/__init__` re-exports the four eager symbols (`CalibrationTTLWriter`, `EnsembleTTLWriter`, `TrainingCardWriter`, `JC_PARAM_MAP`) so existing import sites don't break, but new code should import from `dynamat.models.calibration.io` directly.
 - **Ontology-driven hyperparameter map.**  Closed Tier-C I (2026-05-13): `_PINN_HYPERPARAMETER_MAP` was deleted from the writer.  Each `dyn:PINNHyperparameterConfig` property now carries `gui:hasFieldName "<TrainingConfig field>"`; the writer SPARQL-queries them at write time + uses each property's `rdfs:range` as the literal datatype.  Adding a hyperparameter requires the `TrainingConfig` field + the ontology property — no writer edit unless non-default value coercion is needed.
 - **DQV defaults are notebook-shaped.**  The current defaults match what the calibration notebook reaches for first; they're not enforced gates.  Both notebooks override them with material-specific criteria (e.g. `FBC_Plateau >= 0.70` for SS316).  Treat the defaults as a starting point, not a contract.
 

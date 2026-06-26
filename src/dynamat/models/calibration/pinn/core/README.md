@@ -1,46 +1,46 @@
-# JC-PINN Core
+# PINN Core
 
 Numerical + orchestration core of the Johnson-Cook PINN calibration pipeline — separable network, differentiable JC layer, loss primitives, EMA balancer, CSV logger, curriculum schedules, and the 3-phase trainer.
 
 ## Role in the Platform
 
-`models.JC_PINN.core` is where every formula and every gradient-flow decision behind the JC-PINN calibration lives.  The package owns eight modules whose interaction defines a single training run:
+`models.calibration.pinn.core` is where every formula and every gradient-flow decision behind the PINN calibration lives.  The package owns eight modules whose interaction defines a single training run:
 
 1. **`config.py`** — `TrainingConfig` is the dataclass single-source-of-truth for every hyperparameter the trainer reads.  Every field is also shadowed by an ontology property under `dyn:PINNHyperparameterConfig`; each property carries `gui:hasFieldName "<TrainingConfig field>"` and the writer's `CalibrationTTLWriter._load_hyperparameter_schema` resolves the mapping at write time, so a `TrainingConfig` round-trips losslessly into the calibration activity TTL.
 2. **`network.py`** — `SeparableNetwork` is the data-driven half of the PINN.  Architecture: `σ̂ = output_act(f_ε(ε) · f_rate(ε̇) · f_temp(T*) + δ(ε, ε̇, T*))`.  Three 1D branches each see their variable's full range across all tests, so the separable backbone generalises well to unseen `(ε, ε̇, T*)` combinations when training data is on-trajectory only.  Optional coupling head captures non-separable deviations.
-3. **`jc_layer.py`** — `JCParameterLayer` wraps the standard JC flow-stress equation `σ_JC = (A + B·ε^n) · (1 + C·ln(ε̇/ε̇₀)) · (1 − T*^m)` in a torch module.  The 5 raw parameters δ ∈ ℝ⁵ are sigmoid-mapped onto the bounded θ corridor `θ = θ_min + (θ_max − θ_min) · σ(δ)`, so the optimizer sees an unconstrained problem while the physical parameters stay inside their loader-resolved bounds.  `ε̇₀` comes from `CalibrationDataset.edot_ref` (bounds-card-declared via `dyn:hasReferenceStrainRate`, default 1.0 /s); rates below `ε̇₀` are NOT clamped up — `|ε̇|` is floored at `_EDOT_FLOOR = 1e-3` for the log and the rate factor is floored at `_RATE_FACTOR_FLOOR = 0.05`, so sub-reference rates keep their lever arm on C under dynamic-convention cards (e.g. SS316 at 2000 /s).  Three init modes: **midpoint** (default — `δ=0` → `σ=0.5`); **random within bounds** (`random_init=True` → `sigmoid(δ) ~ U(0, 1)` clamped, deterministic per seed via the current torch RNG state — enables genuine per-seed init variability in ensemble runs); **warm-start** (`init_params={"A": ..., ...}` → invert the sigmoid mapping to recover δ from each physical θ value; partial dicts allowed, missing keys default to midpoint).  The trainer chooses between random and warm-start via `TrainingConfig.random_jc_init` vs the `init_params` kwarg on `JCPINNTrainer.__init__` (mutually exclusive).
+3. **`parameter_layer.py`** — `ParameterLayer` wraps the standard JC flow-stress equation `σ_JC = (A + B·ε^n) · (1 + C·ln(ε̇/ε̇₀)) · (1 − T*^m)` in a torch module.  The 5 raw parameters δ ∈ ℝ⁵ are sigmoid-mapped onto the bounded θ corridor `θ = θ_min + (θ_max − θ_min) · σ(δ)`, so the optimizer sees an unconstrained problem while the physical parameters stay inside their loader-resolved bounds.  `ε̇₀` comes from `CalibrationDataset.edot_ref` (bounds-card-declared via `dyn:hasReferenceStrainRate`, default 1.0 /s); rates below `ε̇₀` are NOT clamped up — `|ε̇|` is floored at `_EDOT_FLOOR = 1e-3` for the log and the rate factor is floored at `_RATE_FACTOR_FLOOR = 0.05`, so sub-reference rates keep their lever arm on C under dynamic-convention cards (e.g. SS316 at 2000 /s).  Three init modes: **midpoint** (default — `δ=0` → `σ=0.5`); **random within bounds** (`random_init=True` → `sigmoid(δ) ~ U(0, 1)` clamped, deterministic per seed via the current torch RNG state — enables genuine per-seed init variability in ensemble runs); **warm-start** (`init_params={"A": ..., ...}` → invert the sigmoid mapping to recover δ from each physical θ value; partial dicts allowed, missing keys default to midpoint).  The trainer chooses between random and warm-start via `TrainingConfig.random_jc_init` vs the `init_params` kwarg on `PINNTrainer.__init__` (mutually exclusive).
 4. **`losses.py`** — four pure-function loss primitives.  Each has a different gradient-flow signature that the trainer relies on to keep the NN weights φ and the JC parameters δ learning from the right signals at the right phase:
 
    | Loss | Gradient flows to | Active in |
    |---|---|---|
    | `compute_data_loss` | NN weights φ only | Phase 1+ |
    | `compute_physics_loss` | NN φ **and** JC params δ | Phase 2+ (lambda ramps) |
-   | `compute_jc_direct_loss` | JC params δ only | Phase 2+ (lambda ramps) |
+   | `compute_model_direct_loss` | JC params δ only | Phase 2+ (lambda ramps) |
    | `compute_bound_penalty` | JC params δ only | Phase 2+ (constant lambda) |
 
    The off-trajectory variant of the physics loss is applied by the trainer with the JC tensor detached, giving NN-only gradient flow.  Loss primitives themselves are gradient-flow-agnostic; the trainer chooses what to detach.
 
 5. **`ema_normalizer.py`** — `EMANormalizer` divides each loss by its running EMA so the five objectives (data, phys, jc_direct, phys_off, bound) carry roughly the same magnitude regardless of their raw scale.  Without it, naturally-larger losses dominate the gradient signal even when the lambda schedule weights them down.  EMAs update under `torch.no_grad` so the running average is not part of the gradient graph.
 6. **`logger.py`** — `TrainingLogger` opens four CSVs on construction (`logs/epoch_metrics.csv`, `logs/gradient_norms.csv`, `logs/per_layer_gradient_norms.csv`, `logs/network_health.csv`), creates the standard subdirectory layout (`logs/`, `assessment/residuals/`, `surfaces/`), and holds the files open until `close()` is called.  The aggregate `gradient_norms.csv` keeps wide format (one row per log-epoch); per-layer norms go to a separate long-format file (`(epoch, sub_network, layer, grad_norm)`) that scales to any `branch_dims` / `coupling_dims` shape without column-schema drift — mirrors the per-layer rows already produced for `network_health.csv`.  Pure-stdlib (`csv` + `pathlib`) — no torch dependency.
-7. **`training.py`** — `JCPINNTrainer` wires everything together.  Two parallel optimizers (Adam on the network, SGD-default-or-Adam on the JC δ parameters) keep momentum buffers from coupling across the order-of-magnitude difference between NN and JC gradient magnitudes.  The 3-phase curriculum (`Phase 1` data warm-up → `Phase 2` physics ramp → `Phase 3` full-weight + cosine LR annealing) is driven by the schedule functions in `_schedules.py`.  Cooperative cancellation via a `threading.Event` lets the GUI worker stop a training run cleanly between epochs.  `train()` returns a `TrainingResult` dataclass that downstream consumers (`assessment`, `forward`, `io`) read.
-8. **`_schedules.py`, `_grad_utils.py`** — pure-function helpers extracted from `training.py` (Tier-C F2 of the doc pass).  `_schedules` owns the per-epoch curriculum logic (`get_phase`, `get_lambdas`, `get_lr`, `get_jc_lr`); `_grad_utils` owns the parameter-iterator gradient-norm helpers (`grad_norm`, `grad_max`, `per_layer_grad_norms`).  Living in their own modules makes the curriculum formula the first thing a reader looks at instead of grep'ing through the ~800-line trainer.
+7. **`training.py`** — `PINNTrainer` wires everything together.  Two parallel optimizers (Adam on the network, SGD-default-or-Adam on the JC δ parameters) keep momentum buffers from coupling across the order-of-magnitude difference between NN and JC gradient magnitudes.  The 3-phase curriculum (`Phase 1` data warm-up → `Phase 2` physics ramp → `Phase 3` full-weight + cosine LR annealing) is driven by the schedule functions in `_schedules.py`.  Cooperative cancellation via a `threading.Event` lets the GUI worker stop a training run cleanly between epochs.  `train()` returns a `TrainingResult` dataclass that downstream consumers (`assessment`, `forward`, `io`) read.
+8. **`_schedules.py`, `_grad_utils.py`** — pure-function helpers extracted from `training.py` (Tier-C F2 of the doc pass).  `_schedules` owns the per-epoch curriculum logic (`get_phase`, `get_lambdas`, `get_lr`, `get_model_lr`); `_grad_utils` owns the parameter-iterator gradient-norm helpers (`grad_norm`, `grad_max`, `per_layer_grad_norms`).  Living in their own modules makes the curriculum formula the first thing a reader looks at instead of grep'ing through the ~800-line trainer.
 
-The `__init__.py` is a lazy-import facade matching the root JC-PINN pattern: `TrainingConfig`, `TrainingLogger`, and the four `_schedules` functions are eagerly available (no torch needed); everything else materialises on first attribute access so callers that only need config / logger / writer plumbing can import this package without a PyTorch installation.
+The `__init__.py` is a lazy-import facade matching the root PINN pattern: `TrainingConfig`, `TrainingLogger`, and the four `_schedules` functions are eagerly available (no torch needed); everything else materialises on first attribute access so callers that only need config / logger / writer plumbing can import this package without a PyTorch installation.
 
 ## Ontology Terms Used
 
-**None directly read or written by this package.**  All ontology coupling lives in the sibling package [`models.calibration_io`](../../calibration_io/README.md), shared with `models.JC_fit`.
+**None directly read or written by this package.**  All ontology coupling lives in the sibling package [`models.calibration.io`](../../io/README.md), shared with `models.calibration.fit`.
 
 Downstream serialization writes:
 
-- `dyn:PINNHyperparameterConfig` — every field of `TrainingConfig` is mapped to a property on a `dyn:PINNHyperparameterConfig` BNode by `calibration_io.ttl_writer`; the mapping is the ontology's `gui:hasFieldName` annotations, picked up at write time.
+- `dyn:PINNHyperparameterConfig` — every field of `TrainingConfig` is mapped to a property on a `dyn:PINNHyperparameterConfig` BNode by `calibration.io.ttl_writer`; the mapping is the ontology's `gui:hasFieldName` annotations, picked up at write time.
 - `dyn:JCParameter` family — final bounded θ values are emitted as `qudt:QuantityValue` BNodes (`dyn:hasParamA`, `dyn:hasParamB`, `dyn:hasParamN`, `dyn:hasParamC`, `dyn:hasParamM`).
 - `dyn:AnalysisFile` — the four CSV log files produced by `TrainingLogger` (`epoch_metrics.csv`, `gradient_norms.csv`, `per_layer_gradient_norms.csv`, `network_health.csv`) plus checkpoints from `training._save_checkpoint` are referenced via `dyn:hasFilePath` triples on `dyn:AnalysisFile` individuals.
 - `qudt:QuantityValue` — pattern used by every measurement output (parameter values, parameter uncertainties from `assessment.uncertainty`).
 
 Upstream the loader resolves the JC bounds:
 
-- `dyn:JCBoundsIndividual` (Level 1 family-defaults or Level 2 per-material override) — consumed by `JCParameterLayer` as the `(min, max)` corridor; the URI itself is opaque to this package.
+- `dyn:JCBoundsIndividual` (Level 1 family-defaults or Level 2 per-material override) — consumed by `ParameterLayer` as the `(min, max)` corridor; the URI itself is opaque to this package.
 
 ## Public API
 
@@ -48,25 +48,25 @@ Eagerly available (no torch import):
 
 | Symbol | Kind | Purpose |
 |---|---|---|
-| `TrainingConfig` | dataclass | Single source of truth for every JC-PINN hyperparameter |
+| `TrainingConfig` | dataclass | Single source of truth for every PINN hyperparameter |
 | `TrainingLogger` | class | Opens + manages the four training CSV files (epoch / aggregate-grad / per-layer-grad / network-health) |
 | `get_phase(epoch, config)` | function | Current curriculum phase (1, 2, or 3) for an epoch |
 | `get_lambdas(epoch, phase, config)` | function | Per-epoch loss weights for the 5 objectives |
 | `get_lr(epoch, phase, config)` | function | NN learning rate (cosine anneal in Phase 3) |
-| `get_jc_lr(epoch, phase, config)` | function | JC-parameter learning rate (independent schedule) |
+| `get_model_lr(epoch, phase, config)` | function | JC-parameter learning rate (independent schedule) |
 
 Lazy-loaded on first attribute access (requires `torch`):
 
 | Symbol | Kind | Purpose |
 |---|---|---|
 | `SeparableNetwork` | class | `(ε, ε̇, T*) → σ̂` separable backbone + optional coupling head |
-| `JCParameterLayer` | class | Differentiable JC flow stress with sigmoid-bounded δ |
+| `ParameterLayer` | class | Differentiable JC flow stress with sigmoid-bounded δ |
 | `EMANormalizer` | class | Loss-magnitude balancer across the 5 objectives |
-| `JCPINNTrainer` | class | 3-phase curriculum orchestrator |
-| `TrainingResult` | dataclass | Return value of `JCPINNTrainer.train()` |
+| `PINNTrainer` | class | 3-phase curriculum orchestrator |
+| `TrainingResult` | dataclass | Return value of `PINNTrainer.train()` |
 | `compute_data_loss` | function | Weighted MSE (NN φ only) |
 | `compute_physics_loss` | function | NN ↔ JC consistency (NN φ + JC δ) |
-| `compute_jc_direct_loss` | function | JC fit to data (JC δ only) |
+| `compute_model_direct_loss` | function | JC fit to data (JC δ only) |
 | `compute_bound_penalty` | function | Soft-wall corridor on a sigmoid-bounded parameter tensor (takes `delta` directly) |
 | `grad_norm` / `grad_max` / `per_layer_grad_norms` | functions | Parameter-iterator gradient diagnostics |
 
@@ -76,7 +76,7 @@ Lazy-loaded on first attribute access (requires `torch`):
 from pathlib import Path
 from dynamat.ontology import OntologyManager
 from dynamat.ontology.query import CalibrationExperimentLoader
-from dynamat.models.JC_PINN.core import TrainingConfig, JCPINNTrainer
+from dynamat.models.calibration.pinn.core import TrainingConfig, PINNTrainer
 
 # 1. Load the calibration dataset (resolves dyn:JCBoundsIndividual + materials)
 om = OntologyManager()
@@ -87,7 +87,7 @@ cfg = TrainingConfig(
     max_epochs=5000, phase1_epochs=500, phase3_start=2000,
     lambda_phys=0.3, lambda_jc_direct=1.0, seed=42,
 )
-trainer = JCPINNTrainer(dataset, cfg, output_dir=Path("runs/A356_seed42"))
+trainer = PINNTrainer(dataset, cfg, output_dir=Path("runs/A356_seed42"))
 result = trainer.train()
 
 # 3. Hand off to downstream consumers
@@ -101,19 +101,19 @@ print(f"Final JC: {result.jc_params}, converged={result.converged}")
 ```python
 # Random JC init within bounds — per-seed deterministic, useful in ensembles
 cfg = TrainingConfig(..., random_jc_init=True, seed=42)
-trainer = JCPINNTrainer(dataset, cfg, output_dir=...)
+trainer = PINNTrainer(dataset, cfg, output_dir=...)
 
 # Warm-start from a literature/prior JC fit (partial dict OK)
-trainer = JCPINNTrainer(
+trainer = PINNTrainer(
     dataset, cfg, output_dir=...,
     init_params={"A": 130.0, "B": 175.0, "n": 0.28, "C": 0.026, "m": 1.05},
 )
 
 # GUI-driven training with cooperative cancellation
-trainer = JCPINNTrainer(dataset, cfg, output_dir=..., stop_event=event)
+trainer = PINNTrainer(dataset, cfg, output_dir=..., stop_event=event)
 ```
 
-For multi-seed ensemble runs see `dynamat.models.JC_PINN.ensemble.runner.EnsembleRunner` — combine with `random_jc_init=True` for genuinely independent initial conditions per seed.
+For multi-seed ensemble runs see `dynamat.models.calibration.pinn.ensemble.runner.EnsembleRunner` — combine with `random_jc_init=True` for genuinely independent initial conditions per seed.
 
 ## Dependencies
 
@@ -123,43 +123,43 @@ For multi-seed ensemble runs see `dynamat.models.JC_PINN.ensemble.runner.Ensembl
 - `dynamat.ontology.query.calibration_experiment_loader.CalibrationDataset` — passed in by the caller; the trainer reads `.tests`, `.jc_bounds`, `.edot_ref`.
 
 **Downstream** (imported by):
-- `dynamat.models.JC_PINN.__init__` — re-exports `TrainingConfig` + `TrainingLogger` (eager) and the torch-dependent symbols (lazy).
-- `dynamat.models.JC_PINN.assessment.model_assessor` — consumes `TrainingResult.network` + `TrainingResult.jc_layer` to compute residuals.
-- `dynamat.models.JC_PINN.assessment.uncertainty` — differentiates `JCParameterLayer` w.r.t. δ for Hessian-based SE.
-- `dynamat.models.JC_PINN.assessment.surfaces` — uses `SeparableNetwork` activation-stat hooks for diagnostic surface CSVs.
-- `dynamat.models.JC_PINN.forward.checkpoint` — reconstructs `SeparableNetwork` + `JCParameterLayer` from a `.pt` file; uses `TrainingConfig` architecture defaults when the checkpoint omits arch fields.
-- `dynamat.models.JC_PINN.forward.solver` — uses the loaded network inside the scipy ODE RHS.
-- `dynamat.models.JC_PINN.ensemble.runner` — instantiates `JCPINNTrainer` per seed; uses `TrainingConfig` + the `on_seed_start` callback for cancellation.
-- `dynamat.models.JC_PINN.ensemble.predictor` — uses `TrainingConfig` to materialise per-seed networks for pointwise-median forward prediction.
-- `dynamat.models.calibration_io.ttl_writer` — serializes `TrainingConfig` + `TrainingResult.jc_params` to TTL.
-- `dynamat.models.calibration_io.json_writer` — serializes the same data into the training-card JSON.
+- `dynamat.models.calibration.pinn.__init__` — re-exports `TrainingConfig` + `TrainingLogger` (eager) and the torch-dependent symbols (lazy).
+- `dynamat.models.calibration.pinn.assessment.model_assessor` — consumes `TrainingResult.network` + `TrainingResult.parameter_layer` to compute residuals.
+- `dynamat.models.calibration.pinn.assessment.uncertainty` — differentiates `ParameterLayer` w.r.t. δ for Hessian-based SE.
+- `dynamat.models.calibration.pinn.assessment.surfaces` — uses `SeparableNetwork` activation-stat hooks for diagnostic surface CSVs.
+- `dynamat.models.calibration.pinn.forward.checkpoint` — reconstructs `SeparableNetwork` + `ParameterLayer` from a `.pt` file; uses `TrainingConfig` architecture defaults when the checkpoint omits arch fields.
+- `dynamat.models.calibration.pinn.forward.solver` — uses the loaded network inside the scipy ODE RHS.
+- `dynamat.models.calibration.pinn.ensemble.runner` — instantiates `PINNTrainer` per seed; uses `TrainingConfig` + the `on_seed_start` callback for cancellation.
+- `dynamat.models.calibration.pinn.ensemble.predictor` — uses `TrainingConfig` to materialise per-seed networks for pointwise-median forward prediction.
+- `dynamat.models.calibration.io.ttl_writer` — serializes `TrainingConfig` + `TrainingResult.jc_params` to TTL.
+- `dynamat.models.calibration.io.json_writer` — serializes the same data into the training-card JSON.
 - `dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker` — GUI worker driving the trainer with a `threading.Event` + `on_seed_start` callback.
 
 ## Notes / Gotchas
 
-- **Lazy imports mirror the JC-PINN root facade.**  Only `TrainingConfig`, `TrainingLogger`, and the four `_schedules` functions are eagerly importable from `dynamat.models.JC_PINN.core`.  Everything else materialises on first attribute access via `__getattr__` so callers that only need config / logger plumbing (the TTL / JSON writers, the ensemble bootstrap before torch is initialised) can import this package on a torch-free Python install.  Matches the lazy pattern in `JC_PINN/__init__.py`.
+- **Lazy imports mirror the PINN root facade.**  Only `TrainingConfig`, `TrainingLogger`, and the four `_schedules` functions are eagerly importable from `dynamat.models.calibration.pinn.core`.  Everything else materialises on first attribute access via `__getattr__` so callers that only need config / logger plumbing (the TTL / JSON writers, the ensemble bootstrap before torch is initialised) can import this package on a torch-free Python install.  Matches the lazy pattern in `calibration/pinn/__init__.py`.
 - **`lambda_data` is hardcoded to 1.0 in the trainer**, not on `TrainingConfig`.  Every other lambda is scaled relative to it via `_schedules.get_lambdas`.  Treat this as the convention rather than a constraint to relax — most of the lambda-ramp logic assumes the data loss anchors the scale.
-- **Two separate optimizers by design.**  `opt_nn = Adam(network.parameters())` + `opt_jc = SGD(jc_layer.parameters())` (default `jc_optimizer="sgd"`).  NN and JC gradients differ by orders of magnitude and the noisy collocation gradients on JC δ would explode Adam's moment buffers — SGD with no momentum (default) is the safe choice.  Switch to Adam via `cfg.jc_optimizer="adam"` only when investigating; SGD is the production default.
+- **Two separate optimizers by design.**  `opt_nn = Adam(network.parameters())` + `opt_jc = SGD(parameter_layer.parameters())` (default `jc_optimizer="sgd"`).  NN and JC gradients differ by orders of magnitude and the noisy collocation gradients on JC δ would explode Adam's moment buffers — SGD with no momentum (default) is the safe choice.  Switch to Adam via `cfg.jc_optimizer="adam"` only when investigating; SGD is the production default.
 - **Cooperative cancellation only.**  The trainer polls `self.stop_event.is_set()` at the top of each epoch.  If a single epoch is long (large `collocation_ratio`, large batch), cancellation latency is that one epoch.  Backed by `threading.Event` (Tier-C C of the doc pass) — no more GUI-side monkey-patches.
 - **`on_seed_start` callback (ensemble path).**  The ensemble runner injects an `on_seed_start(seed_idx)` hook before each per-seed trainer is constructed.  Replaces the previous `instrumented_run_seed` monkey-patch.  Internal to `EnsembleRunner.run`; trainer users never see it.
 - **`epoch_metrics.csv` carries every metric the trainer emits, including the Phase-2-onward off-trajectory and soft-wall columns.**  `lambda_phys_off`, `lambda_bound`, `EMA_phys_off`, `EMA_bound`, `L_phys_off_{raw,norm}`, `L_bound_{raw,norm}`, `RMSE_PHYS_OFF` are all present in `EPOCH_COLS` and reach disk every log epoch.  Phase 1 rows carry `0.0` for those columns (the trainer initialises the underlying loss tensors to zero before the lambda ramps activate); consumers should filter on `phase >= 2` rather than treating zero values as missing.
 - **Per-layer gradient norms use long format (`per_layer_gradient_norms.csv`).**  One row per `(epoch, sub_network, layer)` triple — schema scales to any `branch_dims` / `coupling_dims` shape without column drift.  `gradient_norms.csv` keeps the wide-format aggregate columns only (`grad_phi_total`, `grad_delta_total`, per-loss diagnostics).
-- **Adding a new `TrainingConfig` field requires two updates.**  The dataclass + the ontology TTL (declare the `dyn:has*` property under `dyn:PINNHyperparameterConfig` with `gui:hasFieldName "<TrainingConfig field>"` and an `rdfs:range` of the appropriate XSD type, plus the matching SHACL shape entry).  The writer reads both from the ontology at write time — no code edit unless the new field needs non-default value coercion, in which case add a `_CONVERTER_OVERRIDES` entry in `calibration_io.ttl_writer.py` keyed by ontology property local name.
-- **`sigmoid_corridor` is the single source of truth for "where δ should live."**  Same `(low, high)` tuple feeds both `compute_bound_penalty` (penalty activates outside the corridor) and `JCPINNTrainer._check_convergence` (convergence refused outside the corridor).  Default `(0.10, 0.90)`; widen toward `(0.05, 0.95)` if you want the optimiser to settle nearer physical bounds, narrow toward `(0.20, 0.80)` for a more aggressive midpoint bias.
-- **Three JC init modes** (selected at `JCParameterLayer.__init__` / `JCPINNTrainer.__init__`): midpoint (default — `δ=0`), random within bounds (`cfg.random_jc_init=True`, per-seed deterministic via the trainer's `torch.manual_seed`), or warm-start (`init_params={"A": ..., ...}` kwarg on `JCPINNTrainer`; partial dicts allowed, missing keys fall back to midpoint).  Random init + warm-start are mutually exclusive — passing both raises `ValueError`.  All three modes preserve the legacy default behaviour when neither opt-in is requested.
-- **`compute_bound_penalty(delta, ...)` takes a tensor, not the JC layer.**  Generic sigmoid-bounded parameter penalty — the trainer threads `self.jc_layer.delta` in, but the loss primitive doesn't depend on the layer class.  Symmetric with the other three loss primitives (all take plain tensors).
+- **Adding a new `TrainingConfig` field requires two updates.**  The dataclass + the ontology TTL (declare the `dyn:has*` property under `dyn:PINNHyperparameterConfig` with `gui:hasFieldName "<TrainingConfig field>"` and an `rdfs:range` of the appropriate XSD type, plus the matching SHACL shape entry).  The writer reads both from the ontology at write time — no code edit unless the new field needs non-default value coercion, in which case add a `_CONVERTER_OVERRIDES` entry in `calibration.io.ttl_writer.py` keyed by ontology property local name.
+- **`sigmoid_corridor` is the single source of truth for "where δ should live."**  Same `(low, high)` tuple feeds both `compute_bound_penalty` (penalty activates outside the corridor) and `PINNTrainer._check_convergence` (convergence refused outside the corridor).  Default `(0.10, 0.90)`; widen toward `(0.05, 0.95)` if you want the optimiser to settle nearer physical bounds, narrow toward `(0.20, 0.80)` for a more aggressive midpoint bias.
+- **Three JC init modes** (selected at `ParameterLayer.__init__` / `PINNTrainer.__init__`): midpoint (default — `δ=0`), random within bounds (`cfg.random_jc_init=True`, per-seed deterministic via the trainer's `torch.manual_seed`), or warm-start (`init_params={"A": ..., ...}` kwarg on `PINNTrainer`; partial dicts allowed, missing keys fall back to midpoint).  Random init + warm-start are mutually exclusive — passing both raises `ValueError`.  All three modes preserve the legacy default behaviour when neither opt-in is requested.
+- **`compute_bound_penalty(delta, ...)` takes a tensor, not the JC layer.**  Generic sigmoid-bounded parameter penalty — the trainer threads `self.parameter_layer.delta` in, but the loss primitive doesn't depend on the layer class.  Symmetric with the other three loss primitives (all take plain tensors).
 - **Checkpoints store epoch + arch metadata but no optimizer state.**  `_save_checkpoint(tag, epoch)` writes `network_state`, `jc_layer_state`, `jc_params`, `sigmoid_values`, `tag`, `epoch`, `activation`, `output_activation`, `branch_dims`, `coupling_dims`, `edot_ref` — eleven keys total.  No resume-from-checkpoint path exists; the Evaluation notebook reads `jc_params`, `sigmoid_values`, and `epoch` to build a `TrainingResult` stub.
 - **Default architecture matches the canonical calibration notebook.**  `branch_dims=(16, 16)`, `coupling_dims=(16, 16)`, `activation="silu"`, `output_activation="softplus"`.  Direct construction of `SeparableNetwork()` (e.g., in a unit test) produces an arch identical to `TrainingConfig()`-driven trainer construction; `EMANormalizer()` defaults to `n_losses=5` matching the trainer's 5-loss schedule.
-- **Loss primitives are gradient-flow-agnostic.**  All four functions in `losses.py` take plain tensors and return scalars.  The trainer is the layer responsible for `tensor.detach()` calls that route gradient signals to the right parameter set — read `JCPINNTrainer.train` for the on-trajectory vs. off-trajectory detach pattern.
+- **Loss primitives are gradient-flow-agnostic.**  All four functions in `losses.py` take plain tensors and return scalars.  The trainer is the layer responsible for `tensor.detach()` calls that route gradient signals to the right parameter set — read `PINNTrainer.train` for the on-trajectory vs. off-trajectory detach pattern.
 - **Pure-function schedule extraction (Tier-C F2).**  `training._get_phase` / `_get_lambdas` / `_get_lr` / `_get_jc_lr` are now 2-line delegators to `_schedules.get_*`.  Sweep / ensemble research that wants alternative schedules can swap `_schedules` for an experimental variant without subclassing the trainer.
-- **Deeper trainer refactor is deferred.**  `JCPINNTrainer._prepare_data` produces 12+ instance attributes consumed by the train loop and collocation samplers — mixed concerns by design (training is fundamentally stateful pipeline code).  F3 / F4 in the doc pass plan propose extracting data prep + collocation + diagnostics into separate modules; flagged only — changes the data-layout contract and warrants its own validation pass.
+- **Deeper trainer refactor is deferred.**  `PINNTrainer._prepare_data` produces 12+ instance attributes consumed by the train loop and collocation samplers — mixed concerns by design (training is fundamentally stateful pipeline code).  F3 / F4 in the doc pass plan propose extracting data prep + collocation + diagnostics into separate modules; flagged only — changes the data-layout contract and warrants its own validation pass.
 
 ## See Also
 
-- `src/dynamat/models/JC_PINN/__init__.py` — package facade re-exporting the user-facing classes from this subpackage (eager: config + logger; lazy: everything torch-dependent).
-- `src/dynamat/models/JC_PINN/assessment/` — consumes `TrainingResult` for residuals, Hessian SE, surface CSVs.
-- `src/dynamat/models/JC_PINN/forward/` — reconstructs trained models from checkpoints; runs the constitutive + SHPB ODEs.
-- `src/dynamat/models/JC_PINN/ensemble/` — multi-seed wrapper + pointwise-median predictor.
-- `src/dynamat/models/calibration_io/` — TTL + JSON + ensemble TTL writers (the ontology-coupled layer above `core`).
+- `src/dynamat/models/calibration/pinn/__init__.py` — package facade re-exporting the user-facing classes from this subpackage (eager: config + logger; lazy: everything torch-dependent).
+- `src/dynamat/models/calibration/pinn/assessment/` — consumes `TrainingResult` for residuals, Hessian SE, surface CSVs.
+- `src/dynamat/models/calibration/pinn/forward/` — reconstructs trained models from checkpoints; runs the constitutive + SHPB ODEs.
+- `src/dynamat/models/calibration/pinn/ensemble/` — multi-seed wrapper + pointwise-median predictor.
+- `src/dynamat/models/calibration/io/` — TTL + JSON + ensemble TTL writers (the ontology-coupled layer above `core`).
 - `improvements/JC-PINN.md` — design doc; the curriculum, loss formulation, and architectural choices encoded here are derived from there.
-- `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the JC-PINN doc pass this README is part of.
+- `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the PINN doc pass this README is part of.

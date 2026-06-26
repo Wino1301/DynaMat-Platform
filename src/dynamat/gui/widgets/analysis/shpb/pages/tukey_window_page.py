@@ -4,7 +4,7 @@ Wizard page 8 — optional Tukey window for ML-friendly tapered pulses.
 Role
 ----
 Applies a :class:`TukeyWindow` taper to each segmented pulse so the
-ML downstream (JC-PINN calibration, etc.) sees zero-padded edges
+ML downstream (PINN calibration, etc.) sees zero-padded edges
 instead of step-function transitions. Skippable when the user just
 wants the raw segmented pulses on disk. The Tukey alpha lives on
 the test's :class:`dyn:SHPBCompression` instance directly (not a

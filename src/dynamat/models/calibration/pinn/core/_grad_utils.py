@@ -1,10 +1,10 @@
-"""Gradient-norm utilities for the JC-PINN trainer.
+"""Gradient-norm utilities for the PINN trainer.
 
 Role
 ----
 Pure-function family extracted from ``training.py`` (Tier-C F2).
 General-purpose torch parameter-iterator utilities — not specific to
-the JC-PINN architecture, just lifted out of the trainer so they can
+the PINN architecture, just lifted out of the trainer so they can
 be reused (e.g. by future ensemble diagnostics or research notebooks)
 without reaching into a 800-line god class.
 

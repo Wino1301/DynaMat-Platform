@@ -1,6 +1,6 @@
 """Dataset Exploration Page — Load calibration data, preview, summarise.
 
-Page 2 of the JC-PINN Calibration Wizard.  Consumes the filter +
+Page 2 of the Strength-Model Calibration Wizard.  Consumes the filter +
 gate state populated by :class:`DQVSetupPage`, calls the data-loader
 worker, and renders the loaded :class:`CalibrationDataset` as a
 horizontal split: Load Data + manifest table on the left, three

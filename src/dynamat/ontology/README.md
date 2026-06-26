@@ -4,7 +4,7 @@ Semantic foundation of the DynaMat Platform — ontology loading, SPARQL queries
 
 ## Role in the Platform
 
-The ontology package is where every piece of domain metadata lives. It loads the ``dyn:`` TTL tree at startup, registers namespaces, exposes SPARQL-backed domain queries, builds form schemas consumed by the GUI widget factory, maintains QUDT unit data for measurement widgets, and validates instance data against SHACL shapes. Everything above this layer — the GUI, the SHPB analysis, the JC-PINN calibration pipeline — talks to ontology state only through `OntologyManager` (at package root) or through one of the sub-package short paths.
+The ontology package is where every piece of domain metadata lives. It loads the ``dyn:`` TTL tree at startup, registers namespaces, exposes SPARQL-backed domain queries, builds form schemas consumed by the GUI widget factory, maintains QUDT unit data for measurement widgets, and validates instance data against SHACL shapes. Everything above this layer — the GUI, the SHPB analysis, the PINN calibration pipeline — talks to ontology state only through `OntologyManager` (at package root) or through one of the sub-package short paths.
 
 Submodule responsibilities are documented in their own READMEs; this file is the package-level manual (architecture, TTL organization, and authoring-new-properties tutorial). Jump to a submodule's README for API detail.
 
@@ -170,7 +170,7 @@ External consumers of the ontology layer:
 - dynamat.gui.core (WidgetFactory / FormManager)
 - dynamat.gui.builders (form construction)
 - dynamat.mechanical.shpb (analysis + I/O)
-- dynamat.models.JC_PINN (calibration pipeline via CalibrationExperimentLoader)
+- dynamat.models.calibration.pinn (calibration pipeline via CalibrationExperimentLoader)
 
 Side-loaded utilities:
 - SHACLValidator — defined in dynamat.gui.core.form_validator, re-exported here
@@ -369,14 +369,14 @@ Downstream GUI components (`FormManager` form and metadata caches, and any futur
   - `dynamat.gui.builders` — form-building stack (consumes `PropertyMetadata`)
   - `dynamat.gui.widgets` — across the widget tree
   - `dynamat.mechanical.shpb` — SHPB core + I/O + metrics
-  - `dynamat.models.JC_PINN` — calibration pipeline (via `CalibrationExperimentLoader`)
+  - `dynamat.models.calibration.pinn` — calibration pipeline (via `CalibrationExperimentLoader`)
 
 ## See Also
 
 - [`docs/DOCUMENTATION_STANDARDS.md`](../../../docs/DOCUMENTATION_STANDARDS.md) — the standard this README conforms to
 - [`.claude/agents/ontology-semantic-validator.md`](../../../.claude/agents/ontology-semantic-validator.md) — detailed authoring guide for TTL properties, individuals, and shapes
 - Sub-package READMEs (see table above)
-- Design docs in `improvements/` — phase-level plans for ontology refactors (JC-PINN vocabulary, hybrid storage architecture, etc.)
+- Design docs in `improvements/` — phase-level plans for ontology refactors (PINN vocabulary, hybrid storage architecture, etc.)
 - External vocabularies:
   - [QUDT](http://www.qudt.org/) — units + quantity kinds
   - [W3C SHACL](https://www.w3.org/TR/shacl/) — validation specification

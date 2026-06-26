@@ -1,4 +1,4 @@
-"""Loss functions for JC-PINN training.
+"""Loss functions for PINN training.
 
 Role
 ----
@@ -159,7 +159,7 @@ def compute_bound_penalty(
     ``(theta_min, theta_max)`` mapping applied downstream.
 
     Mathematically generic: any sigmoid-bounded parameter tensor will
-    do.  The JC-PINN trainer threads
+    do.  The PINN trainer threads
     ``TrainingConfig.sigmoid_corridor`` into both this call and
     :meth:`PINNTrainer._check_convergence`, so "penalty active" and
     "convergence refused" agree exactly.

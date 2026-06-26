@@ -1,4 +1,4 @@
-"""Per-epoch scheduling functions for the JC-PINN 3-phase curriculum.
+"""Per-epoch scheduling functions for the PINN 3-phase curriculum.
 
 Role
 ----

@@ -1,6 +1,6 @@
 """Tests for dynamat.models.calibration.pinn.core._schedules.
 
-Pure-function family for the JC-PINN 3-phase curriculum.  Given
+Pure-function family for the PINN 3-phase curriculum.  Given
 (epoch, [phase], config) these compute the per-epoch phase tag,
 lambda weights, and learning rates that drive the curriculum.
 

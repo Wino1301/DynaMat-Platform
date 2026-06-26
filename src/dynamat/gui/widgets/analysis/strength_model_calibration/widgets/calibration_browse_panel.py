@@ -293,11 +293,11 @@ class _LogThumbnail(QWidget):
     def _read_loss_curve(csv_path: Path) -> tuple[list[int], list[float]]:
         """Pull (epochs, loss-curve) out of a per-epoch metrics CSV.
 
-        Picks the first column matching the JC-PINN trainer's total-loss
-        column (``L_total``), then JC_fit's ``loss`` / ``total_loss`` /
+        Picks the first column matching the PINN trainer's total-loss
+        column (``L_total``), then Fit's ``loss`` / ``total_loss`` /
         ``train_loss``.  Falls back to the first numeric column that is
         not in the well-known non-loss column set (``epoch`` / ``phase``
-        / ``lr`` / ``converged``) — otherwise the JC-PINN log's first
+        / ``lr`` / ``converged``) — otherwise the PINN log's first
         non-epoch column is ``phase``, a 1→2→3 curriculum integer that
         renders as a tiny rising staircase and tricks the eye into
         thinking training diverged.  Non-numeric rows are skipped.

@@ -1,6 +1,6 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.training_config_page``.
 
-``TrainingConfigPage`` is Page 3 of the JC-PINN calibration wizard.
+``TrainingConfigPage`` is Page 3 of the Strength-Model calibration wizard.
 Drives method selection (PINN / SimplifiedFit), the auto-generated
 hyperparameter forms (in a QStackedWidget that swaps on method
 change), the ensemble toggle, and the training-execution loop with

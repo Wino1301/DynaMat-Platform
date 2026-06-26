@@ -1,7 +1,7 @@
 """Unit tests for dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state.
 
 ``CalibrationState`` is the wizard-wide dataclass shared across the
-12 pages of the JC-PINN Calibration Wizard. The accessors are the
+12 pages of the Strength-Model Calibration Wizard. The accessors are the
 contract worth pinning — the dataclass itself is form-data-flat
 by design, so adding a property to the ontology extends the form
 without touching this class.

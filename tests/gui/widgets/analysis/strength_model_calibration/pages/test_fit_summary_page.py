@@ -5,7 +5,7 @@ calibration wizard.  It surfaces the fitted JC parameters, their
 Jacobian standard errors, the corridor position of each fitted value,
 the scipy convergence diagnostics, and the parameter correlation
 matrix — all read off ``state.training_result`` (a ``FitResult``) and
-the JC_fit-shaped ``state.uncertainty`` dict.
+the Fit-shaped ``state.uncertainty`` dict.
 
 ``_setup_ui`` is deferred (not called in ``__init__``), so these tests
 stub the widgets onto the instance and drive the population methods

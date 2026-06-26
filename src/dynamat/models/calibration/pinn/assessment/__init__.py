@@ -1,4 +1,4 @@
-"""JC-PINN post-training diagnostics: per-test fit, parameter SE, surfaces.
+"""PINN post-training diagnostics: per-test fit, parameter SE, surfaces.
 
 Role
 ----

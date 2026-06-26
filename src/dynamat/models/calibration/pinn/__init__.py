@@ -1,4 +1,4 @@
-"""JC-PINN: Physics-Informed Neural Network for Johnson-Cook calibration.
+"""PINN: Physics-Informed Neural Network for Johnson-Cook calibration.
 
 Role
 ----
@@ -27,7 +27,7 @@ RDF (TTL) + JSON persistence for per-seed and ensemble-level
 artefacts now lives in the sibling package
 :mod:`dynamat.models.calibration.io` so the schema is shared with
 :mod:`dynamat.models.calibration.fit` rather than owned by this package
-(Decision 6).  JC-PINN re-exports the calibration-side writers
+(Decision 6).  The PINN package re-exports the calibration-side writers
 eagerly via this ``__init__`` for callers' convenience.
 
 Torch-dependent modules are imported lazily via ``__getattr__`` so
@@ -43,7 +43,7 @@ Direct ontology coupling lives in the shared
 :mod:`dynamat.models.calibration.io` (TTL writers) and
 :mod:`.core.config` (every ``TrainingConfig`` field shadows a
 ``dyn:PINNHyperparameterConfig`` property — coupling map in
-:meth:`calibration_io.ttl_writer.CalibrationTTLWriter._load_hyperparameter_schema`,
+:meth:`calibration.io.ttl_writer.CalibrationTTLWriter._load_hyperparameter_schema`,
 which reads :class:`dyn:PINNHyperparameterConfig` properties annotated
 with ``gui:hasFieldName`` directly from the ontology graph).  Key URIs
 emitted:
@@ -216,7 +216,7 @@ _LAZY = {
     # --- Ensemble aggregation primitive (.ensemble._aggregation) ---
     "aggregate_params":           ".ensemble._aggregation",
 
-    # --- Ensemble TTL writer (lives in the sibling calibration_io package) ---
+    # --- Ensemble TTL writer (lives in the sibling calibration.io package) ---
     "EnsembleTTLWriter":             "..io.ensemble_writer",
 }
 

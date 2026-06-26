@@ -1,4 +1,4 @@
-"""TTL + JSON output driver for the JC_fit calibration method.
+"""TTL + JSON output driver for the Fit calibration method.
 
 Role
 ----
@@ -24,11 +24,11 @@ calibration artefact trio:
   covariance + correlation matrices and the scipy optimiser
   diagnostics.
 
-Cross-method peerage with JC_PINN: this module assembles dicts in
+Cross-method peerage with the PINN: this module assembles dicts in
 exactly the shape the shared writers expect (``activity_data``,
 ``card_data``).  Adding a new applicability condition or DQV metric
 means updating the writer in :mod:`dynamat.models.calibration.io`
-once; both JC_PINN and JC_fit pick it up automatically.
+once; both the PINN and Fit methods pick it up automatically.
 
 Ontology Terms
 --------------
@@ -247,7 +247,7 @@ def write_outputs(
         "training_card_json": json_path,
     }
 
-    logger.info("JC_fit outputs written to %s", output_dir)
+    logger.info("Fit outputs written to %s", output_dir)
     return paths
 
 

@@ -1,4 +1,4 @@
-"""JC_fit: simplified least-squares Johnson-Cook calibration.
+"""Fit: simplified least-squares Johnson-Cook calibration.
 
 Role
 ----
@@ -17,8 +17,8 @@ Three subpackages plus a lazy-import facade:
 - :mod:`.assessment` — Jacobian-based uncertainty
   (:mod:`.assessment.uncertainty`) + per-test fit-quality metrics
   (:mod:`.assessment.diagnostics`).  Scalar metric primitives come
-  from :mod:`dynamat.models.calibration.io._metrics` so JC_PINN and
-  JC_fit compute fit quality identically.
+  from :mod:`dynamat.models.calibration.io._metrics` so the PINN and
+  Fit methods compute fit quality identically.
 - :mod:`.io` — :func:`write_outputs` driver that orchestrates the
   shared calibration writers to emit the activity TTL + parameter-card
   TTL + training-card JSON.
@@ -46,7 +46,7 @@ Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.pinn` — sibling calibration method (PINN);
   consumes the same :class:`CalibrationDataset` + writes the same
-  schema through :mod:`calibration_io`.
+  schema through :mod:`dynamat.models.calibration.io`.
 - :mod:`dynamat.models.calibration.io` — shared TTL + JSON writers
   and metric primitives.
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` —

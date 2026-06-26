@@ -187,7 +187,7 @@ def reset_ensemble_stub():
 
 @pytest.fixture
 def patch_single_seed_stack(monkeypatch):
-    """Install single-seed stubs in the JC_PINN facade."""
+    """Install single-seed stubs in the PINN facade."""
     import dynamat.models.calibration.pinn as jcp
     monkeypatch.setattr(jcp, "PINNTrainer", _StubTrainer, raising=False)
     monkeypatch.setattr(jcp, "ModelAssessor", _StubAssessor, raising=False)
@@ -437,7 +437,7 @@ class TestSimplifiedFitDispatch:
         }
         # training_result carries .params (read by state.get_params).
         assert result["training_result"].params["A"] == 350.0
-        # uncertainty + assessment are JC_fit-shaped dicts the writer reads.
+        # uncertainty + assessment are Fit-shaped dicts the writer reads.
         assert result["uncertainty"]["identifiability_flag_m"] == "identified"
         assert result["assessment"]["dqv_metrics"][0]["metric_uri"] == "dyn:RMSEMetric"
         assert result["stopped_early"] is False

@@ -4,14 +4,14 @@ SPARQL execution, domain helpers, instance indexing, and calibration data assemb
 
 ## Role in the Platform
 
-The query layer sits above `core/` (graph + namespace manager) and `cache/` (metadata cache) and gives the GUI, SHPB pipeline, and JC-PINN trainer a domain-specific query API that avoids writing SPARQL at the call site.  Six concerns live here:
+The query layer sits above `core/` (graph + namespace manager) and `cache/` (metadata cache) and gives the GUI, SHPB pipeline, and PINN trainer a domain-specific query API that avoids writing SPARQL at the call site.  Six concerns live here:
 
 1. **Low-level execution** (`SPARQLExecutor`) — runs SPARQL against the main ontology graph with automatic `PREFIX` injection from `NamespaceManager` and opt-in result caching.  `OntologyManager.reload_ontology()` / `clear_caches()` invalidate the cache automatically.
 2. **Domain queries** (`DomainQueries`) — wraps the executor with material / specimen / test / series-type lookups that callers use as ordinary Python method calls.  Delegates URI resolution to `NamespaceManager` and unit-symbol lookups to `QUDTManager`.  Also hosts a small unit-resolution façade (`get_property_unit`, `convert_property_to_si`, `convert_property_from_si`) backed by a lazy `PropertyUnitResolver` — single instantiation site shared by every consumer that needs SI conversion against `dyn:hasUnit`.
 3. **SHPB domain queries** (`SHPBDomainQueries`) — specialised batch queries for the SHPB testing setup: bar geometry + material elastic properties (one call), specimen geometry + standard uncertainties, gauge calibration properties, equipment-link resolution from a test instance.  Independent of `DomainQueries`; consumed by `mechanical.shpb.metrics.bridge` and `mechanical.shpb.io.calculator_builder` to drop their previously-duplicated `_lookup_material_properties` / `_lookup_bar_density` blocks.
 4. **Instance indexing** (`InstanceQueryBuilder`) — scans per-specimen TTL folders, builds a lightweight in-memory index graph separate from the main ontology graph, and provides lazy TTL re-parsing via `load_full_instance_data()`.
 5. **Value coercion** (`extract_numeric_value`, `extract_uncertainty_value`) — tolerant adapters for the dual "QV dict vs bare scalar vs rdflib value" shape the read path can produce.  Used by every downstream consumer that might receive either.
-6. **Calibration datasets** (`CalibrationExperimentLoader`) — bridges the ontology (specimen catalog + test instances + DQV trust cards + JC bounds) and the JC-PINN trainer by assembling a self-contained `CalibrationDataset` per material.
+6. **Calibration datasets** (`CalibrationExperimentLoader`) — bridges the ontology (specimen catalog + test instances + DQV trust cards + JC bounds) and the PINN trainer by assembling a self-contained `CalibrationDataset` per material.
 
 The forward-looking storage architecture (TTL + SQLite + Parquet/HDF5) is documented in [`hybrid_storage_architecture.md`](hybrid_storage_architecture.md) co-located in this directory.  Phase 2 is realised today via the in-memory rdflib index; SQLite remains a planned migration.
 
@@ -23,7 +23,7 @@ Classes:
 - `dyn:SeriesType`, `dyn:DataSeries`, `dyn:RawSignal`, `dyn:ProcessedData` — CSV-to-RDF metadata
 - `dyn:SpecimenBatchID` — optional batch-level filter
 - `dyn:AnalysisFile` — processed CSV path resolution in the calibration loader
-- `dyn:ScienceTrustCard`, `dyn:JCParameterBounds` — DQV gating + JC-PINN bounds resolution
+- `dyn:ScienceTrustCard`, `dyn:JCParameterBounds` — DQV gating + PINN bounds resolution
 - `qudt:QuantityValue` — read via `_extract_quantity_value` into a `QuantityValueDict`
 
 Properties (selected, full list in each submodule docstring):
@@ -47,7 +47,7 @@ Classes:
 - `DomainQueries` — high-level material / specimen / test / series queries
 - `SHPBDomainQueries` — SHPB-specialised batch queries (bar / specimen / material / gauge property lookups)
 - `InstanceQueryBuilder` — in-memory TTL index with lazy full-load
-- `CalibrationExperimentLoader` — JC-PINN dataset builder
+- `CalibrationExperimentLoader` — PINN dataset builder
 
 Dataclasses (returned by `CalibrationExperimentLoader.load`):
 - `CalibrationDataset` — top-level payload (material props, tests, manifest, JC bounds, `edot_ref` from the bounds card's `dyn:hasReferenceStrainRate` annotation when present, normalisation ranges)
@@ -106,7 +106,7 @@ specimens = qb.find_all_instances("https://dynamat.utep.edu/ontology#Specimen")
 # Lazy full graph load for one instance
 full = qb.load_full_instance_data(specimens[0]["uri"])
 
-# Calibration dataset (JC-PINN) — Johnson-Cook by default
+# Calibration dataset (PINN) — Johnson-Cook by default
 loader = CalibrationExperimentLoader(om)
 dataset = loader.load("dyn:A356")
 print(f"{len(dataset.tests)} tests, {dataset.jc_bounds.level=}")

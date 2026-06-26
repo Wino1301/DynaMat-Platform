@@ -2,7 +2,7 @@
 
 Role
 ----
-First evaluation page for the **SimplifiedFit** (``models.JC_fit``)
+First evaluation page for the **SimplifiedFit** (``models.calibration.fit``)
 calibration method — the scipy nonlinear-least-squares sibling of the
 PINN.  Where the PINN evaluation pages (4 / 6 / 7 / 9 / 10) surface
 loss curves, NN-vs-JC surfaces, checkpoints, and the forward solver —
@@ -29,7 +29,7 @@ Ontology Terms
 --------------
 None directly read or written.  Pure surfacing of the
 :class:`dynamat.models.calibration.fit.core.fit.FitResult` (``state.training_result``)
-and the JC_fit-shaped ``state.uncertainty`` dict produced by
+and the Fit-shaped ``state.uncertainty`` dict produced by
 :class:`TrainingWorker._run_simplified_fit`.
 
 Related Modules
@@ -91,7 +91,7 @@ class FitSummaryPage(BaseWizardPage):
     ----------
     state : CalibrationState
         Shared wizard state.  Reads ``state.training_result``
-        (:class:`FitResult`), ``state.uncertainty`` (JC_fit dict), and
+        (:class:`FitResult`), ``state.uncertainty`` (Fit dict), and
         ``state.dataset.jc_bounds`` on entry.
     ontology_manager, qudt_manager, parent
         Plumbing forwarded to :class:`BaseWizardPage`.

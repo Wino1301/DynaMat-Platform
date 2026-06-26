@@ -19,7 +19,7 @@ Submodules
 - :mod:`.instance_query_builder` — in-memory index + lazy TTL load.
 - :mod:`.quantity_helpers` — coerce QV dicts / rdflib values / scalars
   to ``float``.
-- :mod:`.calibration_experiment_loader` — assemble JC-PINN-ready
+- :mod:`.calibration_experiment_loader` — assemble PINN-ready
   datasets from SHPB tests.
 - :mod:`.calibration_browse_queries` — discover past calibration
   runs on disk for the Model Browser launcher.

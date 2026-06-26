@@ -1,8 +1,8 @@
-"""JC-PINN multi-seed ensemble: training runner + prediction predictor.
+"""PINN multi-seed ensemble: training runner + prediction predictor.
 
 Role
 ----
-Three modules that together turn an N-seed JC-PINN training run into
+Three modules that together turn an N-seed PINN training run into
 ensemble-level consensus parameters with quality metrics:
 
 - :mod:`._aggregation` — pure-function aggregation primitives shared
@@ -42,7 +42,7 @@ Ontology Terms
 Direct writes to the calibration RDF graph happen through the
 :mod:`io` writers; the ensemble subpackage assembles the dicts they
 consume.  Key URIs emitted by the runner's pipeline (full inventory
-in :mod:`calibration_io.ttl_writer` / :mod:`calibration_io.ensemble_writer`):
+in :mod:`calibration.io.ttl_writer` / :mod:`calibration.io.ensemble_writer`):
 
 - ``dyn:JCCalibrationActivity`` — one per seed.
 - ``dyn:EnsembleCalibrationActivity`` — one per ensemble.

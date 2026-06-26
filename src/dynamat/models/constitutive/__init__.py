@@ -38,7 +38,7 @@ Public API
 Notes
 -----
 Importing this package never requires PyTorch — :func:`jc_stress_torch`
-imports torch lazily on call.  This keeps the JC_fit numpy-only path
+imports torch lazily on call.  This keeps the Fit numpy-only path
 torch-free.
 """
 

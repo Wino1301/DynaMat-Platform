@@ -2,7 +2,7 @@
 
 Role
 ----
-Page 11 of the JC-PINN Calibration Wizard.  Mirrors notebook cell
+Page 11 of the Strength-Model Calibration Wizard.  Mirrors notebook cell
 ``31`` (Section 8.1, *Forward Validation Against Test Trajectories*):
 runs :func:`constitutive_predict` for the selected dataset test using
 its actual strain-rate profile (interpolated from the test's time

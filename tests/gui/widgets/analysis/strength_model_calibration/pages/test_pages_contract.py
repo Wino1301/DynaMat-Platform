@@ -1,4 +1,4 @@
-"""Cross-page contract tests for the 11 JC-PINN calibration wizard pages.
+"""Cross-page contract tests for the 11 Strength-Model calibration wizard pages.
 
 Each page in ``dynamat.gui.widgets.analysis.strength_model_calibration.pages``
 is a heavy orchestrator (form builder + plot widgets + signal wiring +

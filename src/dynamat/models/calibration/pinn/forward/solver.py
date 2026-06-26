@@ -2,7 +2,7 @@
 
 Role
 ----
-Two-level forward predictor for a trained JC-PINN
+Two-level forward predictor for a trained PINN
 :class:`SeparableNetwork`:
 
 - **Level 1** (:func:`constitutive_predict`) — ODE integration of the

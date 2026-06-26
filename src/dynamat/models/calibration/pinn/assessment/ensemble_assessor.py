@@ -4,7 +4,7 @@ Role
 ----
 Sister to :class:`ModelAssessor` (the single-network assessor).  Where
 ``ModelAssessor`` computes per-test + summary metrics for one trained
-JC-PINN, ``EnsembleAssessor`` aggregates N already-computed
+PINN model, ``EnsembleAssessor`` aggregates N already-computed
 :class:`AssessmentResult` dicts (one per ensemble seed) into a single
 ensemble-level :class:`EnsembleAssessmentResult` carrying:
 

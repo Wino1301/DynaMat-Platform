@@ -2,7 +2,7 @@
 
 Role
 ----
-Page 4 of the JC-PINN Calibration Wizard.  Surfaces the headline JC
+Page 4 of the Strength-Model Calibration Wizard.  Surfaces the headline JC
 parameter values and seven visualization tabs — the four
 training-diagnostic plots that come directly out of
 ``epoch_metrics.csv`` (Loss Curves, JC Trajectories, RMSE Tracking,

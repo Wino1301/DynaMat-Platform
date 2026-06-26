@@ -1,6 +1,6 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.dataset_exploration_page``.
 
-``DatasetExplorationPage`` is Page 2 of the JC-PINN calibration wizard.
+``DatasetExplorationPage`` is Page 2 of the Strength-Model calibration wizard.
 Consumes the filter + gate state populated by Page 1, calls the
 data-loader worker, and renders the loaded ``CalibrationDataset`` as
 a horizontal split: Load Data + manifest table on the left, three

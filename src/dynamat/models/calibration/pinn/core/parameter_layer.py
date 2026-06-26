@@ -18,7 +18,7 @@ JC equation (standard rate term)::
 The equation and its numerical guards live once in
 :func:`dynamat.models.constitutive.johnson_cook.jc_stress_torch`;
 :meth:`ParameterLayer.forward` only maps δ → bounded θ and delegates
-there, so this layer and the JC_fit numpy path stay in lock-step.
+there, so this layer and the Fit numpy path stay in lock-step.
 
 Outputs are positive flow stress in MPa.  Inputs are SI unitless or
 in kept-from-data units (strain dimensionless, strain rate per

@@ -1,4 +1,4 @@
-"""Calibration RDF / JSON persistence — shared between JC-PINN and JC_fit.
+"""Calibration RDF / JSON persistence — shared between the PINN and Fit methods.
 
 Role
 ----

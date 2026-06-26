@@ -10,8 +10,8 @@ This is the seam through which any future model plugs in.
 ## Why it exists
 
 Before this package the Johnson-Cook equation lived twice — a numpy
-copy in `JC_fit/core/jc_model.py` and a torch copy in
-`JC_PINN/core/jc_layer.py` — kept in sync by hand. Both now **delegate**
+copy in `calibration/fit/core/jc_model.py` and a torch copy in
+`calibration/pinn/core/parameter_layer.py` — kept in sync by hand. Both now **delegate**
 to the one implementation here, so a single edit changes both backends
 and a parameter vector evaluates identically whichever method produced
 it.
@@ -77,7 +77,7 @@ stress(theta, eps, edot, Tstar, ctx=DEFAULT_CONTEXT)
 
 FCC and BCC are separate functions (their equations differ structurally —
 see the module docstring). The two JC-delegating consumers (`jc_model.jc_stress`,
-`jc_layer.JCParameterLayer`) keep their own public signatures and build a
+`parameter_layer.ParameterLayer`) keep their own public signatures and build a
 `ModelContext` internally, so their ~40 downstream callers are unaffected.
 The `mu(T)` `B1..B3` ontology/loader plumbing is still pending (P4b ships the
 contract; the values default to T-independent until then).
@@ -86,7 +86,7 @@ contract; the values default to T-independent until then).
 
 `jc_stress_torch` imports `torch` lazily (inside the function), so
 importing this package — and the registry — never requires PyTorch.
-The JC_fit numpy-only path stays torch-free.
+The Fit numpy-only path stays torch-free.
 
 ## Usage
 

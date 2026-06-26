@@ -5,7 +5,7 @@ Role
 ----
 Specialisation of :class:`OntologyFormBuilder` that swaps the
 single-shot :meth:`FormManager.create_form` call for a per-group
-dispatch loop.  Used by the SHPB and JC-PINN wizard pages so that
+dispatch loop.  Used by the SHPB and PINN wizard pages so that
 selected groups can be rendered by bespoke widgets while the rest of
 the form is still ontology-driven.  Inherits build telemetry,
 dependency wiring, error-form fallback, loading mode, ``set_form_data``

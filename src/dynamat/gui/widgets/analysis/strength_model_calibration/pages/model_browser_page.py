@@ -2,7 +2,7 @@
 
 Role
 ----
-Page 7 of the JC-PINN Calibration Wizard.  Originally a per-model
+Page 7 of the Strength-Model Calibration Wizard.  Originally a per-model
 browsing table; now the dedicated **checkpoint-progression** view for
 a single picked model.  The model-picking responsibility moved out
 into the shared :class:`ModelBrowserWidget` (now embedded on the left
@@ -422,7 +422,7 @@ class ModelBrowserPage(BaseWizardPage):
         except ImportError as e:
             self.show_warning(
                 "PyTorch Missing",
-                f"Could not import PyTorch / JC-PINN modules: {e}",
+                f"Could not import PyTorch / PINN modules: {e}",
             )
             return
 

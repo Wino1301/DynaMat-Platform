@@ -1,4 +1,4 @@
-"""JC_fit numerical core: JC equation + scipy least-squares driver.
+"""Fit numerical core: JC equation + scipy least-squares driver.
 
 Role
 ----

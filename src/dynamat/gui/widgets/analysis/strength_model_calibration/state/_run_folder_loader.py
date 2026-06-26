@@ -1084,7 +1084,7 @@ def _coerce_csv_value(value):
 
 
 def _reconstruct_fit_result(json_data, model):
-    """Rebuild a JC_fit ``FitResult`` from the training-card JSON.
+    """Rebuild a Fit ``FitResult`` from the training-card JSON.
 
     Returns ``None`` when the JSON carries no fitted parameters (a
     malformed or partial card) — the SimplifiedFit pages then render

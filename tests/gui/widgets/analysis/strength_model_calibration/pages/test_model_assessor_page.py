@@ -1,6 +1,6 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.model_assessor_page``.
 
-``ModelAssessorPage`` is Page 5 of the JC-PINN calibration wizard.
+``ModelAssessorPage`` is Page 5 of the Strength-Model calibration wizard.
 Surfaces per-test fit quality: summary medians + per-test metrics
 table + three fit-quality figures (RMSE vs rate, CCC vs rate,
 Adequacy distribution).  The per-test data lives on this page; Pages

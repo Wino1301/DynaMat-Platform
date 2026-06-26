@@ -24,7 +24,7 @@ Related Modules
   gates)
 - :mod:`dynamat.gui.widgets.analysis.shpb` — SHPB analysis wizard
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration` —
-  JC-PINN strength-model calibration wizard
+  strength-model calibration wizard
 - :mod:`dynamat.ontology.shapes` — SHACL shapes consumed at write time
 """
 

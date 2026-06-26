@@ -1,10 +1,10 @@
-# JC-PINN IO
+# PINN IO
 
 RDF (Turtle) + JSON persistence bridge — turns a calibration run's in-memory dicts into on-disk artefacts.
 
 ## Role in the Platform
 
-`models.calibration_io` is where in-memory dicts from `ensemble.runner._run_single_seed` and `_aggregate` become persistent artefacts on disk.  Three writers, two output formats, one shared QV-BNode convention:
+`models.calibration.io` is where in-memory dicts from `ensemble.runner._run_single_seed` and `_aggregate` become persistent artefacts on disk.  Three writers, two output formats, one shared QV-BNode convention:
 
 1. **`ttl_writer.py`** — `CalibrationTTLWriter` produces the per-seed TTL pair:
    - `<seed_dir>/calibration_activity.ttl` (one `dyn:JCCalibrationActivity` with `dyn:CalibrationConfig` + `dyn:PINNHyperparameterConfig` BNodes + `dyn:AnalysisFile` references)
@@ -72,7 +72,7 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 ```python
 from pathlib import Path
 from dynamat.ontology import OntologyManager
-from dynamat.models.calibration_io import (
+from dynamat.models.calibration.io import (
     CalibrationTTLWriter, EnsembleTTLWriter, TrainingCardWriter,
 )
 
@@ -132,15 +132,15 @@ The typical call sequence inside `EnsembleRunner._run_single_seed` is: `write_ac
 - `rdflib` — `Graph`, `Literal`, `URIRef`, `BNode`, `RDF`, `RDFS`, `XSD`, `OWL` namespaces.
 - `dynamat.gui.parsers.rdf_core.create_quantity_value` — canonical platform QV BNode builder (Decision 7).
 - `dynamat.ontology.OntologyManager` — TYPE_CHECKING only; required at runtime.
-- `dynamat.models.JC_PINN.core.config.TrainingConfig` — TYPE_CHECKING only (the hyperparameter map dispatches on field names, not types).
+- `dynamat.models.calibration.pinn.core.config.TrainingConfig` — TYPE_CHECKING only (the hyperparameter map dispatches on field names, not types).
 - `numpy` — type sanitisation in `TrainingCardWriter._sanitize` / `_json_default`.
 - `json`, `csv`, `pathlib`, `datetime`, `math`, `logging` — stdlib.
 
 **Downstream** (imported by):
-- `dynamat.models.JC_PINN.__init__` — re-exports `CalibrationTTLWriter` + `EnsembleTTLWriter` + `TrainingCardWriter` lazily.
-- `dynamat.models.JC_PINN.ensemble.runner` — primary in-tree consumer.  Calls both TTL writers + the JSON writer per seed and once per ensemble.
+- `dynamat.models.calibration.pinn.__init__` — re-exports `CalibrationTTLWriter` + `EnsembleTTLWriter` + `TrainingCardWriter` lazily.
+- `dynamat.models.calibration.pinn.ensemble.runner` — primary in-tree consumer.  Calls both TTL writers + the JSON writer per seed and once per ensemble.
 - `dynamat.gui.widgets.analysis.strength_model_calibration.pages.results_page` — "Save Card" GUI flow uses `CalibrationTTLWriter` directly.
-- `dynamat.models.JC_fit.io.writer` — sibling-package consumer (Decision 6, closed — JC_fit's writer assembles the input dicts and delegates every RDF emission to the writers here as the shared calibration schema).
+- `dynamat.models.calibration.fit.io.writer` — sibling-package consumer (Decision 6, closed — Fit's writer assembles the input dicts and delegates every RDF emission to the writers here as the shared calibration schema).
 
 ## Notes / Gotchas
 
@@ -148,19 +148,19 @@ The typical call sequence inside `EnsembleRunner._run_single_seed` is: `write_ac
 - **`EnsembleTTLWriter` inherits from `CalibrationTTLWriter` (Tier-C B).**  Constructor signature + behaviour identical.  The parent's `_uri` / `_jc_param_qv` / `_write_calibration_config` / `_write_applicability_condition` / `_write_dqv_measurement` / `_write_analysis_files` helpers are reused as-is; the only ensemble-specific code is the two ``write_ensemble_*`` methods.
 - **Shared `_write_analysis_files` helper** (introduced in C5 close-out) consolidates the 12-line `dyn:AnalysisFile` BNode block that was duplicated between `write_activity` and `write_ensemble_activity`.  Same triples now flow from one helper — any future change to the analysis-file shape lands in one place.
 - **QV BNode creation routes through `rdf_core.create_quantity_value` (Decision 7).**  `_jc_param_qv` is a thin wrapper that filters NaN uncertainties and forwards the rest to the shared helper.  Direct `rdflib`-level QV construction is **not** used here — keeps the QV shape consistent with the platform-wide convention.
-- **`JC_PARAM_MAP` is the single source of truth for the JC-parameter → ontology mapping.**  Module-scope dict at `ttl_writer.py`; consumed by both `CalibrationTTLWriter.write_parameter_card` and `EnsembleTTLWriter.write_ensemble_parameter_card`.  Adding a new bounded calibration parameter to JC-PINN requires updating this table + the ontology property definitions + the SHACL shape; today the mapping is hand-maintained.
+- **`JC_PARAM_MAP` is the single source of truth for the JC-parameter → ontology mapping.**  Module-scope dict at `ttl_writer.py`; consumed by both `CalibrationTTLWriter.write_parameter_card` and `EnsembleTTLWriter.write_ensemble_parameter_card`.  Adding a new bounded calibration parameter to the PINN requires updating this table + the ontology property definitions + the SHACL shape; today the mapping is hand-maintained.
 - **Hyperparameter schemas are driven by the ontology (Tier-C I + E, closed 2026-05-13).**  Both `dyn:PINNHyperparameterConfig` (35 properties) and `dyn:SimplifiedFitHyperparameterConfig` (5 properties) carry `gui:hasFieldName "<dataclass field>"` on each property.  `CalibrationTTLWriter._load_hyperparameter_schema(spec)` SPARQL-queries them at write time using each property's `rdfs:range` as the literal datatype; `_write_hyperparameter_config` dispatches by `data["method"]` against the module-level `_SCHEMA_SPECS` registry.  Code-side adjuncts: `_CONVERTER_OVERRIDES` for the four PINN fields needing non-trivial value coercion (`branch_dims`/`coupling_dims` tuple-to-comma-string + `sigmoid_corridor` low/high extraction); per-spec `domain_free_fields` tuple for properties reused across classes (`dyn:hasSeed` only today).  Adding a new hyperparameter to either method requires the dataclass field + the ontology property — no writer edit unless non-default coercion is needed.  Adding a third calibration method is a new ontology subclass + a new `_SCHEMA_SPECS` entry; writer code stays put.
 - **Enumerated-choice hyperparameters emit URI refs, not literals.**  `dyn:hasActivation` / `dyn:hasOutputActivation` / `dyn:hasJCOptimizer` are `owl:ObjectProperty` with class ranges (`dyn:ActivationFunction` / `dyn:OutputActivation` / `dyn:Optimizer`); each class has named individuals that carry a `dyn:hasTorchName` literal (e.g. `dyn:Activation_SiLU dyn:hasTorchName "silu"`).  When `_write_hyperparameter_config` sees a property whose range is outside `_XSD_DEFAULT_PY` it calls `_resolve_choice_individual(range_class, torch_name)` to look up the matching individual and emits a URI triple — so the activity graph carries `prov:used dyn:Activation_SiLU` rather than the opaque string `"silu"`.  Adding a new enum choice = add an individual with `dyn:hasTorchName` (and a matching dispatch entry on the trainer side, e.g. `_ACT_MAP`); no writer edit needed.
 - **`TrainingCardWriter` is stateless.**  Constructor takes no args; the class only exists to namespace `_sanitize` + `_json_default` + the `write` driver.  Two callers can share one instance or each construct their own — either works.
 - **JSON sanitisation handles common nesting only.**  `_sanitize` recurses through dicts + walks lists element-wise (with the same numpy → native coercions per element).  Deeper nesting (e.g. lists of lists of dicts) is caught at serialize time by `_json_default`.  Truly opaque types raise `TypeError` rather than silently producing garbage — fail-loud contract.
-- **Shared calibration RDF schema (Decision 6, closed 2026-05-13).**  This package is the cross-method source of truth — both `models.JC_PINN.ensemble.runner` and `models.JC_fit.io.writer` import the writers directly from here.  Adding a third calibration method (e.g. a Bayesian fit) means another consumer of these same writers, not a new RDF schema.  When the schema evolves (new parameter, new applicability condition, new DQV metric), update once here and both methods inherit it.
+- **Shared calibration RDF schema (Decision 6, closed 2026-05-13).**  This package is the cross-method source of truth — both `models.calibration.pinn.ensemble.runner` and `models.calibration.fit.io.writer` import the writers directly from here.  Adding a third calibration method (e.g. a Bayesian fit) means another consumer of these same writers, not a new RDF schema.  When the schema evolves (new parameter, new applicability condition, new DQV metric), update once here and both methods inherit it.
 
 ## See Also
 
-- `src/dynamat/models/JC_PINN/core/config.py` — `TrainingConfig` shadow source of the hyperparameter fields; coupling now mediated by `gui:hasFieldName` ontology annotations.
-- `src/dynamat/models/JC_PINN/ensemble/runner.py` — primary consumer; consult `_run_single_seed` and `_write_ensemble_outputs` for the canonical call sequence.
+- `src/dynamat/models/calibration/pinn/core/config.py` — `TrainingConfig` shadow source of the hyperparameter fields; coupling now mediated by `gui:hasFieldName` ontology annotations.
+- `src/dynamat/models/calibration/pinn/ensemble/runner.py` — primary consumer; consult `_run_single_seed` and `_write_ensemble_outputs` for the canonical call sequence.
 - `src/dynamat/gui/parsers/rdf_core.py` — canonical platform `create_quantity_value` helper consumed by `_jc_param_qv`.
 - `src/dynamat/ontology/class_properties/hyperparameter_config_class.ttl` — ontology source of truth for the hyperparameter schema; carries `gui:hasFieldName` on each property.
 - `src/dynamat/ontology/shapes/jc_calibration_shapes.ttl` — SHACL shapes validating the per-seed + ensemble TTL output.
-- `src/dynamat/models/JC_fit/io/writer.py` — sibling-package consumer (Decision 6 boundary).
+- `src/dynamat/models/calibration/fit/io/writer.py` — sibling-package consumer (Decision 6 boundary).
 - `memory/project_jcpinn_doc_pass_plan.md` — plan + per-file commit log for the doc pass this README closes the io leg of.

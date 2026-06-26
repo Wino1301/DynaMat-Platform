@@ -1,4 +1,4 @@
-"""Checkpoint loading + dataset adapter for the JC-PINN forward solver.
+"""Checkpoint loading + dataset adapter for the PINN forward solver.
 
 Role
 ----
@@ -100,7 +100,7 @@ def load_constitutive_model(
     model: ConstitutiveModel = JOHNSON_COOK,
     ctx: ModelContext | None = None,
 ) -> tuple["SeparableNetwork", "ParameterLayer"]:
-    """Load a trained JC-PINN model from a checkpoint.
+    """Load a trained PINN model from a checkpoint.
 
     Reconstructs both the :class:`SeparableNetwork` and the
     :class:`ParameterLayer` from a ``.pt`` checkpoint, returns

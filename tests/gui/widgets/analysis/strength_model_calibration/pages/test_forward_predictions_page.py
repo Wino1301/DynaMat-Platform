@@ -1,6 +1,6 @@
 """Tests for ``dynamat.gui.widgets.analysis.strength_model_calibration.pages.forward_predictions_page``.
 
-``ForwardPredictionsPage`` is Page 10 of the JC-PINN calibration
+``ForwardPredictionsPage`` is Page 10 of the Strength-Model calibration
 wizard.  Runs the constitutive ODE solver at a fixed set of
 synthetic strain rates spanning the dataset rate envelope and
 plots three trajectory views (stress-strain, stress vs time,
@@ -10,7 +10,7 @@ MAT_224 write.
 The compute path drives a torch + scipy ODE solve per rate.  Tests
 focus on the surrounding dispatch + state-mutation logic (early
 returns, network-resolver fallback, clear behaviour) and skip the
-end-to-end solve, which is covered by the JC_PINN.forward.solver
+end-to-end solve, which is covered by the calibration.pinn.forward.solver
 unit tests.
 
 Validates that:

@@ -1,8 +1,8 @@
-"""JC-PINN training loop with 3-phase curriculum.
+"""PINN training loop with 3-phase curriculum.
 
 Role
 ----
-The orchestration layer of JC-PINN calibration.  Wires together the
+The orchestration layer of PINN calibration.  Wires together the
 five core building blocks — :class:`SeparableNetwork`,
 :class:`ParameterLayer`, the four loss functions in :mod:`losses`,
 :class:`EMANormalizer`, :class:`TrainingLogger` — into a single
@@ -169,7 +169,7 @@ class TrainingResult:
 
 
 class PINNTrainer:
-    """Trains a JC-PINN model with the 3-phase curriculum.
+    """Trains a PINN model with the 3-phase curriculum.
 
     See the module docstring for the curriculum overview.
 

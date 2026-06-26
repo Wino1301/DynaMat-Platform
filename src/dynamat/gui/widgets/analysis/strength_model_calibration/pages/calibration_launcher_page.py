@@ -1,4 +1,4 @@
-"""Page 0 launcher for the JC-PINN Calibration Wizard.
+"""Page 0 launcher for the Strength-Model Calibration Wizard.
 
 Role
 ----

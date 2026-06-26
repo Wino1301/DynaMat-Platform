@@ -1,7 +1,7 @@
 """Tests for the renamed Model Evolution page (was Model Browser).
 
 ``ModelBrowserPage`` (class name kept for wizard registration
-stability) is Page 7 of the JC-PINN calibration wizard, displayed
+stability) is Page 7 of the Strength-Model calibration wizard, displayed
 as "Model Evolution".  The per-model table moved into the shared
 :class:`ModelBrowserWidget`; this page now hosts the
 checkpoint-progression view, scoped to whichever model the browser

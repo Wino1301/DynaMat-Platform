@@ -1,6 +1,6 @@
 """Tests for dynamat.models.calibration.pinn.core.ema_normalizer.
 
-``EMANormalizer`` equalises loss-term magnitudes for the JC-PINN
+``EMANormalizer`` equalises loss-term magnitudes for the PINN
 trainer.  Pure-torch utility — operates on scalar tensors.
 
 Validates that:

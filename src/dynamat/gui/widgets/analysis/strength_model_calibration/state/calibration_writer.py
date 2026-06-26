@@ -719,7 +719,7 @@ def _build_card_data(
     unc = state.uncertainty or {}
     assessment = state.assessment or {}
     dqv_metrics = (
-        assessment.get("dqv_metrics")  # JC_fit-shaped DiagnosticsResult
+        assessment.get("dqv_metrics")  # Fit-shaped DiagnosticsResult
         or _derive_dqv_metrics(assessment.get("summary") or {})
     )
 
@@ -1125,12 +1125,12 @@ def _build_analysis_files(
 
 
 def _derive_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build a DQV metric list from a JC_PINN-style assessment summary.
+    """Build a DQV metric list from a PINN-style assessment summary.
 
-    JC_fit's ``DiagnosticsResult`` already carries a pre-shaped
-    ``dqv_metrics`` list; JC_PINN's ``ModelAssessor.assess()`` returns
+    Fit's ``DiagnosticsResult`` already carries a pre-shaped
+    ``dqv_metrics`` list; the PINN ``ModelAssessor.assess()`` returns
     only the raw summary, so we reshape here to the same dict-of-dicts
-    the writer expects.  Mirrors JC_fit.assessment.diagnostics._DQV_METRIC_MAP.
+    the writer expects.  Mirrors calibration.fit.assessment.diagnostics._DQV_METRIC_MAP.
     """
     mapping = (
         ("RMSE_median",          "dyn:RMSEMetric"),

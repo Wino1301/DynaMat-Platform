@@ -1,11 +1,11 @@
 """
-Load SHPB calibration datasets for the JC-PINN training pipeline.
+Load SHPB calibration datasets for the PINN training pipeline.
 
 Role
 ----
 Domain-specific loader that bridges the ontology layer (specimen
 catalog, test instances, material properties, DQV trust cards, JC
-parameter bounds) and the JC-PINN Python training pipeline.  Given a
+parameter bounds) and the PINN Python training pipeline.  Given a
 material URI, it discovers every SHPB compression test for that
 material via SPARQL, loads the processed CSV arrays (stress, strain,
 strain rate, pre-computed ATR for ``T*``), detects the plastic-flow
@@ -13,7 +13,7 @@ loading window, applies DQV quality gates, and resolves JC parameter
 bounds from the 2-level ontology hierarchy (target-material → class
 fallback).  Returns a :class:`CalibrationDataset` that the
 :class:`CalibrationExperimentLoader` caller feeds directly into
-``JC_PINN.training`` and related modules.
+``calibration.pinn.training`` and related modules.
 
 Ontology Terms
 --------------
@@ -110,7 +110,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class TestData:
     """
-    Per-test array bundle consumed by the JC-PINN trainer.
+    Per-test array bundle consumed by the PINN trainer.
 
     All 1-D arrays are aligned on the same time index.  ``w_point``
     marks the plastic-flow loading window (1.0 inside, 0.0 outside);
@@ -329,14 +329,14 @@ class CalibrationDataset:
 
 class CalibrationExperimentLoader:
     """
-    Load and assemble SHPB test data for JC-PINN calibration.
+    Load and assemble SHPB test data for PINN calibration.
 
     Walks the ontology graph (optionally augmented with specimen TTL
     files on demand) to discover SHPB compression tests for a material,
     loads their processed CSV arrays, applies DQV quality gating, and
     resolves JC parameter bounds.  The resulting
     :class:`CalibrationDataset` is the single payload consumed by the
-    JC-PINN trainer.
+    PINN trainer.
 
     Parameters
     ----------
@@ -466,7 +466,7 @@ class CalibrationExperimentLoader:
         Returns
         -------
         CalibrationDataset
-            Complete dataset ready for the JC-PINN trainer.
+            Complete dataset ready for the PINN trainer.
 
         Raises
         ------

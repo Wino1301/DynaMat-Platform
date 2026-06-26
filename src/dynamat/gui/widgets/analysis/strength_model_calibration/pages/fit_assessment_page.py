@@ -2,7 +2,7 @@
 
 Role
 ----
-Second evaluation page for the **SimplifiedFit** (``models.JC_fit``)
+Second evaluation page for the **SimplifiedFit** (``models.calibration.fit``)
 calibration method.  A per-test metrics table on the left drives three
 tabs on the right: RMSE vs strain rate, CCC vs strain rate, and a
 row-linked observed-vs-JC stress-strain overlay for the selected test.
@@ -20,7 +20,7 @@ Shown only on the SimplifiedFit branch of the wizard; reached from
 
 Ontology Terms
 --------------
-None directly read or written.  Pure surfacing of the JC_fit-shaped
+None directly read or written.  Pure surfacing of the Fit-shaped
 ``state.assessment`` dict (``per_test`` / ``summary``) produced by
 :class:`TrainingWorker._run_simplified_fit` plus the fitted parameters
 on ``state.training_result``.
@@ -57,7 +57,7 @@ from ....plotting import TraceSpec
 
 logger = logging.getLogger(__name__)
 
-# (field on the per_test dict, header, format) — JC_fit's per_test rows
+# (field on the per_test dict, header, format) — Fit's per_test rows
 # carry RMSE / NRMSE / CCC / mean_bias / max_abs_error / rho_e (no
 # adequacy_ratio; that is a PINN metric), so this is a SimplifiedFit-
 # specific column set rather than the shared TABLE_METRICS.

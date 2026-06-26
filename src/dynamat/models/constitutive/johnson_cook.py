@@ -51,7 +51,7 @@ Notes
 **Torch stays optional.**  ``torch`` is imported lazily inside
 :func:`jc_stress_torch`, so importing this module (and the registry)
 never requires PyTorch — only *calling* the torch backend does.  This
-preserves the JC_fit lazy-import contract (numpy-only path stays
+preserves the Fit lazy-import contract (numpy-only path stays
 torch-free).
 
 **Sign convention.**  Compression-positive; strain is ``|true_strain|``,
@@ -191,7 +191,7 @@ JC_BOUNDS_PROPS: dict[str, str] = {
 #: Parameter-card map per JC parameter (writer side):
 #: ``(property_local_name, qkdv_prefixed, unit_prefixed)``.  The canonical
 #: source for the calibration TTL writer's per-parameter QV emission;
-#: ``calibration_io.ttl_writer.JC_PARAM_MAP`` aliases this.  A/n use the
+#: ``calibration.io.ttl_writer.JC_PARAM_MAP`` aliases this.  A/n use the
 #: gray-zone children so consensus never pools JC + ZA values.
 JC_PARAM_MAP: dict[str, tuple[str, str, str]] = {
     "A": ("hasJCYieldStrength",             "qkdv:ForcePerArea",       "unit:MegaPA"),

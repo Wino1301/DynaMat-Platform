@@ -2,7 +2,7 @@
 
 Role
 ----
-Page 12 of the JC-PINN Calibration Wizard.  The single write-time
+Page 12 of the Strength-Model Calibration Wizard.  The single write-time
 gate where every calibration artefact lands on disk and gets SHACL-
 validated.  Earlier pages cache results in memory
 (:class:`CalibrationState`); this page promotes that state to a

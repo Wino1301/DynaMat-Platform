@@ -35,7 +35,7 @@ with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``:
 
 Pages 4-11 are PINN-specific (loss curves, NN-vs-JC surfaces,
 checkpoints, the forward solver) and have no closed-form-fit analogue.
-The **SimplifiedFit** (``models.JC_fit``) branch therefore skips them:
+The **SimplifiedFit** (``models.calibration.fit``) branch therefore skips them:
 ``TrainingConfigPage.nextId`` routes a SimplifiedFit run to its own
 pair of evaluation pages and on to Export —
 
@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 
 
 class CalibrationWizard(QWizard):
-    """JC-PINN constitutive model calibration wizard.
+    """Strength-model constitutive model calibration wizard.
 
     Workflow (pages append as the evaluation pipeline expands toward
     parity with ``notebooks/JC-PINN/JC_PINN_Evaluation.ipynb``):
@@ -309,7 +309,7 @@ class CalibrationWizard(QWizard):
         )
         self.setPage(PAGE_EXPORT, self.export_page)
 
-        # SimplifiedFit (JC_fit) evaluation pages — reached only on the
+        # SimplifiedFit evaluation pages — reached only on the
         # SimplifiedFit branch via TrainingConfigPage.nextId; both chain
         # forward to PAGE_EXPORT.  Registered after Export but ExportPage
         # forces nextId == -1, so the PINN flow never reaches these.

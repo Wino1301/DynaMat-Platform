@@ -28,7 +28,7 @@ Patterns:
 Subpackages:
 - `shared` — Phase 0 foundation primitives (`AnalysisStateBase`, `WizardPage`, `InputContract`) plus reusable `pages/`, `components/`, and `gates/`
 - `shpb` — SHPB analysis wizard (experimental + elastic test pathways, 9 pages)
-- `strength_model_calibration` — JC-PINN strength-model calibration wizard (3 pages)
+- `strength_model_calibration` — strength-model calibration wizard (3 pages)
 
 The package itself re-exports nothing; consumers import from the subpackages directly.
 
@@ -38,7 +38,7 @@ The package itself re-exports nothing; consumers import from the subpackages dir
 # SHPB experimental pathway entry point
 from dynamat.gui.widgets.analysis.shpb import SHPBAnalysisWizard
 
-# JC-PINN calibration entry point
+# Strength-model calibration entry point
 from dynamat.gui.widgets.analysis.strength_model_calibration import (
     CalibrationWizard, CalibrationState,
 )

@@ -296,7 +296,7 @@ def calculate_whr_snr(
 
     θ = dσ/dε is a derivative that amplifies noise invisible in stress-strain.
     Low WHR_SNR flags base-data quality issues that reveal themselves only
-    in the derivative — critical for Kocks-Mecking analysis and JC-PINN
+    in the derivative — critical for Kocks-Mecking analysis and PINN
     hardening parameter extraction.
 
     Method: Low-pass filter θ at 1/10 of science window length, compute

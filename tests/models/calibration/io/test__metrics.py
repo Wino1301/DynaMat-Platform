@@ -1,6 +1,6 @@
 """Tests for dynamat.models.calibration.io._metrics.
 
-Six pure-NumPy scalar metrics shared between JC_PINN and JC_fit
+Six pure-NumPy scalar metrics shared between PINN and Fit
 assessors.  Each handles its degenerate case (too few points, zero
 variance) without raising — these tests pin both the happy-path
 formula and the safe-fallback contract for every degenerate input
