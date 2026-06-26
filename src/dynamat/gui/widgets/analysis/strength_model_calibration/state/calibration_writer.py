@@ -847,7 +847,7 @@ def _build_json_data(
         "assessment_summary": summary,
         "n_tests": len(tests_payload),
         "n_points": sum(t.get("n_points", 0) for t in tests_payload),
-        "generator": f"JC-{method_label} (DynaMat GUI Calibration Wizard)",
+        "generator": f"{_model_abbrev(state)}-{method_label} (DynaMat GUI Calibration Wizard)",
     }
 
 
