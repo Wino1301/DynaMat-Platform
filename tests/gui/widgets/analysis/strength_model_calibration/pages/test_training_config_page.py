@@ -558,16 +558,34 @@ class TestFormatMetricsRow:
             "A": "100", "B": "200", "n": "0.3", "C": "0.01", "m": "0.5",
         }
         out = TrainingConfigPage._format_metrics_row(row, max_ep=100)
-        # Verify the documented "RMSE_NN, RMSE_MODEL, RMSE_PHYS, RMSE_OFF"
+        # Verify the documented "RMSE_NN, RMSE_<model>, RMSE_PHYS, RMSE_OFF"
         # order — the cell labels appear in the rendered string.  The
-        # constitutive-model direct-fit RMSE is displayed model-agnostically
-        # as RMSE_MODEL (read from the legacy RMSE_JC CSV column).
+        # constitutive-model direct-fit RMSE is displayed under a model-keyed
+        # label (default abbrev "JC" -> RMSE_JC), read from the matching
+        # model-keyed CSV column.
         i_nn = out.find("RMSE_NN")
-        i_model = out.find("RMSE_MODEL")
+        i_model = out.find("RMSE_JC")
         i_phys = out.find("RMSE_PHYS=")
         i_off = out.find("RMSE_OFF")
         i_bound = out.find("L_bound")
         assert 0 < i_nn < i_model < i_phys < i_off < i_bound
+
+    def test_rmse_label_is_model_keyed(self):
+        # The displayed RMSE label tracks the active model (the bug: it
+        # stayed "RMSE_MODEL" on a ZA run).  ZA abbrev -> "RMSE_ZA" label,
+        # value read from the RMSE_ZA column; "RMSE_MODEL" must not appear.
+        row = {
+            "epoch": "10", "phase": "2",
+            "RMSE_NN": "1.0", "RMSE_ZA": "2.0",
+            "RMSE_PHYS": "3.0", "RMSE_PHYS_OFF": "4.0", "L_bound_raw": "5.0",
+        }
+        out = TrainingConfigPage._format_metrics_row(
+            row, max_ep=100, param_names=("C1", "C2", "C3", "C4", "C5", "m"),
+            model_abbrev="ZA",
+        )
+        assert "RMSE_ZA=2.0000" in out
+        assert "RMSE_MODEL" not in out
+        assert "RMSE_JC" not in out
 
     def test_epoch_phase_in_header(self):
         row = {"epoch": "42", "phase": "3"}

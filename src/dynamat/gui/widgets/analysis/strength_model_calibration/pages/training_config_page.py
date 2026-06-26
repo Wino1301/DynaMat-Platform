@@ -495,7 +495,8 @@ class TrainingConfigPage(BaseWizardPage):
                 if ep % log_interval == 0 or ep == max_ep - 1:
                     self._log_display.appendPlainText(
                         self._format_metrics_row(
-                            row, max_ep, self.state.param_names()
+                            row, max_ep, self.state.param_names(),
+                            getattr(self.state.model, "abbrev", "") or "JC",
                         )
                     )
 
@@ -508,6 +509,7 @@ class TrainingConfigPage(BaseWizardPage):
     @staticmethod
     def _format_metrics_row(
         row: dict, max_ep: int, param_names: tuple[str, ...] = ("A", "B", "n", "C", "m"),
+        model_abbrev: str = "JC",
     ) -> str:
         """Format one ``epoch_metrics.csv`` row to match the trainer's stdout line.
 
@@ -518,10 +520,11 @@ class TrainingConfigPage(BaseWizardPage):
         are model-agnostic: ``param_names`` is the active model's parameter
         tuple (``state.param_names()``), so a Zerilli-Armstrong run prints
         ``C1..C6 m`` rather than the Johnson-Cook ``A B n C m`` (the default
-        preserves the legacy JC layout for direct callers).  ``RMSE_MODEL``
-        is the constitutive model's direct-fit RMSE, persisted on disk
-        under a model-keyed column (``RMSE_JC`` / ``RMSE_ZA``; the brief
-        interim ``RMSE_MODEL`` column is read first via the fallback
+        preserves the legacy JC layout for direct callers).  The
+        constitutive model's direct-fit RMSE is shown under a model-keyed
+        label (``RMSE_JC`` / ``RMSE_ZA``, from ``model_abbrev``) matching
+        its on-disk column; the value is read from that column (the brief
+        interim ``RMSE_MODEL`` column is tried first via the fallback
         below).  Losses that are inactive in the
         current phase show as ``0.0000`` so the column structure stays
         constant.  Floats that can't be parsed (the row is malformed or a
@@ -554,9 +557,10 @@ class TrainingConfigPage(BaseWizardPage):
         phase = row.get("phase", "?")
         params_str = " ".join(f"{name}={_f(name)}" for name in param_names)
 
+        rmse_model_label = f"RMSE_{(model_abbrev or 'JC').upper()}"
         return (
             f"Epoch {epoch}/{max_ep} | Phase {phase} | "
-            f"RMSE_NN={_f('RMSE_NN')}  RMSE_MODEL={_f('RMSE_MODEL')}  "
+            f"RMSE_NN={_f('RMSE_NN')}  {rmse_model_label}={_f('RMSE_MODEL')}  "
             f"RMSE_PHYS={_f('RMSE_PHYS')}  RMSE_OFF={_f('RMSE_PHYS_OFF')} MPa  |  "
             f"L_bound={_f('L_bound_raw')}  |  {params_str}"
         )

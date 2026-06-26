@@ -643,9 +643,12 @@ class PINNTrainer:
                     f"{name}={jc_params[name]:.4f}"
                     for name in self.model.param_names
                 )
+                # Model-keyed RMSE label (RMSE_JC / RMSE_ZA) so the
+                # progress line matches the model-keyed CSV column.
+                rmse_model_label = f"RMSE_{(getattr(self.model, 'abbrev', '') or 'JC').upper()}"
                 logger.info(
                     f"Epoch {epoch}/{self.cfg.max_epochs} | Phase {phase} | "
-                    f"RMSE_NN={rmse_nn:.4f}  RMSE_MODEL={rmse_jc:.4f}  "
+                    f"RMSE_NN={rmse_nn:.4f}  {rmse_model_label}={rmse_jc:.4f}  "
                     f"RMSE_PHYS={rmse_phys:.4f}  RMSE_OFF={rmse_phys_off:.4f} MPa  |  "
                     f"L_bound={L_bound.item():.4f}  |  {params_str}"
                 )
