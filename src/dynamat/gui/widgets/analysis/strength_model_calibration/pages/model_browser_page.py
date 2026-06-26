@@ -203,7 +203,7 @@ class ModelBrowserPage(BaseWizardPage):
         self._compute_btn = QPushButton("Compute Predictions")
         self._compute_btn.setToolTip(
             "Load the four training checkpoints for the selected "
-            "model, run the network + JC layer on the selected test, "
+            "model, run the network + constitutive layer on the selected test, "
             "and render each progression panel.  Ensemble (median) "
             "row uses the median seed's checkpoints as the canonical "
             "ensemble representative."
@@ -465,7 +465,7 @@ class ModelBrowserPage(BaseWizardPage):
                     ckpt_path, map_location=device, weights_only=False,
                 )
                 jc_p = ckpt.get("jc_params", {}) or {}
-                self._param_labels[filename].setText(self._format_jc_params(jc_p))
+                self._param_labels[filename].setText(self._format_model_params(jc_p))
 
                 # Strip the parenthesized suffix ("(data only)",
                 # "(LR annealed)", …) from the stage label when used
@@ -502,13 +502,18 @@ class ModelBrowserPage(BaseWizardPage):
             f"rendered {rendered} / {len(CHECKPOINT_STAGES)} checkpoints"
         )
 
-    def _format_jc_params(self, jc_p: dict) -> str:
-        """One-line A/B/n/C/m summary for the JC-params strip."""
+    def _format_model_params(self, params: dict) -> str:
+        """One-line summary of the active model's parameters for the strip.
+
+        Model-agnostic: iterates the resolved model's ``param_names``
+        (Johnson-Cook ``A/B/n/C/m``, Zerilli-Armstrong ``C1..C5/m``, …)
+        rather than hard-coding the JC five — a ZA run used to KeyError
+        here and render "(unavailable)".  ``:.4g`` keeps the strip compact
+        across the differing parameter magnitudes.
+        """
         try:
-            return (
-                f"A={jc_p['A']:.0f}  B={jc_p['B']:.0f}  "
-                f"n={jc_p['n']:.3f}  C={jc_p['C']:.4f}  m={jc_p['m']:.3f}"
-            )
+            names = self.state.param_names()
+            return "  ".join(f"{name}={params[name]:.4g}" for name in names)
         except (KeyError, TypeError):
             return "(unavailable)"
 

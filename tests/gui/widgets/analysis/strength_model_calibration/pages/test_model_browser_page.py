@@ -14,7 +14,8 @@ Tests focus on:
   ensemble + per-seed row → that seed; single-seed → the lone result.
 - ``_on_model_selected`` clears plots + JC labels.
 - ``_populate_test_combo`` preserves selection across refresh.
-- ``_format_jc_params``: 5-param one-liner + "(unavailable)" fallback.
+- ``_format_model_params``: model-agnostic one-liner (resolved param
+  names, ``:.4g``) + "(unavailable)" fallback.
 - ``_find_test``: dataset-absent → None; matching id; missing id → None.
 - ``_on_compute_predictions`` early-return guards.
 - ``validatePage`` always True; ``_clear_display`` resets widget,
@@ -250,23 +251,25 @@ class TestPopulateTestCombo:
 # _format_jc_params
 # ============================================================================
 
-class TestFormatJcParams:
+class TestFormatModelParams:
 
     def test_full_params_one_liner(self, page):
-        out = page._format_jc_params(
+        out = page._format_model_params(
             {"A": 350.5, "B": 100.2, "n": 0.300, "C": 0.0140, "m": 0.900},
         )
-        assert "A=350" in out
-        assert "B=100" in out
-        assert "n=0.300" in out
-        assert "C=0.0140" in out
-        assert "m=0.900" in out
+        # Model-agnostic: one name=value token per resolved param name
+        # (JC default A/B/n/C/m here), compact :.4g formatting.
+        assert "A=350.5" in out
+        assert "B=100.2" in out
+        assert "n=0.3" in out
+        assert "C=0.014" in out
+        assert "m=0.9" in out
 
     def test_missing_key_returns_unavailable(self, page):
-        assert page._format_jc_params({"A": 1.0}) == "(unavailable)"
+        assert page._format_model_params({"A": 1.0}) == "(unavailable)"
 
     def test_non_dict_returns_unavailable(self, page):
-        assert page._format_jc_params(None) == "(unavailable)"
+        assert page._format_model_params(None) == "(unavailable)"
 
 
 # ============================================================================

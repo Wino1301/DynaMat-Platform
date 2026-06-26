@@ -183,7 +183,7 @@ class OODSurfacesPage(BaseWizardPage):
             cmap_name="plasma",
             quantity_label="Strain rate (/s)",
             value_format="{:.0f}",
-            caption="NN solid · JC dashed",
+            caption="NN solid · model dashed",
         )
         t1.addWidget(self._legends["sigma_vs_eps"])
         self._tab_widget.addTab(tab_eps, "σ vs ε")
@@ -199,7 +199,7 @@ class OODSurfacesPage(BaseWizardPage):
             cmap_name="viridis",
             quantity_label="Strain",
             value_format="{:.2f}",
-            caption="NN solid · JC dashed",
+            caption="NN solid · model dashed",
         )
         t2.addWidget(self._legends["sigma_vs_edot"])
         self._tab_widget.addTab(tab_edot, "σ vs ε̇")
@@ -209,9 +209,9 @@ class OODSurfacesPage(BaseWizardPage):
         t3 = QVBoxLayout(tab_res)
         t3.setContentsMargins(2, 2, 2, 2)
         self._plots["residual_heatmap"] = self._create_plot(
-            layout=t3, label="NN − JC residual",
+            layout=t3, label="NN − model residual",
         )
-        self._tab_widget.addTab(tab_res, "NN − JC Residual")
+        self._tab_widget.addTab(tab_res, "NN − Model Residual")
 
         # ── Tab 4: Strain hardening rate (dσ/dε) ──
         tab_hard = QWidget()
@@ -246,8 +246,31 @@ class OODSurfacesPage(BaseWizardPage):
         del model_id  # state.selected_model_id is the read source
         self._refresh()
 
+    def _model_abbrev(self) -> str:
+        """Active constitutive model's abbreviation (``JC`` / ``ZA``)."""
+        return getattr(self.state.model, "abbrev", "") or "JC"
+
+    def _apply_model_labels(self) -> None:
+        """Key the build-time tab + legend captions to the active model.
+
+        Set generically at construction (model not yet resolved); refreshed
+        here so a ZA run reads "NN − ZA Residual" / "NN solid · ZA dashed".
+        """
+        if self._tab_widget is None:
+            return  # UI not built yet (e.g. early _refresh in tests)
+        abbrev = self._model_abbrev()
+        # Residual heatmap is the 3rd tab (build order: σ vs ε, σ vs ε̇,
+        # residual, strain-hardening).
+        _RESIDUAL_TAB_INDEX = 2
+        self._tab_widget.setTabText(_RESIDUAL_TAB_INDEX, f"NN − {abbrev} Residual")
+        for key in ("sigma_vs_eps", "sigma_vs_edot"):
+            legend = self._legends.get(key)
+            if legend is not None:
+                legend.set_caption(f"NN solid · {abbrev} dashed")
+
     def _refresh(self) -> None:
         """Locate the active model's surfaces dir and render all four tabs."""
+        self._apply_model_labels()
         artefact_dir = self._resolve_artefact_dir()
         if artefact_dir is None:
             self._info_label.setText(
@@ -373,7 +396,7 @@ class OODSurfacesPage(BaseWizardPage):
             plot.plot_traces(specs)
             plot.set_xlabel("Strain")
             plot.set_ylabel("Stress (MPa)")
-            plot.set_title("σ vs ε (NN solid, JC dashed)")
+            plot.set_title(f"σ vs ε (NN solid, {self._model_abbrev()} dashed)")
             plot.enable_grid()
             plot.refresh()
 
@@ -610,7 +633,7 @@ class OODSurfacesPage(BaseWizardPage):
                 ),
                 TraceSpec(
                     x=strain_arr, y=np.asarray(jc),
-                    label="dσ/dε JC",
+                    label=f"dσ/dε {self._model_abbrev()}",
                     style={"color": "#d62728", "linestyle": "--", "linewidth": 1.2},
                 ),
             ]
@@ -625,7 +648,7 @@ class OODSurfacesPage(BaseWizardPage):
                     pass
             plot.set_xlabel("Strain")
             plot.set_ylabel("dσ/dε (MPa)")
-            plot.set_title("Strain Hardening Rate: NN vs JC")
+            plot.set_title(f"Strain Hardening Rate: NN vs {self._model_abbrev()}")
             plot.enable_grid()
             plot.refresh()
         except Exception as e:

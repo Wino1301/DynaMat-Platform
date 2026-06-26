@@ -88,7 +88,7 @@ class ModelAssessorPage(BaseWizardPage):
 
         self.setTitle("Model Assessor")
         self.setSubTitle(
-            "Per-test fit quality — RMSE, CCC, and JC adequacy across "
+            "Per-test fit quality — RMSE, CCC, and model adequacy across "
             "the included tests."
         )
 

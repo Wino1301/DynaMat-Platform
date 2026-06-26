@@ -399,7 +399,7 @@ class ExportPage(BaseWizardPage):
         self._save_residuals_checkbox.setChecked(False)
         self._save_residuals_checkbox.setToolTip(
             "Persist <destination>/assessment/residuals/<test>_residual.csv "
-            "for every test — full time-series observed / NN / JC stress "
+            "for every test — full time-series observed / NN / model stress "
             "arrays plus the assessment-window mask.  Diagnostic-only: the "
             "wizard's per-test overlay reads these arrays from RAM either "
             "way; turn this on only if you want post-hoc disk-backed "
@@ -784,7 +784,7 @@ class ExportPage(BaseWizardPage):
             groups.append(("Trainer tree", [
                 f"{prefix}checkpoint_final.pt  (+ best_data / best_phys / phase snapshots)",
                 "logs/   (epoch_metrics.csv + diagnostics)",
-                "surfaces/   (NN / JC trajectory CSVs)",
+                "surfaces/   (NN / model trajectory CSVs)",
                 "assessment/   (per_test_metrics.csv + material_summary.csv)",
             ]))
 

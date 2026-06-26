@@ -358,8 +358,8 @@ class CalibrationWizard(QWizard):
             PAGE_FORWARD_PREDICTIONS: "Forward Predictions",
             PAGE_FORWARD_VALIDATION: "Forward Validation",
             PAGE_EXPORT: "Export",
-            PAGE_FIT_SUMMARY: "JC Fit Summary",
-            PAGE_FIT_ASSESSMENT: "JC Fit Assessment",
+            PAGE_FIT_SUMMARY: "Fit Summary",
+            PAGE_FIT_ASSESSMENT: "Fit Assessment",
         }
         self.logger.info("Navigated to page: %s", page_names.get(page_id, page_id))
 

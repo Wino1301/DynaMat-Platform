@@ -94,9 +94,19 @@ class TestConstruction:
     def test_caption_omitted_when_none(self, qtbot):
         legend = ColormapLegend(caption=None)
         qtbot.addWidget(legend)
-        labels = legend.findChildren(QLabel)
-        # No italic-grey label inserted
-        assert not any("italic" in (l.styleSheet() or "") for l in labels)
+        # The caption label always exists (so callers can set it later via
+        # set_caption), but carries no text when none was provided.
+        assert legend._caption_label.text() == ""
+
+    def test_set_caption_updates_text(self, qtbot):
+        # set_caption lets a model-keyed caption be applied once the active
+        # constitutive model is resolved (e.g. "NN solid · ZA dashed").
+        legend = ColormapLegend(caption=None)
+        qtbot.addWidget(legend)
+        legend.set_caption("NN solid · ZA dashed")
+        assert legend._caption_label.text() == "NN solid · ZA dashed"
+        legend.set_caption("")
+        assert legend._caption_label.text() == ""
 
 
 # ============================================================================

@@ -95,7 +95,7 @@ class ResidualOverlayPage(BaseWizardPage):
 
         self.setTitle("Residual Overlay")
         self.setSubTitle(
-            "Per-test observed vs NN vs JC overlay — click a row to "
+            "Per-test observed vs NN vs model overlay — click a row to "
             "switch tests."
         )
 

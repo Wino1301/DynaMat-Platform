@@ -98,15 +98,23 @@ class ColormapLegend(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(6)
-        if caption:
-            cap = QLabel(caption)
-            cap.setStyleSheet("color: gray; font-style: italic;")
-            layout.addWidget(cap)
+        # Caption label is always created (hidden when empty) so callers
+        # can update it later — e.g. a model-keyed legend caption that is
+        # only known once the active constitutive model is resolved.
+        self._caption_label = QLabel(caption or "")
+        self._caption_label.setStyleSheet("color: gray; font-style: italic;")
+        self._caption_label.setVisible(bool(caption))
+        layout.addWidget(self._caption_label)
         if quantity_label:
             layout.addWidget(QLabel(f"{quantity_label}:"))
         layout.addWidget(self._min_label)
         layout.addWidget(self._strip, stretch=1)
         layout.addWidget(self._max_label)
+
+    def set_caption(self, text: str) -> None:
+        """Update the leading caption (hidden when ``text`` is empty)."""
+        self._caption_label.setText(text or "")
+        self._caption_label.setVisible(bool(text))
 
     @classmethod
     def _make_gradient_pixmap(cls, cmap_name: str) -> QPixmap:

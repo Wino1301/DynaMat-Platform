@@ -1049,6 +1049,18 @@ class EvaluationPage(BaseWizardPage):
         ("RMSE_PHYS_OFF", "RMSE_OFF",   "#9467bd"),
     )
 
+    def _rmse_label(self, col: str, label: str) -> str:
+        """Legend label for an RMSE spec, model-keyed for the model branch.
+
+        The constitutive-model RMSE is stored under the canonical
+        ``RMSE_MODEL`` column but displayed model-keyed (``RMSE_JC`` /
+        ``RMSE_ZA``) to match the on-disk column + the trainer's progress
+        line; the shared losses (NN / phys) keep their static labels.
+        """
+        if col == "RMSE_MODEL":
+            return f"RMSE_{getattr(self.state.model, 'abbrev', '') or 'JC'}"
+        return label
+
     def _plot_rmse_tracking(self) -> None:
         """RMSE tracking for the four stress-domain losses.
 
@@ -1085,7 +1097,7 @@ class EvaluationPage(BaseWizardPage):
                 if not mask.any():
                     continue
                 signals.append(SignalSpec(
-                    label=label,
+                    label=self._rmse_label(col, label),
                     x=epochs[mask], y=arr[mask],
                     color=color, linewidth=0.9,
                 ))
@@ -1131,7 +1143,7 @@ class EvaluationPage(BaseWizardPage):
                 # linewidth) — overridable from the settings dialog.
                 plot.add_trace(
                     epochs[mask], median[mask],
-                    label=f"{label} (median)", color=color,
+                    label=f"{self._rmse_label(col, label)} (median)", color=color,
                 )
             plot.enable_legend()
             self._finalise_rmse_plot(plot)
